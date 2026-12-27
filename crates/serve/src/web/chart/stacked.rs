@@ -1,7 +1,7 @@
 //! Stacked columns: the parts of a whole, period by period.
 
 use super::axis::{centre, index};
-use super::columns::{BAR, known, label_largest, label_last, last, lit, slot, top};
+use super::columns::{BAR, known, label_largest, label_last, label_marks, last, lit, slot, top};
 use super::draw::{
     Anchor, Drawing, Form, Mark, Part, Path, Pc, Px, Scale, Text, block, cut, portions, spread,
     width,
@@ -102,6 +102,7 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
     let right = match &last {
         _ if narrow => 0.0,
         Some((k, _, label)) if beside.is_empty() && k + 1 == n => width(label) + 12.0,
+        None if !plot.x.has_newest() => 0.0,
         _ if beside.is_empty() => 136.0,
         _ => beside.iter().map(|label| width(label)).fold(0.0, f64::max) + 12.0,
     };
@@ -109,7 +110,6 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
     let mut drawing = Drawing::new(narrow, class, scale.room().max(44.0), right);
     drawing.scale = scale.words();
     scale.grid(&mut drawing);
-    draw_gaps(&mut drawing, whole, n, (top, scale.height));
 
     let mut places = Vec::new();
     let mut paths = PARTS.map(|(class, _)| Path::line(class.to_owned(), String::new()));
@@ -150,6 +150,7 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
         places.push(floor);
     }
     drawing.push_paths((scale.floor() - scale.height, scale.height), paths);
+    let newest = last.as_ref().map(|(_, v, _)| *v);
     if beside.is_empty() {
         if let Some(last) = last {
             label_last(&mut drawing, &scale, top, n, narrow, last);
@@ -167,7 +168,9 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
             });
         }
     }
-    label_largest(&mut drawing, &scale, &known, n);
+    draw_gaps(&mut drawing, whole, n, (top, scale.height));
+    label_marks(&mut drawing, &scale, plot, wholes);
+    label_largest(&mut drawing, &scale, &known, newest, n);
     plot.x.draw(&mut drawing, n, scale.floor());
     let columns: Vec<Column> = parts.iter().chain(whole).cloned().collect();
     let lit = lit(&scale, wholes, BAR);

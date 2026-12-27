@@ -105,6 +105,14 @@ impl Asks for Events {
         }
     }
 
+    fn rows(&self) -> u16 {
+        if self.is_side_by_side() {
+            all().limit
+        } else {
+            self.days
+        }
+    }
+
     fn own(&self) -> &Own {
         &self.own
     }
@@ -217,15 +225,6 @@ impl Events {
             By::Kind
         } else {
             By::All
-        }
-    }
-
-    /// The items of the document of the chart.
-    fn rows(&self) -> u16 {
-        if self.is_side_by_side() {
-            all().limit
-        } else {
-            self.days
         }
     }
 

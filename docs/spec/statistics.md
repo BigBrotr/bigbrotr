@@ -2970,14 +2970,14 @@ A table with no `ins` that a day step adds to (`relay_span`, `author_kind`, `aut
 
 | Document | `meaning` |
 |---|---|
-| `stats.events` | Published events by kind, NIP or family, or all together, and by the day or month of their created_at, among the events that this installation stored. |
-| `stats.replication` | Published events by kind and month of created_at, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays. |
-| `stats.authors` | Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only events of the kinds that one-time keys sign is no author. |
-| `stats.author_volume` | Authors with a published event of a kind, a NIP or a family in a month of created_at, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and the kinds that one-time keys sign are left out. |
+| `stats.events` | Published events by kind, NIP or family, or all together, and by the day or month that their author wrote in them (created_at), among the events that this installation stored. |
+| `stats.replication` | Published events by kind and by the month that their author wrote in them (created_at), by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays. |
+| `stats.authors` | Authors with a published event in a day, week or month, by the date that they wrote in it (created_at), among the authors that this installation stored; a key with only events of the kinds that one-time keys sign is no author. |
+| `stats.author_volume` | Authors with a published event of a kind, a NIP or a family in a month, by the date that they wrote in it (created_at), and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and the kinds that one-time keys sign are left out. |
 | `stats.cited` | The most cited events of one insert day: how many different authors, the author of the event left out, referred to each one in the published events that reached this installation on that day. An author is a key, and one person can hold many. |
-| `stats.delay` | Published events by kind and month of created_at, by the time from created_at to their first live arrival at this installation, by the clock of its host, also while that clock was wrong. |
-| `stats.deletions` | Published deletion and vanish requests by month of created_at, among the events that this installation stored. |
-| `stats.overlap` | Pairs of relays by month of created_at, by the published events that this installation saw on both. |
+| `stats.delay` | Published events by kind and by the month that their author wrote in them (created_at), by the time from that date to their first live arrival at this installation, by the clock of its host, also while that clock was wrong. |
+| `stats.deletions` | Published deletion and vanish requests by the month that their author wrote in them (created_at), among the events that this installation stored. |
+| `stats.overlap` | Pairs of relays by the published events that this installation saw on both, by the month that their author wrote in them (created_at). |
 | `stats.relay` | One relay, by the published events that this installation saw on it. |
 
 **The cut.** Every statistics answer names the cut it rests on: `as_of` (the insert day of the table's `done_ins`), the installation that counted (`source`), the relay map version (`canon`), the oldest map version of the rows kept for removed months (`canon_removed`, `null` when a rebuild kept none, [#rebuild](#rebuild)), the import runs whose rows are in the counts (`imports`, the `src` values), the configuration hash of `config_log` and the schema version. The same query with the same cut gives the same number. Relay numbers depend on the relay map, so `canon` is part of the cut. The `cite` string that prints a cut has one format, owned by [api.md#cut](api.md#cut).

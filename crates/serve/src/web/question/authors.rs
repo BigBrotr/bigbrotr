@@ -162,7 +162,8 @@ impl Authors {
             values: points.iter().map(Point::drawn).collect(),
             beside: items().filter_map(cells).collect(),
         }];
-        if self.period() == Period::Month && self.ask.compare.is_none() {
+        let has_two_days = items().any(|item| item.two_days.is_some());
+        if has_two_days && self.ask.compare.is_none() {
             let of = |(point, item): (&Point, &AuthorsPerPeriod)| {
                 let value = item.two_days.map(|n| point.drawn_as(fmt::float(n)));
                 (

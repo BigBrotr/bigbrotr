@@ -1,16 +1,21 @@
 //! The pages of the questions (docs/spec/web.md#stats): each has the one form, and its numbers are those of the documents
 //! that it names. Over a socket.
 
+use std::collections::BTreeMap;
 use std::net::SocketAddr;
 
+use bigbrotr_core::Level;
 use bigbrotr_core::doc::{QUESTIONS, thousands};
+use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_serve::{http, web};
+use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
-use crate::common::{OPS, app, asked, start};
+use crate::common::{OPS, app, asked, private, query_storing, start, tick};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::{D, world_with};
+use crate::status::ROLES;
 use crate::world::ch;
 
 /// Thirteen months with numbers, 2025-11 to 2026-11, and the start of 2026-12: March 2026 has low coverage. The first
@@ -55,11 +60,11 @@ pub(crate) async fn a_year() -> TempDb {
         format!(
             "INSERT INTO replication (month, kind, k, ins, delta) \
              SELECT {month}, kind, 1 + k, {D}, (if(kind = 7, 5000, 3000) + number * 100) / (1 + k) \
-             FROM numbers(13) ARRAY JOIN [1, 7] AS kind ARRAY JOIN range(70) AS k"
+             FROM numbers(14) ARRAY JOIN [1, 7] AS kind ARRAY JOIN range(70) AS k"
         ),
         format!(
             "INSERT INTO delay_first (month, kind, b, late, ins, n) \
-             SELECT {month}, kind, b, 'no', {D}, 9000 / (1 + b) FROM numbers(13) \
+             SELECT {month}, kind, b, 'no', {D}, 4000 / (1 + b) FROM numbers(13) \
              ARRAY JOIN [1, 7] AS kind ARRAY JOIN range(12) AS b"
         ),
         format!(
@@ -67,9 +72,14 @@ pub(crate) async fn a_year() -> TempDb {
              SELECT {month}, 1, 12 + b, ['sync', 'backdated', 'unclassified'][1 + b % 3], {D}, 300 - b * 20 \
              FROM numbers(13) ARRAY JOIN range(12) AS b"
         ),
+        // the weights of the relays in the coverage of a month
+        format!(
+            "INSERT INTO relay_kind_month (relay, month, kind, ins, n) \
+             SELECT relay, {month}, kind, {D}, 5000 FROM numbers(12) ARRAY JOIN [1, 2] AS relay ARRAY JOIN [1, 7, 5] AS kind"
+        ),
         format!(
             "INSERT INTO coverage_month (relay, month, access, method, covered_s, window_s, kinds_skipped, as_of) \
-             SELECT relay, {month}, 'anon', 'req', if({month} = 202603 AND relay > 5, 1000, 2592000), 2592000, [], {D} \
+             SELECT relay, {month}, 'anon', 'req', if({month} = 202603 AND relay > 1, 1000, 2592000), 2592000, [], {D} \
              FROM numbers(13) ARRAY JOIN range(1, 19) AS relay"
         ),
         format!(
@@ -212,6 +222,53 @@ async fn every_question_has_the_form() {
                 .iter()
                 .any(|tag| tag.name == "code" && tag.text == cite);
             assert!(shown, "{target}: {cite}: {text}");
+            let command = cite.rsplit_once(" · ").unwrap().1;
+            assert!(
+                text.contains(&format!("in a terminal: {command}")),
+                "{target}: {text}"
+            );
+            // the parts stand in one order: the question, what can be changed, its numbers, the closed parts
+            let main = words(within(&page, "main"));
+            let asks = of.map_or("How did the headline numbers change?", |of| of.asks);
+            let mut from = 0;
+            for part in [
+                "Statistics › ",
+                asks,
+                "3 months",
+                "Other dates and filters",
+                "Go on",
+                "The numbers",
+                "How it is counted",
+                "Cite, download, query",
+                cite,
+            ] {
+                let at = main[from..].find(part);
+                from += at.unwrap_or_else(|| panic!("{target}: {part}, after {from}: {main}"));
+                from += part.len();
+            }
+            // a link of the period changes nothing else
+            let kept = |href: &str| -> Vec<String> {
+                let query = href.split_once('?').map_or("", |(_, query)| query);
+                let times = ["since=", "until=", "month=", "cursor="];
+                let mut kept: Vec<String> = query
+                    .split('&')
+                    .filter(|p| !p.is_empty() && !times.iter().any(|time| p.starts_with(time)))
+                    .map(|p| p.replace("%2C", ","))
+                    .collect();
+                kept.sort_unstable();
+                kept
+            };
+            let nav = page
+                .iter()
+                .position(|tag| tag.name == "nav" && tag.get("aria-label") == Some("Period"));
+            let periods = page[nav.unwrap() + 1..]
+                .iter()
+                .take_while(|tag| tag.name == "a");
+            let periods: Vec<&str> = periods.filter_map(|tag| tag.get("href")).collect();
+            assert_eq!(periods.len(), 3, "{target}");
+            for href in periods {
+                assert_eq!(kept(href), kept(&target), "{target}: {href}");
+            }
             for id in ["numbers", "method", "cite"] {
                 let fold = page
                     .iter()
@@ -262,6 +319,9 @@ async fn every_question_has_the_form() {
                     text.contains("This table keeps only its last state."),
                     "{target}: {text}"
                 );
+                // the recipe of the question, where the documentation has one
+                let recipe = "The numbers of an earlier day, from the record: SQL recipe 12.";
+                assert_eq!(text.contains(recipe), name == "authors", "{target}: {text}");
             }
             assert!(own.len() >= 3, "{target}: {own:?}");
             for href in own {
@@ -322,7 +382,7 @@ async fn questions_equal_documents() {
     }
     let text = words(&keys);
     assert!(
-        text.contains("42 k keys that signed an event in November 2026"),
+        text.contains("42.0 k keys that signed an event in November 2026"),
         "{text}"
     );
     assert!(
@@ -385,8 +445,10 @@ async fn questions_equal_documents() {
             ]
         );
     }
-    let last = items.last().unwrap();
-    assert_eq!(last["month"], "2026-11");
+    let last = items
+        .iter()
+        .find(|item| item["month"] == "2026-11")
+        .unwrap();
     let text = words(&relays);
     assert!(
         text.contains(&format!(
@@ -536,9 +598,23 @@ async fn the_catalogue_is_the_list() {
         items.iter().filter(|item| item["now"].is_object()).count() >= 4,
         "{doc}"
     );
+    // the rows of each theme stand after its name
+    let mut themes: BTreeMap<String, Vec<Vec<String>>> = BTreeMap::new();
+    let mut theme = String::new();
+    for row in rows(&index, "questions") {
+        if let [name] = row.as_slice() {
+            theme.clone_from(name);
+        } else {
+            themes.entry(theme.clone()).or_default().push(row);
+        }
+    }
+    let name_of = |token: &str| {
+        let href = format!("#{token}");
+        let link = index.iter().find(|tag| tag.get("href") == Some(&*href));
+        link.unwrap_or_else(|| panic!("{href}")).text.clone()
+    };
     for item in items {
-        let theme = item["theme"].as_str().unwrap();
-        let rows = rows(&index, theme);
+        let rows = &themes[&name_of(item["theme"].as_str().unwrap())];
         let asks = item["asks"].as_str().unwrap();
         let row = rows
             .iter()
@@ -557,6 +633,15 @@ async fn the_catalogue_is_the_list() {
             assert!(!row[1].starts_with('0'), "{asks}: {row:?}");
         }
     }
+    // the label of the field, as its schema has it
+    let text = words(within(&index, "questions"));
+    for wanted in [
+        "52,000 events, November 2026",
+        "42,000 authors, November 2026",
+        "31.2 % one relay share, November 2026",
+    ] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
     // each way in is a page, and each theme of the specification has its place
     for href in links(within(&index, "main")) {
         if let Some(theme) = href.strip_prefix('#') {
@@ -570,6 +655,55 @@ async fn the_catalogue_is_the_list() {
     ] {
         assert!(!within(&index, theme).is_empty(), "{theme}");
     }
+}
+
+// Property (`web::stats_index_states`): a question that this installation cannot answer says why in its row, with no number
+// in its place: each one that needs the events where only the census runs, and the deletion requests where the events are
+// stored without their tags. Source of truth: docs/spec/web.md#states and #stats-index.
+#[tokio::test]
+async fn the_catalogue_says_why_there_is_no_number() {
+    let numbers = async |db: &TempDb, level: Level| -> Vec<(Value, String)> {
+        let store = db.store_as(&db.reader().await).await;
+        let core = query_storing(db, store, KindPolicy::all(level)).await;
+        let pages = web::with_api(web::pages());
+        let addr = start(private(db, core).await, http::api(), pages).await;
+        let index = page(addr, "/stats").await;
+        let doc = document(addr, &index, 0).await;
+        let shown = rows(&index, "questions");
+        let row = |item: &Value| {
+            let own = shown.iter().find(|row| item["asks"] == row[0]);
+            own.unwrap_or_else(|| panic!("{item}"))[1].clone()
+        };
+        let items = doc["items"].as_array().unwrap();
+        items
+            .iter()
+            .map(|item| (item["question"].clone(), row(item)))
+            .collect()
+    };
+    let census = TempDb::new().await;
+    governor::upsert(census.postgres(), &tick()).await.unwrap();
+    census.postgres().batch_execute(ROLES).await.unwrap();
+    for (question, now) in numbers(&census, Level::Skip).await {
+        assert!(!now.starts_with('0'), "{question}: {now}");
+        if question != "relay-reach" {
+            let wanted = "not collected: this installation runs only the census";
+            assert!(now.contains(wanted), "{question}: {now}");
+        }
+    }
+    let lean = a_year().await;
+    let found = numbers(&lean, Level::Meta).await;
+    let (_, now) = found
+        .iter()
+        .find(|(question, _)| question == "deletions")
+        .unwrap();
+    assert!(
+        now.starts_with("not measured by this installation: kinds 5, 62"),
+        "{now}"
+    );
+    assert!(
+        found.iter().all(|(_, now)| !now.starts_with('0')),
+        "{found:?}"
+    );
 }
 
 // Property (`web::summary_rows_equal_log`): each month of each headline has the value that was shown last and the one that
@@ -594,11 +728,13 @@ async fn the_summary_is_the_log() {
     for (cell, item) in row[2..].iter().zip(&events) {
         let [last, first] = ["last", "first"].map(|of| count(&item[of]["value"]));
         assert!(cell.starts_with(&last), "{cell}: {item}");
-        if last != first {
-            assert!(cell.contains(&format!("first {first}")), "{cell}: {item}");
-        }
+        assert!(
+            cell.contains(&format!("9 Decfirst {first}, 30 Nov")) || cell.contains("low coverage"),
+            "{cell}"
+        );
         let is_low = item["coverage"]["low_coverage"] == true;
-        assert_eq!(cell.contains("low coverage"), is_low, "{cell}: {item}");
+        let words = cell.matches("low coverage").count();
+        assert_eq!(words, if is_low { 2 } else { 0 }, "{cell}: {item}");
     }
     let page_of = |item: &Value| item["links"]["now"].as_str().unwrap().replace("/v1", "");
     let named = links(within(&summary, "months"));
@@ -606,6 +742,39 @@ async fn the_summary_is_the_log() {
         assert!(named.contains(&&*page_of(item)), "{item}");
         assert_eq!(asked(addr, &page_of(item), OPS).await.status, 200);
     }
-    let file = asked(addr, "/v1/stats/summary?name=events_month&format=csv", OPS).await;
-    assert_eq!(file.text().lines().count(), 1 + events.len());
+    // a headline that the log does not have says so, with no 0
+    let new = table
+        .iter()
+        .find(|row| row[0] == "Keys seen for the first time");
+    assert_eq!(new.unwrap()[1..], ["not in the log"]);
+
+    // the file has the same values
+    let csv = links(&summary)
+        .into_iter()
+        .find(|href| href.starts_with("/v1/stats/summary") && href.contains("format=csv"));
+    let file = asked(addr, csv.unwrap(), OPS).await;
+    let mut lines = file.text().lines();
+    let cells = |line: &str| -> Vec<String> {
+        line.split(',')
+            .map(|cell| cell.trim_matches('"').to_owned())
+            .collect()
+    };
+    let heads = cells(lines.next().unwrap());
+    let at = |name: &str| {
+        heads
+            .iter()
+            .position(|head| *head == name)
+            .unwrap_or_else(|| panic!("{name}: {heads:?}"))
+    };
+    let (name, last, first) = (at("name"), at("last.value"), at("first.value"));
+    let of_events: Vec<[String; 2]> = lines
+        .map(cells)
+        .filter(|cells| cells[name] == "events_month")
+        .map(|cells| [cells[last].to_owned(), cells[first].to_owned()])
+        .collect();
+    let of_document = |item: &&Value| ["last", "first"].map(|of| item[of]["value"].to_string());
+    assert_eq!(
+        of_events,
+        events.iter().map(of_document).collect::<Vec<_>>()
+    );
 }

@@ -69,7 +69,7 @@ struct Row {
     /// Why there is none.
     why: Option<String>,
     /// The small line of its newest months.
-    line: Html,
+    line: Option<Html>,
     change: Html,
     /// Its own last day, where it is behind the others.
     complete: Option<String>,
@@ -88,6 +88,22 @@ struct Index {
     title: Html,
     notice: Option<Html>,
     groups: Vec<Group>,
+}
+
+impl Index {
+    /// `22 questions in 9 themes`.
+    fn count(&self) -> Html {
+        let of = |n: usize, one| {
+            let n = u64::try_from(n).unwrap_or(u64::MAX);
+            format!("{} {}", fmt::count(n), fmt::things(n, one))
+        };
+        let questions = self.groups.iter().map(|group| group.rows.len()).sum();
+        fmt::said(&format!(
+            "{} in {}",
+            of(questions, "question"),
+            of(self.groups.len(), "theme")
+        ))
+    }
 }
 
 pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, Problem> {
@@ -146,13 +162,13 @@ fn at_meta(visit: &Visit, word: &str) -> Option<String> {
 fn answer(item: &IndexItem, now: &Now) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"<b>{{ value }}</b> <span class="words">{{ label }}, {{ month }}</span>{% if is_low %} <span class="muted">low coverage</span>{% endif %}"#,
+        source = r#"<b>{{ value }}</b> {{ label }}, {{ month }}{% if is_low %}, low coverage{% endif %}"#,
         ext = "html"
     )]
     struct Answer {
         value: Html,
         label: String,
-        month: String,
+        month: Html,
         is_low: bool,
     }
     let document = format!("bigbrotr.stats.{}/1", item.question.replace('-', "_"));
@@ -161,7 +177,7 @@ fn answer(item: &IndexItem, now: &Now) -> Html {
     Html::of(&Answer {
         value: number(now.unit, now.value.0),
         label,
-        month: month_said(now.start.get(..7).unwrap_or(&now.start)),
+        month: fmt::said(&month_said(now.start.get(..7).unwrap_or(&now.start))),
         is_low: now.low_coverage == Some(true),
     })
 }
@@ -251,9 +267,7 @@ fn page(context: &Context, base: Page, doc: &StatsIndexDoc, why: &[(String, Stri
         let at = with_line
             .iter()
             .position(|(of, ..)| of.question == item.question);
-        at.and_then(|at| lines.lines.get(at))
-            .cloned()
-            .unwrap_or_default()
+        at.and_then(|at| lines.lines.get(at)).cloned()
     };
 
     let row = |item: &IndexItem| {
@@ -315,7 +329,7 @@ fn page(context: &Context, base: Page, doc: &StatsIndexDoc, why: &[(String, Stri
                 href: Some(context.to(path, rest)?),
                 now: Html::default(),
                 why: None,
-                line: Html::default(),
+                line: None,
                 change: Html::default(),
                 complete: None,
             })

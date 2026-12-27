@@ -20,6 +20,7 @@ use crate::web::fmt;
 use crate::web::head::{Context, Visit};
 use crate::web::home::{all, month_before};
 use crate::web::html::Html;
+use crate::web::state;
 
 const HOW: [&str; 4] = [
     "After each closed day this installation writes its headline numbers into a log, which is never counted again. So a \
@@ -76,19 +77,26 @@ struct Shown {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="scroll-x" tabindex="0" role="region" aria-label="The headline numbers of each month"><table class="tbl dense"><thead><tr><th>Number</th><th>By month</th>{% for month in months %}<th class="num">{{ month }}</th>{% endfor %}</tr></thead><tbody>
+    source = r#"<div class="scroll-x" tabindex="0" role="region" aria-label="The headline numbers of each month"><table class="tbl dense hl"><thead><tr><th>Number</th><th>By month</th>{% for month in months %}<th class="num">{{ month }}</th>{% endfor %}</tr></thead><tbody>
 {%- for row in rows -%}
-<tr><td class="wrap">{{ row.words }}</td><td>{{ row.line }}</td>
+<tr><td class="w">{{ row.words }}</td>
+{%- if row.cells.iter().all(Option::is_none) -%}
+<td class="w" colspan="{{ row.cells.len() + 1 }}">{{ silent }}</td>
+{%- else -%}
+<td class="spark">{{ row.line }}</td>
 {%- for cell in row.cells -%}
-<td class="num">{% if let Some(m) = cell %}{% if let Some(href) = m.href %}<a href="{{ href }}">{{ m.last.value }}</a>{% else %}{{ m.last.value }}{% endif %}<span class="cap">{{ m.last.day }}{% if m.is_low %}, low coverage{% endif %}</span>{% if let Some(first) = m.first %}<span class="cap">first {{ first.value }}, {{ first.day }}{% if m.is_low %}, low coverage{% endif %}</span>{% endif %}{% endif %}</td>
+<td class="num">{% if let Some(m) = cell %}{% if let Some(href) = m.href %}<a href="{{ href }}">{{ m.last.value }}</a>{% else %}{{ m.last.value }}{% endif %}<span class="under">{% if m.first.is_none() %}first and last, {% endif %}{{ m.last.day }}</span>{% if m.is_low %}<span class="under">low coverage</span>{% endif %}{% if let Some(first) = m.first %}<span class="under">first {{ first.value }}, {{ first.day }}</span>{% if m.is_low %}<span class="under">low coverage</span>{% endif %}{% endif %}{% else %}{{ silent }}{% endif %}</td>
 {%- endfor -%}
+{%- endif -%}
 </tr>
 {%- endfor -%}
 </tbody></table></div>"#,
     ext = "html"
 )]
 struct Numbers {
-    months: Vec<String>,
+    months: Vec<Html>,
+    /// In place of a month that the log does not have.
+    silent: Html,
     rows: Vec<Row>,
 }
 
@@ -262,8 +270,12 @@ impl Summary {
         let table = Numbers {
             months: months
                 .iter()
-                .map(|month| super::own::month_of(*month))
+                .map(|month| {
+                    let (year, month, _) = fmt::civil(*month);
+                    fmt::said(&fmt::month_said(year, month))
+                })
                 .collect(),
+            silent: state::unknown("not in the log"),
             rows: rows.collect(),
         };
         (Html::of(&table), Some(lines.numbers))

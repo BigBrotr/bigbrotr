@@ -265,7 +265,10 @@ impl OnRelays {
             period: Period::Month,
             what: "Events on one relay",
             unit: "% on one relay",
-            span: self.own.span(&doc.range, Period::Month),
+            span: match self.ask.count_by {
+                CountBy::SeenAtAnyTime => self.own.span(&doc.range, Period::Month),
+                _ => self.own.span_of_ended(&doc.range, &doc.citation.cut.as_of),
+            },
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
@@ -361,6 +364,7 @@ impl OnRelays {
             x: Axis::Buckets {
                 names: names.collect(),
                 log: false,
+                marks: Vec::new(),
             },
             period: "Relays that had the event",
             unit: "events",
@@ -424,9 +428,9 @@ impl OnRelays {
         const HEADS: [Head; 6] = [
             Head::Words("Kind"),
             Head::Number("Events"),
-            Head::Number("On one"),
-            Head::Number("Median"),
-            Head::Number("90 %"),
+            Head::Number("On one relay"),
+            Head::Number("Relays, median"),
+            Head::Number("Relays, 90 %"),
             Head::Number("Relays covered"),
         ];
         let block = |html| Block {
@@ -511,7 +515,7 @@ impl OnRelays {
         // the views have the newest numbers alone
         let sql = self.ask.as_of.is_none().then(|| {
             format!(
-                "SELECT month, kind, sumIf(events, relays = 1) AS one_relay, sum(events) AS events\nFROM {view}\nWHERE {count_by}kind IN ({kinds}) AND month >= '{}' AND month <= '{}'\nGROUP BY month, kind\nORDER BY month, kind",
+                "SELECT month, kind, sumIf(events, relays = 1) AS one_relay, sum(events) AS on_any\nFROM {view}\nWHERE {count_by}kind IN ({kinds}) AND month >= '{}' AND month <= '{}'\nGROUP BY month, kind\nORDER BY month, kind",
                 fmt::day(from),
                 fmt::day(to)
             )

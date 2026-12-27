@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.events/1",
-  "meaning": "Published events by kind, NIP or family, or all together, and by the day or month of their created_at, among the events that this installation stored.",
+  "meaning": "Published events by kind, NIP or family, or all together, and by the day or month that their author wrote in them (created_at), among the events that this installation stored.",
   "params": {
     "by": "kind",
     "period": "day"

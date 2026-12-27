@@ -20,7 +20,12 @@ pub enum Axis {
     /// UTC months, from a year and a month from 1 to 12.
     Months { year: i64, month: i64 },
     /// Named buckets, in order. `log`: each is a multiple of the one before, and the chart says "log scale".
-    Buckets { names: Vec<String>, log: bool },
+    /// `marks`: a bucket and the words over it, as "half by here".
+    Buckets {
+        names: Vec<String>,
+        log: bool,
+        marks: Vec<(usize, &'static str)>,
+    },
 }
 
 /// A tick: its place, its label, a second line, and whether it is the last period.
@@ -109,6 +114,19 @@ impl Axis {
             Axis::Months { year, month } => fmt::month_said(*year, month.saturating_add(step)),
             Axis::Buckets { .. } => self.key(k),
         }
+    }
+
+    /// The words over some of its buckets.
+    pub(super) fn marks(&self) -> &[(usize, &'static str)] {
+        match self {
+            Axis::Buckets { marks, .. } => marks,
+            _ => &[],
+        }
+    }
+
+    /// Its last period is the newest one. The last bucket is only the largest of them.
+    pub(super) fn has_newest(&self) -> bool {
+        !matches!(self, Axis::Buckets { .. })
     }
 
     /// The word between a value and the short name of its period: "0.98 at 14:00", "7,900 on 9 Dec".

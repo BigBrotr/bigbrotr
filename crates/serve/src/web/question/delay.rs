@@ -253,10 +253,20 @@ impl Delays {
         if steps.is_empty() {
             return None;
         }
+        let at = |of: Option<DelayBounds>, words| {
+            let place = steps.iter().position(|step| Some(*step) == of)?;
+            Some((place, words))
+        };
+        let marks = [
+            at(first.p50_s, "half by here"),
+            at(first.p95_s, "95 % by here"),
+        ];
+        let marks = marks.into_iter().flatten().collect();
         let plot = Plot {
             x: Axis::Buckets {
                 names: steps.iter().copied().map(step).collect(),
                 log: true,
+                marks,
             },
             period: "Time after the date of the event",
             unit: "events",
@@ -297,14 +307,14 @@ impl Delays {
 
     /// Each month of the request, the oldest first, and the way to its histogram.
     fn months(&self, doc: &StatsDelayDoc) -> Option<Block> {
-        const HEADS: [Head; 6] = [
-            Head::Words("Month"),
-            Head::Words("Kind"),
-            Head::Number("Events"),
-            Head::Number("Arrived live"),
-            Head::Number("Half of them"),
-            Head::Number("95 % of them"),
-        ];
+        // one kind stands in the row over the chart
+        let is_one = self.ask.kinds.len() == 1;
+        let kind = |kind: u16| (!is_one).then(|| Cell::name(&kind_said(kind), None));
+        let heads: Vec<Head> = [Head::Words("Month")]
+            .into_iter()
+            .chain((!is_one).then_some(Head::Words("Kind")))
+            .chain(["Events", "Arrived live", "Half of them", "95 % of them"].map(Head::Number))
+            .collect();
         let to = |month: &str| {
             let href = self
                 .own
@@ -316,27 +326,21 @@ impl Delays {
             .iter()
             .flatten()
             .map(|item| {
-                let cells = vec![
-                    to(&item.month),
-                    Cell::name(&kind_said(item.kind), None),
-                    fmt::number(item.events).into(),
-                    fmt::number(item.events_live).into(),
-                    under(item.p50_s).into(),
-                    under(item.p95_s).into(),
+                let numbers = [
+                    fmt::number(item.events),
+                    fmt::number(item.events_live),
+                    under(item.p50_s),
+                    under(item.p95_s),
                 ];
-                (&*item.month, item.kind, cells)
+                let cells = [to(&item.month)].into_iter().chain(kind(item.kind));
+                let cells = cells.chain(numbers.map(Cell::from));
+                (&*item.month, item.kind, cells.collect())
             })
             .collect();
         rows.extend(doc.not_recorded.iter().map(|month| {
-            let none = || Cell::from(Html::default());
-            let cells = vec![
-                Cell::name(month, None),
-                state::unknown("not recorded").into(),
-                none(),
-                none(),
-                none(),
-                none(),
-            ];
+            let words = state::unknown("not recorded").into();
+            let mut cells = vec![Cell::name(month, None), words];
+            cells.resize_with(heads.len(), || Cell::from(Html::default()));
             (&**month, 0, cells)
         }));
         if rows.is_empty() {
@@ -345,7 +349,7 @@ impl Delays {
         rows.sort_by_key(|(month, kind, _)| (*month, *kind));
         let table = Table {
             what: "The delay of each month",
-            heads: &HEADS,
+            heads: &heads,
             rows: rows.into_iter().map(|(_, _, cells)| cells).collect(),
         };
         Some(Block {
@@ -379,7 +383,8 @@ impl Delays {
             Ok(doc) => doc,
             Err(e) => return Some(block(failed("Each kind", e))),
         };
-        let mut items: Vec<&Delay> = doc.items.as_ref()?.iter().collect();
+        let items = doc.items.as_ref()?.iter();
+        let mut items: Vec<&Delay> = items.filter(|item| item.events_live > 0).collect();
         if items.is_empty() {
             return None;
         }

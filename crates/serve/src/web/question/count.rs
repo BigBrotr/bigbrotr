@@ -328,7 +328,10 @@ pub(super) fn of_which(own: &Own) -> Option<String> {
     };
     let families = of("family");
     let (one, many, words) = if families.is_empty() {
-        ("kind", "kinds", of("kinds"))
+        let mut kinds = of("kinds");
+        kinds.sort_by_key(|kind| kind.trim().parse::<u16>().ok());
+        kinds.dedup();
+        ("kind", "kinds", kinds)
     } else {
         ("the family", "the families", families)
     };

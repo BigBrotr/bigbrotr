@@ -1355,7 +1355,7 @@ $ curl -s http://localhost:7070/v1/stats
   "format": "bigbrotr.stats/1",
   "items": [
     { "question": "events", "theme": "size", "asks": "How many events were published?",
-      "meaning": "Published events by kind, NIP or family, or all together, and by the day or month of their created_at, among the events that this installation stored.",
+      "meaning": "Published events by kind, NIP or family, or all together, and by the day or month that their author wrote in them (created_at), among the events that this installation stored.",
       "counts": "published", "axis": "created_at", "periods": ["day", "month"],
       "params": [ { "name": "by", "default": "kind", "values": ["kind", "nip", "family", "all"] },
                   { "name": "family", "default": null, "values": null },

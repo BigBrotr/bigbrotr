@@ -40,6 +40,7 @@ fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawin
     let right = match &last {
         Some((k, _, label)) if !narrow && k + 1 == n => (width(label) + 12.0).max(112.0),
         _ if narrow => 0.0,
+        None if !plot.x.has_newest() => 0.0,
         _ => 136.0,
     };
     let left = scale.room().max(if narrow { 40.0 } else { 44.0 });
@@ -48,12 +49,15 @@ fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawin
     drawing.scale = scale.words();
     scale.grid(&mut drawing);
 
-    draw_gaps(&mut drawing, column, n, (top, scale.height));
     bars(&mut drawing, &scale, values, BAR);
+    let newest = last.as_ref().map(|(_, v, _)| *v);
     if let Some(last) = last {
         label_last(&mut drawing, &scale, top, n, narrow, last);
     }
-    label_largest(&mut drawing, &scale, &known, n);
+    // the words of a gap that find that label in their place stand in the key
+    draw_gaps(&mut drawing, column, n, (top, scale.height));
+    label_marks(&mut drawing, &scale, plot, values);
+    label_largest(&mut drawing, &scale, &known, newest, n);
     plot.x.draw(&mut drawing, n, scale.floor());
     let lit = lit(&scale, values, BAR);
     draw_hits(&mut drawing, plot, (column, n), (top, scale.floor()), lit);
@@ -104,16 +108,26 @@ pub(super) fn label_last(
     }
 }
 
-/// The largest value stands over its column, where it is not the last one too.
+/// The words of the marked buckets, over their columns.
+pub(super) fn label_marks(drawing: &mut Drawing, scale: &Scale, plot: &Plot<'_>, values: &[Value]) {
+    for (k, words) in plot.x.marks() {
+        let value = values.get(*k).and_then(Value::number).unwrap_or(0.0);
+        let label = [("word", (*words).to_owned())];
+        let x = Pc(centre(*k, values.len()));
+        drawing.beside(x, scale.y(value) - 4.0, "halo", &label);
+    }
+}
+
+/// The largest value stands over its column, where the label of the newest one does not say it.
 pub(super) fn label_largest(
     drawing: &mut Drawing,
     scale: &Scale,
     known: &[(usize, f64)],
+    newest: Option<f64>,
     n: usize,
 ) {
     let largest = known.iter().max_by(|a, b| a.1.total_cmp(&b.1));
-    let last = known.last().map(|(_, v)| *v);
-    if let Some((k, most)) = largest.filter(|(_, most)| Some(*most) != last) {
+    if let Some((k, most)) = largest.filter(|(_, most)| Some(*most) != newest) {
         let label = [("val", number(*most))];
         drawing.beside(Pc(centre(*k, n)), scale.y(*most) - 4.0, "halo", &label);
     }
@@ -194,7 +208,7 @@ pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide:
 /// The last value: "so far" or "in part" for a part of a period, its period when a gap follows it. Before a gap there is
 /// no room for "low coverage" too: the key names the hatch.
 pub(super) fn last(plot: &Plot<'_>, values: &[Value], n: usize) -> Option<Last> {
-    let (k, v) = known(values).pop()?;
+    let (k, v) = known(values).pop().filter(|_| plot.x.has_newest())?;
     let mut parts = vec![("val", number(v))];
     let value = values.get(k);
     if let Some(words) = value.and_then(Value::of_part) {

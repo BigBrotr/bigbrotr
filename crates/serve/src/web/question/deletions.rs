@@ -12,7 +12,7 @@ use super::count::{
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::table::{Cell, Head, Table};
-use super::{Asks, Block, Body, Counted, Question};
+use super::{Asks, Block, Body, Counted, Question, Recipe};
 use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
 use crate::web::blocks::{Choices, Source};
@@ -25,13 +25,12 @@ use crate::web::state;
 const DELETION: u16 = 5;
 const VANISH: u16 = 62;
 
-const HOW: [&str; 4] = [
+const HOW: [&str; 3] = [
     "A request is an event of kind 5 (deletion, NIP-09) or 62 (vanish, NIP-62), counted in the month that its author wrote in \
      it (created_at). One request can name many targets, and many requests can name one.",
     "Only the targets of the request's own author count: a request for the event of another author has no effect.",
     "A marked event stays in the record of this installation. A request asks the relays to delete, and what each relay did is \
      another question.",
-    "Every version of an event that a request marks, also one that is not the newest, is counted by SQL recipe 11.",
 ];
 
 pub(super) struct Requests {
@@ -109,7 +108,14 @@ impl Asks for Requests {
         let mut question = Question {
             answer: self.answer(doc, read.month.as_ref()),
             silent: state::word("items", &doc.missing),
-            how: HOW.map(fmt::said).into(),
+            how: HOW
+                .map(fmt::said)
+                .into_iter()
+                .chain([Html::of(&Recipe {
+                    what: "Events in the whole record that requests mark, every version of them",
+                    n: 11,
+                })])
+                .collect(),
             sources: self.sources(context, read, counted.as_of_ms()),
             parts: self.parts(doc),
             ..self.question()

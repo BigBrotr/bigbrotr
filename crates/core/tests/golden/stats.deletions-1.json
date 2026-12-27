@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.deletions/1",
-  "meaning": "Published deletion and vanish requests by month of created_at, among the events that this installation stored.",
+  "meaning": "Published deletion and vanish requests by the month that their author wrote in them (created_at), among the events that this installation stored.",
   "params": {},
   "range": {
     "since": "2026-11",

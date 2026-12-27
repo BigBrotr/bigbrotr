@@ -44,13 +44,14 @@ pub fn multiples(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> C
     let drawings: Vec<Drawing> = columns.iter().map(|c| draw(plot, c, n)).collect();
     let charts = columns.iter().zip(&drawings).enumerate();
     let charts = charts.map(|(i, ((name, values), drawing))| {
+        let newest = values.last().filter(|_| plot.x.has_newest());
         let known = values.iter().enumerate();
         let known = known.filter_map(|(k, value)| Some((k, value, value.number()?)));
         // the first one of equal values
         let largest = known.reduce(|most, next| if next.2 > most.2 { next } else { most });
         Multiple {
             name,
-            last: values.last().map(said).unwrap_or_default(),
+            last: newest.map(said).unwrap_or_default(),
             svg: drawing.svg(
                 frame,
                 &format!("{}-{i}", frame.id),

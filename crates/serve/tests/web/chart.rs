@@ -1288,16 +1288,16 @@ fn counts_start_at_zero() {
         x: Axis::Buckets {
             names: ["1 s", "2 s", "4 s", "8 s"].map(ToOwned::to_owned).into(),
             log,
+            marks: vec![(1, "half by here")],
         },
         period: "Delay",
         unit: "events",
     };
     let values = whole(&[4.0, 3.0, 2.0, 1.0]);
-    assert!(
-        columns(&frame("b"), &buckets(true), &values)
-            .as_str()
-            .contains("log scale")
-    );
+    let drawn = columns(&frame("b"), &buckets(true), &values);
+    assert!(drawn.as_str().contains("log scale"));
+    // a bucket has its words in both forms, and the last one is no newest value
+    assert_eq!(drawn.as_str().matches("half by here").count(), 2);
     assert!(
         !columns(&frame("b"), &buckets(false), &values)
             .as_str()
@@ -3401,6 +3401,7 @@ fn multiples_share_x() {
         x: Axis::Buckets {
             names: ["< 1 s", "1 s", "10 s", "1 min"].map(str::to_owned).into(),
             log: true,
+            marks: Vec::new(),
         },
         period: "Delay",
         ..months()

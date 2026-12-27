@@ -25,7 +25,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{
-    self, Citation, Complete, METHODS, MissingWord, ProblemField, QUESTIONS, Rebuilding,
+    self, Citation, Complete, Instead, METHODS, MissingWord, ProblemField, QUESTIONS, Rebuilding,
     StatsQuestion, Theme,
 };
 use bigbrotr_core::time::Date;
@@ -38,6 +38,7 @@ use super::blocks::{Choices, Field, Info, Notice, Source, Title, Tone};
 use super::chart::{Chart, Tables};
 use super::fmt::{self, DAY_MS, To};
 use super::head::{Context, Share, Visit};
+use super::home::all;
 use super::html::Html;
 use super::page::{Cited, Page, Place};
 use super::state;
@@ -47,6 +48,15 @@ use crate::http::{Pages, Problem};
 use over_time::{Earlier, OverTime};
 use own::Own;
 
+/// The recipes in the documentation of this release.
+const RECIPES: &str = concat!(
+    bigbrotr_net::site!(),
+    "/docs/",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR"),
+    "/sql-recipes"
+);
 /// The page of the catalogue of the questions.
 const INDEX: &str = "/stats";
 /// The statistics of a day have this time after it, a start value: a day that is not there before is not late.
@@ -77,6 +87,10 @@ trait Asks: Sized + Send + Sync + 'static {
     const PATH: &'static str;
     /// Its numbers, in the sentence that says why there are none: "The events by day and by month".
     const NUMBERS: &'static str;
+    /// The items that its document has at most, where the reader asks for no other number.
+    fn rows(&self) -> u16 {
+        all().limit
+    }
     type Read: Send + Sync;
 
     /// What it asks, as the list of the questions says it.
@@ -218,6 +232,13 @@ async fn answer<Q: Asks>(
     let notice = match read {
         Ok(read) => {
             let (mut question, counted) = asked.shown(&base.context, &read);
+            let next = question.next.clone();
+            if let Some(chart) = question.sources.first_mut() {
+                // the link under the chart has it already
+                let is_long = over_time::is_long(&asked.own().address);
+                let rows = asked.own().limit(asked.rows());
+                chart.rest = next.map(|next| (rows, Some(next).filter(|_| !is_long)));
+            }
             let mut here = None;
             if let Some(word) = question.silent {
                 let of = visit.query().collection().await?;
@@ -274,6 +295,17 @@ async fn answer<Q: Asks>(
 #[template(source = "{% for line in lines %}{{ line }}{% endfor %}", ext = "html")]
 struct Lines {
     lines: Vec<Html>,
+}
+
+/// The SQL recipe that counts something from the record (docs/spec/api.md#sql-recipes).
+#[derive(Template)]
+#[template(
+    source = r#"{{ what }}: <a href="{{ RECIPES }}">SQL recipe <span class="d">{{ n }}</span></a>."#,
+    ext = "html"
+)]
+struct Recipe {
+    what: &'static str,
+    n: u8,
 }
 
 /// The block of a question on the page of the methods: its parameters and its views.
@@ -380,6 +412,13 @@ fn page<Q: Asks>(
         cited = Some(Cited {
             line: counted.citation.cite.clone(),
             link: is_kept.then(|| own.to(&["tables"], &with)),
+            recipe: match of.map(doc::Question::instead) {
+                Some(Instead::Recipe(n)) if !is_kept => Some(Html::of(&Recipe {
+                    what: "The numbers of an earlier day, from the record",
+                    n,
+                })),
+                _ => None,
+            },
         });
     }
     if let Some(of) = of

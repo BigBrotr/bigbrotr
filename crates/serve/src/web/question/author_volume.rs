@@ -215,7 +215,7 @@ impl Volume {
             period: Period::Month,
             what: "Keys that signed an event of the kind",
             unit: "keys",
-            span: self.own.span(&doc.range, Period::Month),
+            span: self.own.span_of_ended(&doc.range, &doc.citation.cut.as_of),
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
@@ -293,14 +293,18 @@ impl Volume {
 
     /// Each kind, NIP or family of the month, the one with the most events first.
     fn parts(&self, context: &Context, of: &OfMonth) -> Option<Block> {
-        const HEADS: [Head; 7] = [
-            Head::Words("Of"),
+        let heads = [
+            Head::Words(match self.ask.groups.by {
+                By::Nip => "Defined by",
+                By::Family => "Family of kinds",
+                _ => "Kind",
+            }),
             Head::Number("Keys"),
             Head::Number("Their events"),
             Head::Number("Keys in no other"),
-            Head::Number("Events of the top 10"),
-            Head::Number("Top 100"),
-            Head::Number("Top 1,000"),
+            Head::Number("Events of the 10 most active"),
+            Head::Number("Of the 100"),
+            Head::Number("Of the 1,000"),
         ];
         let own = &self.own;
         let head = format!(
@@ -333,7 +337,8 @@ impl Volume {
                     )
                 }
                 (None, None, Some(Some(nip))) => Cell::name(&format!("NIP-{nip}"), None),
-                (None, None, _) => Cell::name("defined by no NIP", None),
+                (None, None, Some(None)) => Cell::name("no NIP", None),
+                (None, None, None) => Cell::name("every kind", None),
             };
             let numbers = [
                 fmt::number(n.authors),
@@ -347,7 +352,7 @@ impl Volume {
         };
         let table = Table {
             what: "The keys and the events of each kind, NIP or family",
-            heads: &HEADS,
+            heads: &heads,
             rows: items.iter().take(ROWS).map(row).collect(),
         };
         let here = self.ask.groups.by;

@@ -98,6 +98,14 @@ impl Own {
         fields
     }
 
+    /// As `span`, for a table that has a month after its end alone: nothing is known of one that runs.
+    pub(super) fn span_of_ended(&self, range: &AnswerRange, as_of: &str) -> (i64, i64) {
+        let (from, to) = self.span(range, Period::Month);
+        let last = last_month(as_of).and_then(|month| Date::parse_day(&format!("{month}-01")));
+        let end = last.map(|first| month_before(first.days(), -1) - 1);
+        (from, end.map_or(to, |end| to.min(end)))
+    }
+
     /// The day on which the numbers end at the latest: that of `as_of`, or yesterday.
     fn newest(&self) -> i64 {
         let as_of = self.given("as_of").and_then(Date::parse_day);
