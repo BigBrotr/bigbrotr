@@ -14,7 +14,7 @@ use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, RelayAsk,
     RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Sort, SpotCheckSort, SpotChecksAsk,
-    SummaryAsk, When,
+    SummaryAsk, When, Zapped, ZapsAsk,
 };
 use bigbrotr_query::{
     Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Newest, Publication, Query, RankAsk,
@@ -544,6 +544,12 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
             })
             .await
         }
+        Ask::Zaps(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::zaps(&core, ask, after, budget).await
+            })
+            .await
+        }
         Ask::Relay(ask) => {
             let doc = stats::relay(&core, ask, budget).await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
@@ -626,6 +632,7 @@ enum Ask<'a> {
     NoHolderLeft(NoHolderLeftAsk, &'a Page),
     SelectiveAbsence(SelectiveAbsenceAsk, &'a Page),
     RelayReach(RelayReachAsk, &'a Page),
+    Zaps(ZapsAsk, &'a Page),
     Relay(RelayAsk),
 }
 
@@ -927,6 +934,27 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 as_of,
             };
             Ask::RelayReach(ask, page)
+        }
+        StatsCmd::Zaps {
+            target_type,
+            target,
+            page,
+            ..
+        } => {
+            let target = target.as_deref().map(|text| Zapped::parse(text.trim()));
+            let ask = ZapsAsk {
+                range,
+                target_type: target_type.map(Into::into),
+                target: target.transpose().map_err(|why| {
+                    Failure::usage(
+                        "the target is not valid".into(),
+                        why,
+                        vec!["write a key as hex, npub1… or nprofile1…, an event as hex, note1… or nevent1…".into()],
+                    )
+                })?,
+                as_of,
+            };
+            Ask::Zaps(ask, page)
         }
         StatsCmd::Relay { url, .. } => {
             let url = relay_named(url)?;

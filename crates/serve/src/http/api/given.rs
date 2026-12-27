@@ -6,7 +6,8 @@ use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
     AUTHOR_SHARE, Asks, By, CheckType, Compare, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED,
     GroupBy, Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Only, Period, PresenceWord,
-    REACH_DAYS, RELAY_SHARE, Reference, RelayScope, RelayState, RelaysBy, Written, words,
+    REACH_DAYS, RELAY_SHARE, Reference, RelayScope, RelayState, RelaysBy, Written, ZapTarget,
+    words,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
@@ -120,6 +121,14 @@ sets! {
             author counts once.", one_of(words::<Reference>())),
         query("only", "Only", "`stored`: the events of this record alone. Without it: also those of which only the \
             references are here.", one_of(words::<Only>())),
+    ];
+    /// Whose receipts an item has.
+    ZappedOnes = [
+        query("target_type", "Target type", "One item a month for each target of this type: `p` the receivers, `e` the \
+            zapped events, `P` the stated senders. With neither this nor `target`: one item a month, of every receipt.",
+            one_of(words::<ZapTarget>())),
+        query("target", "Target", "One key or one event: 64 hex characters, `npub1…`, `nprofile1…`, `note1…` or `nevent1…`.",
+            text()),
     ];
     /// Which relays, for a list and for a count.
     Matching = [
