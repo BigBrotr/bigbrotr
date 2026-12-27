@@ -35,6 +35,11 @@ pub(super) const TABLES: Tables = Tables {
 const VIEW: &str = "bb.selective_absence";
 const AUTHORS: &str = "bb.selective_absence_author";
 
+/// The cells `a` but those of an author whom a person removed by name: the table holds them until it is built again, and no
+/// answer gives them from the start of the removal on (docs/spec/data.md#stays-removed).
+const NOT_REMOVED: &str = "concat('\"', lower(hex(a.author)), '\"') NOT IN \
+                           (SELECT arg FROM bigbrotr.prune_log WHERE what = 'author')";
+
 /// The cells of a page at most, 330 bytes each as JSON (a start value): a page ends before the item whose cells do not
 /// fit, and an item with more is a page of its own, with the cells of the most missing events.
 const CELLS: u64 = 1_000;
@@ -242,7 +247,7 @@ async fn expected(r: Reads<'_>, frame: &Frame<3>, of: &str) -> Result<Vec<Expect
         .await
 }
 
-/// The condition of the cells of `items` that pass the thresholds of `ask`; `None` when no item can have one, as its own
+/// The condition of the cells `a` of `items` that pass the thresholds of `ask`; `None` when no item can have one, as its own
 /// share is not below `relay_share`.
 fn passing<'a>(
     ask: &SelectiveAbsenceAsk,
@@ -255,7 +260,7 @@ fn passing<'a>(
         .collect();
     (!of.is_empty()).then(|| {
         format!(
-            "(month, relay, kind) IN ({}) AND (refused_or_never + removed) / expected >= {}",
+            "(month, relay, kind) IN ({}) AND (refused_or_never + removed) / expected >= {} AND {NOT_REMOVED}",
             of.join(", "),
             ask.author_share
         )
@@ -272,7 +277,7 @@ async fn standing_out(
         return Ok(HashMap::new());
     };
     let sql = format!(
-        "SELECT month, relay, kind, count() FROM bigbrotr.selective_absence_author WHERE {passing} \
+        "SELECT month, relay, kind, count() FROM bigbrotr.selective_absence_author AS a WHERE {passing} \
          GROUP BY month, relay, kind"
     );
     let rows: Vec<(u32, u32, u16, u64)> = r.rows("authors that stand out", &sql, &[]).await?;

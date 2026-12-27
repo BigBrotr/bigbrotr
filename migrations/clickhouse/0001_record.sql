@@ -3289,7 +3289,9 @@ SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
 FROM bigbrotr.selective_absence_author AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.selective_absence_author GROUP BY month)
-COMMENT 'The same per author, for the authors with 20 expected events or more on 5 days or more. A cell stands out when its share is high while the one of bb.selective_absence for the relay and kind is low.';
+  -- the table holds the cells of an author whom prune --author removed until it is built again
+  AND concat('"', lower(hex(t.author)), '"') NOT IN (SELECT arg FROM bigbrotr.prune_log WHERE what = 'author')
+COMMENT 'The same per author, for the authors with 20 expected events or more on 5 days or more, without those that prune --author removed. A cell stands out when its share is high while the one of bb.selective_absence for the relay and kind is low.';
 
 -- v0.10: the graph.
 
