@@ -90,7 +90,7 @@ pub struct Facts {
     /// The bind folders that another uid owns, as findings of `doctor`: the app reads the install folder.
     pub folders: Vec<doctor::WrongFolder>,
     /// The version of the Compose plugin of the host, for `doctor`; `None`: the app does not know it.
-    pub compose: Option<String>,
+    pub compose: Option<Box<str>>,
     /// `None` or empty: no target, a setup gap (docs/spec/deploy.md#backup). Compose gives an empty variable for a
     /// line that `.env` does not have.
     pub backup_url: Option<String>,
