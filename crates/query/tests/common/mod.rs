@@ -327,7 +327,7 @@ pub(crate) fn rows(reads: &[Read]) -> u64 {
 }
 
 /// The reads of the requests that come after this value was made, from `system.query_log`.
-pub(crate) struct Reads(String);
+pub(crate) struct Reads(pub(crate) String);
 
 impl Reads {
     pub(crate) async fn from_now(db: &TempDb) -> Reads {

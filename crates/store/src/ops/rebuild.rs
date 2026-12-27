@@ -25,7 +25,8 @@ const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
 /// How often `bodies_landed` reads the open epoch numbers: an epoch of collect is acknowledged about 2 s after its seal.
 const OPEN_POLL: Duration = Duration::from_millis(200);
 /// Every `TRUNCATE` of a rebuild passes the engine's drop limits (docs/spec/data.md#drop-limits).
-const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
+pub(super) const NO_DROP_LIMIT: &str =
+    "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 
 /// The rows of a locator that `events` gives (docs/spec/data.md#locators).
 pub(super) struct Rows {

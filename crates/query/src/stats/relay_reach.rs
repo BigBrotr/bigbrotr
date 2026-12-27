@@ -331,9 +331,9 @@ pub(super) async fn of_relay(
     Ok(item.ok_or(MissingWord::NotMeasured))
 }
 
-/// The reach of every relay that has a share in the window of a request with no parameter, by its registry number, as the
-/// relay list shows it, or why no relay has one.
-pub(crate) async fn reach(
+/// The reach of every relay that has a share in the window of a request with no parameter, by its registry number, with
+/// its place in its network, or why no relay has one.
+pub(super) async fn reach(
     q: &Query,
     rest: Rest,
 ) -> Result<Result<HashMap<u32, Reach>, MissingWord>, ReadError> {
@@ -343,19 +343,28 @@ pub(crate) async fn reach(
         Err(word) => return Ok(Err(word)),
     };
     let sql = format!(
-        "SELECT canonical, up, down, unknown FROM {} WHERE n >= {MIN_CHECKS}",
+        "SELECT w.canonical AS id, w.up AS reachable, w.down AS not_reachable, w.unknown AS not_judged, \
+                rank() OVER (PARTITION BY u.network ORDER BY w.up / (w.up + w.down) DESC) AS place, \
+                count() OVER (PARTITION BY u.network) AS places \
+         FROM {} AS w INNER JOIN (SELECT id, argMax(network, discovered_at) AS network FROM bigbrotr.relays GROUP BY id) AS u \
+           ON u.id = w.canonical WHERE w.n >= {MIN_CHECKS} AND w.up + w.down > 0",
         seconds(days, "")
     );
-    let rows: Vec<(u32, u64, u64, u64)> = r.rows("reach of every relay", &sql, &[]).await?;
-    let of = rows.into_iter().filter_map(|(relay, up, down, unknown_s)| {
-        let measured_s = up.checked_add(down)?;
-        let reach = Reach {
-            reachable_share: share(up, measured_s)?,
-            measured_s,
-            unknown_s,
-        };
-        Some((relay, reach))
-    });
+    let rows: Vec<(u32, u64, u64, u64, u64, u64)> =
+        r.rows("reach of every relay", &sql, &[]).await?;
+    let of = rows
+        .into_iter()
+        .filter_map(|(relay, up, down, unknown_s, place, places)| {
+            let measured_s = up.checked_add(down)?;
+            let reach = Reach {
+                reachable_share: share(up, measured_s)?,
+                measured_s,
+                unknown_s,
+                place,
+                places,
+            };
+            Some((relay, reach))
+        });
     Ok(Ok(of.collect()))
 }
 
