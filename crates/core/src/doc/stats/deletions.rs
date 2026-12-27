@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Against, CompareParams, DeletionsMeaning, MonthCoverage};
-use crate::doc::{Citation, Complete, Missing, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, Missing, StatsPage};
 
 use crate::doc::page::costed;
 format_word!(DeletionsFormat, "bigbrotr.stats.deletions/1");
@@ -18,6 +18,7 @@ pub struct DeletionsDoc {
     pub meaning: DeletionsMeaning,
     /// `{}` without `compare`.
     pub params: CompareParams,
+    pub range: AnswerRange,
     // docs/spec/api.md#cut.
     /// Null with `not_kept_per_insert_day` for a day that has no count of its own, because the job closed it together
     /// with a later one, or one from before a raise of the requests; with `not_yet` until the first count after the raise.

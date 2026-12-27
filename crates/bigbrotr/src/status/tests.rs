@@ -234,6 +234,7 @@ pub(crate) const PIPE: Style = Style {
     color: false,
     quiet: false,
     detail: true,
+    cite: false,
     width: 80,
 };
 pub(crate) const TTY: Style = Style {
@@ -241,6 +242,7 @@ pub(crate) const TTY: Style = Style {
     color: false,
     quiet: false,
     detail: true,
+    cite: false,
     width: 80,
 };
 

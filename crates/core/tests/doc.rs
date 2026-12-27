@@ -546,6 +546,9 @@ fn v04_names_of_the_vocabulary() {
     }
 }
 
+/// The questions whose items have no period.
+const NO_RANGE: [&str; 2] = ["cited", "relay_reach"];
+
 /// Property: every statistics document has its keys in the one order of docs/spec/api.md#res-stats: `meaning` and
 /// `params` after `format`, the fields of the question before its `items`, `kept` on the questions that read a table of
 /// the monthly job and on no other, no `as_of_ms`. Source of truth: the order and the fields of each question, written here by hand from
@@ -596,6 +599,7 @@ fn statistics_keys_in_order() {
         };
         questions += 1;
         let mut want = vec!["format", "meaning", "params"];
+        want.extend((!NO_RANGE.contains(&question)).then_some("range"));
         want.extend(fields.get(question).copied().unwrap_or_default());
         if question != "relay" {
             want.push("items");
@@ -2592,12 +2596,10 @@ fn cite_format() {
     assert_ne!(want, line);
     assert_eq!(removed.cite(&replication), want);
 
-    // The citations that the screens of `stats events` and `stats replication` end with, in lines of a terminal.
-    let printed = ["stats/events", "stats/replication"].map(|screen| {
-        let text = screen_text(screen);
-        let (_, cite) = text.split_once("\ncite\n").unwrap();
-        cite.lines().collect::<Vec<&str>>().join(" ")
-    });
+    // The citation that the screen of `stats events --cite` ends with, in lines of a terminal.
+    let screen = screen_text("stats/events-cite");
+    let (_, printed) = screen.split_once("\ncite\n").unwrap();
+    let printed = printed.lines().collect::<Vec<&str>>().join(" ");
     let events = Cited {
         question: Question::Events,
         filter: "2026-11-28..2026-11-30, kinds 1",
@@ -2608,7 +2610,7 @@ fn cite_format() {
             collected: 1482,
         },
     };
-    assert_eq!(printed, [cut.cite(&events), cut.cite(&replication)]);
+    assert_eq!(printed, cut.cite(&events));
 
     // A question that keeps only its last state gets 422 for `as_of`, so its command has none.
     for question in [
@@ -5100,6 +5102,9 @@ fn v08_keys_of_api_md() {
     for doc in DOCUMENTS.iter().filter(|d| d.name.starts_with("stats.")) {
         let word = doc.name["stats.".len()..].replace('_', "-");
         let keys = keys_in_order(&golden(doc.name));
+        let has_range = !NO_RANGE.contains(&&doc.name["stats.".len()..]);
+        let before = before.iter().filter(|k| has_range || *k != "range");
+        let before: Vec<String> = before.cloned().collect();
         let fields: Vec<String> = keys[before.len()..]
             .iter()
             .take_while(|k| !after.contains(k))
@@ -5788,6 +5793,7 @@ mod problem {
             "rank-unavailable" => &["state", "last", "retry_after_s"],
             "busy" => &["retry_after_s"],
             "store-unavailable" => &["engine", "address"],
+            "statistics-unavailable" => &["first_count", "retry_after_s"],
             _ => &[],
         }
     }

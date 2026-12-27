@@ -84,7 +84,49 @@ async fn v010_exit_codes() {
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["type"], "/docs/problems#rank-unavailable");
         assert_eq!(doc["state"], "no_converged_run");
-        assert_eq!(doc["retry_after_s"], 300);
+        // the first ranking comes with the first counted day: a text says when, and nothing is wrong
+        let wait = doc["first_count"]["in_s"].as_u64().unwrap();
+        assert_eq!(doc["retry_after_s"], wait);
+        let said = text(&out.stderr);
+        assert!(
+            said.contains("ask again in ") && !said.contains("300 s"),
+            "{said}"
+        );
+        let out = bigbrotr(args, &env, "");
+        assert_eq!((out.status.code(), &*text(&out.stdout)), (Some(0), ""));
+        let said = text(&out.stderr);
+        assert!(said.starts_with("The first ranking"), "{said}");
+    }
+    // every read of a pipe says when; with `-q` nothing could say it, so a question without its answer is no success
+    for args in [
+        &["stats"][..],
+        &["stats", "events"],
+        &["coverage", "--by", "month"],
+    ] {
+        let out = bigbrotr(args, &env, "");
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {said}");
+        assert_eq!(
+            said.matches("query '{}' --count --by kind").count(),
+            1,
+            "{args:?}: {said}"
+        );
+    }
+    // the command that they name runs, also on a record with no event
+    let out = bigbrotr(&["query", "{}", "--count", "--by", "kind"], &env, "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let out = bigbrotr(&["-q", "stats", "events"], &env, "");
+    assert_eq!((out.status.code(), &*text(&out.stdout)), (Some(1), ""));
+    let day = record::now_ms() / 86_400_000 - 1;
+    record::closed(&db, day.unsigned_abs()).await;
+    for args in [&["rank"][..], &from] {
+        let out = bigbrotr(&[args, &["--json"]].concat(), &env, "");
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (&doc["first_count"], &doc["retry_after_s"]),
+            (&Value::Null, &json!(300))
+        );
         assert!(text(&out.stderr).contains("ask again in 300 s"), "{doc}");
     }
     four(41).write(&db).await;

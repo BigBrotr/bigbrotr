@@ -92,15 +92,15 @@ pub async fn author_volume(
         if ask.sort == Sort::Events {
             one_period(&ask.range, Period::Month)?;
         }
-        let mut filter = Filter::default();
+        let mut filter = Filter::new(Period::Month);
         filter.range(&ask.range);
         groups.cite(&mut filter, ask.sort);
         filter.compare(ask.compare);
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
-        let asked = (filter, &ask.range);
-        let frame: Frame<2> = Frame::open(r, Question::AuthorVolume, asked, &TABLES, start).await?;
+        let frame: Frame<2> =
+            Frame::open(r, Question::AuthorVolume, filter, &TABLES, start).await?;
         let read = async |which| volumes(r, &frame, &groups, (which, ask.sort)).await;
         let mut found = read(Which::Page(frame.key, frame.limit + 1)).await?;
         let has_next = found.len() > frame.limit;
@@ -174,6 +174,7 @@ pub async fn author_volume(
                 by: groups.by,
                 compare: ask.compare,
             },
+            range: frame.range(),
             items: frame.known(q, items, ("items", &groups.asked()), &mut missing),
             coverage: coverage.months,
             missing,
