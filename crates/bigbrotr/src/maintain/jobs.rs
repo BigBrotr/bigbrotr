@@ -357,20 +357,22 @@ impl With {
         Session::open(self.job(&self.store)).await
     }
 
-    /// Writes that this maintain ended the runs of the `job` rows `rows` itself, so their starts count no more (`begin`).
-    async fn stopped(&self, rows: &[String]) {
+    /// The starts of the `job` rows `rows` count no more (`begin`): this maintain ended the runs itself, or nothing is
+    /// left of their work.
+    async fn uncount(&self, rows: &[String]) {
         let written = async {
             let session = self.session().await?;
             for name in rows {
-                if let Some(Value::Object(mut row)) = session.position(name).await? {
-                    row.remove(STARTS);
+                if let Some(Value::Object(mut row)) = session.position(name).await?
+                    && row.remove(STARTS).is_some()
+                {
                     session.set_position(name, &row.into()).await?;
                 }
             }
             Ok::<_, Error>(())
         };
         if let Err(e) = written.await {
-            tracing::warn!(error = %e, "the stop of the jobs was not written: their runs count as cut ones");
+            tracing::warn!(error = %e, "the starts of the jobs were not taken back: their runs count as cut ones");
         }
     }
 
@@ -813,10 +815,18 @@ impl Jobs {
                 Err(_) => {}
             }
         }
-        let wanted = asked.unwrap_or_else(|e| {
-            tracing::warn!(job = job.name, error = %e, "the work of a job was not read; the next check reads it");
-            false
-        });
+        let wanted = match asked {
+            Ok(true) => true,
+            Ok(false) => {
+                // A person can have done what the runs that were killed did not end.
+                self.with.uncount(&[job.row()]).await;
+                false
+            }
+            Err(e) => {
+                tracing::warn!(job = job.name, error = %e, "the work of a job was not read; the next check reads it");
+                false
+            }
+        };
         if !wanted {
             let checked = Last {
                 started_ms: unix_ms(now),
@@ -887,7 +897,7 @@ impl Jobs {
         let tries = if announced || heavy { CANCEL_TRIES } else { 0 };
         let mut cancel = tokio::spawn(async move {
             if !halted.is_empty() {
-                with.stopped(&halted).await;
+                with.uncount(&halted).await;
             }
             for _ in 0..tries {
                 let Err(e) = with.cancel().await else {
@@ -916,7 +926,7 @@ impl Jobs {
         if !halted.is_empty() {
             let with = Arc::clone(&self.with);
             self.cancel = Some(tokio::spawn(async move {
-                with.stopped(&halted).await;
+                with.uncount(&halted).await;
                 if heavy && let Err(e) = with.cancel().await {
                     tracing::warn!(error = %e, "the bulk statements were not cancelled");
                 }
@@ -1026,7 +1036,7 @@ async fn locked(
 }
 
 /// Counts a start of `job` in its `job` row, beside the last run that ended: maintain was killed in the middle of each
-/// start but this one. The row of an end has no count (`Ran::row`, `With::stopped`).
+/// start but this one. The row of an end has no count (`Ran::row`, `With::uncount`).
 async fn begin(session: &Session, job: &Job) -> Result<(), Error> {
     let name = job.row();
     let mut row = session.position(&name).await?.unwrap_or_default();

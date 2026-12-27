@@ -2,6 +2,11 @@
   "format": "bigbrotr.stats.relay/1",
   "meaning": "One relay, by the published events that this installation saw on it.",
   "params": {},
+  "range": {
+    "since": "2026-10",
+    "until": "2026-11",
+    "wider": null
+  },
   "relay": "wss://relay.example.com",
   "since": "2024-03",
   "days": [

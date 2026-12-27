@@ -18,6 +18,8 @@
 
 pub(crate) mod tor;
 
+pub(crate) use tor::silent as silent_tor;
+
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::IpAddr;

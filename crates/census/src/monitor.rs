@@ -413,15 +413,20 @@ fn read_row(read: &Read, mut r: CheckRow) -> CheckRow {
 
 /// Whether a census `read` row says that the relay answered the `REQ` (docs/spec/census.md#health-evidence,
 /// "answered"): `ok` (an `EOSE` or an `EVENT`), an `AUTH` challenge, or a `fail` whose reason is the prefix of a
-/// `CLOSED` other than `rate-limited:`. The other reasons that `read_row` writes, `rate-limited` (also a `NOTICE` of the
-/// refused class), `timeout` and `protocol`, are no answer; nor is a skipped read.
+/// `CLOSED` other than `rate-limited:` and `blocked:`. The other reasons that `read_row` writes, `rate-limited` (also a
+/// `NOTICE` of the refused class), `timeout` and `protocol`, are no answer; nor is a skipped read.
 pub fn answered(status: CheckStatus, reason: Option<CheckReason>, auth_challenge: bool) -> bool {
     match status {
         CheckStatus::Ok => true,
         _ if auth_challenge => true,
         CheckStatus::Fail => !matches!(
             reason,
-            None | Some(CheckReason::RateLimited | CheckReason::Timeout | CheckReason::Protocol)
+            None | Some(
+                CheckReason::RateLimited
+                    | CheckReason::Blocked
+                    | CheckReason::Timeout
+                    | CheckReason::Protocol
+            )
         ),
         _ => false,
     }
@@ -439,9 +444,28 @@ fn tcp(t: Tcp) -> RowTcp {
 }
 
 /// The refused-class answer of a check and the relay's own wait in it, in seconds (`net::refused`): an upgrade
-/// answer of the `open`, or a `CLOSED` or `NOTICE` of the `read`. `unix_ms`: the time against which a `Retry-After`
-/// date counts. `None`: no answer of the class.
+/// answer of the `open`, or a `CLOSED` or `NOTICE` of the `read`, `blocked:` too. `unix_ms`: the time against which a
+/// `Retry-After` date counts. `None`: no answer of the class.
 pub fn refusal(open: &Open, read: Option<&Read>, unix_ms: i64) -> Option<(Refusal, Option<u32>)> {
+    match read.map(|read| &read.end) {
+        Some(ReadEnd::Closed { message, params }) if open.failure.is_none() => refused_answer(
+            &Answer::Read {
+                message,
+                params: params.as_deref(),
+            },
+            unix_ms,
+        ),
+        _ => test_refusal(open, read, unix_ms),
+    }
+}
+
+/// As `refusal`, of a connection of an alias test: a `blocked:` there is the access answer of the path, which the test
+/// compares, and no refusal.
+pub fn test_refusal(
+    open: &Open,
+    read: Option<&Read>,
+    unix_ms: i64,
+) -> Option<(Refusal, Option<u32>)> {
     match (open.failure, read) {
         (Some(DialError::Http(status)), _) => refused_answer(
             &Answer::Upgrade {
@@ -455,7 +479,7 @@ pub fn refusal(open: &Open, read: Option<&Read>, unix_ms: i64) -> Option<(Refusa
     }
 }
 
-/// As `refusal`, of the answer to a `REQ` alone.
+/// As `test_refusal`, of the answer to a `REQ` alone.
 pub fn read_refusal(read: &Read, unix_ms: i64) -> Option<(Refusal, Option<u32>)> {
     match &read.end {
         ReadEnd::Closed { message, params } => refused_answer(
@@ -1025,9 +1049,10 @@ mod tests {
     }
 
     // Property: the `read` row of each way a read ends says "answered" exactly for the answers of the outcome table:
-    // `EOSE`, an `EVENT`, a `CLOSED` with a prefix other than `rate-limited:` (also an unknown prefix), and an `AUTH`
-    // challenge; not a `CLOSED rate-limited:`, a refused `NOTICE`, silence, a broken socket, a paused read or a read
-    // after a failed `open`. Source of truth: the outcome table of docs/spec/census.md#health-evidence ("answered").
+    // `EOSE`, an `EVENT`, a `CLOSED` with a prefix other than `rate-limited:` and `blocked:` (also an unknown prefix),
+    // and an `AUTH` challenge; not a `CLOSED` with one of the two, a refused `NOTICE`, silence, a broken socket, a
+    // paused read or a read after a failed `open`. Source of truth: the outcome table of
+    // docs/spec/census.md#health-evidence ("answered").
     #[test]
     fn answered_rows() {
         let row = |end, auth_challenge| {
@@ -1051,6 +1076,7 @@ mod tests {
             (closed("whatever: x"), false, true),
             (ReadEnd::Silent, true, true),
             (closed("rate-limited: slow"), false, false),
+            (closed("blocked: go away"), false, false),
             (ReadEnd::RefusedNotice(SLOW), false, false),
             (ReadEnd::Silent, false, false),
             (ReadEnd::Broken, false, false),

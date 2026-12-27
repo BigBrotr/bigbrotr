@@ -260,13 +260,13 @@ pub enum CheckReason {
 }
 
 impl CheckReason {
-    /// The `CLOSED` prefixes other than `rate-limited:`: the relay answered the `REQ`.
-    pub const ANSWERS: [CheckReason; 10] = [
+    /// The `CLOSED` prefixes other than `rate-limited:` and `blocked:`, which refuse the reader: the relay answered the
+    /// `REQ`.
+    pub const ANSWERS: [CheckReason; 9] = [
         CheckReason::AuthRequired,
         CheckReason::PaymentRequired,
         CheckReason::Pow,
         CheckReason::Restricted,
-        CheckReason::Blocked,
         CheckReason::Invalid,
         CheckReason::Unsupported,
         CheckReason::Duplicate,
@@ -344,7 +344,7 @@ pub struct Relay {
     pub last_answered_ms: Option<i64>,
     /// The first refused round of the current run of refusals.
     pub refused_since_ms: Option<i64>,
-    /// Every refused round of the run was a flat no on the upgrade (`Refusal::is_no`).
+    /// Every refused round of the run was a flat no (`Refusal::is_no`).
     pub refused_no_only: bool,
     /// Every refused round of the run was HTTP 403 with `cf-mitigated`.
     pub cf_mitigated: bool,
@@ -438,10 +438,12 @@ fn said(a: &Attempt) -> Option<Said> {
                 _ if read.auth_challenge => Some(Said::Answered),
                 CheckStatus::Ok => Some(Said::Answered),
                 CheckStatus::Fail => Some(match read.reason {
-                    Some(CheckReason::RateLimited) => Said::Refused {
-                        no: false,
-                        cf_mitigated: false,
-                    },
+                    Some(reason @ (CheckReason::RateLimited | CheckReason::Blocked)) => {
+                        Said::Refused {
+                            no: reason == CheckReason::Blocked,
+                            cf_mitigated: false,
+                        }
+                    }
                     Some(reason) if reason.is_answer() => Said::Answered,
                     _ => Said::Failed,
                 }),

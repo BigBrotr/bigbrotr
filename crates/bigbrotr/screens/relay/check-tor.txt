@@ -1,0 +1,21 @@
+$ bigbrotr relay check ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion
+ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion · relay 17
+           tor
+  open     ! not known: the network of this host failed: timeout · 30 s
+  read     not run: a check before it failed
+  write    not run: write_probe = false
+  nip11    ! not known: the network of this host failed · 30 s
+  http     not run: a check before it failed
+  dns      not run: it means nothing for this relay
+  ssl      not run: it means nothing for this relay
+  net      not run: it means nothing for this relay
+  geo      not run: it means nothing for this relay
+  host     ✓ 3 of 3 well-known relays and DNS answered · Tor reached no relay
+           one-off check: printed, not stored
+  class    ✗ no class:
+           ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion
+           is not reached
+           Tor reaches no relay now, so the silence of this one says nothing of
+           it; nothing was written but the counts of its connections, requests
+           and refusals
+           docker compose logs --tail 20 tor

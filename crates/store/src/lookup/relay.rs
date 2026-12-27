@@ -590,6 +590,8 @@ struct Sessions {
     /// ended well; 0 with none.
     login_ms: i64,
     gave_ms: i64,
+    /// The open sessions that the relay serves behind a login: it lets the identity key read.
+    admitted: u64,
 }
 
 impl Sessions {
@@ -612,7 +614,8 @@ impl Sessions {
                    countIf({week} AND status = 'refused') AS rate_7d, \
                    toUnixTimestamp64Milli(maxIf(assumeNotNull(ended), status = 'refused_auth')) AS login_ms, \
                    toUnixTimestamp64Milli(maxIf(assumeNotNull(ended), \
-                     status = 'ok' OR status NOT IN ('open', 'refused_auth') AND found > 0)) AS gave_ms \
+                     status = 'ok' OR status NOT IN ('open', 'refused_auth') AND found > 0)) AS gave_ms, \
+                   countIf({open} AND access = 'auth') AS admitted \
                  FROM bb.session WHERE relay_id = ?"
             ))
             .bind(relay)
@@ -647,8 +650,12 @@ impl Sessions {
     }
 
     /// When the relay last asked for a login, if it gave nothing since: no session, no `read` of the census (`read`:
-    /// the newest, and whether it asked too), and no live session that it has let open.
+    /// the newest, and whether it asked too), and no live session that it has let open. `None` too while a session
+    /// behind a login is open: the census has no key, so each of its reads is asked for one.
     fn login_ms(&self, read: Option<(i64, bool)>) -> Option<i64> {
+        if self.admitted > 0 {
+            return None;
+        }
         let (at, asked) = read.unwrap_or_default();
         let login = self.login_ms.max(if asked { at } else { 0 });
         let gave = self.gave_ms.max(if asked { 0 } else { at });

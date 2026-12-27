@@ -859,6 +859,7 @@ async fn sighting(db: &TempDb) {
         relay: db.store().relay_id(&url, "operator").await.unwrap(),
         session: SessionId(1),
         method: Method::Live,
+        access: bigbrotr_core::Access::Anon,
         raw: raw.into(),
         recv_ms: NOW,
         permit: Pool::new(1 << 20, 1 << 20, 1 << 20)

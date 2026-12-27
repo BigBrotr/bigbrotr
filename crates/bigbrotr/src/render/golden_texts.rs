@@ -225,13 +225,16 @@ fn relay_references() -> Vec<Reference> {
             &refused_relay("bot_protection"),
             relay,
         ),
+        Reference::new("relay/show-closed", show, &closed_relay(), relay),
         Reference::new(
             "relay/show-alias",
             "bigbrotr relay show wss://relay.example.com/inbox",
             &alias(),
             relay,
         ),
-        Reference::new("relay/show-login", show, &login_relay(), relay),
+        Reference::new("relay/show-login", show, &login_relay(false), relay),
+        Reference::new("relay/show-login-refused", show, &login_relay(true), relay),
+        Reference::new("relay/show-login-clock", show, &unsigned_relay(), relay),
         Reference::new("relay/show-limited", show, &limited_relay(), relay),
         Reference::new(
             "relay/show-dormant",
@@ -279,15 +282,28 @@ fn empty_page() -> RelaysDoc {
     page
 }
 
-/// A relay that asked for a login each time that it was read, and has a session open.
-fn login_relay() -> RelayShown {
+/// A relay that asked for a login each time that it was read, and has a session open; `auth`: collect answers it.
+fn login_relay(auth: bool) -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["health"] = "unknown".into();
     relay["refused"]["by"] = json!({ "login": 9, "rate": 0, "payment": 1, "blocked": 0 });
     relay["refused"]["login_ms"] = (READ_AT - 12 * MINUTE).into();
+    relay["access"] = json!({ "asks": ["auth"], "stated": [], "seen": ["auth"] });
     relay["received"] = json!({ "last_24h": 0, "total": 0, "rejected": 0,
         "announced": { "last_24h": 0, "total": 0 }, "open_sessions": 1 });
-    shown(serde_json::from_value(relay).unwrap())
+    RelayShown {
+        auth,
+        ..shown(serde_json::from_value(relay).unwrap())
+    }
+}
+
+/// `login_relay` while the clock of the host is wrong, so collect signs nothing.
+fn unsigned_relay() -> RelayShown {
+    let mut relay = login_relay(true);
+    if let Some(collect) = &mut relay.collect {
+        collect.auth_clock_off_s = Some(95);
+    }
+    relay
 }
 
 /// A relay that refuses this installation, with a failed check, an alert and the answer of its refusal.
@@ -305,12 +321,23 @@ fn refused_relay(words: &str) -> RelayShown {
         "last": "7d", "count": 3, "by": { "login": 0, "rate": 3, "payment": 0, "blocked": 0 }, "login_ms": null,
         "last_ms": READ_AT - 12 * MINUTE, "paused_until_ms": READ_AT + 48 * MINUTE,
         "since_ms": READ_AT - 160 * MINUTE, "words": words,
-        "answer": { "http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": "challenge",
+        "answer": { "blocked": false, "http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": "challenge",
                     "via": "1.1 proxy" }
     });
     relay["live"]["socket"] = "refused".into();
     relay["asked"]["refusals"] = json!({ "429": 2, "notice_slow": 1 });
     shown(serde_json::from_value(relay).unwrap())
+}
+
+/// A relay that closes each read of this installation with `blocked:`, for longer than 7 days.
+fn closed_relay() -> RelayShown {
+    let mut relay = refused_relay("refuses_daily");
+    let refused = &mut relay.relay.refused;
+    refused.since_ms = Some(READ_AT - 9 * 24 * 60 * MINUTE);
+    (refused.by.rate, refused.by.blocked) = (0, 3);
+    let answer = json!({ "blocked": true });
+    refused.answer = Some(serde_json::from_value(answer).unwrap());
+    relay
 }
 
 /// `relay` with what collect does with it now.
@@ -321,6 +348,7 @@ fn shown(relay: RelayDoc) -> RelayShown {
         relay,
         now,
         collect,
+        auth: false,
     }
 }
 
@@ -394,6 +422,7 @@ fn new_relay() -> RelayShown {
         relay: doc,
         now: None,
         collect: Some(of_status::collect_now()),
+        auth: false,
     }
 }
 
@@ -1301,7 +1330,7 @@ fn state_line_of_a_relay() {
     shown.relay.refused.words = Some(Words::Refuses);
     shown.relay.refused.since_ms = Some(1_790_899_200_000);
     shown.relay.refused.answer =
-        Some(serde_json::from_value(json!({ "http_status": 403 })).unwrap());
+        Some(serde_json::from_value(json!({ "blocked": false, "http_status": 403 })).unwrap());
     assert_eq!(
         state(&shown),
         "state       ◌ active    it refuses this installation since 2026-10-02 00:00 UTC\n                        \

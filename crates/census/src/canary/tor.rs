@@ -3,12 +3,15 @@
 //! a failure of the relay only in a round in which Tor reached another one.
 
 use super::*;
+use crate::checks::NO_ROW;
 
 /// What a round says of Tor.
 #[derive(Debug, Default)]
 pub(crate) struct Tor {
     /// Whether Tor worked at the end of the round, as far as the census knows.
     pub(crate) works: bool,
+    /// Whether Tor worked at the start of the round and reached a relay in it: the silence of another one is its own.
+    pub(crate) proved: bool,
     /// The silent relays of the round when Tor did not work at its start or at its end: their failures say nothing of
     /// them.
     pub(crate) lost: HashSet<RelayId>,
@@ -17,7 +20,7 @@ pub(crate) struct Tor {
 }
 
 /// Whether the dial that ended with `reason` may never have left Tor.
-fn silent(reason: CheckReason) -> bool {
+pub(crate) fn silent(reason: CheckReason) -> bool {
     matches!(reason, CheckReason::Timeout | CheckReason::Unreachable)
 }
 
@@ -39,7 +42,9 @@ impl Tor {
         }
         let mut registry = store.census_relays().await.map_err(Error::Store)?.relays;
         registry.retain(|r| r.network == Network::Tor);
-        let on_tor: HashSet<RelayId> = registry.iter().map(|r| r.id).collect();
+        // `NO_ROW`: a check by hand of a relay that the registry has not
+        let on_tor = registry.iter().map(|r| r.id).chain([NO_ROW]);
+        let on_tor: HashSet<RelayId> = on_tor.collect();
         let of_tor =
             |r: &&CheckRow| r.kind == CheckKind::Open && on_tor.contains(&RelayId(r.relay));
         let (mut lost, mut reached, mut asked) = (HashSet::new(), false, Vec::new());
@@ -75,6 +80,7 @@ impl Tor {
         }
         Ok(Tor {
             works: reached || (worked && lost.is_empty()),
+            proved: worked && reached,
             lost: if worked && reached {
                 HashSet::new()
             } else {

@@ -1,7 +1,7 @@
 //! One form for each value of a page (docs/spec/web.md#conventions). A function that gives `Html` writes the markup of
 //! the design system: digits in the mono face, their unit in the text face, an exact value in the title.
 
-use bigbrotr_core::is_hidden;
+use bigbrotr_core::doc::RelaySighting;
 pub(super) use bigbrotr_core::num::float;
 pub(super) use bigbrotr_core::visible_json;
 use std::cmp::Ordering;
@@ -9,8 +9,19 @@ use std::fmt::Write;
 
 use askama::Template;
 use bigbrotr_core::time::{self, DayOrMonth};
+use bigbrotr_core::{Access, is_hidden};
 
 use super::html::Html;
+
+/// How a sighting came: its method, with `auth` when the relay gave the event only after a login, as `bigbrotr event`
+/// says it.
+pub(super) fn way(seen: &RelaySighting) -> String {
+    let method = seen.method.as_str();
+    match seen.access {
+        Access::Anon => method.to_owned(),
+        Access::Auth => format!("{method} {}", Access::Auth.as_str()),
+    }
+}
 
 /// Text of a stranger (a name, a URL, a content) with each character that a reader does not see, or that turns the
 /// line around it, as a visible escape `\u{202e}`. A template still escapes the result.

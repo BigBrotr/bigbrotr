@@ -4,8 +4,8 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, QUESTIONS, Question,
-    RankEstimateDoc, Software, Sought,
+    AccessMode, EventsDoc, FirstCount, Instead, ProblemDoc, ProblemField, ProblemType, QUESTIONS,
+    Question, RankEstimateDoc, Software, Sought,
 };
 use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode, encode};
 use bigbrotr_core::time::DayOrMonth;
@@ -28,10 +28,10 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use schemars::JsonSchema;
 
 use crate::cli::read::{
-    self as args, AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, Range, RankArgs, StatsArgs,
-    StatsCmd,
+    self as args, AuthorArgs, CoverageArgs, First, KindsArgs, Periods, QueryArgs, Range, RankArgs,
+    StatsArgs, StatsCmd,
 };
-use crate::cli::{self, Class, Failure, Global, Out, relay_named};
+use crate::cli::{self, Class, Failure, Global, Out, Style, relay_named};
 use crate::config::Config;
 use crate::date::{Date, now_ms};
 use crate::login::User;
@@ -62,7 +62,7 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
     };
     let (config, derived) = crate::file_to_read(global);
     let limit = args.page.limit.unwrap_or(PAGE);
-    with_core(&config, out, async |core| {
+    let read = async |core: Query| {
         if let Some(from) = from {
             // The part of the memory that serve has for the same graph, so the two answer alike.
             let doc = estimate(&core, from, limit, derived.split.graph, out).await;
@@ -85,6 +85,9 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
             render::rank::rank,
         )
         .await
+    };
+    with_core(&config, out, async |core| {
+        or_the_first_day(out, false, read(core).await)
     })
 }
 
@@ -117,6 +120,7 @@ async fn estimate(
     let run = *runs.first().ok_or(ReadError::RankUnavailable {
         last: None,
         over: None,
+        first: None,
     })?;
     let need = run.need_bytes(1);
     if need > bound {
@@ -163,9 +167,10 @@ pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
             &args.page,
             async |after| {
                 let limit = args.page.limit.unwrap_or(PAGE);
-                core.coverage(by, &filter, limit, after, Budget::OPERATOR)
-                    .await
-                    .map_err(|e| Failure::read(&e))
+                let doc = core.coverage(by, &filter, limit, after, Budget::OPERATOR);
+                let doc = doc.await.map_err(|e| Failure::read(&e))?;
+                when_counted(out, doc.first_count.as_ref().filter(|_| after.is_none()));
+                Ok(doc)
             },
             |doc| doc.page.next.as_ref(),
             render::coverage::coverage,
@@ -242,7 +247,7 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
             let style = out.style();
             // a pipe has the number alone
             if !(out.json() || style.tty || style.quiet) {
-                for line in render::query::beside_count(&doc) {
+                for line in render::query::beside_count(&doc, style) {
                     out.line(&line);
                 }
             }
@@ -448,7 +453,7 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
         Err(failure) => return failure.print(out),
     };
     let budget = Budget::OPERATOR;
-    on_core(global, out, async |core| match &ask {
+    let read = async |core| match &ask {
         Ask::Events(ask, page) => {
             answer(out, page, is_csv, async |after| {
                 stats::events(&core, ask, after, budget).await
@@ -547,7 +552,45 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
             }
             Ok(out.document(&doc, |style| render::stats::relay(&doc, style)))
         }
+    };
+    on_core(global, out, async |core| {
+        or_the_first_day(out, is_csv, read(core).await)
     })
+}
+
+/// What `read` gives; before the first counted day the text says when that is, and nothing is wrong. A program that asked
+/// for a document gets the problem, as over HTTP.
+fn or_the_first_day(out: &Out, is_csv: bool, read: Result<u8, Failure>) -> Result<u8, Failure> {
+    let failure = match read {
+        // `-q` in a pipe has no text that could say it
+        Err(failure) if !out.json() && !is_csv && (out.style().tty || !out.style().quiet) => {
+            failure
+        }
+        read => return read,
+    };
+    let Some(first) = &failure.problem.first_count else {
+        return Err(failure);
+    };
+    let is_rank = failure.problem.is(ProblemType::RankUnavailable);
+    let text = |style: &Style| match is_rank {
+        true => render::rank::first_day(&failure.problem.detail),
+        false => render::stats::first_day(first, style),
+    };
+    if out.style().tty {
+        return Ok(out.document(first, text));
+    }
+    out.line(text(out.style()).trim_end());
+    Ok(0)
+}
+
+/// On stderr of a pipe, for a document that an installation has before its first counted day: when that day is counted.
+fn when_counted(out: &Out, first: Option<&FirstCount>) {
+    let style = out.style();
+    if let Some(first) = first
+        && !(style.tty || style.quiet || out.json())
+    {
+        out.line(render::stats::first_day(first, style).trim_end());
+    }
 }
 
 /// `stats` with no question.
@@ -555,7 +598,9 @@ fn stats_index(global: &Global, out: &Out) -> u8 {
     on_core(global, out, async |core| {
         let doc = stats::index(&core, Budget::OPERATOR).await;
         let doc = doc.map_err(|e| Failure::read(&e))?;
-        if !out.style().tty && !out.style().quiet && !out.json() {
+        when_counted(out, doc.first_count.as_ref());
+        let is_counted = doc.first_count.is_none();
+        if is_counted && !out.style().tty && !out.style().quiet && !out.json() {
             for line in render::stats::no_answer(&doc) {
                 out.line(&line);
             }
@@ -627,17 +672,23 @@ fn under(out: &Out, doc: &impl render::stats::Answer, said: &mut Vec<String>) {
 fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
     let (question, range, as_of) = cmd.asked();
     let command = format!("stats {}", question.word());
-    if let Some(range) = range {
-        range_in_order(range)?;
-    }
+    let (since, until) = range.map_or((None, None), Periods::ends);
+    let named = match since {
+        Some(First::At(since)) => Some(since),
+        _ => None,
+    };
+    let (first, last) = (named.map(DayOrMonth::first), until.map(DayOrMonth::last));
+    in_order(first, last, ["since", "until"])?;
     kept_per_insert_day(question, as_of, &command)?;
-    let (since, until) = range.map_or((None, None), ends);
     let when = |end: Option<DayOrMonth>, field: &str| {
         end.map(|end| When::of(end).map_err(|e| out_of_range(e, end.first(), field)))
             .transpose()
     };
     let range = stats::Range {
-        since: when(since, "since")?,
+        since: match (since, when(named, "since")?) {
+            (Some(First::All), _) => stats::Since::All,
+            (_, named) => named.map_or(stats::Since::Recent, stats::Since::At),
+        },
         until: when(until, "until")?,
     };
     let as_of = as_of

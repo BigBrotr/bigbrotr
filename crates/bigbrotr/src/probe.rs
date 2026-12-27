@@ -31,12 +31,15 @@ use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{CheckItem, CheckStatus, CheckType, ProblemDoc, ProblemType, RelayState};
 use bigbrotr_core::pace::{HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::permit::Pool;
+use bigbrotr_core::policy::LiveLists;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::time::created;
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_core::{Class, EventId, KindPolicy, Level, RelayId, SessionId, shell_word};
-use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop, Stored};
+use bigbrotr_core::{Access, Class, EventId, KindPolicy, RelayId, SessionId, shell_word};
+use bigbrotr_net::actor::status::ReqFilter;
+use bigbrotr_net::actor::{self, Ids, Limits, OwnFault, Report, Shared, Stop, Stored};
 use bigbrotr_net::addr::{Clock, LIVE_ONLY, Table, TokioClock};
+use bigbrotr_net::auth::Identity;
 use bigbrotr_net::dial::{DialError, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
@@ -45,18 +48,21 @@ use bigbrotr_query::{Budget, ReadError, checks_by_hand};
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, UrlRow};
 use bigbrotr_store::pg::Probe;
+use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::writer::{CheckKind, CheckRow};
 use bigbrotr_store::{Error, Store, engine_hosts};
 use schemars::JsonSchema;
 use serde::Serialize;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::census;
 use crate::cli::{Class as Exit, Failure, Global, Out, Style};
+use crate::collect::reach::offset_of;
 use crate::collect::samples;
 use crate::config::{self, MESSAGE_POOL, Relays};
 use crate::date::{unix_ms, unix_s};
-use crate::host::{Resolver, engine_addresses, no_address};
+use crate::host::{Resolver, engine_addresses, no_address, tor_proxy};
+use crate::key::identity_signer;
 use crate::login::User;
 use crate::render::checked;
 use crate::render::form::{count, counted, day, second, span, word};
@@ -145,6 +151,9 @@ pub(crate) struct CanaryDoc {
     pub(crate) answered: u32,
     /// DNS answered, or no name was asked for.
     pub(crate) dns: bool,
+    /// Tor reached a relay, this one or another. False: the silence of a relay on Tor says nothing of it. Null for a
+    /// relay that is not on Tor.
+    pub(crate) tor: Option<bool>,
 }
 
 /// One request of the probe that went out, and its answer.
@@ -152,6 +161,11 @@ pub(crate) struct CanaryDoc {
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub(crate) struct StepDoc {
     pub(crate) step: StepName,
+    /// The kinds that the request asked: a relay that refuses every kind is asked the same step again with a list. Null
+    /// for `ids`.
+    pub(crate) kinds: Option<KindsWord>,
+    /// `auth`: after the relay took the AUTH of the identity key.
+    pub(crate) access: Access,
     /// Null for `ids`, a spot check of an empty `history`: it passes or fails nothing.
     pub(crate) passed: Option<bool>,
     /// From the send of the request to the end of its answer.
@@ -192,6 +206,33 @@ pub(crate) enum StepName {
     Ids,
 }
 
+// docs/spec/collect.md#class.
+/// The kinds that a request of the probe asked. An open list.
+#[cfg_attr(test, derive(serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum KindsWord {
+    /// Every kind: the filter names none.
+    All,
+    /// The kinds that the configuration keeps.
+    Kept,
+    /// The kinds that are known.
+    Known,
+    /// The known kinds that a relay serves to anyone.
+    Public,
+}
+
+impl From<ReqFilter> for KindsWord {
+    fn from(filter: ReqFilter) -> KindsWord {
+        match filter {
+            ReqFilter::All => KindsWord::All,
+            ReqFilter::Kept => KindsWord::Kept,
+            ReqFilter::Known => KindsWord::Known,
+            ReqFilter::Public => KindsWord::Public,
+        }
+    }
+}
+
 /// How the answer to a `REQ` ended. An open list.
 #[cfg_attr(test, derive(serde::Deserialize))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -213,13 +254,15 @@ impl StepDoc {
     fn of(step: &Step) -> StepDoc {
         let word = |end| match end {
             End::Eose => EndWord::Eose,
-            End::Closed { access: true } => EndWord::AuthRequired,
-            End::Closed { access: false } => EndWord::Closed,
+            End::Closed { access: true, .. } => EndWord::AuthRequired,
+            End::Closed { access: false, .. } => EndWord::Closed,
             End::Lost => EndWord::Lost,
             End::Violation => EndWord::Violation,
         };
         let empty = StepDoc {
             step: StepName::Live,
+            kinds: None,
+            access: Access::Anon,
             passed: None,
             ms: step.ms(),
             end: None,
@@ -233,13 +276,16 @@ impl StepDoc {
             served: None,
         };
         match *step {
-            Step::Live { end, .. } => StepDoc {
+            Step::Live { asks, end, .. } => StepDoc {
+                kinds: Some(asks.filter.into()),
+                access: asks.access,
                 passed: Some(end == End::Eose),
                 end: Some(word(end)),
                 ..empty
             },
-            Step::Nip77 { done, .. } => StepDoc {
+            Step::Nip77 { asks, done, .. } => StepDoc {
                 step: StepName::Nip77,
+                kinds: Some(asks.filter.into()),
                 passed: Some(done.is_some()),
                 rounds: done.map(|d| d.rounds),
                 ids: done.map(|d| d.ids),
@@ -247,6 +293,7 @@ impl StepDoc {
                 ..empty
             },
             Step::History {
+                asks,
                 end,
                 events,
                 below,
@@ -255,6 +302,8 @@ impl StepDoc {
                 ..
             } => StepDoc {
                 step: StepName::History,
+                kinds: Some(asks.filter.into()),
+                access: asks.access,
                 passed: Some(below > 0 && above == 0),
                 end: Some(word(end)),
                 events: Some(events),
@@ -294,6 +343,12 @@ pub(crate) enum NoClass {
         refusal: Refusal,
         retry_after_s: Option<u32>,
     },
+    /// The Tor proxy of this installation does not answer.
+    Proxy,
+    /// The proxy answers and Tor reaches no relay, so the silence of this one says nothing of it.
+    Tor,
+    /// The relay asks for a login, and the clock of this host is wrong, so no `AUTH` goes out.
+    Clock,
     /// The probe measured nothing: a dial failed, or the socket closed before a step was read.
     Nothing,
     /// A refusal paused the host for collect, the census and the CLI until this time.
@@ -324,16 +379,43 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             return crate::file_error(global, &errors, "no relay is tested").print(out);
         }
     };
-    if url.network() != Network::Clearnet {
+    let tor = match tor_proxy(&config) {
+        Ok(tor) => tor,
+        Err(failure) => return failure.print(out),
+    };
+    let (why, fix) = match url.network() {
+        Network::Clearnet => (None, Vec::new()),
+        Network::Tor if tor.is_some() => (None, Vec::new()),
+        Network::Tor => (
+            Some("networks has no \"tor\", so nothing here dials it"),
+            vec!["networks = [\"clearnet\", \"tor\"] in [collect]".to_owned()],
+        ),
+        Network::I2p | Network::Loki => (Some("BigBrotr does not dial this network"), Vec::new()),
+    };
+    if let Some(why) = why {
         return Failure::new(
             Exit::Usage,
             ProblemType::NotApplicable,
             format!("{url} is a {} relay", url.network().as_str()),
-            "relay check of this build dials clearnet relays only (#756)".into(),
-            Vec::new(),
+            why.into(),
+            fix,
         )
         .print(out);
     }
+    // As collect: a relay that asks for AUTH gets the answer of the identity key.
+    let signer = match config.auth.then(|| identity_signer(crate::env)).transpose() {
+        Ok(signer) => signer.map(Arc::new),
+        Err(why) => {
+            return Failure::new(
+                Exit::Usage,
+                ProblemType::Config,
+                "auth = \"on\" needs the identity key".into(),
+                why,
+                Vec::new(),
+            )
+            .print(out);
+        }
+    };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
         Ok(ready) => ready,
         Err(code) => return code,
@@ -348,8 +430,11 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let engines = engine_addresses(&hosts, &resolver, Duration::ZERO)
             .await
             .map_err(Fail::Engine)?;
-        let guard = config.identity.guard(engines);
-        if let Err(no @ NoClass::Blocked(_)) = guarded(&url, &guard, &resolver).await {
+        let guard = config.guard(engines, tor);
+        // The proxy resolves an onion name: no lookup of it leaves this machine.
+        if url.network() == Network::Clearnet
+            && let Err(no @ NoClass::Blocked(_)) = guarded(&url, &guard, &resolver).await
+        {
             return Ok(Err((no, false)));
         }
         let budget = Coordination::connect(&pg).await.map_err(Fail::Store)?;
@@ -368,6 +453,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             url: url.clone(),
             counts: counts.as_ref().map(|row| (row.relay(), row.host())),
             write_probe: config.census.write_probe,
+            seeds: census::first_relays(config::seeds::Seeds::load().as_ref(), &config.relays),
         };
         let beside_live = counts.as_ref().is_some_and(|row| here.keeps_for_live(row));
         let engines = guard.clone();
@@ -379,6 +465,14 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let ids = step_ids(&store, relay, now, seed)
             .await
             .map_err(Fail::Store)?;
+        let policy = config.kinds.policy();
+        let kinds = store.record_kinds().await.map_err(Fail::Store)?;
+        let roles = budget.role_statuses().await.map_err(Fail::Store)?;
+        let asks = Asking {
+            policy: Arc::new(policy.clone()),
+            lists: LiveLists::of(policy, kinds),
+            auth: signer.map(|s| Identity::new(s, watch::channel(offset_of(&roles, now)).1)),
+        };
         let before = match budget.relay(&url).await.map_err(Fail::Store)? {
             RelayLookup::Row(row) => Some(row.tick),
             RelayLookup::NoRow | RelayLookup::NoRelay => None,
@@ -401,8 +495,8 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             Ok(row_of) => row_of,
             Err(no) => return Ok(Ok(without_class(&url, of, &no, counts.is_some()))),
         };
-        let (probed, sent) =
-            probe(url.clone(), guard, resolver, ids, DEADLINE, interrupted()).await;
+        let asked = (url.clone(), asks);
+        let (probed, sent) = probe(asked, guard, resolver, ids, DEADLINE, interrupted()).await;
         let at = SystemTime::now();
         if let Some(row) = row_of {
             sent.count(&budget, (row, &url), at).await;
@@ -513,6 +607,27 @@ pub(crate) fn row(p: &Probed, at: SystemTime) -> Probe {
         probed_at: Some(at),
         auth_required: Some(p.probe.auth_required),
         broad_filters_refused: broad_filters(p),
+        history_filter: Some(filter_column(p.probe.filter)),
+    }
+}
+
+/// The word of `f` in the columns `live_filter` and `history_filter`.
+pub(crate) fn filter_column(f: ReqFilter) -> relay_status::ReqFilter {
+    match f {
+        ReqFilter::Kept => relay_status::ReqFilter::Kept,
+        ReqFilter::Known => relay_status::ReqFilter::Known,
+        ReqFilter::Public => relay_status::ReqFilter::Public,
+        ReqFilter::All => relay_status::ReqFilter::All,
+    }
+}
+
+/// The filter that `history_filter` names.
+pub(crate) fn filter_of(f: relay_status::ReqFilter) -> ReqFilter {
+    match f {
+        relay_status::ReqFilter::Kept => ReqFilter::Kept,
+        relay_status::ReqFilter::Known => ReqFilter::Known,
+        relay_status::ReqFilter::Public => ReqFilter::Public,
+        relay_status::ReqFilter::All => ReqFilter::All,
     }
 }
 
@@ -565,9 +680,7 @@ async fn checks(
         .by_hand();
     let of = Installation::read(store).await.map_err(Fail::Store)?;
     let mut checks = Checks::new(&net, of, None).with_places(census::places(config));
-    let seeds = config::seeds::Seeds::load();
-    let list = census::first_relays(seeds.as_ref(), &config.relays);
-    let mut canary = Canary::new(&config.census.canary, &list, Box::new(Resolver::new));
+    let mut canary = Canary::new(&config.census.canary, &named.seeds, Box::new(Resolver::new));
     let found = checks.by_hand(store, &mut canary, named, &Wall).await;
     net.write_asks().await;
     let found = found.map_err(Fail::Census)?;
@@ -589,6 +702,12 @@ async fn checks(
     };
     let failed = |r: &&CheckRow| r.kind == CheckKind::Open && r.status != CheckStatus::Ok;
     let not_opened = found.rows.iter().find(failed).map(|open| {
+        if open.reason_text == DialError::ProxyUnreachable.to_string() {
+            return NoClass::Proxy;
+        }
+        if found.tor == Some(false) {
+            return NoClass::Tor;
+        }
         let refusal = open.http_status;
         let refusal = refusal.and_then(|s| Refusal::from_upgrade(s, open.retry_after.is_some()));
         refusal.map_or(NoClass::Nothing, |refusal| NoClass::Refused {
@@ -607,6 +726,7 @@ async fn checks(
             asked: u32::try_from(asked).unwrap_or(u32::MAX),
             answered: u32::try_from(answered).unwrap_or(u32::MAX),
             dns: found.canary.dns(),
+            tor: found.tor,
         },
         not_opened,
         relay: None,
@@ -774,11 +894,19 @@ impl Sent {
     }
 }
 
+/// What collect asks and answers, so that a probe finds what collect finds.
+pub(crate) struct Asking {
+    pub(crate) policy: Arc<KindPolicy>,
+    /// The kinds that live lists.
+    pub(crate) lists: Option<LiveLists>,
+    pub(crate) auth: Option<Identity>,
+}
+
 /// The probe of `url` by the history part of an actor of its own, with `ids` for step 4, after `guarded`. Ends with a
 /// class, or without one at a refusal, at a probe that measured nothing, after `deadline`, or when `interrupted`
 /// ends. The actor stops before it returns. Also returns what went out to the relay, as the budget counts it.
 pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
-    url: RelayUrl,
+    (url, asks): (RelayUrl, Asking),
     guard: Guard,
     resolver: R,
     ids: Vec<EventId>,
@@ -798,15 +926,15 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         limits: Limits::start(MAX_EVENT_SIZE),
         // Room for the largest set of a window (`neg::SET_MAX`): this is the one reconciliation of the process.
         lists: ListRoom::of_rest(1 << 30),
-        policy: Arc::new(KindPolicy::all(Level::Full)),
-        live_lists: None,
+        policy: asks.policy,
+        live_lists: asks.lists.map(|l| watch::channel(Arc::new(l)).1),
         fingerprints: Arc::new(|_| None),
         verify: bigbrotr_net::verify::Verify::per_core(),
         bandwidth: None,
         samples: false,
         evidence: false,
         asks: Default::default(),
-        auth: None,
+        auth: asks.auth,
     };
     let pool = Pool::new(0, HISTORY_BYTES, MESSAGE_POOL);
     pool.credit().set(HISTORY_BYTES);
@@ -841,6 +969,7 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
     while let Ok(report) = reports.try_recv() {
         note(&mut refused, report);
     }
+    let ours = handle.own_fault();
     handle.stop(Stop::Clean);
     let _ = tokio::time::timeout(STOP_WAIT, async {
         tokio::join!(handle.join(), async {
@@ -862,6 +991,11 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
         (Err(NoClass::Nothing), Some(&(refusal, retry_after_s))) => Err(NoClass::Refused {
             refusal,
             retry_after_s,
+        }),
+        (Err(NoClass::Nothing), None) => Err(match ours {
+            Some(OwnFault::Proxy) => NoClass::Proxy,
+            Some(OwnFault::Clock) => NoClass::Clock,
+            None => NoClass::Nothing,
         }),
         (ended, _) => ended,
     };
@@ -932,6 +1066,7 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             let answer = match refusal {
                 Refusal::Http(status) => format!("http {status}"),
                 Refusal::ClosedRateLimited => "CLOSED rate-limited".to_owned(),
+                Refusal::ClosedBlocked => "CLOSED blocked".to_owned(),
                 Refusal::Notice(_) => "a rate NOTICE".to_owned(),
             };
             let wait =
@@ -980,6 +1115,31 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
                 vec![format!("after {}: {again}", utc(until))],
             )
         }
+        NoClass::Proxy => Failure::new(
+            Exit::Runtime,
+            ProblemType::RelayUnreachable,
+            format!("{url} is not reached"),
+            format!("{}; {nothing}", DialError::ProxyUnreachable),
+            vec!["docker compose ps -a tor".into()],
+        ),
+        NoClass::Tor => Failure::new(
+            Exit::Runtime,
+            ProblemType::RelayUnreachable,
+            format!("{url} is not reached"),
+            format!(
+                "Tor reaches no relay now, so the silence of this one says nothing of it; {after}"
+            ),
+            vec!["docker compose logs --tail 20 tor".into()],
+        ),
+        NoClass::Clock => Failure::new(
+            Exit::Runtime,
+            ProblemType::RelayUnreachable,
+            format!("{url} asks for a login, and this installation cannot log in now"),
+            format!(
+                "the clock of this host is off by more than 60 s, so nothing is signed; {after}"
+            ),
+            vec!["date -u".into()],
+        ),
         NoClass::Nothing => Failure::new(
             Exit::Runtime,
             ProblemType::RelayUnreachable,
@@ -1125,10 +1285,12 @@ fn checked_lines(doc: &ProbeDoc, style: &Style) -> Vec<(String, Vec<String>)> {
             )
         }
     };
-    lines.push((
-        "host".to_owned(),
-        vec![format!("{} {said}", mark.show(style))],
-    ));
+    let mut host = vec![format!("{} {said}", mark.show(style))];
+    host.extend(canary.tor.map(|works| match works {
+        true => "Tor reached a relay".to_owned(),
+        false => "Tor reached no relay".to_owned(),
+    }));
+    lines.push(("host".to_owned(), host));
     lines
 }
 
@@ -1138,6 +1300,16 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
         format!("{} ms", step.ms)
     } else {
         span(step.ms)
+    };
+    let kinds = match step.kinds {
+        None | Some(KindsWord::All) => "",
+        Some(KindsWord::Kept) => ", the kept kinds",
+        Some(KindsWord::Known) => ", the known kinds",
+        Some(KindsWord::Public) => ", the public kinds",
+    };
+    let access = match step.access {
+        Access::Anon => "",
+        Access::Auth => ", after AUTH",
     };
     let ended = match step.end {
         Some(EndWord::Eose) => "EOSE",
@@ -1149,12 +1321,12 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
     let (label, asked, answer) = match step.step {
         StepName::Live => (
             "live",
-            "REQ {\"limit\":0}".to_owned(),
+            format!("REQ {{\"limit\":0}}{kinds}{access}"),
             format!("{ended} in {took}"),
         ),
         StepName::Nip77 => (
             "nip-77",
-            "NEG-OPEN last 1 h, empty set".to_owned(),
+            format!("NEG-OPEN last 1 h, empty set{kinds}"),
             match (step.rounds, step.ids) {
                 (Some(rounds), Some(ids)) => format!(
                     "{}, {} in {took}",
@@ -1176,7 +1348,7 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
             };
             (
                 "history",
-                "REQ until now\u{2212}1h limit 1".to_owned(),
+                format!("REQ until now\u{2212}1h limit 1{kinds}{access}"),
                 answer,
             )
         }
@@ -1211,14 +1383,18 @@ fn step_facts(step: &StepDoc, style: &Style) -> (&'static str, Vec<String>) {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::Arc;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
     use bigbrotr_core::refusal::{RateWord, Refusal};
+    use bigbrotr_core::sign::Signer;
     use bigbrotr_core::url::canonical;
-    use bigbrotr_core::{Class, Event, EventId, Kind, RelayId, unix_ms};
+    use bigbrotr_core::{Access, Class, Event, EventId, Kind, KindPolicy, Level, RelayId, unix_ms};
+    use bigbrotr_net::actor::status::ReqFilter;
+    use bigbrotr_net::auth::Identity;
     use bigbrotr_net::dial::{Dns, Guard, Resolve};
-    use bigbrotr_net::probe::{End, Probe, Probed, Reconciliation, Step};
+    use bigbrotr_net::probe::{End, Form, Probe, Probed, Reconciliation, Step};
     use bigbrotr_replay::fixtures::{self, synthetic_at};
     use bigbrotr_replay::{
         Class as ReplayClass, Config, Hostile, Over, Rate, Refusal as Mode, Server,
@@ -1226,16 +1402,23 @@ pub(crate) mod tests {
     use bigbrotr_store::coordination::Coordination;
     use bigbrotr_store::testkit::TempDb;
     use serde_json::{Value, json};
+    use tokio::sync::watch;
     use tokio::time::Instant;
 
     use super::{
-        CanaryDoc, Checked, DEADLINE, Host, NoClass, ProbeDoc, Sent, admitted, document, guarded,
-        probe, step_ids, without_class,
+        Asking, CanaryDoc, Checked, DEADLINE, Host, NoClass, ProbeDoc, Sent, admitted, document,
+        guarded, probe, step_ids, without_class,
     };
     use crate::cli::Style;
     use crate::collect::history::tests::sightings_by_writer;
     use crate::render::screens::{PIPE, Reference};
     use bigbrotr_core::doc::CheckItem;
+
+    /// A step that asks every kind, before any `AUTH`.
+    const OPEN: Form = Form {
+        filter: ReqFilter::All,
+        access: Access::Anon,
+    };
 
     /// Every name has `ip`: the replay relays listen on loopback, which the URL rules refuse as a literal.
     struct At(IpAddr);
@@ -1275,6 +1458,15 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// The defaults of a file with no list of kinds of the record.
+    fn asking() -> Asking {
+        Asking {
+            policy: Arc::new(KindPolicy::all(Level::Full)),
+            lists: None,
+            auth: None,
+        }
+    }
+
     /// The probe of the relay of `net` by a name that resolves to its loopback address, never interrupted.
     async fn run(net: &bigbrotr_replay::Handle, ids: Vec<EventId>) -> Result<ProbeDoc, NoClass> {
         run_until(net, ids, DEADLINE).await.0
@@ -1292,7 +1484,7 @@ pub(crate) mod tests {
             return (Err(no), 0);
         }
         let never = std::future::pending();
-        let (got, sent) = probe(url.clone(), guard, at, ids, deadline, never).await;
+        let (got, sent) = probe((url.clone(), asking()), guard, at, ids, deadline, never).await;
         let doc = got.map(|probed| document(&url, &probed, checked_as(None, None), None));
         (doc, sent.dials)
     }
@@ -1320,6 +1512,7 @@ pub(crate) mod tests {
                 color: false,
                 quiet: false,
                 detail: false,
+                cite: false,
                 width: 80,
             },
         )
@@ -1688,6 +1881,7 @@ pub(crate) mod tests {
     fn served() -> Probed {
         Probed {
             probe: Probe {
+                filter: ReqFilter::All,
                 class: Class::Nip77,
                 auth_required: false,
                 frame_limit: 125_184,
@@ -1695,10 +1889,12 @@ pub(crate) mod tests {
             },
             steps: vec![
                 Step::Live {
+                    asks: OPEN,
                     end: End::Eose,
                     ms: 212,
                 },
                 Step::Nip77 {
+                    asks: OPEN,
                     done: Some(Reconciliation {
                         rounds: 3,
                         ids: 3_912,
@@ -1707,6 +1903,7 @@ pub(crate) mod tests {
                     ms: 1_400,
                 },
                 Step::History {
+                    asks: OPEN,
                     end: End::Eose,
                     events: 1,
                     below: 1,
@@ -1722,6 +1919,7 @@ pub(crate) mod tests {
     fn flagged() -> Probed {
         Probed {
             probe: Probe {
+                filter: ReqFilter::All,
                 class: Class::Live,
                 auth_required: true,
                 frame_limit: 4_096,
@@ -1729,14 +1927,20 @@ pub(crate) mod tests {
             },
             steps: vec![
                 Step::Live {
-                    end: End::Closed { access: true },
+                    asks: OPEN,
+                    end: End::Closed {
+                        access: true,
+                        blocked: false,
+                    },
                     ms: 9_999,
                 },
                 Step::Nip77 {
+                    asks: OPEN,
                     done: None,
                     ms: 30_000,
                 },
                 Step::History {
+                    asks: OPEN,
                     end: End::Eose,
                     events: 0,
                     below: 0,
@@ -1783,6 +1987,19 @@ pub(crate) mod tests {
         {"type":"geo","status":"skip","reason":"no-database"}
     ]"#;
 
+    /// Those of a relay on Tor while Tor reaches no relay: what is not known, and what such a relay has not.
+    const SILENT_TOR: &str = r#"[
+        {"type":"open","status":"unknown","reason":"monitor","reason_text":"timeout","ms":30000},
+        {"type":"read","status":"skip","reason":"dependency"},
+        {"type":"write","status":"skip","reason":"disabled","reason_text":"write_probe = false"},
+        {"type":"nip11","status":"unknown","reason":"monitor","ms":30000},
+        {"type":"http","status":"skip","reason":"dependency"},
+        {"type":"dns","status":"skip","reason":"not-applicable"},
+        {"type":"ssl","status":"skip","reason":"not-applicable"},
+        {"type":"net","status":"skip","reason":"not-applicable"},
+        {"type":"geo","status":"skip","reason":"not-applicable"}
+    ]"#;
+
     /// Those of a relay behind a CDN that asks for a login: each of them has something to say against it.
     const HARD: &str = r#"[
         {"type":"open","status":"ok","ms":187,"family":"v6","ip":"2001:db8::45","cdn":"cloudflare",
@@ -1823,6 +2040,7 @@ pub(crate) mod tests {
                 asked: 3,
                 answered: 3,
                 dns: true,
+                tor: None,
             },
             not_opened: None,
             relay,
@@ -1831,14 +2049,15 @@ pub(crate) mod tests {
     }
 
     /// The documents of `relay check`: a relay that is down, one that serves everything, one that passes no step while
-    /// a collect uses it, and one that sends invalid events, or newer ones than asked, with the largest numbers there
-    /// are.
-    fn checks() -> [ProbeDoc; 5] {
+    /// a collect uses it, one that sends invalid events, or newer ones than asked, with the largest numbers there are,
+    /// and one on Tor while Tor reaches no relay.
+    fn checks() -> [ProbeDoc; 6] {
         // 2026-12-09 22:14:07 UTC.
         let at = UNIX_EPOCH + Duration::from_secs(1_796_854_447);
         let (url, known) = (canonical("wss://nos.lol").unwrap(), Some(RelayId(17)));
         let history = |above, created_at| Probed {
             steps: vec![Step::History {
+                asks: OPEN,
                 end: End::Eose,
                 events: u32::MAX,
                 below: 0,
@@ -1859,11 +2078,22 @@ pub(crate) mod tests {
                 asked: 3,
                 answered: 3,
                 dns: true,
+                tor: None,
             },
             relay: known,
             was: last,
         };
         let down = without_class(&url, refused, &NoClass::Nothing, true);
+        let onion =
+            canonical("ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion")
+                .unwrap();
+        let mut silent = Checked {
+            items: items(SILENT_TOR),
+            nip11_since_ms: None,
+            ..checked_as(known, last)
+        };
+        silent.canary.tor = Some(false);
+        let on_tor = without_class(&onion, silent, &NoClass::Tor, true);
         let far = canonical(&format!("wss://nos.lol/{}", "a".repeat(180))).unwrap();
         [
             document(&url, &served(), checked_as(known, last), Some(at)),
@@ -1884,6 +2114,7 @@ pub(crate) mod tests {
             ),
             document(&url, &invalid, checked_as(None, None), None),
             down,
+            on_tor,
         ]
     }
 
@@ -1895,6 +2126,7 @@ pub(crate) mod tests {
             "relay/check-largest",
             "relay/check-invalid",
             "relay/check-down",
+            "relay/check-tor",
         ];
         let screens = names.into_iter().zip(checks());
         screens
@@ -1913,7 +2145,7 @@ pub(crate) mod tests {
     // each step; with `-q` the class only. Source of truth: the "Pipe" and `-q` rows of docs/spec/cli.md#output.
     #[test]
     fn text_in_a_pipe_and_quiet() {
-        let [doc, _, _, invalid, down] = checks();
+        let [doc, _, _, invalid, down, _] = checks();
         assert_eq!(
             super::text(&doc, &PIPE),
             "wss://nos.lol\t17\tclearnet\tnip77\tanon\t125184\tserved\tnip77\twritten\n\
@@ -1963,7 +2195,7 @@ pub(crate) mod tests {
             ("/docs/problems#blocked-address".to_owned(), 2)
         );
         let (got, sent) = probe(
-            url,
+            (url, asking()),
             Guard::default(),
             At(private),
             Vec::new(),
@@ -1986,7 +2218,7 @@ pub(crate) mod tests {
         let url = canonical(&format!("ws://relay.test:{}", net.addr(0).port())).unwrap();
         let start = Instant::now();
         let (got, _) = probe(
-            url,
+            (url, asking()),
             Guard::default(),
             At(IpAddr::V4(Ipv4Addr::LOCALHOST)),
             Vec::new(),
@@ -1998,6 +2230,39 @@ pub(crate) mod tests {
         assert_eq!(no, NoClass::Interrupted);
         assert_eq!(outcome(&no), ("/docs/problems#interrupted".to_owned(), 130));
         assert!(start.elapsed() < Duration::from_secs(1) + super::STOP_WAIT);
+    }
+
+    // Property: a relay that asks for a login gives no class while the clock of this host is wrong, and the problem
+    // names the clock and not the relay. Source of truth: `AuthRead` of the replay relay;
+    // docs/spec/collect.md#own-fault.
+    #[tokio::test(start_paused = true)]
+    async fn a_wrong_clock_is_named() {
+        let hostile = Some(Hostile::AuthRead);
+        let net = relay(old(5), hostile, ReplayClass::Paged, Rate::off()).await;
+        let url = canonical(&format!("ws://relay.test:{}", net.addr(0).port())).unwrap();
+        let signer = Arc::new(Signer::from_secret([200; 32]).unwrap());
+        let asks = Asking {
+            auth: Some(Identity::new(signer, watch::channel(Some(61)).1)),
+            ..asking()
+        };
+        let (got, _) = probe(
+            (url.clone(), asks),
+            Guard::default(),
+            At(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            Vec::new(),
+            DEADLINE,
+            std::future::pending(),
+        )
+        .await;
+        let no = got.unwrap_err();
+        assert_eq!(no, NoClass::Clock);
+        let (kind, code) = outcome(&no);
+        assert_eq!(
+            (kind.as_str(), code),
+            ("/docs/problems#relay-unreachable", 1)
+        );
+        let said = super::failure(&url, &no, true).problem;
+        assert!(said.detail.contains("the clock of this host"), "{said:?}");
     }
 
     // Property: before the first dial of a command, `admitted` reads the pause of the host of the URL and the budgets of
@@ -2233,6 +2498,7 @@ pub(crate) mod tests {
         };
         for no in [
             refused,
+            NoClass::Clock,
             NoClass::Nothing,
             NoClass::Deadline,
             NoClass::Interrupted,

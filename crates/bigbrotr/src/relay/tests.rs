@@ -332,6 +332,7 @@ const PIPE: crate::cli::Style = crate::cli::Style {
     color: false,
     quiet: false,
     detail: false,
+    cite: false,
     width: 80,
 };
 const TTY: crate::cli::Style = crate::cli::Style {
@@ -339,6 +340,7 @@ const TTY: crate::cli::Style = crate::cli::Style {
     color: false,
     quiet: false,
     detail: false,
+    cite: false,
     width: 80,
 };
 
@@ -538,6 +540,7 @@ async fn text_renders_from_document() {
     );
     record::ch(&db, &nip11).await;
     let of_file = super::OfFile {
+        auth: false,
         cold_per_relay: 1,
         own_hosts: Default::default(),
         postgres_url: db.postgres_url(),
@@ -618,6 +621,7 @@ async fn show_where_no_collect_runs() {
         let core = crate::read::on(store, &db.postgres_url(), &config).await;
         let core = core.unwrap();
         let file = super::OfFile {
+            auth: false,
             cold_per_relay: 1,
             own_hosts: Default::default(),
             postgres_url: db.postgres_url(),

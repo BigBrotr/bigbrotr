@@ -400,16 +400,17 @@ async fn month_in_slices() {
         "the lists are of October and November"
     );
     let one = every_row(&rig).await;
-    let filled = async || crate::run::sent(&rig, "day_pairs", 1).await.len();
-    let before = filled().await;
+    let filled = async |table: &str| crate::run::sent(&rig, table, 1).await.len();
+    let before = [filled("day_pairs").await, filled("day_tags").await];
     // A slice of a month has 8 times fewer events than K.
     run(&rig, &TABLES, Removed::Keep, D, 1_000).await;
     let of_months: Vec<_> = MONTHLY.into_iter().chain(OF_AUTHORS).collect();
     run(&rig, &of_months, Removed::Keep, D, 8 * 1_000).await;
     assert_eq!(every_row(&rig).await, one);
-    // 5,000 events and their sightings, with at most 1,000 rows of both in a slice.
-    let slices = filled().await - before;
-    assert!(slices >= 10, "{slices} slices");
+    // 5,000 events and their sightings, with at most 1,000 rows of both in a slice, and 4,000 in one of the pairs.
+    let pairs = filled("day_pairs").await - before[0];
+    let tags = filled("day_tags").await - before[1];
+    assert!(pairs >= 3 && tags >= 10, "{pairs} and {tags} slices");
     for (table, checkpoint) in checkpoints(&rig).await {
         assert_eq!(checkpoint, format!("5 {D} 0 none ok"), "{table}");
     }
@@ -1500,10 +1501,50 @@ async fn a_failed_table_starts_again() {
     assert_eq!(pairs, declared);
 }
 
-// Property: a day that closes while a rebuild runs is counted before its next month, in every table that the rebuild
-// neither writes nor reads; the table of the rebuild ends at the day that was closed at its start. A second day waits: the
-// logs of the first one need every table at it. After the rebuild the day job brings all of them to the rows, and the logs
-// to the days, that an installation has with no rebuild. Source of truth: the same record with no rebuild.
+/// The rows of the logs that a day writes once.
+const LOGS: &str = "SELECT * FROM ( \
+      SELECT insert_day, name, toString(start), toString(value) FROM headline_log FINAL UNION ALL \
+      SELECT insert_day, 'deletion_log', toString(ids_stored), toString(ids_not_stored) FROM deletion_log FINAL) \
+    ORDER BY ALL";
+
+/// A person asks for the rebuild of `table`: the day after `D` closes after its first month, and the next one after the
+/// second. Returns the last days of the tables `watched` at each month.
+async fn two_days_beside(rig: &Rig, table: &str, watched: [&str; 3]) -> Vec<[i32; 3]> {
+    // Collect runs, and the last epoch of each lane is of the day after D.
+    rig.pg("UPDATE collect_stop SET clean = false").await;
+    rig.epoch(D + 1, 1).await;
+    let runtime = tokio::runtime::Handle::current();
+    let stood = Mutex::new(Vec::<[i32; 3]>::new());
+    let tell = |what: Said| {
+        if !matches!(what, Said::Month { .. }) {
+            return;
+        }
+        tokio::task::block_in_place(|| {
+            runtime.block_on(async {
+                let at = checkpoints(rig).await;
+                let done = |table: &str| at[table].split(' ').nth(1).unwrap().parse().unwrap();
+                let months = {
+                    let mut stood = stood.lock().unwrap();
+                    stood.push(watched.map(done));
+                    stood.len()
+                };
+                if months <= 2 {
+                    rig.epoch(D + 1 + i32::try_from(months).unwrap(), 1).await;
+                }
+            });
+        });
+    };
+    let run = rebuild::asked(rig.job(), table, &[], after(D + 2), ONE, &tell);
+    let (ended, _) = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+    assert_eq!(ended.day, D);
+    rig.pg("UPDATE collect_stop SET clean = true").await;
+    stood.into_inner().unwrap()
+}
+
+// Property: the days that close while a rebuild runs are counted before its next month, in every table that the rebuild
+// neither writes nor reads; the table of the rebuild ends at the day that was closed at its start. After the rebuild the
+// day job brings all of them to the rows, and the logs to the days, that an installation has with no rebuild. Source of
+// truth: the same record with no rebuild.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_day_closes_during_a_rebuild() {
     let (rig, alone) = tokio::join!(rig(), rig());
@@ -1521,57 +1562,14 @@ async fn a_day_closes_during_a_rebuild() {
     }
     alone.run(D + 1).await;
     alone.run(D + 2).await;
-    // Collect runs, and the last epoch of each lane is of the day after D.
-    rig.pg("UPDATE collect_stop SET clean = false").await;
-    rig.epoch(D + 1, 1).await;
-    let runtime = tokio::runtime::Handle::current();
-    let stood = Mutex::new(Vec::<[i32; 3]>::new());
-    let tell = |what: Said| {
-        if !matches!(what, Said::Month { .. }) {
-            return;
-        }
-        tokio::task::block_in_place(|| {
-            runtime.block_on(async {
-                let at = checkpoints(&rig).await;
-                let done = |table: &str| at[table].split(' ').nth(1).unwrap().parse().unwrap();
-                let months = {
-                    let mut stood = stood.lock().unwrap();
-                    stood.push(["kind_day", "write_relay_span", "relay_lag"].map(done));
-                    stood.len()
-                };
-                // The day after D closes after the first month, and the next one after the second.
-                if months <= 2 {
-                    rig.epoch(D + 1 + i32::try_from(months).unwrap(), 1).await;
-                }
-            });
-        });
-    };
-    let run = Box::pin(rebuild::asked(
-        rig.job(),
-        "relay_lag",
-        &[],
-        after(D + 2),
-        ONE,
-        &tell,
-    ));
-    let (ended, _) = rig.beside_collect(run).await.unwrap().unwrap();
-    assert_eq!(ended.day, D);
-    let stood = stood.into_inner().unwrap();
-    assert!(stood.len() > 2);
-    assert_eq!(stood[0], [D, D, D]);
-    for at in &stood[1..] {
-        assert_eq!(*at, [D + 1, D, D]);
-    }
-    let logs = "SELECT * FROM ( \
-                  SELECT insert_day, name, toString(start), toString(value) FROM headline_log FINAL UNION ALL \
-                  SELECT insert_day, 'deletion_log', toString(ids_stored), toString(ids_not_stored) FROM deletion_log FINAL) \
-                ORDER BY ALL";
-    let first = format!("SELECT max(insert_day) = toDate({D}) FROM headline_log");
-    assert_eq!(rig.read(&first).await, ["1"]);
+    let watched = ["kind_day", "write_relay_span", "relay_lag"];
+    let stood = two_days_beside(&rig, "relay_lag", watched).await;
+    let days: Vec<i32> = stood.iter().map(|at| at[0]).collect();
+    assert_eq!(days[..3], [D, D + 1, D + 2]);
+    assert!(stood.iter().all(|at| at[1..] == [D, D]), "{stood:?}");
 
-    rig.pg("UPDATE collect_stop SET clean = true").await;
     rig.run(D + 2).await;
-    assert_eq!(rig.read(logs).await, alone.read(logs).await);
+    assert_eq!(rig.read(LOGS).await, alone.read(LOGS).await);
     for table in TABLES {
         assert_eq!(
             rows(&rig, table).await,
@@ -1579,6 +1577,39 @@ async fn a_day_closes_during_a_rebuild() {
             "{table}"
         );
     }
+}
+
+// Property: a headline reads tables that stand at one day, so no table goes past a day of which one waits for the
+// rebuild: the second day that closes during the rebuild of `kind_day` has its turn after it, and each day has its
+// headlines. Source of truth: the events of each day written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_headline_waits_for_a_rebuild() {
+    let rig = rig().await;
+    let months = [90, 60, 30, 0].map(|days| T - days * DAY);
+    let old = (0..)
+        .zip(months)
+        .map(|(n, at)| Ev::new(1, &hex32(1, 1), at, &hex32(1, n), D));
+    let new = [
+        Ev::new(1, &hex32(1, 1), T + DAY, &hex32(2, 1), D + 1),
+        Ev::new(1, &hex32(1, 1), T + 2 * DAY, &hex32(2, 2), D + 2),
+    ];
+    rig.write(&old.chain(new).collect::<Vec<_>>()).await;
+    rig.run(D).await;
+    let stood = two_days_beside(
+        &rig,
+        "kind_day",
+        ["relay_day", "active_authors", "kind_day"],
+    )
+    .await;
+    assert_eq!(stood[0], [D; 3]);
+    assert!(
+        stood.len() > 2 && stood[1..].iter().all(|at| *at == [D + 1, D + 1, D]),
+        "{stood:?}"
+    );
+    rig.run(D + 2).await;
+    let shown = "SELECT toUInt16(insert_day), value FROM headline_log FINAL WHERE name = 'events_day' AND toUInt16(start) = toUInt16(insert_day) ORDER BY 1";
+    let one_each = [D, D + 1, D + 2].map(|day| format!("{day} 1"));
+    assert_eq!(rig.read(shown).await, one_each);
 }
 
 // Property (race): a rebuild counts no day while a removal goes on beside it, which past the history guard holds the lock

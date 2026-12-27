@@ -1195,13 +1195,15 @@ type ProbeColumns = (
     Option<bool>,
     Option<bool>,
     Option<i64>,
+    Option<String>,
 );
 
 async fn probed(db: &TempDb, relay: RelayId) -> ProbeColumns {
     let row = db
         .postgres()
         .query_one(
-            "SELECT class, probed_at, page, auth_required, broad_filters_refused, depth_limit \
+            "SELECT class, probed_at, page, auth_required, broad_filters_refused, depth_limit, \
+               history_filter \
              FROM relay_status WHERE relay = $1",
             &[&key(relay)],
         )
@@ -1214,16 +1216,18 @@ async fn probed(db: &TempDb, relay: RelayId) -> ProbeColumns {
         row.get(3),
         row.get(4),
         row.get(5),
+        row.get(6),
     )
 }
 
-const PROBE_COLUMNS: [&str; 6] = [
+const PROBE_COLUMNS: [&str; 7] = [
     "class",
     "probed_at",
     "page",
     "auth_required",
     "broad_filters_refused",
     "depth_limit",
+    "history_filter",
 ];
 
 fn without_probe(
@@ -1235,16 +1239,17 @@ fn without_probe(
     row
 }
 
-// Property: one call reads the probe fields, the page and the depth limit of given relays as stored, also extreme values, and
-// leaves out a relay with no row; one call writes the fields of one relay, clears its page and its depth limit and keeps every
-// other column (the whole row by SQL before and after), also while another connection counts on the same row; a
-// relay with no row gets the row of `Tick::new` with them. Source of truth: the rows by SQL, and `Tick::new` with the
-// meaning of docs/spec/collect.md#class ("A new probe clears the depth limit") and #page.
+// Property: one call reads the probe fields, the page and the depth limit of given relays as stored, also extreme
+// values, with the wait of a socket on the failure ladder, and leaves out a relay with no row; one call writes the
+// fields of one relay, clears its page and its depth limit and keeps every other column (the whole row by SQL before
+// and after), also while another connection counts on the same row; a relay with no row gets the row of `Tick::new`
+// with them. Source of truth: the rows by SQL, and `Tick::new` with the meaning of docs/spec/collect.md#class ("A new
+// probe clears the depth limit") and #page.
 #[tokio::test]
 async fn probe_fields_read_and_write() {
     use bigbrotr_core::Class;
-    use bigbrotr_store::pg::Probe;
-    use bigbrotr_store::pg::rows::relay_status::{self, Tick};
+    use bigbrotr_store::pg::rows::relay_status::{self, ReqFilter, Tick};
+    use bigbrotr_store::pg::{Backoff, Probe};
 
     let db = TempDb::postgres_only().await;
     let r = relays(&db, 3).await;
@@ -1257,13 +1262,13 @@ async fn probe_fields_read_and_write() {
                conns_full, day, conns_day, requests_day, refusals_day, \
                spot_checks_day, broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
                bucket, read_pause_ms, credit_bytes, served_today, cold_bytes, pinned, wanted, invalid, \
-               silence_closes, seen_on_no_other) \
+               silence_closes, seen_on_no_other, history_filter) \
              VALUES ($1, '2026-12-01 00:00:00+00', 'connected', 'live', '1900-01-01 00:00:00+00', 300, \
                9223372036854775807, true, '2026-12-02 00:00:00+00', 60, true, '2026-12-01 00:00:00+00', 'refused', \
                'rate-limited: slow down', '2026-12-01 00:00:01+00', 7, '2026-12-01 00:25:00+00', \
                '2026-12-01', 9, 11, '{\"429\": 2}', '{\"absence\": {\"pass\": 3}}', false, 4, \
                '2026-12-03 00:00:00+00', 'boom', 1.5, '2026-12-01 00:00:02+00', 0.25, 12, 13, 14, 15, 16, 17, \
-               '{\"sig\": 1}', 18, 0.5)",
+               '{\"sig\": 1}', 18, 0.5, 'public')",
             &[&key(full)],
         )
         .await
@@ -1279,8 +1284,11 @@ async fn probe_fields_read_and_write() {
             probed_at: Some(UNIX_EPOCH - Duration::from_secs(2_208_988_800)),
             auth_required: Some(true),
             broad_filters_refused: Some(false),
+            history_filter: Some(ReqFilter::Public),
         }
     );
+    // A row with counts of a ladder that waits no more.
+    assert_eq!(read[0].backoff, None);
     assert_eq!(
         (read[0].page, read[0].depth_limit),
         (Some(300), Some(i64::MAX))
@@ -1291,6 +1299,7 @@ async fn probe_fields_read_and_write() {
         probed_at: Some(t(DAY_START + 1)),
         auth_required: Some(false),
         broad_filters_refused: Some(true),
+        history_filter: Some(ReqFilter::Known),
     };
     let before = without_probe(status_row(&db, full).await);
     collect
@@ -1305,6 +1314,7 @@ async fn probe_fields_read_and_write() {
         Some(false),
         Some(true),
         None,
+        Some("known".to_owned()),
     );
     assert_eq!(probed(&db, full).await, written);
 
@@ -1376,12 +1386,33 @@ async fn probe_fields_read_and_write() {
         probed_at: None,
         auth_required: None,
         broad_filters_refused: None,
+        history_filter: None,
     };
     collect
         .write_probe(none, t(DAY_START + 4), &unknown)
         .await
         .unwrap();
     assert_eq!(collect.probes(&[none]).await.unwrap()[0].probe, unknown);
+
+    // A relay whose socket waits on the ladder: the count, the time and the reason, also with no time.
+    for (next, error) in [(Some(t(DAY_START + 60)), Some("timeout")), (None, None)] {
+        db.postgres()
+            .execute(
+                "UPDATE relay_status SET socket = 'backoff', attempts = 9, next_attempt = $2, last_error = $3 \
+                 WHERE relay = $1",
+                &[&key(none), &next, &error],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            collect.probes(&[none]).await.unwrap()[0].backoff,
+            Some(Backoff {
+                attempts: 9,
+                next,
+                error: error.map(str::to_owned),
+            })
+        );
+    }
     let e = collect
         .write_probe(RelayId(none.0 + 100), t(DAY_START), &probe)
         .await
@@ -2222,6 +2253,7 @@ async fn reopens_after_terminate() {
         probed_at: Some(at),
         auth_required: Some(false),
         broad_filters_refused: None,
+        history_filter: None,
     };
     end_backends(&db).await;
     store.write_probe(a, at, &probe).await.unwrap();

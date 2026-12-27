@@ -20,6 +20,7 @@ pub(crate) fn received(raw: impl Into<bytes::Bytes>) -> Received {
         relay: RelayId(7),
         session: SessionId(11),
         method: Method::Live,
+        access: bigbrotr_core::Access::Anon,
         raw,
         recv_ms: 1_765_000_000_000,
         permit,

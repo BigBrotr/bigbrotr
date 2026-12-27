@@ -186,6 +186,15 @@ impl Command {
         )
     }
 
+    /// `--cite`.
+    pub(crate) fn cites(&self) -> bool {
+        match self {
+            Command::Stats(args) => args.cite,
+            Command::Query(args) => args.cite,
+            _ => false,
+        }
+    }
+
     /// The words of a command that a way forward can name, with no option; empty for the others.
     pub(crate) fn words(&self) -> String {
         match self {
@@ -369,11 +378,18 @@ pub(crate) struct Style {
     pub(crate) quiet: bool,
     /// `-v`: the parts of a screen that name what is inside the program (docs/spec/cli.md#first-screen, rule 5).
     pub(crate) detail: bool,
+    /// `--cite`: how to cite the answer (docs/spec/api.md#cut).
+    pub(crate) cite: bool,
     /// The columns of the terminal. Only a table takes more than 80 of them (docs/spec/cli.md#first-screen, rule 1).
     pub(crate) width: usize,
 }
 
 impl Style {
+    /// With `-v` a screen has everything that the document has.
+    pub(crate) fn cites(&self) -> bool {
+        self.cite || self.detail
+    }
+
     /// `✓` on a terminal, `ok` in a pipe.
     pub(crate) fn ok(&self) -> String {
         Mark::Done.show(self)
@@ -432,6 +448,7 @@ impl Out {
             color: false,
             quiet: true,
             detail: false,
+            cite: false,
             width: 80,
         };
         Out {
@@ -473,6 +490,7 @@ impl Out {
                 color: colored(out_tty),
                 quiet: global.quiet,
                 detail: global.verbose > 0,
+                cite: false,
                 width,
             },
             stderr_style: Style {
@@ -480,6 +498,7 @@ impl Out {
                 color: colored(err_tty),
                 quiet: global.quiet,
                 detail: global.verbose > 0,
+                cite: false,
                 width,
             },
             strangers: false,
@@ -492,6 +511,12 @@ impl Out {
     pub(crate) fn of_command(self, words: &str) -> Out {
         let runs = format!("bigbrotr {words}");
         Out { runs, ..self }
+    }
+
+    /// This output, for a command that says how to cite its answer.
+    pub(crate) fn of_citation(self, cite: bool) -> Out {
+        let style = Style { cite, ..self.style };
+        Out { style, ..self }
     }
 
     /// This output, for a command that shows what strangers wrote.

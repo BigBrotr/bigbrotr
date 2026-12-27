@@ -402,6 +402,7 @@ async fn writes_without_collect() {
         ("page", Value::Null),
         ("auth_required", json!(false)),
         ("broad_filters_refused", json!(false)),
+        ("history_filter", json!("all")),
         ("depth_limit", Value::Null),
     ] {
         assert_eq!(after[key], want, "{key}");
@@ -418,6 +419,7 @@ async fn writes_without_collect() {
         "page",
         "auth_required",
         "broad_filters_refused",
+        "history_filter",
         "depth_limit",
     ];
     for (key, value) in before.as_object().unwrap() {
@@ -585,4 +587,129 @@ async fn counts() -> [Counts; 3] {
         counts(2, &limited).await,
         counts(3, &closed).await,
     ]
+}
+
+/// `env` with `lines` under `[collect]` of its file.
+fn with_lines(env: &mut [(&'static str, String)], lines: &str) {
+    let file = &env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap().1;
+    let text = std::fs::read_to_string(file).unwrap();
+    std::fs::write(
+        file,
+        text.replacen("[collect]\n", &format!("[collect]\n{lines}\n"), 1),
+    )
+    .unwrap();
+}
+
+/// The `key` of each step of `doc`.
+fn of(doc: &Value, key: &str) -> Vec<Value> {
+    let steps = doc["steps"].as_array().unwrap();
+    steps.iter().map(|s| s[key].clone()).collect()
+}
+
+// Property: a relay that refuses a filter with no kinds is asked the known ones, once for the refused step and then for
+// each next one, and gets the class of its answers. A relay that asks for a login is asked with the identity key when
+// `auth = "on"`: it is `paged`, and its steps say `auth`; with `"off"` it has no class but `live`. The secret key is in
+// no output. Source of truth: the replay modes `RefuseOpen` and `AuthReadOwn`, which checks the `AUTH`, and
+// docs/spec/collect.md#class, "The second filter".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refused_steps_are_asked_again() {
+    const SECRET: &str = "0202020202020202020202020202020202020202020202020202020202020202";
+    let db = record::database().await;
+    let nip77 = Class::Nip77(Default::default());
+    let net = relay(old(5), nip77, Some(Hostile::RefuseOpen)).await;
+    let (url, env) = command_env(&db, &net, "open", &[OTHER]).await;
+    let doc = check(&url, &env, 0).await;
+    assert_eq!(
+        (&doc["class"], &doc["auth_required"]),
+        (&json!("nip77"), &json!(false))
+    );
+    assert_eq!(
+        of(&doc, "step"),
+        ["live", "live", "nip77", "history"],
+        "{doc}"
+    );
+    assert_eq!(
+        of(&doc, "kinds"),
+        ["all", "known", "known", "known"],
+        "{doc}"
+    );
+    assert_eq!(of(&doc, "passed"), [false, true, true, true], "{doc}");
+
+    let key = config(&db, "identity-key", &[OTHER], None);
+    std::fs::write(&key, SECRET).unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&key, mode).unwrap();
+    for (auth, class, last) in [("off", "live", "anon"), ("on", "paged", "auth")] {
+        let net = relay(old(5), nip77, Some(Hostile::AuthReadOwn)).await;
+        let (url, mut env) = command_env(&db, &net, &format!("auth-{auth}"), &[OTHER]).await;
+        with_lines(&mut env, &format!("auth = \"{auth}\""));
+        env.push(("BIGBROTR_IDENTITY_KEY_FILE", key.display().to_string()));
+        let doc = check(&url, &env, 0).await;
+        assert_eq!(
+            (&doc["class"], &doc["auth_required"]),
+            (&json!(class), &json!(true)),
+            "{doc}"
+        );
+        assert_eq!(of(&doc, "access").last(), Some(&json!(last)), "{doc}");
+        let auths = net.counters(0).auths.len();
+        assert_eq!(auths, usize::from(auth == "on"));
+        assert!(!doc.to_string().contains(SECRET), "the secret key is shown");
+    }
+}
+
+// Property: a Tor relay is checked over the proxy when `networks` has `"tor"`. Without it the command dials nothing,
+// ends with exit 2 and says which line turns it on; with a proxy that is down it ends with exit 1 and names the proxy,
+// not the relay, as the cause. Source of truth: the port that nothing listens on, then the SOCKS5 server of the tests;
+// docs/spec/collect.md#tor.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tor_relay_goes_through_the_proxy() {
+    let db = record::database().await;
+    let onion = format!("ws://{}d.onion", "a".repeat(55));
+    let net = relay(old(5), Class::Paged, None).await;
+    let (_, env) = command_env(&db, &net, "no-tor", &[OTHER]).await;
+    let doc = check(&onion, &env, 2).await;
+    assert!(
+        doc["type"].as_str().unwrap().ends_with("#not-applicable"),
+        "{doc}"
+    );
+    assert_eq!(
+        doc["fix"],
+        json!(["networks = [\"clearnet\", \"tor\"] in [collect]"])
+    );
+
+    let (_, mut env) = command_env(&db, &net, "tor", &[OTHER]).await;
+    with_lines(&mut env, "networks = [\"clearnet\", \"tor\"]");
+    let port = super::common::closed_port();
+    env.push(("BIGBROTR_TOR_PROXY", format!("socks5h://127.0.0.1:{port}")));
+    let doc = check(&onion, &env, 1).await;
+    assert!(
+        doc.to_string().contains("tor: proxy not reachable"),
+        "{doc}"
+    );
+    assert!(
+        doc["no_class"]["type"]
+            .as_str()
+            .unwrap()
+            .ends_with("#relay-unreachable"),
+        "{doc}"
+    );
+    let open = &doc["checks"][0];
+    assert_eq!(
+        (&open["type"], &open["status"], &open["reason"]),
+        (&json!("open"), &json!("unknown"), &json!("monitor")),
+        "{doc}"
+    );
+    assert_eq!(doc["canary"]["tor"], false, "{doc}");
+
+    let proxy = super::socks::Proxy::to(net.addr(0)).await;
+    env.push(("BIGBROTR_TOR_PROXY", proxy.url()));
+    let doc = check(&onion, &env, 0).await;
+    assert_eq!(doc["class"], "paged", "{doc}");
+    assert_eq!(doc["canary"]["tor"], true, "{doc}");
+    assert!(
+        proxy
+            .requests()
+            .iter()
+            .all(|r| format!("ws://{}", r.name) == onion)
+    );
 }

@@ -120,7 +120,7 @@ mod status {
         assert_eq!(s.socket, Socket::Backoff);
         assert_eq!((s.attempts, s.failed_run), (3, 3));
         assert_eq!(s.outcome, Some(Outcome::Failed(CheckReason::NoName)));
-        assert_eq!(s.last_error, Some(CheckReason::NoName));
+        assert_eq!(s.last_error, Some(CheckReason::NoName.into()));
         let third = run.clock.unix_ms_at(at[2]);
         let next = s.next_attempt_ms.unwrap() - third;
         assert!((6_400..=9_600).contains(&next), "{next} ms");
@@ -531,7 +531,7 @@ mod status {
         settle().await;
         let s = run.actor.status();
         assert_eq!(s.socket, Socket::Backoff);
-        assert_eq!(s.last_error, Some(CheckReason::Restricted));
+        assert_eq!(s.last_error, Some(CheckReason::Restricted.into()));
         assert!(!format!("{s:?}").contains(MARK), "{s:?}");
         run.actor.stop(Stop::Clean);
         let last = run.actor.join().await;

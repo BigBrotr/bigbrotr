@@ -9,7 +9,7 @@ use std::time::Duration;
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::place::{self, Target};
-use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, sliced};
+use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, each_sliced, sliced};
 use bigbrotr_store::Store;
 use tokio_postgres::Client;
 
@@ -154,7 +154,7 @@ async fn slice_over_the_limit_is_cut() {
     let rig = Rig::new().await;
     heavy(
         &rig,
-        60_000,
+        120_000,
         &format!("{T} + 3600 * (number % 3)"),
         "number % 2 + 1",
     )
@@ -176,13 +176,171 @@ async fn slice_over_the_limit_is_cut() {
     assert_eq!(slice(&first.query), Slice::new(T, T + 3 * 3_600 - 1));
     let done: Vec<&Sent> = rest.iter().filter(|s| s.code == 0).collect();
     assert!(rest.iter().all(Sent::whole_or_cut), "{rest:?}");
-    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 120_000);
+    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 240_000);
     let slices: Vec<Slice> = done.iter().map(|s| slice(&s.query)).collect();
     apart(&slices);
     assert!(
         slices.iter().any(|s| s.a == s.b && s.i != LOWEST),
         "{slices:?}"
     );
+}
+
+// Property: after a slice that had to be cut the next one begins with the rows that fitted: the statements that found too
+// little memory all name rows of the first slice, and the working tables are those of the pass with no limit. Source of
+// truth: that pass, the days of the events written here, and `system.query_log`.
+#[tokio::test]
+async fn a_slice_begins_with_what_fitted() {
+    const EVENTS: u64 = 40_000;
+    let rig = Rig::new().await;
+    let second = format!("{T} + 86400 * intDiv(number, {EVENTS}) + number % 3600");
+    heavy(&rig, 4 * EVENTS, &second, "number % 200 + 1").await;
+    pass(&rig, rig.db.store()).await.unwrap();
+    let whole = sums(&rig).await;
+    let uncut = sent(&rig, "day_pairs", 1).await.len();
+
+    // a slice of the pairs takes four times this number: the rows of one day of `created_at`, a body and two sightings for each event
+    let store = limited(&rig, &memory(20_000_000)).await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let day = u16::try_from(D).unwrap();
+    let k = 3 * EVENTS / 4;
+    let ran = day::pass(rig.job_on(&store), &session, &WORKING, (day, day), k).await;
+    ran.unwrap();
+    assert_eq!(sums(&rig).await, whole);
+
+    let sent = sent(&rig, "day_pairs", uncut + 9).await;
+    let (done, refused): (Vec<&Sent>, Vec<_>) = sent[uncut..].iter().partition(|s| s.code == 0);
+    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 8 * EVENTS);
+    apart(&done.iter().map(|s| slice(&s.query)).collect::<Vec<_>>());
+    assert!(!refused.is_empty() && refused.iter().all(|s| s.whole_or_cut()));
+    let last = refused.iter().map(|s| slice(&s.query).b).max();
+    assert!(last < Some(T + 86_400), "{refused:?}");
+}
+
+/// Holds 8 bytes for each unit of `content_len`, for all the events of a block at once.
+const WEIGHED: &str = "INSERT INTO blocks_slice SELECT created_at, id, arraySum(range(toUInt64(content_len))) FROM events \
+                       WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} \
+                         AND id BETWEEN unhex({i:String}) AND unhex({j:String})";
+
+// Property: one second that a stranger made heavy, and that is cut many times, costs the slices after it nothing: they
+// begin with the size of the light parts beside it, so each goes in halves at most, and each statement for it ends well.
+// Source of truth: the events written here, and `system.query_log`. Red when a slice begins with its rows divided by the
+// number of the statements that the one before it took.
+#[tokio::test]
+async fn a_heavy_second_costs_its_own_slice() {
+    // An hour is a slice: 16 events a minute, or in the first one 64 in one second beside 56 such minutes.
+    const AN_HOUR: u64 = 960;
+    let rig = Rig::new().await;
+    rig.ch(
+        "CREATE TABLE blocks (created_at UInt64, id FixedString(32), n UInt64) \
+         ENGINE = MergeTree ORDER BY (created_at, id)",
+    )
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
+         SELECT 1, toFixedString('a', 32), \
+                {T} + if(number < 64, 10, 3600 * intDiv(number, {AN_HOUR}) \
+                         + 60 * if(number < {AN_HOUR}, intDiv(number - 64, 16) + 1, intDiv(number % {AN_HOUR}, 16))), \
+                toFixedString(unhex(hex(sipHash128(number))), 32), if(number < 64, 125000, 1), 'full', {D} \
+         FROM numbers(5 * {AN_HOUR})"
+    ))
+    .await;
+    // The heavy second takes at least 64 MB, and each minute beside it nothing.
+    let store = limited(&rig, "max_memory_usage = 20000000").await;
+    let job = rig.job_on(&store);
+    let day = u16::try_from(D).unwrap();
+    let fill = Sliced {
+        target: Target::Working("blocks"),
+        sql: WEIGHED,
+        params: &[],
+        tables: &["events"],
+        days: (day, day),
+    };
+    let hours: Vec<Slice> = (0..5)
+        .map(|hour| Slice::new(T + 3_600 * hour, T + 3_600 * hour + 3_599))
+        .collect();
+    let session = Session::open(job).await.unwrap();
+    each_sliced(job, &session, &[fill], &hours, AN_HOUR)
+        .await
+        .unwrap();
+    let once = "SELECT count(), uniqExact(created_at, id) FROM blocks";
+    assert_eq!(rig.read(once).await, ["4800 4800"]);
+
+    let sent = sent(&rig, "blocks", 12).await;
+    let of = |hour: &Slice| -> Vec<i32> {
+        let in_it = sent
+            .iter()
+            .filter(|s| (hour.a..=hour.b).contains(&slice(&s.query).a));
+        in_it.map(|s| s.code).collect()
+    };
+    let first = of(&hours[0]);
+    assert!(
+        first.iter().filter(|code| **code == 0).count() >= 6,
+        "{first:?}"
+    );
+    for hour in &hours[1..] {
+        assert_eq!(of(hour), [0, 0]);
+    }
+}
+
+// Property: a day whose authors do not fit one statement ends in one pass: the steps that hold them are cut, the spill
+// that would hide it off, and their tables are those of a run with no limit. Source of truth: that run, and
+// `system.query_log`, where the two with the longest rows were refused their memory.
+#[tokio::test]
+async fn a_day_of_many_authors_is_cut() {
+    const STEPS: [&str; 5] = [
+        "current",
+        "author_counts",
+        "author_kind",
+        "author_relay",
+        "author_day",
+    ];
+    let rig = Rig::new().await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+         SELECT 30023, SHA256(toString(number)), {T} + number % 7200, SHA256(concat('id', toString(number))), \
+                [['d', hex(SHA256(toString(number)))]], 1, 'full', {D} FROM numbers(200000)"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, 1, 'live', 0, toDateTime64({T}, 3, 'UTC'), {D}, kind FROM events"
+    ))
+    .await;
+    let sums = async || {
+        let mut sums = Vec::new();
+        for table in STEPS {
+            let sum = format!("SELECT count(), sum(cityHash64(*)) FROM {table} FINAL");
+            sums.extend(rig.read(&sum).await);
+            rig.ch(&format!("TRUNCATE TABLE {table}")).await;
+        }
+        sums
+    };
+    rig.run(D).await;
+    let whole = sums().await;
+
+    // The statement of `relay_declared` is not cut yet: #2795.
+    for table in rig::TABLES
+        .iter()
+        .filter(|table| **table != "relay_declared")
+    {
+        rig.checkpoint(table, D - 1, "ok").await;
+    }
+    rig.ch("TRUNCATE TABLE day_new").await;
+    let limit = "max_memory_usage = 64000000, max_bytes_before_external_group_by = 0, \
+                 max_bytes_ratio_before_external_group_by = 0";
+    let store = limited(&rig, limit).await;
+    let report = day::run(rig.job_on(&store), after(D), ONE).await;
+    let report = report.unwrap().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let passes = report.days.iter().filter(|done| done.pass.is_some());
+    assert_eq!(passes.count(), 1);
+    assert_eq!(rig.checkpoints().await, all_at(D));
+    assert_eq!(sums().await, whole);
+    for table in &STEPS[..2] {
+        let sent = sent(&rig, table, 4).await;
+        assert!(sent.iter().all(Sent::whole_or_cut), "{table}: {sent:?}");
+        assert!(sent.iter().any(|sent| sent.code != 0), "{table}: {sent:?}");
+    }
 }
 
 // Property: 40,000 events with one `created_at`, the last one that a relay can send, give the rows of one slice when that
@@ -228,6 +386,15 @@ async fn one_second_is_cut_by_id() {
 async fn a_statement_that_does_not_fit_is_cut() {
     let rig = Rig::new().await;
     crowd(&rig, 200_000, T).await;
+    // Events with many references, so that the statements under test take more than the copy of the bodies does.
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
+         SELECT [1, 5][number % 2 + 1] AS kind, toFixedString(unhex(hex(sipHash128('many', number))), 32), {T} + number % {DAY}, \
+                toFixedString(unhex(hex(sipHash128('many of', number))), 32), \
+                arrayMap(i -> [if(kind = 1, 'q', 'e'), lower(hex(SHA256(toString(number * 400 + i))))], range(400)), \
+                '', 0, 'full', {D} FROM numbers(2000)"
+    ))
+    .await;
     // The lists of more authors: no part is smaller than one author, and one has half of the relays above.
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
@@ -253,9 +420,9 @@ async fn a_statement_that_does_not_fit_is_cut() {
     };
     for table in ["cited_day", "deletion", "write_relay_span"] {
         let whole = made(table, &limited(&rig, "max_memory_usage = 0").await).await;
-        // `cited_day` keeps 1,000 events for each of three kinds of reference.
+        // `cited_day` keeps 1,000 events by all references, the replies, the quotes and the reactions.
         assert!(
-            table != "cited_day" || whole[0].starts_with("3000 "),
+            table != "cited_day" || whole[0].starts_with("4000 "),
             "{whole:?}"
         );
         if table == "cited_day" {
@@ -283,9 +450,51 @@ async fn a_statement_that_does_not_fit_is_cut() {
     }
 }
 
+// Property: a copy of 35,000 bodies of two months in statements of 10,000 rows at most gives each body once and the rows
+// of a copy in one statement: the first month in one, and three ranges of the authors of the other one, each of which reads
+// no more than its rows and the granules at its ends. Source of truth: the events written here, the pass in one slice, and
+// `system.query_log`.
+#[tokio::test]
+async fn bodies_are_copied_in_pieces() {
+    let rig = Rig::new().await;
+    for (n, from) in [(30_000, T), (5_000, T - 40 * DAY)] {
+        rig.ch(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+             SELECT 1, toFixedString(unhex(hex(sipHash128('author', number))), 32), {from} + number % 3600, \
+                    toFixedString(unhex(hex(sipHash128({from}, number))), 32), [], 1, 'full', {D} FROM numbers({n})"
+        ))
+        .await;
+    }
+    let day = u16::try_from(D).unwrap();
+    let session = Session::open(rig.job()).await.unwrap();
+    let copied = "SELECT count(), uniqExact(id), sum(cityHash64(*)) FROM day_bodies";
+    let mut found = Vec::new();
+    for k in [ONE, 1_000] {
+        let pass = day::pass(rig.job(), &session, &["day_new"], (day, day), k);
+        pass.await.unwrap();
+        found.push(rig.read(copied).await);
+    }
+    assert!(found[0][0].starts_with("35000 35000 "), "{found:?}");
+    assert_eq!(found[0], found[1]);
+    let sends = "SELECT read_rows, written_rows FROM system.query_log \
+                 WHERE type = 'QueryFinish' AND current_database = ? AND match(query_id, '^bulk:[^:]+:day_bodies[.]') \
+                   AND written_rows > 0 ORDER BY event_time_microseconds";
+    let sends: Vec<(u64, u64)> = rig.db.query_log(sends, 5).await;
+    assert_eq!(sends[0].1, 35_000);
+    assert_eq!(sends[1..].len(), 4, "{sends:?}");
+    assert_eq!(sends[1].1, 5_000);
+    for (read, written) in &sends[2..] {
+        assert!(
+            (9_000..11_000).contains(written) && *read <= written + 4 * 1_024,
+            "{sends:?}"
+        );
+    }
+}
+
 // Property: a run of events whose tags are hundreds of times longer than those of the events beside them, in granules
-// that the engine took for small ones, makes no statement of the copy of the bodies that is thrown away: 1,024 of these
-// events have 70 MB of tags. Source of truth: the codes in `system.query_log`, and the events written here.
+// that the engine took for small ones, stops no copy of the bodies: 512 of these events have 35 MB of tags, which do not
+// fit, and the copy that is sent again with fewer events at a time gives each body once. Source of truth: the codes in
+// `system.query_log`, and the events written here.
 #[tokio::test]
 async fn long_tags_in_a_row_fit() {
     let rig = Rig::new().await;
@@ -302,9 +511,14 @@ async fn long_tags_in_a_row_fit() {
     let run = Box::pin(day::run(rig.job_on(&store), after(D), ONE));
     let report = rig.beside_collect(run).await.unwrap().unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
-    let copies = sent(&rig, "day_bodies", 2).await;
-    assert!(copies.iter().all(|s| s.code == 0), "{copies:?}");
-    assert_eq!(copies.iter().map(|s| s.rows).sum::<u64>(), 200_000);
+    // The one that holds the run finds too little with the blocks of the first send.
+    let copies = sent(&rig, "day_bodies", 3).await;
+    assert!(copies.iter().all(Sent::whole_or_cut), "{copies:?}");
+    assert!(copies.iter().any(|s| s.code != 0), "{copies:?}");
+    let bodies = rig
+        .read("SELECT count(), uniqExact(id) FROM day_bodies")
+        .await;
+    assert_eq!(bodies, ["200000 200000"]);
 }
 
 // Property: one event that no statement can hold makes the pass fail with code 241, and the checkpoint of no table moves.

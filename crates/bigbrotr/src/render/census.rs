@@ -332,6 +332,7 @@ pub(super) mod tests {
             color: false,
             quiet: false,
             detail: false,
+            cite: false,
             width: 80,
         }
     }
@@ -487,6 +488,7 @@ pub(super) mod tests {
             color: false,
             quiet: false,
             detail: false,
+            cite: false,
             width: 80,
         };
         let text = status(&doc, &pipe);
