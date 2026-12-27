@@ -2336,8 +2336,11 @@ async fn levels_applied() {
     }
     let kept = events.iter().filter(|e| e.kind.0 != 1111).count();
     let kept = u64::try_from(kept).unwrap();
-    run.until("every kept copy is a sighting", || async {
-        count(&db, "SELECT count() FROM sightings").await == kept
+    // The stage counts a copy as new at the acknowledgement of its epoch, after its rows are there.
+    let counts = run.metrics.clone();
+    run.until("every kept copy is a counted sighting", || async {
+        verdicts(&counts, "new") == kept
+            && count(&db, "SELECT count() FROM sightings").await == kept
     })
     .await;
     let saw = actors.stop().await;
