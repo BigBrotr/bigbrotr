@@ -12,8 +12,8 @@ mod fixture;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AuthorDoc, AuthorMarked, DeclaredRelay, FoundOn, Marker, MissingWord, OutboxReason,
-    PresenceWord, RankState, Stored, UnknownReason,
+    AuthorDoc, AuthorMarked, DeclaredRelay, Marker, MissingWord, OutboxReason, PresenceWord,
+    RankState, Stored, UnknownReason,
 };
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey, nip19};
@@ -436,7 +436,7 @@ async fn found(db: &TempDb, rows: &[(u32, u64, u64)]) {
 
 // Property: the outbox check counts for each declared relay only the events that the relay was expected to hold, and
 // says why it expects none; a prune of the sightings of a month takes its events out of `expected`, from its first row
-// on; a relay that holds 90 % of the events and whose events seldom come from authors who declare it is not listed.
+// on; each relay is in the one list, with the share of its events that come from authors who declare it.
 // Source of truth: the counts by hand from the rows of `outbox_record`, by the six tests and the order of the reasons of
 // docs/spec/api.md#res-author.
 #[tokio::test]
@@ -466,15 +466,16 @@ async fn outbox_share_direct() {
     assert_eq!(doc.last, "90d");
     assert_eq!(doc.complete_to.as_deref(), Some("2026-12-09"));
 
-    // 16 of 17 is over 90 %, 15 of 17 is not
     assert_eq!(doc.events.unwrap().total, 17);
-    let ids =
-        |found: Vec<&FoundOn>| -> Vec<String> { found.iter().map(|f| f.relay.clone()).collect() };
-    let all = [1, 20, 21, 22].map(|id| format!("wss://r{id}.example"));
-    assert_eq!(ids(doc.found_on.iter().flatten().collect()), all);
+    let found = doc.found_on.iter().flatten();
+    let found: Vec<_> = found
+        .map(|f| (f.relay.as_str(), f.declared_share))
+        .collect();
+    let all = [(1, 0.9), (20, 0.49), (21, 0.5), (22, 0.0)];
+    let all = all.map(|(id, share)| (format!("wss://r{id}.example"), Some(share)));
     assert_eq!(
-        ids(doc.listed().collect()),
-        [0, 2, 3].map(|i: usize| all[i].clone())
+        found,
+        all.each_ref().map(|(url, share)| (url.as_str(), *share))
     );
 
     // An author with every event of the window in 2026-10, and one whose only event of the window is restricted.

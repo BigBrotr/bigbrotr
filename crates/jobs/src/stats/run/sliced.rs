@@ -85,7 +85,7 @@ pub(crate) type Cut<'a, P> = Pin<Box<dyn Future<Output = Result<Vec<P>, Error>> 
 /// part. A part that finds too little memory goes in the parts that `cut` makes of it, in their order, which together hold
 /// its rows once; when there are none, the failure of the part is that of the fill. Returns how many parts it took.
 ///
-/// The proof of the lock before `<table>_slice` is made new keeps a run that lost its lock from emptying the one that
+/// The proof of the lock before `<table>_slice` is made empty keeps a run that lost its lock from emptying the one that
 /// the run with the lock fills now; the one before the attach keeps its rows out of the tables of that run.
 pub(crate) async fn in_parts<'a, P: Copy>(
     job: Job<'_>,
@@ -101,7 +101,7 @@ pub(crate) async fn in_parts<'a, P: Copy>(
     let mut filled = 0;
     while let Some(part) = parts.pop() {
         session.prove().await?;
-        place::slice(job.store, statement.target).await?;
+        place::slice(job.store, session, statement.target).await?;
         let params = [statement.params, &bounds(part)].concat();
         let query = BLOCKS.iter().fold(
             open(job.store, statement.sql, &params, kind)?,
@@ -120,7 +120,7 @@ pub(crate) async fn in_parts<'a, P: Copy>(
             continue;
         }
         session.prove().await?;
-        place::add_slice(job.store, statement.target).await?;
+        place::add_slice(job.store, session, statement.target).await?;
         filled += 1;
     }
     Ok(filled)

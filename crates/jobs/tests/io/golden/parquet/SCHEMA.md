@@ -215,7 +215,7 @@ The first live arrival of the events of each month of `created_at` and kind at t
 | `kind` | USMALLINT | Event kind. |
 | `from_s` | UBIGINT | Start of the delay bucket, included, seconds; NULL: the event arrived before its created_at. |
 | `to_s` | UBIGINT | End of the bucket, excluded, seconds. |
-| `late` | VARCHAR | Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified; no for any other. |
+| `late` | VARCHAR | Class of an arrival an hour late or more: sync in a burst of old events, backdated when another address was asked before and had no such event, else unclassified; no for any other. |
 | `events` | UBIGINT | Events whose first live arrival has this delay after created_at. |
 | `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
 

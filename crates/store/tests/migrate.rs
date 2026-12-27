@@ -1514,6 +1514,7 @@ fn manifest(id: &str, tag: Option<&str>) -> Manifest {
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
         database: "bigbrotr".to_owned(),
         bytes_written: 0,
+        rebuilt_bytes: 0,
         schema: SchemaVersions {
             clickhouse: 1,
             postgres: 1,

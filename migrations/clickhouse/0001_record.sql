@@ -255,10 +255,12 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 -- The loaded map: an address without a row is its own canonical relay. The source user canon_loader is defined in
 -- deploy/clickhouse/users.d, never here. OR REPLACE, as for a view: a dictionary holds no row of the record, and a
 -- run again leaves exactly the definition of this file, never an older one.
-CREATE OR REPLACE DICTIONARY canon (relay UInt64, canonical UInt32)   -- a simple dictionary key is UInt64
+-- version: that of the loaded map, the same in each row, so that a job knows by which map its statements count.
+CREATE OR REPLACE DICTIONARY canon (relay UInt64, canonical UInt32, version UInt32)   -- a simple dictionary key is UInt64
 PRIMARY KEY relay
 SOURCE(CLICKHOUSE(USER 'canon_loader'
-                  QUERY 'SELECT toUInt64(relay), argMax(canonical, version) FROM bigbrotr.relay_canon GROUP BY relay'))
+                  QUERY 'SELECT toUInt64(relay), argMax(canonical, version), (SELECT max(version) FROM bigbrotr.relay_canon)
+                         FROM bigbrotr.relay_canon GROUP BY relay'))
 -- LIFETIME(0): the dictionary never reloads by itself.
 LAYOUT(HASHED()) LIFETIME(0);
 
@@ -461,7 +463,7 @@ CREATE TABLE IF NOT EXISTS checks (
   rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
-ORDER BY (type, host, relay, at)
+ORDER BY (type, method, host, relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- The first and the last time that collect read each address, by its sessions and by the connections that it tried, and
@@ -666,6 +668,7 @@ CREATE TABLE IF NOT EXISTS day_pairs (
   fs         DateTime64(3)           COMMENT 'first_seen of the pair on insert day mi, any method, any source.',
   fo         Nullable(DateTime64(3)) COMMENT 'first_seen on the first insert day with a local row (src 0), any method; NULL: none.',
   fl         Nullable(DateTime64(3)) COMMENT 'first_seen on insert day ll, of the local live arrivals; NULL: none.',
+  fl_address UInt32                  COMMENT 'The address of that arrival; 0: none.',
   ll         UInt16                  COMMENT 'First insert day with a local live arrival (src 0, method live or live_auth); 0: none.',
   la         UInt16                  COMMENT 'First insert day with a local row served with no AUTH (src 0, method live or req); 0: none.',
   readded    UInt8                   COMMENT '1: the created_at month of the pair was removed from sightings as a whole.'
@@ -683,7 +686,9 @@ CREATE TABLE IF NOT EXISTS day_events (
   fl         Nullable(DateTime64(3)) COMMENT 'First local live arrival among the pairs with ll <= x; NULL: none.',
   fl_relay   UInt32                  COMMENT 'The relay of that first local live arrival; 0: none.',
   pubkey     FixedString(32)         COMMENT 'The author, as in day_pairs.',
-  lr         Array(UInt32)           COMMENT 'The relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival.'
+  lr         Array(UInt32)           COMMENT 'The relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival.',
+  fa         Nullable(DateTime64(3)) COMMENT 'First local live arrival on the first insert day with one, up to x; NULL: none.',
+  fa_address UInt32                  COMMENT 'The address of that arrival; 0: none.'
 ) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS storage_policy = 'derived';
 
 -- The events whose first body row has an insert day of the pass
@@ -2079,9 +2084,9 @@ COMMENT 'Freshness of each derived table and the relay map version it was built 
 -- The statistics views: one per statistics table (docs/spec/statistics.md#reads), with the names and types of
 -- the documents. A table with ins in its key is summed over it up to as_of, the checkpoint of its job: the rows of a
 -- step are in the table before the checkpoint names their day. A monthly table is summed over its slices and has the
--- day of the run in its rows. as_of is NULL before the first checkpoint. A relay is the one that the table counted: a
--- table takes a new relay map at its rebuild, which counts its pairs again, and two sums of the old map never add up
--- to one of the new.
+-- day of the run in its rows. as_of is NULL before the first checkpoint. A relay is the one that the table counted:
+-- maintain counts the pairs of the changed addresses again by a new relay map, and two sums of the old map never add
+-- up to one of the new.
 -- A month of a table is the number YYYYMM. toDateOrZero(toString(month * 100 + 1)) never fails, and the engine takes a
 -- filter on it to the partition of a monthly table, which it does not do for a multiIf; it takes neither to the key.
 -- The monthly tables hold 0 for every month before 2020, which that expression gives as 1970-01-01, and no time from
@@ -3012,7 +3017,7 @@ CREATE OR REPLACE VIEW bb.delay_first (
   kind   UInt16           COMMENT 'Event kind; a gift wrap (1059) has no row: its created_at is no time of publication.',
   from_s Nullable(UInt64) COMMENT 'Start of the delay bucket, included, seconds; NULL: the event arrived before its created_at.',
   to_s   UInt64           COMMENT 'End of the bucket, excluded, seconds.',
-  late   Enum8('no' = 0, 'unclassified' = 1, 'sync' = 2, 'backdated' = 3) COMMENT 'Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified.',
+  late   Enum8('no' = 0, 'unclassified' = 1, 'sync' = 2, 'backdated' = 3) COMMENT 'Class of an arrival an hour late or more: sync in a burst of old events, backdated when another address was asked before and had no such event, else unclassified.',
   events UInt64           COMMENT 'Events whose first live arrival has this delay after created_at.',
   as_of  Nullable(Date)   COMMENT 'The last insert day in the counts, UTC.'
 ) AS
@@ -3753,7 +3758,7 @@ WITH
              WHERE url = {relay:String}),
   addresses AS (SELECT id FROM bigbrotr.relays
                 WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) IN target),
-  -- the row of the relay, and until the next rebuild those of the addresses that a new relay map joined to it
+  -- the row of the relay, and those of the addresses that a new relay map joined to it, until the table counts by it
   covered AS (SELECT spans, holes, as_of FROM bigbrotr.coverage_span FINAL
               WHERE relay IN addresses AND toString(method) = {method:String} AND toString(access) = {access:String}),
   (SELECT max(as_of) FROM covered) AS last_day,

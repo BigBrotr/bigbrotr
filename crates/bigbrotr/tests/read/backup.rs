@@ -14,7 +14,7 @@ async fn backup(target: &Target, (number, id): (usize, &str)) {
     let manifest = json!({
         "format": "bigbrotr.backup/1", "id": id, "number": number, "tag": null, "bigbrotr": "0.3.0", "database": "bigbrotr",
         "installation": "5e4fb6bc-0b2f-4f0e-a8b9-3c0f4f0f9a11", "files": {},
-        "bytes_written": 612_004_118, "schema": {"clickhouse": 1, "postgres": 1},
+        "bytes_written": 612_004_118, "rebuilt_bytes": 0, "schema": {"clickhouse": 1, "postgres": 1},
         "epoch": {"last_acked": 1, "insert_day": "2026-12-09"}, "tables": [], "postgres": [], "config": []
     });
     let bytes = serde_json::to_vec(&manifest).unwrap();
