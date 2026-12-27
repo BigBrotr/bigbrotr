@@ -6,7 +6,7 @@ use bigbrotr_core::nip19::Input;
 use bigbrotr_core::policy::Selector;
 use bigbrotr_core::{EventId, Kind, KindPolicy, Level, PubKey};
 use bigbrotr_query::stats::{self, Paging};
-use bigbrotr_query::{Collect, Filter, Query, RankAsk, Relays};
+use bigbrotr_query::{Collect, Filter, Query, RankAsk, ReadError, Relays};
 use bigbrotr_store::coordination::Coordination;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -84,6 +84,14 @@ fn json_of<E: std::fmt::Debug>(doc: Result<impl Serialize, E>) -> Value {
     serde_json::to_value(doc.unwrap()).unwrap()
 }
 
+/// As `json_of`; null for a question that has no document because no run has written its tables yet.
+fn answer_of(doc: Result<impl Serialize, ReadError>) -> Value {
+    match doc {
+        Err(ReadError::NoStatistics(_)) => Value::Null,
+        doc => json_of(doc),
+    }
+}
+
 /// The answer of each question of `/v1/stats`, by its word, with no filter; and of the reactions alone where it takes one.
 async fn questions(q: &Query) -> Vec<(&'static str, Value)> {
     use bigbrotr_core::doc::Reference;
@@ -98,7 +106,7 @@ async fn questions(q: &Query) -> Vec<(&'static str, Value)> {
     };
     macro_rules! ask {
         ($($word:literal $question:ident),* $(,)?) => {
-            vec![$(($word, json_of(stats::$question(q, &Default::default(), WHOLE, ANSWER).await))),*]
+            vec![$(($word, answer_of(stats::$question(q, &Default::default(), WHOLE, ANSWER).await))),*]
         };
     }
     let mut all = ask![
@@ -148,6 +156,9 @@ async fn no_zero_with_kind_7_at_meta() {
         let asked = questions(&q).await;
 
         let index = json_of(stats::index(&q, ANSWER).await);
+        let none = asked.iter().filter(|(_, doc)| doc.is_null());
+        let none: Vec<&str> = none.map(|(word, _)| *word).collect();
+        assert_eq!(none, [""; 0], "{index}");
         let words: BTreeSet<&str> = asked.iter().map(|(word, _)| *word).collect();
         for item in index["items"].as_array().unwrap() {
             let word = item["question"].as_str().unwrap();

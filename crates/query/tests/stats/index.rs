@@ -261,17 +261,18 @@ async fn available_as_the_documents() {
         json!({"events.now": not, "replication.now": never, "authors.now": not, "author-volume.now": never})
     );
 
-    // a reference is in the tags of its event, which `meta` does not keep
+    // a reference is in the tags of its event, which `meta` does not keep, and an answer has the levels of its insert day
     let references = Reference::Any.kinds();
-    for (policy, word) in [
-        (at(Level::Meta, references), "not_measured"),
-        (skips(references), never),
-    ] {
-        let q = query_storing(&db, policy).await;
-        let index = index(&q).await;
-        let missing = as_the_documents(&db, &q, &index).await;
-        assert_eq!(missing, json!({"cited": word}));
+    for (level, word) in [(Level::Meta, "not_measured"), (Level::Skip, never)] {
+        let q = query_storing(&db, at(level, references)).await;
+        let of: Vec<_> = references.iter().map(|kind| (*kind, level)).collect();
+        for (levels, missing) in [(&[][..], json!({})), (&of, json!({"cited": word}))] {
+            levels_from_the_start(&db, levels).await;
+            let index = index(&q).await;
+            assert_eq!(as_the_documents(&db, &q, &index).await, missing);
+        }
     }
+    levels_from_the_start(&db, &[]).await;
 
     // one table behind: the day of the question is that of its document
     done(&db, "deletion_log", D - 1, "ok").await;
@@ -404,6 +405,17 @@ async fn same_without_a_token() {
         );
         assert_eq!(shown, all, "{command}");
     }
+}
+
+/// One start of collect before every day, with the kinds `of` at their levels and each other one at `full`.
+async fn levels_from_the_start(db: &TempDb, of: &[(u16, Level)]) {
+    let of = of
+        .iter()
+        .map(|(kind, level)| format!(",\"{kind}\":\"{}\"", level.as_str()));
+    let of: String = of.collect();
+    run(db, "TRUNCATE TABLE config_log").await;
+    let row = format!("1, 'all', '{{\"default\":\"full\"{of}}}', 0");
+    insert(db, "config_log", "at, provenance, levels, since", &[&row]).await;
 }
 
 // Property: a question over sightings whose every month has an event of a day without provenance has no answer, although
