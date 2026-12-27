@@ -986,6 +986,7 @@ fn first_screen_fits() {
         let item = &mut doc["items"][0];
         for field in [
             "authors",
+            "ranked",
             "replies",
             "quotes",
             "reactions",

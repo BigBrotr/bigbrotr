@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
-    CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Cost, Denominator, EventItem,
-    Missing, MissingWord, Question, Reference, StatsPage,
+    AuthorRankRun, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Cost, Denominator,
+    EventItem, Missing, MissingWord, Question, Reference, StatsPage,
 };
 use bigbrotr_core::{EventId, Kind, Level};
 use clickhouse::Row;
@@ -37,6 +37,9 @@ pub struct CitedAsk {
 struct Counted {
     id: String,
     authors: u64,
+    ranked: u64,
+    /// The run that `ranked` is of (`rank_runs`); 0: none.
+    run: u32,
     counts: (u64, u64, u64, u64, u64),
 }
 
@@ -70,7 +73,7 @@ pub async fn cited(
     // The key of an item is its place on the day.
     let [before] = frame.key.unwrap_or_default();
     let sql = format!(
-        "SELECT lower(hex(target)) AS id, authors, (replies, quotes, reactions, reposts, zaps) AS counts \
+        "SELECT lower(hex(target)) AS id, authors, ranked, run, (replies, quotes, reactions, reposts, zaps) AS counts \
          FROM bigbrotr.cited_day FINAL \
          WHERE ins = {} AND ref = '{word}' ORDER BY authors DESC, target LIMIT {} OFFSET {before}",
         frame.day,
@@ -82,6 +85,7 @@ pub async fn cited(
     let mut places = found.len();
 
     let mut missing = Missing::default();
+    let mut ranking = None;
     let mut known = |(field, reference): (&str, Reference)| {
         let word = unknown(q, reference);
         missing.0.extend(word.map(|word| (field.to_owned(), word)));
@@ -97,12 +101,21 @@ pub async fn cited(
             (has_next, places) = (true, found.len());
         };
         missing.0.extend(marks.0);
+        // One statement counts a day, so every row has its run.
+        let run = found.first().map_or(0, |c| c.run);
+        if q.ranks && run != 0 {
+            ranking = r.within(q.run(run, r.rest)).await?.as_ref().map(AuthorRankRun::from);
+        }
+        if ranking.is_none() && !found.is_empty() {
+            missing.0.push(("items.ranked".to_owned(), MissingWord::NotMeasured));
+        }
         let items = found.into_iter().map(|c| {
             let event = events.remove(&c.id);
             let n = c.counts;
             CitedEvent {
                 id: c.id,
                 authors: c.authors,
+                ranked: ranking.is_some().then_some(c.ranked),
                 replies: replies.then_some(n.0),
                 quotes: quotes.then_some(n.1),
                 reactions: reactions.then_some(n.2),
@@ -125,6 +138,7 @@ pub async fn cited(
         params: CitedParams {
             reference: ask.reference,
         },
+        ranking,
         items,
         missing,
         complete: frame.complete(),

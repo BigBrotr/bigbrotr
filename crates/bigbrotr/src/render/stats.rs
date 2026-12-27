@@ -481,7 +481,15 @@ impl Answer for CitedDoc {
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        Vec::new()
+        let run = self.ranking.iter().map(|run| {
+            format!(
+                "the authors that run {} of the ranking, of insert day {}, puts closer to its seeds than a key picked at \
+                 random",
+                run.run,
+                inert_line(&run.as_of)
+            )
+        });
+        some("ranked", run.collect()).into_iter().collect()
     }
 }
 
@@ -493,10 +501,13 @@ impl Paged for CitedDoc {
     fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
         let n = |n: Option<u64>| or_dash(n, |n| count(style, n));
         let items = self.items.iter().flatten();
+        // a pipe has every column, always
+        let has_ranked = self.ranking.is_some() || !style.tty;
         let rows: Vec<Vec<String>> = items
             .map(|i| {
                 let event = i.event.as_ref();
                 let mut row = vec![count(style, i.authors)];
+                row.extend(has_ranked.then(|| n(i.ranked)));
                 row.extend([i.replies, i.quotes, i.reactions, i.reposts, i.zaps].map(n));
                 row.push(or_dash(event, |e| e.kind.to_string()));
                 row.push(if style.tty {
@@ -518,19 +529,22 @@ impl Paged for CitedDoc {
                 row
             })
             .collect();
+        let mut header = vec!["AUTHORS"];
+        header.extend(has_ranked.then_some("RANKED"));
+        header.extend([
+            "REPLIES",
+            "QUOTES",
+            "REACTIONS",
+            "REPOSTS",
+            "ZAPS",
+            "KIND",
+            "EVENT",
+        ]);
+        let event = header.len() - 1;
         let columns = Columns {
-            header: &[
-                "AUTHORS",
-                "REPLIES",
-                "QUOTES",
-                "REACTIONS",
-                "REPOSTS",
-                "ZAPS",
-                "KIND",
-                "EVENT",
-            ],
-            right: &[0, 1, 2, 3, 4, 5, 6],
-            cut: Some(7),
+            header: &header,
+            right: &Vec::from_iter(0..event),
+            cut: Some(event),
             ..PLAIN
         };
         table(s, style, &columns, &rows, listing);

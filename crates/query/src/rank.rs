@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Page, RankDoc, RankEstimateDoc,
-    RankEstimateFormat, RankFormat, RankOver, RankStatus, RankSurface, RankedKey, Sought,
+    AuthorRankRun, Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Page, RankDoc,
+    RankEstimateDoc, RankEstimateFormat, RankFormat, RankOver, RankStatus, RankSurface, RankedKey,
+    Sought,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_core::rank::{GraphError, OutGraph, Source, Visits, WALKS, scale, walks};
@@ -69,8 +70,26 @@ pub(crate) struct Run {
 
 impl Run {
     /// The seeds as npubs, in the byte order of their keys.
-    pub(crate) fn seeds(&self) -> Vec<String> {
+    fn seeds(&self) -> Vec<String> {
         self.seeds.iter().map(|seed| npub(*seed)).collect()
+    }
+}
+
+/// The run as it stands beside a number that comes from it.
+impl From<&Run> for AuthorRankRun {
+    fn from(run: &Run) -> AuthorRankRun {
+        AuthorRankRun {
+            run: run.run,
+            as_of: date(run.as_of.into()),
+            seeds: run.seeds(),
+            seeds_hash: hex::encode(run.seeds_hash),
+            nodes: run.nodes,
+            listed: run.listed,
+            dangling: run.dangling,
+            edges: run.edges,
+            passes: run.passes,
+            converged: true,
+        }
     }
 }
 
@@ -177,6 +196,10 @@ impl From<Key> for RankedKey {
         }
     }
 }
+
+const RUN: &str = "SELECT run, as_of, toUnixTimestamp64Milli(started) AS started_ms, \
+                   toUnixTimestamp64Milli(ended) AS ended_ms, seeds, seeds_hash, algorithm, nodes, listed, dangling, \
+                   edges, aged_lists, passes, l1, floor, max_score, service_key FROM bigbrotr.rank_runs FINAL";
 
 const KEY: &str = "SELECT position, pubkey, rank, score, followers FROM bigbrotr.rank";
 
@@ -423,11 +446,15 @@ impl Query {
 
     /// The two newest runs that converged, as many as `rank` holds (docs/spec/statistics.md#rank).
     pub(crate) async fn kept_runs(&self, rest: Rest) -> Result<Vec<Run>, LookupError> {
-        let sql = "SELECT run, as_of, toUnixTimestamp64Milli(started) AS started_ms, \
-                   toUnixTimestamp64Milli(ended) AS ended_ms, seeds, seeds_hash, algorithm, nodes, listed, dangling, \
-                   edges, aged_lists, passes, l1, floor, max_score, service_key \
-                   FROM bigbrotr.rank_runs FINAL WHERE converged = 1 ORDER BY run DESC LIMIT 2";
-        self.read(sql, "runs of the ranking", rest).await
+        let sql = format!("{RUN} WHERE converged = 1 ORDER BY run DESC LIMIT 2");
+        self.read(&sql, "runs of the ranking", rest).await
+    }
+
+    /// One converged run, however old: every run has its row for ever, also when its keys are gone.
+    pub(crate) async fn run(&self, run: u32, rest: Rest) -> Result<Option<Run>, LookupError> {
+        let sql = format!("{RUN} WHERE converged = 1 AND run = {run}");
+        let found: Vec<Run> = self.read(&sql, "one run of the ranking", rest).await?;
+        Ok(found.into_iter().next())
     }
 
     /// Why there is no rank with seeds and no converged run.
