@@ -271,8 +271,7 @@ impl Reader {
     ) -> Result<(T, Option<Open>), Problem> {
         let caller = self.app.caller(self.ticket.as_ref(), self.address)?;
         caller.enter().await?;
-        // the future of a read is large, and that of its request would hold it twice
-        let read = Box::pin(read(caller.query(), caller.budget()));
+        let read = read(caller.query(), caller.budget());
         let answer = caller.rows().over(read).await;
         let (_, open) = caller.leave();
         Ok((answer?, open))

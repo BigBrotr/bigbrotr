@@ -668,7 +668,8 @@ impl Coordination {
         Fut: Future<Output = (Client, Result<T, Error>)>,
     {
         let (mut pg, seen) = self.pg.lock().await;
-        pg.run(again, seen, call).await
+        // with a new connection in it this future is large, and it is inside that of each request of serve
+        Box::pin(pg.run(again, seen, call)).await
     }
 }
 
