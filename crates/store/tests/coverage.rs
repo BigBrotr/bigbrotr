@@ -17,7 +17,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, EventId, Kind, Method, PubKey, RelayId, Window};
 use bigbrotr_store::Store;
-use bigbrotr_store::coverage::{Coverage, Cut, History, HistorySum, Refused};
+use bigbrotr_store::coverage::{Coverage, History, HistorySum, Refused};
 use bigbrotr_store::testkit::TempDb;
 
 /// The time of the reads: 2026-12-09 00:00:00 UTC, in ms.
@@ -37,6 +37,7 @@ struct Row {
     started_ms: i64,
     ended_ms: i64,
     found: u64,
+    missing: u64,
     bytes: u64,
     pages: u32,
     status: &'static str,
@@ -54,6 +55,7 @@ fn req(id: u64, relay: u32, t_from: u64, t_to: u64, ended_ms: i64, status: &'sta
         started_ms: ended_ms - H,
         ended_ms,
         found: 10 + id,
+        missing: 0,
         bytes: 1_000 + id,
         pages: u32::try_from(id % 1_000).unwrap() + 1,
         status,
@@ -62,10 +64,10 @@ fn req(id: u64, relay: u32, t_from: u64, t_to: u64, ended_ms: i64, status: &'sta
 
 async fn insert(ch: &clickhouse::Client, r: &Row) {
     ch.query(
-        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, bytes, pages, \
-           tls, status) \
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, bytes, \
+           pages, tls, status) \
          SELECT ?, ?, 'anon', ?, ?, ?, ?, fromUnixTimestamp64Milli(toInt64(?)), \
-           fromUnixTimestamp64Milli(toInt64(?)), ?, ?, ?, 'none', ?",
+           fromUnixTimestamp64Milli(toInt64(?)), ?, ?, ?, ?, 'none', ?",
     )
     .bind(r.id)
     .bind(r.relay)
@@ -76,6 +78,7 @@ async fn insert(ch: &clickhouse::Client, r: &Row) {
     .bind(r.started_ms)
     .bind(r.ended_ms)
     .bind(r.found)
+    .bind(r.missing)
     .bind(r.bytes)
     .bind(r.pages)
     .bind(r.status)
@@ -145,7 +148,7 @@ impl From<History> for Said {
         Said {
             refused: h.refused.iter().map(of).collect(),
             top: h.top(),
-            covered: h.covered,
+            covered: h.covered(None),
             recovered: h.recovered,
             revisited: h.revisited,
         }
@@ -480,7 +483,7 @@ async fn reads_while_sessions_close() {
         let mut seen = Vec::new();
         loop {
             let mut got = coverage(&collect).await;
-            let n = got.of(RelayId(3), []).covered.len();
+            let n = got.of(RelayId(3), []).covered(None).len();
             let mut rows = opens.clone();
             rows.extend_from_slice(&finals[..n]);
             agrees(&mut got, &rows, AT);
@@ -558,6 +561,7 @@ async fn stored(db: &TempDb) -> Vec<Row> {
             started_ms: r.started_ms,
             ended_ms: r.ended_ms,
             found: 0,
+            missing: 0,
             bytes: r.bytes,
             pages: 0,
             status: of(&r.status_word),
@@ -862,6 +866,7 @@ fn rec(id: u64, relay: u32, since: u64, until: u64, status: &'static str) -> Row
         started_ms,
         ended_ms: started_ms + 1_000,
         found: 0,
+        missing: 0,
         bytes: 0,
         pages: 0,
         status,
@@ -1970,7 +1975,7 @@ async fn revisits_apart() {
         let history = coverage.of(RelayId(relay), []);
         let tops: Vec<u64> = history.refused.iter().map(|r| r.top).collect();
         assert_eq!(tops, refused, "relay {relay}");
-        assert_eq!(history.covered, covered, "relay {relay}");
+        assert_eq!(history.covered(None), covered, "relay {relay}");
         assert_eq!(history.revisited, revisited, "relay {relay}");
         assert_eq!(history.top(), top, "relay {relay}");
     }
@@ -2014,7 +2019,7 @@ async fn revisits_apart() {
 // Property: an audit, the revisit whose `filter` says `"audit":true` too, is no last revisit of its relay, and it is what
 // `compared_since` gives, beside the NIP-77 sessions of history: of each relay and each asked bottom the start of the
 // newest one that ended `ok` at or after the instant and covered a window that holds that bottom, also of a window over
-// more than one of them. Neither a walk, a revisit
+// more than one of them. `audited_parts` gives the audit that stopped above the bottom alone. Neither a walk, a revisit
 // of the recent window, a session with another end, one that covered nothing, one that stopped above the bottom nor an
 // earlier one is it. `last_ok` is the newest history session of a relay that ended `ok` and started before an instant,
 // whatever its method. Read as the user `collect`. Source of truth: the rows below, by hand from
@@ -2066,6 +2071,13 @@ async fn audits_apart() {
         (RelayId(4), november, hour(5)),
     ];
     assert_eq!(found, want);
+    // The one that stopped above the bottom, and none of history.
+    let parts = collect.audited_parts(since, &[october, november]).await;
+    let part = Window {
+        t_from: november + 1,
+        t_to: november + 1_001,
+    };
+    assert_eq!(parts.unwrap(), [(RelayId(1), part, hour(8))]);
     let revisited = collect.revisits(since).await.unwrap();
     assert_eq!(revisited, BTreeMap::new(), "the revisit 4 names no window");
     assert_eq!(
@@ -2926,53 +2938,40 @@ async fn deletion_targets_many() {
     assert_eq!(cut, whole[..20]);
 }
 
-// Property: `cuts` gives the NIP-77 sessions of one relay that the room of `wanted` cut (`neg`, `no_credit`, a window
-// with a length), from a second on, by `t_from` and then by end: none that covers nothing (the credit stopped it), none
-// that ended in another way, no walk, no live recovery and no row of another relay, and of two rows of one session the
-// later. Restricted: read as the ClickHouse user `collect`. Source of truth: the rows, and docs/spec/collect.md#nip77,
-// "Unserved ids", by hand.
+// Property: a window whose relay did not serve every id that it listed there is asked once more after the next probe of
+// the relay, and no other window is: a session after the probe covers it again, also when ids lack once more. A session
+// that lacks nothing covers its part whatever the probes. Restricted: read as the ClickHouse user `collect`. Source of
+// truth: the rows, and docs/spec/collect.md#history-asks, by hand.
 #[tokio::test]
-async fn cuts_of_one_relay() {
+async fn lacking_window_is_asked_after_the_next_probe() {
     let db = TempDb::without_fsync().await;
-    let ch = db.clickhouse();
-    let rows = [
-        // (id, relay, method, status, t_from, t_to, missing, remote_ids, ended)
-        (1, 7, "neg", "no_credit", 500, 900, 3, 600, 2_000_000),
-        (2, 7, "neg", "no_credit", 300, 500, 4, 700, 3_000_000),
-        (3, 7, "neg", "no_credit", 300, 600, 5, 800, 4_000_000),
-        (4, 7, "neg", "no_credit", 100, 300, 6, 900, 5_000_000),
-        (5, 7, "neg", "no_credit", 400, 400, 9, 100, 5_000_000),
-        (6, 7, "neg", "ok", 500, 900, 9, 100, 5_000_000),
-        (7, 7, "req", "no_credit", 500, 900, 9, 100, 5_000_000),
-        (8, 8, "neg", "no_credit", 500, 900, 9, 100, 5_000_000),
-        (9, 7, "neg", "open", 500, 900, 0, 0, 1_000_000),
-        (9, 7, "neg", "no_credit", 700, 900, 1, 200, 6_000_000),
-    ];
-    for (id, relay, method, status, t_from, t_to, missing, remote_ids, ended) in rows {
-        ch.query(&format!(
-            "INSERT INTO sessions (id, relay, access, method, t_from, t_to, started, ended, missing, remote_ids, tls, \
-             status) SELECT {id}, {relay}, 'anon', '{method}', {t_from}, {t_to}, fromUnixTimestamp64Milli(1000000), \
-             fromUnixTimestamp64Milli({ended}), {missing}, {remote_ids}, 'none', '{status}'"
-        ))
-        .execute()
-        .await
-        .unwrap();
-    }
-    let cut = |t_from, t_to, missing, remote_ids, ended_ms| Cut {
-        window: Window { t_from, t_to },
+    let neg = |id, t_from, t_to, ended_ms, missing| Row {
+        method: "neg",
         missing,
-        remote_ids,
-        ended_ms,
+        ..req(id, 7, t_from, t_to, ended_ms, "ok")
     };
-    let store = db.store_as("collect").await;
+    let probe = AT - DAY;
+    let rows = [
+        neg(1, 100, 200, AT - 2 * DAY, 3),
+        neg(2, 200, 300, AT - 2 * DAY, 0),
+        // The part of the first that a later session with every id covers.
+        neg(3, 100, 120, AT - 2 * DAY, 0),
+        neg(4, 400, 500, AT - 2 * DAY, 1),
+        neg(5, 400, 500, AT, 1),
+        neg(6, 600, 700, AT, 9),
+    ];
+    for r in &rows {
+        insert(db.clickhouse(), r).await;
+    }
+    let history = coverage(&db.store_as("collect").await).await;
+    let history = history.of(RelayId(7), []);
+    let w = |t_from, t_to| Window { t_from, t_to };
+    let all = [w(100, 300), w(400, 500), w(600, 700)];
+    assert_eq!(history.covered(None), all);
+    assert_eq!(history.covered(Some(rows[0].started_ms)), all);
     assert_eq!(
-        store.cuts(RelayId(7), 300).await.unwrap(),
-        [
-            cut(300, 500, 4, 700, 3_000_000),
-            cut(300, 600, 5, 800, 4_000_000),
-            cut(500, 900, 3, 600, 2_000_000),
-            cut(700, 900, 1, 200, 6_000_000),
-        ]
+        history.covered(Some(probe)),
+        [w(100, 120), w(200, 300), w(400, 500), w(600, 700)]
     );
-    assert_eq!(store.cuts(RelayId(9), 0).await.unwrap(), []);
+    assert_eq!(history.covered(Some(AT)), [w(100, 120), w(200, 300)]);
 }

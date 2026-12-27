@@ -10,7 +10,7 @@
 //!   found stored (`Tally::ack`);
 //! - the history runner: the relays of the history classes and those with a second left to ask, by the function of
 //!   the plan (docs/spec/collect.md#history-asks), with the hosts that hold one by their pause (`Tally::history`); the
-//!   months that they are asked; and its body fetch (`Tally::fetched`, `Tally::wanted_since`).
+//!   months that they are asked; and the bodies asked by id (`Tally::fetched`, `Tally::waiting_since`).
 //!
 //! The tick reads the rest at its own instant (`Reading`): the socket states that the relay status rows of the same
 //! tick hold, the host pauses, the relays that wait for their host, the pools, the cold bytes, the chain in flight, the
@@ -19,7 +19,7 @@
 //! before, the share of known ids that the map answered since the start, and that of repeated bodies since the chain
 //! started.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -558,15 +558,15 @@ impl Tally {
         t.run.months = months;
     }
 
-    /// `n` bodies came for the body fetch at `at_ms`.
+    /// `n` bodies came at `at_ms` for the NIP-77 sessions that asked them.
     pub(super) fn fetched(&self, at_ms: i64, n: u64) {
         if n > 0 {
             self.inner().fetched.add(at_ms, n);
         }
     }
 
-    /// Since when the oldest session that waits on its wanted ids waits; `None` with none.
-    pub(super) fn wanted_since(&self, since_ms: Option<i64>) {
+    /// Since when the ids of the oldest open piece wait for a body; `None` with none.
+    pub(super) fn waiting_since(&self, since_ms: Option<i64>) {
         self.inner().run.wanted_since_ms = since_ms;
     }
 
@@ -650,6 +650,12 @@ impl Tally {
             .zip(before)
             .and_then(|(now, before)| now.share_since(before));
         let age = |ms: Option<i64>| ms.map_or(0, |m| lag(m, at_ms));
+        // The table knows a pause at once; the tally gets its host once the pause is in the rows, and not after a
+        // restart.
+        let refused = t.refused.iter().filter(|(_, at)| at_ms - **at < DAY_MS);
+        let refusing: HashSet<&String> = (refused.map(|(host, _)| host))
+            .chain(&reading.seen.paused)
+            .collect();
         Collect {
             at_ms,
             since_ms: t.since_ms,
@@ -713,12 +719,7 @@ impl Tally {
                 },
                 hosts: Hosts {
                     paused: count(reading.seen.paused.len()),
-                    refusing_24h: count(
-                        t.refused
-                            .values()
-                            .filter(|at| at_ms - **at < DAY_MS)
-                            .count(),
-                    ),
+                    refusing_24h: count(refusing.len()),
                     hosts: count(reading.seen.hosts.len()),
                     holding: count(holding.len()),
                 },
@@ -960,6 +961,27 @@ mod tests {
         assert_eq!(t.collect(2, &reading).stages.hosts.holding, 2);
     }
 
+    // Property: a host that refused counts for 24 h, once, and from the tick that sees its pause: the count is never under
+    // that of the paused hosts, also while the pause goes into the rows, which tells the tally of the host, and after a
+    // restart. Source of truth: `Hosts::refusing_24h`; the hosts by hand.
+    #[test]
+    fn a_paused_host_refused() {
+        let t = tally();
+        let host = |h: &str| h.to_owned();
+        let mut reading = Reading::default();
+        reading.seen.paused = BTreeSet::from([host("a.example")]);
+        let hosts = |at_ms, reading: &Reading| {
+            let c = t.collect(at_ms, reading);
+            (c.stages.hosts.paused, c.stages.hosts.refusing_24h)
+        };
+        assert_eq!(hosts(10_000, &reading), (1, 1));
+        t.refused(11_000, [host("a.example"), host("b.example")]);
+        assert_eq!(hosts(20_000, &reading), (1, 2));
+        reading.seen.paused.clear();
+        assert_eq!(hosts(11_000 + DAY_MS - 1, &reading), (0, 2));
+        assert_eq!(hosts(11_000 + DAY_MS, &reading), (0, 0));
+    }
+
     // Property: the time that the first connections take is one gap for each relay before one of them went, then the rate
     // since the first tick that saw them wait; more relays than at that tick begin it again; with none there is no time, and it
     // is never under a second or over what the field holds. Source of truth: the rule of `first_dial_s`, by hand.
@@ -1057,7 +1079,7 @@ mod tests {
 
     // Property: a run of the role after a pause starts with none of what the parts of the run before told of their
     // own state, on the one tally of the process: the live copies that no acknowledgement of that run covered count in
-    // no lag of the next one; the copies that waited in the stage, the plan counts and the wait of the wanted ids are
+    // no lag of the next one; the copies that waited in the stage, the plan counts and the wait of the ids without a body are
     // gone. What is since the start of the process stays: its start and its copies. Source of truth: the
     // receive times and the acknowledgement of the second run written here, each lag by hand (the acknowledgement at
     // 191 s less the receipt), rank 95 of 100; a tally that no run told anything, for the values of no state. Race: the
@@ -1091,7 +1113,7 @@ mod tests {
             BTreeSet::from(["a.example".to_owned()]),
             Months { all: 85, done: 3 },
         );
-        t.wanted_since(Some(base + 57_000));
+        t.waiting_since(Some(base + 57_000));
 
         // The pause, then the next run: 100 live copies that one acknowledgement covers.
         let next = t.next_run();
@@ -1251,8 +1273,8 @@ mod tests {
 
     /// One tick of collect, `k` ticks of 10 s (0 to 6 ms late) after its start at `since`, by a wall clock that is
     /// `ahead` ms off. Since the start the sockets received 80 B/s of history and paused their reads 0.01 s a second;
-    /// since the tick before, the stage sent 10 copies, all new, `lag_ms` after their receipt, and 10 bodies came for
-    /// the body fetch.
+    /// since the tick before, the stage sent 10 copies, all new, `lag_ms` after their receipt, and 10 bodies came
+    /// that a session asked by id.
     fn tick(t: &Tally, since: i64, k: i64, ahead: i64, lag_ms: i64) -> Collect {
         let real = k * 10_000 + k % 7;
         let wall = since + real + ahead;

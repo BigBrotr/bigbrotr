@@ -13,10 +13,10 @@ use bigbrotr_store::pg::rows::level_raise::{State, Table};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Send, Try};
 use bigbrotr_store::pg::rows::rank_run;
+use bigbrotr_store::pg::rows::refetch;
 use bigbrotr_store::pg::rows::relay_status::{
     self, Class, Outcome, ReqFilter, RevisitReason, Socket, Tick,
 };
-use bigbrotr_store::pg::rows::wanted::{self, Key, Wanted};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 
@@ -69,164 +69,6 @@ pub(crate) async fn host(db: &TempDb, name: &str, n: usize) -> (i32, Vec<i32>) {
 
 fn id(b: u8) -> [u8; 32] {
     [b; 32]
-}
-
-/// The `wanted` rows of `relay` by SQL, in id order.
-async fn wanted_of(pg: &tokio_postgres::Client, relay: i32) -> Vec<Wanted> {
-    pg.query(
-        "SELECT id, at, attempts FROM wanted WHERE relay = $1 ORDER BY id",
-        &[&relay],
-    )
-    .await
-    .unwrap()
-    .iter()
-    .map(|r| Wanted {
-        key: Key {
-            id: r.get::<_, Vec<u8>>(0).try_into().unwrap(),
-            relay,
-        },
-        at: r.get(1),
-        attempts: r.get(2),
-    })
-    .collect()
-}
-
-// Property: wanted rows come back as written; a second announcement keeps the first row; set_attempts writes the
-// attempts of exactly the named pairs, and delete_in removes exactly the named pairs. Source of truth: the rows written
-// here.
-#[tokio::test]
-async fn wanted_round_trip() {
-    let db = TempDb::postgres_only().await;
-    let pg = db.postgres();
-    let (_, r) = host(&db, "wanted.example", 2).await;
-    let (a, b) = (r[0], r[1]);
-
-    assert_eq!(
-        wanted::insert(pg, a, t(DAY_START), &[id(1), id(2), id(3)])
-            .await
-            .unwrap(),
-        3
-    );
-    assert_eq!(
-        wanted::insert(pg, b, t(DAY_START + 5), &[id(1), id(4)])
-            .await
-            .unwrap(),
-        2
-    );
-    // A second announcement of a wanted id keeps its row: its time and its attempts.
-    assert_eq!(
-        wanted::insert(pg, a, t(DAY_START + 9), &[id(1)])
-            .await
-            .unwrap(),
-        0
-    );
-    let row = |b: u8, relay: i32, at: u64, attempts: i16| Wanted {
-        key: Key { id: id(b), relay },
-        at: t(at),
-        attempts,
-    };
-    assert_eq!(
-        wanted_of(pg, a).await,
-        [
-            row(1, a, DAY_START, 0),
-            row(2, a, DAY_START, 0),
-            row(3, a, DAY_START, 0)
-        ]
-    );
-    assert_eq!(wanted::count(pg).await.unwrap(), 5);
-    assert_eq!(wanted::count_relay(pg, a).await.unwrap(), 3);
-    assert_eq!(wanted::count_relay(pg, b).await.unwrap(), 2);
-
-    let a1 = Key {
-        id: id(1),
-        relay: a,
-    };
-    let b1 = Key {
-        id: id(1),
-        relay: b,
-    };
-    // The pair (id 9, relay a) is no row.
-    let none = Key {
-        id: id(9),
-        relay: a,
-    };
-    wanted::set_attempts(pg, &[(a1, 2), (none, 1), (b1, 1)])
-        .await
-        .unwrap();
-    assert_eq!(
-        wanted_of(pg, a).await,
-        [
-            row(1, a, DAY_START, 2),
-            row(2, a, DAY_START, 0),
-            row(3, a, DAY_START, 0)
-        ]
-    );
-    assert_eq!(
-        wanted_of(pg, b).await,
-        [row(1, b, DAY_START + 5, 1), row(4, b, DAY_START + 5, 0)]
-    );
-
-    // The pair (id 2, relay b) is no row: only the three named rows go.
-    let gone = [
-        a1,
-        Key {
-            id: id(2),
-            relay: a,
-        },
-        Key {
-            id: id(2),
-            relay: b,
-        },
-        Key {
-            id: id(4),
-            relay: b,
-        },
-    ];
-    assert_eq!(wanted::delete_in(pg, &gone).await.unwrap(), 3);
-    assert_eq!(wanted_of(pg, a).await, [row(3, a, DAY_START, 0)]);
-    assert_eq!(wanted_of(pg, b).await, [row(1, b, DAY_START + 5, 1)]);
-    assert_eq!(wanted::count(pg).await.unwrap(), 2);
-}
-
-// Property: a new count of the `wanted` rows (`recount`) that meets a `fold` of another connection still open waits for
-// it and is then refused whole (40001): the counts stay as the fold left them, the connection of the refused count
-// goes on, and the next count passes. Without the one snapshot it would delete the rows that the fold folded and keep
-// the sum, and count the rows of the relay twice. Source of truth: the three rows written here.
-#[tokio::test]
-async fn wanted_recount_beside_a_fold() {
-    let db = TempDb::postgres_only().await;
-    let pg = db.postgres();
-    let (_, r) = host(&db, "counts.example", 1).await;
-    for n in 1..=3 {
-        wanted::insert(pg, r[0], t(DAY_START), &[id(n)])
-            .await
-            .unwrap();
-    }
-    let (other, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(connection);
-    other.batch_execute("BEGIN").await.unwrap();
-    wanted::fold(&other).await.unwrap();
-    let release = async {
-        let waits = "SELECT count(*) FROM pg_stat_activity \
-                     WHERE datname = current_database() AND wait_event_type = 'Lock'";
-        while other.query_one(waits, &[]).await.unwrap().get::<_, i64>(0) == 0 {
-            tokio::task::yield_now().await;
-        }
-        other.batch_execute("COMMIT").await.unwrap();
-    };
-    let (refused, ()) = tokio::join!(wanted::recount(pg), release);
-    let Err(bigbrotr_store::Error::Postgres { source, .. }) = refused else {
-        panic!("{refused:?}");
-    };
-    assert_eq!(
-        source.code(),
-        Some(&tokio_postgres::error::SqlState::T_R_SERIALIZATION_FAILURE)
-    );
-    assert_eq!(wanted::count(pg).await.unwrap(), 3);
-    wanted::recount(pg).await.unwrap();
-    assert_eq!(wanted::count(pg).await.unwrap(), 3);
 }
 
 pub(crate) fn gov(at: u64) -> Governor {
@@ -1342,7 +1184,7 @@ async fn collect_user_writes() {
     let owned: i64 = pg
         .query_one(
             "SELECT count(*) FROM pg_tables WHERE schemaname = 'public' AND tableowner = current_user \
-               AND tablename IN ('wanted', 'governor', 'relay_status', 'marked_day')",
+               AND tablename IN ('refetch', 'governor', 'relay_status', 'marked_day')",
             &[],
         )
         .await
@@ -1350,12 +1192,11 @@ async fn collect_user_writes() {
         .get(0);
     assert_eq!(owned, 4);
     let (_, r) = host(&db, "collect.example", 1).await;
-    assert_eq!(
-        wanted::insert(pg, r[0], t(DAY_START), &[id(9)])
-            .await
-            .unwrap(),
-        1
-    );
+    let row = refetch::Row {
+        id: id(9),
+        relays: vec![r[0]],
+    };
+    assert_eq!(refetch::insert(pg, 1, &[row]).await.unwrap(), 1);
     governor::upsert(pg, &gov(DAY_START)).await.unwrap();
     assert_eq!(
         relay_status::upsert_changed(pg, t(DAY_START), &[full_tick(r[0])])
@@ -1368,7 +1209,7 @@ async fn collect_user_writes() {
             .await
             .unwrap()
     );
-    assert_eq!(wanted::count(pg).await.unwrap(), 1);
+    assert_eq!(refetch::count(pg).await.unwrap(), 1);
     assert!(governor::read(pg).await.unwrap().is_some());
     assert!(relay_status::read(pg, r[0]).await.unwrap().is_some());
     assert_eq!(marked_day::list(pg).await.unwrap().len(), 1);
