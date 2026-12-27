@@ -3,6 +3,7 @@
 use super::assets;
 use super::blocks::Source;
 use super::chart::Tables;
+use super::fmt;
 use super::head::{Context, Share};
 use super::html::Html;
 use super::login;
@@ -115,6 +116,12 @@ pub struct Cited {
 }
 
 impl Cited {
+    /// The address of `link`, and its words.
+    pub fn later(&self) -> Option<(&str, String)> {
+        let link = self.link.as_deref()?;
+        Some((link, fmt::address(link)))
+    }
+
     /// The command that gives the numbers again: the last part of the line.
     pub(super) fn command(&self) -> Option<String> {
         let (_, command) = self.line.rsplit_once(" · ")?;
