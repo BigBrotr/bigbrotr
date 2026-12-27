@@ -104,7 +104,7 @@
   <div class="head"><h3 id="h-gone">Not returned when asked again: {{ fmt::relays(gone_count) }}</h3><span class="aside">an audit after a sighting</span></div>
   <table class="tbl rows wide"><thead><tr><th>Relay</th><th>Served first <span class="unit">(UTC)</span></th><th>Not returned <span class="unit">(UTC)</span></th><th class="num">Audit session</th><th>Change</th><th>Cause</th></tr></thead><tbody>
   {%- for row in self.gone_shown() -%}
-  <tr><td class="lead">{{ row.relay }}</td><td data-k="served first (UTC)"><span class="d">{{ row.served }}</span></td><td data-k="not returned (UTC)"><span class="d">{{ row.at }}</span></td><td class="num" data-k="audit session"><span class="d">{{ row.session }}</span></td><td data-k="change"><span class="d">gone</span></td><td class="w" data-k="cause"><span class="say">{{ row.cause }}</span></td></tr>
+  <tr><td class="lead">{{ row.relay }}</td><td data-k="served first (UTC)"><span class="d">{{ row.served }}</span></td><td data-k="not returned (UTC)"><span class="d">{{ row.at }}</span></td><td class="num" data-k="audit session"><span class="d">{{ row.session }}</span></td><td data-k="change"><span class="d">{{ row.change }}</span></td><td class="w" data-k="cause"><span class="say">{{ row.cause }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
   {%- if self.is_gone_cut() %}<p class="more">The first {{ fmt::number(self.gone_shown().len()) }}: <a href="{{ path }}?presence=absent">all the absent relays</a></p>{% endif %}
