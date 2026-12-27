@@ -1134,8 +1134,8 @@ async fn csv_file_name_is_safe() {
         ),
         (Some("Obs \"1\"/x\n"), None, "obs-1-x"),
         (Some(&*long), None, &long[..32]),
-        (Some("\u{65e5}\u{672c}"), Some(npub), "180cvv07"),
-        (None, Some(npub), "180cvv07"),
+        (Some("\u{65e5}\u{672c}"), Some(npub), "80cvv07t"),
+        (None, Some(npub), "80cvv07t"),
         (None, None, "unnamed"),
     ] {
         let source = Source {
@@ -1152,10 +1152,7 @@ async fn csv_file_name_is_safe() {
                 "events-2026-10-2026-11-kinds-1-7",
             ),
             ("/v1/stats/delay", "delay"),
-            (
-                "/v1/relays?software=a%22%0D%0Ax:%20y",
-                "relays-software-a-x-y",
-            ),
+            ("/v1/relays?q=a%22%0D%0Ax:%20y", "relays-q-a-x-y"),
             (
                 &format!("/v1/relays?relay=wss://paid.example.com/{key}"),
                 "relays-relay-wss-paid-example-com",

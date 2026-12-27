@@ -117,7 +117,7 @@ async fn csv_equals_cli() {
         Some(question) => !["relay", "zaps"].contains(&question),
         None => pair.schema == "relays",
     });
-    let (mut files, mut walks) = (0, 0);
+    let (mut files, mut walked) = (0, Vec::new());
     for pair in lists {
         let mut args: Vec<&str> = pair.args.iter().map(String::as_str).collect();
         if let Some(at) = args.iter().position(|arg| *arg == "--limit") {
@@ -134,9 +134,16 @@ async fn csv_equals_cli() {
         assert_eq!(line(&head, "link"), None, "{path}");
         let name = line(&head, "content-disposition").unwrap();
         let question = path.split('?').next().unwrap().rsplit('/').next().unwrap();
-        let start = format!("attachment; filename=\"bigbrotr-unnamed-{question}-");
-        assert!(
-            name.starts_with(&start) && name.contains("as-of-20"),
+        let start = format!("attachment; filename=\"bigbrotr-unnamed-{question}");
+        let twin = parsed(&both.got(&pair.path).2);
+        // the record of the relay list has no epoch yet, so it says no day
+        let day = twin["cut"]["as_of"].as_str();
+        assert_eq!(day.is_none(), twin["as_of_ms"] == 0, "{path}");
+        assert!(name.starts_with(&start), "{name}");
+        let end = name.split_once("-as-of-").map(|(_, end)| end);
+        assert_eq!(
+            end,
+            day.map(|day| format!("{day}.csv\"")).as_deref(),
             "{name}"
         );
         files += 1;
@@ -159,11 +166,15 @@ async fn csv_equals_cli() {
             assert!(pages < 100, "{path}: no end");
         }
         assert_eq!(format!("{columns}{rows}"), whole, "{args:?} and {path}");
-        walks += usize::from(pages > 1);
+        if pages > 1 {
+            walked.push(question.to_owned());
+        }
     }
+    assert_eq!(files, 16);
+    // a statistic and the registry: the two kinds of cursor
     assert!(
-        files == 16 && walks > 5,
-        "{files} files, {walks} of more than one page"
+        walked.len() > 1 && walked.iter().any(|question| question == "relays"),
+        "{walked:?}"
     );
 }
 
@@ -187,8 +198,19 @@ async fn with_and_compare() {
         doc("/v1/events?kinds=1&until=4102444800&with=relays"),
         shown
     );
-    let relays = parsed(&shown)["items"][0]["relays"].clone();
-    assert_eq!(relays[0]["relay"], "wss://relay.example.com", "{shown}");
+    let items = parsed(&shown)["items"].as_array().unwrap().clone();
+    let seen_on: Vec<Vec<&str>> = items
+        .iter()
+        .map(|item| {
+            let relays = item["relays"].as_array().unwrap().iter();
+            relays.map(|r| r["relay"].as_str().unwrap()).collect()
+        })
+        .collect();
+    let [first, quiet, third] =
+        ["relay", "quiet", "third"].map(|name| format!("wss://{name}.example.com"));
+    // the newest first; the first event came from two relays at one instant, in the order of their URLs
+    let sightings = [vec![&*quiet, &*first], vec![&*first], vec![&*third]];
+    assert_eq!(seen_on, sightings, "{shown}");
     let body = r#"{"kinds":[1],"until":4102444800,"with":["relays"]}"#;
     let posted = settled(&both.posted("/v1/events/query", body));
     // a filter in a body has no path

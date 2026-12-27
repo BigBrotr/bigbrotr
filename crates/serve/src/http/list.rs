@@ -98,7 +98,9 @@ fn written<T: Serialize + Named>(
     let items = csv::Items::of(doc)?;
     let body = items.header() + &items.rows(doc)?.0;
     let page = serde_json::to_value(doc)?;
-    let now = page["as_of_ms"].as_u64().map(|ms| created_day(ms / 1000));
+    // 0: the record has no row yet, so no day
+    let now = page["as_of_ms"].as_u64().filter(|ms| *ms > 0);
+    let now = now.map(|ms| created_day(ms / 1000));
     let as_of = page["cut"]["as_of"].as_str().map(str::to_owned).or(now);
     let as_of = as_of.map(|day| format!("-as-of-{day}")).unwrap_or_default();
     let next = page["next"]
