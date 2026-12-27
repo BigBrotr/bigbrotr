@@ -8,8 +8,11 @@ guard     disk_free_min = auto = 10 GB
 
   when free space is   what stops                           now
     below 20 GB        alert DiskLow                        3.17 TB above it
-    below 17 GB        history, audit, rebuild, compaction  3.17 TB above it
-    below 13 GB        every live subscription              3.18 TB above it
+    below 17 GB        history, audit, imports, rebuilds,   3.17 TB above it
+                       compaction, ranking, monthly
+                       statistics
+    below 13 GB        every live subscription, daily       3.18 TB above it
+                       statistics
     below 10 GB        ClickHouse refuses inserts           3.18 TB above it
 
 whole months to drop: not read

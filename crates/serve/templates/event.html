@@ -118,7 +118,7 @@
   <tr><td class="lead">{{ row.relay }}</td><td class="r">{{ row.word }}</td><td class="w" data-k="how it is known:"><span class="say">{{ row.proof }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
-  {%- if more_writes > 0 %}<p class="cap">{{ fmt::number(more_writes) }} more declared relays are not on this page.</p>{% endif %}
+  {%- if more_writes > 0 %}<p class="cap">{{ fmt::number(more_writes) }} more declared {% if more_writes == 1 %}relay is{% else %}relays are{% endif %} not on this page.</p>{% endif %}
 </section>
 {%- endif %}
 </div>
@@ -129,7 +129,7 @@
   {%- if signed.is_empty() %}
   <p class="say">The event is long. <a href="{{ path }}?content=all#signed">Show all of it</a>, or take the JSON.</p>
   {%- else %}
-  {%- if !self.is_valid() %}<p class="say">{% if doc.event.content.is_none() %}Not kept: <code>content</code>{% if doc.event.tags.is_none() %}, <code>tags</code>, <code>sig</code>{% endif %}. {% endif %}So this event cannot be served as a valid Nostr event. Its id and its signature were verified at admission, on the full event.</p>{% endif %}
+  {%- if !self.is_valid() %}<p class="say">{% if doc.event.content.is_none() %}Not kept: its text{% if doc.event.tags.is_none() %}, its tags and its signature{% endif %}. {% endif %}So this event cannot be served as a valid Nostr event. Its id and its signature were verified at admission, on the full event.</p>{% endif %}
   <pre class="code signed" tabindex="0" lang="">{{ signed }}</pre><p class="cap">One click selects the whole event.</p>
   {%- endif %}
 </section>

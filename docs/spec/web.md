@@ -428,7 +428,7 @@ How much of the past this installation really has, and where the holes are. The 
 
 Then one row for each relay, from `by=relay`: a small coverage band on the `created_at` axis, the share that its sessions covered, and the interrupted and refused windows, 20 relays on a page without `limit`, because each has a drawing. The bands stay bands: they show where the holes are. Filters: network, state, method, status.
 
-The lists are counted once a day. Before the first time the page has none of them and no filter, but how far the history is, from the status document: "This installation has asked 134 of 414 relays for all that it wants of their past so far. It asks the others in turn.", and when the lists come. It never says that nobody was asked while somebody was. An installation that reads no relay says that there is nothing to count, and promises no day.
+The lists are counted once a day. Before the first time the page has none of them and no filter, but how far the history is, from the status document: "This installation has asked 134 of 414 relays for all that it wants of the past so far. It asks the others in turn.", and when the lists come. It never says that nobody was asked while somebody was. An installation that reads no relay says that there is nothing to count, and promises no day.
 
 Release: v0.6.
 

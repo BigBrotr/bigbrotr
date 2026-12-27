@@ -7,8 +7,11 @@ collect   {err}○{/} paused    live subscriptions closed
 census    {ok}●{/} running   last check 4 min ago
 serve     {ok}●{/} running   127.0.0.1:7070 private {dim}·{/} 1,204 requests
 maintain  {ok}●{/} idle      next: backup in 12 min {dim}·{/} verify in 42 min
-stored    about 857 M events {dim}·{/} 8.30 billion sightings
-          on 1,702 relays {dim}·{/} today 401,220 {dim}·{/} yesterday 1.1 M
+                      daily statistics wait for more than 43 GB of free space
+                      monthly statistics, rebuilds and compaction wait for more
+                      than 54 GB of free space
+stored    about 859 M events on 1,702 relays {dim}·{/} today 401,220 {dim}·{/} yesterday 1.1 M
+          8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full {warn}!{/}
 disk      412 GB used {dim}·{/} 41 GB free of 466 GB {err}✗{/}
           history stops below 52 GB {dim}·{/} live below 41 GB {dim}·{/} inserts below 31 GB

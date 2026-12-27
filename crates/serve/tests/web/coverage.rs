@@ -5,6 +5,7 @@ use bigbrotr_serve::{http, web};
 use crate::common::{OPS, app, asked, start};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::world;
+use crate::world::ch;
 
 /// The words of the cells of each row of the table in `block`.
 fn rows(page: &[Tag], block: &str) -> Vec<Vec<String>> {
@@ -105,4 +106,35 @@ async fn coverage_parts_add_up() {
         asked(addr, "/coverage?method=live&x=1", OPS).await.status,
         400
     );
+}
+
+// Property: where the read of one of the two lists fails, its notice stands in its place and the other list is there;
+// a request that is wrong, and a failure of both, is the answer of the page. Source of truth: docs/spec/web.md#speed, "A
+// block whose read fails"; a table of this test's own database that is not there.
+#[tokio::test]
+async fn one_list_fails_alone() {
+    for (table, lost, kept) in [
+        ("coverage_month", "By month: not read this time", "relays"),
+        (
+            "coverage_span",
+            "By relay: not read this time",
+            "nums-months",
+        ),
+    ] {
+        let db = world().await;
+        let addr = start(app(&db).await, http::api(), web::pages()).await;
+        ch(&db, &format!("DROP TABLE {table}")).await;
+        let page = asked(addr, "/coverage", OPS).await;
+        assert_eq!(page.status, 200, "{table}: {}", page.text());
+        let page = tags(page.text());
+        assert!(said(&page).contains(lost), "{table}: {}", said(&page));
+        assert!(!rows(&page, kept).is_empty(), "{table}: {kept}");
+        let wrong = asked(addr, "/coverage?limit=x", OPS).await;
+        assert_eq!(wrong.status, 400, "{table}: {}", wrong.text());
+        // on the page of the list alone it is the answer
+        if table == "coverage_month" {
+            let alone = asked(addr, "/coverage?by=month", OPS).await;
+            assert!(alone.status >= 500, "{}", alone.status);
+        }
+    }
 }

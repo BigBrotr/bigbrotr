@@ -179,7 +179,7 @@ pub(super) fn last(plot: &Plot<'_>, values: &[Value], n: usize) -> Option<Last> 
         _ => {}
     }
     if k + 1 < n {
-        parts.push(("word", " on ".to_owned()));
+        parts.push(("word", plot.x.joint().to_owned()));
         parts.push(("val", plot.x.short(k)));
     }
     Some((k, v, parts))

@@ -184,7 +184,7 @@ async fn first_hour_has_numbers() {
     let coverage = tags(coverage.text());
     let text = words(&coverage);
     let done = format!(
-        "has asked {} of {} relays for all that it wants of their past so far",
+        "has asked {} of {} relays for all that it wants of the past so far",
         count(&read["history_done"]),
         count(&read["history"])
     );

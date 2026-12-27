@@ -67,7 +67,7 @@
   </tbody></table>
   {%- if !holds_most.is_empty() %}
   <h3 class="minor">Not declared, holds 90 % or more</h3>
-  <ul class="found">{% for item in holds_most %}<li>{{ self.link(item.relay) }}&nbsp;· {{ fmt::number(item.events) }} events ({{ self.share(item) }})&nbsp;· {{ self.declared_share(item) }} of the events it holds come from authors who declare it</li>{% endfor %}</ul>
+  <ul class="found">{% for item in holds_most %}<li>{{ self.link(item.relay) }}&nbsp;· {{ fmt::number_of(item.events, "event") }} ({{ self.share(item) }})&nbsp;· {{ self.declared_share(item) }} of the events it holds come from authors who declare it</li>{% endfor %}</ul>
   {%- endif %}
 </section>
 {%- endif %}

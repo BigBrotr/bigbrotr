@@ -513,8 +513,8 @@ def census_part(mode="ok"):
 
 
 GUARD_COLS = [W.C("Guard", "key"), W.C("Stops below, free", "num", r=True), W.C("What stops", "words", br=True)]
-GUARDS = [["the history guard", q("51.7", "GB"), "history, audit, import, rebuilds, compaction"],
-          ["the collection guard", q("41.3", "GB"), "every live subscription; sockets stay open"],
+GUARDS = [["the history guard", q("51.7", "GB"), "history, audit, imports, rebuilds, compaction, the ranking, the monthly statistics"],
+          ["the collection guard", q("41.3", "GB"), "every live subscription, the daily statistics; no epoch is lost"],
           ["engine refusal", q("31.0", "GB"), "ClickHouse refuses inserts; <code>InsertRejected</code> fires"]]
 
 

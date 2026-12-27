@@ -7,7 +7,7 @@ use bigbrotr_store::ops::APPLY;
 
 use super::super::form::{DOT, age_between, count, disk_size, percent_whole, ratio, word};
 use super::super::inert::{inert, inert_line};
-use super::super::screen::Screen;
+use super::super::screen::{Screen, words};
 use super::{
     LABEL, NOTHING_LOST, Next, WAITS_FOR_PRUNE, days_words, last_tick, late, runs, state_mark,
 };
@@ -196,12 +196,12 @@ fn thresholds(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
         ),
         (
             doc.history_guard_bytes,
-            "history, audit, rebuild, compaction",
+            "history, audit, imports, rebuilds, compaction, ranking, monthly statistics",
             room(doc.history_guard_bytes, history_stops(doc), "stopped"),
         ),
         (
             doc.collection_guard_bytes,
-            "every live subscription",
+            "every live subscription, daily statistics",
             room(doc.collection_guard_bytes, collection_stops(doc), "stopped"),
         ),
         (
@@ -225,7 +225,12 @@ fn thresholds(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
     for (at, what, now) in rows {
         if style.tty {
             let when = format!("  below {}", disk_size(at));
-            s.line(&format!("  {when:<WHEN$}{what:<WHAT$}{now}"));
+            let mut lines = words(what, WHAT - 2).into_iter();
+            let first = lines.next().unwrap_or_default();
+            s.line(&format!("  {when:<WHEN$}{first:<WHAT$}{now}"));
+            for more in lines {
+                s.line(&format!("  {:<WHEN$}{more}", ""));
+            }
         } else {
             s.line(&format!("below\t{at}\t{what}\t{now}"));
         }

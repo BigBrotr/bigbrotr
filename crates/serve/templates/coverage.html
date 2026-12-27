@@ -12,6 +12,9 @@
 {%- if let Some(answer) = answer %}
 {{ answer }}
 {%- endif %}
+{%- if let Some(failed) = failed %}
+{{ failed }}
+{%- endif %}
 {%- if let Some(months) = months %}
 <section class="block" id="months" aria-labelledby="h-months">
   <div class="head"><h2 id="h-months">By month</h2></div>

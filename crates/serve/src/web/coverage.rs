@@ -11,10 +11,10 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{self, Axis, End, Time, created_day};
-use bigbrotr_query::{By, CoverageFilter, missing};
+use bigbrotr_query::{By, CoverageFilter, ReadError, missing};
 
 use super::address::Address;
-use super::blocks::{Answer, Source, Title};
+use super::blocks::{Answer, Source, Title, failed};
 use super::chart::{
     self, Axis as Along, Band, Chart, Frame, Part, Plot, Series, Share as Of, Tables,
     Value as Drawn,
@@ -93,7 +93,17 @@ pub(super) async fn coverage(
         list.await.map(Some)
     };
     let (months, relays) = visit.both(months, relays).await;
-    let (months, relays) = (months?, relays?);
+    // Two lists beside each other: the one whose read failed has its notice while the other one is there. What the request has
+    // wrong is the answer of the page.
+    let (months, relays, failed) = match (months, relays) {
+        (Ok(Some(months)), Err(e)) if is_of_read(&e) => {
+            (Some(months), None, Some(failed("By relay", &e)))
+        }
+        (Err(e), Ok(Some(relays))) if is_of_read(&e) => {
+            (None, Some(relays), Some(failed("By month", &e)))
+        }
+        (months, relays) => (months?, relays?, None),
+    };
     let is_counted = |doc: &CoverageDoc| doc.complete_to.is_some();
     let (so_far, collects) = if months.iter().chain(&relays).any(is_counted) {
         (None, true)
@@ -107,6 +117,7 @@ pub(super) async fn coverage(
     let lists = Lists {
         months,
         relays,
+        failed,
         so_far,
         collects,
         tables,
@@ -116,10 +127,17 @@ pub(super) async fn coverage(
     )))
 }
 
+/// The read failed, and nothing of the request is wrong (`400`) or not there (`404`).
+fn is_of_read(e: &ReadError) -> bool {
+    e.problem().status > 404
+}
+
 /// The two lists of the page, each `None` on a page of the other one.
 struct Lists {
     months: Option<CoverageDoc>,
     relays: Option<CoverageDoc>,
+    /// In the place of one of the two, when its read failed.
+    failed: Option<Html>,
     /// The status, before the first complete day.
     so_far: Option<StatusDoc>,
     /// This installation reads relays, so a day will be complete.
@@ -134,9 +152,9 @@ fn so_far(status: &StatusDoc) -> Option<String> {
         return Some("No relay is asked for its past yet.".to_owned());
     }
     Some(format!(
-        "This installation has asked {} of {} relays for all that it wants of their past so far. It asks the others in turn.",
+        "This installation has asked {} of {} for all that it wants of the past so far. It asks the others in turn.",
         fmt::count(relays.history_done.into()),
-        fmt::count(relays.history.into())
+        fmt::counted(relays.history, "relay")
     ))
 }
 
@@ -212,7 +230,7 @@ fn answer(items: &[MonthRelays], complete_to: &str) -> Option<Html> {
         }),
         also: vec![(
             fmt::number(of.relays_covered),
-            format!("of {} relays", fmt::count(of.relays_collected)),
+            format!("of {}", fmt::counted(of.relays_collected, "relay")),
         )],
     };
     Some(answer.into())
@@ -450,6 +468,7 @@ struct CoveragePage {
     /// The page with every time.
     all_times: String,
     answer: Option<Html>,
+    failed: Option<Html>,
     /// The chart of the months; empty for none.
     months: Option<Html>,
     /// The months with low coverage, in words.
@@ -474,9 +493,10 @@ impl CoveragePage {
             "network", "state", "method", "status", "relay", "limit", "cursor",
         ];
         // On a page of its own each list has the parameters of the reader.
-        let months_json = base.context.json(match lists.relays {
-            None => address.to(JSON, &[], &[]),
-            Some(_) => {
+        let is_alone = lists.relays.is_none() && lists.failed.is_none();
+        let months_json = base.context.json(match is_alone {
+            true => address.to(JSON, &[], &[]),
+            false => {
                 let limit = MONTHS.to_string();
                 address.to(JSON, own_months, &[("by", "month"), ("limit", &limit)])
             }
@@ -552,6 +572,7 @@ impl CoveragePage {
             }),
             all_times: address.to(PATH, &["cursor", "month", "since", "until"], &[]),
             answer: months.and_then(|items| answer(items, day)),
+            failed: lists.failed.clone(),
             low: low.join(", "),
             months: months.map(|_| chart.map(|chart| chart.figure).unwrap_or_default()),
             earlier: earlier
