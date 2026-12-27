@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::query::ANSWER;
-use crate::rebuild::months;
+use crate::rebuild::{months, rig};
 use crate::rig::{A, D, DAY, Ev, Rig, T, hex32};
 
 const WHOLE: Paging<'_> = Paging {
@@ -28,7 +28,7 @@ fn target() -> (String, String) {
 /// An installation that stores kind 7 at `level` and no other kind, with 40 reactions of 20 authors on the insert day `D`
 /// and one on the next day, as collect stores them, all of the month before: its tables are due.
 async fn reactions(level: Level) -> Rig {
-    let rig = Rig::new().await;
+    let rig = rig().await;
     let at = 1_000 * (T - DAY);
     rig.ch(&format!(
         "INSERT INTO config_log (at, provenance, levels, since) \
@@ -158,7 +158,7 @@ async fn no_zero_with_kind_7_at_meta() {
         let index = json_of(stats::index(&q, ANSWER).await);
         let none = asked.iter().filter(|(_, doc)| doc.is_null());
         let none: Vec<&str> = none.map(|(word, _)| *word).collect();
-        assert!(none.is_empty(), "no document of {none:?}: {index}");
+        assert!(none.is_empty(), "no document of {none:?}");
         let words: BTreeSet<&str> = asked.iter().map(|(word, _)| *word).collect();
         for item in index["items"].as_array().unwrap() {
             let word = item["question"].as_str().unwrap();
@@ -169,7 +169,10 @@ async fn no_zero_with_kind_7_at_meta() {
         let days = events["items"].as_array().unwrap();
         let sum: u64 = days.iter().map(|day| day["events"].as_u64().unwrap()).sum();
         assert_eq!(sum, 41, "{events}");
-        assert_eq!(of("authors")["items"][0]["authors"], json!(20));
+        let authors = of("authors");
+        let of_a_day = authors["items"].as_array().unwrap().iter();
+        let of_a_day: BTreeSet<u64> = of_a_day.filter_map(|day| day["authors"].as_u64()).collect();
+        assert_eq!(of_a_day, BTreeSet::from([1, 20]), "{authors}");
         for word in ["cited", "deletion-compliance"] {
             let reason = match (word, is_known) {
                 ("cited", true) => continue,
