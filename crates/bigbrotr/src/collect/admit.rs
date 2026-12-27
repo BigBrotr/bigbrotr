@@ -577,6 +577,11 @@ impl Hub {
         self.state().proved.remove(&session)
     }
 
+    /// The samples of the audit `session` passed, with this reconciliation.
+    pub(super) fn audited(&self, session: SessionId, audited: Audited) {
+        self.state().audited.insert(session, audited);
+    }
+
     /// The reconciliation of the audit `session`, once.
     pub(super) fn take_audited(&self, session: SessionId) -> Option<Audited> {
         self.state().audited.remove(&session)
@@ -1924,9 +1929,8 @@ impl Stage {
         };
         let (sightings, audited) = claims.ends(proved);
         open.weigh();
-        if let Some(hub) = &self.hub {
-            let audited = audited.map(|audited| (e.session, audited));
-            hub.state().audited.extend(audited);
+        if let (Some(hub), Some(audited)) = (&self.hub, audited) {
+            hub.audited(e.session, audited);
         }
         for id in sightings {
             let item = Item::Announced {

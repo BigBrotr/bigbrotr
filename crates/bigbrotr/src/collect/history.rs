@@ -1710,6 +1710,10 @@ impl Runner {
                 if let Some(window) = recent {
                     return Some((r, window, false));
                 }
+                // Where its pass goes on depends on whether the rows of its last audit are read.
+                if self.closing.values().any(|c| c.end.relay == r.id) {
+                    return None;
+                }
                 let plan = audits.as_mut().filter(|_| r.class == Class::Nip77)?;
                 let is_pruned = |month: Partition| plan.pruned.contains(&month.value());
                 let audits = plan.of_relay.entry(r.id).or_default();
