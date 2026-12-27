@@ -2954,6 +2954,7 @@ async fn cited_by_ranked_authors() {
         ],
     )
     .await;
+    bodies(&db, &[("c2", 1, AUTHOR, 1_795_824_000, "")]).await;
     let key = |n: u8| Ranked {
         pubkey: [n; 32],
         score: 0.5,
@@ -2980,6 +2981,10 @@ async fn cited_by_ranked_authors() {
     let run = (&ranking["run"], &ranking["as_of"], &ranking["nodes"]);
     assert_eq!(run, (&json!(5), &json!("2026-12-08"), &json!(2)));
     assert_eq!(ranking["seeds"].as_array().unwrap().len(), 1);
+    // the events of the record alone have the same numbers, of the same run
+    let own = whole(&db, &ranks, &format!("{command} --only stored")).await;
+    assert_eq!(items(&own, &fields), json!([[id("c2"), 2, 2]]));
+    assert_eq!((&own["ranking"], &own["missing"]), (ranking, &json!({})));
 
     let before = whole(&db, &ranks, &format!("{command} --as-of 2026-12-08")).await;
     let unseeded = whole(&db, &q, command).await;
