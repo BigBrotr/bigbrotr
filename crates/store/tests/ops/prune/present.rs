@@ -303,6 +303,16 @@ async fn the_requests_of_what_stays() {
         (request(0, day("2024-12", 4), 5, &[["a", &address]]), true),
         (request(0, day("2024-11", 1), 5, &[["a", &address]]), false),
         (request(0, day("2024-12", 5), 5, &[["e", &another]]), false),
+        // no id, by the rule of a mark: docs/spec/statistics.md#deletion
+        (
+            request(
+                0,
+                day("2024-12", 6),
+                5,
+                &[["e", &of_deleted.to_uppercase()]],
+            ),
+            false,
+        ),
         (
             request(1, day("2024-12", 3), 5, &[["e", &of_deleted]]),
             false,

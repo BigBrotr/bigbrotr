@@ -64,7 +64,7 @@ fn stays(months: &[u32]) -> String {
                                                lower(hex(id)))) AS named FROM ({}) GROUP BY pubkey) AS v \
            ON v.pubkey = r.pubkey \
          WHERE arrayExists(x -> if(r.kind = 62, x.2 <= r.created_at, \
-             arrayExists(t -> t[1] = 'e' AND lower(t[2]) = x.3 OR t[1] = 'a' AND t[2] = x.1 AND x.2 <= r.created_at, \
+             arrayExists(t -> t[1] = 'e' AND t[2] = x.3 OR t[1] = 'a' AND t[2] = x.1 AND x.2 <= r.created_at, \
                          r.tags)), v.named)",
         newest(""),
         newest(&format!(" AND pubkey IN (SELECT pubkey {requests})")),

@@ -61,7 +61,7 @@ these answers do not fit this machine
 
 ? 3/4 How far back should history go?                                 [all] 180d
   → 430 M events: about 164 to 183 GB once, about 22 to 25 GB a month
-    of it 35 GB are profiles, contact and relay lists of any age
+    of it 35 GB are older profiles, contact and relay lists
     text index about 37 GB once, then about 5.1 GB a month
     download: at most 1.8 to 3.7 TB once, about 10 to 16 days
     (the largest hosts set the end)
@@ -75,7 +75,7 @@ summary
             64.8 % of events (seed list)
   store     full · provenance all · encrypted content not stored
   history   180 days · about 164 to 183 GB once, then about 22 to 25 GB a month
-            of it 35 GB are profiles, contact and relay lists of any age
+            of it 35 GB are older profiles, contact and relay lists
   disk      history guard in about 6 months (estimate)
             text index about 37 GB once, then about 5.1 GB a month
             none with --search off
