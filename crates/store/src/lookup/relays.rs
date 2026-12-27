@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    AddressCounts, Cost, Health, Link, Links, LiveSocket, Missing, MissingWord, Network,
+    AddressCounts, Asks, Cost, Health, Link, Links, LiveSocket, Missing, MissingWord, Network,
     RegistryCounts, RelayCount, RelayCountsDoc, RelayCountsFormat, RelayItem, RelayScope as Scope,
-    RelayState, RelaysBy, RelaysDoc, RelaysFormat, ScopeCounts, SelfLink,
+    RelayState, RelaysBy, RelaysDoc, RelaysFormat, ScopeCounts, SelfLink, Written, software_name,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -18,9 +18,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::addresses::{self, Newest};
+use super::choice::Choice;
 use super::collection::Collections;
 use super::cursor::RelayPlace;
-use super::evidence::{self, Facts, Rows};
+use super::evidence::{self, Facts};
 use super::registry::{self, Collect, Log, Registered};
 use super::relay::relay_path;
 use super::{Door, LookupError, Reads, cursor};
@@ -43,16 +44,8 @@ pub enum Sort {
     LastCheckMs,
     /// The relays reached for the largest part of the measured time first, those not measured last.
     ReachableShare,
-}
-
-/// What a relay asks of a client before it serves (`requires`, docs/spec/api.md#res-relays).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum Requires {
-    /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
-    Auth,
-    /// The relay asks for a payment: its NIP-11 document says so (`RelayFilter::of_the_document`).
-    Payment,
+    /// The relays that dropped the largest part of the audited ids for no known cause first, those not audited last.
+    UnexplainedShare,
 }
 
 /// The filters of `GET /v1/relays` and `relay list`; an empty set and `None` filter nothing.
@@ -67,8 +60,12 @@ pub struct RelayFilter {
     pub network: Vec<Network>,
     /// A NIP of `TESTED` by `tested_nips`, any other by `declared_nips`.
     pub nip: Option<u16>,
+    /// The software that a relay states, or its name (`software_name`), in any case.
     pub software: Option<String>,
-    pub requires: Option<Requires>,
+    /// The relays whose `access.asks` holds it.
+    pub requires: Option<Asks>,
+    /// The words of `writes`.
+    pub writes: Vec<Written>,
     /// ISO 3166 codes, in capitals.
     pub country: Vec<String>,
     /// The one relay of this URL.
@@ -85,39 +82,6 @@ const TESTED: [u16; 3] = [11, 42, 77];
 type Key = (Option<i64>, RelayPlace);
 
 impl RelayFilter {
-    /// The filters of this one that ask what a relay states in its NIP-11 document. A `RelayItem` has nothing of that
-    /// document, so no relay matches one of them, and a list of none would say something false.
-    pub fn of_the_document(&self) -> Vec<&'static str> {
-        [
-            ("nip", self.nip.is_some_and(|n| !TESTED.contains(&n))),
-            ("software", self.software.is_some()),
-            ("requires", self.requires == Some(Requires::Payment)),
-        ]
-        .into_iter()
-        .filter_map(|(name, is_set)| is_set.then_some(name))
-        .collect()
-    }
-
-    /// Whether a filter asks for more of the checks of a relay than its address. It names every field, so a new filter
-    /// says here what it reads.
-    fn reads_the_checks(&self) -> bool {
-        let RelayFilter {
-            scope: _,
-            state: _,
-            health: _,
-            socket: _,
-            network: _,
-            nip,
-            software,
-            requires,
-            country: _,
-            url: _,
-            q: _,
-            sort: _,
-        } = self;
-        nip.is_some() || software.is_some() || requires.is_some()
-    }
-
     /// The filters that the caller gave, by the names of the API, without the two that have a start value.
     fn fields(&self) -> cursor::Fields {
         let mut f = cursor::Fields::new();
@@ -126,6 +90,7 @@ impl RelayFilter {
             ("health", words(&self.health)),
             ("network", words(&self.network)),
             ("country", words(&self.country)),
+            ("writes", words(&self.writes)),
         ] {
             if !set.is_empty() {
                 f.insert(name, set.into());
@@ -193,7 +158,11 @@ impl RelayFilter {
                 || socket(r, i.collected).is_some_and(|s| self.socket.contains(&s)))
             && self
                 .requires
-                .is_none_or(|q| q == Requires::Auth && r.auth_required)
+                .is_none_or(|q| i.access.as_ref().is_some_and(|a| a.asks.contains(&q)))
+            && (self.writes.is_empty()
+                || i.writes
+                    .as_ref()
+                    .is_some_and(|w| self.writes.contains(&w.word)))
             && any(&self.network, &i.network)
             && (self.country.is_empty()
                 || i.country.as_ref().is_some_and(|c| self.country.contains(c)))
@@ -205,9 +174,11 @@ impl RelayFilter {
                 }
             })
             && self.software.as_ref().is_none_or(|s| {
-                i.software
-                    .as_ref()
-                    .is_some_and(|x| x.eq_ignore_ascii_case(s))
+                i.software.as_ref().is_some_and(|x| {
+                    [x, software_name(x)]
+                        .iter()
+                        .any(|x| x.eq_ignore_ascii_case(s))
+                })
             })
             && self
                 .url
@@ -225,11 +196,11 @@ impl RelayFilter {
             Sort::Relay => None,
             Sort::OpenP50Ms => i.open_p50_ms.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
             Sort::LastCheckMs => i.last_check_ms,
-            // the bits of two shares, which are 0 or more, have the order of the shares
-            Sort::ReachableShare => i
-                .reach
-                .as_ref()
-                .and_then(|reach| i64::try_from(reach.reachable_share.to_bits()).ok()),
+            Sort::ReachableShare => i.reach.as_ref().and_then(|r| of_share(r.reachable_share)),
+            Sort::UnexplainedShare => {
+                let share = i.removals.as_ref().and_then(|r| r.unexplained_share);
+                share.and_then(of_share)
+            }
         };
         (value, RelayPlace::of(&i.url, id))
     }
@@ -245,6 +216,11 @@ impl RelayFilter {
         };
         by_value.then_with(|| a.1.cmp(&b.1))
     }
+}
+
+/// A share as a number of the same order: the bits of two shares, which are 0 or more, have the order of the shares.
+fn of_share(share: f64) -> Option<i64> {
+    i64::try_from(share.to_bits()).ok()
 }
 
 /// A word as serde writes it.
@@ -294,7 +270,7 @@ struct Matching {
 enum For<'a> {
     /// A list, which shows them.
     Items(Option<&'a Collections>),
-    /// A count, by the country of each one or not: only the fields that a filter reads, and the address.
+    /// A count, by the country of each one or not: without what only an item shows, its log and its statistics.
     Count { by_country: bool },
 }
 
@@ -312,13 +288,11 @@ async fn matching(
     };
     let registry = registry::all(door.store, &collect.relays, now_ms, log).await?;
     let candidates = registry::candidates(door.store).await?;
-    let facts = match what {
-        For::Count { .. } if !filter.reads_the_checks() => {
-            evidence::addresses(&reads, now_ms).await?
-        }
-        _ => evidence::facts(&reads, &Rows::List, now_ms).await?,
-    };
-    let facts: HashMap<u32, Facts> = facts.into_iter().map(|f| (f.relay, f)).collect();
+    let facts: HashMap<u32, Facts> = evidence::facts(&reads, None, now_ms)
+        .await?
+        .into_iter()
+        .map(|f| (f.relay, f))
+        .collect();
     let countries = match has_countries {
         true => evidence::countries(&reads).await?,
         false => HashMap::new(),
@@ -328,15 +302,16 @@ async fn matching(
     let counts = counts(collect, &registry, &opens, candidates, now_ms);
     let relays = registry
         .iter()
-        .filter_map(|r| {
+        .map(|r| {
             let facts = facts.get(&r.id);
-            let mut i = item(r, facts, collect, collections);
+            let mut i = item(r, facts, collect, collections)?;
             let address = facts.and_then(|f| f.address.0).filter(|_| i.cdn.is_none());
             i.country = address.and_then(|ip| countries.get(&ip).cloned());
             let matches = filter.matches(r, &i, door.hides_paths);
-            matches.then_some((RelayId(r.id), i))
+            Ok(matches.then_some((RelayId(r.id), i)))
         })
-        .collect();
+        .filter_map(Result::transpose)
+        .collect::<Result<_, LookupError>>()?;
     Ok(Matching {
         relays,
         counts,
@@ -529,27 +504,28 @@ fn socket(r: &Registered, collected: bool) -> Option<Socket> {
     r.socket.or(collected.then_some(Socket::Probe))
 }
 
-/// The item of one relay. The fields of the record are those of `collections`,
-/// `null` with none of them, and for a relay that is not collected `null` with `not_collected` in `missing`; `reach`
-/// comes from there too, for every relay that the census measures; those of v0.5 (`removals`, NIP-11) are `null`, and
-/// `country` is for the caller to fill.
+/// The item of one relay. The fields of the statistics are those of `collections`, `null` with none of them; those of the
+/// record are `null` with `not_collected` in `missing` for a relay that is not collected. `country` is for the caller to
+/// fill.
 fn item(
     r: &Registered,
     facts: Option<&Facts>,
     collect: &Collect,
     collections: Option<&Collections>,
-) -> RelayItem {
+) -> Result<RelayItem, LookupError> {
     let collected = r.is_collected(collect);
-    let of_census = r
-        .health
-        .is_none()
-        .then_some(("health", MissingWord::NotMeasured));
-    let of_record = ["events_30d", "seen_on_no_other", "removals", "history"];
-    let of_record = of_record.map(|k| (k, MissingWord::NotCollected));
-    let of_record = of_record.into_iter().filter(|_| !collected);
-    let missing = of_census.into_iter().chain(of_record);
-    let missing = missing.map(|(k, word)| (k.to_owned(), word)).collect();
+    let choice = Choice::of(r, facts, collected, collections)?;
+    let mut missing = Vec::new();
+    if r.health.is_none() {
+        missing.push(("health".to_owned(), MissingWord::NotMeasured));
+    }
+    missing.extend(choice.missing);
+    if !collected {
+        let of_record = ["events_30d", "seen_on_no_other", "removals", "history"];
+        missing.extend(of_record.map(|k| (k.to_owned(), MissingWord::NotCollected)));
+    }
     let socket = socket(r, collected);
+    let stated = choice.stated;
     let mut item = RelayItem {
         url: r.url.clone(),
         network: r.network,
@@ -573,10 +549,15 @@ fn item(
             refused_since_ms: r.refused_since_ms,
         }),
         class: r.class,
-        software: None,
-        version: None,
-        declared_nips: None,
+        software: stated.as_ref().and_then(|s| s.software.clone()),
+        version: stated.as_ref().and_then(|s| s.version.clone()),
+        declared_nips: stated.and_then(|s| s.declared_nips),
         tested_nips: evidence::tested_nips(facts, r.class),
+        access: choice.access,
+        writes: choice.writes,
+        keeps: choice.keeps,
+        declared_by: choice.declared_by,
+        dm_without_auth: choice.dm_without_auth,
         open_p50_ms: facts.and_then(Facts::open_p50_ms),
         last_check_ms: facts.and_then(|f| f.last_ms),
         last_check_reason: facts.and_then(Facts::last_check_reason),
@@ -586,7 +567,7 @@ fn item(
         seen_on_no_other: None,
         removals: None,
         history: None,
-        reach: None,
+        reach: choice.reach,
         missing: Missing(missing),
         links: Some(SelfLink {
             self_: relay_path(&r.url),
@@ -595,8 +576,7 @@ fn item(
     if let Some(collections) = collections.filter(|_| collected) {
         collections.fill(&mut item, r.id);
     }
-    if let Some(collections) = collections {
-        collections.fill_reach(&mut item, r.id);
-    }
-    item
+    let no_reach = choice.no_reach.map(|word| ("reach".to_owned(), word));
+    item.missing.0.extend(no_reach);
+    Ok(item)
 }

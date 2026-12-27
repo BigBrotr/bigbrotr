@@ -180,3 +180,45 @@ async fn a_new_headline_is_read() {
     .await;
     assert_eq!(last_day().await, json!("2026-12-10"));
 }
+
+// Property: counts of several filters that are asked at one time are each the length of the list of its own filter, also
+// where two callers share one read. Source of truth: `matching` of the list of the same filter, and the checks of the write
+// probe written here: two relays took the event, and one refused it.
+#[tokio::test]
+async fn the_count_of_each_filter_is_its_list_at_one_time() {
+    let db = world().await;
+    let addr = keeping(&db).await;
+    let probes = "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, probe_event) \
+                  SELECT 'write', number, number, now64(3) - toIntervalMinute(5), 1, 1, 1, \
+                         if(number = 3, 'fail', 'ok'), if(number = 3, 'blocked', ''), SHA256('probe') FROM numbers(1, 3)";
+    db.clickhouse().query(probes).execute().await.unwrap();
+    let count = async |filter: &str| {
+        let doc = document(addr, &format!("/v1/relays/count?scope=known&{filter}")).await;
+        doc["total"].as_u64().unwrap()
+    };
+    let list = async |filter: &str| {
+        let doc = document(addr, &format!("/v1/relays?scope=known&{filter}")).await;
+        doc["matching"].as_u64().unwrap()
+    };
+    let (took, refused) = ("writes=accepted", "writes=refused");
+    let (both, one) = ("writes=accepted,refused", "network=clearnet");
+    let counts = tokio::join!(
+        count(took),
+        count(refused),
+        count(both),
+        count(one),
+        count(took),
+        count(refused)
+    );
+    assert_eq!((counts.0, counts.1, counts.2), (2, 1, 3));
+    assert_eq!((counts.4, counts.5), (counts.0, counts.1));
+    assert!(counts.3 > 3);
+    for (filter, count) in [
+        (took, counts.0),
+        (refused, counts.1),
+        (both, counts.2),
+        (one, counts.3),
+    ] {
+        assert_eq!(list(filter).await, count, "{filter}");
+    }
+}

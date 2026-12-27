@@ -1,6 +1,6 @@
 //! The archive relay over a real WebSocket and the engines of compose.yaml (docs/spec/api.md#archive-relay): what a
 //! `REQ` gives (`req`), the limits and the document (`limits`), the proof of a key (`auth`), the events
-//! of the installation (`own`), those of a party (`party`), what arrives (`tail`) and NIP-77 (`sync`).
+//! of the installation (`own`, `nip85`), those of a party (`party`), what arrives (`tail`) and NIP-77 (`sync`).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -11,7 +11,9 @@ mod common;
 mod record;
 
 mod auth;
+mod conformance;
 mod limits;
+mod nip85;
 mod own;
 mod party;
 mod req;
@@ -45,9 +47,13 @@ fn trust() -> Trust {
 
 /// Serves the relay alone until the runtime of the test ends.
 async fn start(app: Arc<App>) -> SocketAddr {
+    serve(app, &[Surface::Relay]).await
+}
+
+async fn serve(app: Arc<App>, surfaces: &[Surface]) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let router = bigbrotr_serve::router(app, &[Surface::Relay]);
+    let router = bigbrotr_serve::router(app, surfaces);
     tokio::spawn(http::serve(listener, router, std::future::pending()));
     addr
 }

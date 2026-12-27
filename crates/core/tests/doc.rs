@@ -802,7 +802,7 @@ fn no_value_absent_zero() {
         assert_eq!(own.into_iter().collect::<Vec<_>>(), want, "{name}");
         assert_eq!(
             copies.is_empty(),
-            !["relay", "checks"].contains(&name),
+            !["relay", "relays", "checks"].contains(&name),
             "{name}: {copies:?}"
         );
         for key in want.into_iter().chain(["limitation", "retention"]) {

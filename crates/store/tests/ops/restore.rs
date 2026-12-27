@@ -538,6 +538,7 @@ async fn backup_verify_restores_counts() {
     assert!(!there.is_empty() && !named.contains(&"session_span"));
     assert_eq!(spans(&a, SPANS_KEPT).await, there);
     assert_eq!(spans(&b, SPANS_KEPT).await, there);
+    assert!(!named.contains(&"check_day"));
     let pg = pg_rows(&b).await;
     for f in &m.postgres {
         let n = pg
