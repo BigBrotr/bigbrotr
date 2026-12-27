@@ -1,6 +1,8 @@
 //! `/stats`: every question by its theme, with its answer now, from the one document `bigbrotr.stats/1`
 //! (docs/spec/web.md#stats-index).
 
+use std::collections::BTreeMap;
+
 use askama::Template;
 use bigbrotr_core::doc::{
     IndexItem, MissingWord, Now, Question as Of, Reference, StatsIndexDoc, Theme, Unit, labels,
@@ -37,11 +39,10 @@ const THEMES: [Theme; 9] = [
     Theme::Money,
 ];
 
-const HOW: [&str; 3] = [
+const HOW: [&str; 2] = [
     "The answer now is that of the last month that has ended, as this installation counted it after its last closed day.",
     "The small line has the 13 newest months that have ended. A change is on the month before; it has no percent when the two \
      were read from different parts of the relays.",
-    "A question has no number here when no single number stands for it: its page has the answer.",
 ];
 
 /// The pages of a theme that are no question of the list: their path and what they answer.
@@ -106,38 +107,51 @@ impl Index {
     }
 }
 
+/// Why a question has no number.
+struct Silent {
+    word: MissingWord,
+    why: String,
+}
+
 pub(in crate::web) async fn index(visit: Visit, tables: Tables) -> Result<Html, Problem> {
     let doc = stats::index(visit.query(), visit.budget()).await?;
-    let mut why = Vec::new();
+    let mut silent: BTreeMap<&str, Silent> = BTreeMap::new();
     if !doc.missing.0.is_empty() {
         let here = visit.query().collection().await?;
         for (path, word) in &doc.missing.0 {
-            let part = if path == Of::RelayReach.word() {
+            // `events` or `events.now`
+            let question = path.split('.').next().unwrap_or(path);
+            let part = if question == Of::RelayReach.word() {
                 Part::Census
             } else {
                 Part::Record
             };
-            let reason = missing::reason(*word, part, &here);
-            let at_meta = (*word == MissingWord::NotMeasured).then(|| at_meta(&visit, path));
-            let text = match at_meta.flatten() {
-                Some(kinds) => {
-                    format!("{kinds} at the level meta, which does not keep the tags that it needs")
-                }
-                None => reason.text,
+            let at_meta = (*word == MissingWord::NotMeasured).then(|| at_meta(&visit, question));
+            let why = match at_meta.flatten() {
+                Some(kinds) => format!("{kinds} at the level meta, without the tags that it needs"),
+                None => missing::reason(*word, part, &here).text,
             };
-            why.push((path.clone(), text));
+            silent.insert(question, Silent { word: *word, why });
         }
+    }
+    // the document has the requests, which are counted without their tags
+    let deletions = Of::Deletions.word();
+    if let Some(kinds) = at_meta(&visit, deletions) {
+        silent.entry(deletions).or_insert_with(|| Silent {
+            word: MissingWord::NotMeasured,
+            why: format!("{kinds} at the level meta, without the tags that name what to delete"),
+        });
     }
     let base = Page {
         tables,
         ..visit.page("Statistics")
     };
-    Ok(page(visit.context(), base, &doc, &why))
+    Ok(page(visit.context(), base, &doc, &silent))
 }
 
-/// The kinds that the question `word` reads and that are stored without their tags.
-fn at_meta(visit: &Visit, word: &str) -> Option<String> {
-    let needs: &[u16] = match word.split('.').next()? {
+/// The kinds that `question` reads and that are stored without their tags.
+fn at_meta(visit: &Visit, question: &str) -> Option<String> {
+    let needs: &[u16] = match question {
         "deletions" | "deletion-compliance" => &[5, 62],
         "zaps" => Reference::Zap.kinds(),
         "cited" => Reference::Any.kinds(),
@@ -197,7 +211,12 @@ fn first_of(now: &Now) -> Option<i64> {
     Some(Date::parse_day(&now.start)?.days())
 }
 
-fn page(context: &Context, base: Page, doc: &StatsIndexDoc, why: &[(String, String)]) -> Html {
+fn page(
+    context: &Context,
+    base: Page,
+    doc: &StatsIndexDoc,
+    silent: &BTreeMap<&str, Silent>,
+) -> Html {
     let complete_to = doc
         .items
         .iter()
@@ -278,17 +297,7 @@ fn page(context: &Context, base: Page, doc: &StatsIndexDoc, why: &[(String, Stri
             // it is a question about one relay: the list leads to each of them
             context.to("/relays", "")
         };
-        let of_now = format!("{}.now", item.question);
-        let named = |path: &str| why.iter().find(|(name, _)| name == path);
-        let word = |path: &str| {
-            doc.missing
-                .0
-                .iter()
-                .find(|(name, _)| name == path)
-                .map(|(_, word)| word)
-        };
-        let silent = word(&item.question).or(word(&of_now));
-        let reason = named(&item.question).or(named(&of_now));
+        let silent = silent.get(&*item.question);
         let change = item.now.as_ref().and_then(|now| {
             let (_, month, _) = fmt::civil(month_before(first_of(now)?, 1));
             Some(match now.coverage_changed {
@@ -300,17 +309,22 @@ fn page(context: &Context, base: Page, doc: &StatsIndexDoc, why: &[(String, Stri
                 )),
             })
         });
+        let nowhere = if href.is_some() {
+            "no single number: see its page"
+        } else {
+            "no single number"
+        };
         Row {
             asks: item.asks.clone(),
             href,
             now: match (&item.now, silent) {
                 (Some(now), _) => answer(item, now),
-                (None, Some(word)) => state::unknown(word.label()),
-                (None, None) => Html::default(),
+                (None, Some(silent)) => state::unknown(silent.word.label()),
+                (None, None) => Html::text(nowhere),
             },
-            why: reason
-                .map(|(_, text)| text.clone())
-                .filter(|_| item.now.is_none()),
+            why: silent
+                .filter(|_| item.now.is_none())
+                .map(|silent| silent.why.clone()),
             line: line_of(item),
             change: change.unwrap_or_default(),
             complete: item

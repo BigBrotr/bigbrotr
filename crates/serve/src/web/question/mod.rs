@@ -30,6 +30,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
+use bigbrotr_net::site;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::{self, Part, Reason};
 
@@ -48,15 +49,6 @@ use crate::http::{Pages, Problem};
 use over_time::{Earlier, OverTime};
 use own::Own;
 
-/// The recipes in the documentation of this release.
-const RECIPES: &str = concat!(
-    bigbrotr_net::site!(),
-    "/docs/",
-    env!("CARGO_PKG_VERSION_MAJOR"),
-    ".",
-    env!("CARGO_PKG_VERSION_MINOR"),
-    "/sql-recipes"
-);
 /// The page of the catalogue of the questions.
 const INDEX: &str = "/stats";
 /// The statistics of a day have this time after it, a start value: a day that is not there before is not late.
@@ -300,7 +292,7 @@ struct Lines {
 /// The SQL recipe that counts something from the record (docs/spec/api.md#sql-recipes).
 #[derive(Template)]
 #[template(
-    source = r#"{{ what }}: <a href="{{ RECIPES }}">SQL recipe <span class="d">{{ n }}</span></a>."#,
+    source = r##"{{ what }}: <a href="{{ site::here("sql-recipes") }}">SQL recipe <span class="d">{{ n }}</span></a>."##,
     ext = "html"
 )]
 struct Recipe {

@@ -263,7 +263,7 @@ async fn every_question_has_the_form() {
                 .position(|tag| tag.name == "nav" && tag.get("aria-label") == Some("Period"));
             let periods = page[nav.unwrap() + 1..]
                 .iter()
-                .take_while(|tag| tag.name == "a");
+                .take_while(|tag| tag.name != "/nav");
             let periods: Vec<&str> = periods.filter_map(|tag| tag.get("href")).collect();
             assert_eq!(periods.len(), 3, "{target}");
             for href in periods {
@@ -495,12 +495,21 @@ async fn questions_equal_documents() {
         .collect();
     let seen: Vec<[String; 3]> = months
         .iter()
-        .map(|row| [row[0].clone(), row[2].clone(), row[3].clone()])
+        .map(|row| [row[0].clone(), row[1].clone(), row[2].clone()])
         .collect();
     assert_eq!(seen, wanted);
-    let last = items.last().unwrap();
+    let last = items
+        .iter()
+        .find(|item| item["month"] == "2026-11")
+        .unwrap();
     let under = format!("under {} s", last["p50_s"]["to_s"]);
-    assert_eq!(months.last().unwrap()[4], under);
+    let row = months.iter().find(|row| row[0] == "2026-11").unwrap();
+    assert_eq!(row[3], under);
+    let chart = words(within(&delay, "over-time"));
+    assert!(
+        chart.contains("half by here") && chart.contains("95 % by here"),
+        "{chart}"
+    );
     assert!(
         words(&delay).contains(&format!(
             "{under} after its date, half of the notes of November 2026"
