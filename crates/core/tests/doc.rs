@@ -565,6 +565,7 @@ fn statistics_keys_in_order() {
     let fields: BTreeMap<&str, &[&str]> = BTreeMap::from([
         ("replication", &["count_by", "not_recorded"][..]),
         ("authors", &["one_time_keys"]),
+        ("cited", &["ranking"]),
         ("delay", &["not_recorded"]),
         ("deletions", &["targets", "marked"]),
         ("summary", &["changes", "unknown_names"]),
@@ -764,6 +765,7 @@ fn no_value_absent_zero() {
                 "not_found",
                 "relays",
                 "restricted",
+                "searched_from",
             ],
         ),
         ("count", vec!["by", "complete_to", "cut", "items"]),

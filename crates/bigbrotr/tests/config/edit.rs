@@ -7,7 +7,7 @@ use clap::Parser;
 use serde_json::{Value, json};
 
 use super::check_tests::{block, screen, spec};
-use super::edit::{Change, Lowered, Stored, changes};
+use super::edit::{Change, Lowered, Stored, changes, indexed};
 use super::{Checked, check_text, seeds::Seeds};
 use crate::around::Around;
 use crate::cli::{Cli, Style};
@@ -456,6 +456,33 @@ fn commands_whole_and_collect_stops() {
     let apply = "docker compose up -d\n            it stops collect, so no relay is read\n            it restarts census\n";
     assert!(text.contains(apply), "{text}");
     assert!(!text.contains("fetched again"), "{text}");
+}
+
+/// Property: a change that turns the search on, or changes its kinds, says about how long its index is built, in what
+/// order, and that a search reads the months that are ready; with no event there is no build, and with no answer of the
+/// engine no time. Source of truth: the rate of docs/spec/config.md#search-cost, by hand.
+#[test]
+fn a_change_of_the_search_says_its_time() {
+    let on = |events| indexed(true, events).text;
+    let built = on(Some(21_000_000));
+    assert!(
+        built.contains("about 16 min for 21 M events (estimate)"),
+        "{built}"
+    );
+    assert!(built.contains("the newest months first"), "{built}");
+    let billion = on(Some(1_000_000_000));
+    assert!(
+        billion.contains("about 13 h 13 min for 1.0 billion events"),
+        "{billion}"
+    );
+    assert!(
+        on(Some(1)).contains("about 1 min for 1 events"),
+        "{}",
+        on(Some(1))
+    );
+    assert!(on(None).contains("a time that is not known here"));
+    assert!(on(Some(0)).contains("ready at once"));
+    assert!(indexed(false, None).text.contains("clears the text index"));
 }
 
 /// Property: a change that moves a limit of an engine names the engine that Compose makes again, once for each key that

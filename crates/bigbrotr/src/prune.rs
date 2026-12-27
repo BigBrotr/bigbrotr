@@ -22,7 +22,7 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
         out,
         "prune cannot tell what collect would store again",
     ) {
-        Ok((config, derived)) => file_facts(&mut args, &config, derived.since),
+        Ok((config, derived)) => file_facts(&mut args, &config, derived.asks),
         Err(code) => return code,
     }
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
@@ -66,11 +66,11 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
     }
 }
 
-/// The facts of the file that the store reads for its refusals, set on `args` for every form: what `since` asks
-/// history for, whether collect writes sightings, and the level of each kind of `--kinds` by the precedence of
+/// The facts of the file that the store reads for its refusals, set on `args` for every form: what history `asks`
+/// for, whether collect writes sightings, and the level of each kind of `--kinds` by the precedence of
 /// docs/spec/config.md#kinds.
-fn file_facts(args: &mut Args, config: &Config, since: Window) {
-    args.since = Some(history(since));
+fn file_facts(args: &mut Args, config: &Config, asks: Window) {
+    args.since = Some(history(asks));
     args.sightings = Some(config.provenance);
     args.stores = args.kinds.as_ref().map(|list| {
         list.kinds()
@@ -80,10 +80,10 @@ fn file_facts(args: &mut Args, config: &Config, since: Window) {
     });
 }
 
-/// What `since` asks history for, as the store reads it: a day as its first second. A day before 1970 asks for every
+/// `Config::asks` as the store reads it: a day as its first second. A day before 1970 asks for every
 /// month that a prune can drop, as second 0 does.
-fn history(since: Window) -> History {
-    match since {
+fn history(asks: Window) -> History {
+    match asks {
         Window::All => History::All,
         Window::LiveOnly => History::LiveOnly,
         Window::From(day) => History::From(u64::try_from(day.days() * 86_400).unwrap_or(0)),
