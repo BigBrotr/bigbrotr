@@ -74,10 +74,11 @@ fn url(relay: u32) -> String {
     }
 }
 
-/// 900 events of ten authors on the insert days `FIRST` to `FIRST + 2`, dated in the `span` days before or on the day. Each is
-/// on one or both of the relays 1 and 2, and one in ten beside that, or alone, on one or two of the relays 5 to 9: live, by
-/// history, after AUTH or from an import, on its insert day or a later one; none on these five is of October. Each author changes the list of its write
-/// relays, some of them twice in a day; one names the small relays, and an address that the registry does not have.
+/// 900 events of ten authors on the insert days `FIRST` to `FIRST + 2`, dated in the `span` days before or on the day. Each
+/// is on one or both of the relays 1 and 2, and one in ten beside that, or alone, on one or two of the relays 5 to 9: live,
+/// by history, after AUTH or from an import, on its insert day or a later one. With a span of 40 none on these five is of
+/// October. Each author changes the list of its write relays, some of them twice in a day; one names the small relays, and
+/// an address that the registry does not have.
 fn drawn(span: u64) -> Vec<Ev> {
     let mut numbers = Numbers(7);
     let mut events = Vec::new();
@@ -359,20 +360,17 @@ fn on(relay: u32, author: &str, at: u64, n: u64) -> Ev {
 // and the one author and the one horizon written here.
 #[tokio::test]
 async fn months_without_a_sighting() {
-    /// `overlap` gives the groups of relays that `replication_month` reads.
-    const COUNTED: [&str; 5] = [
-        "overlap",
+    const COUNTED: [&str; 4] = [
         "seen_only_here",
         "no_holder_left",
         "replication_month",
         "deletion_compliance",
     ];
-    let rig = five(
-        false,
-        &[&COUNTED, &["deletion", "relay_day", "write_relay_span"]],
-    )
-    .await;
-    let months = async || months_of(&rig, |table| COUNTED.contains(&table)).await;
+    // `overlap` gives the groups of relays that `replication_month` reads.
+    let read = ["deletion", "overlap", "relay_day", "write_relay_span"];
+    let rig = five(false, &[&COUNTED, &read]).await;
+    let months =
+        async || months_of(&rig, |table| table == "overlap" || COUNTED.contains(&table)).await;
     let author = hex32(0xa1, 1);
     let october = T - 60 * DAY;
     rig.write(&[
