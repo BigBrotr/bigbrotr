@@ -4,7 +4,7 @@ use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Session;
 
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::rig::{D, DAY, Ev, ONE, Rig, T, WORKING, after, hex32};
 use crate::run::{Sent, sent, slice};
 
 /// A string of the form of a private key: `nsec1` and 58 characters of the bech32 alphabet.
@@ -16,7 +16,8 @@ fn nsec() -> String {
 async fn pass(rig: &Rig, k: u64) {
     let session = Session::open(rig.job()).await.unwrap();
     let day = u16::try_from(D).unwrap();
-    day::pass(rig.job(), &session, (day, day), k).await.unwrap();
+    let pass = day::pass(rig.job(), &session, &WORKING, (day, day), k);
+    pass.await.unwrap();
 }
 
 /// Each event of these tests has the author of `ME`, and `OTHER` is another key.
