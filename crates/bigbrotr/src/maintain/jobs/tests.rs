@@ -987,6 +987,14 @@ async fn a_disk_guard_in_a_pass_holds_back_no_backup() {
 // `governor` row written here.
 #[tokio::test]
 async fn a_due_backup_waits_for_the_day() {
+    const DAY: &[Job] = &[
+        Job {
+            every: Every::Checks,
+            turns: true,
+            ..daily("statistics", Work::Statistics)
+        },
+        daily("backup", Work::Backup),
+    ];
     let db = TempDb::new().await;
     let s3 = s3(&db).await;
     admin(&db, 0).await;
@@ -995,7 +1003,7 @@ async fn a_due_backup_waits_for_the_day() {
     Box::pin(import_at(&db, NOW - DAY_MS, of_day)).await;
     let _lock = db.store().collect_lock().await.unwrap();
     clean_stop(&db).await;
-    let mut m = with_table(&db, &s3.facts, &TABLE, 1).await;
+    let mut m = with_table(&db, &s3.facts, DAY, 1).await;
     let with = Arc::clone(&m.jobs.with);
     let waiting = async || status(&db).await.fields["waiting"].clone();
     let done = Last {
@@ -1005,14 +1013,7 @@ async fn a_due_backup_waits_for_the_day() {
         no_room: None,
     };
     m.jobs.last.insert("backup", done);
-    // No light job is due, and the statistics wait for their first block.
-    for name in ["relay_map", "keep"] {
-        let ran = Last {
-            started_ms: NOW,
-            ..done
-        };
-        m.jobs.last.insert(name, ran);
-    }
+    // The statistics wait for their first block.
     let turn = with.turns.take().await;
     let live_is_late = async |late: bool| {
         let mut g = governor(unix_ms(SystemTime::now()), Some(part(NOW)));
@@ -1039,7 +1040,8 @@ async fn a_due_backup_waits_for_the_day() {
     }
     live_is_late(true).await;
     m.tick(at(NOW + HOUR_MS - 1)).await;
-    let both = json!([{ "job": "statistics", "for": "live" }, { "job": "backup", "for": "statistics" }]);
+    let both =
+        json!([{ "job": "statistics", "for": "live" }, { "job": "backup", "for": "statistics" }]);
     assert_eq!(waiting().await, both);
     live_is_late(false).await;
     m.tick(at(NOW + HOUR_MS)).await;

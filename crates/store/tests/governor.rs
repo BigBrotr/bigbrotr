@@ -10,8 +10,8 @@ use bigbrotr_store::Store;
 use bigbrotr_store::chain::Inputs;
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards};
 use bigbrotr_store::governor::{
-    self as gov, Bulk, ChainTimes, Disk, GiveWay, Governor, Limits, Live, Neg, Signals, State, WANTED_MAX,
-    step,
+    self as gov, Bulk, ChainTimes, Disk, GiveWay, Governor, Limits, Live, Neg, Signals, State,
+    WANTED_MAX, step,
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
