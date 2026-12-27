@@ -155,7 +155,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
 
     /// Notes `Status::live_since_ms`, after a change of the live session, of the answer to its `REQ` or of the gap.
     pub(super) fn note_reads(&self, c: &Conn) {
-        let reads = c.live.session.is_some() && c.live.eose && self.gap_from_ms.is_none();
+        let answered = c.live.session.is_some() && c.live.unanswered == 0;
+        let reads = answered && self.gap_from_ms.is_none();
         let now_ms = self.ctx.shared.clock.unix_ms();
         self.ctx.note(|s| {
             s.live_since_ms = reads.then(|| s.live_since_ms.unwrap_or(now_ms));
@@ -378,7 +379,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             c.live.asks = asks;
             c.live.listed = listed;
             c.live.taken = false;
-            c.live.eose = false;
             c.live.noticed = None;
             c.live.refused = false;
             self.live_sub += 1;

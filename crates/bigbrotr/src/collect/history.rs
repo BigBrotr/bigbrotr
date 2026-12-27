@@ -572,6 +572,7 @@ impl Runner {
         let (ended_tx, ended_rx) = mpsc::unbounded_channel();
         let (looked_tx, looked_rx) = mpsc::unbounded_channel();
         let (ready_tx, ready_rx) = mpsc::unbounded_channel();
+        let bottom = parts.bottom;
         Runner {
             parts,
             setup,
@@ -618,7 +619,7 @@ impl Runner {
             sweep: Sweep::default(),
             stated_at: None,
             gave: (None, HashMap::new()),
-            bottom: (None, parts.bottom),
+            bottom: (None, bottom),
             now: UNIX_EPOCH,
             spread: RandomState::new(),
         }

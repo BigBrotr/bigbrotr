@@ -447,7 +447,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 self.success();
                 self.took(c);
                 c.live.unanswered -= 1;
-                c.live.eose = true;
                 if c.live.session.is_none()
                     && let Some(early) = c.live.early.as_mut()
                 {

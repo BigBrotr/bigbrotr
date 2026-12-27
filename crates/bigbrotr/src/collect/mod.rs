@@ -457,7 +457,7 @@ impl Inputs<'_> {
                 cold_quota: share.cold_total / 2,
                 clock: Arc::new(chain::Wall),
             })
-            .with_provenance(self.logged.provenance)
+            .with_provenance(self.setup.logged.provenance)
         });
         let chain_out = flow::ChainOut::of(&writers, share.cold_per_relay);
         let keys = writers.bulk.wanted_keys();
@@ -476,7 +476,7 @@ impl Inputs<'_> {
         evidence.after_restart(&store).await;
         let (of_known, of_wanted) = of_stage;
         let (want, announcers) = admit::wanted_of(of_wanted);
-        let (read, listed) = admit::reads_of(of_known, self.logged.provenance);
+        let (read, listed) = admit::reads_of(of_known, self.setup.logged.provenance);
         let admission = admit::Admission {
             read,
             listed,
@@ -1671,10 +1671,17 @@ mod tests {
             .unwrap();
         assert_eq!(since, bottom, "{first}");
         let now_s = crate::date::unix_s(now);
+        // The coverage reads the relay map, which its dictionary loads as this user.
+        for sql in [
+            "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+            format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+        ] {
+            db.clickhouse().query_raw(&sql).execute().await.unwrap();
+        }
         db.clickhouse()
             .query(
-                "INSERT INTO sessions (id, relay, method, started, ended, filter, t_from, t_to, status) \
-                 VALUES (1, 7, 'req', now64(3) - 1, now64(3), '{}', ?, ?, 'ok')",
+                "INSERT INTO sessions (id, relay, method, started, ended, filter, t_from, t_to, status, found) \
+                 VALUES (1, 7, 'req', now64(3) - 1, now64(3), '{}', ?, ?, 'ok', 1)",
             )
             .bind(bottom)
             .bind(now_s - 2)

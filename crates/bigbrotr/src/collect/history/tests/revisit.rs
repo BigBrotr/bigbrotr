@@ -645,7 +645,8 @@ async fn nip77_live_relay_asked_from_its_top() {
 async fn relays_that_live_does_not_read() {
     let db = TempDb::new().await;
     let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: synthetic_at(20, START_S - 60),
+        // 200 old events in the answer to `limit:0` mark a relay that ignores it.
+        corpus: synthetic_at(250, START_S - 3_000),
         relays: 3,
         rate: Rate::off(),
         hostile: Vec::new(),

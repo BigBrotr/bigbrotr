@@ -12,7 +12,7 @@ use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Manifest;
-use bigbrotr_jobs::io::keep::{self, Keep, Limit, Plan, Removal, Round};
+use bigbrotr_jobs::io::keep::{self, Keep, Limit, Plan, Removal, Round, Stays};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
