@@ -132,19 +132,36 @@ pub fn number(n: impl Whole) -> Html {
     Html::of(&Value { value: &value })
 }
 
+/// A count and what it counts: `1 relay`, `1,993 relays`. `one`: the word for one of them.
+pub(super) fn counted(n: impl Whole, one: &str) -> String {
+    let n = n.whole();
+    format!("{} {}", count(n), things(n, one))
+}
+
+/// The word for `n` of what `one` names.
+pub(super) fn things(n: impl Whole, one: &str) -> String {
+    let s = if n.whole() == 1 { "" } else { "s" };
+    format!("{one}{s}")
+}
+
+/// `counted` with the count as a value.
+pub fn number_of(n: impl Whole, one: &str) -> Html {
+    #[derive(Template)]
+    #[template(source = "{{ number }}&nbsp;{{ things }}", ext = "html")]
+    struct Of {
+        number: Html,
+        things: String,
+    }
+    let n = n.whole();
+    Html::of(&Of {
+        number: number(n),
+        things: things(n, one),
+    })
+}
+
 /// `1 relay`, `1,993 relays`.
 pub fn relays(n: impl Whole) -> Html {
-    #[derive(Template)]
-    #[template(source = "{{ number }}&nbsp;{{ word }}", ext = "html")]
-    struct Relays {
-        number: Html,
-        word: &'static str,
-    }
-    let word = if n.whole() == 1 { "relay" } else { "relays" };
-    Html::of(&Relays {
-        number: number(n.whole()),
-        word,
-    })
+    number_of(n, "relay")
 }
 
 /// `88 ms`.

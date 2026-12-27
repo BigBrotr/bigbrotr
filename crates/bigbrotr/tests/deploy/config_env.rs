@@ -313,7 +313,11 @@ fn config_env_golden() {
         ("collect", format!("{relays}{machine}"), &[]),
         ("census", relays.to_owned(), &[]),
         ("maintain", format!("{relays}{machine}"), &of_maintain),
-        ("serve", format!("{relays}{machine}"), &[]),
+        (
+            "serve",
+            format!("{relays}[resources]\nmemory = \"11GB\"\n"),
+            &[],
+        ),
     ];
     let hashes = roles.each_ref();
     let hashes =
@@ -483,8 +487,12 @@ secrets:
         assert_eq!(mounts(service), [of_service(path)], "{service}");
     }
     // serve answers `status` too, so it has the empty folder of the data disk (docs/spec/deploy.md#disk-folder).
+    // And it shows every key, from a folder that holds nothing else.
     let disk = (real("data/disk"), "/disk".to_owned());
-    assert_eq!(mounts("serve"), [disk, of_service(&serve)]);
+    let shown = (real("deploy/shown"), "/etc/bigbrotr/shown".to_owned());
+    assert_eq!(mounts("serve"), [shown, disk, of_service(&serve)]);
+    let shown = install.read("deploy/shown/bigbrotr.toml");
+    assert_eq!(shown, format!("{relays}{machine}"));
     let copies = (real("deploy/config"), "/etc/bigbrotr/install".to_owned());
     for (service, given) in [
         ("migrate", of_service(&migrate)),

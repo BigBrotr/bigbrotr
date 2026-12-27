@@ -1137,8 +1137,10 @@ pub struct Collection {
     pub removals: Option<Removals>,
     /// Null for a relay that was never asked.
     pub history: Option<History>,
-    /// New (event, relay) pairs per `created_at` day, the last 30 days; a day with none is absent.
+    /// New (event, relay) pairs per `created_at` day, the 30 days up to `complete_to`; a day with none is absent.
     pub days: Option<Vec<DayEvents>>,
+    /// The last of the 30 days of `events_30d` and `days`; null when they are.
+    pub complete_to: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

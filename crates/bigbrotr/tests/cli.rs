@@ -1591,8 +1591,8 @@ fn kinds_say_the_running_level() {
     assert_eq!(wrong["type"], "/docs/problems#config");
 }
 
-/// Property: `stats cited` takes an insert day by either of its two names, once, and one kind of reference; it has no
-/// period, no event kind and no unknown reference, no engine asked for. Source of truth: the row of
+/// Property: `stats cited` takes an insert day by either of its two names, once, and one kind of reference, and the events
+/// of this record alone; it has no period, no event kind and no unknown reference, no engine asked for. Source of truth: the row of
 /// docs/spec/cli.md#stats.
 #[test]
 fn cited_args() {
@@ -1601,11 +1601,13 @@ fn cited_args() {
         "stats cited --day 2026-12-09 --reference reply --limit 3",
         "stats cited --as-of 2026-12-09 --reference any --cursor abc",
         "stats cited --reference zap",
+        "stats cited --only stored",
     ] {
         reads_its_arguments(&line.split_whitespace().collect::<Vec<_>>());
     }
     for line in [
         "stats cited --reference like",
+        "stats cited --only missing",
         "stats cited --month 2026-11",
         "stats cited --kinds 1",
         "stats cited --day 2026-12",

@@ -981,13 +981,12 @@ impl<'a> EventPage<'a> {
 /// How many of the collected relays had it, and how long it took to come here.
 fn answer(presence: &EventPresence, delay: Option<Html>) -> Html {
     let c = &presence.counts;
-    let word = if c.relays == 1 { "relay" } else { "relays" };
     let late = delay.map(|delay| (delay, "after its date, first seen live".to_owned()));
     let answer = Answer {
         value: fmt::number(c.served + c.announced),
         words: Html::text(&format!(
-            "of {} collected {word} had it",
-            fmt::count(c.relays)
+            "of {} had it",
+            fmt::counted(c.relays, "collected relay")
         )),
         change: None,
         also: late.into_iter().collect(),
@@ -1100,8 +1099,8 @@ fn meter(presence: &EventPresence) -> Html {
     let c = &presence.counts;
     let part = |share, name, count| Part { share, name, count };
     let what = format!(
-        "Of {} collected relays: served {}, announced {}, absent {}, unknown {}",
-        fmt::count(c.relays),
+        "Of {}: served {}, announced {}, absent {}, unknown {}",
+        fmt::counted(c.relays, "collected relay"),
         fmt::count(c.served),
         fmt::count(c.announced),
         fmt::count(c.absent),
@@ -1122,10 +1121,10 @@ fn meter(presence: &EventPresence) -> Html {
 fn description(doc: &EventDoc) -> String {
     match &doc.presence {
         Some(p) => format!(
-            "Served by {} and announced by {} of {} collected relays at {}.",
+            "Served by {} and announced by {} of {} at {}.",
             fmt::count(p.counts.served),
             fmt::count(p.counts.announced),
-            fmt::count(p.counts.relays),
+            fmt::counted(p.counts.relays, "collected relay"),
             fmt::day_of(p.at_ms)
         ),
         None => format!(

@@ -848,6 +848,7 @@ mod tests {
     use std::time::UNIX_EPOCH;
 
     use bigbrotr_core::url::canonical;
+    use bigbrotr_net::addr::LIVE_ONLY;
     use bigbrotr_net::dial::{DialError, Outcomes};
 
     use super::*;
@@ -1104,7 +1105,7 @@ mod tests {
     }
 
     // Property: a probe of the canary always finds room at a relay of its pool, however often the `nip11` check asks: it
-    // takes a connection only while it leaves those of the next probe. Source of truth: docs/spec/census.md#canary, by
+    // takes a connection only while it leaves those of the next probe, both above the last ones, which are for live. Source of truth: docs/spec/census.md#canary, by
     // hand: in a pool of 1 or 2 each relay is asked once in each slice of 5 min, in a larger one twice every 15 min.
     #[test]
     fn a_get_leaves_room_for_the_next_probe() {
@@ -1115,12 +1116,15 @@ mod tests {
                 let now = 1_800_000_000_000 + minute * MIN;
                 if minute % every == 0 {
                     for _ in 0..asks {
-                        let room = RELAY_CONNS.room(full_ms, now, 0);
+                        let room = RELAY_CONNS.room(full_ms, now, LIVE_ONLY);
                         assert!(room.is_ok(), "pool {pool}, minute {minute}: {room:?}");
                         full_ms = RELAY_CONNS.taken(full_ms, now);
                     }
                 }
-                if RELAY_CONNS.room(full_ms, now, kept(pool)).is_ok() {
+                if RELAY_CONNS
+                    .room(full_ms, now, LIVE_ONLY + kept(pool))
+                    .is_ok()
+                {
                     full_ms = RELAY_CONNS.taken(full_ms, now);
                     gets += 1;
                 }
