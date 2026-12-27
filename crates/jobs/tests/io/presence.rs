@@ -101,15 +101,22 @@ async fn core(here: &Here) -> Query {
     .unwrap()
 }
 
-/// `deletion` as the job leaves it once it has read every request of the record: its own statement, and the requests to
-/// vanish.
+/// `deletion` as the job leaves it once it has read every request of the record: its own statement for one slice of all
+/// of them, and the requests to vanish.
 async fn requests_read(here: &Here) {
+    exec(&here.db, "TRUNCATE TABLE deletion").await;
     let sql = include_str!("../../sql/deletion.sql")
-        .replace("INSERT INTO deletion_next", "INSERT INTO deletion")
+        .replace("INSERT INTO deletion_slice", "INSERT INTO deletion")
         .replace("FROM day_new", "FROM (SELECT * FROM events FINAL)");
+    (here.db.clickhouse().query(&sql))
+        .param("a", 0)
+        .param("b", u64::MAX)
+        .param("i", "00".repeat(32))
+        .param("j", "ff".repeat(32))
+        .execute()
+        .await
+        .unwrap();
     for sql in [
-        "TRUNCATE TABLE deletion",
-        &sql,
         "INSERT INTO deletion (tk, target, author, scope, del_ca) \
          SELECT 'v', toString(pubkey), pubkey, '', max(created_at) FROM events FINAL WHERE kind = 62 \
          AND has(tags, ['relay', 'ALL_RELAYS']) GROUP BY pubkey",

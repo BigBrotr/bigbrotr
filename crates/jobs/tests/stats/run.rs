@@ -226,14 +226,17 @@ async fn one_second_is_cut_by_id() {
 // one part alone is in no row. Source of truth: the rebuild with no limit, and the codes in `system.query_log`.
 #[tokio::test]
 async fn a_statement_that_does_not_fit_is_cut() {
-    // The most MB of a statement, which has no spill here.
-    const TABLES: [(&str, u64); 3] = [
-        ("cited_day", 25),
-        ("deletion", 35),
-        ("write_relay_span", 130),
-    ];
     let rig = Rig::new().await;
     crowd(&rig, 200_000, T).await;
+    // The lists of more authors: no part is smaller than one author, and one has half of the relays above.
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
+         SELECT 10002, toFixedString(unhex(hex(sipHash128('more', number))), 32), {T} + number % {DAY}, \
+                toFixedString(unhex(hex(sipHash128('list of more', number))), 32), \
+                arrayMap(i -> ['r', concat('wss://relay', toString((number + i) % 5000), '.example/')], range(4)), \
+                '', 0, 'full', {D} FROM numbers(100000)"
+    ))
+    .await;
     let made = async |table: &str, store: &Store| {
         let names = [table];
         let run = rebuild::run(rig.job_on(store), &names, Removed::Keep, after(D), ONE);
@@ -242,14 +245,25 @@ async fn a_statement_that_does_not_fit_is_cut() {
         let of = format!("SELECT count(), sum(cityHash64(*)) FROM {table} FINAL");
         rig.read(&of).await
     };
-    for (table, mb) in TABLES {
-        let whole = made(table, rig.db.store()).await;
+    for table in ["cited_day", "deletion", "write_relay_span"] {
+        let whole = made(table, &limited(&rig, "max_memory_usage = 0").await).await;
         // `cited_day` keeps 1,000 events for each of three kinds of reference.
         assert!(
             table != "cited_day" || whole[0].starts_with("3000 "),
             "{whole:?}"
         );
-        let store = limited(&rig, &format!("max_memory_usage = {mb}000000")).await;
+        // With three quarters of what the largest statement took, and no spill.
+        let peak: Vec<u64> = (rig.db)
+            .query_log(
+                &format!(
+                    "SELECT max(memory_usage) AS peak FROM system.query_log WHERE type = 'QueryFinish' \
+                     AND current_database = ? AND match(query_id, '^bulk:[^:]+:{table}[.][0-9a-f]{{16}}$') \
+                     HAVING peak > 0"
+                ),
+                1,
+            )
+            .await;
+        let store = limited(&rig, &format!("max_memory_usage = {}", peak[0] / 4 * 3)).await;
         assert_eq!(made(table, &store).await, whole, "{table}");
         let refused = sent(&rig, table, 1).await;
         assert!(

@@ -1444,7 +1444,8 @@ async fn marked_days_close() {
 // h after it, each daily job runs once, at 03:00 UTC, and the scrub not: the part snapshot is replaced in one
 // transaction, and the relay map, which has no change, is not loaded again. The job of the statistics runs at 00:15
 // UTC, once, for the checks of the insert day that ended, and after it the rebuilds of the statistics tables, which
-// have no row yet. Source of truth: docs/spec/code.md#maintain-jobs and docs/spec/statistics.md#day-job (the times),
+// have no row yet. At its next check it writes the headlines of this first day, which the rebuilds opened. Source of
+// truth: docs/spec/code.md#maintain-jobs, docs/spec/statistics.md#day-job (the times) and #headline-log,
 // the `xmin` of the rows of
 // `part_snapshot`, `invariant_day`, the `SYSTEM RELOAD DICTIONARY` statements of `system.query_log`.
 #[tokio::test]
@@ -1516,6 +1517,7 @@ async fn daily_jobs() {
         [
             (15, "statistics"),
             (15, "rebuilds"),
+            (20, "statistics"),
             (180, "relay_map"),
             (180, "keep"),
             (180, "monthly"),
@@ -1896,8 +1898,9 @@ async fn months_of(db: &TempDb, table: &str) -> Vec<String> {
 }
 
 // maintain::statistics_jobs. Property: with no `derived` row the day job checks the first closed day, 2027-05-31, at 00:15
-// UTC, and the rebuilds then make the statistics tables. On the next day the day job runs once, at 00:15, and brings the tables to 2027-06-01;
-// at the checks after it nothing is due and no job of the tables runs. A day that an import holds open runs at the first
+// UTC, and the rebuilds then make the statistics tables; at its next check it writes the headlines of this day and ends
+// it. On the next day the day job runs once, at 00:15, and brings the tables to 2027-06-01; at the checks after it
+// nothing is due and no job of the tables runs. A day that an import holds open runs at the first
 // check after its end, and on a day with no closed one the job does not run. The monthly runner computes May on
 // 2027-06-02, the day on which 2027-06-01 is closed, and not on the day before; it and `keep` run once a day, at the hour
 // for heavy jobs. The status row lists each job. Source of truth: docs/spec/statistics.md#day-job and #monthly (the
@@ -1932,8 +1935,11 @@ async fn statistics_jobs() {
     let tables = ["relay_day", "kind_day", "current"];
     let first = watch(&mut m, JUNE, &minutes).await;
     let hour = [(180, "keep"), (180, "monthly")];
-    let made = [(15, "statistics"), (15, "rebuilds")];
+    let made = [(15, "statistics"), (15, "rebuilds"), (20, "statistics")];
     assert_eq!(first, [&made[..], &hour].concat());
+    let of_first = "SELECT toInt64(min(insert_day)), toInt64(max(insert_day)) FROM headline_log";
+    let of_first: (i64, i64) = db.clickhouse().query(of_first).fetch_one().await.unwrap();
+    assert_eq!(of_first, (JUNE / DAY_MS - 1, JUNE / DAY_MS - 1));
     assert_eq!(done(&db, &tables).await, [JUNE / DAY_MS - 1; 3]);
     assert_eq!(months_of(&db, "overlap").await, Vec::<String>::new());
 
