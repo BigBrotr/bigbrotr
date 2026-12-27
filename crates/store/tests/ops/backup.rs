@@ -32,7 +32,7 @@ use http_body_util::Full;
 use hyper_util::client::legacy::Client;
 use hyper_util::rt::TokioExecutor;
 use rusty_s3::{Bucket, Credentials, S3Action, UrlStyle};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
 const BUCKET: &str = "bigbrotr-test";
@@ -3428,8 +3428,10 @@ async fn ranking(db: &TempDb) -> [Vec<String>; 3] {
 
 // Property (docs/spec/deploy.md#backup, "What a backup holds"): a backup holds every run of the ranking, one that did not
 // converge too, and neither the keys nor the follows of one, nor what a run that goes on fills: the next run makes them.
-// A restore on empty engines gives the same rows of `rank_runs`, no key, and no ranking in `bb.rank`. A backup of an
-// installation with no run verifies and restores too. Source of truth: the rows of A, read before the backup.
+// A restore on empty engines gives the same rows of `rank_runs`, no key, and no ranking in `bb.rank`; the row of maintain
+// that came back names no run in force and says why there is none, before maintain runs there, and keeps its other fields.
+// A backup of an installation with no run verifies and restores too. Source of truth: the rows of A, read before the
+// backup, and docs/spec/statistics.md#rank ("The job").
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_runs_come_back_and_no_key() {
     use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify};
@@ -3453,7 +3455,27 @@ async fn the_runs_come_back_and_no_key() {
         let b = TempDb::unmigrated().await;
         let doc = super::restore::onto(&b, &target, id).await.unwrap();
         assert!(doc.ok, "{doc:?}");
-        ranking(&b).await
+        let fields = "SELECT fields::text FROM role_status WHERE role = 'maintain'";
+        let fields: String = b.postgres().query_one(fields, &[]).await.unwrap().get(0);
+        let fields: Value = serde_json::from_str(&fields).unwrap();
+        (ranking(&b).await, fields)
+    };
+    // What maintain says of a run in force, and what a restore makes of it.
+    let said = async |last: u32, converged: bool, after: &str| {
+        let row = |state: &str, in_force: Option<u32>, due_ms: Option<i64>| {
+            json!({ "keep": "3y", "rank": { "state": state, "in_force": in_force, "due_ms": due_ms, "over": null,
+                    "last": { "run": last, "as_of": "2026-12-09", "passes": 80, "converged": converged } } })
+        };
+        a.postgres()
+            .execute(
+                "INSERT INTO role_status (role, at, state, since, fields) \
+                 VALUES ('maintain', now(), 'running', now(), $1::text::jsonb) \
+                 ON CONFLICT (role) DO UPDATE SET fields = EXCLUDED.fields",
+                &[&row("ready", Some(1), Some(7)).to_string()],
+            )
+            .await
+            .unwrap();
+        row(after, None, None)
     };
     let named = |m: &Manifest| -> Vec<(String, String)> {
         m.tables
@@ -3463,12 +3485,13 @@ async fn the_runs_come_back_and_no_key() {
             .collect()
     };
 
+    let word = said(2, false, "no_converged_run").await;
     let none = run(a.store(), &target, plan(t0)).await.unwrap();
     assert!(named(&manifest(&target, &none.id).await).is_empty());
     verified(&none.id).await;
     assert_eq!(
         restored(&none.id).await,
-        [const { Vec::<String>::new() }; 3]
+        ([const { Vec::<String>::new() }; 3], word)
     );
 
     for (n, converged) in [(1, true), (2, false), (3, true)] {
@@ -3483,12 +3506,16 @@ async fn the_runs_come_back_and_no_key() {
     }
     let [runs, keys, view] = ranking(&a).await;
     assert_eq!([&runs, &keys, &view].map(Vec::len), [3, 4, 2]);
+    let word = said(3, true, "computed_anew").await;
     let some = run(a.store(), &target, plan(t0 + 60)).await.unwrap();
     assert_eq!(
         named(&manifest(&target, &some.id).await),
         [("rank_runs".to_owned(), "all".to_owned())]
     );
     verified(&some.id).await;
-    assert_eq!(restored(&some.id).await, [runs, Vec::new(), Vec::new()]);
+    assert_eq!(
+        restored(&some.id).await,
+        ([runs, Vec::new(), Vec::new()], word)
+    );
     clean(&target).await;
 }

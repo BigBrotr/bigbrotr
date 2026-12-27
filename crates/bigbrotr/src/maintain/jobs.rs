@@ -533,6 +533,11 @@ impl Jobs {
         self.ranking.as_ref().map(ranking)
     }
 
+    /// Takes the time from which the ranking is due of the last row of maintain, which a restart does not move.
+    pub(crate) fn restore_ranking(&mut self, last: Option<RankStatus>) {
+        self.rank_due_ms = last.and_then(|rank| rank.due_ms);
+    }
+
     /// The keys of a run of the ranking are gone: the next `start` reads where it stands.
     pub(crate) fn lost_a_run(&mut self) {
         (self.ranking, self.rank_due_ms) = (None, None);
@@ -775,13 +780,18 @@ impl Jobs {
             Work::Nip85 => signing_due(of, self.with.rank.as_ref(), self.clock_offset_s).await,
             _ => return true,
         };
+        if job.work == Work::Rank {
+            match asked {
+                // the run that failed is the one that is due: the time of the first look stands
+                Ok(true) => _ = self.rank_due_ms.get_or_insert(unix_ms(now)),
+                Ok(false) => self.rank_due_ms = None,
+                Err(_) => {}
+            }
+        }
         let wanted = asked.unwrap_or_else(|e| {
             tracing::warn!(job = job.name, error = %e, "the work of a job was not read; the next check reads it");
             false
         });
-        if job.work == Work::Rank {
-            self.rank_due_ms = wanted.then(|| unix_ms(now));
-        }
         if !wanted {
             let checked = Last {
                 started_ms: unix_ms(now),
@@ -1353,7 +1363,7 @@ async fn assertions(with: &With, now: SystemTime) -> Result<End, Error> {
 }
 
 /// The words of `standing` in the status document. A run in force stays so while a later graph is over the bound.
-/// `due_ms`: when a run was found due.
+/// `due_ms`: when the run that waits was first found due.
 fn ranking(standing: &Standing, due_ms: Option<i64>) -> RankStatus {
     let day = |cut: u16| Date::from_days(cut.into()).to_string();
     let state = match standing {

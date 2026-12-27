@@ -98,6 +98,26 @@ impl RelayFilter {
         .collect()
     }
 
+    /// Whether a filter asks for more of the checks of a relay than its address. It names every field, so a new filter
+    /// says here what it reads.
+    fn reads_the_checks(&self) -> bool {
+        let RelayFilter {
+            scope: _,
+            state: _,
+            health: _,
+            socket: _,
+            network: _,
+            nip,
+            software,
+            requires,
+            country: _,
+            url: _,
+            q: _,
+            sort: _,
+        } = self;
+        nip.is_some() || software.is_some() || requires.is_some()
+    }
+
     fn hash(&self) -> String {
         let mut f = cursor::Fields::new();
         f.insert("scope", word(&self.scope));
@@ -266,8 +286,9 @@ async fn matching(
     let registry = registry::all(door.store, &collect.relays, now_ms, log).await?;
     let candidates = registry::candidates(door.store).await?;
     let facts = match what {
-        // the checks say which NIPs a relay does
-        For::Count { .. } if filter.nip.is_none() => evidence::addresses(&reads, now_ms).await?,
+        For::Count { .. } if !filter.reads_the_checks() => {
+            evidence::addresses(&reads, now_ms).await?
+        }
         _ => evidence::facts(&reads, &Rows::List, now_ms).await?,
     };
     let facts: HashMap<u32, Facts> = facts.into_iter().map(|f| (f.relay, f)).collect();

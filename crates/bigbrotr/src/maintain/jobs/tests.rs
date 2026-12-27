@@ -2343,6 +2343,64 @@ async fn rank_daily_after_follow_span() {
     assert_eq!(runs().await.len(), 3);
 }
 
+// maintain::the_due_time_stands. Property: `due_ms` says since when a run of the ranking waits: from the first look that
+// found it due, also after a run that failed, which is tried again an hour later, and after a restart of maintain; with
+// the run in force it is gone. Source of truth: docs/spec/statistics.md#rank ("The job"), the times of the looks here.
+#[tokio::test]
+async fn the_due_time_stands() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let day = |n: i64| JUNE + n * DAY_MS;
+    let follows = list(0, u64::try_from(day(-1) / 1000).unwrap(), &[1, 2]);
+    let written = import_at(&db, day(-1) + 12 * HOUR_MS, [seen(&[follows], relay)]);
+    Box::pin(written).await;
+    let ranking = async |now: i64| {
+        let mut m = ranking_alone(&db, now).await;
+        Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(seed(0));
+        m
+    };
+    let shown = async || -> (RankSurface, Option<i64>) {
+        let rank = status(&db).await.fields["rank"].clone();
+        let rank: RankStatus = serde_json::from_value(rank).unwrap();
+        (rank.state, rank.due_ms)
+    };
+    let run = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
+    let looked = day(0) + 15 * MINUTE_MS;
+    let mut m = ranking(looked - MINUTE_MS).await;
+    let (started, _) = until_idle(&mut m, looked).await;
+    assert!(started.contains(&"rank"), "{started:?}");
+    assert_eq!(shown().await, (RankSurface::Ready, None));
+
+    // The keys go, and no run can write its follows.
+    for sql in [
+        "TRUNCATE TABLE rank",
+        "TRUNCATE TABLE rank_edges",
+        "RENAME TABLE rank_edges TO away",
+    ] {
+        run(sql).await;
+    }
+    m.jobs.lost_a_run();
+    let due = looked + 10 * MINUTE_MS;
+    let waits = (RankSurface::ComputedAnew, Some(due));
+    for now in [due, due + HOUR_MS + MINUTE_MS] {
+        assert_eq!(step(&mut m, now).await, Some("rank"));
+        assert_eq!(shown().await, waits);
+    }
+    let start = due + 2 * HOUR_MS;
+    m.stop(at(start)).await;
+    unlock(m).await;
+    let mut m = ranking(start).await;
+    assert_eq!(step(&mut m, start + MINUTE_MS).await, Some("rank"));
+    assert_eq!(shown().await, waits);
+
+    run("RENAME TABLE away TO rank_edges").await;
+    let again = start + HOUR_MS + 2 * MINUTE_MS;
+    assert_eq!(step(&mut m, again).await, Some("rank"));
+    assert_eq!(step(&mut m, again + TICK_MS).await, None);
+    assert_eq!(shown().await, (RankSurface::Ready, None));
+}
+
 // maintain::statistics_after_a_restore (#2744). Property: a restore on a later day than its backup leaves each
 // statistics table empty, with no day and in the state `rebuilding`. The day job comes first and writes into none of
 // them, nothing into `headline_log`, and the ranking does not start: `status` says that it is computed anew, with the
@@ -2399,6 +2457,10 @@ async fn statistics_after_a_restore() {
 
     let b = on_a_new_host(&a, &kept).await;
     kept.clean().await;
+    // before maintain runs there
+    for (db, word) in [(&a, "ready"), (&b, "computed_anew")] {
+        assert_eq!(status(db).await.fields["rank"]["state"], word);
+    }
     let names = tables::names().unwrap();
     let held = async |state: &str| -> Vec<String> {
         let sql = "SELECT tbl FROM derived WHERE state = $1 AND tbl = ANY($2) ORDER BY tbl";

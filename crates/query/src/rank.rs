@@ -433,8 +433,8 @@ impl Query {
         self.read(sql, "runs of the ranking", rest).await
     }
 
-    /// Why there is no rank with seeds and no run that has its keys. By the last run, not by the word of maintain: that
-    /// is from before a restore until its first tick there.
+    /// Why there is no rank with seeds and no run that has its keys. By the last run, not by the word of maintain, which
+    /// can be a tick older than the loss of the keys.
     pub(crate) async fn unranked(&self) -> Result<RankSurface, ReadError> {
         let status: Option<RankStatus> = self.of_maintain(RANK).await?;
         Ok(match status {

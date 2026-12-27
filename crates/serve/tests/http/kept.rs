@@ -133,9 +133,9 @@ async fn a_new_state_is_read() {
     assert_eq!(checks().await, 200);
 }
 
-// Property (`http::a_removed_event_is_gone`): no reader gets an event from memory after its removal, though no state of a
-// table changes with it. Source of truth: the event 1 of the world, and docs/spec/data.md#prune (its rows are hidden at
-// once).
+// Property (`http::a_removed_event_is_gone`): no reader gets an event, or the key of an author, from memory after its
+// removal, though no state of a table changes with it. Source of truth: the event 1 and the author of the world, and
+// docs/spec/data.md#prune (its rows are hidden at once).
 #[tokio::test]
 async fn a_removed_event_is_gone() {
     let db = world().await;
@@ -145,9 +145,19 @@ async fn a_removed_event_is_gone() {
         doc["items"][0]["event"].clone()
     };
     assert!(event().await.is_object());
-    let gone = format!("DELETE FROM events WHERE id = unhex('{}')", id(1));
-    db.clickhouse().query(&gone).execute().await.unwrap();
+    let authors = async || {
+        let doc = document(addr, "/v1/stats/selective-absence").await;
+        doc["authors"].as_array().unwrap().len()
+    };
+    assert_eq!(authors().await, 1);
+    for gone in [
+        format!("DELETE FROM events WHERE id = unhex('{}')", id(1)),
+        "DELETE FROM selective_absence_author WHERE true".to_owned(),
+    ] {
+        db.clickhouse().query(&gone).execute().await.unwrap();
+    }
     assert_eq!(event().await, Value::Null);
+    assert_eq!(authors().await, 0);
 }
 
 // Property (`http::a_new_headline_is_read`): an answer that came between the last table of a day and the rows of the

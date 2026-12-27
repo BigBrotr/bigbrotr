@@ -665,8 +665,8 @@ impl Maintain<'_> {
             .ok()
     }
 
-    /// The `migration` and the `text_index` of the last status row, once: until ClickHouse answers, the row of this
-    /// maintain keeps them (docs/spec/cli.md#migrate).
+    /// The `migration`, the `text_index` and the due time of the ranking of the last status row, once: until ClickHouse
+    /// answers, the row of this maintain keeps the first two (docs/spec/cli.md#migrate).
     async fn last_row(&mut self) {
         if self.jobs.migration().is_some() {
             return;
@@ -678,6 +678,8 @@ impl Maintain<'_> {
                 self.jobs.restore_migration(migration);
                 let index = last.and_then(|r| status::field(r, TEXT_INDEX));
                 self.jobs.restore_text_index(index);
+                let rank = last.and_then(|r| status::field(r, RANK));
+                self.jobs.restore_ranking(rank);
             }
             Err(e) => {
                 tracing::warn!(error = %e, "the last status row of maintain was not read; the next tick reads it");
