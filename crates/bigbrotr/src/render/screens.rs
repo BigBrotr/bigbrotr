@@ -747,7 +747,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.stats.events/1",
         "a row has the group that `--by` asks for",
-        "/items/*/family /items/*/nip",
+        "/items/*/nip",
     ),
     (
         "bigbrotr.stats.no_holder_left/1",

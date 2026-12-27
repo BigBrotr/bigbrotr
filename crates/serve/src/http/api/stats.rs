@@ -16,8 +16,8 @@ use bigbrotr_core::time::End;
 
 use super::Answer;
 use super::given::{
-    Answered, AsOf, AskedDays, CitedBy, CountedBy, Days, Grouped, Headlines, Kinds, Measured,
-    OfKinds, OfRelay, OneRelay, Overlap, Paged, StandingOut,
+    Answered, AsOf, AskedPeriods, CitedBy, CountedBy, Grouped, Headlines, Kinds, Measured, OfKinds,
+    OfRelay, OneRelay, Overlap, Paged, Periods, StandingOut,
 };
 use crate::http::params::{self, Page, Params};
 use crate::http::{Caller, Document, Relay, Routes};
@@ -52,7 +52,11 @@ async fn index(caller: Caller, p: Params) -> Answer<StatsIndexDoc> {
 }
 
 /// The headline numbers over time, each as shown first and as shown last
-#[utoipa::path(get, path = "/v1/stats/summary", params(Headlines, Days, AsOf, Paged))]
+#[utoipa::path(
+    get,
+    path = "/v1/stats/summary",
+    params(Headlines, Periods, AsOf, Paged)
+)]
 async fn summary(caller: Caller, mut p: Params) -> Answer<StatsSummaryDoc> {
     let ask = SummaryAsk {
         names: p.list("name", params::word),
@@ -69,7 +73,7 @@ async fn summary(caller: Caller, mut p: Params) -> Answer<StatsSummaryDoc> {
 #[utoipa::path(
     get,
     path = "/v1/stats/events",
-    params(Days, OfKinds, Grouped, AsOf, Paged)
+    params(Periods, OfKinds, Grouped, AsOf, Paged)
 )]
 async fn events(caller: Caller, mut p: Params) -> Answer<StatsEventsDoc> {
     let ask = EventsAsk {
@@ -90,7 +94,7 @@ async fn events(caller: Caller, mut p: Params) -> Answer<StatsEventsDoc> {
 #[utoipa::path(
     get,
     path = "/v1/stats/replication",
-    params(Days, Kinds, CountedBy, AsOf, Paged)
+    params(Periods, Kinds, CountedBy, AsOf, Paged)
 )]
 async fn replication(caller: Caller, mut p: Params) -> Answer<ReplicationDoc> {
     let ask = ReplicationAsk {
@@ -109,7 +113,7 @@ async fn replication(caller: Caller, mut p: Params) -> Answer<ReplicationDoc> {
 }
 
 /// Active authors per day, week or month
-#[utoipa::path(get, path = "/v1/stats/authors", params(Days, Grouped, AsOf, Paged))]
+#[utoipa::path(get, path = "/v1/stats/authors", params(Periods, Grouped, AsOf, Paged))]
 async fn authors(caller: Caller, mut p: Params) -> Answer<AuthorsDoc> {
     let ask = AuthorsAsk {
         range: range(&mut p),
@@ -127,7 +131,7 @@ async fn authors(caller: Caller, mut p: Params) -> Answer<AuthorsDoc> {
 #[utoipa::path(
     get,
     path = "/v1/stats/author-volume",
-    params(Days, OfKinds, AsOf, Paged)
+    params(Periods, OfKinds, AsOf, Paged)
 )]
 async fn author_volume(caller: Caller, mut p: Params) -> Answer<AuthorVolumeDoc> {
     let ask = AuthorVolumeAsk {
@@ -157,7 +161,7 @@ async fn cited(caller: Caller, mut p: Params) -> Answer<CitedDoc> {
 }
 
 /// How long after `created_at` an event first arrives, by month and kind
-#[utoipa::path(get, path = "/v1/stats/delay", params(Days, Kinds, AsOf, Paged))]
+#[utoipa::path(get, path = "/v1/stats/delay", params(Periods, Kinds, AsOf, Paged))]
 async fn delay(caller: Caller, mut p: Params) -> Answer<StatsDelayDoc> {
     let ask = DelayAsk {
         range: range(&mut p),
@@ -171,7 +175,7 @@ async fn delay(caller: Caller, mut p: Params) -> Answer<StatsDelayDoc> {
 }
 
 /// Deletion and vanish requests per month, and the stored events that they mark
-#[utoipa::path(get, path = "/v1/stats/deletions", params(Days, AsOf, Paged))]
+#[utoipa::path(get, path = "/v1/stats/deletions", params(Periods, AsOf, Paged))]
 async fn deletions(caller: Caller, mut p: Params) -> Answer<DeletionsDoc> {
     let ask = DeletionsAsk {
         range: range(&mut p),
@@ -185,7 +189,7 @@ async fn deletions(caller: Caller, mut p: Params) -> Answer<DeletionsDoc> {
 }
 
 /// Which relays hold the same events
-#[utoipa::path(get, path = "/v1/stats/overlap", params(Overlap, Days, AsOf, Paged))]
+#[utoipa::path(get, path = "/v1/stats/overlap", params(Overlap, Periods, AsOf, Paged))]
 async fn overlap(caller: Caller, mut p: Params) -> Answer<OverlapDoc> {
     let start = OverlapAsk::default();
     let relay = p.one("relay", params::relay);
@@ -217,7 +221,11 @@ async fn overlap(caller: Caller, mut p: Params) -> Answer<OverlapDoc> {
 }
 
 /// The statistics of one relay
-#[utoipa::path(get, path = "/v1/stats/relays/{relay}", params(OneRelay, Days, AsOf))]
+#[utoipa::path(
+    get,
+    path = "/v1/stats/relays/{relay}",
+    params(OneRelay, Periods, AsOf)
+)]
 async fn relay(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<StatsRelayDoc> {
     let ask = RelayAsk {
         url,
@@ -233,7 +241,7 @@ async fn relay(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<Stats
 #[utoipa::path(
     get,
     path = "/v1/stats/arrival-spread",
-    params(Days, Kinds, AsOf, Paged)
+    params(Periods, Kinds, AsOf, Paged)
 )]
 async fn arrival_spread(caller: Caller, mut p: Params) -> Answer<ArrivalSpreadDoc> {
     let ask = ArrivalSpreadAsk {
@@ -251,7 +259,7 @@ async fn arrival_spread(caller: Caller, mut p: Params) -> Answer<ArrivalSpreadDo
 #[utoipa::path(
     get,
     path = "/v1/stats/spot-checks",
-    params(AskedDays, OfRelay, Answered, AsOf, Paged)
+    params(AskedPeriods, OfRelay, Answered, AsOf, Paged)
 )]
 async fn spot_checks(caller: Caller, mut p: Params) -> Answer<SpotChecksDoc> {
     let start = SpotChecksAsk::default();
@@ -274,7 +282,7 @@ async fn spot_checks(caller: Caller, mut p: Params) -> Answer<SpotChecksDoc> {
 #[utoipa::path(
     get,
     path = "/v1/stats/deletion-compliance",
-    params(Days, OfRelay, Kinds, AsOf, Paged)
+    params(Periods, OfRelay, Kinds, AsOf, Paged)
 )]
 async fn deletion_compliance(caller: Caller, mut p: Params) -> Answer<DeletionComplianceDoc> {
     let ask = DeletionComplianceAsk {
@@ -293,7 +301,7 @@ async fn deletion_compliance(caller: Caller, mut p: Params) -> Answer<DeletionCo
 #[utoipa::path(
     get,
     path = "/v1/stats/no-holder-left",
-    params(Days, Kinds, AsOf, Paged)
+    params(Periods, Kinds, AsOf, Paged)
 )]
 async fn no_holder_left(caller: Caller, mut p: Params) -> Answer<NoHolderLeftDoc> {
     let ask = NoHolderLeftAsk {
@@ -311,7 +319,7 @@ async fn no_holder_left(caller: Caller, mut p: Params) -> Answer<NoHolderLeftDoc
 #[utoipa::path(
     get,
     path = "/v1/stats/selective-absence",
-    params(Days, OfRelay, Kinds, StandingOut, AsOf, Paged)
+    params(Periods, OfRelay, Kinds, StandingOut, AsOf, Paged)
 )]
 async fn selective_absence(caller: Caller, mut p: Params) -> Answer<SelectiveAbsenceDoc> {
     let start = SelectiveAbsenceAsk::default();

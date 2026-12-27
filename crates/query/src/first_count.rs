@@ -10,8 +10,7 @@ use bigbrotr_store::lookup::LookupError;
 use crate::{Query, Rest};
 
 const DAY_MS: i64 = 86_400_000;
-/// After midnight UTC a day is closed (00:15), and its numbers follow.
-const COUNTED_MS: i64 = 30 * 60_000;
+const COUNTED_MS: i64 = FirstCount::AFTER_MIDNIGHT_MS;
 /// The wait while the first day is being counted (start value).
 const COUNTING_S: u32 = 300;
 /// The command that counts what is stored, with no day closed.

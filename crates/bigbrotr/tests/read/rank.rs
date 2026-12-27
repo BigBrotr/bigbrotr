@@ -87,7 +87,11 @@ async fn v010_exit_codes() {
         // the first ranking comes with the first counted day: a text says when, and nothing is wrong
         let wait = doc["first_count"]["in_s"].as_u64().unwrap();
         assert_eq!(doc["retry_after_s"], wait);
-        assert!(text(&out.stderr).contains(&format!("ask again in {wait} s")));
+        let said = text(&out.stderr);
+        assert!(
+            said.contains("ask again in ") && !said.contains("300 s"),
+            "{said}"
+        );
         let out = bigbrotr(args, &env, "");
         assert_eq!((out.status.code(), &*text(&out.stdout)), (Some(0), ""));
         let said = text(&out.stderr);

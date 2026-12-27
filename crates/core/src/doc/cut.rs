@@ -302,6 +302,9 @@ pub struct FirstCount {
 }
 
 impl FirstCount {
+    /// From the midnight UTC that ends a day to the time at which its numbers are there: it is closed at 00:15.
+    pub const AFTER_MIDNIGHT_MS: i64 = 30 * 60_000;
+
     /// `2026-11-16 00:30 UTC, in 11 h 20 min`; `None` while the day is being counted.
     pub fn at(&self) -> Option<String> {
         let at = at_second(self.at_ms?).replace(":00 UTC", " UTC");
