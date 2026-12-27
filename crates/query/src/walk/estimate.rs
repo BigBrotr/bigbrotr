@@ -15,6 +15,10 @@ use crate::{ReadError, TooBroad};
 /// The most rows of a way in which its events are counted before the first slice, at most a sixteenth of the budget.
 const FEW: u64 = 131_072;
 
+/// The parts in which a read by keys is taken to meet its rows (start value). It takes at most a granule of each for each
+/// key, and far less where keys are neighbours. A month whose merges are far behind has more (`makes_again`).
+const PARTS: u64 = 16;
+
 /// The settings of a count from the text index alone. The profile `bb_public` has them for the user who may set none
 /// (`Query::settings`).
 const FROM_INDEX: &str = "SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0";
@@ -54,6 +58,11 @@ impl Cost {
     }
 }
 
+/// The rows of one part that a read of `n` keys takes, a granule of `rows` rows for each.
+pub(super) fn of_keys(n: usize, rows: u64) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX).saturating_mul(rows)
+}
+
 impl Reads<'_> {
     /// The rows that `sql` would read. `None`: they pass the row limit of the user, and the engine, which counts them as
     /// for the read, refused the estimate itself.
@@ -67,13 +76,41 @@ impl Reads<'_> {
             )
             .await
         {
-            Ok(rows) => Ok(Some(rows.iter().map(|r| r.3).fold(0, u64::saturating_add))),
+            Ok((rows, _)) => Ok(Some(rows.iter().map(|r| r.3).fold(0, u64::saturating_add))),
             Err(ReadError::QueryTooBroad {
                 cause: TooBroad::RowLimit(_),
                 ..
             }) => Ok(None),
             Err(e) => Err(e),
         }
+    }
+
+    /// Whether a read by keys, which take `rows` rows of one part (`of_keys`), needs no estimate: that would cost as much as
+    /// the read. `max_rows_to_read` ends one that meets many more parts than `PARTS`, and none is small after it.
+    pub(super) fn is_small(&self, rows: u64) -> bool {
+        !self.estimates_all && self.has_room(rows.saturating_mul(PARTS))
+    }
+
+    /// Lets `reads` by keys, which take `rows` rows of one part, through, as `is_small` or by their estimates, which are no
+    /// part of the budget: each counts when it is made (`read`). Past the budget, `422 query-too-broad`.
+    pub(super) async fn expect(
+        &self,
+        reads: &[String],
+        f: &Filter,
+        rows: u64,
+    ) -> Result<(), ReadError> {
+        if self.is_small(rows) {
+            return Ok(());
+        }
+        let mut sum = Some(0u64);
+        for sql in reads {
+            let rows = self.estimated(sql, f).await?;
+            sum = sum.zip(rows).map(|(a, b)| a.saturating_add(b));
+            if !sum.is_some_and(|rows| self.has_room(rows)) {
+                return Err(self.over(sum, fix(f)));
+            }
+        }
+        Ok(())
     }
 
     /// Adds the estimate of `sql` to the request, and gives it; past the budget, `422 query-too-broad`.
