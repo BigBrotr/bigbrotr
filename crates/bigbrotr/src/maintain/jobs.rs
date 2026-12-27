@@ -358,12 +358,14 @@ impl With {
     }
 
     /// Writes that this maintain ended the runs of the `job` rows `rows` itself, so their starts count no more (`begin`).
-    async fn stopped(&self, rows: &[String], now_ms: i64) {
+    async fn stopped(&self, rows: &[String]) {
         let written = async {
             let session = self.session().await?;
-            for row in rows {
-                let ended = json!({ "started_ms": now_ms, "done": false });
-                session.set_position(row, &ended).await?;
+            for name in rows {
+                if let Some(Value::Object(mut row)) = session.position(name).await? {
+                    row.remove(STARTS);
+                    session.set_position(name, &row.into()).await?;
+                }
             }
             Ok::<_, Error>(())
         };
@@ -856,7 +858,7 @@ impl Jobs {
         let tries = if announced || heavy { CANCEL_TRIES } else { 0 };
         let mut cancel = tokio::spawn(async move {
             if !halted.is_empty() {
-                with.stopped(&halted, now_ms).await;
+                with.stopped(&halted).await;
             }
             for _ in 0..tries {
                 let Err(e) = with.cancel().await else {
@@ -885,7 +887,7 @@ impl Jobs {
         if !halted.is_empty() {
             let with = Arc::clone(&self.with);
             self.cancel = Some(tokio::spawn(async move {
-                with.stopped(&halted, now_ms).await;
+                with.stopped(&halted).await;
                 if heavy && let Err(e) = with.cancel().await {
                     tracing::warn!(error = %e, "the bulk statements were not cancelled");
                 }
@@ -971,7 +973,7 @@ async fn locked(
             }
         }
         _ => {
-            begin(&session, job, started_ms).await?;
+            begin(&session, job).await?;
             let ran = match run(job.work, with, now).await {
                 Ok(end) => Ran { started_ms, end },
                 Err(e) => failed(job, now, &e),
@@ -994,13 +996,13 @@ async fn locked(
     Ok(ran)
 }
 
-/// Writes the start of a run of `job` in its `job` row, with the starts since the last run that ended: maintain was
-/// killed in the middle of each of them but the last one. The row of the end has none (`Ran::row`, `With::stopped`).
-async fn begin(session: &Session, job: &Job, started_ms: i64) -> Result<(), Error> {
+/// Counts a start of `job` in its `job` row, beside the last run that ended: maintain was killed in the middle of each
+/// start but this one. The row of an end has no count (`Ran::row`, `With::stopped`).
+async fn begin(session: &Session, job: &Job) -> Result<(), Error> {
     let name = job.row();
-    let last = session.position(&name).await?.unwrap_or_default();
-    let starts = last[STARTS].as_i64().unwrap_or(0) + 1;
-    let row = json!({ "started_ms": started_ms, "done": false, STARTS: starts });
+    let mut row = session.position(&name).await?.unwrap_or_default();
+    let starts = row[STARTS].as_i64().unwrap_or(0) + 1;
+    row[STARTS] = starts.into();
     session.set_position(&name, &row).await
 }
 

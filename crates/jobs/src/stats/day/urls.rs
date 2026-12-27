@@ -1,4 +1,4 @@
-//! The URL rules for a step whose events name relays (docs/spec/statistics.md#url-rules). The rules are code
+//! The URL rules for a step whose events name relays (docs/spec/statistics.md#relay-urls). The rules are code
 //! (`core::url`), so the URLs pass through the process: each different one once, a page at a time, and nothing else of
 //! the rows that name them. The engine joins the forms to these rows.
 

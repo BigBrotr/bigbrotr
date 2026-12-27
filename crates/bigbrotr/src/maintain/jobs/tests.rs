@@ -1599,6 +1599,37 @@ async fn a_failing_job_stops_no_other() {
     assert_eq!(step(&mut m, again).await, Some("backup"));
 }
 
+// Property: each start of a job is counted beside its last run that ended, whose wrong rows stay, until a run ends or
+// maintain stops clean: so the count less one is how often maintain was killed in it. Source of truth: the rows written
+// here, docs/spec/code.md#maintain-jobs.
+#[tokio::test]
+async fn starts_count_the_kills() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let m = working(&db, no_target()).await;
+    let with = Arc::clone(&m.jobs.with);
+    let session = with.session().await.unwrap();
+    let job = TABLE.iter().find(|job| job.name == "statistics").unwrap();
+    let row = async || session.position(&job.row()).await.unwrap().unwrap();
+    begin(&session, job).await.unwrap();
+    assert_eq!(row().await, json!({ "starts": 1 }));
+
+    let end = Ran {
+        started_ms: NOW,
+        end: End::Scrubbed(3),
+    }
+    .row();
+    session.set_position(&job.row(), &end).await.unwrap();
+    for starts in 1..=3 {
+        begin(&session, job).await.unwrap();
+        let row = row().await;
+        assert_eq!(row["starts"], json!(starts));
+        assert_eq!(Last::of_row(&row), Last::of_row(&end));
+    }
+    with.stopped(&[job.row()]).await;
+    assert_eq!(row().await, end);
+}
+
 // Property: a wrong row in the weekly scrub raises `ScrubFailed` at the tick after it, and a maintain that starts again
 // on that day repeats no daily job and keeps the alert. Source of truth: docs/spec/flow.md#alerts (`ScrubFailed`),
 // docs/spec/code.md#maintain-jobs, the three rows with no signature written here.

@@ -157,10 +157,13 @@ async fn a_removal_stays_in_the_part() {
         written: "3 months".to_owned(),
         limit: Limit::Months(3),
     };
-    for day in [D, D + 1] {
+    let round = async |day| {
         let round = Box::pin(keep::round(rig.job(), &keep, after(day)));
-        rig.beside_collect(round).await.unwrap().unwrap();
-    }
+        rig.beside_collect(round).await.unwrap().unwrap()
+    };
+    round(D).await;
+    let last = round(D + 1).await;
+    assert!(last.removed.is_some(), "{last:?}");
     assert_eq!(rig.read(months).await, ["202612"]);
     holds_within(part());
 }

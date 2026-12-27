@@ -1,5 +1,5 @@
 -- The different URLs of the lists of kind 10002 of the authors {p} to {q} whose versions list_versions holds, for the
--- URL rules (docs/spec/statistics.md#url-rules). One of more than 8,192 bytes has more characters than the rules take.
+-- URL rules (docs/spec/statistics.md#relay-urls). One of more than 8,192 bytes has more characters than the rules take.
 INSERT INTO relay_urls_slice
 SELECT t[2] AS url, '' AS canonical
 FROM events ARRAY JOIN tags AS t
