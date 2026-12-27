@@ -354,6 +354,7 @@ CREATE TABLE IF NOT EXISTS derived_state (
   canon    UInt32,                         -- relay map version the table was built with
   canon_removed Nullable(UInt32),          -- oldest map version of the rows that a rebuild kept for removed months; NULL: none
   kept_months Array(UInt32),               -- months (YYYYMM) a monthly job keeps because their source was removed
+  moved_months Array(UInt32),              -- months (YYYYMM) of a monthly table that still count by an older map than canon
   state    Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3),
   updated  DateTime64(3)
 ) ENGINE = ReplacingMergeTree(updated) ORDER BY tbl
@@ -1813,7 +1814,8 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrot
     SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
     SELECT ON bigbrotr.nip11_facts, SELECT ON bb.session, SELECT ON bigbrotr.stored_facts,
     SELECT ON bigbrotr.session_span, SELECT ON bigbrotr.relay_list_stats, SELECT ON bigbrotr.relay_removal_month,
-    SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day
+    SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day,
+    SELECT ON bigbrotr.zap_month, SELECT ON bigbrotr.zap_signer_month
   TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
 
@@ -2111,12 +2113,13 @@ CREATE OR REPLACE VIEW bb.derived_state (
   canon         UInt32           COMMENT 'Relay map version the table was built with.',
   canon_removed Nullable(UInt32) COMMENT 'Oldest relay map version of the rows that a rebuild kept for removed months; NULL when it kept none.',
   kept_months   Array(Date)      COMMENT 'Months kept because their source was removed, each as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040.',
+  moved_months  Array(Date)      COMMENT 'Months that still count by an older relay map than canon, in the form of kept_months.',
   state         Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3) COMMENT 'ok, rebuilding or failed.',
   updated       DateTime64(3)    COMMENT 'When the row was written, UTC milliseconds.'
 ) AS
+WITH m -> multiIf(m = 0, toDate('1970-01-01'), m = 1, toDate('2040-01-01'), toDateOrZero(toString(m * 100 + 1))) AS first
 SELECT toString(tbl) AS table_name, toDate(nullIf(done_ins, 0)) AS as_of, epoch, canon, canon_removed,
-       arrayMap(m -> multiIf(m = 0, toDate('1970-01-01'), m = 1, toDate('2040-01-01'),
-                             toDateOrZero(toString(m * 100 + 1))), d.kept_months) AS kept_months, state, updated
+       arrayMap(first, d.kept_months) AS kept_months, arrayMap(first, d.moved_months) AS moved_months, state, updated
 FROM bigbrotr.derived_state AS d FINAL
 COMMENT 'Freshness of each derived table and the relay map version it was built with.';
 
@@ -2606,15 +2609,16 @@ CREATE OR REPLACE VIEW bb.write_relay_span (
   t_from     UInt64           COMMENT 'created_at of the list, Unix seconds: it holds from here.',
   t_to       Nullable(UInt64) COMMENT 'created_at of the next list of the author, excluded; NULL: none is stored.',
   list_id    String           COMMENT 'Event id of the kind 10002, lower-case hex.',
+  insert_day Date             COMMENT 'The UTC day that list entered.',
   tags_known Bool             COMMENT 'false: the list is stored at level meta, so its relays are not known.',
   as_of      Nullable(Date)   COMMENT 'The last insert day in the table, UTC.'
 ) AS
 SELECT lower(hex(w.pubkey)) AS pubkey, nullIf(w.url, '') AS url, nullIf(if(r.relay = '', w.url, r.relay), '') AS relay,
        w.t_from AS t_from, nullIf(w.t_to, 18446744073709551615) AS t_to, lower(hex(w.list)) AS list_id,
-       toBool(w.tags_known) AS tags_known,
+       toDate(w.ins) AS insert_day, toBool(w.tags_known) AS tags_known,
        (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'write_relay_span')
          AS as_of
-FROM (SELECT DISTINCT pubkey, url, t_from, t_to, list, tags_known   -- a list can name a relay with write and with no marker
+FROM (SELECT DISTINCT pubkey, url, t_from, t_to, list, ins, tags_known   -- a list can name a relay with write and with no marker
       FROM bigbrotr.write_relay_span FINAL WHERE marker IN ('', 'write')) AS w
 LEFT JOIN (SELECT a.url AS url, any(c.url) AS relay
            FROM bigbrotr.relays AS a
@@ -3443,7 +3447,7 @@ SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
 FROM bigbrotr.zap_month AS t FINAL
 WHERE t.ins <= done
 GROUP BY t.month, t.target_type, t.target
-COMMENT 'Receipt amounts (unverified): what kind 9735 zap receipts state, per month and receiver, zapped event or stated sender. A receipt is a claim of its publisher.';
+COMMENT 'Receipt amounts (unverified): what kind 9735 zap receipts state, per month and receiver, zapped event or stated sender. A receipt is a claim of its publisher. One that is stored without its tags names nobody, so a month of such ones alone has no row here: their number is in bb.zap_signer_month.';
 
 CREATE OR REPLACE VIEW bb.zap_signer_month (
   month                 Date           COMMENT 'Month of created_at of the receipts, UTC, as its first day.',

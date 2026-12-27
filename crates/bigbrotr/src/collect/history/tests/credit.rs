@@ -1,6 +1,6 @@
 //! When the runner steps: at each `Setup::every`, and at once when history may start more than before
 //! (docs/spec/flow.md#history-start). `every` is an hour here, longer than any wait of a test, so each step after the
-//! first one is a step that the credit or `neg` gave.
+//! first one is a step that the credit gave.
 
 use bigbrotr_net::actor::status::ReqFilter;
 
@@ -24,12 +24,11 @@ async fn paged_and_nip77() -> bigbrotr_replay::Handle {
     .unwrap()
 }
 
-// Property: a credit that comes after the first step starts history with no second step of `every`; so does the
-// `may_start` that comes after it. A paged and a NIP-77 relay have one month left, 2023-11. The first step finds credit
-// 0 and starts nothing. Restricted: the credit comes while `neg` stays `hold`, as with `wanted` above its bound after a
-// start: the paged relay starts in the second step, the NIP-77 relay does not. It starts in the third, which `neg`
-// gives. Both months end `ok`, with no other step. Source of truth: the plan steps, each one read of the plan's clock,
-// and the sessions that the tap saw with the step of each; `sessions FINAL`; docs/spec/flow.md#history-start.
+// Property: a credit that comes after the first step starts history with no second step of `every`. A paged and a NIP-77
+// relay have one month left, 2023-11. The first step finds credit 0 and starts nothing; both start in the step that the
+// credit gives, and both months end `ok`, with no other step. Source of truth: the plan steps, each one read of the
+// plan's clock, and the sessions that the tap saw with the step of each; `sessions FINAL`;
+// docs/spec/flow.md#history-start.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn starts_at_its_first_credit() {
     let db = TempDb::new().await;
@@ -53,7 +52,7 @@ async fn starts_at_its_first_credit() {
     );
     let opened = || tapped.lock().unwrap().opened.clone();
     let steps = || steps.load(Ordering::SeqCst);
-    steer.credit(false, Some(governor::Neg::Hold));
+    steer.credit(false);
     // The plan tells the tally the relays with work left after it read the credit.
     tokio::time::timeout(DEADLINE, async {
         while summary(&role).0 != 2 {
@@ -65,12 +64,7 @@ async fn starts_at_its_first_credit() {
     assert_eq!((steps(), opened()), (1, Vec::new()));
 
     steer.wanted.set(CREDIT);
-    steer.credit(false, Some(governor::Neg::Hold));
-    role.until("the paged relay starts", || async { !opened().is_empty() })
-        .await;
-    assert_eq!((steps(), opened()), (2, vec![(paged, 2)]));
-
-    steer.credit(false, Some(governor::Neg::MayStart));
+    steer.credit(false);
     role.until("November of both", || async {
         let w = written(&db).await;
         [paged, nip77]
@@ -78,28 +72,29 @@ async fn starts_at_its_first_credit() {
             .all(|r| w.get(&r.0).is_some_and(|w| holds(w, NOV_1, DEC_1)))
     })
     .await;
-    assert_eq!((steps(), opened()), (3, vec![(paged, 2), (nip77, 3)]));
+    let opened: BTreeSet<_> = opened().into_iter().collect();
+    assert_eq!((steps(), opened), (2, [(paged, 2), (nip77, 2)].into()));
     role.stop().await;
 }
 
 /// Gives `runner` an `every` of an hour and a plan's clock, at `START_S`, that sends each of its reads, one a step, on
 /// `stepped`, and sets the credit in it: at the start of a step, before its reads.
 fn credit_in_each_step(runner: &mut Runner, stepped: mpsc::UnboundedSender<()>) {
-    let (neg, to_runner) = watch::channel(governor::State::START.neg);
+    let (wake, to_runner) = watch::channel(());
     let wanted = Pool::new(0, CREDIT, 0).credit();
     let steer = Steer::new(
         runner.parts.credit.clone(),
         wanted.clone(),
-        neg,
+        wake,
         Arc::clone(&runner.parts.actors),
         Shares::default(),
         config::COLD_PER_RELAY,
     );
-    runner.parts.neg = to_runner;
+    runner.parts.wake = to_runner;
     runner.setup.every = HOUR;
     runner.setup.clock = Arc::new(move || {
         wanted.set(CREDIT);
-        steer.credit(false, None);
+        steer.credit(false);
         let _ = stepped.send(());
         UNIX_EPOCH + Duration::from_secs(START_S)
     });
@@ -139,9 +134,9 @@ async fn no_step_after_the_stop() {
     let steps = Arc::new(AtomicU64::new(0));
     for _ in 0..20 {
         let (mut runner, _reports, _) = runner_alone(&db, &net, Some(NOV_1)).await;
-        let (neg, to_runner) = watch::channel(governor::Neg::Hold);
-        runner.parts.neg = to_runner;
-        neg.send_replace(governor::Neg::MayStart);
+        let (wake, to_runner) = watch::channel(());
+        runner.parts.wake = to_runner;
+        wake.send_replace(());
         let counted = Arc::clone(&steps);
         runner.setup.clock = Arc::new(move || {
             counted.fetch_add(1, Ordering::SeqCst);

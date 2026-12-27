@@ -70,7 +70,7 @@ pub fn load(ch: &Ch, harness: &str, step: u32, lines: &[u8]) -> io::Result<()> {
 /// shares no code with collect, so it holds the limit itself.
 const UNSERVED_LIST: u64 = 100;
 
-/// The `sessions` rows that cover their window whole: an `ok` one, and a `neg` one that the room of `wanted` cut, whose
+/// The `sessions` rows that cover their window whole: an `ok` one, and a `neg` one whose visit ended first, whose
 /// window is the stretch of the pieces that it finished (docs/spec/collect.md#nip77, "Pieces").
 const COVERS: &str = "(status = 'ok' OR method = 'neg' AND status = 'no_credit' AND t_from < t_to)";
 
@@ -244,7 +244,8 @@ impl Bound {
     }
 }
 
-/// The bounds of row 0 on the server of `ch`, from its `max_server_memory_usage`.
+/// The bounds of row 0 on the server of `ch`, from its `max_server_memory_usage` now: ClickHouse moves that limit while
+/// it runs, with the memory that is free (`memory_worker_dynamic_hard_limit`), so two readings can differ.
 pub fn server_bound(ch: &Ch) -> io::Result<Bound> {
     bound_of(&ch.query(
         "SELECT value FROM system.server_settings WHERE name = 'max_server_memory_usage' FORMAT TSV",
@@ -295,13 +296,15 @@ const HELD_PIECE: usize = 64 << 20;
 /// session of its window counted unserved (docs/spec/collect.md#nip77): when the pairs of that session without a
 /// sighting are at most its `missing`, those in its `unserved` are exempt, and all of them when its `missing` is above
 /// the limit of that list. An exempt pair counts in `unserved`. A sighting counts whenever it was written, also after
-/// the session row. `extra` is a check of the served log alone, so it is 0 here.
+/// the session row. `extra` is a check of the served log alone, so it is 0 here. `bound` gives the memory of the count,
+/// asked just before it: the load of the pairs takes its time, and the limit of the server moves (`server_bound`).
 pub fn held(
     ch: &Ch,
     record: &str,
     harness: &str,
     store: &Store,
     relays: &[(u32, usize)],
+    bound: impl FnOnce(&Ch) -> io::Result<Bound>,
 ) -> io::Result<Completeness> {
     ch.query(&format!("TRUNCATE TABLE {harness}.history"))?;
     if relays.is_empty() {
@@ -365,7 +368,7 @@ pub fn held(
     );
     let counts = ch.query(&format!(
         "SELECT countIf(exempt = 0), countIf(exempt = 1) FROM ({judged}) {}",
-        server_bound(ch)?.settings()
+        bound(ch)?.settings()
     ))?;
     let mut counts = counts.split_whitespace().map(str::parse::<u64>);
     let (Some(Ok(missing)), Some(Ok(unserved))) = (counts.next(), counts.next()) else {

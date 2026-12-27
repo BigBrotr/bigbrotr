@@ -162,8 +162,8 @@ impl TempDb {
         let shared = format!("REVOKE ALL ON {name}.* FROM {}", OWN.join(", "));
         let (_, _, revoked) = Box::pin(async {
             tokio::join!(
-                self.make_user("collect"),
-                self.make_user("census"),
+                self.make_user("collect", "collect"),
+                self.make_user("census", "census"),
                 self.clickhouse().query_raw(&shared).execute(),
             )
         })
@@ -307,17 +307,35 @@ impl TempDb {
         self.store.clickhouse().unplaced()
     }
 
-    /// The rows of `sql`, a read of `system.query_log` with the name of this database bound to its one `?`, once
-    /// it gives at least `n`, the rows the test knows must come. ClickHouse sends the answer of a query before it adds
-    /// the `QueryFinish` row of that query to the log (`finishExecutedQuery`: the answer, then `onFinish`), so a
-    /// `SYSTEM FLUSH LOGS` just after the last answer can come before that row. The flush and the read are made again
-    /// until there are `n` rows, at most 100 times, never on a clock; then the rows come as they are, and the
-    /// assertion of the caller fails on a missing or an extra row and shows them.
+    /// The rows of `sql`, a read of `system.query_log` with the name of this database bound to its one `?`, with the end
+    /// of every query that was answered before this call. ClickHouse sends the answer of a query, then adds its
+    /// `QueryFinish` row to the log, then takes it out of `system.processes` (`finishExecutedQuery`: the answer, then
+    /// `onFinish`), so a `SYSTEM FLUSH LOGS` just after the last answer can come before that row. So the flush waits
+    /// until no query of this database runs, at most 100 reads: a query that the test holds open stays. Beside such a one
+    /// `n` is the number of rows the test knows must come: the flush and the read are made again until there are `n`, at
+    /// most 100 times. No wait is on a clock; then the rows come as they are, and the assertion of the caller fails on a
+    /// missing or an extra row and shows them.
     pub async fn query_log<T: clickhouse::RowOwned + clickhouse::RowRead>(
         &self,
         sql: &str,
         n: usize,
     ) -> Vec<T> {
+        for _ in 0..100 {
+            // not in the log: a test counts there every read of its database
+            let running: u64 = self
+                .clickhouse()
+                .query(
+                    "SELECT count() FROM system.processes WHERE current_database = ? AND query_id != queryID()",
+                )
+                .bind(self.name())
+                .with_setting("log_queries", "0")
+                .fetch_one()
+                .await
+                .expect("read the queries that run");
+            if running == 0 {
+                break;
+            }
+        }
         let mut rows = Vec::new();
         for _ in 0..100 {
             self.clickhouse()
@@ -531,20 +549,33 @@ impl TempDb {
         self.reader_of(&self.reader_public, "reader_public").await
     }
 
+    /// One more reader, the user `TempDb::own("reader_<n>")`: `system.query_log` tells its statements from those of the
+    /// readers beside it. A test asks once for each `n`.
+    pub async fn reader_beside(&self, n: usize) -> String {
+        self.is_migrated("reader");
+        self.make_user("reader", &format!("reader_{n}")).await
+    }
+
     async fn reader_of(&self, made: &tokio::sync::OnceCell<String>, role: &str) -> String {
+        self.is_migrated(role);
+        made.get_or_init(|| self.make_user(role, role))
+            .await
+            .clone()
+    }
+
+    fn is_migrated(&self, role: &str) {
         assert!(
             self.holds == Holds::Migrated,
             "the {role} of {} needs a migrated pair (TempDb::new)",
             self.name
         );
-        made.get_or_init(|| self.make_user(role)).await.clone()
     }
 
-    /// Makes the user `TempDb::own(role)` by the statements of the ClickHouse migrations that make the user `role`, in
+    /// Makes the user `TempDb::own(name)` by the statements of the ClickHouse migrations that make the user `role`, in
     /// the order of the files, with its name in the place of `role`, as `migrate` runs them in this database. Grants
     /// that follow each other go in one statement: the engine runs the access statements of all tests one by one.
-    async fn make_user(&self, role: &str) -> String {
-        let user = self.own(role);
+    async fn make_user(&self, role: &str, name: &str) -> String {
+        let user = self.own(name);
         let ch = self.clickhouse();
         let target = Target::of(self.store.clickhouse())
             .await

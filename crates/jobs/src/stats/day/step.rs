@@ -62,6 +62,8 @@ enum Fill {
     /// `write_relay_span`: the lists of kind 10002, for the authors with a new version, through the URL rules
     /// (`lists`).
     WriteRelays,
+    /// `relay_declared`: the rows that the table has, and what the authors of the insert days since then change in them.
+    Declared,
     /// The coverage of the sessions of the insert days, with the `since` of the configuration of the last one: one
     /// statement for each range of days with the sessions of a slice, each from the rows that the ones before it left, and
     /// in parts by relay where one does not fit.
@@ -127,10 +129,9 @@ impl Step {
     }
 
     /// What a row of one month needs of events that can lie in another month of the record: once a prune has removed that
-    /// month, a rebuild counts the row otherwise, or not at all (docs/spec/statistics.md#relay-lag, #relay-first, #delay-first).
+    /// month, a rebuild counts the row otherwise (docs/spec/statistics.md#delay-first).
     pub(in crate::stats) fn depends_on(&self) -> Option<&'static str> {
         match self.table {
-            "relay_lag" | "relay_first" => Some("the relay list of its author"),
             "delay_first" => Some("the other events of its burst"),
             _ => None,
         }
@@ -159,6 +160,12 @@ impl Step {
     pub(in crate::stats) fn after_months(&self) -> bool {
         let read = |step: &&Step| self.after.contains(&step.table);
         self.by_month() && STEPS.iter().filter(read).any(Step::by_month)
+    }
+
+    /// Whether the rows of a day rest on rows of `after` of earlier days, which a rebuild of these tables can change: then
+    /// a difference to the rows that stand takes out what they never had, and the table is counted whole (`sources`).
+    pub(in crate::stats) fn rests_on_sources(&self) -> bool {
+        ["relay_lag", "relay_first", "relay_declared"].contains(&self.table)
     }
 
     /// Whether the table is of the days of the census (`census_days`).
@@ -272,6 +279,8 @@ pub(in crate::stats) const OF_DATE: &str =
 /// receipt of one of them stays a repeat.
 const OF_RECEIPT: &str =
     "multiIf(first.2 < 1577836800, 0, first.2 >= 2208988800, 1, toYYYYMM(toDateTime(first.2)))";
+/// Of the `created_at` of a list.
+const OF_LIST: &str = "multiIf(t_from < 1577836800, 0, t_from >= 2208988800, 1, toYYYYMM(toDateTime(least(t_from, 4294967295))))";
 /// The month of the first day of a period of `active_authors`.
 const OF_PERIOD: &str =
     "multiIf(start < '2020-01-01', 0, start >= '2040-01-01', 1, toYYYYMM(start))";
@@ -428,7 +437,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         table: "write_relay_span",
         pass: &[PAIRS, EVENTS, NEW],
         relays: false,
-        month: None,
+        month: Some(OF_LIST),
         after: &[],
         place: Place::Attach,
         fill: Fill::WriteRelays,
@@ -597,7 +606,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         month: None,
         after: &["write_relay_span", "author_relay"],
         place: Place::Whole,
-        fill: Fill::File("relay_declared"),
+        fill: Fill::Declared,
     },
 ];
 
@@ -681,6 +690,14 @@ async fn in_place(
         }
         Place::Whole => {
             session.prove().await?;
+            if matches!(step.fill, Fill::Declared) {
+                // The next day adds to these rows, so a run that stops before the checkpoint leaves a table that is
+                // counted whole again.
+                session
+                    .change(job, step.table, |row| row.state = State::Failed)
+                    .await?;
+                keep_sources(session, step).await?;
+            }
             place::exchange(job.store, next).await?;
         }
     }
@@ -781,7 +798,7 @@ pub(in crate::stats) async fn fill(
             let fill = Sliced {
                 target: step.target(),
                 sql: sql::load(file)?,
-                params: &[&days[..], &restricted].concat(),
+                params: &[&days[..], &rows.source.params(), &restricted].concat(),
                 tables: &rows.source.counted(),
                 days: rows.days,
             };
@@ -816,6 +833,7 @@ pub(in crate::stats) async fn fill(
             }
             Ok(())
         }
+        Fill::Declared => declared(job, session, step, rows).await,
         Fill::Lists(kinds) => lists::spans(job, session, kinds, rows.days, rows.limits.k).await,
         Fill::WriteRelays => lists::relays(job, session, rows.days, rows.limits.k).await,
         Fill::Sessions(file) => {
@@ -864,6 +882,91 @@ pub(in crate::stats) async fn fill(
             Ok(())
         }
     }
+}
+
+/// The rebuilds of the tables that `step` reads, one number for each. `None`: one of them waits for its rebuild or is
+/// rebuilt now. It has the number of that rebuild already, and still the rows from before it, or not all of them.
+async fn sources(session: &Session, step: &Step) -> Result<Option<Value>, Error> {
+    let mut epochs = Vec::new();
+    for table in step.after {
+        let row = derived::get(&session.pg, table).await?;
+        if row
+            .as_ref()
+            .is_some_and(|row| row.state == State::Rebuilding)
+        {
+            return Ok(None);
+        }
+        epochs.push(row.map_or(0, |row| row.epoch));
+    }
+    Ok(Some(epochs.into()))
+}
+
+fn sources_of(step: &Step) -> String {
+    format!("sources:{}", step.table)
+}
+
+/// Keeps the rebuilds of the tables that the rows of `step`, all of them counted now, rest on.
+pub(in crate::stats) async fn keep_sources(session: &Session, step: &Step) -> Result<(), Error> {
+    let sources = sources(session, step).await?.unwrap_or(Value::Null);
+    session.set_position(&sources_of(step), &sources).await
+}
+
+/// Whether no table that `step` reads was built again since the table of `step` was counted whole.
+pub(in crate::stats) async fn stands_on_sources(
+    session: &Session,
+    step: &Step,
+) -> Result<bool, Error> {
+    let sources = sources(session, step).await?;
+    Ok(sources.is_some() && session.position(&sources_of(step)).await? == sources)
+}
+
+/// Fills `relay_declared_next`: the rows that the table has, and what the authors with a new pair or a new list since its
+/// last day give now, less what they gave then. In a rebuild, and when a table that it reads was built again, what every
+/// author gives.
+async fn declared(
+    job: Job<'_>,
+    session: &Session,
+    step: &Step,
+    rows: Rows<'_>,
+) -> Result<(), Error> {
+    /// A part of the authors has this many times more pairs than a slice has rows (start value): the engine adds up the
+    /// pairs of an author in their order and holds only the relays that the authors of the part list.
+    const OF_A_ROW: u64 = 8;
+    let (d1, d2) = rows.days;
+    let row = derived::get(&session.pg, step.table).await?;
+    let stands = d1 > 0 && stands_on_sources(session, step).await?;
+    let counted = row.filter(|row| stands && row.state == State::Ok);
+    let days = [
+        ("d0", counted.as_ref().map_or(0, |row| row.done_ins).into()),
+        ("d2", d2.into()),
+    ];
+    let parts = if counted.is_some() {
+        vec![Keys::ALL]
+    } else {
+        let pairs = "SELECT count() FROM author_relay";
+        let pairs: Vec<u64> = run::read(job, pairs, &[], "relay_declared.pairs").await?;
+        Keys::even(pairs.iter().sum(), rows.limits.k.saturating_mul(OF_A_ROW))
+    };
+    let form = "(relay UInt32, events Int64, declared Int64, authors_seen Int64, declared_authors Int64) \
+                ENGINE = MergeTree ORDER BY relay";
+    place::part(job.store, step.table, form).await?;
+    let statement = Statement {
+        target: Target::Part(step.table),
+        sql: sql::load(step.table)?,
+        params: &days,
+    };
+    // `author_relay` names an author by 8 bytes, so a cut between two keys that share them would count both twice.
+    let cut = |part: Keys| -> Cut<'_, Keys> {
+        Box::pin(async move {
+            let is_one = part.p[..8] == part.q[..8];
+            Ok(if is_one { Vec::new() } else { part.halves() })
+        })
+    };
+    for part in parts {
+        in_parts(job, session, statement, part, Keys::bounds, cut).await?;
+    }
+    send(job, session, "relay_declared_sum", &days).await?;
+    place::drop_part(job.store, step.table).await
 }
 
 /// Writes `<table>_next` of `step` from its `<table>_part` (docs/spec/statistics.md#parts). Two tables go one insert day

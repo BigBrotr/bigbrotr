@@ -26,11 +26,10 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_replay::tap::{Play, Tap, Up, lower_limit};
 use bigbrotr_replay::{Class as ReplayClass, Config, Hostile, Nip77, Rate};
-use bigbrotr_store::chain::{self, Item};
+use bigbrotr_store::chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
-use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::testkit::{self, Chains, TempDb};
 use bigbrotr_store::writer::{Ack, ColdBytes, Epoch, Lanes, SessionMethod, SessionRow};
 use prometheus_client::metrics::counter::Counter;
@@ -76,48 +75,6 @@ const STEP_S: u64 = 601;
 const DEADLINE: Duration = Duration::from_secs(120);
 /// The history credit of the harness: the whole pool, so it never stops history.
 const CREDIT: u64 = 64 << 20;
-
-/// The step of `OneStatement`: past the 1.5 s after which an epoch transaction sends no further `wanted` delete
-/// statement (docs/spec/flow.md#wanted-delete).
-const STATEMENT_MS: i64 = 2_000;
-
-/// A chain clock on which each epoch transaction sends one `wanted` delete statement, of 500 keys, whatever the speed
-/// of the engine: each read is `STATEMENT_MS` after the one before, on top of the wall clock, so the read before a
-/// second statement is past its 1.5 s, and the keys of a large delete wait in the writer for later epochs. The epochs
-/// still follow the wall clock: a deadline comes its length of wall time after the read that set it.
-#[derive(Default)]
-struct OneStatement {
-    reads: std::sync::atomic::AtomicI64,
-    last: std::sync::atomic::AtomicI64,
-    /// The deadline of the last `until`, with its instant on the wall clock.
-    due: Mutex<Option<(i64, tokio::time::Instant)>>,
-}
-
-impl chain::Clock for OneStatement {
-    fn now_ms(&self) -> i64 {
-        let n = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
-        let now = crate::date::now_ms() + n * STATEMENT_MS;
-        self.last.store(now, Ordering::SeqCst);
-        now
-    }
-
-    fn until(
-        &self,
-        at_ms: i64,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-        let mut due = self.due.lock().unwrap();
-        let wall = match *due {
-            Some((at, wall)) if at == at_ms => wall,
-            _ => {
-                let wait = u64::try_from(at_ms - self.last.load(Ordering::SeqCst)).unwrap_or(0);
-                let wall = tokio::time::Instant::now() + Duration::from_millis(wait);
-                *due = Some((at_ms, wall));
-                wall
-            }
-        };
-        Box::pin(tokio::time::sleep_until(wall))
-    }
-}
 
 /// `Loopback` gives `r<i>.own.test` the address `own_address(i)`, so the socket caps of one address hold no relay back when
 /// a test has many.
@@ -243,15 +200,12 @@ struct Wiring {
     step_s: u64,
     /// The real time between two steps.
     every: Duration,
-    /// `Setup::visit` and `Setup::slow`, on the plan's clock. It runs far ahead of the relays, so by default neither
-    /// ends anything.
+    /// `Limits::visit` and `Limits::piece_first` of the actors.
     visit: Duration,
-    slow: Duration,
+    piece_first: u64,
     own_hosts: OwnHosts,
     /// The host names that do not resolve.
     down: BTreeSet<String>,
-    /// `Tapped::hold_fetched` from before the runner starts.
-    hold_fetched: Option<(EventId, usize)>,
     /// `Tapped::hold_from` from before the runner starts.
     hold_from: Vec<(RelayId, Trigger)>,
     /// A refusal pause ends on the plan's clock, and the rows of the actors have its times; else both are on the wall
@@ -263,14 +217,6 @@ struct Wiring {
     fail_first: Vec<(RelayId, Status)>,
     /// `Tapped::fail_walk` from before the runner starts.
     fail_walk: Vec<(RelayId, Status)>,
-    /// A governor with this bound on `wanted` (`Governor::with_wanted_max`) ticks at each `every` and gives the runner
-    /// its `neg`, as the flow of the role does; else new NIP-77 sessions may always start.
-    wanted_max: Option<u64>,
-    /// The bounds of `wanted` that the stage and the plan take.
-    wanted: WantedRows,
-    /// At most this many `wanted` keys wait in the writer (`Writer::with_wanted_limit`), and its chain runs on
-    /// `OneStatement`.
-    wanted_limit: Option<usize>,
     /// The key `keep` of the file.
     keep: Keep,
     /// The history credit from before the runner starts, in bytes (`Role::credit` changes it later).
@@ -294,10 +240,6 @@ struct Wiring {
     discovered: bool,
     /// The seed list, in its order.
     seeds: Vec<RelayUrl>,
-    /// The PostgreSQL URL of the store of the runner, else that of the test: the stage has a store of its own.
-    runner_pg: Option<String>,
-    /// The hosts of these relays are paused for the whole test: the sweep leaves their `wanted` rows.
-    paused: Vec<RelayUrl>,
     /// `Role::hold_chain` from before the first row.
     hold_chain: bool,
     /// `false`: `provenance = "off"`.
@@ -346,8 +288,8 @@ enum Trigger {
     Copy(EventId),
     /// The spot check of a stretch of a walk that holds this second.
     Check(u64),
-    /// The end of a body request.
-    Fetched,
+    /// The `n`-th question for the bodies of a piece: the bodies of the `n - 1` requests before it came.
+    Bodies(usize),
 }
 
 impl Default for Wiring {
@@ -355,19 +297,15 @@ impl Default for Wiring {
         Wiring {
             step_s: STEP_S,
             every: Duration::from_millis(200),
-            visit: Duration::MAX,
-            slow: Duration::MAX,
+            visit: Duration::from_secs(900),
+            piece_first: 2_000,
             own_hosts: OwnHosts::default(),
             down: BTreeSet::new(),
-            hold_fetched: None,
             hold_from: Vec::new(),
             plan_net: false,
             first_step: 0,
             fail_first: Vec::new(),
             fail_walk: Vec::new(),
-            wanted_max: None,
-            wanted: WantedRows::of(u64::MAX),
-            wanted_limit: None,
             keep: Keep::default(),
             credit: CREDIT,
             credit_at: None,
@@ -379,8 +317,6 @@ impl Default for Wiring {
             runner_starts: false,
             discovered: false,
             seeds: Vec::new(),
-            runner_pg: None,
-            paused: Vec::new(),
             hold_chain: false,
             provenance: true,
         }
@@ -422,15 +358,8 @@ struct Tapped {
     need: HashMap<SessionId, Vec<EventId>>,
     /// The ids without a body that the stage took from each session (`actor::Took`).
     took: HashMap<SessionId, u64>,
-    /// The ends of NEG sessions with a need list that the tap did not pass while `hold_neg_end` held, until the
-    /// test releases their relay (`Role::release`).
-    held: Vec<SessionEnd>,
-    /// The tap holds the body fetch end (`Report::Fetched`) that misses this id for the n-th time, until the test
-    /// releases its relay.
-    hold_fetched: Option<(EventId, usize)>,
-    /// The fetch ends seen so far that missed the id of `hold_fetched`.
-    missed: usize,
-    held_fetched: Vec<Report>,
+    /// The same for each piece that the stage took.
+    pieces: Vec<u64>,
     /// From the report that its trigger names on, the tap holds every report of the relay, in order, until the test
     /// releases it.
     hold_from: Vec<(RelayId, Trigger)>,
@@ -441,6 +370,10 @@ struct Tapped {
     /// The history sessions (`req`, `neg`) that the actors opened, each with the plan step at which the tap passed it
     /// (`Role::steps`).
     opened: Vec<(RelayId, u64)>,
+    /// Those of them by NIP-77, in the order of their start.
+    neg: BTreeSet<SessionId>,
+    /// The questions for the bodies of a piece (`Report::Bodies`) of each relay so far.
+    asked_bodies: HashMap<RelayId, usize>,
     /// The end of each walk (`req`) that the tap gives the stage: its relay and the window that it covers.
     walked: Vec<(RelayId, Window)>,
     /// The relay of each end of a NEG session that the tap gave the stage.
@@ -448,20 +381,15 @@ struct Tapped {
     /// The final rows of the history sessions as the runner sent them, each with the plan step at that send: the step
     /// whose clock the runner gave the ladder for that end.
     ended: Vec<(RelayId, Status, u64)>,
-    /// The first end of a NEG session with a need list of each of these relays reaches the stage with this status, as
-    /// the end of a session that failed a check would, and is never held: the relay's samples passed, so a failed
+    /// The first end of a NEG session on a window where its relay holds an id, of each of these relays, reaches the stage with this status, as
+    /// the end of a session that failed a check would: the relay's samples passed, so a failed
     /// check comes only this way.
     fail_first: Vec<(RelayId, Status)>,
     /// The first end of a walk (`req`) of each of these relays reaches the stage with this status, in the same way.
     fail_walk: Vec<(RelayId, Status)>,
-    /// Each change of the governor's `neg` (`Wiring::wanted_max`), with the plan step at which the runner got it.
-    neg: Vec<(governor::Neg, u64)>,
-    /// The relay of each body fetch end (`Report::Fetched`) that the tap passed, with the plan step then.
+    /// The relay of each end of a request of a refetch (`Report::Fetched`), with the plan step then.
     fetched: Vec<(RelayId, u64)>,
-    /// Each page of the sweep that the runner read (its event `sweep page`): the plan step, the rows read, the ids
-    /// that it gave the fetch.
-    pages: Vec<(u64, u64, u64)>,
-    /// Each other log line of the runner: the plan step, its message and its number fields.
+    /// Each log line of the runner: the plan step, its message and its number fields.
     log: Vec<(u64, String, BTreeMap<&'static str, u64>)>,
 }
 
@@ -476,21 +404,22 @@ fn count_took(
     tokio::spawn(async move {
         if let Ok(took) = rx.await {
             if took.taken {
-                *tapped.lock().unwrap().took.entry(session).or_default() += took.wanted;
+                let mut tapped = tapped.lock().unwrap();
+                *tapped.took.entry(session).or_default() += took.wanted;
+                tapped.pieces.push(took.wanted);
             }
             let _ = reply.send(took);
         }
     });
 }
 
-/// Gives `Tapped::pages` each `sweep page` event of the runner, with the plan step at that event, and `Tapped::log`
-/// every other.
-struct Pages {
+/// Gives `Tapped::log` each event of the runner, with the plan step then.
+struct Lines {
     tapped: Arc<Mutex<Tapped>>,
     steps: Arc<AtomicU64>,
 }
 
-impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Pages {
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Lines {
     fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
         /// The message and the number fields of an event.
         #[derive(Default)]
@@ -508,12 +437,7 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Pages {
         let mut f = Fields::default();
         event.record(&mut f);
         let step = self.steps.load(Ordering::SeqCst);
-        let mut tapped = self.tapped.lock().unwrap();
-        if f.0 == "sweep page" {
-            tapped.pages.push((step, f.1["rows"], f.1["given"]));
-        } else {
-            tapped.log.push((step, f.0, f.1));
-        }
+        self.tapped.lock().unwrap().log.push((step, f.0, f.1));
     }
 }
 
@@ -540,7 +464,9 @@ impl Tapped {
                     (Trigger::Check(at), Report::Checkpoint { stretch, .. }) => {
                         stretch.contains(at)
                     }
-                    (Trigger::Fetched, Report::Fetched { .. }) => true,
+                    (Trigger::Bodies(n), Report::Bodies { .. }) => {
+                        self.asked_bodies.get(&relay).copied().unwrap_or(0) == n
+                    }
                     _ => false,
                 }
         });
@@ -562,6 +488,7 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         Report::SessionEnd(e) => Some(e.relay),
         Report::Need { session, .. }
         | Report::Have { session, .. }
+        | Report::Bodies { session, .. }
         | Report::Piece { session, .. }
         | Report::Asked { session }
         | Report::Checkpoint { session, .. }
@@ -574,12 +501,8 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
 
 /// collect's history as the role wires it, on the plan clock of the test.
 struct Role {
-    /// The dedupe map of the stage.
-    map: admit::SharedMap,
     account: Account,
     acks: Lanes<watch::Receiver<Option<Ack>>>,
-    /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`).
-    keys: watch::Receiver<bigbrotr_store::writer::WantedKeys>,
     /// What the runner tells the stage summary.
     tally: crate::collect::stages::Tally,
     /// The verdicts of the stage (`bb_collect_admitted_total`), and its board with the reject counts of each relay's
@@ -589,17 +512,6 @@ struct Role {
     spot_checks: Family<SpotLabel, Counter>,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
-    /// While true, nobody reads the rows that the stage sends to the chains: they pile up, and the stage takes no
-    /// report of history.
-    hold_items: watch::Sender<bool>,
-    /// The rows that wait there.
-    queued: watch::Receiver<usize>,
-    /// The `wanted` keys to delete that the stage sent toward the chain, those that `hold_chain` holds too.
-    deletes: Arc<std::sync::atomic::AtomicUsize>,
-    /// While true, the tap keeps the end of each NEG session with a need list from the stage.
-    hold_neg_end: watch::Sender<bool>,
-    /// While true, no final row of the runner reaches the stage: each waits after its entry in `Tapped::ended`.
-    hold_finals: watch::Sender<bool>,
     /// The tap gives the stage the held ends of this relay, and the later ones at once.
     release: mpsc::UnboundedSender<RelayId>,
     tapped: Arc<Mutex<Tapped>>,
@@ -620,7 +532,7 @@ struct Role {
     pool: Pool,
     /// The history credit of the pool: at 0 the plan starts no session.
     credit: bigbrotr_core::permit::Credit,
-    /// What gives the runner its credit and its `neg` in the role, and wakes it; `Steer::wanted` is `Wiring::credit`.
+    /// What gives the runner its credit in the role, and wakes it; `Steer::wanted` is `Wiring::credit`.
     steer: Arc<Steer>,
     runner_stop: oneshot::Sender<()>,
     runner: JoinHandle<()>,
@@ -658,21 +570,8 @@ impl Role {
             .filter(|p| p.probe.broad_filters_refused == Some(true))
             .map(|p| p.relay)
             .collect();
-        if let Some(keys) = wiring.wanted_limit {
-            writers.bulk = writers
-                .bulk
-                .with_wanted_limit(keys)
-                .with_inputs(chain::Inputs {
-                    clock: Arc::new(OneStatement::default()),
-                    ..chain::Inputs::default()
-                });
-        }
-        let keys = writers.bulk.wanted_keys();
-        let waiting = keys.clone();
-        let pg = wiring.runner_pg.unwrap_or_else(|| db.postgres_url());
-        let store = Arc::new(db.store_on("collect", &pg).await);
+        let store = Arc::new(db.store_as("collect").await);
         let (items, mut items_rx) = testkit::rows();
-        let queued = items_rx.queued();
         let Chains {
             rows: to_chain,
             acks,
@@ -681,10 +580,7 @@ impl Role {
             run: chain,
         } = testkit::chains(writers);
         let (hold_chain, mut held) = watch::channel(wiring.hold_chain);
-        let (hold_items, mut unread) = watch::channel(false);
         // The items wait here while the test holds the chain: the stage never waits on them.
-        let deletes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let sent = Arc::clone(&deletes);
         let forward = tokio::spawn(async move {
             let mut queue = std::collections::VecDeque::new();
             let mut open = true;
@@ -700,17 +596,11 @@ impl Role {
                     return;
                 }
                 tokio::select! {
-                    i = items_rx.recv(), if open && !*unread.borrow() => match i {
-                        Some(i) => {
-                            if let Item::Arrived(_, ids) = &i {
-                                sent.fetch_add(ids.len(), Ordering::SeqCst);
-                            }
-                            queue.push_back(i);
-                        }
+                    i = items_rx.recv(), if open => match i {
+                        Some(i) => queue.push_back(i),
                         None => open = false,
                     },
                     _ = held.changed() => {}
-                    _ = unread.changed() => {}
                 }
             }
         });
@@ -721,22 +611,11 @@ impl Role {
         let hub = hub.with_account(account.clone());
         let shares = wiring.shares.clone();
         let spot_checks = Family::<SpotLabel, Counter>::default();
-        let (neg_tx, neg) = watch::channel(if wiring.wanted_max.is_some() {
-            governor::State::START.neg
-        } else {
-            governor::Neg::MayStart
-        });
-        let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
+        let (wake_tx, wake) = watch::channel(());
         let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
         let admission = Admission {
             read,
             listed,
-            want,
-            announcers,
-            bounds: admit::Bounds {
-                rows: wiring.wanted,
-                neg: neg.clone(),
-            },
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
@@ -750,7 +629,6 @@ impl Role {
             clock: Arc::new(chain::Wall),
             cold: cold.clone(),
         };
-        let unserved = admission.metrics.unserved_ids.clone();
         let (verdicts, stage_board) = (admission.metrics.clone(), admission.board.clone());
         for (id, url) in relays {
             stage_board.add(*id, url.clone(), 0);
@@ -766,13 +644,11 @@ impl Role {
         ));
         let (sink, mut tap_rx) = mpsc::channel::<Report>(512);
         let tapped = Arc::new(Mutex::new(Tapped {
-            hold_fetched: wiring.hold_fetched,
             hold_from: wiring.hold_from,
             fail_first: wiring.fail_first,
             fail_walk: wiring.fail_walk,
             ..Tapped::default()
         }));
-        let (hold_neg_end, hold_end) = watch::channel(false);
         let (release, mut released) = mpsc::unbounded_channel::<RelayId>();
         let steps = Arc::new(AtomicU64::new(wiring.first_step));
         let tap = {
@@ -790,21 +666,11 @@ impl Role {
                             free.insert(relay);
                             let reports: Vec<Report> = {
                                 let mut t = tapped.lock().unwrap();
-                                let (go, stay) = std::mem::take(&mut t.held).into_iter().partition(|e| e.relay == relay);
-                                t.held = stay;
-                                let (fetched, stay) = std::mem::take(&mut t.held_fetched)
-                                    .into_iter()
-                                    .partition(|r| matches!(r, Report::Fetched { relay: of, .. } if *of == relay));
-                                t.held_fetched = stay;
                                 let (from, stay) = std::mem::take(&mut t.held_from)
                                     .into_iter()
                                     .partition::<Vec<_>, _>(|(of, _)| *of == relay);
                                 t.held_from = stay;
-                                go.into_iter()
-                                    .map(Report::SessionEnd)
-                                    .chain::<Vec<Report>>(fetched)
-                                    .chain(from.into_iter().map(|(_, r)| r))
-                                    .collect()
+                                from.into_iter().map(|(_, r)| r).collect()
                             };
                             for r in reports {
                                 if stage_tx.send(r).await.is_err() {
@@ -821,9 +687,17 @@ impl Role {
                         if matches!(o.method, Method::Req | Method::Neg) {
                             t.opened.push((o.relay, step));
                         }
+                        if o.method == Method::Neg {
+                            t.neg.insert(o.session);
+                        }
                     }
                     {
                         let mut t = tapped.lock().unwrap();
+                        if let Report::Bodies { session, .. } = &r
+                            && let Some(relay) = t.relay_of.get(session).copied()
+                        {
+                            *t.asked_bodies.entry(relay).or_default() += 1;
+                        }
                         if let Some(relay) = t.holds(&r, &free) {
                             t.held_from.push((relay, r));
                             continue;
@@ -834,7 +708,7 @@ impl Role {
                             let failed = {
                                 let mut t = tapped.lock().unwrap();
                                 let at = t.fail_first.iter().position(|(of, _)| *of == e.relay);
-                                at.filter(|_| t.need.contains_key(&e.session))
+                                at.filter(|_| e.remote_ids > 0)
                                     .map(|at| t.fail_first.remove(at).1)
                             };
                             if let Some(status) = failed {
@@ -858,18 +732,8 @@ impl Role {
                         r => r,
                     };
                     match &r {
-                        Report::Fetched { missed, relay, .. } => {
-                            let mut t = tapped.lock().unwrap();
-                            t.fetched.push((*relay, step));
-                            if let Some((id, n)) = t.hold_fetched
-                                && missed.contains(&id)
-                            {
-                                t.missed += 1;
-                                if t.missed == n {
-                                    t.held_fetched.push(r);
-                                    continue;
-                                }
-                            }
+                        Report::Fetched { relay, .. } => {
+                            tapped.lock().unwrap().fetched.push((*relay, step));
                         }
                         Report::SessionEnd(e) if e.method == Method::Req => {
                             tapped.lock().unwrap().walked.push((e.relay, e.window));
@@ -880,17 +744,6 @@ impl Role {
                                 .entry(*session)
                                 .or_default()
                                 .extend(ids.iter().copied());
-                        }
-                        Report::SessionEnd(e)
-                            if e.method == Method::Neg
-                                && *hold_end.borrow()
-                                && !free.contains(&e.relay)
-                                && tapped.lock().unwrap().need.contains_key(&e.session) =>
-                        {
-                            if let Report::SessionEnd(e) = r {
-                                tapped.lock().unwrap().held.push(e);
-                            }
-                            continue;
                         }
                         Report::SessionEnd(e) if e.method == Method::Neg => {
                             tapped.lock().unwrap().compared.push(e.relay);
@@ -913,15 +766,16 @@ impl Role {
         let ids: Arc<dyn Ids> = Arc::new(StoreIds {
             block: tokio::sync::Mutex::new(writer_ids.session_ids()),
         });
+        let limits = Limits {
+            visit: wiring.visit,
+            piece_first: wiring.piece_first,
+            ..Limits::start(512 << 10)
+        };
         let mut shared = super::super::shared(
             Arc::new(Loopback { down: wiring.down }),
             Guard::default(),
             Arc::clone(&ids),
-            (
-                (Limits::start(512 << 10), policy),
-                None,
-                wiring.auth.clone(),
-            ),
+            ((limits, policy), None, wiring.auth.clone()),
             admit::fingerprints(&map),
             (
                 None,
@@ -941,13 +795,6 @@ impl Role {
         shared.table = Table::new(Arc::new(clock(true)), &NetMetrics::default());
         shared.table.own_hosts(wiring.own_hosts.clone());
         shared.clock = Arc::new(clock(false));
-        for url in &wiring.paused {
-            let pause = Pause {
-                until_ms: crate::date::now_ms() + 10 * 365 * 86_400_000,
-                wait_s: 3_600,
-            };
-            shared.table.pause(url, pause);
-        }
         let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
         pool.credit().set(wiring.credit);
         let actors: Actors = Arc::new(RwLock::new(
@@ -1007,11 +854,9 @@ impl Role {
         // send. The runner logs each end in its own task before it sends the row, and reads the plan's clock only at a
         // step of that task: the step of that line is the step whose clock it gave the ladder for that end.
         let (finals, mut finals_rx) = mpsc::channel::<Report>(512);
-        let (hold_finals, mut finals_held) = watch::channel(false);
-        let (to_waits, mut waits) = mpsc::unbounded_channel();
         let finals_task = {
             let (tapped, steps) = (Arc::clone(&tapped), Arc::clone(&steps));
-            let sink = sink.clone();
+            let (sink, stage_tx) = (sink.clone(), stage_tx.clone());
             tokio::spawn(async move {
                 while let Some(r) = finals_rx.recv().await {
                     // The runner asks for the echo behind the last report of an actor (`Runner::end_actor`): it goes
@@ -1028,18 +873,6 @@ impl Role {
                         let step = line.map_or_else(|| steps.load(Ordering::SeqCst), |l| l.0);
                         tapped.ended.push((e.relay, e.status, step));
                     }
-                    if to_waits.send(r).is_err() {
-                        return;
-                    }
-                }
-            })
-        };
-        let held_finals_task = {
-            let stage_tx = stage_tx.clone();
-            tokio::spawn(async move {
-                while let Some(r) = waits.recv().await {
-                    // The role that ends drops the sender: nothing holds the row then.
-                    let _ = finals_held.wait_for(|held| !held).await;
                     if stage_tx.send(r).await.is_err() {
                         return;
                     }
@@ -1051,48 +884,12 @@ impl Role {
         let steer = Arc::new(Steer::new(
             pool.credit(),
             wanted,
-            neg_tx,
+            wake_tx,
             Arc::clone(&actors),
             Shares::default(),
             config::COLD_PER_RELAY,
         ));
-        let mut tasks = vec![forward, tap, finals_task, held_finals_task];
-        if let Some(bound) = wiring.wanted_max {
-            let mut governor = Governor::new(
-                Pool::new(0, 1 << 20, 0).credit(),
-                governor::Limits {
-                    max: 1 << 20,
-                    disk_free_min: bigbrotr_store::disk::DiskFreeMin::Bytes(0),
-                    transfer_per_month: 0,
-                },
-                bigbrotr_store::transfer::Received::default(),
-                watch::channel(governor::ChainTimes::default()).1,
-                watch::channel(None).1,
-                watch::channel(serde_json::Value::Null).1,
-                bigbrotr_store::metrics::StoreMetrics::default(),
-            )
-            .with_wanted_max(bound);
-            let store = db.store_as("collect").await;
-            let (tapped, steps) = (Arc::clone(&tapped), Arc::clone(&steps));
-            let (every, steer) = (wiring.every, Arc::clone(&steer));
-            // As `flow::Flow::tick`: each tick sends the runner its `neg`. The loop ends with the runner.
-            tasks.push(tokio::spawn(async move {
-                let mut tick = tokio::time::interval(every);
-                loop {
-                    tokio::select! {
-                        () = steer.neg.closed() => return,
-                        _ = tick.tick() => {}
-                    }
-                    if let Ok(state) = governor.tick(&store, SystemTime::now()).await
-                        && *steer.neg.borrow() != state.neg
-                    {
-                        let step = steps.load(Ordering::SeqCst);
-                        tapped.lock().unwrap().neg.push((state.neg, step));
-                        steer.credit(false, Some(state.neg));
-                    }
-                }
-            }));
-        }
+        let tasks = vec![forward, tap, finals_task];
         let tally = crate::collect::stages::Tally::default();
         let runner = Runner::new(
             Parts {
@@ -1113,13 +910,10 @@ impl Role {
                 lookup: Arc::new(|_| Box::pin(async { vec![LOOPBACK] })),
                 shares: shares.clone(),
                 ids,
-                map: Arc::clone(&map),
                 credit: pool.credit(),
                 table: shared.table.clone(),
-                unserved,
                 tally: tally.clone(),
-                neg,
-                keys,
+                wake,
                 acked,
             },
             Setup {
@@ -1139,34 +933,24 @@ impl Role {
                 provenance: wiring.provenance,
                 auth: wiring.auth.is_some(),
                 every: wiring.every,
-                visit: wiring.visit,
-                slow: wiring.slow,
                 clock: plan_clock,
-                wanted: wiring.wanted,
             },
         );
         drop(sink);
         let (runner_stop, runner_stopped) = oneshot::channel();
-        let pages = tracing_subscriber::registry().with(Pages {
+        let lines = tracing_subscriber::registry().with(Lines {
             tapped: Arc::clone(&tapped),
             steps: Arc::clone(&steps),
         });
-        let runner = tokio::spawn(runner.run(runner_stopped, checks).with_subscriber(pages));
+        let runner = tokio::spawn(runner.run(runner_stopped, checks).with_subscriber(lines));
         Role {
-            map,
             account,
             acks,
-            keys: waiting,
             tally,
             verdicts,
             board: stage_board,
             spot_checks,
             hold_chain,
-            hold_items,
-            queued,
-            deletes,
-            hold_neg_end,
-            hold_finals,
             release,
             tapped,
             steps,
@@ -1190,7 +974,7 @@ impl Role {
         }
     }
 
-    /// The held NEG ends and the held fetch end of `relay` go to the stage, and its later NEG ends pass.
+    /// The held NEG ends and the other held reports of `relay` go to the stage, and its later NEG ends pass.
     fn release(&self, relay: RelayId) {
         self.release.send(relay).unwrap();
     }
@@ -1235,7 +1019,7 @@ impl Role {
     /// before has ended. With `every` of a day the runner takes no other step than these and its first.
     async fn step(&mut self) {
         let (steps, before) = (Arc::clone(&self.steps), self.steps());
-        self.steer.neg.send_modify(|_| {});
+        self.steer.wake.send_replace(());
         self.until("the next step of the plan", || async {
             steps.load(Ordering::SeqCst) > before
         })
@@ -1249,22 +1033,6 @@ impl Role {
         let w = acks.borrow().map(|a| a.w_ms);
         self.until("an epoch", || async { acks.borrow().map(|a| a.w_ms) > w })
             .await;
-    }
-
-    /// `step`, once a message of each of `relays` came on its history socket after this call: the relays answer from the
-    /// step before to this one.
-    async fn step_with_bytes(&mut self, relays: &[RelayId]) {
-        let actors = Arc::clone(&self.actors);
-        let bytes = |relay: &RelayId| {
-            let status = read_actors(&actors).get(relay).map(|a| a.status());
-            status.map(|s| (s.day, s.served_today))
-        };
-        let before: Vec<_> = relays.iter().map(bytes).collect();
-        self.until("a message of each relay", || async {
-            relays.iter().zip(&before).all(|(r, b)| bytes(r) != *b)
-        })
-        .await;
-        self.step().await;
     }
 
     /// The plan's clock, in Unix seconds, from the read of step `n` (1 is the first read) until the next read.
@@ -1941,45 +1709,30 @@ async fn november_neg(db: &TempDb, relay: RelayId) -> Option<(String, u64, u64, 
         .unwrap()
 }
 
-// neg::wanted_survives_crash. Property: the announcement of a body that no relay gave yet survives a crash of the role,
-// and is fetched after the restart. One NIP-77 replay relay holds 20 events of 2023-11, none in the record. The tap
-// holds the end of its NEG session, so its body fetch never starts: the role crashes when the 20 `wanted` rows and the
-// `open` row of the session are on disk. The rows stay, all 20. The second role closes the open row of the first
-// (`interrupted`, its start repair), asks the window again and fetches each body: each id has its `req` sighting on the
-// relay, every `wanted` row is deleted, no row stays `open`, and a `neg` row ends `ok` with its window. Race: the crash
-// comes while the session waits on its bodies. The SIGKILL of the process is `kill_9_then_restart`. Source of truth:
-// the 20 ids of the corpus given to the replay relay; docs/spec/collect.md#nip77 ("After a crash the open NEG sessions
-// close `interrupted`; their wanted rows stay and are still fetched"); the rows read with SQL of this test.
+// neg::a_kill_in_a_piece (docs/spec/collect.md#nip77, "An open piece"). Property: a crash of the role with a piece open
+// loses its ids and no event. One NIP-77 replay relay holds 1,200 events of 2023-11, none in the record. The first role
+// is killed when the bodies of its first request are in the record and its session is in the middle of the piece. The
+// second role closes the open row of the first (`interrupted`, its start repair), asks the window again and gets each
+// other body: each id has its `req` sighting on the relay, a `neg` row ends `ok` with its window, and only the ids whose
+// body was on its way at the kill are asked again. The SIGKILL of the process is `kill_9_then_restart`. Source of truth:
+// the ids of the corpus, the request log of the relay; the rows read with SQL of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn wanted_survives_crash() {
+async fn a_kill_in_a_piece() {
     let db = TempDb::new().await;
-    let events = synthetic(20);
-    let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: events.clone(),
-        relays: 1,
-        rate: Rate::off(),
-        hostile: Vec::new(),
-        classes: Vec::new(),
-        served_log: None,
-    })
-    .await
-    .unwrap();
-    let relays = relays(&db, &net).await;
-    let a = relays[0].0;
-    let wanted = || pg_count(&db, "SELECT count(*) FROM wanted WHERE relay = $1", a);
-
-    let mut first = Role::start(&db, &relays, NOV_1).await;
-    first.hold_neg_end.send_replace(true);
-    let tapped = Arc::clone(&first.tapped);
+    let events = synthetic(1_200);
+    let mut own = own::Own::default();
+    let class = ReplayClass::Nip77(Nip77::default());
+    let a = own.add(&db, &events, class, None).await;
+    let wiring = Wiring {
+        hold_from: vec![(a, Trigger::Bodies(2))],
+        ..Wiring::default()
+    };
+    let mut first = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
     first
-        .until(
-            "20 wanted rows, the NEG end held, its open row written",
-            || async {
-                wanted().await == 20
-                    && tapped.lock().unwrap().held.len() == 1
-                    && neg_rows(&db, a).await.iter().any(|(s, ..)| s == "open")
-            },
-        )
+        .until("the bodies of one request", || async {
+            own::seen(&db, a, "req").await.len() == 500
+                && neg_rows(&db, a).await.iter().any(|(s, ..)| s == "open")
+        })
         .await;
     first.kill().await;
     let open: Vec<u64> = db
@@ -1989,34 +1742,13 @@ async fn wanted_survives_crash() {
         .await
         .unwrap();
     assert!(!open.is_empty());
-    assert_eq!(wanted().await, 20);
 
-    let mut second = Role::start(&db, &relays, NOV_1).await;
-    let ids = hex_ids(&events);
-    let req_sighted = || async {
-        db.clickhouse()
-            .query(
-                "SELECT DISTINCT lower(hex(id)) FROM sightings WHERE relay = ? AND method = 'req'",
-            )
-            .bind(a.0)
-            .fetch_all::<String>()
-            .await
-            .unwrap()
-            .into_iter()
-            .collect::<BTreeSet<String>>()
-    };
+    let mut second = Role::start(&db, &own.relays, NOV_1).await;
     second
-        .until(
-            "each body fetched, every wanted row deleted, a NEG session ok",
-            || async {
-                wanted().await == 0
-                    && req_sighted().await == ids
-                    && neg_rows(&db, a)
-                        .await
-                        .iter()
-                        .any(|(s, f, t)| s == "ok" && f < t)
-            },
-        )
+        .until("each body, and a NEG session ok", || async {
+            own::seen(&db, a, "req").await == hex_ids(&events)
+                && november_neg(&db, a).await.is_some_and(|r| r.0 == "ok")
+        })
         .await;
     second.stop().await;
     let rows = neg_rows(&db, a).await;
@@ -2031,276 +1763,11 @@ async fn wanted_survives_crash() {
             .unwrap();
         assert_eq!(status, "interrupted", "session {id}");
     }
-}
-
-// scheduler::body_fetch_order, with the rows of a body that came (docs/spec/collect.md#nip77, "Wanted rows and the
-// body fetch", "Unserved ids"). Property: a body that its announcer does not serve comes from the holder with the
-// fewest bytes served in the last 24 h; when it comes, the relay that served it has a `req` sighting and every other
-// relay that announced it a `neg` sighting, and its wanted rows go, on a relay whose NEG session waits for its end
-// only when that end passes its samples (docs/spec/collect.md#nip77, "Announced is not served"); an id that its sole
-// announcer never serves is asked of it 3 times, then counts in `missing` and `unserved`, and no body counts in
-// `found`.
-// Four NIP-77 replay relays hold the 10 events of 2023-11 in their sets, none of them stored: A1 and A2 serve them, B
-// (`Hostile::AdvertisePopular`) serves none, C serves them and also announces one made-up id that no `REQ` gets
-// (`Hostile::Advertise`). A1 and A2 walk no history (`Class::Live`) and have the rows of an earlier session, as a
-// relay in a session gets no request. A1 and C served 1 GiB in the last 24 h of the plan's clock (a session row of the
-// test), A2 none, so the order by relay id alone would pick A1. The tap holds the end of the NEG sessions of B and C
-// until every relay has its 10 `wanted` rows (C 11), then gives B's first: B's fetch asks B, then A2, while C keeps
-// its sightings and rows until its end. Hostile: B announces what it never serves. Race: two sessions and the rows of
-// two more relays hold the same ids, and one fetch serves all of them. Oracles: the request log of
-// each replay relay, `sightings`, the `wanted` rows and `sessions FINAL`, read with SQL of this test.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn body_fetch_order() {
-    let db = TempDb::new().await;
-    let events = synthetic(10);
-    let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: events.clone(),
-        relays: 2,
-        rate: Rate::off(),
-        hostile: vec![
-            Hostile::AdvertisePopular,
-            Hostile::Advertise {
-                ids: 1,
-                serve: false,
-            },
-        ],
-        classes: Vec::new(),
-        served_log: None,
-    })
-    .await
-    .unwrap();
-    let relays = relays(&db, &net).await;
-    let [a1, a2, b, c] = [relays[0].0, relays[1].0, relays[2].0, relays[3].0];
-    let start_ms = i64::try_from(START_S * 1000).unwrap();
-    let mut writer = db.writer().await;
-    let mut epoch = testkit::epoch(1);
-    for (n, relay) in [(1, a1), (2, c)] {
-        epoch.push_session(SessionRow {
-            id: SessionId(n),
-            relay,
-            access: bigbrotr_core::Access::Anon,
-            method: SessionMethod::Req,
-            filter: "{}".into(),
-            t_from: 0,
-            t_to: 0,
-            started_ms: start_ms - 1_000,
-            ended_ms: start_ms,
-            found: 0,
-            missing: 0,
-            remote_ids: 0,
-            bytes: 1 << 30,
-            messages: 0,
-            pages: 0,
-            rejected: Vec::new(),
-            unserved: Vec::new(),
-            tls: false,
-            status: Status::Interrupted,
-            compared: 0,
-            missing_known: 0,
-        });
-    }
-    testkit::seal(&mut epoch, start_ms, start_ms);
-    writer.commit(&epoch).await.unwrap();
-    drop(writer);
-
-    for relay in [a1, a2] {
-        asks::write_class(&db, relay, Class::Live).await;
-    }
-    let mut role = Role::start(&db, &relays, NOV_1).await;
-    role.hold_neg_end.send_replace(true);
-    let tapped = Arc::clone(&role.tapped);
-    let wanted = |relay: RelayId| {
-        let db = &db;
-        async move { pg_count(db, "SELECT count(*) FROM wanted WHERE relay = $1", relay).await }
-    };
-    role.until(
-        "the wanted rows of B and C, their NEG ends held",
-        || async {
-            let held: BTreeSet<RelayId> = tapped
-                .lock()
-                .unwrap()
-                .held
-                .iter()
-                .map(|e| e.relay)
-                .collect();
-            wanted(b).await == 10 && wanted(c).await == 11 && held.len() == 2
-        },
-    )
-    .await;
-    // Not before: the sweep leaves them to the sessions that name the same ids.
-    for relay in [a1, a2] {
-        sweep::want(&db, relay, &events).await;
-    }
-    let corpus: BTreeSet<EventId> = events.iter().map(|e| e.id).collect();
-    let made_up = made_up(&tapped, &events);
-    assert_eq!(made_up.len(), 1, "{made_up:?}");
-    let made_up = *made_up.first().unwrap();
-
-    role.release(b);
-    role.until("B's session ends ok, each body came", || async {
-        november_neg(&db, b).await.is_some_and(|(s, ..)| s == "ok")
-            && wanted(a2).await == 0
-            && wanted(b).await == 0
-    })
-    .await;
-    // A2 served each body, A1 and B announced it; C waits for its end, with its rows.
-    for id in &corpus {
-        let want = BTreeSet::from([
-            (a1.0, "neg".to_owned()),
-            (a2.0, "req".to_owned()),
-            (b.0, "neg".to_owned()),
-        ]);
-        assert_eq!(sightings_of(&db, id).await, want, "{}", hex::encode(id.0));
-    }
-    assert_eq!((wanted(a1).await, wanted(c).await), (0, 11));
-    let (_, found, missing, _) = november_neg(&db, b).await.unwrap();
-    assert_eq!((found, missing), (10, 0));
-    // B was asked first, then A2: never A1, with more bytes served and the lower id, nor C.
-    let corpus_asked = |i: usize| -> usize {
-        asked_by_id(&net, i)
-            .iter()
-            .filter(|ids| !ids.is_disjoint(&corpus))
-            .count()
-    };
-    assert_eq!(
-        [0, 1, 2, 3].map(corpus_asked),
-        [0, 1, 1, 0],
-        "body requests with a corpus id, by relay A1, A2, B, C"
-    );
-
-    role.release(c);
-    role.until("C's session ends", || async {
-        november_neg(&db, c).await.is_some()
-    })
-    .await;
-    let (status, found, missing, unserved) = november_neg(&db, c).await.unwrap();
-    assert_eq!(
-        (status.as_str(), found, missing, unserved),
-        ("ok", 0, 1, hex::encode(made_up.0))
-    );
-    let made_up_asked: Vec<usize> = (0..4)
-        .map(|i| {
-            asked_by_id(&net, i)
-                .iter()
-                .filter(|ids| ids.contains(&made_up))
-                .count()
-        })
-        .collect();
-    assert_eq!(made_up_asked, [0, 0, 0, 3]);
-    assert!(sightings_of(&db, &made_up).await.is_empty());
-
-    role.stop().await;
-    assert_eq!(
-        pg_count(
-            &db,
-            "SELECT count(*) FROM wanted WHERE relay >= $1",
-            RelayId(0)
-        )
-        .await,
-        0
-    );
-    // Each announcer of each body has its sighting: A2 served it, A1, B and C announced it.
-    for id in &corpus {
-        let want = BTreeSet::from([
-            (a1.0, "neg".to_owned()),
-            (a2.0, "req".to_owned()),
-            (b.0, "neg".to_owned()),
-            (c.0, "neg".to_owned()),
-        ]);
-        assert_eq!(sightings_of(&db, id).await, want, "{}", hex::encode(id.0));
-    }
-}
-
-// neg::no_wanted_left, the race of docs/spec/collect.md#nip77, "Wanted rows and the body fetch": when a body arrives,
-// every other relay that announced it gets a `neg` sighting and its wanted rows go in the epoch transaction. Property:
-// a relay whose announcement of an id is written after the runner took the holders of that id from the `wanted` rows,
-// and whose session ends while the body request of that id is out, gets its `neg` sighting and keeps no `wanted` row.
-// One normal NIP-77 replay relay A and one B (`Hostile::AdvertisePopular`: it announces the event of 2023-11 and serves
-// none) hold one event. The tap holds the need list of B, whose actor waits for the answer, and every report of A from
-// its copy of the body on: A's session ends, the runner reads the holders of the id (A only) and asks A for the body.
-// Then the tap gives the stage the need list of B, and once B's session has ended the reports of A (the body, the end of
-// its request).
-// Hostile: B announces what it never serves. Race: B's row is written between the read of the holders and the body.
-// Oracles: `sightings`, the `wanted` rows and `sessions FINAL`, read with SQL of this test.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn no_wanted_left() {
-    let db = TempDb::new().await;
-    let events = synthetic(1);
-    let id = events[0].id;
-    let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: events.clone(),
-        relays: 1,
-        rate: Rate::off(),
-        hostile: vec![Hostile::AdvertisePopular],
-        classes: Vec::new(),
-        served_log: None,
-    })
-    .await
-    .unwrap();
-    let relays = relays(&db, &net).await;
-    let [a, b] = [relays[0].0, relays[1].0];
-    let wiring = Wiring {
-        hold_from: vec![(a, Trigger::Copy(id)), (b, Trigger::Need)],
-        ..Wiring::default()
-    };
-    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
-    let tapped = Arc::clone(&role.tapped);
-    let held = |relay: RelayId, what: fn(&Report) -> bool| {
-        tapped
-            .lock()
-            .unwrap()
-            .held_from
-            .iter()
-            .any(|(of, r)| *of == relay && what(r))
-    };
-    role.until("A's body and B's need list held", || async {
-        held(a, |r| matches!(r, Report::Copy { .. }))
-            && held(b, |r| matches!(r, Report::Need { .. }))
-    })
-    .await;
-    let rows = "SELECT count(*) FROM wanted WHERE relay = $1";
-    assert_eq!(pg_count(&db, rows, a).await, 1);
-    assert_eq!(pg_count(&db, rows, b).await, 0);
-    assert!(november_neg(&db, a).await.is_none());
-
-    // A session of B with an empty need list can have ended before. An id whose body comes while the session runs is
-    // in its need sample: B does not serve it, so it would get no sighting (docs/spec/collect.md#spot-checks).
-    let ends_of_b = || {
-        let t = tapped.lock().unwrap();
-        t.compared.iter().filter(|of| **of == b).count()
-    };
-    let before = ends_of_b();
-    role.release(b);
-    role.until("the end of B's session with the need list", || async {
-        ends_of_b() > before
-    })
-    .await;
-    role.release(a);
-    role.until(
-        "both sessions end, no wanted row, B's neg sighting",
-        || async {
-            november_neg(&db, a).await.is_some()
-                && november_neg(&db, b).await.is_some()
-                && pg_count(
-                    &db,
-                    "SELECT count(*) FROM wanted WHERE relay >= $1",
-                    RelayId(0),
-                )
-                .await
-                    == 0
-                && sightings_of(&db, &id).await.len() == 2
-        },
-    )
-    .await;
-    role.stop().await;
-    assert_eq!(
-        sightings_of(&db, &id).await,
-        BTreeSet::from([(a.0, "req".to_owned()), (b.0, "neg".to_owned())])
-    );
-    let (status, found, missing, _) = november_neg(&db, a).await.unwrap();
-    assert_eq!((status.as_str(), found, missing), ("ok", 1, 0));
-    let (status, _, missing, _) = november_neg(&db, b).await.unwrap();
-    assert_eq!((status.as_str(), missing), ("ok", 0));
+    let asked = own.asked(0);
+    let twice = |id: &EventId| asked.iter().filter(|ids| ids.contains(id)).count() > 1;
+    let twice = events.iter().filter(|e| twice(&e.id)).count();
+    // The spot checks of the second role ask 20 ids that the first one stored.
+    assert!(twice <= 20, "{twice} bodies asked twice");
 }
 
 /// The made-up ids in the need lists that the tap saw: the ids that are not in `corpus`.
@@ -2325,69 +1792,7 @@ fn times_asked(net: &bigbrotr_replay::Handle, i: usize, id: &EventId) -> usize {
         .count()
 }
 
-// Race of docs/spec/collect.md#nip77, "Unserved ids": a body and the third failure of its id count from two facts, not
-// from their order. Property: a live copy of a wanted id on the session's relay, acked before the final row, takes the
-// id out of `missing`, also when the third body request of the id already failed. One NIP-77 replay relay announces 1
-// event of 2023-11 and serves no `REQ` (`Hostile::AdvertisePopular`); its NEG session of 2023-11 wants the id and asks
-// it 3 times. The tap holds the end of the third request (its `EOSE` came without the id). The test then publishes
-// the event on the relay, its live subscription brings it, and once its sighting is in `sightings` the tap gives the
-// stage that end. Oracles: the request log of the replay relay, `sightings` and `sessions FINAL`, read with SQL of
-// this test.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn live_copy_after_third_failure() {
-    let db = TempDb::new().await;
-    let events = synthetic(1);
-    let id = events[0].id;
-    let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: events.clone(),
-        relays: 0,
-        rate: Rate::off(),
-        hostile: vec![Hostile::AdvertisePopular],
-        classes: Vec::new(),
-        served_log: None,
-    })
-    .await
-    .unwrap();
-    let relays = relays(&db, &net).await;
-    let relay = relays[0].0;
-    let wiring = Wiring {
-        hold_fetched: Some((id, 3)),
-        ..Wiring::default()
-    };
-    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
-    let tapped = Arc::clone(&role.tapped);
-    role.until("the end of the third body request held", || async {
-        !tapped.lock().unwrap().held_fetched.is_empty()
-    })
-    .await;
-    assert_eq!(times_asked(&net, 0, &id), 3);
-    assert!(sightings_of(&db, &id).await.is_empty());
-    assert_eq!(november_neg(&db, relay).await, None);
-
-    net.publish(0, events[0].clone());
-    role.until("the sighting of the live copy", || async {
-        sightings_of(&db, &id)
-            .await
-            .iter()
-            .any(|(r, _)| *r == relay.0)
-    })
-    .await;
-    role.release(relay);
-    role.until("the final row of 2023-11", || async {
-        november_neg(&db, relay).await.is_some()
-    })
-    .await;
-    role.stop().await;
-    let (status, found, missing, unserved) = november_neg(&db, relay).await.unwrap();
-    assert_eq!(
-        (status.as_str(), found, missing, unserved.as_str()),
-        ("ok", 0, 0, "")
-    );
-    assert_eq!(times_asked(&net, 0, &id), 3);
-}
-
-// Hostile case of the body fetch (docs/spec/collect.md#nip77, "Wanted rows and the body fetch"): only an id asked and
-// served is served. Property: a body request answered with a valid event of another id counts the asked id as not
+// Hostile case of the body requests (docs/spec/collect.md#nip77, "Bodies"): only an id asked and served is served. Property: a body request answered with a valid event of another id counts the asked id as not
 // served: after 3 such answers the id is in `missing` and `unserved`. One NIP-77 replay relay announces one made-up
 // id of 2023-11 and holds nothing else (`Hostile::Advertise`, no `serve`); from before its first connection it answers
 // each `REQ` first with a signed event of another id (`Hostile::Huge`, a mode that the replay reads at each new
@@ -2543,32 +1948,20 @@ async fn down_relay_waits() {
     role.stop().await;
 }
 
-/// The `attempts` of the `wanted` rows of `relay`.
-async fn attempts(db: &TempDb, relay: RelayId) -> Vec<i16> {
-    db.postgres()
-        .query(
-            "SELECT attempts FROM wanted WHERE relay = $1",
-            &[&i32::try_from(relay.0).unwrap()],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.get(0))
-        .collect()
-}
-
-// scheduler::rate_limited_fetch_ends (docs/spec/collect.md#backoff, rules 1, 3 and 4; #nip77, "Wanted rows and the body
-// fetch"; #history-wait). Property: a body request refused with a host pause ends its NEG session `refused`, adds no
-// attempt to the wanted row, and the pause, not the history wait, holds the relay back: no session of it starts while
-// its pause runs, and a relay beside them loses nothing. Five NIP-77 replay relays of one server hold one event in each
+// scheduler::rate_limited_bodies_end (docs/spec/collect.md#backoff, rules 1, 3 and 4; #nip77, "An open piece";
+// #history-wait). Property: a body request refused with a host pause ends its NEG session `refused` and is no attempt of
+// its id: after the first pause, of 1 h, the next session goes on with the open piece, so the relay names its id once; the
+// second pause is of 2 h, for which no piece stays, so the session after it compares its window again. The pause, not the history wait,
+// holds the relay back: no session of it starts while its pause runs, and a relay beside them loses nothing. Five NIP-77 replay relays of one server hold one event in each
 // month of `HISTORY`. Four answer every `REQ` with `ids` with `CLOSED rate-limited:` and 1 h as their own wait
 // (`Refusal::RateLimitedIds`); the fifth serves. A session row of the test covers each relay down to its month (the
 // four 2023-10 to 2023-07, the fifth 2023-06), so each is the sole announcer of the event of its month; the four have
 // the lower registry ids, so the plan takes them first. Hostile: the refused fetch. Race: the refusals of the four in
 // the same steps. Oracles: the opens and final rows that the tap saw at their plan steps; the host pause of each relay
-// at each step (`Table::paused` on the plan's clock); the request log of each replay relay; the `wanted` rows by SQL.
+// at each step (`Table::paused` on the plan's clock); the request log of each replay relay; the need lists that the tap
+// saw.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn rate_limited_fetch_ends() {
+async fn rate_limited_bodies_end() {
     /// The pauses of each of the four that the test runs through.
     const PAUSES: usize = 3;
     let db = TempDb::new().await;
@@ -2681,8 +2074,7 @@ async fn rate_limited_fetch_ends() {
                 );
             }
         }
-        // One body request of the event of its month per session, so one per pause (one may be out now), and none
-        // counted.
+        // One body request of the event of its month per session, so one per pause (one may be out now).
         let asked = asked_by_id(&net, i);
         assert!(
             asked.len() == ends.len() || asked.len() == ends.len() + 1,
@@ -2692,7 +2084,16 @@ async fn rate_limited_fetch_ends() {
             asked.iter().all(|ids| *ids == BTreeSet::from([event.id])),
             "{relay:?}: {asked:?}"
         );
-        assert_eq!(attempts(&db, relay).await, vec![0], "{relay:?}");
+        let compares: Vec<bool> = {
+            let t = tapped.lock().unwrap();
+            let of_it = t.neg.iter().filter(|s| t.relay_of[*s] == relay);
+            of_it.map(|s| t.need.contains_key(s)).collect()
+        };
+        assert_eq!(
+            compares[..PAUSES],
+            [true, false, true],
+            "{relay:?}: need lists, {starts:?} {ends:?}"
+        );
     }
     assert!(
         ended
@@ -2789,8 +2190,8 @@ mod credit;
 mod endpoints;
 mod failed;
 mod keep;
-mod line;
 mod neg;
+mod own;
 mod own_fault;
 mod page;
 mod presence;
@@ -2804,5 +2205,4 @@ mod room;
 mod samples;
 mod spot;
 mod stages;
-mod sweep;
 mod walk;

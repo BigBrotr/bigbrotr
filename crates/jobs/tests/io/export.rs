@@ -130,8 +130,8 @@ async fn byte_identical() {
              'live', 0, fromUnixTimestamp64Milli({NOON}), {CUT}, number % 3 FROM numbers({from}, {n})"
         )
     };
-    for from in [0, 400_000, 800_000] {
-        exec(&db, &sightings(from, 400_000)).await;
+    for from in [0, 340_000, 680_000] {
+        exec(&db, &sightings(from, 340_000)).await;
     }
     // An address known first without its tags, then whole, and a request for the address with an empty `d`: it names
     // neither version once the row is whole, also while the parts still hold both.
@@ -149,8 +149,14 @@ async fn byte_identical() {
         relay: Some("wss://a.example".to_owned()),
         ..command(&dir.join(out))
     };
-    let first = export(&db, command(&dir.join("a"))).await.unwrap().0;
-    let first_lines = export(&db, jsonl("a-lines")).await.unwrap().0;
+    // The two forms of one cut do not wait for each other: most of an export is its statements, one after the other.
+    let both = async |whole: &str, lines: &str| {
+        let whole = export(&db, command(&dir.join(whole)));
+        let both = async { tokio::join!(whole, export(&db, jsonl(lines))) };
+        let (whole, lines) = fixture::beside_collect(&db, both).await;
+        [whole, lines].map(|done| done.unwrap().0.unwrap())
+    };
+    let first = both("a", "a-lines").await;
 
     for table in ["events", "sightings"] {
         exec(&db, &format!("SYSTEM START MERGES {}.{table}", db.name())).await;
@@ -179,11 +185,7 @@ async fn byte_identical() {
     )
     .await;
 
-    for (one, two) in [
-        (first, export(&db, command(&dir.join("b"))).await.unwrap().0),
-        (first_lines, export(&db, jsonl("b-lines")).await.unwrap().0),
-    ] {
-        let (one, two) = (one.unwrap(), two.unwrap());
+    for (one, two) in first.into_iter().zip(both("b", "b-lines").await) {
         let other: Vec<_> = one
             .files
             .iter()
@@ -224,7 +226,7 @@ async fn byte_identical() {
             "(kind, pubkey, created_at, id)",
             340_000 + old.len() + 2,
         ),
-        ("sightings", "(created_at, id)", 1_200_000 + copies),
+        ("sightings", "(created_at, id)", 1_020_000 + copies),
     ] {
         let read = format!("SELECT count(*) FROM read_parquet('{table}/**/*.parquet')");
         assert_eq!(duckdb(&a, &read), [rows.to_string()], "{table}");
@@ -246,7 +248,7 @@ async fn byte_identical() {
     let first =
         "SELECT num_rows FROM parquet_file_metadata('sightings/month=2026-11/part-0000.parquet')";
     assert_eq!(duckdb(&a, first), ["671089"]);
-    // the relay has 1.2 M ids in the month, so its events are read in three spans of `created_at`: each event once
+    // the relay has 1.02 M ids in the month, so its events are read in three spans of `created_at`: each event once
     let lines = dir.join("a-lines/events/**/*.jsonl.zst");
     let lines = lines.display();
     let same = format!(
@@ -586,9 +588,9 @@ async fn no_closed_day() {
     exec(
         &db,
         &format!(
-            "INSERT INTO derived_state VALUES ('tags', {CUT}, 1, 1, 0, [], 'ok', now64(3)), \
-             ('relay_health_day', {CUT}, 1, 1, 0, [], 'ok', now64(3)), \
-             ('kind_day', {CUT}, 1, 1, 0, [], 'failed', now64(3))"
+            "INSERT INTO derived_state VALUES ('tags', {CUT}, 1, 1, 0, [], [], 'ok', now64(3)), \
+             ('relay_health_day', {CUT}, 1, 1, 0, [], [], 'ok', now64(3)), \
+             ('kind_day', {CUT}, 1, 1, 0, [], [], 'failed', now64(3))"
         ),
     )
     .await;
@@ -4094,7 +4096,7 @@ async fn follow_lists_of_another_day() {
     exec(
         &db,
         &format!(
-            "INSERT INTO derived_state VALUES ('list_span', {CUT}, 1, 1, NULL, [], 'rebuilding', now64(3))"
+            "INSERT INTO derived_state VALUES ('list_span', {CUT}, 1, 1, NULL, [], [], 'rebuilding', now64(3))"
         ),
     )
     .await;

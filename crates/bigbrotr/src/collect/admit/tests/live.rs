@@ -113,7 +113,7 @@ async fn a_full_lane_stops_only_its_own_channel() {
         let report = |lane, id| match lane {
             Lane::Live => open(id, a, Method::Live, r#"{"limit":0}"#, 1_000),
             Lane::Bulk => {
-                hub.run(SessionId(id), a, None);
+                hub.run(SessionId(id));
                 open(id, a, Method::Req, "{}", 1_000)
             }
         };
@@ -177,10 +177,10 @@ async fn rows_carry_the_stream_of_their_session() {
         ..bare()
     };
     let mut s = Stage::new(items, admission);
-    hub.run(SessionId(3), a, None);
+    hub.run(SessionId(3));
     let sessions = [(1, Method::Live), (2, Method::Req), (3, Method::Req)];
     for (id, method) in sessions {
-        assert!(s.report(open(id, a, method, "{}", 1_000)).await.is_ok());
+        assert!(s.take(open(id, a, method, "{}", 1_000)).await.is_ok());
     }
     drop(s);
     let mut streams = Vec::new();

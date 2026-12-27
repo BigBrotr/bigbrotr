@@ -1,8 +1,9 @@
 -- The rows of the lists of kind 10002 of the authors {p} to {q} (docs/spec/statistics.md#write-relay-span), from
--- list_versions: one per version with the url '', and one per relay that it names and marker, with the canonical form of
--- relay_urls_part, so a URL that the rules reject has no row. The marker is 'other' for a text that is not read or write,
--- which declares nothing for writing; a relay that the version names with no marker too has no such row. Only the
--- versions that are new since {d1}, or whose span ends at another time.
+-- list_versions: one per version with the url '', and one per relay that it names and marker. Only the versions that are
+-- new since {d1}, or whose span ends at another time. The relays of a version that the table {from} has are the ones of
+-- its rows there (list_versions.sql); those of a new one are read from its tags, with the canonical form of
+-- relay_urls_part, so a URL that the rules reject has no row. The marker is 'other' for a text that is not read or
+-- write, which declares nothing for writing; a relay that the version names with no marker too has no such row.
 INSERT INTO write_relay_span_slice
 WITH changed AS (
   SELECT author, created_at, t_to, id, tags_known, ins FROM list_versions
@@ -12,6 +13,13 @@ WITH changed AS (
       WHERE kind = 10002 AND now = 0 AND author BETWEEN unhex({p:String}) AND unhex({q:String})))
 SELECT author, '' AS url, '' AS marker, created_at, id, t_to, tags_known, ins FROM changed
 UNION ALL
+SELECT c.author, w.url, w.marker, c.created_at, c.id, c.t_to, 1, c.ins
+FROM (
+  SELECT pubkey, url, marker, list FROM {from:Identifier}
+  WHERE url != '' AND pubkey IN (SELECT author FROM changed)
+) AS w
+INNER JOIN changed AS c ON c.author = w.pubkey AND c.id = w.list
+UNION ALL
 SELECT author, url, arrayJoin(if(has(markers, ''), arrayFilter(m -> m != 'other', markers), markers)), created_at, id,
        t_to, 1, ins
 FROM (
@@ -19,7 +27,7 @@ FROM (
          groupUniqArray(if(t[3] IN ('', 'read', 'write'), t[3], 'other')) AS markers
   FROM (
     SELECT pubkey, created_at, id, arrayJoin(arrayFilter(t -> t[1] = 'r', tags)) AS t FROM events
-    WHERE kind = 10002 AND ins <= {d2:UInt16}
+    WHERE kind = 10002 AND ins BETWEEN {d1:UInt16} AND {d2:UInt16}
       AND (kind, pubkey, created_at, id) IN (SELECT 10002, author, created_at, id FROM changed WHERE tags_known = 1)
     SETTINGS max_block_size = 128, use_query_condition_cache = 0  -- as in day_bodies.sql
   ) AS e

@@ -19,7 +19,7 @@ use bigbrotr_core::Kind;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_core::url::canonical;
 use bigbrotr_jobs::stats::run::{Job, Session};
-use bigbrotr_jobs::stats::{monthly, rebuild as statistics};
+use bigbrotr_jobs::stats::{day, monthly, rebuild as statistics};
 use bigbrotr_store::canon;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
@@ -28,6 +28,7 @@ use bigbrotr_store::ops::prune::{self, History, Month};
 use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
+use futures_util::{StreamExt as _, stream};
 use serde_json::Value;
 
 use common::role::DEADLINE;
@@ -194,22 +195,31 @@ fn go_ahead() -> Governor {
     }
 }
 
-/// `bigbrotr <args>` with a checked file while the test stands for collect: it holds the collect lock (with no session
-/// on it the rebuild ticks itself and does not read the row) and writes the `governor` row again each second, as
-/// collect's tick does: a row older than 30 s is no go-ahead (docs/spec/flow.md#governor), and the rebuild reads it
-/// before each month. The renewal is collect's tick, not a wait: no assertion reads a clock.
+/// `bigbrotr <args>` with a checked file, as `beside_collect` runs it.
 async fn with_go_ahead(
     db: &TempDb,
-    _collect: &CollectLock,
+    collect: &CollectLock,
     args: &'static [&'static str],
 ) -> Output {
-    row::upsert(db.postgres(), &go_ahead()).await.unwrap();
     let (name, file) = (db.name().to_owned(), config(db, None));
     let run = tokio::task::spawn_blocking(move || bigbrotr(&name, &file, args));
-    tokio::pin!(run);
+    beside_collect(db, collect, run).await.unwrap()
+}
+
+/// `work` while the test stands for collect: it holds the collect lock (with no session on it a job ticks itself and does
+/// not read the row) and writes the `governor` row again each second, as collect's tick does: a row older than 30 s
+/// is no go-ahead (docs/spec/flow.md#governor), and a job reads it before each step. The renewal is collect's tick, not a
+/// wait: no assertion reads a clock.
+async fn beside_collect<T>(
+    db: &TempDb,
+    _collect: &CollectLock,
+    work: impl Future<Output = T>,
+) -> T {
+    row::upsert(db.postgres(), &go_ahead()).await.unwrap();
+    tokio::pin!(work);
     loop {
         tokio::select! {
-            out = &mut run => return out.unwrap(),
+            out = &mut work => return out,
             () = tokio::time::sleep(Duration::from_secs(1)) => {
                 row::upsert(db.postgres(), &go_ahead()).await.unwrap();
             }
@@ -1102,16 +1112,16 @@ fn on_a_terminal(db: &TempDb, table: &str, answer: &str) -> (Option<i32>, String
     })
 }
 
-// Property: a row of `relay_lag` or `relay_first` in a month that stays needs the relay list of its author, which can be in a removed month.
-// So after `prune --before 2024-11`, which took the list of October, both forms of the rebuild say that rows of other
-// months can go, the plan of `--drop-removed` though no row of October is in the table, and the rebuild then takes the
-// row of December away, and that of `relay_first` counts the same event as `unknown` in place of `yes`; with no month
-// removed neither says so. Source of truth: docs/spec/statistics.md#relay-lag (the ASOF join with the list in force),
-// #relay-first and docs/spec/cli.md#rebuild.
+// Property: a row of `delay_first` in a month that stays needs the other events of its burst, which can be in a removed
+// month. So after `prune --before 2024-11` both forms of its rebuild say that rows of other months can go, the plan of
+// `--drop-removed` though no row of October is in the table; with no month removed neither says so. A row of `relay_lag` or
+// `relay_first` needs the relay list of its author, and the prune took that of October from the record alone: the row of
+// December stays as it was after a rebuild of the lists and of both. Source of truth: docs/spec/statistics.md#delay-first,
+// #write-relay-span and docs/spec/cli.md#rebuild.
 #[tokio::test]
 async fn rows_that_need_a_removed_month() {
     const OCTOBER: u64 = NOVEMBER - 31 * 86_400;
-    const OTHERS: &str = "rows of other months can go or change too: a row needs the relay list of its author, which \
+    const OTHERS: &str = "rows of other months can go or change too: a row needs the other events of its burst, which \
                           can be in a removed month\n";
     const LAG: &str =
         "SELECT concat(toString(month), ' ', toString(n)) FROM relay_lag FINAL WHERE n != 0";
@@ -1143,6 +1153,8 @@ async fn rows_that_need_a_removed_month() {
     assert!(!shown.contains("other months"), "{shown}");
     let before = first().await;
     assert!(before.contains("yes 1"), "{before:?}");
+    let shown = ran(&db, &collect, &["rebuild", "delay_first"]).await;
+    assert!(!shown.contains("other months"), "{shown}");
 
     drop(collect);
     let month = Month::parse("2024-11").unwrap();
@@ -1151,28 +1163,27 @@ async fn rows_that_need_a_removed_month() {
         .unwrap();
     let collect = db.store().collect_lock().await.unwrap();
     record::pg(&db, "UPDATE collect_stop SET clean = true").await;
-    let args = &["rebuild", "relay_lag", "--drop-removed", "--dry-run"];
+    let args = &["rebuild", "delay_first", "--drop-removed", "--dry-run"];
     let shown = ran(&db, &collect, args).await;
-    let nothing = "no removed month in relay_lag: nothing to drop\n";
+    let nothing = "no removed month in delay_first: nothing to drop\n";
     assert_eq!(
         shown,
         format!("{nothing}{OTHERS}dry run: nothing was changed\n")
     );
-    assert!(of_author().await);
+    let shown = ran(&db, &collect, &["rebuild", "delay_first"]).await;
+    assert!(shown.starts_with(OTHERS), "{shown}");
+    let lists = "SELECT toString(count()) FROM events WHERE kind = 10002";
+    assert_eq!(rows(&db, lists).await, BTreeSet::from(["0".to_owned()]));
     for of in [
-        &["rebuild", "current", "-q"],
-        &["rebuild", "write_relay_span", "-q"],
+        &["rebuild", "write_relay_span"],
+        &["rebuild", "relay_lag"],
+        &["rebuild", "relay_first"],
     ] {
-        ran(&db, &collect, of).await;
+        let shown = ran(&db, &collect, of).await;
+        assert!(!shown.contains("other months"), "{shown}");
     }
-    let shown = ran(&db, &collect, &["rebuild", "relay_lag"]).await;
-    assert!(shown.starts_with(OTHERS), "{shown}");
-    assert!(!of_author().await, "{:?}", rows(&db, LAG).await);
-    let shown = ran(&db, &collect, &["rebuild", "relay_first"]).await;
-    assert!(shown.starts_with(OTHERS), "{shown}");
-    let after = first().await;
-    assert!(!after.iter().any(|r| r.starts_with("yes")), "{after:?}");
-    assert!(after.iter().any(|r| r.starts_with("unknown")), "{after:?}");
+    assert!(of_author().await, "{:?}", rows(&db, LAG).await);
+    assert_eq!(first().await, before);
 }
 
 // Property: without `--drop-removed` a rebuild keeps the rows of the two removed months. With it and the name of the
@@ -1591,10 +1602,15 @@ async fn exits_0(db: &TempDb, args: &[&str]) -> String {
     std::fs::create_dir_all(&dir).unwrap();
     let mut run = command("bigbrotr", db.name(), &file, args);
     run.current_dir(&dir);
-    let out = tokio::task::spawn_blocking(move || run.output().unwrap());
-    let out = out.await.unwrap();
+    let out = output(run).await;
     assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
     String::from_utf8(out.stdout).unwrap()
+}
+
+/// What the process `run` gives at its end; the test goes on meanwhile.
+async fn output(mut run: Command) -> Output {
+    let out = tokio::task::spawn_blocking(move || run.output().unwrap());
+    out.await.unwrap()
 }
 
 /// Exports `db` into `out`, with the identity key 3 in the folder of the secrets and a `BIGBROTR_IDENTITY_NPUB` that names
@@ -1608,12 +1624,11 @@ async fn signed_by_its_file(db: &TempDb, home: &Path, out: &str) {
     std::fs::write(&key, format!("{}3\n", "0".repeat(63))).unwrap();
     std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
     let file = config(db, Some("1GB"));
-    let run = command("bigbrotr", db.name(), &file, &["export", "--out", out])
-        .current_dir(home)
+    let mut run = command("bigbrotr", db.name(), &file, &["export", "--out", out]);
+    run.current_dir(home)
         .env("BIGBROTR_SECRETS_DIR", home)
-        .env("BIGBROTR_IDENTITY_NPUB", NPUB_1)
-        .output()
-        .unwrap();
+        .env("BIGBROTR_IDENTITY_NPUB", NPUB_1);
+    let run = output(run).await;
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
     let [at, sig] = ["MANIFEST.json", "MANIFEST.sig"].map(|name| Path::new(out).join(name));
     let manifest: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
@@ -1640,7 +1655,8 @@ async fn signed_by_its_file(db: &TempDb, home: &Path, out: &str) {
 const URLS: [&str; 3] = ["wss://0.example", A, B];
 
 /// A database with collect stopped, the relays of `URLS`, and six signed events of two authors in three months, each on
-/// some of them: an import verifies each event. Returns their ids too.
+/// some of them: an import verifies each event. The insert day is closed, so an export takes it; no import reads the
+/// statistics of a folder, so none are built here. Returns the ids of the events too, the same each time.
 async fn signed() -> (TempDb, Vec<String>) {
     let db = record::database().await;
     let relays = [(1, URLS[0], 3), (2, A, 1), (3, B, 1)]
@@ -1687,6 +1703,15 @@ async fn signed() -> (TempDb, Vec<String>) {
         }
         ids.push(field("id"));
     }
+    let closed = day::tables_of_insert_days()
+        .iter()
+        .map(|table| format!("('{table}', {INS}, 1, 0, [], 'ok', now64(3))"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) VALUES {closed}"
+    );
+    record::ch(&db, &sql).await;
     (db, ids)
 }
 
@@ -1746,7 +1771,8 @@ async fn import(db: &TempDb, dir: &str, ids: &[String], now: i64) {
     }
 }
 
-/// The rebuilds that maintain starts at `now` when a table needs one, until none does.
+/// The rebuilds that maintain starts at `now` when a table needs one, until none does. Collect runs beside them, as in an
+/// installation: a step then reads one row for its go-ahead, and does not ask the engine for the state of the server.
 async fn maintained(db: &TempDb, now: SystemTime) {
     let url = db.postgres_url();
     let job = Job {
@@ -1755,43 +1781,48 @@ async fn maintained(db: &TempDb, now: SystemTime) {
         disk_free_min: DiskFreeMin::Bytes(1),
         turns: None,
     };
-    while let Some(report) = statistics::trigger(job, now, 1_000_000).await.unwrap() {
-        assert!(report.failed.is_empty(), "{:?}", report.failed);
-    }
-    // The months that another relay map moves.
-    let session = Session::open(job).await.unwrap();
-    for (month, tables) in monthly::waiting(job, &session).await.unwrap() {
-        let ran = monthly::run(job, &session, &tables, month, 1_000_000).await;
-        let failed = ran.unwrap().failed;
-        assert!(failed.is_empty(), "{failed:?}");
-    }
+    let jobs = Box::pin(async {
+        while let Some(report) = statistics::trigger(job, now, 1_000_000).await.unwrap() {
+            assert!(report.failed.is_empty(), "{:?}", report.failed);
+        }
+        // The months that another relay map moves.
+        let session = Session::open(job).await.unwrap();
+        for (month, tables) in monthly::waiting(job, &session).await.unwrap() {
+            let ran = monthly::run(job, &session, &tables, month, 1_000_000).await;
+            let failed = ran.unwrap().failed;
+            assert!(failed.is_empty(), "{failed:?}");
+        }
+    });
+    let collect = db.store().collect_lock().await.unwrap();
+    beside_collect(db, &collect, jobs).await;
+    drop(collect);
+    // The engine frees the lock when it sees that its session has ended.
+    while db.store().collect_locked().await.unwrap() {}
+    record::pg(db, "UPDATE collect_stop SET clean = true").await;
 }
 
 /// What the installation answers of its relays: the rows of every statistics table, and of the views of the sightings
 /// and of the presence of each event at the end of `INS + 3`.
 async fn answers(db: &TempDb, ids: &[String]) -> BTreeMap<String, BTreeSet<String>> {
-    let mut found = BTreeMap::new();
-    let text = |from: &str| {
-        format!("SELECT toValidUTF8(toString(tuple(*))) FROM {from} SETTINGS final = 1")
-    };
-    for table in statistics::names().unwrap() {
-        found.insert(table.to_owned(), rows(db, &text(table)).await);
-    }
-    found.insert(
-        "bb_sighting".to_owned(),
-        rows(db, &text("bb_sighting")).await,
-    );
-    for (n, id) in ids.iter().enumerate() {
-        let presence = format!(
+    let tables = statistics::names().unwrap().into_iter();
+    let presence = ids.iter().enumerate().map(|(n, id)| {
+        let of = format!(
             "bb_presence_of(id = '{id}', at = toDateTime64({} * 86400, 3, 'UTC'))",
             INS + 4
         );
-        found.insert(
-            format!("bb_presence_of {n}"),
-            rows(db, &text(&presence)).await,
-        );
-    }
-    found
+        (format!("bb_presence_of {n}"), of)
+    });
+    let names = tables.chain(["bb_sighting"]);
+    let reads = names.map(|name| (name.to_owned(), name.to_owned()));
+    let answer = |(name, from): (String, String)| async move {
+        let sql = format!("SELECT toValidUTF8(toString(tuple(*))) FROM {from} SETTINGS final = 1");
+        (name, rows(db, &sql).await)
+    };
+    stream::iter(reads.chain(presence))
+        .map(answer)
+        .buffer_unordered(4)
+        .collect()
+        .await
 }
 
 /// The two maps have the same answers, or the first name that differs with both.
@@ -1810,15 +1841,13 @@ fn same(left: &BTreeMap<String, BTreeSet<String>>, right: &BTreeMap<String, BTre
 async fn relay_map_undo() {
     let now = SystemTime::now();
     let now_ms = record::now_ms();
-    let ((source, ids), folded, own) =
-        tokio::join!(signed(), record::database(), record::database());
+    let ((source, ids), (decided_there, same_ids), folded, own) =
+        tokio::join!(signed(), signed(), record::database(), record::database());
+    assert_eq!(ids, same_ids);
     let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("undo_{}", source.name()));
     std::fs::create_dir_all(&home).unwrap();
     let folder = |name: &str| home.join(name).to_str().unwrap().to_owned();
     let (apart, alias) = (folder("apart"), folder("alias"));
-    // An insert day can be exported when its statistics have ended.
-    maintained(&source, now).await;
-    signed_by_its_file(&source, &home, &apart).await;
     let confirm = format!("--confirm={B}");
     let registry = "SELECT concat(id, ' ', url, ' ', coalesce(alias_of, 0)) FROM relay ORDER BY id";
     let built = async |db: &TempDb, dir: &str, target: u32| {
@@ -1838,20 +1867,32 @@ async fn relay_map_undo() {
         maintained(db, now).await;
         answers(db, &ids).await
     };
-    let decide_first = async {
-        exits_0(&source, &["relay", "alias", B, "--of", A, &confirm]).await;
+    let as_a_relay = async {
+        let collect = source.store().collect_lock().await.unwrap();
+        beside_collect(
+            &source,
+            &collect,
+            signed_by_its_file(&source, &home, &apart),
+        )
+        .await;
+        built(&own, &apart, 0).await
+    };
+    let as_an_alias = async {
+        let db = &decided_there;
+        exits_0(db, &["relay", "alias", B, "--of", A, &confirm]).await;
         // The copy that the census writes of the decision, on the insert day of the folder: a folder has the states at its
         // cut.
         let copied = format!(
             "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, alias_of, reason) \
              VALUES (3, toDateTime64({INS} * 86400, 3, 'UTC'), 'active', 'alias', 'unknown', 2, 'operator')"
         );
-        record::ch(&source, &copied).await;
-        exits_0(&source, &["rebuild", "relay_day"]).await;
-        exits_0(&source, &["export", "--out", &alias]).await;
+        record::ch(db, &copied).await;
+        canon::daily(db.store(), SystemTime::now()).await.unwrap();
+        let collect = db.store().collect_lock().await.unwrap();
+        beside_collect(db, &collect, exits_0(db, &["export", "--out", &alias])).await;
         built(&folded, &alias, 2).await
     };
-    let (as_alias, as_own) = tokio::join!(decide_first, built(&own, &apart, 0));
+    let (as_alias, as_own) = tokio::join!(as_an_alias, as_a_relay);
     let moved: Vec<&str> = (as_own.iter())
         .filter(|(name, rows)| as_alias[*name] != **rows)
         .map(|(name, _)| name.as_str())

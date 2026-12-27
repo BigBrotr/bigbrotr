@@ -1141,7 +1141,7 @@ async fn backup(
 const NOT_COPIED: &str = "part_snapshot";
 
 /// The text of a table that goes into one part of its file (start value). maintain, whose part of the memory is 64 MiB,
-/// holds one of them, whatever the rows of the table: `wanted` at its bound is 160 MB of text.
+/// holds one of them, whatever the rows of the table.
 const COPY_PART: usize = 4 << 20;
 
 /// Every table of the PostgreSQL database but `NOT_COPIED`, `COPY ... TO STDOUT` in text format, in one

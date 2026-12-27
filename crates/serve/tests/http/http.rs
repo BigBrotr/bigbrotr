@@ -465,7 +465,8 @@ async fn etag_304() {
     async fn doc(RawQuery(query): RawQuery) -> Document<Value> {
         let pairs = params::pairs(&query.unwrap()).unwrap();
         Document(
-            json!({"fact": pairs[0].1, "nested": {"as_of_ms": 1}, "as_of_ms": pairs[1].1.parse::<i64>().unwrap()}),
+            json!({"fact": pairs[0].1, "nested": {"as_of_ms": 1}, "as_of_ms": pairs[1].1.parse::<i64>().unwrap(),
+                "coverage": {"as_of_ms": pairs[1].1.parse::<i64>().unwrap() - 9, "relays_covered": 4}}),
         )
     }
     let db = TempDb::unmigrated().await;
@@ -1247,6 +1248,16 @@ async fn csv_file_names_differ() {
             "/v1/relays?relay=wss://a-b.example",
             "relays-relay-wss-a-b-example-",
         ),
+        (
+            "/v1/stats/zaps?target_type=p",
+            "/v1/stats/zaps?target_type=P",
+            "zaps-target-type-p",
+        ),
+        (
+            &format!("/v1/stats/zaps?target={}b", "a".repeat(63)),
+            &format!("/v1/stats/zaps?target={}c", "a".repeat(63)),
+            "zaps-target-aaaaaaaa",
+        ),
     ] {
         let [one, other] = [named(path).await, named(alike).await];
         assert!(
@@ -1305,7 +1316,7 @@ async fn csv_file_names_differ() {
     // these have one form each: a country is two letters, an end of a range a day or a month; `cursor` is no filter
     let closed = ["country", "cursor", "since", "until"];
     texts.retain(|name| !closed.contains(&&**name));
-    let known = ["q", "relay", "relay_a", "relay_b", "software"];
+    let known = ["q", "relay", "relay_a", "relay_b", "software", "target"];
     assert_eq!(texts.iter().collect::<Vec<_>>(), known);
     let kinds = |last: u16| {
         let kinds: Vec<String> = (1000..1030).chain([last]).map(|k| k.to_string()).collect();

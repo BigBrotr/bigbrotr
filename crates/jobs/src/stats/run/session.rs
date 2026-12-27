@@ -161,13 +161,15 @@ impl Session {
             ("canon", row.canon.into()),
             ("canon_removed", row.canon_removed.into()),
             ("kept_months", row.kept_months.clone().into()),
+            ("moved_months", row.moved_months.clone().into()),
             ("state", row.state.as_str().into()),
             ("updated", ms.into()),
         ];
         let sql = "INSERT INTO derived_state \
-                   (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+                   (tbl, done_ins, epoch, canon, canon_removed, kept_months, moved_months, state, updated) \
                    SELECT {tbl:String}, {done_ins:UInt16}, {epoch:UInt32}, {canon:UInt32}, \
-                          {canon_removed:Nullable(UInt32)}, {kept_months:Array(UInt32)}, {state:String}, \
+                          {canon_removed:Nullable(UInt32)}, {kept_months:Array(UInt32)}, \
+                          {moved_months:Array(UInt32)}, {state:String}, \
                           fromUnixTimestamp64Milli({updated:Int64})";
         open(job.store, sql, &params, KIND)?
             .execute()

@@ -5,7 +5,6 @@ use bigbrotr_core::Class;
 use bigbrotr_replay::fixtures;
 
 use super::asks::{runner_alone, write_class};
-use super::neg::wanted_rows;
 use super::*;
 use crate::collect::memory::tests::Cgroup;
 
@@ -73,83 +72,32 @@ async fn covered_november(
     role.stop().await;
 }
 
-// room::rows_go_before_the_final_row. Property: the bodies that came for a session have given their other announcers the
-// `neg` sightings, and no `wanted` row of them stays, while the final row of the session still waits. R announces 10
-// events; the relay of the last sighting, which the role does not run, announced one of them too. Race: the final row
-// is held. Sources of truth: docs/spec/collect.md#nip77; `wanted`, `sessions` and `sightings`, read with SQL of this
-// test.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn rows_go_before_the_final_row() {
-    let db = TempDb::new().await;
-    let events = synthetic(10);
-    let (_net, relays) = two_relays(&db, &events).await;
-    let r = relays[1].0;
-    let other = db
-        .store()
-        .relay_id(&canonical("wss://other.replay.test").unwrap(), "operator")
-        .await
-        .unwrap();
-    let mut role = Role::start(&db, &relays[1..], NOV_1).await;
-    role.hold_neg_end.send_replace(true);
-    let tapped = Arc::clone(&role.tapped);
-    role.until("the NEG end held, its rows written", || async {
-        tapped.lock().unwrap().held.len() == 1 && wanted_rows(&db, r).await == 10
-    })
-    .await;
-    // Only now: the sweep deletes a row that no relay of the role announced.
-    db.store()
-        .want(other, SystemTime::now(), &[events[0].id])
-        .await
-        .unwrap();
-    role.hold_finals.send_replace(true);
-    role.release(r);
-    role.until("no `wanted` row left", || async {
-        wanted_rows(&db, r).await + wanted_rows(&db, other).await == 0
-    })
-    .await;
-    assert!(november_neg(&db, r).await.is_none(), "its final row waits");
-    assert_eq!(
-        sightings_of(&db, &events[0].id).await,
-        BTreeSet::from([(r.0, "req".to_owned()), (other.0, "neg".to_owned())])
-    );
-    role.hold_finals.send_replace(false);
-    role.until("the final row", || async {
-        november_neg(&db, r).await.is_some()
-    })
-    .await;
-    role.stop().await;
-}
-
 // room::little_memory_for_the_sessions. Property: with no memory for the lists of the sessions, history still covers the
-// month: one walk and one NIP-77 session run at a time, and each NIP-77 session wants the 500 ids that are its own, ends
-// `no_credit` with nothing covered, and leaves its bodies, so a later one needs fewer. 1,200 events of 2023-11 that nobody
-// stored, on a paged and on a NIP-77 relay; hostile to the account: the record has none of them, so each id is wanted.
-// Race: both relays are ready at the first step. Sources of truth: docs/spec/flow.md#history-memory; `sessions FINAL` and
+// month: a piece of a NIP-77 session has room for 4,000 ids, however little is left, and never for more. 6,000 events of
+// 2023-11 that nobody stored, on a paged and on a NIP-77 relay; hostile to the account: the record has none of them, so
+// each id waits for its body. The actor asks for the whole month in one piece. Race: both relays are ready at the first
+// step. Sources of truth: docs/spec/flow.md#history-memory; the pieces that the stage took; `sessions FINAL` and
 // `sightings`, read with the SQL of this file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn little_memory_for_the_sessions() {
     let db = TempDb::new().await;
     let days = (0..30).map(|d| NOV_1 + d * DAY);
     let events: Vec<Event> = days
-        .flat_map(|day| (0..40).map(move |n| event(day + n * 2_000, n)))
+        .flat_map(|day| (0..200).map(move |n| event(day + n * 400, n)))
         .collect();
     let (_net, relays) = two_relays(&db, &events).await;
     let wiring = || Wiring {
         room: 0,
+        piece_first: u64::MAX,
         ..Wiring::default()
     };
-    // Only the NIP-77 relay first: the bodies of the walk would leave it nothing to want.
+    // Only the NIP-77 relay first: the bodies of the walk would leave it nothing to ask.
     let role = Role::start_with(&db, &relays[1..], NOV_1, wiring()).await;
+    let tapped = Arc::clone(&role.tapped);
     covered_november(&db, role, &relays[1..], &events).await;
-    let cut = "SELECT count() FROM sessions FINAL WHERE relay = ? AND method = 'neg' AND status = 'no_credit'";
-    let cut: u64 = db
-        .clickhouse()
-        .query(cut)
-        .bind(relays[1].0.0)
-        .fetch_one()
-        .await
-        .unwrap();
-    assert!(cut >= 2, "1,200 ids, 500 at a time: {cut} cut sessions");
+    let pieces = tapped.lock().unwrap().pieces.clone();
+    assert!(pieces.iter().all(|ids| *ids <= 4_000), "{pieces:?}");
+    assert!(pieces.iter().any(|ids| *ids > 1_000), "{pieces:?}");
     let role = Role::start_with(&db, &relays, NOV_1, wiring()).await;
     covered_november(&db, role, &relays, &events).await;
 }
@@ -239,14 +187,13 @@ async fn covered(db: &TempDb, role: &mut Role, relays: &[RelayId], from: u64) {
 
 // room::slow_bodies_stop_no_other_relay. Property: three NIP-77 relays that name 2,000 new ids each and then give no
 // body stop no other relay: beside their sessions, a paged and a fourth NIP-77 relay cover three months. Each of the
-// three keeps the 500 ids that are its own and no more. Hostile: none of their bodies reaches the stage. Race: the five
-// are ready at the same step. Restricted: the part of the NIP-77 sessions, at most 1.65 MB, has no room for a fourth,
-// so it starts only because the actors of the three are at rest. Source of truth: docs/spec/flow.md#history-memory
-// (rules 1 to 4), `sessions FINAL`, 500 × 500 B by hand.
+// three holds the 64 B of the 4,000 ids that a session always has room for, and no more. Hostile: none of their bodies
+// reaches the stage. Race: the five are ready at the same step. Source of truth: docs/spec/flow.md#history-memory (rules
+// 1 to 4), `sessions FINAL`, 4,000 × 64 B by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_bodies_stop_no_other_relay() {
     let db = TempDb::new().await;
-    // The fetch asks one relay at a time for an id, so each has its own.
+    // No body of one of them comes from another.
     let named = synthetic_at(6_000, DEC_1 + DAY);
     let (mut nets, mut relays, mut hold_from) = (Vec::new(), Vec::new(), Vec::new());
     for (i, own) in named.chunks(2_000).enumerate() {
@@ -261,7 +208,7 @@ async fn slow_bodies_stop_no_other_relay() {
     let others = [paged.0, neg.0];
     relays.extend([paged, neg]);
     let wiring = Wiring {
-        room: 2_200_000,
+        room: 3_500_000,
         hold_from,
         // At a longer step a revisit of the two others is nearly always under way, and the last wait of this test wants
         // a moment with none.
@@ -279,7 +226,7 @@ async fn slow_bodies_stop_no_other_relay() {
     covered(&db, &mut role, &others, HISTORY[1]).await;
     role.until("the ids of the three slow sessions alone", || {
         let held = [Lists::Walks, Lists::Neg].map(|of| account.lists(of));
-        async move { held == [0, 3 * 500 * 500] }
+        async move { held == [0, 3 * 4_000 * 64] }
     })
     .await;
     for relay in slow {
@@ -404,9 +351,9 @@ async fn hold_starts_no_session() {
 }
 
 // room::local_set_counts_once. Property: while a NIP-77 session reconciles, the account holds its local set once, 40 B
-// an id, beside its first 500 wanted ids. The relay has 500 ids of the set and 10 new ones. Restricted: collect reads
+// an id, beside the 64 B of each of the 4,000 ids that it can always hold. The relay has 500 ids of the set and 10 new ones. Restricted: collect reads
 // nothing of the relay from its need list on, so the session does not end. Source of truth:
-// docs/spec/flow.md#history-memory ("In the account"), 500 × 40 B and 500 × 500 B by hand; that the actor has one set in
+// docs/spec/flow.md#history-memory ("In the account"), 500 × 40 B and 4,000 × 64 B by hand; that the actor has one set in
 // memory: `net::neg`, `pieces_read_the_local_set_in_place`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn local_set_counts_once() {
@@ -425,7 +372,7 @@ async fn local_set_counts_once() {
         !tapped.lock().unwrap().held_from.is_empty()
     })
     .await;
-    assert_eq!(account.lists(Lists::Neg), 500 * 40 + 500 * 500);
+    assert_eq!(account.lists(Lists::Neg), 500 * 40 + 4_000 * 64);
     role.release(relay.0);
     covered(&db, &mut role, &[relay.0], DEC_1).await;
     role.stop().await;
@@ -457,24 +404,20 @@ async fn step_in_a_hold_starts_nothing() {
     }
 }
 
-// room::lists_leave_with_their_holder. Property: a NIP-77 session that waits only for its bodies holds its own 500 ids
-// and the 20 rows of its need sample, and nothing else: the local set went with the reconciliation, and the held
-// sightings with the verdict of its samples. After its final row it holds nothing. 500 ids of the relay are in its
-// local set, 500 others are known from elsewhere, and 10 are new. Restricted: the bodies do not come until the test has
-// read the account. Source of truth: docs/spec/flow.md#history-memory ("In the account"), 500 × 500 B and 20 × 64 B by
-// hand.
+// room::lists_leave_with_their_holder. Property: a NIP-77 session holds its local set and the ids of its open piece, and
+// nothing after its final row. 500 ids of the relay are in its local set and 5,000 are new, more than those that a
+// session always has room for. Restricted: no body comes until the test has read the account. Source of truth:
+// docs/spec/flow.md#history-memory ("In the account"), 500 × 40 B and 5,000 × 64 B by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lists_leave_with_their_holder() {
     let db = TempDb::new().await;
-    let all = synthetic_at(1_010, DEC_1 + DAY);
+    let all = synthetic_at(5_500, DEC_1 + DAY);
     let (_net, relay) = a_relay(&db, 0, all.clone(), Class::Nip77, None).await;
-    let url = canonical("wss://elsewhere.replay.test").unwrap();
-    let elsewhere = db.store().relay_id(&url, "operator").await.unwrap();
     let own = all[..500].iter().map(|e| (e, relay.0));
-    let others = all[500..1_000].iter().map(|e| (e, elsewhere));
-    sightings_by_writer(&db, &own.chain(others).collect::<Vec<_>>()).await;
+    sightings_by_writer(&db, &own.collect::<Vec<_>>()).await;
     let wiring = Wiring {
-        hold_from: vec![(relay.0, Trigger::Fetched)],
+        hold_from: vec![(relay.0, Trigger::Bodies(1))],
+        piece_first: u64::MAX,
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, std::slice::from_ref(&relay), DEC_1, wiring).await;
@@ -483,7 +426,7 @@ async fn lists_leave_with_their_holder() {
         !tapped.lock().unwrap().held_from.is_empty()
     })
     .await;
-    assert_eq!(account.lists(Lists::Neg), 500 * 500 + 20 * 64);
+    assert_eq!(account.lists(Lists::Neg), 500 * 40 + 5_000 * 64);
     role.release(relay.0);
     covered(&db, &mut role, &[relay.0], DEC_1).await;
     role.until("no list left", || {
@@ -496,7 +439,7 @@ async fn lists_leave_with_their_holder() {
 
 // room::queued_session_leaves_with_its_actor. Property: a walk that waits in the queue of its actor when the relay is
 // blocked leaves the account and has no row in `sessions`, and once the relay is active again its next walk starts.
-// Hostile: a relay of 300 B/s, so the body request of the sweep that runs before the walk lasts. Race: the block comes
+// Hostile: a relay of 300 B/s, so the body request of a refetch that runs before the walk lasts. Race: the block comes
 // while the walk is started and not begun. Source of truth: docs/spec/flow.md#history-memory ("A list leaves the account
 // when its holder ends"), `sessions` read with SQL, the log of the runner.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -505,9 +448,7 @@ async fn queued_session_leaves_with_its_actor() {
     let bodies = synthetic_at(100, NOV_1 - 1_000 * DAY);
     let hostile = bigbrotr_replay::Hostile::Slow { bytes_per_s: 300 };
     let (_net, relay) = a_relay(&db, 0, bodies.clone(), Class::Paged, Some(hostile)).await;
-    let ids: Vec<EventId> = bodies.iter().map(|e| e.id).collect();
-    let now = SystemTime::now();
-    db.store().want(relay.0, now, &ids).await.unwrap();
+    refetch::ask(&db, relay.0, &bodies).await;
     let wiring = Wiring::default();
     let mut role =
         Role::start_with(&db, std::slice::from_ref(&relay), NOV_1 - 150 * DAY, wiring).await;
@@ -555,4 +496,144 @@ async fn queued_session_leaves_with_its_actor() {
     })
     .await;
     role.stop().await;
+}
+
+async fn state(db: &TempDb, relay: RelayId, to: &str) {
+    let relay = i32::try_from(relay.0).unwrap();
+    let set = "UPDATE relay SET state = $1 WHERE id = $2";
+    db.postgres().execute(set, &[&to, &relay]).await.unwrap();
+}
+
+/// Stops the session of the relay in its piece: a pause of its host that ends in `for_s` of the plan.
+async fn stops(role: &mut Role, (relay, url): &(RelayId, RelayUrl), for_s: u64) {
+    let tapped = Arc::clone(&role.tapped);
+    role.until("a session in its piece", || async {
+        let held = &tapped.lock().unwrap().held_from;
+        held.iter().any(|(of, _)| of == relay)
+    })
+    .await;
+    let until_s = role.plan_s(role.steps()) + for_s;
+    let pause = Pause {
+        until_ms: i64::try_from(until_s * 1_000).unwrap(),
+        wait_s: u32::try_from(for_s).unwrap(),
+    };
+    role.table.pause(url, pause);
+    role.release(*relay);
+    role.until("the end of the session", || async {
+        tapped.lock().unwrap().compared.contains(relay)
+    })
+    .await;
+}
+
+// room::waiting_relays_stop_no_other_relay. Property: what the stopped sessions of three relays left, whose hosts are in a
+// pause of 50 min, stops no other relay: three more get a NIP-77 session each beside them, and only as much leaves as these
+// need, the oldest first. Restricted: a part of 1.8 MB, of which 450 kB stay free at a start. A stopped session left 4,000
+// ids, 260 kB with the hashes of those that it asked; a running one holds 256 kB and starts with 512 kB. So the second and
+// the third each need the room of one stopped session, and neither is alone in its kind. Hostile: none of the first three
+// answers, and none of the others ends. Race: the first of the others takes 450 kB for its set until that is read, which
+// costs no stopped session its ids. Source of truth:
+// docs/spec/flow.md#history-memory (rules 2 and 5), the sums by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_relays_stop_no_other_relay() {
+    let db = TempDb::new().await;
+    let named = synthetic_at(12_000, DEC_1 + DAY);
+    let mut own = super::own::Own::default();
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    for ids in named.chunks(4_000) {
+        own.add(&db, ids, nip77, None).await;
+    }
+    for events in synthetic_at(30, DEC_1 + 2 * DAY).chunks(10) {
+        let relay = own.add(&db, events, nip77, None).await;
+        state(&db, relay, "blocked").await;
+    }
+    for (relay, _) in &own.relays {
+        write_class(&db, *relay, Class::Nip77).await;
+    }
+    let (wait, others) = own.relays.split_at(3);
+    let mut hold_from: Vec<_> = wait.iter().map(|(r, _)| (*r, Trigger::Bodies(1))).collect();
+    hold_from.extend(others.iter().map(|(r, _)| (*r, Trigger::Need)));
+    let wiring = Wiring {
+        room: 2_400_000,
+        hold_from,
+        piece_first: u64::MAX,
+        // The pause outlasts the test.
+        step_s: 5,
+        plan_net: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &own.relays, DEC_1, wiring).await;
+    let (board, tapped) = (role.board.clone(), Arc::clone(&role.tapped));
+    for relay in wait {
+        stops(&mut role, relay, 3_000).await;
+    }
+    role.until("the ids of the three", || async {
+        board.all_waiting() == 3 * 4_000
+    })
+    .await;
+    for (relay, _) in others {
+        state(&db, *relay, "active").await;
+    }
+    role.until("a session of each other relay", || async {
+        let opened = &tapped.lock().unwrap().opened;
+        (others.iter()).all(|(r, _)| opened.iter().any(|(of, _)| of == r))
+    })
+    .await;
+    role.until("the ids of the last one that waits", || async {
+        board.all_waiting() == 4_000
+    })
+    .await;
+    assert!(wait.iter().all(|(_, url)| role.table.paused(url).is_some()));
+    for (relay, _) in others {
+        role.release(*relay);
+    }
+    role.stop().await;
+}
+
+// room::what_nobody_goes_on_with_leaves. Property: what a stopped session left leaves the account and the board when no
+// session goes on with it soon: that of a relay which falls to `paged`, and that of a relay whose host has a pause of 2 h,
+// at the next step and not at its end. The actor hears of it: after the pause the next session compares the window from
+// the top and covers it, and none ends `interrupted` for a piece that is gone. Source of truth: docs/spec/collect.md#nip77
+// ("An open piece"); `sessions FINAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_nobody_goes_on_with_leaves() {
+    let db = TempDb::new().await;
+    let mut own = super::own::Own::default();
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    let events = synthetic_at(2_400, DEC_1 + DAY);
+    for events in events.chunks(1_200) {
+        let relay = own.add(&db, events, nip77, None).await;
+        write_class(&db, relay, Class::Nip77).await;
+    }
+    let (falls, waits) = (own.relays[0].clone(), own.relays[1].clone());
+    let both = [falls.0, waits.0];
+    let wiring = Wiring {
+        hold_from: both.map(|r| (r, Trigger::Bodies(1))).to_vec(),
+        piece_first: u64::MAX,
+        step_s: 60,
+        plan_net: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &own.relays, DEC_1, wiring).await;
+    let (account, board) = (role.account.clone(), role.board.clone());
+    stops(&mut role, &falls, 600).await;
+    write_class(&db, falls.0, Class::Paged).await;
+    stops(&mut role, &waits, 7_200).await;
+    role.until("no id of the two", || async {
+        (account.lists(Lists::Neg), board.all_waiting()) == (0, 0)
+    })
+    .await;
+    assert!(role.table.paused(&waits.1).is_some());
+    covered(&db, &mut role, &both, DEC_1).await;
+    role.stop().await;
+    for (relay, events) in both.into_iter().zip(events.chunks(1_200)) {
+        let seen = super::own::seen(&db, relay, "req").await;
+        assert_eq!(
+            seen,
+            super::hex_ids(events),
+            "{relay:?}: covered without a body"
+        );
+    }
+    let rows = super::walk::sessions(&db, waits.0).await;
+    let of = |status: &str| rows.iter().filter(|r| r.0 == status).count();
+    assert_eq!((of("refused"), of("interrupted")), (1, 0), "{rows:?}");
 }

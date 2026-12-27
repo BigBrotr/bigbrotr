@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
     By as CountedPer, CheckType, Compare, CountBy, GroupBy, Headline, Network, Period,
-    PresenceWord, Reference, RelayState, RelaysBy,
+    PresenceWord, Reference, RelayState, RelaysBy, ZapTarget,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19::Input;
@@ -18,6 +18,7 @@ use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
     RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, SpotCheckSort, SpotChecksAsk, SummaryAsk,
+    Zapped, ZapsAsk,
 };
 use bigbrotr_query::{
     By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, KindsAsk, Newest, ReadError,
@@ -47,20 +48,24 @@ fn event_id(n: u32) -> EventId {
     EventId(hex::decode(id(n)).unwrap().try_into().unwrap())
 }
 
-/// `text` without the time of its data, the last `as_of_ms`, and without what its read cost.
+/// `text` without the time of its data, the last `as_of_ms`, without that of the coverage of a count, and without what its
+/// read cost.
 pub(crate) fn timeless(text: &str) -> String {
     const KEY: &str = "\"as_of_ms\":";
-    let text = &match text.split_once("\"cost\":{") {
+    let text = match text.split_once("\"cost\":{") {
         Some((head, tail)) => head.to_owned() + tail.split_once('}').unwrap().1,
         None => text.to_owned(),
     };
-    text.rfind(KEY).map_or_else(
-        || text.to_owned(),
-        |at| {
-            let (head, tail) = text.split_at(at + KEY.len());
-            head.to_owned() + tail.trim_start_matches(|c: char| c.is_ascii_digit())
-        },
-    )
+    let without = |text: String, at: Option<usize>| {
+        let Some(at) = at else { return text };
+        let (head, tail) = text.split_at(at + KEY.len());
+        head.to_owned() + tail.trim_start_matches(|c: char| c.is_ascii_digit())
+    };
+    const COVERAGE: &str = "\"coverage\":{";
+    let of_coverage = text.find(&format!("{COVERAGE}{KEY}"));
+    let text = without(text, of_coverage.map(|at| at + COVERAGE.len()));
+    let last = text.rfind(KEY);
+    without(text, last)
 }
 
 /// `answer_to` the token `ops`.
@@ -494,6 +499,19 @@ async fn analytics_routes_equal_query() {
     )
     .await;
 
+    let ask = ZapsAsk {
+        range,
+        target_type: Some(ZapTarget::Sender),
+        target: Some(Zapped::parse(AUTHOR).unwrap()),
+        as_of: Some(20_796),
+    };
+    let doc = stats::zaps(q, &ask, page, ANSWER).await;
+    let target =
+        format!("/v1/stats/zaps?month=2026-11&target_type=P&target={AUTHOR}&as_of=2026-12-09");
+    same(addr, &target, doc, "\"msat\":24000").await;
+    let doc = stats::zaps(q, &ZapsAsk::default(), page, ANSWER).await;
+    same(addr, "/v1/stats/zaps", doc, "\"verified\":false").await;
+
     for question in [
         "deletion-compliance",
         "no-holder-left",
@@ -758,6 +776,10 @@ async fn refused_by_name() {
         ),
         ("/v1/stats/relay-reach?days=367".to_owned(), json!(["days"])),
         (
+            "/v1/stats/zaps?target=marker&target_type=r&kinds=9735".to_owned(),
+            json!(["target_type", "target", "kinds"]),
+        ),
+        (
             "/v1/stats/events?as_of=2026-12".to_owned(),
             json!(["as_of"]),
         ),
@@ -786,6 +808,16 @@ async fn refused_by_name() {
             );
         }
     }
+    // a secret key in the place of a public one: the answer says what it is, and has no part of it
+    let target = format!("/v1/stats/zaps?target=nsec1{}", "marker".repeat(10));
+    let answer = asked(addr, &target, OPS).await;
+    assert_eq!(answer.status, 400, "{}", answer.text());
+    assert_eq!(answer.json()["errors"][0]["field"], "target");
+    let text = answer.text();
+    assert!(
+        text.contains("a secret key") && !text.contains("marker"),
+        "{text}"
+    );
 }
 
 // Property (`http::index_incomplete`): while an insert day of the id index waits for its rebuild, an event that the index
@@ -918,8 +950,8 @@ async fn status_without_clickhouse() {
     assert_eq!(status["roles"]["maintain"]["state"], "running", "{status}");
     let hours = asked(addr, "/v1/status/hours", OPS).await.ok();
     assert_eq!(hours["format"], "bigbrotr.status.hours/1");
-    let none = json!({ "events": null, "delay_p95_ms": null, "disk_free_bytes": null, "tables_bytes": null,
-                       "memory_bytes": null });
+    let none = json!({ "events": null, "events_hours": null, "delay_p95_ms": null, "disk_free_bytes": null,
+                       "tables_bytes": null, "memory_bytes": null });
     assert_eq!(hours["items"], json!([none]), "maintain wrote no row");
     let meta = asked(addr, "/v1/meta", OPS).await.ok();
     assert_eq!(meta["collection"]["roles"], json!(["collect", "census"]));

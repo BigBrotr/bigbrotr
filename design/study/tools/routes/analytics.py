@@ -851,7 +851,7 @@ def relay_sa_block():
 
 def relay_page():
     body = (R.header(S.RELAY, R.damus_facts(), "/v1/stats/relays/wss/relay.damus.io", answer=R.damus_answer())
-            + R.figures() + R.tabs("collection")
+            + R.tabs("collection")
             # the Collection tab of relay-collection.html; the three blocks of v0.8 come after Removals
             + W.grid(R.removals_block(), relay_idc_block(), relay_dc_block(), relay_sa_block(), R.delay_block(), R.history_block()))
     return page("relay-analytics.html", f"{R.BASE}?view=collection", "Collection of relay.damus.io", body, place="Relays", share_title=R.share_title(S.RELAY, "collection"),

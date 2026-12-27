@@ -275,19 +275,30 @@ impl Query {
         tables: &[&'static str],
         rest: Rest,
     ) -> Result<Result<u16, &'static str>, LookupError> {
-        let sql = format!(
-            "SELECT toString(tbl), done_ins FROM bigbrotr.derived_state FINAL WHERE tbl IN ('{}')",
-            tables.join("', '")
-        );
-        let done: Vec<(String, u16)> = self.read(&sql, "last day of the tables", rest).await?;
+        let done = self.last_days(tables, rest).await?;
         let day = |table: &&'static str| {
-            let of = done.iter().find(|(name, day)| name == table && *day > 0);
+            let of = done.iter().find(|(name, _)| name == table);
             of.map(|(_, day)| *day).ok_or(*table)
         };
         Ok(tables
             .iter()
             .map(day)
             .try_fold(u16::MAX, |last, day| Ok(last.min(day?))))
+    }
+
+    /// Each of `tables` that has an insert day whose statistics job has ended, with the last one.
+    pub(crate) async fn last_days(
+        &self,
+        tables: &[&'static str],
+        rest: Rest,
+    ) -> Result<Vec<(String, u16)>, LookupError> {
+        let sql = format!(
+            "SELECT toString(tbl), done_ins FROM bigbrotr.derived_state FINAL WHERE tbl IN ('{}')",
+            tables.join("', '")
+        );
+        let mut done: Vec<(String, u16)> = self.read(&sql, "last day of the tables", rest).await?;
+        done.retain(|(_, day)| *day > 0);
+        Ok(done)
     }
 
     /// The registry number and the URL of the canonical relay of `url`, any address of it; `NoRelay` for one that the

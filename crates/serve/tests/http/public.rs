@@ -763,25 +763,6 @@ async fn fill(db: &TempDb) {
     }
 }
 
-/// The rows of `sql`, a read of `system.query_log`, which then holds each statement of `users` that was answered. The
-/// engine ends the answer of a statement, adds its row to the log and then takes it out of `system.processes`, so a flush
-/// just after the last answer can come before that row.
-async fn logged<T: clickhouse::RowOwned + clickhouse::RowRead>(
-    db: &TempDb,
-    users: [&str; 2],
-    sql: &str,
-) -> Vec<T> {
-    let [a, b] = users;
-    let running = format!("SELECT count() FROM system.processes WHERE user IN ('{a}', '{b}')");
-    let left = async || -> u64 {
-        let left = db.clickhouse().query(&running);
-        left.fetch_one().await.unwrap()
-    };
-    while left().await > 0 {}
-    run(db, "SYSTEM FLUSH LOGS query_log").await;
-    db.clickhouse().query(sql).fetch_all().await.unwrap()
-}
-
 // Property: no statement of a visitor is refused for a row policy, and none selects more than some granules over the same
 // one of `reader`, whose user has no policy. The engine answers `min()` and `count()` of a table from its parts, and with
 // a policy it reads the table. One is known, the number of a search beside its page: the core asks for it only where it
@@ -819,19 +800,18 @@ async fn no_statement_costs_a_visitor_more() {
     answers(addr, &requests(), None).await;
 
     let (reader, visitor) = (db.reader().await, db.reader_public().await);
-    let users = [reader.as_str(), visitor.as_str()];
     let of_visitor = format!(
-        "FROM system.query_log WHERE event_date >= today() - 1 AND current_database = currentDatabase() \
+        "FROM system.query_log WHERE event_date >= today() - 1 AND current_database = ? \
          AND user = '{visitor}'"
     );
     let sql = format!("SELECT exception {of_visitor} AND exception_code = 497");
-    let refused: Vec<String> = logged(&db, users, &sql).await;
+    let refused: Vec<String> = db.query_log(&sql, 0).await;
     assert_eq!(refused, [""; 0]);
     let sql = format!(
         "SELECT DISTINCT query {of_visitor} AND type = 'QueryFinish' AND query_kind = 'Select' \
          AND query NOT LIKE '%count() FROM %.events WHERE hasAllTokens%'"
     );
-    let statements: Vec<String> = logged(&db, users, &sql).await;
+    let statements: Vec<String> = db.query_log(&sql, 1).await;
     assert!(statements.len() > 100, "{}", statements.len());
     let again = statements
         .iter()
@@ -851,11 +831,11 @@ async fn no_statement_costs_a_visitor_more() {
         "SELECT sumIf(marks, user = '{visitor}'), sumIf(marks, user = '{reader}'), any(query) \
          FROM (SELECT user, query, ProfileEvents['SelectedMarks'] AS marks, extract(query_id, '-([0-9]+)$') AS n \
                FROM system.query_log WHERE event_date >= today() - 1 AND type = 'QueryFinish' \
-                 AND current_database = currentDatabase() AND user IN ('{visitor}', '{reader}') \
+                 AND current_database = ? AND user IN ('{visitor}', '{reader}') \
                  AND query_id LIKE concat(user, '-%')) \
          GROUP BY n HAVING count() = 2"
     );
-    let marks: Vec<(u64, u64, String)> = logged(&db, users, &sql).await;
+    let marks: Vec<(u64, u64, String)> = db.query_log(&sql, statements.len()).await;
     assert_eq!(marks.len(), statements.len(), "the cost of each statement");
     let dearer: Vec<_> = marks.iter().filter(|m| m.0 > m.1 + SOME).collect();
     assert!(
@@ -869,14 +849,14 @@ async fn no_statement_costs_a_visitor_more() {
     let cut = "SELECT name FROM system.tables WHERE database = currentDatabase() AND partition_key = 'restricted'";
     let closed = |user: &str| {
         format!(
-            "SELECT DISTINCT query FROM system.query_log WHERE event_date >= today() - 1 AND user = '{user}' \
-             AND arrayExists(t -> has(partitions, concat(currentDatabase(), '.', t, '.1')), \
+            "SELECT DISTINCT query FROM system.query_log WHERE event_date >= today() - 1 AND current_database = ? \
+             AND user = '{user}' AND arrayExists(t -> has(partitions, concat(currentDatabase(), '.', t, '.1')), \
                              (SELECT groupArray(name) FROM ({cut})))"
         )
     };
-    let opened: Vec<String> = logged(&db, users, &closed(&visitor)).await;
+    let opened: Vec<String> = db.query_log(&closed(&visitor), 0).await;
     assert_eq!(opened, [""; 0], "a visitor's read of the restricted rows");
-    let opened: Vec<String> = logged(&db, users, &closed(&reader)).await;
+    let opened: Vec<String> = db.query_log(&closed(&reader), 1).await;
     assert!(!opened.is_empty(), "no statement of the reader opens one");
 
     // `id_index` has a granule for each 256 rows, and the first one starts below every id
@@ -900,7 +880,7 @@ async fn no_statement_costs_a_visitor_more() {
                  AND type = 'QueryFinish' AND position(query, '{}') > 0",
                 &id[..8]
             );
-            costs.push(logged::<(u64, u64, u64)>(&db, users, &sql).await[0]);
+            costs.push(db.query_log::<(u64, u64, u64)>(&sql, 1).await[0]);
         }
         assert!(costs[1].0 > 15, "the reads of an id: {costs:?}");
         assert_eq!(costs[0], costs[1], "{hidden}");

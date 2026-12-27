@@ -12,6 +12,8 @@ mod stats_index;
 mod stats_reach;
 #[path = "stats/summary.rs"]
 mod stats_summary;
+#[path = "stats/zaps.rs"]
+mod stats_zaps;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -25,7 +27,7 @@ use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
     RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, Sort, SpotChecksAsk, SummaryAsk,
-    When,
+    When, Zapped, ZapsAsk,
 };
 use bigbrotr_query::{Budget, By as CoverageBy, Collect, CoverageFilter, Query, ReadError, Relays};
 use bigbrotr_store::migrations::Target;
@@ -55,7 +57,7 @@ const DORMANT: &str = "wss://dormant.example.com";
 
 /// The tables that the job of an insert day fills, `relay_reach` by the days of the census, and those of the job of a
 /// month.
-const DAILY: [&str; 16] = [
+const DAILY: [&str; 18] = [
     "kind_day",
     "cited_day",
     "seen_day",
@@ -72,6 +74,8 @@ const DAILY: [&str; 16] = [
     "arrival_spread",
     "id_checks",
     "relay_reach",
+    "zap_month",
+    "zap_signer_month",
 ];
 const MONTHLY: [&str; 10] = [
     "overlap",
@@ -331,6 +335,7 @@ async fn world() -> TempDb {
     volume_rows(&db).await;
     stats_analytics::fill(&db).await;
     stats_reach::fill(&db).await;
+    stats_zaps::fill(&db).await;
     insert(
         &db,
         "deletion_log",
@@ -673,6 +678,10 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
     let network = flags
         .remove("--network")
         .map(|word| serde_json::from_value(json!(word)).unwrap());
+    let target_type = flags
+        .remove("--target-type")
+        .map(|word| serde_json::from_value(json!(word)).unwrap());
+    let target = flags.remove("--target").map(|t| Zapped::parse(t).unwrap());
     assert!(flags.is_empty(), "{command}: {flags:?}");
     let answer = match question.as_str() {
         "events" => {
@@ -800,6 +809,15 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             };
             serde_json::to_value(stats::relay_reach(q, &ask, page, ANSWER).await?)
         }
+        "zaps" => {
+            let ask = ZapsAsk {
+                range,
+                target_type,
+                target,
+                as_of,
+            };
+            serde_json::to_value(stats::zaps(q, &ask, page, ANSWER).await?)
+        }
         "overlap" => {
             overlap.as_of = as_of;
             serde_json::to_value(stats::overlap(q, &overlap, page, ANSWER).await?)
@@ -827,7 +845,7 @@ async fn whole(db: &TempDb, q: &Query, command: &str) -> Value {
 }
 
 /// A command of each question, and of its filters.
-const COMMANDS: [&str; 46] = [
+const COMMANDS: [&str; 49] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11",
     "events --period day",
@@ -874,6 +892,9 @@ const COMMANDS: [&str; 46] = [
     "relay-reach",
     "relay-reach --days 2 --min-checks 3 --relay wss://old.example.com",
     "relay-reach --network clearnet",
+    "zaps",
+    "zaps --month 2026-11 --target-type p",
+    "zaps --since 2026-10 --target npub1kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcs8xte2t",
 ];
 
 /// The first command of `COMMANDS` of the questions on what the relays give and keep.
@@ -2551,6 +2572,44 @@ async fn canon_removed_counts_relays() {
     carried("'overlap'", 1).await;
     assert_eq!(cut("overlap").await, (json!(1), true));
     assert_eq!(cut("events --period day").await, (Value::Null, false));
+}
+
+// Property: an answer names those of its months that still count by an older relay map than `canon`, and `cite` says how
+// many: not a month of the table outside the answer, nor one of a table that the answer does not read. With none the key
+// is absent. Source of truth: the months written here and docs/spec/api.md#cut.
+#[tokio::test]
+async fn months_by_an_older_map_are_named() {
+    let db = world().await;
+    let q = query(&db).await;
+    let cut = async |command: &str| {
+        let answer = whole(&db, &q, command).await;
+        let cite = answer["cite"].as_str().unwrap().to_owned();
+        (answer["cut"].get("canon_old_months").cloned(), cite)
+    };
+    let (none, cite) = cut("overlap").await;
+    assert_eq!(none, None);
+    assert!(!cite.contains("older"), "{cite}");
+    let month = month_of_overlap(&db).await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, moved_months, state, updated) \
+             SELECT 'overlap', {D}, 1, max(version), [], [202001, {month}], 'ok', now64(3) FROM relay_canon"
+        ),
+    )
+    .await;
+    let named = format!("{}-{:02}", month / 100, month % 100);
+    let (old, cite) = cut(&format!("overlap --since {named} --until {named}")).await;
+    assert_eq!(old, Some(json!([named])));
+    assert!(cite.contains(" (1 month by an older one) · "), "{cite}");
+    let (none, _) = cut("events --period day").await;
+    assert_eq!(none, None);
+}
+
+/// The newest month that `overlap` has.
+async fn month_of_overlap(db: &TempDb) -> u32 {
+    let sql = "SELECT toUInt32(max(month)) FROM overlap";
+    db.clickhouse().query(sql).fetch_one().await.unwrap()
 }
 
 // Property: an answer over more months than the budget has weights for keeps each number and the relays that covered each

@@ -570,12 +570,22 @@ fn row0_bound_follows_the_server_memory() {
     }
 }
 
-// Property: each query of row 0 after a step carries the bounds of its server (`held_without_sighting_is_missing`
-// checks the queries over held history): no query of row 0 runs with no memory limit (#2025: a query asked
-// 2.90 GiB of a server of 2.83 GiB). Source of truth: `max_server_memory_usage` of `system.server_settings` and
-// the settings of each query in `system.query_log`, read by the test with its own SQL.
+/// A bound with numbers that no server gives.
+const PLANTED: row0::Bound = row0::Bound {
+    query: 700_000_001,
+    join: 200_000_003,
+    buckets: row0::JOIN_BUCKETS,
+};
+
+// Property: each query of row 0 after a step carries the bound that it is given (`held_without_sighting_is_missing`
+// checks the queries over held history), and with none given both carry the one that the rule makes of one reading of
+// the server: no query of row 0 runs with no memory limit (#2025: a query asked 2.90 GiB of a server of 2.83 GiB).
+// Source of truth: the numbers planted here, the rule of `row0_bound_follows_the_server_memory` and the settings of
+// each query in `system.query_log`; for the reading of the server, the memory that it runs in, of its container or of the
+// host when the container has no limit (`CGroupMemoryTotal` is 0 then): ClickHouse moves the limit while it runs, so a
+// reading of the test can be another one than that of the check, and never above that memory.
 #[test]
-fn row0_queries_carry_the_server_bound() {
+fn row0_queries_carry_their_bound() {
     let db = TempCh::new();
     let (ch, name) = (&db.ch, db.name.as_str());
     db.table("sightings");
@@ -590,28 +600,30 @@ fn row0_queries_carry_the_server_bound() {
         T0 + 10
     );
     row0::load(ch, name, 1, log.as_bytes()).unwrap();
+    let c = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", PLANTED).unwrap();
+    assert_eq!((c.missing, c.extra), (1, 0));
+    let planted = (PLANTED.query, PLANTED.join, "grace_hash".to_owned());
+    assert_eq!(row0_settings(ch, name, 2), vec![planted; 2]);
     let c = row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
     assert_eq!((c.missing, c.extra), (1, 0));
-    let (rows, want) = row0_settings(ch, name, 2);
-    assert_eq!(rows, [want.clone(), want], "missing and extra");
+    let rows = row0_settings(ch, name, 4);
+    let query = rows[2].0;
+    let whole = "SELECT toUInt64(min(value)) FROM system.asynchronous_metrics \
+                 WHERE metric IN ('CGroupMemoryTotal', 'OSMemoryTotal') AND value > 0";
+    let whole: u64 = ch.query(whole).unwrap().trim().parse().unwrap();
+    assert!(
+        query > 0 && query <= whole / 2,
+        "a server in {whole} bytes: {rows:?}"
+    );
+    let ruled = (query, (query / 3).min(1_000_000_000), "grace_hash".into());
+    assert_eq!(rows[2..], [ruled.clone(), ruled], "missing and extra");
 }
 
-/// The settings of the queries of row 0 in the database `name` (its joins: `ANTI JOIN`), each as
-/// `max_memory_usage TAB max_bytes_in_join TAB join_algorithm`, once there are `n`; and that line for the bounds of
-/// the server, from its `max_server_memory_usage`. ClickHouse answers a query before it writes its `QueryFinish` row:
-/// the flush and the read run again until there are `n` rows, at most 100 times, never on a clock.
-fn row0_settings(ch: &Ch, name: &str, n: usize) -> (Vec<String>, String) {
-    let server: u64 = ch
-        .query("SELECT value FROM system.server_settings WHERE name = 'max_server_memory_usage'")
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
-    let want = format!(
-        "{}\t{}\tgrace_hash",
-        server / 2,
-        (server / 2 / 3).min(1_000_000_000)
-    );
+/// The settings of the queries of row 0 in the database `name` (its joins: `ANTI JOIN`) in the order of their start, each
+/// as `max_memory_usage`, `max_bytes_in_join` and `join_algorithm`, once there are `n`. ClickHouse answers a query before
+/// it writes its `QueryFinish` row: the flush and the read run again until there are `n` rows, at most 100 times, never on
+/// a clock.
+fn row0_settings(ch: &Ch, name: &str, n: usize) -> Vec<(u64, u64, String)> {
     let mut rows = Vec::new();
     for _ in 0..100 {
         ch.query("SYSTEM FLUSH LOGS").unwrap();
@@ -619,17 +631,24 @@ fn row0_settings(ch: &Ch, name: &str, n: usize) -> (Vec<String>, String) {
             .query(&format!(
                 "SELECT Settings['max_memory_usage'], Settings['max_bytes_in_join'], Settings['join_algorithm'] \
                  FROM system.query_log WHERE type = 'QueryFinish' AND has(databases, '{name}') \
-                 AND position(query, 'ANTI JOIN') > 0 AND position(query, 'system.query_log') = 0 FORMAT TSV"
+                 AND position(query, 'ANTI JOIN') > 0 AND position(query, 'system.query_log') = 0 \
+                 ORDER BY query_start_time_microseconds FORMAT TSV"
             ))
             .unwrap()
             .lines()
-            .map(str::to_owned)
+            .map(|row| {
+                let [query, join, algorithm] = row.split('\t').collect::<Vec<_>>()[..] else {
+                    panic!("{row}")
+                };
+                let bytes = |of: &str| of.parse().unwrap();
+                (bytes(query), bytes(join), algorithm.to_owned())
+            })
             .collect();
         if rows.len() >= n {
             break;
         }
     }
-    (rows, want)
+    rows
 }
 
 // Property: a query of row 0 past its memory bound fails the check with the error of ClickHouse and names the step,
@@ -867,8 +886,8 @@ fn row0_unserved_hostile() {
 }
 
 // Property: the `unserved` list of a `neg` session exempts only when the session covers its window: it ended `ok`, or
-// the room of `wanted` cut it (`no_credit`) after a stretch that it covers. One with any other status, or cut before
-// its first piece, exempts nothing. Source of truth: the session row planted by hand, read against
+// its visit ended (`no_credit`) after a stretch that it covers. One with any other status, or with no piece finished,
+// exempts nothing. Source of truth: the session row planted by hand, read against
 // docs/spec/data.md#sessions (the status table).
 #[test]
 fn row0_unserved_needs_an_ok_session() {
@@ -2940,7 +2959,8 @@ mod row0 {
         let relays: Vec<(u32, usize)> = (0..store.relays())
             .map(|r| (u32::try_from(r + 1).unwrap(), r))
             .collect();
-        let c = held(&db.ch, &db.name, &db.name, store, &relays).unwrap();
+        let planted = |_: &_| Ok(super::PLANTED);
+        let c = held(&db.ch, &db.name, &db.name, store, &relays, planted).unwrap();
         assert_eq!(c.extra, 0);
         (c.missing, c.unserved)
     }
@@ -2948,9 +2968,9 @@ mod row0 {
     // Property: every event that a store relay holds in the window of an `ok` `req` session needs a sighting of that
     // relay: 3 held in the window with sightings for 2 give `missing` 1; an event outside the window and its sighting
     // change nothing, and neither does a sighting of the third event on another relay; a sighting written after the
-    // session row, in a later epoch, counts; each count runs with the memory bounds of its server. Source of truth:
-    // the store and the rows planted by hand, read against docs/spec/code.md#load-row3 and the window `[t_from, t_to)`
-    // of docs/spec/data.md#sessions; the bounds from `system.server_settings` and `system.query_log`.
+    // session row, in a later epoch, counts; each count carries the bound that it is given. Source of truth: the store,
+    // the rows and the bound planted by hand, read against docs/spec/code.md#load-row3 and the window `[t_from, t_to)`
+    // of docs/spec/data.md#sessions, and `system.query_log`.
     #[test]
     fn held_without_sighting_is_missing() {
         let db = record();
@@ -2969,9 +2989,9 @@ mod row0 {
         // The last copy arrives after the session row, in a later epoch.
         sightings(&db, 1, &[&inside[2]], "req", T0 + 60_000);
         assert_eq!(judged(&db, &held.store), (0, 0));
-        // Each of the 4 counts ran with the bounds of the server (#2025).
-        let (rows, want) = super::row0_settings(&db.ch, &db.name, 4);
-        assert_eq!(rows, vec![want; 4]);
+        let planted = &super::PLANTED;
+        let planted = (planted.query, planted.join, "grace_hash".to_owned());
+        assert_eq!(super::row0_settings(&db.ch, &db.name, 4), vec![planted; 4]);
     }
 
     // Property: an `ok` `neg` session vouches for held ids without a sighting only as far as it counted them: with
@@ -2995,7 +3015,7 @@ mod row0 {
         assert_eq!(case(2, &[&e[0], &e[1]], &[&e[1], &e[2]]), (1, 1));
         assert_eq!(case(150, &[], &[&e[3]]), (0, 3));
         assert_eq!(case(150, &[], &[]), (0, 4));
-        // A `neg` session cut by the room of `wanted` is judged over its stretch as an `ok` one is.
+        // A `neg` session whose visit ended first is judged over its stretch as an `ok` one is.
         for (missing, want) in [(2, (0, 2)), (1, (2, 0))] {
             let db = record();
             session(&db, 9, 1, "neg", (T, T + 10), missing, &[&e[0], &e[1]]);

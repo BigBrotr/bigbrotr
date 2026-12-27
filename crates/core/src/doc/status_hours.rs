@@ -45,6 +45,9 @@ pub struct StatusHour {
     /// The new events that collect wrote between the first row of this period and that of the next one; for the period of
     /// now, up to its newest row. Null also where one of these rows is missing.
     pub events: Option<u64>,
+    /// The hours between the two rows that `events` is the difference of: fewer than those of the period when a row at one
+    /// of its ends is missing, as on the day on which the installation began. Null with `events`.
+    pub events_hours: Option<u32>,
     /// From the receipt of a live event to its row in ClickHouse, in milliseconds: the 95th percentile at one tick of
     /// each hour, and the highest of them. Live events only, never history. Null also with no live event.
     pub delay_p95_ms: Option<u64>,

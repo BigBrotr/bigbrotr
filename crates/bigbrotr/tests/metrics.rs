@@ -128,6 +128,7 @@ fn schema_metrics() {
             "known_queue",
             "live_lag_seconds",
             "relays_without_live",
+            "repeated_body_bytes_total",
             "spot_checks_total",
             "unserved_ids_total",
         ]

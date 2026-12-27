@@ -26,18 +26,20 @@ use crate::stats::run::{
 };
 use crate::stats::sql;
 
-/// The tables whose rows are sums over events, each by what the record has of the event itself. `relay_lag` and
-/// `relay_first` are none of them: they count an event by the lists that were stored on its day, and a list that came later
-/// would take out what they never had.
-const SUMS: [&str; 7] = [
+/// The tables whose rows are sums over events.
+const SUMS: [&str; 9] = [
     "relay_day",
     "relay_kind_month",
     "seen_day",
     "replication",
     "author_relay",
     "arrival_spread",
+    "relay_lag",
+    "relay_first",
     "restricted_served",
 ];
+/// Those of them that also ask which relays an author declared, so a list that names a changed address moves them.
+const OF_LISTS: [&str; 2] = ["relay_lag", "relay_first"];
 const SPAN: &str = "relay_span";
 /// With more than one event of this many a whole rebuild costs less (start value): each event is counted twice, and the
 /// record is read for its other sightings and its body.
@@ -105,7 +107,7 @@ impl Touches {
     fn of(self, table: Table) -> bool {
         self.addresses > 0
             && match table.name() {
-                "relay_lag" | "relay_first" => self.sightings + self.authors > 0,
+                name if OF_LISTS.contains(&name) => self.sightings + self.authors > 0,
                 name if SUMS.contains(&name) || name == SPAN || name == "author_dist" => {
                     self.sightings > 0
                 }
@@ -114,18 +116,6 @@ impl Touches {
                 "relay_removal_month" => self.audits + self.sessions > 0,
                 _ => true,
             }
-    }
-}
-
-/// The relay map that the rows of `table` count by, or for a monthly table the one that its marks name.
-pub(super) async fn counts_by(
-    session: &Session,
-    table: Table,
-    row: &Derived,
-) -> Result<i32, Error> {
-    match table {
-        Table::Month(table) => marks::counts_by(session, table.name, row.canon).await,
-        _ => Ok(row.canon),
     }
 }
 
@@ -154,9 +144,8 @@ pub(super) async fn run(
         let table = find(name)?;
         let row = derived::get(&session.pg, name).await?;
         let row = row.ok_or_else(|| not_built(name))?;
-        let was = counts_by(&session, table, &row).await?;
         groups
-            .entry((was, row.done_ins))
+            .entry((row.canon, row.done_ins))
             .or_default()
             .push((table, row));
     }
@@ -172,13 +161,36 @@ pub(super) async fn run(
         };
         let ran = group.run(&tables, &mut done).await;
         // The copies can be a large part of the disk, so they go after an error too, which is the one to report.
-        let swept = group.sweep(&tables).await;
+        let swept = sweep(job, &session).await;
         ran.and(swept)?;
     }
     for lock in &locks {
         session.unlock(lock).await?;
     }
     Ok(Some(done))
+}
+
+/// Drops what a repair made for itself, also one that was killed. `session` holds `day_pass`, and proves it before the
+/// first drop: the tables of a run that lost it are those of the next one.
+pub(in crate::stats) async fn sweep(job: Job<'_>, session: &Session) -> Result<(), Error> {
+    const KIND: &str = "moved_left";
+    let parts = [MAP, MOVED, LOST, SIGHTINGS, EVENTS].map(|(name, _)| format!("{name}_part"));
+    let slices = [SIGHTINGS, EVENTS].map(|(name, _)| format!("{name}_slice"));
+    let sums = SUMS.iter().chain([&SPAN]);
+    let asides = sums.flat_map(|table| [format!("{table}_was"), format!("{table}_now")]);
+    let made = parts.into_iter().chain(slices).chain(asides);
+    let names: Vec<String> = made.chain([place::CANON_WAS.to_owned()]).collect();
+    let sql = "SELECT name FROM system.tables WHERE database = currentDatabase() \
+               AND name IN {names:Array(String)} ORDER BY name";
+    let left: Vec<String> = run::read(job, sql, &[("names", names.into())], KIND).await?;
+    if left.is_empty() {
+        return Ok(());
+    }
+    session.prove().await?;
+    for name in left {
+        place::drop_left(job.store, session, &name).await?;
+    }
+    Ok(())
 }
 
 /// The tables that count by the map `was` up to the insert day `day`.
@@ -218,28 +230,33 @@ impl Group<'_> {
                     done.ended.push(self.ended(name, row.epoch));
                 }
                 // After a removal a table whose rows name no month still has what the removed months gave it, under the
-                // relays of the map before, and no count says how much.
+                // relays of the map before, and no count says how much. Nor does one say by which lists an event was
+                // counted, once the lists were read again and one of them lost its relays or got some.
                 Table::Day(step)
                     if (SUMS.contains(&name) || name == SPAN)
-                        && (step.month.is_some() || gone.1.is_empty()) =>
+                        && (step.month.is_some() || gone.1.is_empty())
+                        && (!step.rests_on_sources()
+                            || step::stands_on_sources(self.session, step).await?) =>
                 {
                     steps.push((*step, row.epoch));
                 }
                 _ => done.left.push(name),
             }
         }
-        if steps.is_empty() {
-            return Ok(());
+        let mut nexts = self.events(&steps, touches).await?;
+        if nexts.is_none() && touches.authors > 0 {
+            // The authors whose lists name a changed address can have most of the events, when few are on it.
+            let (of_lists, others): (Vec<_>, Vec<_>) =
+                (steps.into_iter()).partition(|(step, _)| OF_LISTS.contains(&step.table));
+            done.left
+                .extend(of_lists.iter().map(|(step, _)| step.table));
+            steps = others;
+            if !of_lists.is_empty() {
+                nexts = self.events(&steps, touches).await?;
+            }
         }
-        let of_steps: Vec<&'static Step> = steps.iter().map(|(step, _)| *step).collect();
-        let nexts = match self.events(&of_steps).await {
-            Ok(nexts) => nexts,
-            // The rebuild has the same events in smaller parts, one month at a time.
-            Err(error) if is_over_memory(&error) => None,
-            Err(error) => return Err(error),
-        };
         let Some(nexts) = nexts else {
-            done.left.extend(of_steps.iter().map(|step| step.table));
+            done.left.extend(steps.iter().map(|(step, _)| step.table));
             return Ok(());
         };
         // A removal that began meanwhile (docs/spec/statistics.md#moved): one of the two counts can have its months as
@@ -261,21 +278,6 @@ impl Group<'_> {
     async fn gone(&self) -> Result<(Vec<u32>, Vec<u32>), Error> {
         let of_events = months_of(self.job, FROM_EVENTS).await?;
         Ok((of_events, months_of(self.job, FROM_SIGHTINGS).await?))
-    }
-
-    /// Drops what the group made for itself.
-    async fn sweep(&self, tables: &[(Table, Derived)]) -> Result<(), Error> {
-        let store = self.job.store;
-        for (part, _) in [MAP, MOVED, LOST, SIGHTINGS, EVENTS] {
-            place::drop_part(store, part).await?;
-        }
-        for (part, _) in [SIGHTINGS, EVENTS] {
-            place::drop_slice(store, self.session, part).await?;
-        }
-        for (table, _) in tables {
-            place::drop_asides(store, table.name()).await?;
-        }
-        place::drop_canon_was(store).await
     }
 
     fn ended(&self, table: &'static str, epoch: i32) -> Ended {
@@ -335,12 +337,32 @@ impl Group<'_> {
 
     /// The new `<table>_next` of each of `steps`: its rows, less those that the events of the changed addresses gave it by
     /// the map before, and those that they give it by the loaded one. `None`: these events are a large part of the
-    /// archive.
-    async fn events(&self, steps: &[&'static Step]) -> Result<Option<Vec<Next>>, Error> {
+    /// archive, or a statement does not fit the memory; the rebuild has them in smaller parts, one month at a time.
+    async fn events(
+        &self,
+        steps: &[(&'static Step, i32)],
+        touches: Touches,
+    ) -> Result<Option<Vec<Next>>, Error> {
+        if steps.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        match self.counted(steps, touches).await {
+            Err(error) if is_over_memory(&error) => Ok(None),
+            nexts => nexts,
+        }
+    }
+
+    async fn counted(
+        &self,
+        steps: &[(&'static Step, i32)],
+        touches: Touches,
+    ) -> Result<Option<Vec<Next>>, Error> {
         const FILE: &str = "moved_share";
         let store = self.job.store;
         place::part(store, MOVED.0, MOVED.1).await?;
-        self.send("moved_events", &[]).await?;
+        let of_lists = (steps.iter()).any(|(step, _)| OF_LISTS.contains(&step.table));
+        let lists = [("lists", (of_lists && touches.authors > 0).into())];
+        self.send("moved_events", &lists).await?;
         let share: Vec<(u64, u64)> = run::rows(self.job, sql::load(FILE)?, &[], FILE).await?;
         if (share.iter()).any(|&(moved, all)| moved.saturating_mul(SHARE) > all) {
             return Ok(None);
@@ -356,14 +378,14 @@ impl Group<'_> {
             };
             let (days, k) = ((0, self.day), self.limits.k);
             let slices = pass::fill(self.job, self.session, wanted, days, 0..=u64::MAX, k).await?;
-            for step in steps {
+            for (step, _) in steps {
                 let (job, session) = (self.job, self.session);
                 let made = step::made(job, session, step, days, &slices, self.limits, source);
                 place::aside(store, made.await?, aside).await?;
             }
         }
         let mut nexts = Vec::new();
-        for step in steps {
+        for (step, _) in steps {
             let next = place::next(store, step.table).await?;
             if step.table == SPAN {
                 let gone = months_of(self.job, FROM_SIGHTINGS).await?;

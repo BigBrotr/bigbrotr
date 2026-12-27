@@ -156,11 +156,11 @@ pub async fn selective_absence(
         let standing_out = standing_out(r, ask, &found).await?;
         let fit = fitting(&found, &standing_out);
         let key = |e: &Expected| [e.month.into(), e.relay.into(), e.kind.into()];
-        let (rows, next) = frame.with_not_recorded(found, fit, key);
+        let (rows, next) = frame.with_unknown(&frame.not_recorded, found, fit, key);
 
         let counted = rows.iter().filter_map(|row| match row {
             Row::Counted(e) => Some(e),
-            Row::NotRecorded(_) => None,
+            Row::Unknown(_) => None,
         });
         let counted: Vec<&Expected> = counted.collect();
         let runs: BTreeMap<u32, u16> = counted.iter().map(|e| (e.month, e.run)).collect();
@@ -168,7 +168,7 @@ pub async fn selective_absence(
         let limits = Limits::read(r, &counted).await?;
 
         let item = |row: Row<Expected>| match row {
-            Row::NotRecorded(month) => Ok(SelectiveAbsenceItem::NotRecorded(not_recorded(month))),
+            Row::Unknown(month) => Ok(SelectiveAbsenceItem::NotRecorded(not_recorded(month))),
             Row::Counted(e) => {
                 let (stated_limit, word) = limits.of(e.relay);
                 let word = word.map(|word| ("stated_limit".to_owned(), word));

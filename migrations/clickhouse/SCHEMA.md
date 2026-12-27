@@ -530,6 +530,7 @@ SELECT table_name, as_of, state FROM bb.derived_state ORDER BY table_name
 | canon | UInt32 | Relay map version the table was built with. |
 | canon_removed | Nullable(UInt32) | Oldest relay map version of the rows that a rebuild kept for removed months; NULL when it kept none. |
 | kept_months | Array(Date) | Months kept because their source was removed, each as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040. |
+| moved_months | Array(Date) | Months that still count by an older relay map than canon, in the form of kept_months. |
 | state | Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3) | ok, rebuilding or failed. |
 | updated | DateTime64(3) | When the row was written, UTC milliseconds. |
 
@@ -1974,6 +1975,7 @@ SELECT relay, count(DISTINCT pubkey) AS authors FROM bb.write_relay_span WHERE t
 | t_from | UInt64 | created_at of the list, Unix seconds: it holds from here. |
 | t_to | Nullable(UInt64) | created_at of the next list of the author, excluded; NULL: none is stored. |
 | list_id | String | Event id of the kind 10002, lower-case hex. |
+| insert_day | Date | The UTC day that list entered. |
 | tags_known | Bool | false: the list is stored at level meta, so its relays are not known. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
@@ -1981,7 +1983,7 @@ SELECT relay, count(DISTINCT pubkey) AS authors FROM bb.write_relay_span WHERE t
 
 Statistics view.
 
-Receipt amounts (unverified): what kind 9735 zap receipts state, per month and receiver, zapped event or stated sender. A receipt is a claim of its publisher.
+Receipt amounts (unverified): what kind 9735 zap receipts state, per month and receiver, zapped event or stated sender. A receipt is a claim of its publisher. One that is stored without its tags names nobody, so a month of such ones alone has no row here: their number is in bb.zap_signer_month.
 
 Answers: Which amounts do the zap receipts of a key or an event state? No amount is verified.
 

@@ -357,6 +357,16 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "stats zaps",
+        &[
+            ("stats zaps", "each of the last 12 months"),
+            (
+                "stats zaps --month 2026-11 --target-type p",
+                "the receivers of a month",
+            ),
+        ],
+    ),
+    (
         "sql",
         &[
             ("sql", "opens the ClickHouse client"),

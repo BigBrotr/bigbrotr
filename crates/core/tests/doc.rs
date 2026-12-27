@@ -803,6 +803,10 @@ fn no_value_absent_zero() {
             .map(String::as_str)
             .partition(|k| copied.iter().any(|c| k.starts_with(&format!("{c}."))));
         let own: BTreeSet<&str> = own.iter().map(|k| k.split_once('.').unwrap().1).collect();
+        // of the `cut`, which a count and every statistic but the index have
+        if name == "count" || name.starts_with("stats.") {
+            want.push("canon_old_months");
+        }
         want.sort_unstable();
         assert_eq!(own.into_iter().collect::<Vec<_>>(), want, "{name}");
         assert_eq!(
@@ -2561,11 +2565,11 @@ fn quoted_value(text: &str, key: &str) -> String {
 }
 
 /// Property: `Cut::cite` writes the one `cite` format of api.md#cut, character for character, with and without
-/// `canon_removed`; the command ends with `--as-of <as_of>` only for a question kept per insert day; months that were
+/// `canon_removed` and `canon_old_months`; the command ends with `--as-of <as_of>` only for a question kept per insert day; months that were
 /// counted on more than one day have the first and the last one; the slot of a v0.8 question is its `params` as
 /// `name value` pairs, or `params none`.
 /// Source of truth: the example cut and its `cite` line in the text of api.md#cut, the two `cite` lines of
-/// the screens of cli.md#stats, the template `map <canon>[ (removed months <canon_removed>)]` and the table of the denominator slot
+/// the screens of cli.md#stats, the template `map <canon>[ (removed months <canon_removed>; <n> months by an older one)]` and the table of the denominator slot
 /// of api.md#cut.
 #[test]
 fn cite_format() {
@@ -2595,6 +2599,22 @@ fn cite_format() {
     let want = line.replace(" · map 14 · ", " · map 14 (removed months 12) · ");
     assert_ne!(want, line);
     assert_eq!(removed.cite(&replication), want);
+    let old = |months: &[&str]| months.iter().map(|&m| m.to_owned()).collect::<Vec<_>>();
+    let both = Cut {
+        canon_old_months: old(&["2026-09", "2026-10"]),
+        ..removed
+    };
+    let want = line.replace(
+        " · map 14 · ",
+        " · map 14 (removed months 12; 2 months by an older one) · ",
+    );
+    assert_eq!(both.cite(&replication), want);
+    let one = Cut {
+        canon_old_months: old(&["2026-09"]),
+        ..cut.clone()
+    };
+    let want = line.replace(" · map 14 · ", " · map 14 (1 month by an older one) · ");
+    assert_eq!(one.cite(&replication), want);
 
     // The citation that the screen of `stats events --cite` ends with, in lines of a terminal.
     let screen = screen_text("stats/events-cite");
@@ -5692,10 +5712,61 @@ fn relay_reach_rows() {
 }
 
 /// Property: a sum of receipts has its median: `null` exactly when no receipt counts, never `0` and never above the
-/// sum; a target twice in a month is refused; an empty period has no share, and the kind at `skip` no list. Source of
-/// truth: statistics.md#zap-month and the bullets of api.md#res-stats, by hand.
+/// sum; a target twice in a month is refused; an empty period has no share, and the kind at `skip` no list. A month with
+/// no number has unknown receipts, stands alone in its month, and each number is `null` with its word: never a `0`, one of
+/// them alone, or a word that is not there. Source of truth: statistics.md#zap-month and the bullets of api.md#res-stats,
+/// by hand.
 #[test]
 fn zaps_rows() {
+    let numbers = [
+        "receipts",
+        "msat",
+        "p50_msat",
+        "invalid",
+        "repeated",
+        "implausible",
+        "self",
+        "receiver_signed",
+    ];
+    let unknown = |edit: &dyn Fn(&mut Value)| {
+        golden_with("stats.zaps", |d| {
+            let item = &mut d["items"][0];
+            (item["month"], item["unknown"]) = (json!("2026-10"), json!(2));
+            item["target"] = Value::Null;
+            for number in numbers {
+                (item[number], item["missing"][number]) = (Value::Null, json!("not_measured"));
+            }
+            edit(item);
+        })
+    };
+    let (doc, back) = unknown(&|_| ());
+    assert_eq!(back, Ok(doc.clone()));
+    assert_eq!(schema_errors("stats.zaps", &doc), Vec::<String>::new());
+    for number in numbers {
+        let zero = if ["self", "receiver_signed"].contains(&number) {
+            json!({ "count": 0, "msat": 0 })
+        } else {
+            json!(0)
+        };
+        assert!(
+            unknown(&|item| item[number] = zero.clone()).1.is_err(),
+            "{number}: 0"
+        );
+        let silent = unknown(&|item| {
+            item["missing"].as_object_mut().unwrap().remove(number);
+        });
+        assert!(silent.1.is_err(), "{number}: no word");
+    }
+    let wrong: [&dyn Fn(&mut Value); 3] = [
+        &|item| item["unknown"] = json!(0),
+        &|item| item["missing"]["msat"] = json!("not_recorded"),
+        // the other items are of this month
+        &|item| item["month"] = json!("2026-11"),
+    ];
+    for edit in wrong {
+        let (doc, back) = unknown(edit);
+        assert!(back.is_err(), "{}", doc["items"][0]);
+    }
     let zaps = |receipts: u64, msat: u64, median: Value| {
         golden_with("stats.zaps", |d| {
             let item = &mut d["items"][0];

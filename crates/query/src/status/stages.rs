@@ -150,7 +150,7 @@ pub struct Sockets {
 pub struct Hosts {
     /// The hosts that are paused after a refusal.
     pub paused: u32,
-    /// Hosts with a refusal in the last 24 h, of `hosts`.
+    /// Hosts with a refusal in the last 24 h, or a pause that runs, of `hosts`.
     pub refusing_24h: u32,
     /// The hosts of the relays that collect reads.
     pub hosts: u32,
@@ -398,7 +398,7 @@ pub struct Inputs {
     /// `None` when it was not measured: then the verify pool is not at its limit.
     pub verify_busy: Option<f64>,
     pub wanted: u64,
-    /// The bound of `wanted` that the governor of the row ran with (`GovernorRow::wanted_max`).
+    /// `GovernorRow::wanted_max`.
     pub wanted_max: u64,
     pub live_bytes: u64,
     pub live_pool: u64,
@@ -412,6 +412,11 @@ pub struct Inputs {
 /// `a` is at least 90% of `b`.
 fn ninety(a: u64, b: u64) -> bool {
     u128::from(a) * 10 >= u128::from(b) * 9
+}
+
+/// The ids that wait for a body fill the memory that history has for them, `most` of them: no session takes more.
+pub fn wanted_full(wanted: u64, most: u64) -> bool {
+    most > 0 && ninety(wanted, most)
 }
 
 /// An input that was read and is past its threshold.
@@ -454,7 +459,7 @@ impl Inputs {
                 Stage::Admission,
                 self.verify_busy.is_some_and(|busy| busy >= 0.9),
             ),
-            (Stage::Wanted, self.wanted > self.wanted_max),
+            (Stage::Wanted, wanted_full(self.wanted, self.wanted_max)),
             (
                 Stage::Permits,
                 (self.live_pool > 0 && ninety(self.live_bytes, self.live_pool))
@@ -664,18 +669,18 @@ mod tests {
                 false,
             ),
             (
-                "wanted above the bound of the row",
+                "wanted at nine tenths of what the memory holds",
                 Inputs {
-                    wanted: 1_142_087,
+                    wanted: 1_027_878,
                     ..calm()
                 },
                 Stage::Wanted,
                 false,
             ),
             (
-                "wanted at the bound of the row",
+                "wanted below nine tenths of it",
                 Inputs {
-                    wanted: 1_142_086,
+                    wanted: 1_027_876,
                     ..calm()
                 },
                 Stage::Sockets,
