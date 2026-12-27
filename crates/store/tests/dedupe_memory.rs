@@ -140,7 +140,7 @@ async fn coverage_read_holds_no_old_session() {
         let at = UNIX_EPOCH + Duration::from_secs(FROM + 365 * 86_400);
         let (coverage, peak) = peak(db.store().coverage(at)).await;
         let of = coverage.unwrap().of(RelayId(1), []);
-        assert_eq!(of.covered.len(), 1);
+        assert_eq!(of.covered(None).len(), 1);
         eprintln!("peak={peak}");
         return;
     }

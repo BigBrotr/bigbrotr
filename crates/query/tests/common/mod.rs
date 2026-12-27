@@ -354,8 +354,24 @@ impl Reads {
 
     /// The reads so far that started after each value of `starts`, up to the next one.
     pub(crate) async fn of_each(&self, db: &TempDb, starts: &[Reads]) -> Vec<Vec<Read>> {
+        self.each(db, "endsWith(log_comment, ' read')", starts)
+            .await
+    }
+
+    /// `of_each` for the reads of the user `reader` alone: others can read beside it.
+    pub(crate) async fn of_each_by(
+        &self,
+        db: &TempDb,
+        reader: &str,
+        starts: &[Reads],
+    ) -> Vec<Vec<Read>> {
+        let named = format!("endsWith(log_comment, ' read') AND user = '{reader}'");
+        self.each(db, &named, starts).await
+    }
+
+    async fn each(&self, db: &TempDb, named: &str, starts: &[Reads]) -> Vec<Vec<Read>> {
         let mut each = vec![Vec::new(); starts.len()];
-        for (at, read) in self.timed(db, "endsWith(log_comment, ' read')").await {
+        for (at, read) in self.timed(db, named).await {
             let after = starts.iter().filter(|s| s.0 <= at).count();
             each[after - 1].push(read);
         }

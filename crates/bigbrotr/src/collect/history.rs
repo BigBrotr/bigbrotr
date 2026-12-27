@@ -17,18 +17,10 @@
 //! at the first step after the record holds that end (`Runner::judge`): the rules "3 in a row" and "Depth limit" read
 //! every history end since its probe, also those before a restart.
 //!
-//! The admission stage gives the runner the reports of its sessions (`admit::Toward`). A NEG session that
-//! reconciled `ok` waits on its wanted ids: `fetch::Fetch` says which relay is asked for each, and `Handle::fetch`
-//! asks it; its `unserved::Tally`, which the hub holds, gives its final row. The runner gives the hub the third failure
-//! of each id, the stage each wanted id and each sighting. A session that a request that did not go out ends writes
-//! `t_from = t_to`, `refused`, `no_credit` or `interrupted` by `Fetched.refused` and `Fetched.budget`. The runner
-//! writes the final row through the stage. The `wanted` rows of the bodies are not the runner's: the stage deletes them
-//! as the bodies come (`admit::Stage::came`).
-//!
-//! A NEG session that failed a check has its `wanted` rows deleted before its final row goes, by `Store::unwant` on a
-//! task of its own (docs/spec/collect.md#spot-checks, "What a failed check does"). Its relay gets no session
-//! meanwhile, so the delete takes no row of a later session, and the stage gives the relay no `neg` sighting for a
-//! body of one of those rows (`admit::Hub::void`).
+//! The admission stage gives the runner the end of each of its sessions (`admit::Toward`), and the runner writes the
+//! final row through the stage. A NIP-77 session asks the bodies of its pieces itself, between its actor and the stage
+//! (docs/spec/collect.md#nip77, "Bodies"): nothing of it waits here. The bodies of a refetch are the runner's
+//! (`refetch::Refetch`).
 //!
 //! With `relays = "discovered"` the plan gets each path relay whose history the reference of its endpoint walks
 //! (`plan::walked_by_reference`, docs/spec/collect.md#one-walk) as one that walks none; the read of the registry at the
@@ -40,10 +32,9 @@
 //! `scheduler::ladder`, or with no class is not in the plan's relays; the ladder gets the end of each history session,
 //! and puts a window that failed its check after the others of its relay (`Ladder::turn`).
 //!
-//! The sessions, the probes and the body requests share the history pool. `Runner::ways` says, before each choice of
-//! one of them, which relays can get work and how many places are free: a relay whose work would wait for a new
-//! connection gets none, and a relay with bodies to serve keeps its socket for one visit
-//! (docs/spec/collect.md#limits, "History sockets").
+//! The sessions, the probes and the requests of a refetch share the history pool. `Runner::ways` says, before each
+//! choice of one of them, which relays can get work and how many places are free: a relay whose work would wait for a
+//! new connection gets none (docs/spec/collect.md#limits, "History sockets").
 //!
 //! What history still asks a relay (`plan::left`, docs/spec/collect.md#history-asks, #recovery-windows) comes from its
 //! closed sessions: `store::coverage::Coverage`, one read of the record at the first step and then the sessions of each
@@ -60,9 +51,8 @@
 //! of what it proves gone (`Runner::gone`), so its `gone` and `retention` rows go with it in one epoch.
 //!
 //! At each step the stage summary gets the relays of the history classes and those that `plan::left` gives a window,
-//! also a relay that this step gives no session (paused, in the wait of the ladder, probed); the months that history
-//! asks them and those of them that are done; and of the body fetch, the bodies that came and since when the oldest
-//! session waits on its wanted ids (docs/spec/flow.md#status).
+//! also a relay that this step gives no session (paused, in the wait of the ladder, probed), and the months that history
+//! asks them and those of them that are done (docs/spec/flow.md#status).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
@@ -88,38 +78,32 @@ use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_net::walk::PAGE_START;
 use bigbrotr_store::Store;
 use bigbrotr_store::config_log::ConfigStart;
-use bigbrotr_store::coverage::{Closed, Coverage, Cut, HistoryEnd, Revisited};
+use bigbrotr_store::coverage::{Closed, Coverage, HistoryEnd, Revisited};
 use bigbrotr_store::dedupe::{self, NewestIds};
-use bigbrotr_store::governor::Neg;
 use bigbrotr_store::pg;
-use bigbrotr_store::pg::rows::wanted;
-use bigbrotr_store::writer::{Acked, SessionMethod, WantedKeys};
-use prometheus_client::metrics::counter::Counter;
+use bigbrotr_store::writer::{Acked, SessionMethod};
 use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 
-use super::admit::{Hub, NegCheck, SharedMap, SpotCheck, Toward};
+use super::admit::{self, Hub, NegCheck, SpotCheck, Toward};
 use super::elsewhere::Elsewhere;
 use super::flow::{Acting, Actors, Shares, read_actors};
 use super::memory::{self, Charge, Lists};
+use super::refetch::Refetch;
 use super::relays::{self, Candidate, Given, Placement, Reason, Sockets, Standing};
 use super::removals::{self, Audited, Proved};
 use super::rows::Board;
 use super::scheduler::audit;
-use super::scheduler::fetch::{self, Fetch, Request, Wanted};
 use super::scheduler::ladder::{self, Ladder};
 use super::scheduler::plan::{self, Inputs, Start};
 use super::scheduler::range::{self, Ranges};
 use super::scheduler::registry;
 use super::scheduler::revisit;
 use super::scheduler::samples::{self, After, Known};
-use super::scheduler::share;
-use super::scheduler::unserved::{self, Sums};
 use super::scheduler::ways::Ways;
 use super::spot::{self, Sampled};
 use super::stages;
-use crate::config::WantedRows;
 use crate::date::{now_ms, unix_ms, unix_s};
 use crate::metrics::{SpotKind, SpotResult};
 use crate::probe;
@@ -127,37 +111,16 @@ use crate::probe;
 /// The registry, the probe fields and the coverage are read, and the plan runs, this often
 /// (docs/spec/collect.md#relays, start value).
 pub(super) const READ_EVERY: Duration = Duration::from_secs(30);
-/// The connections of the body fetch, and the most relays that the sweep serves at one time (docs/spec/collect.md#nip77).
-const FETCH_SLOTS: usize = 16;
-/// An id of a refetch loses its rows when none of its relays could be asked for this long
-/// (docs/spec/collect.md#refetch, start value).
-const REFETCH_WAIT: Duration = Duration::from_secs(3_600);
 /// The shortest span of one read of a relay's known ids (`relay_set`): one day of the record.
 const KNOWN_READ_S: u64 = 86_400;
 /// The reads of one `relay_set`, at most: a window longer than this many days is read in this many equal spans.
 const KNOWN_READS: u64 = 32;
-/// The rows of one page of the sweep: one request of 500 ids for each connection of the fetch
-/// (docs/spec/collect.md#sweep).
-const SWEEP_PAGE: usize = FETCH_SLOTS * fetch::IDS_PER_REQUEST;
-/// The open rows of one relay in the sweep, at most: four requests. Its pages are read for it once it has half of them
-/// or fewer, so it always has its next request ready, and a page brings a relay with many rows two requests.
-const SWEEP_ROOM: usize = 4 * fetch::IDS_PER_REQUEST;
-/// The open rows of the sweep, at most, for its RAM: the room of each relay that it serves at one time, and a page for
-/// the relays whose request waits.
-const SWEEP_ROWS: usize = FETCH_SLOTS * SWEEP_ROOM + SWEEP_PAGE;
-/// The pages that the sweep reads at most at one call, so the runner waits for at most this many reads: a pass goes on
-/// past the rows that it leaves, and does not wait 30 s for each page of them.
-const SWEEP_READS: usize = 16;
-/// After a pass that gave the fetch no id, or of which none went out, the next pass starts this long after its end
-/// (docs/spec/collect.md#sweep): the rows that every pass leaves (relays with a running NEG session, no actor or a host
-/// pause) and the rows of a relay that takes no request (a failed dial) are not read again at each step.
-const SWEEP_REST: Duration = Duration::from_secs(600);
-/// A body request whose relay needs this long for its answer is late (docs/spec/collect.md#slow-request): twice the
-/// silence that ends a request.
-pub(super) const REQUEST_SLOW: Duration = Duration::from_secs(60);
 /// NIP-77 sessions in a row that end `interrupted` by the relay: the relay is probed again
 /// (docs/spec/collect.md#class).
 const NEG_ERRORS: u32 = 3;
+/// A relay that did not serve too many of the ids that it listed is asked again after this long, the first time
+/// (docs/spec/collect.md#nip77, "Unserved ids"; start value).
+const UNSERVED_WAIT: Duration = Duration::from_secs(3_600);
 /// The probes that read the ids of their step 4 at once. The read of a relay with no sighting goes through all of
 /// `sightings` below its `until` (`Store::newest_id`), and the first step probes every relay that has no class yet.
 const PROBE_READS: usize = 4;
@@ -215,12 +178,7 @@ pub(super) struct Setup {
     pub(super) auth: bool,
     /// `READ_EVERY` in the role.
     pub(super) every: Duration,
-    /// `VISIT` in the role: the most time of a turn of the sweep.
-    pub(super) visit: Duration,
-    /// `REQUEST_SLOW` in the role.
-    pub(super) slow: Duration,
     pub(super) clock: Clock,
-    pub(super) wanted: WantedRows,
 }
 
 impl Setup {
@@ -271,113 +229,22 @@ pub(super) struct Parts {
     /// The report channel of the stage: the final rows of the runner's sessions go there.
     pub(super) stage: mpsc::Sender<Report>,
     pub(super) actors: Actors,
-    /// The URL of each actor; the runner also tells the relay status rows its `wanted` counts, the last snapshot of
-    /// each actor it stops, and holds their lock for its probe writes.
+    /// The URL of each actor; the runner also tells the relay status rows the ids of a refetch by relay, the last
+    /// snapshot of each actor it stops, and holds their lock for its probe writes.
     pub(super) board: Board,
     pub(super) spawn: Spawn,
     pub(super) lookup: Lookup,
     pub(super) shares: Shares,
     pub(super) ids: Arc<dyn Ids>,
-    pub(super) map: SharedMap,
-    /// The history credit of the pool: at 0 the plan starts no session, and the sweep reads no page.
+    /// The history credit of the pool: at 0 the plan starts no session, and a refetch asks nothing.
     pub(super) credit: Credit,
     pub(super) table: Table,
-    /// `bb_collect_unserved_ids_total`.
-    pub(super) unserved: Counter,
     /// The tally of the stage summary.
     pub(super) tally: stages::Tally,
-    /// The governor's `neg` (docs/spec/flow.md#neg): at `hold` the plan starts no NIP-77 session. A change of it, or of
-    /// the credit, that lets history start more wakes the runner (docs/spec/flow.md#history-start).
-    pub(super) neg: watch::Receiver<Neg>,
-    /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`): while one waits, the sweep reads no page.
-    pub(super) keys: watch::Receiver<WantedKeys>,
+    /// The credit rose from 0, so history may start: the runner wakes (docs/spec/flow.md#history-start).
+    pub(super) wake: watch::Receiver<()>,
     /// What each acknowledged epoch tells (`chain::run`).
     pub(super) acked: mpsc::UnboundedReceiver<Acked>,
-}
-
-/// The sweep of `wanted` (docs/spec/collect.md#sweep): where its pass reads next, and the session of each relay under
-/// which the fetch asks its rows.
-#[derive(Default)]
-struct Sweep {
-    /// `None` while no pass runs; else the key after which the next page starts, `None` before the first row.
-    at: Option<Option<wanted::Key>>,
-    /// The pass that runs reads on for each of these relays that has room; and while a turn is free: at a plan step,
-    /// and, with `looks`, at any call, as relays waited for their turn when it began.
-    reads: BTreeSet<RelayId>,
-    looks: bool,
-    /// The relays with a turn of which this pass left rows, or the last one with none running: they had no room for
-    /// them, or their turn began after its first page. Another pass follows for them.
-    again: BTreeSet<RelayId>,
-    /// The pass that runs, or the last one, gave the fetch an id.
-    gave: bool,
-    /// A request of the sweep went out with an id since that pass began.
-    sent: bool,
-    /// That pass found rows of relays that collect does not read: the next one starts without a rest, as those rows
-    /// go.
-    left: bool,
-    /// The end of the last pass on the plan clock, plus `SWEEP_REST`: unless that pass `gave` and a request was
-    /// `sent`, or it `left` rows, no pass starts before.
-    rest: Option<SystemTime>,
-    /// One session for each relay, for the life of the runner: the stage deletes the rows of each body of it
-    /// (`Hub::sweep`).
-    sessions: HashMap<RelayId, SessionId>,
-    /// The rows of relays that collect does not read, as the pages of this step found them.
-    unread: BTreeMap<RelayId, Vec<EventId>>,
-    /// The delete of such rows, on a task of its own, and its relays: none of them gets an actor before it ends, as it
-    /// would take the rows of a new session (`Store::unwant`, "The order of the caller").
-    delete: JoinSet<()>,
-    deletes: BTreeSet<RelayId>,
-    /// The relays that the sweep serves now, with the plan step of the start of their turn, each on a place of the
-    /// history pool: the pages give the fetch the rows of these alone, so one connection brings all bodies of its relay
-    /// that a turn has time for, and not the few that a page has of it.
-    serves: BTreeMap<RelayId, SystemTime>,
-    /// The relays that had their turn in this round, those of `serves` too: a round gives each relay one.
-    turns: BTreeSet<RelayId>,
-    /// The pages of this pass have rows of relays that wait for their turn: another pass of the round follows.
-    later: bool,
-    /// So many of them found no place in the pool at the last page: the plan leaves them these at its next step.
-    lacks: usize,
-    /// The session of each relay under which the fetch asks the ids of a refetch (`Hub::refetch`).
-    refetches: HashMap<RelayId, SessionId>,
-    /// The ids of a refetch none of whose relays could be asked at the last step with credit, each with the value of
-    /// `credited` at the first such step.
-    unasked: HashMap<EventId, Duration>,
-    /// How long the plan has had credit, step by step, and the time of the last step when it had some: at credit 0
-    /// nothing is asked, so that time is no wait for a relay.
-    credited: Duration,
-    credit_at: Option<SystemTime>,
-}
-
-impl Sweep {
-    /// The time with credit up to the plan step at `now`, which has credit or not.
-    fn credited(&mut self, now: SystemTime, credit: bool) -> Duration {
-        if let Some(at) = self.credit_at {
-            self.credited += now.duration_since(at).unwrap_or_default();
-        }
-        self.credit_at = credit.then_some(now);
-        self.credited
-    }
-
-    /// A pass starts before the first row.
-    fn begin(&mut self, looks: bool) {
-        self.at = Some(None);
-        self.reads = std::mem::take(&mut self.again);
-        self.looks = looks;
-        self.later = false;
-    }
-
-    /// The turn of `relay` ends: the rows that it leaves get the next round.
-    fn end_turn(&mut self, relay: RelayId) {
-        self.serves.remove(&relay);
-        self.reads.remove(&relay);
-        self.again.remove(&relay);
-    }
-
-    /// The delete of the rows of relays that collect does not read runs.
-    fn deleting(&mut self) -> bool {
-        while self.delete.try_join_next().is_some() {}
-        !self.delete.is_empty()
-    }
 }
 
 /// A history session of the runner, from its start to its final row.
@@ -389,20 +256,12 @@ struct Run {
     of: Class,
     /// The range that the plan gave. The session asks its newest part when the local set had no room for all of it.
     range: Window,
-    /// The bodies that came for this session.
-    came: u64,
-    /// The end the actor reported, once it did: the session then waits on its wanted ids, since `waits_ms`.
-    ended: Option<SessionEnd>,
-    waits_ms: i64,
-    /// What it takes at its start: `memory::WALK`, or `memory::FIRST` with its local set until its actor ends.
-    charge: Charge,
-    /// A request of its own relay did not go out, or its actor reported its end `interrupted`.
+    /// What it takes at its start: `memory::WALK`, or `memory::FIRST` with its local set.
+    _charge: Charge,
+    /// Its actor reported its end `interrupted`, and nothing of this installation caused it.
     own_close: bool,
     /// The registry or the stop of collect ended it.
     stopped: bool,
-    /// The delete of the void rows of a NEG session that failed a check: `ended` holds its end until the delete is
-    /// done.
-    delete: Option<JoinHandle<()>>,
     /// The session is a revisit, no session of the plan.
     revisit: Option<Revisit>,
 }
@@ -410,8 +269,6 @@ struct Run {
 /// An `ok` audit whose rows of what is gone are read: its final row waits for them.
 struct Closing {
     end: SessionEnd,
-    /// A second of the month that it asked.
-    month: u64,
     read: JoinHandle<()>,
 }
 
@@ -446,6 +303,8 @@ struct Coming {
     of: Class,
     /// `None`: a session of the plan.
     revisit: Option<Revisit>,
+    /// The bytes that it takes for its local set before the read, which gives back what the set does not need.
+    set: u64,
 }
 
 impl Coming {
@@ -482,43 +341,6 @@ struct Ending {
     next: Option<(RelayUrl, bool)>,
 }
 
-/// An open body request.
-struct Asked {
-    /// Without the ids that came before it was late.
-    req: Request,
-    /// What the last plan step saw of its answer.
-    seen: Option<Seen>,
-    /// `Fetch` gave its ids back (`Runner::slow_requests`).
-    late: bool,
-}
-
-/// How long a relay answers a body request.
-struct Seen {
-    at: SystemTime,
-    /// The UTC day, and the bytes that the relay sent in it on its history socket.
-    bytes: (i64, u64),
-    /// The plan steps with bytes, together.
-    answers: Duration,
-}
-
-impl Asked {
-    /// The step at `now`, when the relay has sent `bytes`: how long it answers so far. A request waits in its actor for
-    /// a permit, for the bandwidth budget and for the ceiling of the host; no byte comes in these waits, which are not
-    /// the relay's, so the time of a step with no byte does not count.
-    fn answers(&mut self, now: SystemTime, bytes: (i64, u64)) -> Duration {
-        let seen = self.seen.get_or_insert(Seen {
-            at: now,
-            bytes,
-            answers: Duration::ZERO,
-        });
-        if seen.bytes != bytes {
-            seen.answers += now.duration_since(seen.at).unwrap_or_default();
-        }
-        (seen.at, seen.bytes) = (now, bytes);
-        seen.answers
-    }
-}
-
 pub(super) struct Runner {
     parts: Parts,
     setup: Setup,
@@ -537,11 +359,7 @@ pub(super) struct Runner {
     /// The methods whose sessions found no memory at the last step.
     lacks: HashSet<Class>,
     runs: BTreeMap<SessionId, Run>,
-    fetch: Fetch,
-    /// The open body request of each relay.
-    asked: HashMap<RelayId, Asked>,
-    /// The `wanted` rows of every relay were counted once.
-    counted: bool,
+    refetch: Refetch,
     ladder: Ladder,
     ranges: Ranges,
     neg_errors: HashMap<RelayId, u32>,
@@ -562,9 +380,6 @@ pub(super) struct Runner {
     probe_reads: Arc<Semaphore>,
     probed_tx: mpsc::UnboundedSender<(RelayId, Option<Probed>)>,
     probed_rx: mpsc::UnboundedReceiver<(RelayId, Option<Probed>)>,
-    /// Each session whose void rows are deleted (`Run::delete`).
-    deleted_tx: mpsc::UnboundedSender<SessionId>,
-    deleted_rx: mpsc::UnboundedReceiver<SessionId>,
     /// The audits whose final row waits (`Closing`), and those whose rows are read.
     closing: HashMap<SessionId, Closing>,
     gone_tx: mpsc::UnboundedSender<(SessionId, Option<Proved>)>,
@@ -576,13 +391,9 @@ pub(super) struct Runner {
     coverage: Option<Coverage>,
     /// The runner's own ends that went to the stage and whose epoch is not acknowledged.
     sent: BTreeMap<SessionId, Closed>,
-    /// The runner's own cut NIP-77 sessions that the last read of `above` did not hold.
-    cuts: HashMap<RelayId, Vec<Cut>>,
     served: BTreeMap<RelayId, u64>,
     /// The relays that walk no history at the last read of the registry (`plan::walked_by_reference`).
     walked: HashSet<RelayId>,
-    /// The relays that collect reads by the last read of the registry; `None` before the first.
-    collected: Option<HashSet<RelayId>>,
     /// The sessions that have not started: they wait for their local set or their `COUNT`.
     coming: HashMap<RelayId, Coming>,
     set_reads: Arc<Semaphore>,
@@ -597,9 +408,6 @@ pub(super) struct Runner {
     walks: revisit::Walks,
     /// The relays of the last line about cut daily walks.
     cut_walks: usize,
-    /// Sessions whose wanted ids are done: `drain` writes their final rows.
-    ready: Vec<SessionId>,
-    sweep: Sweep,
     /// The time of the last read of the limits that the relays state, for every actor; `None` before the first.
     stated_at: Option<SystemTime>,
     /// The events of the last closed day by relay, and the time of their last read; `None` before the first.
@@ -614,7 +422,6 @@ pub(super) struct Runner {
 impl Runner {
     pub(super) fn new(parts: Parts, setup: Setup) -> Runner {
         let (probed_tx, probed_rx) = mpsc::unbounded_channel();
-        let (deleted_tx, deleted_rx) = mpsc::unbounded_channel();
         let (gone_tx, gone_rx) = mpsc::unbounded_channel();
         let (ended_tx, ended_rx) = mpsc::unbounded_channel();
         let (looked_tx, looked_rx) = mpsc::unbounded_channel();
@@ -634,9 +441,7 @@ impl Runner {
             ranges: Ranges::default(),
             lacks: HashSet::new(),
             runs: BTreeMap::new(),
-            fetch: Fetch::default(),
-            asked: HashMap::new(),
-            counted: false,
+            refetch: Refetch::default(),
             ladder: Ladder::default(),
             neg_errors: HashMap::new(),
             classed: HashSet::new(),
@@ -647,8 +452,6 @@ impl Runner {
             probe_reads: Arc::new(Semaphore::new(PROBE_READS)),
             probed_tx,
             probed_rx,
-            deleted_tx,
-            deleted_rx,
             closing: HashMap::new(),
             gone_tx,
             gone_rx,
@@ -656,10 +459,8 @@ impl Runner {
             audits: None,
             coverage: None,
             sent: BTreeMap::new(),
-            cuts: HashMap::new(),
             served: BTreeMap::new(),
             walked: HashSet::new(),
-            collected: None,
             coming: HashMap::new(),
             set_reads: Arc::new(Semaphore::new(SET_READS)),
             ready_tx,
@@ -668,8 +469,6 @@ impl Runner {
             wholes: HashMap::new(),
             walks: revisit::Walks::default(),
             cut_walks: 0,
-            ready: Vec::new(),
-            sweep: Sweep::default(),
             stated_at: None,
             gave: (None, HashMap::new()),
             bottom: (None, bottom),
@@ -678,10 +477,9 @@ impl Runner {
         }
     }
 
-    /// Runs, with the `Checker` of `checks` beside it, until `stop` fires: then each session that waits on its wanted
-    /// ids or on the delete of its void rows ends `interrupted` at that instant, and the stage writes the end of every
-    /// other session as its actor reports it (`Hub::close`), also one that its actor reported before and the runner
-    /// did not read. The role stops the actors after.
+    /// Runs, with the `Checker` of `checks` beside it, until `stop` fires: then the stage writes the end of each session
+    /// as its actor reports it (`Hub::close`), also one that its actor reported before and the runner did not read. The
+    /// role stops the actors after.
     pub(super) async fn run(
         mut self,
         mut stop: oneshot::Receiver<()>,
@@ -710,10 +508,9 @@ impl Runner {
                 _ = &mut stop => break,
                 // No step once the stop came: its reads can take seconds.
                 _ = tick.tick(), if stop.is_empty() => self.step().await,
-                Ok(()) = self.parts.neg.changed(), if history && stop.is_empty() => self.step().await,
+                Ok(()) = self.parts.wake.changed(), if history && stop.is_empty() => self.step().await,
                 Some(t) = self.parts.toward.recv() => self.toward(t).await,
                 Some((relay, probed)) = self.probed_rx.recv() => self.probed(relay, probed).await,
-                Some(session) = self.deleted_rx.recv() => self.deleted(session).await,
                 Some((session, proved)) = self.gone_rx.recv() => self.proved(session, proved).await,
                 Some((relay, coming, ready, charge)) = self.ready_rx.recv() => {
                     let started = self.prepared(relay, coming, ready, charge).await;
@@ -727,16 +524,6 @@ impl Runner {
             }
         }
         checking.shutdown().await;
-        let at = now_ms();
-        let held: Vec<SessionId> = self
-            .runs
-            .iter()
-            .filter(|(_, r)| r.ended.is_some())
-            .map(|(s, _)| *s)
-            .collect();
-        for session in held {
-            self.end_wait(session, Status::Interrupted, at).await;
-        }
         let closing: Vec<SessionId> = self.closing.keys().copied().collect();
         for session in closing {
             self.proved(session, None).await;
@@ -744,8 +531,13 @@ impl Runner {
         self.parts.hub.close();
         // The ends that the stage gave before that and no loop read: the stage writes them as those that come now.
         while let Ok(t) = self.parts.toward.try_recv() {
-            if let Toward::End(e) = t
-                && self.parts.stage.send(Report::SessionEnd(e)).await.is_err()
+            if let Toward::End { end, .. } = t
+                && self
+                    .parts
+                    .stage
+                    .send(Report::SessionEnd(end))
+                    .await
+                    .is_err()
             {
                 tracing::warn!("the stage has ended: no final row");
             }
@@ -754,8 +546,8 @@ impl Runner {
 
     /// One read of the registry, the probes and the coverage, then one step of the plan.
     async fn step(&mut self) {
-        // Before the step reads the credit and `neg`: one that comes later gives the next step.
-        self.parts.neg.mark_unchanged();
+        // Before the step reads the credit: one that comes later gives the next step.
+        self.parts.wake.mark_unchanged();
         while let Ok(acked) = self.parts.acked.try_recv() {
             self.acknowledged(acked);
         }
@@ -773,30 +565,42 @@ impl Runner {
             }
         };
         self.judge(&mut probes).await;
-        // Before the plan gives a relay that is free now its next session.
-        if self.fetch.look_again() {
-            self.pump();
-        }
-        if let Some(since) = self.bottom().await {
-            if let Err(e) = self.plan(now, since, &probes).await {
-                tracing::warn!(error = %e, "the plan did not run in this step");
-            }
-            // After the plan: a relay whose NEG session starts now keeps its rows for it.
-            let sweep = &mut self.sweep;
-            if sweep.at.is_none()
-                && !sweep.later
-                && (sweep.left || (sweep.gave && sweep.sent) || sweep.rest.is_none_or(|t| now >= t))
-            {
-                sweep.begin(false);
-                (sweep.gave, sweep.sent, sweep.left) = (false, false, false);
-                sweep.turns = sweep.serves.keys().copied().collect();
-            }
-            self.slow_requests();
-            self.sweep(true).await;
+        self.expire(&probes);
+        if let Some(since) = self.bottom().await
+            && let Err(e) = self.plan(now, since, &probes).await
+        {
+            tracing::warn!(error = %e, "the plan did not run in this step");
         }
         self.refetch().await;
-        self.pump();
-        self.drain().await;
+    }
+
+    /// What the stopped sessions left leaves when no session goes on with it soon (docs/spec/collect.md#nip77, "An open
+    /// piece"): of a relay that is no `nip77` one any more, of one whose host has a longer pause than `admit::PARKED`, of
+    /// each one that long after its pause, and of all while the memory of collect is short.
+    fn expire(&self, probes: &BTreeMap<RelayId, pg::Probed>) {
+        let hub = &self.parts.hub;
+        let held = hub.account().held();
+        let pause = |relay| {
+            let url = self.parts.board.url(relay)?;
+            self.parts.table.paused(&url)
+        };
+        let stays = |relay| {
+            let class = probes.get(&relay).and_then(|p| p.probe.class);
+            let soon = |p: u32| Duration::from_secs(p.into()) <= admit::PARKED;
+            !held && class == Some(Class::Nip77) && pause(relay).is_none_or(|p| soon(p.wait_s))
+        };
+        let paused = |relay| pause(relay).is_some();
+        self.forget(hub.expire(self.now, stays, paused));
+    }
+
+    /// Tells the actors of `gone` that the ids of their stopped session are here no more.
+    fn forget(&self, gone: Vec<(RelayId, bool)>) {
+        let actors = read_actors(&self.parts.actors);
+        for (relay, revisit) in gone {
+            if let Some(actor) = actors.get(&relay) {
+                actor.forget(revisit);
+            }
+        }
     }
 
     /// Takes what an acknowledged epoch tells. Before the read of the coverage its sessions are in the record that this
@@ -809,87 +613,6 @@ impl Runner {
                 coverage.add(&s);
             }
         }
-    }
-
-    /// A body request is late when its relay answers it for `Setup::slow`, and when its dial waits for a connection:
-    /// the ids that did not come are free for other relays, with no attempt counted, and the turn of its relay in the
-    /// sweep ends. Its relay gets nothing more until it ends, and a body that still comes on it counts as any other
-    /// (docs/spec/collect.md#slow-request).
-    fn slow_requests(&mut self) {
-        let open = self.asked.iter().filter(|(_, a)| !a.late);
-        let open: Vec<RelayId> = open.map(|(r, _)| *r).collect();
-        for relay in open {
-            let status = read_actors(&self.parts.actors)
-                .get(&relay)
-                .map(|a| a.status());
-            let Some(status) = status else {
-                continue;
-            };
-            let waits = matches!(self.reach(relay), Some((Reach::Wait, _)));
-            let Some(asked) = self.asked.get_mut(&relay) else {
-                continue;
-            };
-            let answers = asked.answers(self.now, (status.day, status.served_today));
-            if !waits && answers < self.setup.slow {
-                continue;
-            }
-            asked.late = true;
-            // A copy that waits for the dedupe read is in no map yet. The store holds every id of a refetch.
-            let leaving = self.parts.hub.leaving(&asked.req.ids);
-            let stored = self.parts.hub.refetches(asked.req.session);
-            let came: HashSet<EventId> = {
-                let map = super::admit::read_map(&self.parts.map);
-                let here = |id: &mut EventId| {
-                    leaving.contains(id)
-                        || (!stored && map.known_id(id).is_some())
-                        || map.skipped(id)
-                };
-                asked.req.ids.extract_if(.., here).collect()
-            };
-            let n = u64::try_from(came.len()).unwrap_or(u64::MAX);
-            tracing::debug!(
-                relay_id = asked.req.relay.0,
-                came = n,
-                left = asked.req.ids.len(),
-                "body request late"
-            );
-            self.parts.tally.fetched(now_ms(), n);
-            if let Some(run) = self.runs.get_mut(&asked.req.session) {
-                run.came = run.came.saturating_add(n);
-            }
-            // It went out: no reason for a rest of the sweep.
-            self.sweep.sent |= !waits;
-            self.fetch.late(asked.req.no, &came);
-        }
-    }
-
-    /// Whether the open request to `relay` is of a NIP-77 session of `relay`: it holds the place of that session.
-    fn of_its_own(&self, relay: RelayId) -> bool {
-        let asked = self.asked.get(&relay);
-        let run = asked.and_then(|a| self.runs.get(&a.req.session));
-        run.is_some_and(|r| r.relay == relay)
-    }
-
-    /// The places of the history pool that late requests hold, but those that a session has with its own relay.
-    fn late(&self) -> usize {
-        let holds = |r: RelayId| !matches!(self.reach(r), Some((Reach::Wait, _)));
-        let late = self.asked.iter().filter(|(_, a)| a.late);
-        late.filter(|(r, _)| !self.of_its_own(**r) && holds(**r))
-            .count()
-    }
-
-    /// How many of the connections of the fetch, or of the turns of the sweep, there are beside the late requests, which
-    /// hold places of the history pool too: with them at most `places`. As many late requests as a quarter of the pool
-    /// take no connection and no turn from other relays, each one more takes one.
-    fn beside_late(&self, places: usize) -> usize {
-        let late = self.late();
-        let over = late.saturating_sub(self.history_pool() / 4);
-        let most = FETCH_SLOTS.saturating_sub(over);
-        most.min(places.saturating_sub(late))
-    }
-
-    fn half_pool(&self) -> usize {
-        self.history_pool().div_ceil(2)
     }
 
     /// One read of the registry (docs/spec/collect.md#relays): stops the actor of each relay that is not collected any
@@ -943,12 +666,6 @@ impl Runner {
                 "relay not collected any more: its actor stops"
             );
             self.stop_relay(stop).await;
-        }
-        // Not a relay that the 403 rule holds: no body is asked of it, so its rows would only hold the room of the others.
-        self.collected = Some(collected.keys().copied().collect());
-        // No place and no actor before the delete of its rows ends (`Sweep::delete`).
-        if self.sweep.deleting() {
-            collected.retain(|relay, _| !self.sweep.deletes.contains(relay));
         }
         for e in self.ending.values_mut() {
             e.next = None;
@@ -1022,10 +739,7 @@ impl Runner {
         read_actors(&self.parts.actors)
             .get(&relay)
             .is_some_and(|a| a.status().socket == Socket::Connected)
-            || self
-                .runs
-                .values()
-                .any(|r| r.relay == relay && r.ended.is_none())
+            || self.runs.values().any(|r| r.relay == relay)
     }
 
     /// The live places of `collected` (`relays::place`). A live part whose dial found no place on its addresses gives
@@ -1267,6 +981,7 @@ impl Runner {
     /// still wait in the stage.
     async fn actor_ended(&mut self, relay: RelayId) {
         let hub = &self.parts.hub;
+        hub.forget(relay);
         self.runs.retain(|session, run| {
             let lost = run.relay == relay && hub.queued(*session);
             if lost {
@@ -1293,21 +1008,14 @@ impl Runner {
             .write()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&stop.relay);
-        self.fetch.stop_relay(stop.relay);
-        self.asked.remove(&stop.relay);
+        self.refetch.stop_relay(stop.relay);
         self.probing.remove(&stop.relay);
         self.coming.remove(&stop.relay);
         self.unprobed.retain(|(_, r)| *r != stop.relay);
-        let at = i64::try_from(stop.at).unwrap_or(i64::MAX);
+        // Each ends in the actor, by its stop.
         for session in stop.interrupted {
-            let Some(run) = self.runs.get_mut(&session) else {
-                continue;
-            };
-            run.stopped = true;
-            // A session that the actor ended waits on its wanted ids here: it ends now. Any other ends in the actor,
-            // at the same instant, by its stop.
-            if run.ended.is_some() {
-                self.end_wait(session, Status::Interrupted, at).await;
+            if let Some(run) = self.runs.get_mut(&session) {
+                run.stopped = true;
             }
         }
         if let Some(h) = handle {
@@ -1334,7 +1042,6 @@ impl Runner {
             let samples = Report::Samples {
                 session,
                 window,
-                cut: false,
                 reply,
             };
             if stage.send(samples).await.is_ok() {
@@ -1409,34 +1116,19 @@ impl Runner {
         }
     }
 
-    /// The ways to `relays` now. The places in use are those of the relays with a session, a body request, a probe or a
-    /// turn of the sweep, and of those with bodies to ask while their socket is in its visit: a socket that is open for
-    /// a relay serves its bodies before another relay takes its place. Not in use is the socket of a relay whose work
-    /// ended: it closes when other work needs its place (`Table::history_pool`).
+    /// The ways to `relays` now. The places in use are those of the relays with a session, a probe or a request of a
+    /// refetch: a socket that is open for no work closes for the next dial.
     fn ways(&self, relays: impl IntoIterator<Item = RelayId>) -> Ways {
         let mut ways = Ways::new(self.history_pool());
-        let works: BTreeSet<RelayId> = self
-            .runs
-            .values()
-            .filter(|r| r.ended.is_none())
-            .map(|r| r.relay)
-            .chain(self.asked.keys().copied())
+        let works: BTreeSet<RelayId> = (self.runs.values().map(|r| r.relay))
+            .chain(self.refetch.asked.keys().copied())
             .chain(self.probing.iter().copied())
             .chain(self.coming.keys().copied())
-            .chain(self.sweep.serves.keys().copied())
             .collect();
         for relay in works {
             if let Some((reach, host)) = self.reach(relay) {
                 ways.works(relay, reach, &host);
             }
-        }
-        for relay in self.fetch.queues() {
-            if let Some((Reach::Visit, host)) = self.reach(relay) {
-                ways.works(relay, Reach::Visit, &host);
-            }
-        }
-        for relay in self.running() {
-            ways.runs(relay);
         }
         for relay in relays {
             if let Some((reach, host)) = self.reach(relay) {
@@ -1639,32 +1331,6 @@ impl Runner {
         }
     }
 
-    /// Counts the `wanted` rows of each NIP-77 relay, and of each other one that had rows at the last count: the rows
-    /// of a relay with another class now, or with no actor, still take their part of the table. The first count is of
-    /// every relay of the registry; from then on only the stage adds rows, and the board counts them.
-    async fn count_wanted(
-        &mut self,
-        probes: &BTreeMap<RelayId, pg::Probed>,
-    ) -> Result<(), bigbrotr_store::Error> {
-        let nip77 = probes
-            .iter()
-            .filter(|(_, p)| p.probe.class == Some(Class::Nip77))
-            .map(|(r, _)| *r);
-        let mut relays: BTreeSet<RelayId> = nip77.collect();
-        self.parts.board.wanted_only(&relays);
-        relays.extend(self.parts.board.wanted_relays());
-        if !self.counted {
-            let all = self.parts.store.relays().await?;
-            relays.extend(all.iter().map(|r| r.id));
-        }
-        for relay in relays {
-            let rows = self.parts.store.wanted_count(relay).await?;
-            self.parts.board.wanted(relay, rows);
-        }
-        self.counted = true;
-        Ok(())
-    }
-
     /// One step of `plan::next` on the inputs of now, applied in order.
     async fn plan(
         &mut self,
@@ -1691,23 +1357,15 @@ impl Runner {
             self.audits = Some(self.audit_plan(plan, clock).await?);
         }
         let actors: Vec<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
-        let placed = |r: &RelayId| actors.contains(r) || self.ending.contains_key(r);
-        self.cuts.retain(|r, _| placed(r));
         let mut relays = Vec::new();
         // The relays that this step may give a session: none in its host pause, whose session would wait for a new
-        // connection, in the wait of the ladder, probed, or with a late request, behind which a session would wait. While
-        // the governor holds new NIP-77 sessions, the plan gives a NIP-77 relay only a walk that adds no `wanted` row
-        // (`Inputs::nip77`; docs/spec/flow.md#neg).
+        // connection, in the wait of the ladder, or probed.
         let mut asked = HashSet::new();
         let mut held_hosts = HashMap::new();
         if let Some(coverage) = &mut self.coverage {
             self.served = coverage.served(now);
         }
-        // Before the sweep of this step: the relays that found no place at the last one get theirs.
-        let mut ways = self.ways(actors.iter().copied());
-        ways.keep(self.sweep.lacks);
-        self.count_wanted(probes).await?;
-        let all = self.parts.board.wanted_all();
+        let ways = self.ways(actors.iter().copied());
         for relay in actors {
             let Some(p) = probes.get(&relay) else {
                 continue;
@@ -1724,7 +1382,6 @@ impl Runner {
                 held_hosts.insert(relay, u.host().to_owned());
             } else if can
                 && !(self.probing.contains(&relay)
-                    || self.asked.get(&relay).is_some_and(|a| a.late)
                     || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0)))
             {
                 asked.insert(relay);
@@ -1735,18 +1392,17 @@ impl Runner {
                 .as_ref()
                 .map(|c| c.of(relay, sent))
                 .unwrap_or_default();
-            let rows = self.parts.board.wanted_rows(relay);
+            let probed_at = p.probe.probed_at.map(unix_ms);
             relays.push(plan::Relay {
                 id: relay,
                 class,
                 top: of.top(),
                 served: self.served.get(&relay).copied().unwrap_or(0),
-                room: share::starts(self.setup.wanted, rows, all.saturating_sub(rows)),
                 depth_limit: p.depth_limit.and_then(|d| u64::try_from(d).ok()),
-                covered: of.covered,
+                covered: of.covered(probed_at),
                 revisited: of.revisited,
                 broad_filters: p.probe.broad_filters_refused == Some(true),
-                probed_at: p.probe.probed_at.map(unix_ms),
+                probed_at,
                 refused: of.refused,
                 recovered: of.recovered,
                 range: self.ranges.of(relay),
@@ -1764,7 +1420,6 @@ impl Runner {
                 .collect(),
             credit: self.parts.credit.get(),
             ways,
-            nip77: *self.parts.neg.borrow() == Neg::MayStart,
         };
         // One function says what is left, for the plan and for `relays.history_done` (docs/spec/collect.md#history-asks).
         let left: BTreeMap<RelayId, Window> = inputs
@@ -1844,6 +1499,10 @@ impl Runner {
                     let audits = of_relay.entry(relay).or_default();
                     audits.passed(Partition::of(bottom), started, clock);
                 }
+                for (relay, part, started) in store.audited_parts(from, &bottoms).await? {
+                    let audits = of_relay.entry(relay).or_default();
+                    audits.covered(part, started, clock);
+                }
                 of_relay
             }
         };
@@ -1874,6 +1533,7 @@ impl Runner {
                 window,
                 of,
                 revisit: None,
+                set: 0,
             };
             self.prepare(relay, coming, charge, most);
         } else {
@@ -1884,14 +1544,12 @@ impl Runner {
     }
 
     /// No other session of the method of `class` has its actor at work or its set in the making: of the revisits, or of
-    /// history without `revisit`. Such a one starts whatever memory the others hold, so neither the sessions that only
-    /// wait for their bodies, for days maybe, nor those of the other kind stop it for good.
+    /// history without `revisit`. Such a one starts whatever memory the others hold, so neither what the sessions left
+    /// that a pause stopped nor those of the other kind stop it for good.
     fn alone(&self, class: Class, revisit: bool) -> bool {
         let neg = class == Class::Nip77;
         let comes = |c: &Coming| c.revisit.is_some() == revisit && c.neg() == neg;
-        let works = |r: &Run| {
-            r.ended.is_none() && r.revisit.is_some() == revisit && (r.class == Class::Nip77) == neg
-        };
+        let works = |r: &Run| r.revisit.is_some() == revisit && (r.class == Class::Nip77) == neg;
         !self.coming.values().any(comes) && !self.runs.values().any(works)
     }
 
@@ -1905,7 +1563,13 @@ impl Runner {
         };
         let mut charge = account.charge(of);
         let most = match of {
-            Lists::Neg => charge.set_room(alone),
+            Lists::Neg => {
+                if !alone && !account.held() {
+                    let back = self.coming.values().map(|c| c.set).sum();
+                    self.parts.hub.make_room(relay, memory::LEAST, back);
+                }
+                charge.set_room(alone)
+            }
             Lists::Walks => charge.starts(memory::WALK, alone).then_some(0),
         };
         if most.is_none() && !self.lacks.contains(&class) {
@@ -1921,8 +1585,7 @@ impl Runner {
 
     /// Gives a session of `relay` on `window`, all or the newest part of `range`, to its actor, by the method of the
     /// first class; the second is that of the relay. `local` is the local set of a NIP-77 session, which `charge`
-    /// counts. `false`: the relay has no actor, or the cut sessions above the window were not read; a later step starts
-    /// it.
+    /// counts. `false`: the relay has no actor; a later step starts it.
     async fn launch(
         &mut self,
         relay: RelayId,
@@ -1935,32 +1598,17 @@ impl Runner {
         if let Some((set, _)) = &local {
             charge.set(memory::of_set(set.len()));
         }
-        let above = if local.is_some() {
-            match self.above(relay, window.t_to).await {
-                Ok(above) => Some(above),
-                Err(e) => {
-                    tracing::warn!(error = %e, relay_id = relay.0, "cut sessions not read; the session waits for the next step");
-                    return false;
-                }
-            }
-        } else {
-            None
-        };
         let session = self.parts.ids.next().await;
         let hub = &self.parts.hub;
-        hub.run(session, relay, above.map(|(sums, _)| sums));
-        let local = local.map(|(ids, asks)| {
-            let board = &self.parts.board;
-            let own = board.wanted_rows(relay);
-            let cap = share::cap(self.setup.wanted, board.wanted_all().saturating_sub(own));
-            LocalSet {
-                ids,
-                asks: Some(asks),
-                room: actor::Room {
-                    ids: cap.saturating_sub(own).min(hub.for_wanted(session)),
-                    first: above.and_then(|(_, first)| first),
-                },
-            }
+        hub.run(session);
+        // An audit goes on with nothing.
+        if class == Class::Nip77 && !revisit.as_ref().is_some_and(|r| r.audit) {
+            self.forget(hub.goes_on(relay, revisit.is_some(), session));
+        }
+        let local = local.map(|(ids, asks)| LocalSet {
+            ids,
+            asks: Some(asks),
+            room: hub.account().of_piece(),
         });
         let sent = read_actors(&self.parts.actors)
             .get(&relay)
@@ -1989,33 +1637,13 @@ impl Runner {
                 class,
                 of,
                 range,
-                came: 0,
-                ended: None,
-                waits_ms: 0,
-                charge,
+                _charge: charge,
                 own_close: false,
                 stopped: false,
-                delete: None,
                 revisit,
             },
         );
         true
-    }
-
-    /// What a NIP-77 session of `relay` whose window ends at `top` goes on from (`unserved::above`): the cut sessions of
-    /// the record, and those of this process that it does not hold yet.
-    async fn above(
-        &mut self,
-        relay: RelayId,
-        top: u64,
-    ) -> Result<(Sums, Option<u64>), bigbrotr_store::Error> {
-        let mut cuts = self.parts.store.cuts(relay, top).await?;
-        if let Some(mine) = self.cuts.get_mut(&relay) {
-            let holds = |s: &Cut, c: &Cut| s.window == c.window && s.ended_ms >= c.ended_ms;
-            mine.retain(|c| !cuts.iter().any(|s| holds(s, c)));
-            cuts.extend_from_slice(mine);
-        }
-        Ok(unserved::above(&cuts, top))
     }
 
     /// Starts the revisits that are due, then the audits, before the sessions of the plan: each takes its place in
@@ -2059,10 +1687,7 @@ impl Runner {
             .filter(|r| asked.contains(&r.id) && !runs.contains(&r.id))
             // The reference of its endpoint walks its history, and its recent window too.
             .filter(|r| r.walks_history)
-            .filter(|r| match r.class {
-                Class::Nip77 => inputs.nip77 && r.room,
-                Class::Paged | Class::Live => !r.broad_filters,
-            })
+            .filter(|r| r.class == Class::Nip77 || !r.broad_filters)
             // The next session of history goes up to the newest second: it is the first walk of the recent window.
             .filter(|r| {
                 let newest = plan::newest(r.class, clock);
@@ -2084,6 +1709,10 @@ impl Runner {
                 let recent = revisit::due(r.class, self.live_brings(r.id, r.class), last, clock);
                 if let Some(window) = recent {
                     return Some((r, window, false));
+                }
+                // Where its pass goes on depends on whether the rows of its last audit are read.
+                if self.closing.values().any(|c| c.end.relay == r.id) {
+                    return None;
                 }
                 let plan = audits.as_mut().filter(|_| r.class == Class::Nip77)?;
                 let is_pruned = |month: Partition| plan.pruned.contains(&month.value());
@@ -2145,6 +1774,7 @@ impl Runner {
                 window,
                 of: class,
                 revisit: Some(revisit),
+                set: 0,
             };
             self.prepare(r.id, coming, charge, most);
         }
@@ -2154,8 +1784,7 @@ impl Runner {
     /// The audits that have a place of the history pool, or wait for their local set with one.
     fn auditing(&self) -> usize {
         let coming = self.coming.values().filter_map(|c| c.revisit.as_ref());
-        let runs = self.runs.values().filter(|r| r.ended.is_none());
-        let of_runs = runs.filter_map(|r| r.revisit.as_ref());
+        let of_runs = self.runs.values().filter_map(|r| r.revisit.as_ref());
         coming.chain(of_runs).filter(|r| r.audit).count()
     }
 
@@ -2188,7 +1817,10 @@ impl Runner {
     /// Gets what `coming` needs before its session, on a task of its own: its local set of at most `most` ids
     /// (`newest_set`), or the `COUNT` of its relay. `charge` is what the session takes so far, and goes with what the task
     /// got.
-    fn prepare(&mut self, relay: RelayId, coming: Coming, charge: Charge, most: usize) {
+    fn prepare(&mut self, relay: RelayId, mut coming: Coming, charge: Charge, most: usize) {
+        if coming.neg() {
+            coming.set = charge.bytes().saturating_sub(memory::FIRST);
+        }
         self.coming.insert(relay, coming.clone());
         let tx = self.ready_tx.clone();
         let window = coming.window;
@@ -2258,6 +1890,7 @@ impl Runner {
             window,
             of,
             revisit,
+            ..
         } = coming;
         match (ready, revisit) {
             (Ready::Set(part, set, asks), revisit) if may => {
@@ -2382,7 +2015,6 @@ impl Runner {
     async fn toward(&mut self, t: Toward) {
         match t {
             Toward::Fetched {
-                session,
                 relay,
                 missed,
                 unsent,
@@ -2391,215 +2023,33 @@ impl Runner {
                 violation,
             } => {
                 if violation {
-                    self.violated(session, relay);
+                    self.violated(relay);
                 }
-                self.fetched(session, relay, &missed, &unsent, refused, budget)
-                    .await
+                // The connection of the relay did not bring the answer: neither a refusal nor credit 0 kept it back.
+                if !refused && !budget {
+                    self.reached(relay, unsent.is_empty());
+                }
+                let ended = self.refetch.came(relay, &missed, &unsent);
+                self.end_refetch(&ended).await;
             }
-            Toward::End(e) => {
-                self.ended(e).await;
-                // Its socket has no work now: the bodies that wait for a place get it before the next step of the plan.
-                self.pump();
-                self.drain().await;
-            }
+            Toward::End { end, unserved } => self.ended(end, unserved).await,
         }
     }
 
-    /// The actor ended a session. A NEG session that reconciled `ok` with wanted ids waits on them, and one that
-    /// failed a check on the delete of its void rows; every other session writes its final row now.
-    async fn ended(&mut self, e: SessionEnd) {
+    /// The actor ended a session: its final row goes now.
+    async fn ended(&mut self, e: SessionEnd, unserved: bool) {
         let own_fault = self.own_fault(e.relay);
         let Some(run) = self.runs.get_mut(&e.session) else {
             return;
         };
-        if e.status == Status::Interrupted && !run.stopped && !own_fault {
-            run.own_close = true;
+        let closed = e.status == Status::Interrupted && !unserved;
+        run.own_close = closed && !run.stopped && !own_fault;
+        if unserved {
+            let wait = u64::try_from(UNSERVED_WAIT.as_millis()).unwrap_or(u64::MAX);
+            let now = u64::try_from(unix_ms(self.now)).unwrap_or(0);
+            self.ladder.rest(run.relay, now.saturating_add(wait));
         }
-        if run.class == Class::Nip77 {
-            // The local set went with the reconciliation; the session can wait on its bodies for days.
-            run.charge.set(memory::FIRST);
-        }
-        let session = e.session;
-        let void = self.parts.hub.void_rows(session);
-        let ids = match e.status {
-            Status::Ok if void.is_none() => self.parts.hub.open_ids(session),
-            _ => Vec::new(),
-        };
-        if void.is_none() && ids.is_empty() {
-            self.finish(session, e).await;
-            return;
-        }
-        if run.stopped {
-            // Its wanted ids are asked of no relay now, and no delete starts for a relay that the registry can give
-            // an actor again: it covers nothing, and its rows stay.
-            let mut e = e;
-            e.status = Status::Interrupted;
-            self.finish(session, e).await;
-            return;
-        }
-        if let Some(rows) = void {
-            run.ended = Some(e);
-            self.unwant(session, rows);
-            return;
-        }
-        let relay = run.relay;
-        run.ended = Some(e);
-        run.waits_ms = now_ms();
-        let parts = &self.parts;
-        let wanted = match session_wanted(&parts.store, &parts.hub, &parts.map, relay, &ids).await {
-            Ok(w) => w,
-            Err(err) => {
-                tracing::warn!(error = %err, relay_id = relay.0, "wanted rows not read; the session ends interrupted");
-                self.end_wait(session, Status::Interrupted, now_ms()).await;
-                return;
-            }
-        };
-        self.fetch.add(session, relay, &wanted);
-    }
-
-    /// Starts the delete of the void rows `rows` of `session`, which waits with its end in hand: its final row goes
-    /// when they are gone (`deleted`). The delete has no session in its key: one that ran after a later session of the
-    /// relay kept a row would take that row. So the final row waits for it, and the relay, which the row frees, gets no
-    /// session before (`Store::unwant`, "The order of the caller"). On a task of its own: 1,000,000 rows take about
-    /// 1,000 s on the share of staging (docs/spec/flow.md#wanted-delete).
-    fn unwant(&mut self, session: SessionId, rows: Arc<[EventId]>) {
-        let Some(run) = self.runs.get_mut(&session) else {
-            return;
-        };
-        let (store, relay, done) = (
-            Arc::clone(&self.parts.store),
-            run.relay,
-            self.deleted_tx.clone(),
-        );
-        run.delete = Some(tokio::spawn(async move {
-            let failed = "void wanted rows not deleted; deleted again after the wait";
-            super::admit::retry(rows.len(), failed, || store.unwant(relay, &rows)).await;
-            // A runner that has ended reads nothing.
-            let _ = done.send(session);
-        }));
-    }
-
-    /// The relays whose actor runs a session or a probe. No body request goes to them, as it would wait behind that; the
-    /// bodies that only such a relay has are asked at its end, before the next step of the plan gives it a session.
-    fn running(&self) -> BTreeSet<RelayId> {
-        let runs = self.runs.values().filter(|r| r.ended.is_none());
-        let relays = runs.map(|r| r.relay);
-        relays.chain(self.probing.iter().copied()).collect()
-    }
-
-    /// The relays whose rows in the sweep wait for the end of a session or a probe. They take no turn from another relay,
-    /// and no rows of the next page: else 16 of them stop all others.
-    fn waiting(&self) -> BTreeSet<RelayId> {
-        let mut waiting = self.running();
-        // An open request of the relay runs before that session.
-        waiting.retain(|r| !self.asked.contains_key(r));
-        waiting
-    }
-
-    /// The body requests that the free connections take, the ids that failed and the sessions that wait on nothing.
-    /// A session that a request to its own relay ends `violation` has void rows, as one that failed a check: its
-    /// final row waits for their delete (docs/spec/collect.md#sessions, the status `violation`).
-    fn pump(&mut self) {
-        self.end_turns();
-        let mut ways = self.ways(self.fetch.relays());
-        let out = self.asked.values().filter(|a| !a.late).count();
-        let most = self.beside_late(FETCH_SLOTS.max(self.half_pool()));
-        let slots = most.saturating_sub(out);
-        let step = self.fetch.step(&self.served, &mut ways, slots);
-        // Fetch fails an id also when the store did not write its count. `fetched` gives the hub the failures that the
-        // store counted.
-        self.parts.hub.failed(&step.failed);
-        for req in step.requests {
-            if let Some(h) = read_actors(&self.parts.actors).get(&req.relay) {
-                h.fetch(req.ids.clone(), req.session);
-            }
-            let asked = Asked {
-                req,
-                seen: None,
-                late: false,
-            };
-            self.asked.insert(asked.req.relay, asked);
-        }
-        for (session, end) in step.ended {
-            self.fetch_ended(session, end);
-        }
-    }
-
-    /// `session` waits on no body any more, by `end`: `drain` writes its final row, or `deleted` once its void rows are
-    /// gone.
-    fn fetch_ended(&mut self, session: SessionId, end: fetch::End) {
-        let Some(run) = self.runs.get_mut(&session) else {
-            return;
-        };
-        let Some(e) = run.ended.as_mut() else {
-            return;
-        };
-        if end == fetch::End::Interrupted && !run.stopped {
-            self.parts.hub.narrow(run.relay, run.came);
-        }
-        e.status = match end {
-            fetch::End::Done => e.status,
-            fetch::End::Interrupted => Status::Interrupted,
-            fetch::End::NoCredit => Status::NoCredit,
-            fetch::End::Refused => Status::Refused,
-            fetch::End::Violation => Status::Violation,
-        };
-        let void = if end == fetch::End::Violation {
-            self.parts.hub.void(run.relay, session);
-            self.parts.hub.void_rows(session)
-        } else {
-            None
-        };
-        match void {
-            Some(rows) => self.unwant(session, rows),
-            None => self.ready.push(session),
-        }
-    }
-
-    /// Writes the final row of each session that `pump` found done, then tells the tally since when the oldest
-    /// session left waits on its wanted ids.
-    async fn drain(&mut self) {
-        for session in std::mem::take(&mut self.ready) {
-            if let Some(e) = self.runs.get_mut(&session).and_then(|r| r.ended.take()) {
-                self.finish(session, e).await;
-            }
-        }
-        let waits = self
-            .runs
-            .values()
-            .filter(|r| r.ended.is_some() && r.delete.is_none())
-            .map(|r| r.waits_ms)
-            .min();
-        self.parts.tally.wanted_since(waits);
-    }
-
-    /// The void rows of `session` are deleted: its final row goes, with the status of its failed check.
-    async fn deleted(&mut self, session: SessionId) {
-        if let Some(e) = self.runs.get_mut(&session).and_then(|r| r.ended.take()) {
-            self.finish(session, e).await;
-        }
-    }
-
-    /// Ends a session that waits on its wanted ids with `status` at `at_ms`: its open ids keep their rows. So does a
-    /// session that waits on the delete of its void rows: the delete stops first, as no statement of it may start
-    /// after the final row, and the rows that it left stay, as those of any session that ends `interrupted`. A
-    /// statement that the store had sent still ends; the relay has no actor then, and gets one at the earliest at the
-    /// next read of the registry.
-    async fn end_wait(&mut self, session: SessionId, status: Status, at_ms: i64) {
-        let Some(run) = self.runs.get_mut(&session) else {
-            return;
-        };
-        let Some(mut e) = run.ended.take() else {
-            return;
-        };
-        if let Some(delete) = run.delete.take() {
-            delete.abort();
-            // Until the task is gone: it sends no statement after this.
-            let _ = delete.await;
-        }
-        e.status = status;
-        e.ended_ms = e.ended_ms.max(at_ms.min(now_ms()));
-        self.finish(session, e).await;
+        self.finish(e.session, e).await;
     }
 
     /// The final row of a session, through the stage; then the ladder and the range of the relay get its end.
@@ -2607,21 +2057,6 @@ impl Runner {
         let Some(run) = self.runs.remove(&session) else {
             return;
         };
-        // Out of the hub first: no failure and no sighting reaches the Tally after its count.
-        let tally = self.parts.hub.tally(session).unwrap_or_default();
-        let (wants, tally_oldest) = (tally.wants(), tally.oldest());
-        if e.method == Method::Neg {
-            let end = tally.end(e.status, e.window, e.asked_from, &self.parts.unserved);
-            e.status = end.status;
-            e.window = end.window;
-            e.remote_ids = end.remote_ids;
-            e.missing = end.missing;
-            e.unserved = end.unserved;
-            e.found = e.found.saturating_add(run.came);
-            if wants {
-                e.ended_ms = e.ended_ms.max(now_ms());
-            }
-        }
         self.parts.hub.cut_unproved(&mut e);
         let audited = self.parts.hub.take_audited(session);
         let covered = !e.window.is_empty();
@@ -2643,17 +2078,9 @@ impl Runner {
                 started_ms: e.started_ms,
                 ended_ms: e.ended_ms,
                 bytes: e.bytes,
+                missing: e.missing,
             };
             self.sent.insert(session, sent);
-        }
-        if covered && e.method == Method::Neg && e.status == Status::NoCredit {
-            self.parts.hub.widen(run.relay, self.setup.wanted.per_relay);
-            self.cuts.entry(run.relay).or_default().push(Cut {
-                window: e.window,
-                missing: e.missing,
-                remote_ids: e.remote_ids,
-                ended_ms: e.ended_ms,
-            });
         }
         tracing::debug!(
             relay_id = run.relay.0,
@@ -2739,7 +2166,7 @@ impl Runner {
             self.failed.insert(run.relay, ended);
         }
         match audited.filter(|_| status == Status::Ok) {
-            Some(audited) => self.gone(session, e, run.range, (audited, tally_oldest)),
+            Some(audited) => self.gone(session, e, audited),
             None => self.close(session, e).await,
         }
         if let Some(Retry::Auth(next)) = retry {
@@ -2779,21 +2206,11 @@ impl Runner {
 
     /// The final row of the audit `session` waits for the read of what it proves gone, on a task of its own: the ids of a
     /// month can be many. The read waits until what came before the end is in the record: a version that the relay no
-    /// longer lists has its newer one among the events that this audit got. `asked`: its window. `came`: the oldest
-    /// `created_at` of the bodies that came for it.
-    fn gone(
-        &mut self,
-        session: SessionId,
-        end: SessionEnd,
-        asked: Window,
-        (mut audited, came): (Audited, Option<u64>),
-    ) {
+    /// longer lists has its newer one among the events that this audit got.
+    fn gone(&mut self, session: SessionId, end: SessionEnd, mut audited: Audited) {
         let (store, reads) = (Arc::clone(&self.parts.store), Arc::clone(&self.gone_reads));
         let (relay, access, ended_ms) = (end.relay, end.access, end.ended_ms);
         let (window, done) = (end.window, self.gone_tx.clone());
-        if let Some(came) = came {
-            audited.holds(came);
-        }
         if !self.parts.hub.checked(session) {
             audited.have = Vec::new();
         }
@@ -2818,18 +2235,12 @@ impl Runner {
             // A runner that has ended reads nothing.
             let _ = done.send((session, proved));
         });
-        let month = asked.t_from;
-        self.closing.insert(session, Closing { end, month, read });
+        self.closing.insert(session, Closing { end, read });
     }
 
     /// What the audit `session` proves is read, and its final row goes; `None`: it was not, and the session covers nothing.
     async fn proved(&mut self, session: SessionId, proved: Option<Proved>) {
-        let Some(Closing {
-            mut end,
-            month,
-            read,
-        }) = self.closing.remove(&session)
-        else {
+        let Some(Closing { mut end, read }) = self.closing.remove(&session) else {
             return;
         };
         match proved {
@@ -2841,12 +2252,12 @@ impl Runner {
             }),
             None => {
                 read.abort();
-                end.status = Status::Interrupted;
-                end.window.t_from = end.window.t_to;
                 let audits = self.audits.as_mut();
                 if let Some(audits) = audits.and_then(|p| p.of_relay.get_mut(&end.relay)) {
-                    audits.again(Partition::of(month), unix_s((self.setup.clock)()));
+                    audits.again(end.window, unix_s((self.setup.clock)()));
                 }
+                end.status = Status::Interrupted;
+                end.window.t_from = end.window.t_to;
             }
         }
         self.close(session, end).await;
@@ -2884,20 +2295,9 @@ impl Runner {
         i32::try_from(h).unwrap_or(0) - refusal::SPREAD_PERMILLE
     }
 
-    /// A body request of `session` to `relay` broke the 1% rule (docs/spec/collect.md#verification). The NEG session
-    /// of that relay ends `violation` once its other requests are back (`pump`, which deletes its `wanted` rows
-    /// first), and its end gives the relay its violation wait (`finish`). A request of the sweep, or of a session of
-    /// another relay, ends no session of this relay: the relay gets its violation wait here, as from a session
-    /// (docs/spec/collect.md#history-wait).
-    fn violated(&mut self, session: SessionId, relay: RelayId) {
-        if self
-            .runs
-            .get(&session)
-            .is_some_and(|run| run.relay == relay)
-        {
-            self.fetch.stop(session, fetch::End::Violation);
-            return;
-        }
+    /// A request of a refetch to `relay` broke the 1% rule (docs/spec/collect.md#verification): it is of no session of
+    /// the relay, so the relay gets its violation wait here, as from a session (docs/spec/collect.md#history-wait).
+    fn violated(&mut self, relay: RelayId) {
         let at_ms = u64::try_from(unix_ms(self.now)).unwrap_or(0);
         let spread = self.spread(relay, at_ms);
         self.ladder.end(
@@ -2913,557 +2313,65 @@ impl Runner {
         );
     }
 
-    /// The end of a body request: its counts go to `Fetch` and to the `wanted` rows. A request that credit 0 stopped
-    /// ends its session `no_credit`, and its relay failed nothing (docs/spec/collect.md#scheduler, "Budget";
-    /// docs/spec/collect.md#history-wait).
-    async fn fetched(
-        &mut self,
-        session: SessionId,
-        relay: RelayId,
-        missed: &[EventId],
-        unsent: &[EventId],
-        refused: bool,
-        budget: bool,
-    ) {
-        let Some(Asked { req, .. }) = self.asked.remove(&relay) else {
-            return;
-        };
-        // An id that came as a copy of a kind at `skip`, whose id the map holds now, is no failed attempt and is not
-        // asked again: for `Fetch` it came, and no body is stored (docs/spec/collect.md#skipped-id). Its
-        // copy came before this end, also before the refusal or the credit 0 that left ids unsent.
-        let (skipped, missed, unsent) = {
-            let map = super::admit::read_map(&self.parts.map);
-            let split = |ids: &[EventId]| -> (Vec<EventId>, Vec<EventId>) {
-                ids.iter().partition(|id| map.skipped(id))
-            };
-            let ((mut skipped, missed), (more, unsent)) = (split(missed), split(unsent));
-            skipped.extend(more);
-            (skipped, missed, unsent)
-        };
-        if !refused && !budget {
-            self.reached(relay, unsent.is_empty());
-        }
-        let not_come: HashSet<&EventId> = missed.iter().chain(&unsent).chain(&skipped).collect();
-        let came: Vec<&EventId> = req.ids.iter().filter(|id| !not_come.contains(id)).collect();
-        // Not those of a late request that another one brought first.
-        let first = came.iter().filter(|id| self.fetch.holds(id)).count();
-        let first = u64::try_from(first).unwrap_or(u64::MAX);
-        let why = match (refused, budget) {
-            (true, _) => fetch::End::Refused,
-            (false, true) => fetch::End::NoCredit,
-            (false, false) => fetch::End::Interrupted,
-        };
-        // The sessions that wait for a missed id, and whether their relay was asked for it: `report` can forget that.
-        let (asked, unasked): (Vec<_>, Vec<_>) = self
-            .parts
-            .hub
-            .holding(&missed)
-            .into_iter()
-            .partition(|(_, of, id)| *of == relay || self.fetch.asked(id, *of));
-        self.fetch.report(req.no, &missed, &unsent, why);
-        self.parts
-            .tally
-            .fetched(now_ms(), u64::try_from(came.len()).unwrap_or(u64::MAX));
-        let own_fault = self.own_fault(relay);
-        if let Some(run) = self.runs.get_mut(&session) {
-            run.came = run.came.saturating_add(first);
-            if !unsent.is_empty() && relay == run.relay && !refused && !budget && !own_fault {
-                run.own_close = true;
-            }
-        }
-        // An id of a late request that another request carries now: that one says whether it comes. A count here could
-        // be its third and delete the rows before its body comes.
-        let missed: Vec<EventId> = missed
-            .into_iter()
-            .filter(|id| !self.fetch.sent(id))
-            .collect();
-        if !missed.is_empty() {
-            let keep: Vec<(EventId, RelayId)> =
-                unasked.iter().map(|(_, of, id)| (*id, *of)).collect();
-            match self.parts.store.fetch_failed(&missed, &keep).await {
-                // Their third failure: each fails in the sessions of the relays that were asked for it, also in one
-                // whose actor still reconciles (docs/spec/collect.md#nip77, "Unserved ids").
-                Ok(gone) => {
-                    let gone: HashSet<EventId> = gone.into_iter().collect();
-                    let failed = asked.iter().filter(|(.., id)| gone.contains(id));
-                    let failed: Vec<_> = failed.map(|(session, _, id)| (*session, *id)).collect();
-                    self.parts.hub.failed(&failed);
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, ids = missed.len(), "failed fetches not counted in the wanted rows")
-                }
-            }
-        }
-        // A sweep session that a report stopped, with no other request open, leaves the fetch first: an id that the
-        // sweep gave it would wait for its end only. Only the end of a request of the sweep that went out whole reads
-        // pages. After any other end the sweep reads at the next plan step: the reports of NEG sessions never wait for
-        // its pages, and a request of its own that did not go out (credit 0, a host pause, a failed dial) fetched
-        // nothing and frees all rows of its session, so a read at each such end would walk the whole table at the
-        // speed of those ends.
-        self.pump();
-        if let Some(of) = self.sweep_of(req.session) {
-            self.sweep.sent |= req.ids.len() > unsent.len();
-            if unsent.is_empty() {
-                self.sweep(false).await;
-            } else {
-                // The rows of its session left the fetch: another pass finds them.
-                if self.sweep.serves.contains_key(&of) {
-                    self.sweep.again.insert(of);
-                }
-                if !budget {
-                    // The next request would not go out either.
-                    self.sweep.end_turn(relay);
-                }
-            }
-        }
-        self.pump();
-        self.drain().await;
-    }
-
-    /// The relay whose sweep session `session` is.
-    fn sweep_of(&self, session: SessionId) -> Option<RelayId> {
-        let mut sessions = self.sweep.sessions.iter();
-        sessions.find(|(_, s)| **s == session).map(|(r, _)| *r)
-    }
-
-    /// The most relays that the sweep serves at one time: with the late requests at most half of the history pool, so a
-    /// long sweep leaves the other half to the plan, the probes and the bodies of the NEG sessions.
-    fn sweep_most(&self) -> usize {
-        self.beside_late(self.half_pool())
-    }
-
-    /// The open rows of `relay` in the sweep.
-    fn swept(&self, relay: RelayId) -> usize {
-        let session = self.sweep.sessions.get(&relay);
-        session.map_or(0, |s| self.fetch.open(*s))
-    }
-
-    /// The relays with a NIP-77 session, also one that waits on its ids or, before its start, on its local set: it has
-    /// bodies to ask of its own, and a third failure in the sweep would take a row that the session then counts afresh.
-    fn busy(&self) -> HashSet<RelayId> {
-        let neg = self.runs.values().filter(|r| r.class == Class::Nip77);
-        let coming = self.coming.iter().filter(|(_, c)| c.neg());
-        neg.map(|r| r.relay)
-            .chain(coming.map(|(r, _)| *r))
-            .collect()
-    }
-
-    /// The turn of a relay in the sweep ends, and its place is free, when no pass has rows left for it and none of its
-    /// rows is open; after `Setup::visit`, whatever it has left, as no page says who waits while every turn is taken
-    /// and full; when a NIP-77 session of it starts; when its request is late; and when its next request would wait for
-    /// a connection or its host is paused. The rows that it leaves in no request go out of the fetch, so they hold no
-    /// room, and a later pass finds them. The time of a turn stands while its rows wait for the end of a session.
-    fn end_turns(&mut self) {
-        for relay in self.waiting() {
-            if let Some(start) = self.sweep.serves.get_mut(&relay) {
-                *start = self.now;
-            }
-        }
-        let sweep = &self.sweep;
-        let busy = self.busy();
-        let over = |(r, start): (&RelayId, &SystemTime)| {
-            let reads = sweep.again.contains(r) || (sweep.at.is_some() && sweep.reads.contains(r));
-            let paused = |u: RelayUrl| self.parts.table.paused(&u).is_some();
-            let long = self.now.duration_since(*start).unwrap_or_default() >= self.setup.visit;
-            let over = (!reads && self.swept(*r) == 0)
-                || long
-                || busy.contains(r)
-                || self.asked.get(r).is_some_and(|a| a.late)
-                || matches!(self.reach(*r), None | Some((Reach::Wait, _)))
-                || self.parts.board.url(*r).is_none_or(paused);
-            over.then_some(*r)
-        };
-        let over: Vec<RelayId> = sweep.serves.iter().filter_map(over).collect();
-        for relay in over {
-            self.sweep.end_turn(relay);
-        }
-        for (relay, session) in &self.sweep.sessions {
-            if !self.sweep.serves.contains_key(relay) {
-                self.fetch.give_back(*session);
-            }
-        }
-    }
-
-    /// The relays with a turn of the sweep that one more relay would wait for: not those whose rows wait (`waiting`).
-    fn serving(&self, waiting: &BTreeSet<RelayId>) -> usize {
-        let serves = self.sweep.serves.keys();
-        serves.filter(|r| !waiting.contains(r)).count()
-    }
-
-    /// The sweep of `wanted` (docs/spec/collect.md#sweep): pages, at most `SWEEP_READS`, while `sweep_page` reads one,
-    /// at a `step` of the plan or at the end of a request of the sweep. After a pass the next one begins at once for a
-    /// relay with a turn that has room again and rows left, and, once a call, for the relays that wait for their turn
-    /// when half of the turns are free: one slow relay does not hold them.
-    async fn sweep(&mut self, step: bool) {
-        self.end_turns();
-        let waiting = self.waiting();
-        let mut looks = self.sweep.later && self.serving(&waiting) <= self.sweep_most() / 2;
-        let mut lacks = None;
-        for _ in 0..SWEEP_READS {
-            let mut again = self.sweep.again.iter();
-            if self.sweep.at.is_none() && (looks || again.any(|r| self.hungry(*r, &waiting))) {
-                self.sweep.begin(looks);
-                looks = false;
-            }
-            let Some(n) = self.sweep_page(step, &waiting).await else {
-                break;
-            };
-            lacks = lacks.max(Some(n));
-        }
-        self.sweep.lacks = lacks.unwrap_or(self.sweep.lacks);
-        if !self.sweep.unread.is_empty() {
-            self.delete_unread();
-        }
-    }
-
-    /// Whether the sweep reads on for `relay`, which has a turn: it can be asked now and has room for two requests.
-    fn hungry(&self, relay: RelayId, waiting: &BTreeSet<RelayId>) -> bool {
-        !waiting.contains(&relay) && self.swept(relay) <= SWEEP_ROOM / 2
-    }
-
-    /// Deletes the rows of relays that collect does not read, which the pages of this step found: nobody asks their
-    /// bodies, and `wanted` at its bound holds the NIP-77 sessions of every other relay (docs/spec/flow.md#wanted-share).
-    /// No session that they came from covered its window, so a session of the relay, active again, names their ids
-    /// again. One delete at a time: the rows that a page finds meanwhile stay for the next pass.
-    fn delete_unread(&mut self) {
-        let unread = std::mem::take(&mut self.sweep.unread);
-        let store = Arc::clone(&self.parts.store);
-        self.sweep.deletes = unread.keys().copied().collect();
-        self.sweep.delete.spawn(async move {
-            for (relay, ids) in unread {
-                match store.unwant(relay, &ids).await {
-                    Ok(rows) => {
-                        tracing::info!(relay_id = relay.0, rows, "wanted rows of a relay not collected deleted");
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, relay_id = relay.0, "wanted rows of a relay not collected stay for the next pass");
-                    }
-                }
-            }
-        });
-    }
-
-    /// One page of the sweep, when a pass runs that reads on (`Sweep::reads`, `Sweep::looks`), the history credit is
-    /// above 0, the sweep has room, fewer than a page of bodies wait for PostgreSQL in the stage and no `wanted` key
-    /// waits in the writer; returns how many relays found no place in the pool for their turn, `None` when it read no
-    /// page. At credit 0 no request goes out (docs/spec/collect.md#scheduler, "Budget"), so the pass goes on at the
-    /// first plan step with credit, as the plan starts no session at 0.
-    ///
-    /// An id is left to a NIP-77 session that still compares its window and named it, as the end of that session judges
-    /// the claim before the relay gets a sighting (`spot::Claims::hold`); to a delete on the way (`Hub::leaving`); and
-    /// to a request that carries it or carries it soon (`Fetch::free`). The rows of any other id whose body the map
-    /// holds go with no request (`Hub::known`), and so do those that only relays announced which collect does not read
-    /// (`delete_unread`).
-    ///
-    /// Of the other ids, the relays whose turn comes join those that the sweep serves, while it has a turn and the pool
-    /// a place. Each id goes to the fetch under the sweep session of one of its relays that has a turn and room, the
-    /// one with the fewest open rows, so a relay that answers fast takes the ids that a slow one holds too. Every relay
-    /// of it that can be asked is a holder, so the fetch asks them in its usual order.
-    ///
-    /// A page ends before its last id, whose rows may go on in the next one; a short page ends the pass, and the next
-    /// one may rest first (`SWEEP_REST`).
-    async fn sweep_page(&mut self, step: bool, waiting: &BTreeSet<RelayId>) -> Option<usize> {
-        let after = self.sweep.at?;
-        if self.parts.credit.get() == 0 {
-            return None;
-        }
-        let mut open: BTreeMap<RelayId, usize> = BTreeMap::new();
-        for (relay, session) in &self.sweep.sessions {
-            open.insert(*relay, self.fetch.open(*session));
-        }
-        let mut all: usize = open.values().sum();
-        // The open rows of the relays whose rows wait.
-        let held: usize = waiting.iter().filter_map(|r| open.get(r)).sum();
-        let mut turns = self.sweep_most().saturating_sub(self.serving(waiting));
-        let reads = self.sweep.reads.iter().any(|r| self.hungry(*r, waiting))
-            || (turns > 0 && (step || self.sweep.looks));
-        if !reads || all >= SWEEP_ROWS {
-            return None;
-        }
-        // Before the waiting keys: the writer publishes them before the Ack that ends a delete on the way, so a key
-        // that a delete left waiting is in one of the two reads.
-        if !self.parts.hub.page(SWEEP_PAGE) {
-            return None;
-        }
-        let limit = u32::try_from(SWEEP_PAGE).unwrap_or(u32::MAX);
-        let page = if self.parts.keys.borrow().waiting > 0 {
-            None
-        } else {
-            let page = self.parts.store.wanted_after(after, limit).await;
-            page.inspect_err(|e| {
-                tracing::warn!(error = %e, "wanted not read; the sweep reads the page again");
-            })
-            .ok()
-        };
-        let Some(mut page) = page else {
-            // No page: the hub keeps no id for it.
-            self.parts.hub.leaving(&[]);
-            return None;
-        };
-        let read = page.len();
-        let ends = read < SWEEP_PAGE;
-        if ends {
-            self.sweep.at = None;
-        } else {
-            let last = page.last().map(|w| w.key.id);
-            let cut = page.partition_point(|w| Some(w.key.id) != last);
-            // A page of one id only (more relays than a page) is taken whole.
-            if cut > 0 {
-                page.truncate(cut);
-            }
-            self.sweep.at = page.last().map(|w| Some(w.key));
-        }
-        let mut asks = self.asks(&page);
-        let relays: BTreeSet<RelayId> = asks.iter().flat_map(|w| &w.holders).copied().collect();
-        let mut ways = self.ways(relays.iter().copied());
-        let askable = self.askable(relays, &ways);
-        let busy = self.busy();
-        // A relay whose socket is open first: its turn takes no new connection.
-        let turn = |r: &RelayId| !self.sweep.turns.contains(r) && !busy.contains(r);
-        let mut next: Vec<RelayId> = askable.iter().copied().filter(turn).collect();
-        next.sort_by_key(|r| (!ways.visits(*r), *r));
-        next.retain(|r| {
-            let gets = turns > 0 && ways.take(*r);
-            if gets {
-                turns -= 1;
-                let sweep = &mut self.sweep;
-                sweep.serves.insert(*r, self.now);
-                sweep.turns.insert(*r);
-                sweep.reads.insert(*r);
-                // The pages before this one can have rows of it.
-                if after.is_some() {
-                    sweep.again.insert(*r);
-                }
-            }
-            !gets
-        });
-        self.sweep.later |= !next.is_empty();
-        let lacks = next.iter().filter(|r| ways.can(**r)).count().min(turns);
-        let mut by_relay: BTreeMap<RelayId, Vec<Wanted>> = BTreeMap::new();
-        let mut given = 0usize;
-        for mut w in asks.drain(..) {
-            w.holders.retain(|r| askable.contains(r));
-            // The relays whose rows wait get no more once they have a page of them: their wait can be long.
-            let full = |r: &RelayId| held >= SWEEP_PAGE && waiting.contains(r);
-            let serves = |r: &RelayId| self.sweep.serves.contains_key(r) && !full(r);
-            let own: Vec<RelayId> = w.holders.iter().copied().filter(serves).collect();
-            let rows = |r: &RelayId| open.get(r).copied().unwrap_or(0);
-            let room = |r: &&RelayId| all < SWEEP_ROWS && rows(r) < SWEEP_ROOM;
-            let Some(relay) = own.iter().filter(room).min_by_key(|r| rows(r)).copied() else {
-                self.sweep.again.extend(own);
-                continue;
-            };
-            *open.entry(relay).or_default() += 1;
-            all += 1;
-            given += 1;
-            by_relay.entry(relay).or_default().push(w);
-        }
-        tracing::debug!(rows = read, given, "sweep page");
-        self.sweep.gave |= given > 0;
-        if ends {
-            self.sweep.rest = Some(self.now + SWEEP_REST);
-        }
-        for (relay, wanted) in by_relay {
-            let session = match self.sweep.sessions.get(&relay) {
-                Some(s) => *s,
-                None => {
-                    let s = self.parts.ids.next().await;
-                    self.parts.hub.sweep(s);
-                    self.sweep.sessions.insert(relay, s);
-                    s
-                }
-            };
-            self.fetch.sweep(session, relay, &wanted);
-        }
-        Some(lacks)
-    }
-
-    /// Those of `relays` that can get a body request now.
-    fn askable(&self, relays: BTreeSet<RelayId>, ways: &Ways) -> BTreeSet<RelayId> {
-        let askable = |relay: &RelayId| {
-            let url = self.parts.board.url(*relay);
-            let late = self.asked.get(relay).is_some_and(|a| a.late);
-            !late && ways.can(*relay) && url.is_some_and(|u| self.parts.table.paused(&u).is_none())
-        };
-        relays.into_iter().filter(askable).collect()
-    }
-
-    /// The ids that a refetch wrote into `wanted` (docs/spec/collect.md#refetch), at each plan step with credit: at
-    /// most one request of them a relay, and only on the turns that the sweep leaves and at relays with no other work,
-    /// so no NIP-77 id waits for them. The store holds these ids, so what the map knows says nothing here: the stage
-    /// reads the level of each body (`Hub::refetch`). An id none of whose relays could be asked for `REFETCH_WAIT`
-    /// of the time with credit loses its rows, or a relay that never comes back would hold the job for ever.
+    /// The bodies of a refetch at a plan step (`refetch::Refetch`): the rows that are done go, then the ids of the
+    /// others are asked at the relays that can get work. A request goes behind the session of its relay, if one runs.
     async fn refetch(&mut self) {
         let credit = self.parts.credit.get() > 0;
-        let clock = self.sweep.credited(self.now, credit);
+        self.refetch.credited(self.now, credit);
+        let stored = self.parts.hub.take_stored();
+        self.end_refetch(&stored).await;
+        match self.parts.store.refetch_rows().await {
+            Ok(rows) => self.refetch.rows(rows),
+            Err(e) => {
+                tracing::warn!(error = %e, "rows of a refetch not read; read again at the next step");
+                return;
+            }
+        }
+        let by_relay = self.refetch.by_relay();
+        let mut ways = self.ways(by_relay.keys().copied());
+        self.parts.board.refetches(by_relay);
         if !credit {
             return;
         }
-        if self.parts.keys.borrow().waiting > 0 || !self.parts.hub.page(SWEEP_PAGE) {
-            return;
-        }
-        let rows = match self.parts.store.refetch_rows().await {
-            Ok(rows) => rows,
-            Err(e) => {
-                tracing::warn!(error = %e, "wanted rows of a refetch not read; read again at the next step");
-                self.parts.hub.leaving(&[]);
-                return;
-            }
+        let can = ways.clone();
+        let can = |relay: RelayId| {
+            let url = self.parts.board.url(relay);
+            can.can(relay) && url.is_some_and(|u| self.parts.table.paused(&u).is_none())
         };
-        let same = |a: &wanted::Wanted, b: &wanted::Wanted| a.key.id == b.key.id;
-        let ids: Vec<EventId> = rows.chunk_by(same).map(|w| EventId(w[0].key.id)).collect();
-        // Also with no row: the hub keeps no id for the page any more.
-        let leaving = self.parts.hub.leaving(&ids);
-        let relay = |w: &wanted::Wanted| u32::try_from(w.key.relay).ok().map(RelayId);
-        let relays: BTreeSet<RelayId> = rows.iter().filter_map(relay).collect();
-        let mut ways = self.ways(relays.iter().copied());
-        let askable = self.askable(relays, &ways);
-        let mut works = self.busy();
-        works.extend(self.running());
-        works.extend(self.sweep.serves.keys());
-        let mut open: BTreeMap<RelayId, usize> = BTreeMap::new();
-        for (relay, session) in &self.sweep.refetches {
-            let n = self.fetch.open(*session);
-            if n > 0 {
-                open.insert(*relay, n);
-            }
-        }
-        let used = self.sweep.serves.len() + open.len();
-        let mut turns = self.sweep_most().saturating_sub(used);
-        let mut by_relay: BTreeMap<RelayId, Vec<Wanted>> = BTreeMap::new();
-        let mut unasked = HashMap::new();
-        let mut lost = Vec::new();
-        for (id, rows) in ids.into_iter().zip(rows.chunk_by(same)) {
-            if leaving.contains(&id) || self.fetch.holds(&id) {
-                continue;
-            }
-            let holders: Vec<RelayId> = rows
-                .iter()
-                .filter_map(relay)
-                .filter(|r| askable.contains(r))
-                .collect();
-            if holders.is_empty() {
-                let since = *self.sweep.unasked.get(&id).unwrap_or(&clock);
-                if clock.saturating_sub(since) >= REFETCH_WAIT {
-                    lost.push(id);
-                } else {
-                    unasked.insert(id, since);
-                }
-                continue;
-            }
-            let has = |r: &&RelayId| open.get(r).is_some_and(|n| *n < fetch::IDS_PER_REQUEST);
-            let relay = match holders.iter().filter(has).min_by_key(|r| open.get(r)) {
-                Some(relay) => *relay,
-                None => {
-                    let takes = |r: &&RelayId| {
-                        turns > 0 && !open.contains_key(r) && !works.contains(r) && ways.take(**r)
-                    };
-                    let Some(relay) = holders.iter().find(takes) else {
-                        continue;
-                    };
-                    turns -= 1;
-                    *relay
-                }
-            };
-            *open.entry(relay).or_default() += 1;
-            let attempts = rows.iter().map(|w| w.attempts).max().unwrap_or(0);
-            by_relay.entry(relay).or_default().push(Wanted {
-                id,
-                holders,
-                attempts: u8::try_from(attempts.max(0)).unwrap_or(fetch::ATTEMPTS),
-            });
-        }
-        self.sweep.unasked = unasked;
-        for (relay, wanted) in by_relay {
-            let session = match self.sweep.refetches.get(&relay) {
+        let step = self.refetch.step(can, |relay| ways.take(relay));
+        for (relay, ids) in step.requests {
+            let session = match self.refetch.sessions.get(&relay) {
                 Some(s) => *s,
                 None => {
                     let s = self.parts.ids.next().await;
                     self.parts.hub.refetch(s);
-                    self.sweep.refetches.insert(relay, s);
+                    self.refetch.sessions.insert(relay, s);
                     s
                 }
             };
-            self.fetch.refetch(session, relay, &wanted);
-        }
-        if !lost.is_empty() {
-            match self.parts.store.drop_refetch(&lost).await {
-                Ok(rows) => {
-                    tracing::info!(
-                        ids = lost.len(),
-                        rows,
-                        "no relay to ask for these ids of a refetch"
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "wanted rows of a refetch stay for the next step")
-                }
+            self.refetch.asked.insert(relay, ids.clone());
+            match read_actors(&self.parts.actors).get(&relay) {
+                Some(h) => h.fetch(ids, session),
+                None => self.refetch.stop_relay(relay),
             }
+        }
+        if !step.lost.is_empty() {
+            tracing::info!(
+                ids = step.lost.len(),
+                "no relay to ask for these ids of a refetch"
+            );
+            self.end_refetch(&step.lost).await;
         }
     }
 
-    /// The ids of `page` whose bodies the sweep can ask, each with every relay that has a row of it. The rows of the
-    /// others stay or go as `sweep_page` says.
-    fn asks(&mut self, page: &[wanted::Wanted]) -> Vec<Wanted> {
-        let mut ids: Vec<EventId> = page.iter().map(|w| EventId(w.key.id)).collect();
-        ids.dedup();
-        // The map first: a body that a fetch brought is marked before the map holds it (`Stage::mark_fetched`), so one
-        // that comes between the two reads is not taken as left over.
-        let here: HashSet<EventId> = {
-            let map = super::admit::read_map(&self.parts.map);
-            let here = |id: &&EventId| map.known_id(id).is_some() || map.skipped(id);
-            ids.iter().filter(here).copied().collect()
-        };
-        let leaving = self.parts.hub.leaving(&ids);
-        // The sessions that compare their window, by relay.
-        let compares: Vec<(SessionId, RelayId)> = self
-            .runs
-            .iter()
-            .filter(|(_, r)| r.class == Class::Nip77 && r.ended.is_none())
-            .map(|(session, r)| (*session, r.relay))
-            .collect();
-        let deleting = self.sweep.deleting();
-        let (mut asks, mut known) = (Vec::new(), Vec::new());
-        for rows in page.chunk_by(|a, b| a.key.id == b.key.id) {
-            let id = EventId(rows[0].key.id);
-            if leaving.contains(&id) {
-                continue;
-            }
-            let relays = rows.iter().filter_map(|w| u32::try_from(w.key.relay).ok());
-            let holders: Vec<RelayId> = relays.map(RelayId).collect();
-            let claims = |(s, r): &(SessionId, RelayId)| {
-                holders.contains(r) && self.parts.hub.open_in(*s, &id)
-            };
-            if compares.iter().any(claims) {
-                continue;
-            }
-            if here.contains(&id) {
-                known.push(id);
-                continue;
-            }
-            let collected = self.collected.as_ref();
-            if collected.is_some_and(|c| !holders.iter().any(|r| c.contains(r))) {
-                self.sweep.left = true;
-                if !deleting {
-                    for relay in holders {
-                        self.sweep.unread.entry(relay).or_default().push(id);
-                    }
-                }
-                continue;
-            }
-            if self.fetch.free(&id, SWEEP_ROOM) {
-                let attempts = rows.iter().map(|w| w.attempts).max().unwrap_or(0);
-                asks.push(Wanted {
-                    id,
-                    holders,
-                    attempts: u8::try_from(attempts.max(0)).unwrap_or(fetch::ATTEMPTS),
-                });
-            }
+    /// The rows of `ids` in `refetch` go. A row that stays is asked again: a later step finds it.
+    async fn end_refetch(&mut self, ids: &[EventId]) {
+        if ids.is_empty() {
+            return;
         }
-        if !known.is_empty() {
-            self.parts.hub.known(known, now_ms());
+        if let Err(e) = self.parts.store.end_refetch(ids).await {
+            tracing::warn!(error = %e, ids = ids.len(), "rows of a refetch not deleted; asked again");
         }
-        asks
     }
 }
 
@@ -3666,11 +2574,10 @@ impl Checker {
         if window.is_empty() {
             return Ok((known, Vec::new()));
         }
-        let claimed = |id: &EventId| self.hub.open_in(check.session, id);
         let stretch = (&check.stretch, window);
         let elsewhere = self
             .pools
-            .sample(check.relay, stretch, claimed, (seed, now_ms()))
+            .sample(check.relay, stretch, (seed, now_ms()))
             .await?;
         Ok((known, elsewhere))
     }
@@ -3758,63 +2665,6 @@ async fn newest_set(
     } else {
         dedupe::stored_ids(store, range, kinds, most).await
     }
-}
-
-/// The attempts of the `wanted` rows of `ids` and `relay`, by id: the rows of the ids of one NEG session only, never
-/// every row of the relay, which can be 1,000,000 (docs/spec/collect.md#nip77; the memory kill of #1781).
-async fn session_rows(
-    store: &Store,
-    relay: RelayId,
-    ids: &[EventId],
-) -> Result<HashMap<EventId, i16>, bigbrotr_store::Error> {
-    Ok(store
-        .wanted(relay, ids)
-        .await?
-        .into_iter()
-        .map(|w| (EventId(w.key.id), w.attempts))
-        .collect())
-}
-
-/// The wanted ids `ids` of a NEG session of `relay` at its end, with the attempts of their rows (`session_rows`) and
-/// the relays that want each.
-async fn session_wanted(
-    store: &Store,
-    hub: &Hub,
-    map: &SharedMap,
-    relay: RelayId,
-    ids: &[EventId],
-) -> Result<Vec<Wanted>, bigbrotr_store::Error> {
-    let attempts = session_rows(store, relay, ids).await?;
-    let mut holders: HashMap<EventId, Vec<RelayId>> = HashMap::new();
-    for (id, r) in store.announcers(ids).await? {
-        holders.entry(id).or_default().push(r);
-    }
-    let mut seen = HashSet::new();
-    // Before the map: a body whose known read is out is in no map yet, and leaves this set only once the map has it.
-    let leaving = hub.leaving(ids);
-    let map = super::admit::read_map(map);
-    Ok(ids
-        .iter()
-        .filter(|id| seen.insert(**id) && !leaving.contains(id))
-        .filter_map(|id| {
-            // Its body came since: nothing to fetch. Its row goes with its sighting, which can still wait for the
-            // samples of the session (`spot::Claims::hold`), so the row can still be there. So does a copy of a kind
-            // at `skip` with its id: present, as at the need split (docs/spec/collect.md#skipped-id).
-            if map.known_id(id).is_some() || map.skipped(id) {
-                return None;
-            }
-            let attempts = match attempts.get(id) {
-                Some(&a) => u8::try_from(a).unwrap_or(fetch::ATTEMPTS),
-                // A failure deleted its row, and the id did not fail here: this relay is asked once.
-                None => fetch::ATTEMPTS,
-            };
-            Some(Wanted {
-                id: *id,
-                holders: holders.remove(id).unwrap_or_default(),
-                attempts,
-            })
-        })
-        .collect())
 }
 
 /// How step 4 of a probe went, when it asked an id: a relay that serves one after an empty broad answer fails it.

@@ -1773,7 +1773,7 @@ mod writer {
     // Property: the window of a final row is what the session covers: for every method and every one of the eleven
     // statuses, with `missing` 0, 1, 3 and 10, a refusal, a violation, an inconsistency, and a `neg` session that is
     // neither `ok` nor `no_credit` write `t_from = t_to`; an open row and every other final row keep the window, so an
-    // `ok` `neg` row and one that the room of `wanted` cut (`no_credit`) keep it with any `missing`. The relay of these rows has no row in the record before them. Source of truth: the
+    // `ok` `neg` row and one that was cut (`no_credit`) keep it with any `missing`. The relay of these rows has no row in the record before them. Source of truth: the
     // "Covers" column of the status tables of data.md#sessions and collect.md#sessions with the rule of a `neg` session,
     // written out here as `KEPT`, and the rows read by SQL.
     #[tokio::test]

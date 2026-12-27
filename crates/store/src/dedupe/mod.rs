@@ -199,7 +199,7 @@ impl Recent {
     }
 
     /// The NIP-77 need split: a need id that is skipped is present, so it gets no `neg` sighting (it is no `KnownId`)
-    /// and no wanted row.
+    /// and waits for no body.
     pub fn skipped(&self, id: &EventId) -> bool {
         self.get(id).is_some_and(|e| e.skipped)
     }

@@ -9,7 +9,7 @@ use bigbrotr_core::doc::TransitionState;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Access, EventId, Kind, RelayId, Window};
 use bigbrotr_store::chain::Item;
-use bigbrotr_store::dedupe::{KnownId, first_held};
+use bigbrotr_store::dedupe::first_held;
 use bigbrotr_store::writer::{Retention, SessionRow, Transition};
 use bigbrotr_store::{Error, Store};
 
@@ -32,7 +32,7 @@ const OWN: usize = 10;
 /// What the relay of an audit holds in its window.
 #[derive(Debug, Default)]
 pub(super) struct Holds {
-    /// The oldest `created_at` of the ids that both sides have and of its need ids whose body is here.
+    /// The oldest `created_at` of the ids that both sides have and of its need ids whose body it knew or got.
     pub(super) oldest: Option<u64>,
     /// The same for each kind, of those need ids alone: the record has the others.
     of_kind: BTreeMap<Kind, u64>,
@@ -67,12 +67,11 @@ impl Audited {
         *oldest = created_at.min(*oldest);
     }
 
-    /// The relay holds the need id `known`.
-    pub(super) fn needs(&mut self, known: &KnownId) {
-        let at = known.created_at();
-        self.holds(at);
-        let oldest = self.held.of_kind.entry(known.kind()).or_insert(at);
-        *oldest = at.min(*oldest);
+    /// The relay holds a need id of this kind and `created_at`.
+    pub(super) fn needs(&mut self, kind: Kind, created_at: u64) {
+        self.holds(created_at);
+        let oldest = self.held.of_kind.entry(kind).or_insert(created_at);
+        *oldest = created_at.min(*oldest);
     }
 
     pub(super) fn have(&mut self, created_at: u64, id: EventId) {

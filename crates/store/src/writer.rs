@@ -68,8 +68,7 @@ use crate::pg::rows::{repeats, seen};
 use crate::{Error, ch_error, count, pg, pg_error};
 
 /// The bytes of `events` rows and the rows of one buffer at which the epochs of the two lanes are full together
-/// (docs/spec/flow.md#epoch): `Lane::full_at` gives each its part. As many `wanted` keys wait at most
-/// (docs/spec/flow.md#wanted-delete).
+/// (docs/spec/flow.md#epoch): `Lane::full_at` gives each its part.
 const EPOCH_BYTES: u64 = 128_000_000;
 const EPOCH_ROWS: u64 = 1_000_000;
 /// The time limit of the PostgreSQL transaction of an epoch follows its measured time (docs/spec/flow.md#commit-limit):
@@ -125,8 +124,6 @@ pub struct Epoch {
     sessions: Vec<SessionRecord>,
     /// The moves of the cursor of each relay in this epoch, merged.
     cursors: BTreeMap<RelayId, Move>,
-    /// Per relay, the ids of its `wanted` rows whose bodies arrived.
-    arrived: BTreeMap<RelayId, BTreeSet<EventId>>,
     /// The permits of the copies whose rows it holds (`keep`). They give their bytes back when the epoch is dropped:
     /// the chain drops it once its commit is acknowledged (docs/spec/flow.md#permits, item 2).
     permits: Vec<Permit>,
@@ -192,7 +189,6 @@ impl Epoch {
             finals: HashMap::new(),
             sessions: Vec::new(),
             cursors: BTreeMap::new(),
-            arrived: BTreeMap::new(),
             permits: Vec::new(),
             provenance,
             copies: 0,
@@ -476,11 +472,6 @@ impl Epoch {
             .map(|(table, session, _)| (table, session))
     }
 
-    /// The bodies of the `wanted` rows `(id, relay)` of `ids` arrived: the transaction of the epoch deletes the rows.
-    pub fn push_arrived(&mut self, relay: RelayId, ids: impl IntoIterator<Item = EventId>) {
-        self.arrived.entry(relay).or_default().extend(ids);
-    }
-
     /// A cursor move. Moves of one cursor in this epoch merge per column: the later `pos` change and the later
     /// `pinned` change win, and a `Change::Keep` changes nothing.
     pub fn push_cursor(&mut self, c: CursorMove) {
@@ -505,12 +496,9 @@ impl Epoch {
             || self.transitions.len() >= rows
     }
 
-    /// Nothing is in it: neither a row nor a cursor move nor a `wanted` row to delete nor a copy to count.
+    /// Nothing is in it: neither a row nor a cursor move nor a copy to count.
     pub(crate) fn is_empty(&self) -> bool {
-        self.rows(&Found::new()) == 0
-            && self.cursors.is_empty()
-            && self.arrived.is_empty()
-            && self.copies == 0
+        self.rows(&Found::new()) == 0 && self.cursors.is_empty() && self.copies == 0
     }
 
     /// The ids of its bodies.
@@ -707,10 +695,6 @@ impl Epoch {
     pub(crate) fn cursors(&self) -> &BTreeMap<RelayId, Move> {
         &self.cursors
     }
-
-    pub(crate) fn arrived(&self) -> &BTreeMap<RelayId, BTreeSet<EventId>> {
-        &self.arrived
-    }
 }
 
 /// The open row (`status = Open`, `ended_ms = 0`) or the final row of a session (docs/spec/data.md#sessions).
@@ -830,14 +814,6 @@ impl UnsureBodies {
     }
 }
 
-/// The `wanted` keys that wait in a writer for the next epoch transactions (docs/spec/flow.md#wanted-delete).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WantedKeys {
-    pub waiting: usize,
-    /// At most this many keys wait: an acknowledgement drops the newest keys past it, and their rows stay in `wanted`.
-    pub limit: usize,
-}
-
 /// The writer of one lane of collect, or of the census: a ClickHouse client and a PostgreSQL connection of its own.
 pub struct Writer {
     /// The lane of its epochs: their name in `open_epoch` and `batch`, their length and size, and their chain ids.
@@ -854,18 +830,10 @@ pub struct Writer {
     /// The epoch whose ClickHouse steps are acknowledged and whose transaction is not: its retry runs only the
     /// transaction. An epoch number names one epoch.
     written: Option<Written>,
-    /// The epoch and the PostgreSQL transaction id of the last epoch transaction this writer sent, and the `wanted`
-    /// keys it deleted. A retry asks PostgreSQL whether that transaction committed, so a lost answer is never taken for
-    /// the `batch` row of another writer with the same epoch number.
+    /// The epoch and the PostgreSQL transaction id of the last epoch transaction this writer sent. A
+    /// retry asks PostgreSQL whether that transaction committed, so a lost answer is never taken for the `batch` row of
+    /// another writer with the same epoch number.
     sent: Option<pg::Sent>,
-    /// The `wanted` keys of acknowledged epochs whose rows no epoch transaction has deleted yet, oldest first, at most
-    /// the limit of `waiting`: the next transactions delete them before their own (docs/spec/flow.md#wanted-delete).
-    wanted_left: Vec<pg::rows::wanted::Key>,
-    /// The number of keys of `wanted_left` and their limit, as `wanted_keys` gives them. The limit is the rows
-    /// of a full epoch of the lane but in a test (`with_wanted_limit`).
-    waiting: watch::Sender<WantedKeys>,
-    /// The last epoch that `commit` acknowledged: the same epoch sent again deletes no key and leaves the list as is.
-    acked: Option<u64>,
     /// The time of the last `COMMIT_WINDOW` epoch transactions, oldest first: until the answer, or the limit of one
     /// that did not answer in it. They give the limit of the next one (`commit_limit`).
     commits: VecDeque<Duration>,
@@ -1082,12 +1050,6 @@ impl Writer {
             hosts,
             written: None,
             sent: None,
-            wanted_left: Vec::new(),
-            waiting: watch::Sender::new(WantedKeys {
-                waiting: 0,
-                limit: lane.full_at().1,
-            }),
-            acked: None,
             commits: VecDeque::with_capacity(COMMIT_WINDOW),
             metrics: StoreMetrics::default(),
             unsure: UnsureBodies::default(),
@@ -1313,21 +1275,6 @@ impl Writer {
         &self.metrics
     }
 
-    /// The number of `wanted` keys that acknowledged epochs left to the next epoch transactions (`commit`), at each
-    /// acknowledgement that changes it, and their limit. Collect reads it beside the chain, as the governor reads
-    /// `chain_running`: the value of an acknowledged epoch is there before its `Ack` goes out on the channel of
-    /// `chain::run`. The sender ends with the writer, at the end of that run.
-    pub fn wanted_keys(&self) -> watch::Receiver<WantedKeys> {
-        self.waiting.subscribe()
-    }
-
-    /// The writer at which at most `keys` `wanted` keys wait: a test reaches the limit with a few keys.
-    #[cfg(feature = "testkit")]
-    pub fn with_wanted_limit(self, keys: usize) -> Writer {
-        self.waiting.send_modify(|w| w.limit = keys);
-        self
-    }
-
     /// The writer with `times` as the times of its last epoch transactions: a test starts at a limit that only slow
     /// commits give (`commit_limit`), without their wait.
     #[cfg(feature = "testkit")]
@@ -1454,8 +1401,6 @@ impl Writer {
         };
         let mut connection = self.pg.lock().await;
         let client = connection.client().await?;
-        let wanted = pg::wanted_keys(&self.wanted_left, epoch)?;
-        let clock = &*self.inputs.clock;
         let limit = commit_limit(&self.commits);
         let limit_shown = m
             .epoch_commit_limit_seconds
@@ -1470,13 +1415,11 @@ impl Writer {
                 limit,
                 pg::commit_epoch(
                     client,
-                    clock,
                     limit,
                     self.lane,
                     &ack,
                     epoch,
                     journal.as_ref(),
-                    &wanted,
                     &marks,
                     &repeated,
                     &added,
@@ -1494,33 +1437,9 @@ impl Writer {
             limit_shown.set(commit_limit(&self.commits).as_secs_f64());
         }
         match done {
-            Ok(Ok(deleted)) => {
+            Ok(Ok(())) => {
                 self.unsure = ack.unsure;
                 self.sighted.extend(added.relays);
-                // An epoch sent again after its ack: its keys left the list at that ack.
-                if self.acked != Some(epoch.number) {
-                    self.wanted_left = wanted;
-                    self.wanted_left.drain(..deleted);
-                    // At most as many keys wait as one buffer of an epoch holds: the newest past them are dropped,
-                    // and their rows stay in `wanted` (docs/spec/flow.md#wanted-delete).
-                    let limit = self.waiting.borrow().limit;
-                    let dropped = self.wanted_left.len().saturating_sub(limit);
-                    if dropped > 0 {
-                        tracing::warn!(
-                            dropped,
-                            "wanted keys past the limit dropped; their rows stay"
-                        );
-                    }
-                    self.wanted_left.truncate(limit);
-                    let waiting = self.wanted_left.len();
-                    // A reader wakes only for a new number.
-                    self.waiting.send_if_modified(|w| {
-                        let changed = w.waiting != waiting;
-                        w.waiting = waiting;
-                        changed
-                    });
-                }
-                self.acked = Some(epoch.number);
             }
             Ok(Err(e)) => {
                 // A failed transaction or a lost backend: the retry opens a new connection, and the close of this
@@ -2550,6 +2469,7 @@ impl SessionRecord {
             started_ms: self.started,
             ended_ms: self.ended,
             bytes: self.bytes,
+            missing: self.missing,
         }
         .closed()
     }

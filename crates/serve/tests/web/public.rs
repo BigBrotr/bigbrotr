@@ -83,6 +83,7 @@ async fn every_read_without_a_token() {
         "/v1/stats/relay-reach",
         "/v1/stats/selective-absence",
         "/v1/stats/spot-checks",
+        "/v1/stats/zaps",
     ]
     .map(str::to_owned)
     .to_vec();

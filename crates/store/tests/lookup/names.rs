@@ -11,6 +11,14 @@ use serde_json::{Value, json};
 use crate::fixture::{self, Ev, Rec, Sg, Ss, hex_of};
 use crate::world::{self, Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, discovered, registry, url};
 
+/// `session`, a NIP-77 one whose lists held `remote_ids` ids.
+fn listed(session: Ses, remote_ids: u64) -> Ses {
+    Ses {
+        remote_ids,
+        ..session
+    }
+}
+
 /// One row of numbers read as the administrator. A subquery is Nullable to the engine; a `NULL` would come back as
 /// 2^64 - 1, which is no count of the fixture.
 async fn numbers(db: &TempDb, select: &str) -> Vec<u64> {
@@ -137,8 +145,14 @@ async fn documents_with_vocabulary_names() {
         &[
             Ses::closed(10, 5, "live", NOW - 20 * HOUR, NOW - 10 * HOUR, 5),
             rejected,
-            Ses::closed(12, 5, "neg", NOW - 5 * HOUR, NOW - 4 * HOUR, 30),
-            Ses::closed(13, 5, "neg", NOW - 3 * DAY, NOW - 2 * DAY, 7),
+            listed(
+                Ses::closed(12, 5, "neg", NOW - 5 * HOUR, NOW - 4 * HOUR, 30),
+                300,
+            ),
+            listed(
+                Ses::closed(13, 5, "neg", NOW - 3 * DAY, NOW - 2 * DAY, 7),
+                70,
+            ),
             Ses::open(14, 5, "live", NOW - 2 * HOUR),
         ],
     )
@@ -178,11 +192,11 @@ async fn documents_with_vocabulary_names() {
         &["last", "total", "rejected", "announced", "all_announced"]
             .map(|part| {
                 let (value, filter) = match part {
-                    "last" => ("found", format!("method IN ('live', 'req') AND {day}")),
-                    "total" => ("found", "method IN ('live', 'req')".to_owned()),
+                    "last" => ("found", day.clone()),
+                    "total" => ("found", "1".to_owned()),
                     "rejected" => ("rejected['kind']", "1".to_owned()),
-                    "announced" => ("found", format!("method = 'neg' AND {day}")),
-                    _ => ("found", "method = 'neg'".to_owned()),
+                    "announced" => ("remote_ids", format!("method = 'neg' AND {day}")),
+                    _ => ("remote_ids", "method = 'neg'".to_owned()),
                 };
                 format!(
                     "(SELECT sum({value}) FROM sessions WHERE relay = 5 AND status != 'open' AND {filter})"
@@ -191,7 +205,7 @@ async fn documents_with_vocabulary_names() {
             .join(", "),
     )
     .await;
-    assert_eq!(sums, [5, 25, 3, 30, 37]);
+    assert_eq!(sums, [35, 62, 3, 300, 370]);
     let open = "(SELECT uniqExact(id) FROM sessions WHERE relay = 5 AND status = 'open')";
     let open = numbers(&db, open).await;
     assert_eq!(open, [1]);

@@ -867,8 +867,8 @@ fn row0_unserved_hostile() {
 }
 
 // Property: the `unserved` list of a `neg` session exempts only when the session covers its window: it ended `ok`, or
-// the room of `wanted` cut it (`no_credit`) after a stretch that it covers. One with any other status, or cut before
-// its first piece, exempts nothing. Source of truth: the session row planted by hand, read against
+// its visit ended (`no_credit`) after a stretch that it covers. One with any other status, or with no piece finished,
+// exempts nothing. Source of truth: the session row planted by hand, read against
 // docs/spec/data.md#sessions (the status table).
 #[test]
 fn row0_unserved_needs_an_ok_session() {
@@ -2995,7 +2995,7 @@ mod row0 {
         assert_eq!(case(2, &[&e[0], &e[1]], &[&e[1], &e[2]]), (1, 1));
         assert_eq!(case(150, &[], &[&e[3]]), (0, 3));
         assert_eq!(case(150, &[], &[]), (0, 4));
-        // A `neg` session cut by the room of `wanted` is judged over its stretch as an `ok` one is.
+        // A `neg` session whose visit ended first is judged over its stretch as an `ok` one is.
         for (missing, want) in [(2, (0, 2)), (1, (2, 0))] {
             let db = record();
             session(&db, 9, 1, "neg", (T, T + 10), missing, &[&e[0], &e[1]]);

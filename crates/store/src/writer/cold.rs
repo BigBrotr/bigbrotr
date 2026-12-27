@@ -2,13 +2,13 @@
 //! of a month before the previous one wait here, one buffer per month. At 8,192 rows or 300 s a buffer is due; an epoch
 //! takes at most `Lane::cold_parts` that are due, the one that waited longest first, and up to `Lane::early_parts` in
 //! all. While a relay has cold rows, its cursor holds `pinned`, the receive time of its oldest unwritten one; the final
-//! row of a session, with its change of the live `pos`, waits for the cold rows of its relay received before it ended,
-//! and the deletes of `wanted` rows for the cold rows of their relay sent before them (docs/spec/flow.md#cold-wait). A
-//! held row that changes the `pos` goes out only after every row of its relay held before it that changes it
+//! row of a session, with its change of the live `pos`, waits for the cold rows of its relay received before it ended
+//! (docs/spec/flow.md#cold-wait). A held row that changes the `pos` goes out only after every row of its relay held
+//! before it that changes it
 //! (docs/spec/flow.md#move-order).
 //!
 //! A sighting whose body is in the other lane and not acknowledged waits here too, by the same rules, whatever its
-//! month, and so do the deletes of the `wanted` rows of such a body (docs/spec/flow.md#lanes).
+//! month (docs/spec/flow.md#lanes).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
@@ -16,7 +16,7 @@ use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, EventId, RelayId, SessionId};
+use bigbrotr_core::{Access, RelayId, SessionId};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::watch;
 
@@ -98,14 +98,12 @@ pub struct Cold {
     total: u64,
     quota: u64,
     hold: bool,
-    /// Per relay, the final rows and the `wanted` deletes that wait for its cold rows, and the final rows after one of
-    /// them that change the `pos` as it does, in the order they came.
+    /// Per relay, the final rows that wait for its cold rows, and those after one of them that change the `pos` as it
+    /// does, in the order they came.
     held: HashMap<RelayId, VecDeque<Held>>,
     /// What came for each session whose final row has not come yet: it goes out with that row
     /// (docs/spec/flow.md#cold-wait).
     beside: HashMap<SessionId, Beside>,
-    /// The cold rows sent so far: the number of the next one.
-    sent: u64,
     /// The `pinned` time of each relay as the epochs sealed so far leave it: the value of the cursor rows once the
     /// epoch in flight is acknowledged.
     pinned: HashMap<RelayId, i64>,
@@ -136,8 +134,6 @@ struct Share {
     bytes: u64,
     /// The receive time of its oldest row.
     oldest_ms: i64,
-    /// The number of its first row (`Cold::sent`).
-    first: u64,
 }
 
 /// A sighting that waits for the acknowledgement of its body in the other lane. It counts as a cold row of its relay.
@@ -145,8 +141,6 @@ struct Waiting {
     row: SightingRow,
     /// The permit of its copy; none for a `neg` sighting.
     permit: Option<Permit>,
-    /// Its number (`Cold::sent`).
-    sent: u64,
 }
 
 /// The rows of a session that are written only with its final row.
@@ -158,17 +152,17 @@ struct Beside {
     retention: Vec<Retention>,
 }
 
-enum Held {
-    /// A final row, the change of its relay's live `pos` that rides with it, and the rows beside it.
-    Final(SessionRow, Change, Box<Beside>),
-    /// The `wanted` rows of these ids go, and the number of cold rows sent before.
-    Arrived(Vec<EventId>, u64),
+/// A final row that waits, the change of its relay's live `pos` that rides with it, and the rows beside it.
+struct Held {
+    row: SessionRow,
+    pos: Change,
+    beside: Beside,
 }
 
 impl Held {
     /// It changes the `pos` of its relay: each later row of the relay that does so waits behind it.
     fn moves(&self) -> bool {
-        matches!(self, Held::Final(_, pos, _) if *pos != Change::Keep)
+        self.pos != Change::Keep
     }
 }
 
@@ -238,7 +232,6 @@ impl Cold {
             hold: false,
             held: HashMap::new(),
             beside: HashMap::new(),
-            sent: 0,
             pinned: w.pinned.iter().copied().collect(),
             published: w.cold.clone(),
             gauge: w.metrics().cold_bytes.clone(),
@@ -324,12 +317,7 @@ impl Cold {
         self.published.send_modify(|c| {
             c.relays.insert(relay, of_relay);
         });
-        self.waiting.push(Waiting {
-            row,
-            permit,
-            sent: self.sent,
-        });
-        self.sent += 1;
+        self.waiting.push(Waiting { row, permit });
     }
 
     /// Moves into `open` the waiting sightings whose body the other lane has acknowledged. No second wait for a cold
@@ -352,21 +340,7 @@ impl Cold {
     /// and every sighting waits.
     pub(crate) fn only_waits(&self) -> bool {
         let waits = |w: &Waiting| self.bodies.elsewhere(self.lane, &w.row.id);
-        let deletes = || {
-            self.held
-                .values()
-                .flatten()
-                .any(|h| matches!(h, Held::Arrived(ids, _) if self.any_elsewhere(ids)))
-        };
-        self.buffers.is_empty()
-            && self.waiting.iter().all(waits)
-            && (!self.waiting.is_empty() || deletes())
-    }
-
-    /// The other lane has not acknowledged a body of `ids`.
-    fn any_elsewhere(&self, ids: &[EventId]) -> bool {
-        self.bodies
-            .any_elsewhere(self.lane, ids.iter().map(|id| &id.0))
+        self.buffers.is_empty() && !self.waiting.is_empty() && self.waiting.iter().all(waits)
     }
 
     /// A session row, and the change of its relay's live `pos` that goes into the same epoch. A final row waits while
@@ -383,10 +357,11 @@ impl Cold {
             && ((pos != Change::Keep && self.moves(s.relay))
                 || self.oldest(s.relay).is_some_and(|p| p <= s.ended_ms));
         if wait {
-            self.held
-                .entry(s.relay)
-                .or_default()
-                .push_back(Held::Final(s, pos, Box::new(beside)));
+            self.held.entry(s.relay).or_default().push_back(Held {
+                row: s,
+                pos,
+                beside,
+            });
         } else {
             push_final(open, s, pos, beside);
         }
@@ -412,22 +387,6 @@ impl Cold {
     pub fn retention(&mut self, r: Retention) {
         let beside = self.beside.entry(r.session).or_default();
         beside.retention.push(r);
-    }
-
-    /// The bodies of `wanted` rows of `relay` arrived: the deletes wait for every cold row of the relay sent before
-    /// them, and for each body of `ids` that the other lane has not acknowledged. The `neg` sighting that replaces a
-    /// `wanted` row may be one of those rows, or the `wanted` row is the only trace of the body, so a crash in between
-    /// would lose the announcement (docs/spec/collect.md#nip77).
-    pub fn arrived(&mut self, open: &mut Epoch, relay: RelayId, ids: Vec<EventId>) {
-        if self.relays.contains_key(&relay) || self.any_elsewhere(&ids) {
-            // Every cold row in a buffer now was sent before the deletes.
-            self.held
-                .entry(relay)
-                .or_default()
-                .push_back(Held::Arrived(ids, self.sent));
-        } else {
-            open.push_arrived(relay, ids);
-        }
     }
 
     /// Fills `open`, the epoch about to be sealed at `now_ms`: the waiting sightings whose body is stored now; every
@@ -478,30 +437,19 @@ impl Cold {
         }
         self.publish_all();
 
-        // The receive time of the oldest cold row of each relay, and the number of its first.
-        let pinned = self.least(|s| s.oldest_ms, |w| w.row.first_seen);
-        let first = self.least(|s| s.first, |w| w.sent);
-        let (bodies, lane) = (&self.bodies, self.lane);
+        // The receive time of the oldest cold row of each relay.
+        let pinned = self.oldest_of_each();
         self.held.retain(|relay, queue| {
             // A row that changes the `pos` stays: each later one that does so stays too.
             let mut moves = false;
             for next in std::mem::take(queue) {
                 let wait = (moves && next.moves())
-                    || match &next {
-                        Held::Final(s, ..) => pinned.get(relay).is_some_and(|&p| p <= s.ended_ms),
-                        Held::Arrived(ids, before) => {
-                            first.get(relay).is_some_and(|n| n < before)
-                                || bodies.any_elsewhere(lane, ids.iter().map(|id| &id.0))
-                        }
-                    };
+                    || pinned.get(relay).is_some_and(|&p| p <= next.row.ended_ms);
                 if wait {
                     moves |= next.moves();
                     queue.push_back(next);
-                    continue;
-                }
-                match next {
-                    Held::Final(s, pos, beside) => push_final(open, s, pos, *beside),
-                    Held::Arrived(ids, _) => open.push_arrived(*relay, ids),
+                } else {
+                    push_final(open, next.row, next.pos, next.beside);
                 }
             }
             !queue.is_empty()
@@ -597,11 +545,9 @@ impl Cold {
         let share = buffer.relays.entry(relay).or_insert(Share {
             bytes: 0,
             oldest_ms: recv_ms,
-            first: self.sent,
         });
         share.bytes += bytes;
         share.oldest_ms = share.oldest_ms.min(recv_ms);
-        self.sent += 1;
         *self.relays.entry(relay).or_default() += bytes;
         let fits = !self.hold && self.total.saturating_add(bytes) <= self.quota;
         if fits {
@@ -668,24 +614,17 @@ impl Cold {
         cold.chain(waiting.map(|w| w.row.first_seen)).min()
     }
 
-    /// The least `of` its shares over all buffers and `of_waiting` of its waiting sightings, for each relay that has a
-    /// cold row.
-    fn least<T: Ord + Copy>(
-        &self,
-        of: impl Fn(&Share) -> T,
-        of_waiting: impl Fn(&Waiting) -> T,
-    ) -> HashMap<RelayId, T> {
-        let cold = self
-            .buffers
-            .values()
-            .flat_map(|b| b.relays.iter().map(|(&relay, s)| (relay, of(s))));
+    /// The receive time of the oldest cold row of each relay that has one.
+    fn oldest_of_each(&self) -> HashMap<RelayId, i64> {
+        let shares = self.buffers.values().flat_map(|b| &b.relays);
+        let cold = shares.map(|(&relay, s)| (relay, s.oldest_ms));
         let waiting = self.waiting.iter();
-        let waiting = waiting.map(|w| (RelayId(w.row.relay), of_waiting(w)));
-        let mut out: HashMap<RelayId, T> = HashMap::new();
-        for (relay, v) in cold.chain(waiting) {
+        let waiting = waiting.map(|w| (RelayId(w.row.relay), w.row.first_seen));
+        let mut out: HashMap<RelayId, i64> = HashMap::new();
+        for (relay, at) in cold.chain(waiting) {
             out.entry(relay)
-                .and_modify(|n| *n = (*n).min(v))
-                .or_insert(v);
+                .and_modify(|t| *t = (*t).min(at))
+                .or_insert(at);
         }
         out
     }

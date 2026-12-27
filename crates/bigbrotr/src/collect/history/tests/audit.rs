@@ -527,6 +527,183 @@ async fn replaced_in_the_same_audit() {
     assert!(came > 0, "the audit got the newer version");
 }
 
+// Property: an audit that its visit ends is whole, and the next one goes on below it: the audits of a month lie end to end
+// down to its bottom, each `ok`, also over a restart in the middle, with `compared` the local ids in its own window; an id that the relay lost gets its
+// `gone` row from the audit whose window holds it, or is in the horizon of that audit when it is older than all that the
+// relay has there. The bodies that the audit itself got count as held: the relay gets 60 old events after history covered
+// the month, and nothing asks it for them before the audit. Hostile: a visit of 0, so each audit has one piece.
+// Oracles: the events that the relay holds and lost; `sessions FINAL`, `retention` and `transitions`, read with SQL of
+// these tests; docs/spec/collect.md#audit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_visit_leaves_the_rest_of_the_month() {
+    let db = TempDb::new().await;
+    let at = |halves: u64| shown_at(DEC_1 + 900 * halves);
+    let held: Vec<Event> = [80, 120].into_iter().map(at).collect();
+    let lost: Vec<Event> = [1, 41, 111].into_iter().map(at).collect();
+    let late: Vec<Event> = (1..=60)
+        .map(|n| at(2 * n + 1))
+        .filter(|e| lost.iter().all(|l| l.id != e.id))
+        .collect();
+    let net = replay(
+        held.clone(),
+        Vec::new(),
+        ReplayClass::Nip77(Nip77::default()),
+    )
+    .await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let known: Vec<(&Event, RelayId)> = held.iter().chain(&lost).map(|e| (e, r)).collect();
+    given(&db, &known).await;
+    let wiring = || Wiring {
+        visit: Duration::ZERO,
+        piece_first: 20,
+        ..on_the_plan()
+    };
+    let mut role = Role::start_with(&db, &relays, DEC_1, wiring()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    for e in &late {
+        net.publish(0, e.clone());
+    }
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    let first_step = role.steps();
+    role.stop().await;
+    let mut role = Role::start_with(
+        &db,
+        &relays,
+        DEC_1,
+        Wiring {
+            first_step,
+            ..wiring()
+        },
+    )
+    .await;
+    role.until("the audits of the month", || async {
+        audits(&db, r).await.iter().any(|a| a.covered.0 == DEC_1)
+    })
+    .await;
+    role.stop().await;
+
+    let mut audits = audits(&db, r).await;
+    // The stop can end one, which covers nothing.
+    audits.retain(|a| a.covered.0 < a.covered.1);
+    let bottom = audits.iter().position(|a| a.covered.0 == DEC_1).unwrap();
+    audits.truncate(bottom + 1);
+    assert!(audits.len() > 1, "{audits:?}");
+    let mut top = audits[0].covered.1;
+    let (mut gone, mut below) = (Vec::new(), Vec::new());
+    for a in &audits {
+        assert_eq!((a.status.as_str(), a.covered.1), ("ok", top), "{audits:?}");
+        top = a.covered.0;
+        let within = |events: &[&Event]| -> Vec<Event> {
+            let of = events
+                .iter()
+                .filter(|e| (a.covered.0..a.covered.1).contains(&e.created_at));
+            of.map(|e| (*e).clone()).collect()
+        };
+        let known: Vec<&Event> = held.iter().chain(&lost).collect();
+        assert_eq!(a.compared, u64::try_from(within(&known).len()).unwrap());
+        let holds = within(&held.iter().chain(&late).collect::<Vec<_>>());
+        let oldest = holds.iter().map(|e| e.created_at).min();
+        let t_min = oldest.unwrap_or(a.covered.1);
+        let (under, holes): (Vec<Event>, Vec<Event>) = (within(&lost.iter().collect::<Vec<_>>())
+            .into_iter())
+        .partition(|e| e.created_at < t_min);
+        if !under.is_empty() {
+            below.push((
+                a.covered.0,
+                t_min,
+                u64::try_from(under.len()).unwrap(),
+                a.id,
+            ));
+        }
+        gone.extend(holes.iter().map(|e| (hex::encode(e.id.0), a.id)));
+    }
+    gone.sort();
+    let of_these = |id: &u64| audits.iter().any(|a| a.id == *id);
+    let mut horizons = horizons(&db, r).await;
+    horizons.retain(|(.., id)| of_these(id));
+    let mut rows = transitions(&db, r, "gone").await;
+    rows.retain(|(_, id)| of_these(id));
+    assert_eq!((horizons, rows), (below, gone));
+}
+
+// Property: while the ids that an audit proves gone are read, its relay gets no other audit: with them read, the next one
+// goes on below it, and with a read that failed none starts, as its own part is asked again in an hour. So no part of a
+// month is left out of its pass or counts twice. The end of the audit is that of a visit that stopped a day above the
+// bottom of the month. Source of truth: docs/spec/collect.md#audit-schedule; the places of the reads, which this test
+// holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_audit_waits_for_the_rows_of_the_one_above() {
+    for fails in [false, true] {
+        let db = TempDb::new().await;
+        let net = replay(Vec::new(), Vec::new(), ReplayClass::Nip77(Nip77::default())).await;
+        let (mut runner, mut reports, relays) = asks::runner_alone(&db, &net, Some(DEC_1)).await;
+        let r = relays[0];
+        asks::write_class(&db, r, Class::Nip77).await;
+        asks::covered_by(
+            &db,
+            1,
+            r,
+            &[(DEC_1, START_S)],
+            (START_S, SessionMethod::Req),
+        )
+        .await;
+        runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+        runner.parts.credit.set(64 << 20);
+        let audits = |runner: &Runner| -> Vec<(SessionId, Window)> {
+            let audit = |r: &Run| r.revisit.as_ref().filter(|r| r.audit).map(|r| r.window);
+            let runs = runner.runs.iter();
+            runs.filter_map(|(id, r)| Some((*id, audit(r)?))).collect()
+        };
+        asks::whole_step(&mut runner).await;
+        let first = audits(&runner);
+        let [(session, asked)] = first[..] else {
+            panic!("one audit, got {first:?}")
+        };
+        assert_eq!(asked.t_from, DEC_1);
+        let mut end = loop {
+            if let Report::SessionEnd(e) = asks::next_report(&mut reports).await
+                && e.session == session
+            {
+                break e;
+            }
+        };
+        assert_eq!((end.status, end.window), (Status::Ok, asked));
+        end.window.t_from = DEC_1 + DAY_S;
+
+        let places = Arc::clone(&runner.gone_reads);
+        let held = places
+            .acquire_many(u32::try_from(GONE_READS).unwrap())
+            .await
+            .unwrap();
+        runner.parts.hub.audited(session, Audited::default());
+        runner.ended(end, false).await;
+        asks::whole_step(&mut runner).await;
+        assert_eq!(audits(&runner), [], "the rows are not read");
+
+        let next = if fails {
+            runner.proved(session, None).await;
+            None
+        } else {
+            drop(held);
+            let (of, proved) = runner.gone_rx.recv().await.unwrap();
+            assert!(of == session && proved.is_some());
+            runner.proved(of, proved).await;
+            Some(Window {
+                t_from: DEC_1,
+                t_to: DEC_1 + DAY_S,
+            })
+        };
+        asks::whole_step(&mut runner).await;
+        let got = audits(&runner).into_iter().map(|(_, w)| w);
+        assert_eq!(got.collect::<Vec<_>>(), Vec::from_iter(next));
+        for a in read_actors(&runner.parts.actors).values() {
+            a.stop(Stop::Removed);
+        }
+    }
+}
+
 // audit::failed_sessions_write_nothing. Property: an audit that does not end `ok` writes no `gone`, `back` or `retention`
 // row and has `compared` 0: `interrupted` (the socket closes at each `NEG-OPEN` for the month, not at one for the recent window: a relay with no
 // NIP-77 at all changes its class), `violation` (12 announced ids of the
@@ -638,7 +815,8 @@ async fn failed_sessions_write_nothing() {
             assert_eq!(ids, sorted(&[&lost, &hides]));
             assert_eq!(back.len(), 1);
         } else {
-            assert!(audits.iter().all(|a| a.status != "ok" && a.compared == 0));
+            let nothing = |a: &Audit| a.status != "ok" && a.compared == 0;
+            assert!(audits.iter().all(nothing), "{audits:?}");
             assert_eq!((gone.len(), back.len()), (1, 0), "{end}");
         }
         assert_eq!(horizons, [], "{end}");
