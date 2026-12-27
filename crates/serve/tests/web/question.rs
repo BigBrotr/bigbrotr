@@ -216,11 +216,8 @@ async fn a_question_keeps_its_form() {
             assert!(text.contains("cannot be read"), "{wrong}: {text}");
             let form = page.iter().find(|tag| tag.is("filters")).unwrap();
             assert!(form.get("open").is_some(), "{wrong}: {text}");
-            assert!(
-                page.iter()
-                    .all(|tag| tag.name != "b" || !tag.text.is_empty())
-            );
         }
+        assert!(!page.text().contains("x<b>"), "{wrong}");
     }
     let page = asked(addr, "/stats/events?since=2026-13&kinds=7", OPS).await;
     let page = tags(page.text());
@@ -254,5 +251,182 @@ async fn a_question_with_no_number_says_why() {
     assert!(
         page.iter().all(|tag| !tag.is("ans") && !tag.is("chart")),
         "{text}"
+    );
+}
+
+// Property (`web::a_question_ends_where_its_numbers_do`): the chart goes up to the last day of the numbers, of the request
+// or of `as_of`, and a day with no event says so, also when no day has one; a day of a month with low coverage has the
+// words beside its number; a coverage that is not known is no other coverage; and the statement of the page gives the
+// periods of the page alone. Source of truth: the rows written here, and docs/spec/web.md#stats-page.
+#[tokio::test]
+async fn a_question_ends_where_its_numbers_do() {
+    // 20,650 is 2026-07-16, 20,690 is 2026-08-25, 20,700 is 2026-09-04, 20,740 is 2026-10-14, 20,840 is 2027-01-22
+    let db = world_with(&[format!(
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) VALUES \
+         (20650, 1, 20700, 40, 1, 0), (20690, 1, 20700, 50, 1, 0), (20740, 1, {D}, 11, 70, 0), \
+         (20789, 9999, {D}, 4, 1, 0), (20790, 9999, {D}, 6, 1, 0), (20840, 1, {D}, 6, 1, 0)"
+    )])
+    .await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let read = async |query: &str| {
+        let answer = asked(addr, &format!("/stats/events?{query}"), OPS).await;
+        assert_eq!(answer.status, 200, "{query}: {}", answer.text());
+        let page = tags(answer.text());
+        (
+            words(within(&page, "main")),
+            rows(&page, "nums-over-time"),
+            page,
+        )
+    };
+    let (text, table, _) = read("since=2026-11-28&kinds=9999").await;
+    assert!(
+        text.contains(
+            "6 events of kind 9999 seen on 3 December 2026 (low coverage) 2 Dec: 4, low coverage"
+        ),
+        "{text}"
+    );
+    assert_eq!((table.len(), &*table[7][0]), (8, "2026-12-09"));
+    assert!(table[7][1].contains("no event seen"), "{table:?}");
+
+    let (text, table, _) = read("since=2026-12&kinds=12345").await;
+    assert!(
+        text.contains(
+            "No events of kind 12345 seen None has a date from 1 December 2026 to 9 December 2026."
+        ),
+        "{text}"
+    );
+    assert!(text.contains("no event seen"), "{text}");
+    assert_eq!(table.len(), 9);
+
+    let (text, _, _) = read("since=2027-01").await;
+    assert!(
+        text.contains("No events seen The numbers end on 9 December 2026."),
+        "{text}"
+    );
+
+    // the last 30 days up to that day, and not up to today
+    let (text, table, _) = read("as_of=2026-09-10").await;
+    assert!(
+        text.contains("as counted on 10 September 2026, not the newest numbers"),
+        "{text}"
+    );
+    assert!(text.contains("July: 40, coverage not known"), "{text}");
+    let ends = [&table[0], &table[table.len() - 1]].map(|row| row[0].as_str());
+    assert_eq!(ends, ["2026-08-25", "2026-09-10"]);
+    let (text, _, _) = read("since=2026-11-28&as_of=2026-12-09").await;
+    assert!(text.contains("as counted on 9 December 2026"), "{text}");
+    assert!(!text.contains("not the newest"), "{text}");
+
+    for (query, name, wanted) in [
+        (
+            "since=2026-10",
+            "day",
+            vec!["2026-10-14", "2026-11-28", "2026-12-02", "2026-12-03"],
+        ),
+        (
+            "since=2026-10-10&period=month",
+            "month",
+            vec!["2026-11-01", "2026-12-01"],
+        ),
+        (
+            "since=2026-10&until=2026-11-10&period=month",
+            "month",
+            vec!["2026-10-01", "2026-11-01"],
+        ),
+    ] {
+        let (_, table, page) = read(query).await;
+        let sql = within(&page, "cite").iter().find(|tag| tag.name == "pre");
+        let sql = sql
+            .unwrap()
+            .text
+            .replace("bb.", &format!("{}.bb_", db.name()));
+        let of = format!("SELECT groupArray((toString({name}), events)) FROM ({sql})");
+        let of: Vec<(String, u64)> = db.clickhouse().query(&of).fetch_one().await.unwrap();
+        let periods: Vec<&str> = of.iter().map(|(start, _)| start.as_str()).collect();
+        assert_eq!(periods, wanted, "{query}");
+        for (start, events) in &of {
+            let row = table.iter().find(|row| start.starts_with(&row[0])).unwrap();
+            assert_eq!(
+                row[1],
+                bigbrotr_core::doc::thousands(*events),
+                "{query} {start}"
+            );
+        }
+    }
+}
+
+// Property (`web::a_question_with_absurd_dates_is_one_page`): two events that are a century apart by their dates, or a
+// year of days, make no page over its budget, and what the chart has no room for is one link away. Source of truth: the
+// rows written here; 500 days or 120 months at most, and the 100 KB of docs/spec/web.md#speed, which one form of the
+// chart may pass by a quarter.
+#[tokio::test]
+async fn a_question_with_absurd_dates_is_one_page() {
+    let db = world_with(&[
+        format!(
+            "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) VALUES \
+             (0, 9999, {D}, 1, 1, 0), (20790, 9999, {D}, 2, 1, 0), (49710, 9999, {D}, 3, 1, 0)"
+        ),
+        format!(
+            "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+             SELECT 18600 + number, 1, {D}, 1500000 + number, 60, 0 FROM numbers(2196)"
+        ),
+    ])
+    .await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    for (query, most, early) in [
+        (
+            "since=1970-01&kinds=9999",
+            500,
+            "its last 500 days. Those before them, from 1 January 1970 on",
+        ),
+        (
+            "since=1970-01&until=2106-02-07&kinds=9999",
+            500,
+            "its last 500 days. Those before them, from 1 January 1970 on",
+        ),
+        (
+            "since=1970-01&period=month",
+            120,
+            "its last 120 months. Those before them, from January 1970 on",
+        ),
+        ("since=2025-12", 500, ""),
+        ("since=2020-12", 500, ""),
+    ] {
+        let page = asked(addr, &format!("/stats/events?{query}"), OPS).await;
+        assert_eq!(page.status, 200, "{query}");
+        let bytes = page.text().len();
+        let of = tags(page.text());
+        let periods = rows(&of, "nums-over-time").len();
+        assert!(periods <= most, "{query}: {periods}");
+        let text = words(within(&of, "over-time"));
+        assert!(text.contains(early), "{query}: {text}");
+        assert_eq!(text.contains("Those before them"), !early.is_empty());
+        assert!(bytes < 125_000, "{query}: {bytes}");
+    }
+    // back to the first event, one page after the other
+    let mut at = "/stats/events?since=1970-01&until=2106-02-07&kinds=9999".to_owned();
+    let mut ends = Vec::new();
+    loop {
+        let page = asked(addr, &at, OPS).await;
+        assert_eq!(page.status, 200, "{at}");
+        let of = tags(page.text());
+        ends.push(rows(&of, "nums-over-time").pop().unwrap());
+        let links = within(&of, "over-time")
+            .iter()
+            .filter(|tag| tag.name == "a");
+        let earlier = links.filter(|tag| tag.text.contains("Those before them"));
+        match earlier.last().and_then(|link| link.get("href")) {
+            Some(href) => at = href.replace("&amp;", "&"),
+            None => break,
+        }
+    }
+    let ends = ends.iter().map(|row| (&*row[0], &*row[1]));
+    assert_eq!(
+        ends.collect::<Vec<_>>(),
+        [
+            ("2106-02-07", "3"),
+            ("2026-12-03", "2"),
+            ("1970-01-01", "1")
+        ]
     );
 }

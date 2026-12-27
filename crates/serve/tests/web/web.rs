@@ -190,6 +190,10 @@ async fn recorded(written: &Written) -> Vec<(String, Answer)> {
         (format!("/events?search={encoded}"), 422),
         (format!("/events?relay={encoded}"), 400),
         (format!("/events/{encoded}"), 400),
+        (
+            format!("/stats/events?since={encoded}&kinds={encoded}&{encoded}=1"),
+            400,
+        ),
     ] {
         let answer = asked(addr, &target, OPS).await;
         assert_eq!(answer.status, status, "{target:.60}: {}", answer.text());

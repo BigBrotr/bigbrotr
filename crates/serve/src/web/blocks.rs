@@ -2,9 +2,11 @@
 //! `templates/blocks.html`.
 
 use askama::Template;
+use bigbrotr_query::ReadError;
 
 use super::fmt::{self, To};
 use super::html::Html;
+use crate::http::Problem;
 
 /// What a number is, in one or two short sentences, behind the "i" of a title (docs/spec/web.md#text). A popover of the
 /// browser: no script, and it opens with the keyboard and with a tap.
@@ -141,6 +143,21 @@ pub struct Notice {
     pub lines: Vec<Html>,
     pub adds: Vec<Add>,
     pub ways: Vec<String>,
+}
+
+/// In the place of a block whose read failed or was refused, so that the rest of the page answers: the words of the problem
+/// that a request for the document of the block would get.
+pub(super) fn failed(of: &str, e: &ReadError) -> Html {
+    let doc = Problem::of(e).doc("");
+    let mut lines = vec![Html::text(&fmt::visible(&doc.title))];
+    lines.extend(doc.fix.first().map(|fix| fmt::said(&fmt::visible(fix))));
+    Notice {
+        tone: Tone::Warning,
+        lead: format!("{of}: not read this time"),
+        lines,
+        ..Notice::default()
+    }
+    .into()
 }
 
 /// Where the numbers of a page come from: the views, "as of", and the same numbers as JSON and as SQL, where there are
