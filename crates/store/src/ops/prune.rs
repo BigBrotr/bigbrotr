@@ -1904,6 +1904,8 @@ pub(super) struct Run {
     pub(super) id: u64,
     at_ms: i64,
     pub(super) form: Form,
+    /// The tables of its row; none at the end of an action by author or id that found no event.
+    tables: Vec<&'static str>,
     pub(super) step: u8,
     rows: u64,
     updated_ms: i64,
@@ -1938,6 +1940,7 @@ impl Run {
                 Ok(Run {
                     id: r.id,
                     at_ms: r.at_ms,
+                    tables: form.tables(),
                     form,
                     step: r.step,
                     rows: r.rows,
@@ -1960,6 +1963,7 @@ impl Run {
         let mut run = Run {
             id: last + 1,
             at_ms: now,
+            tables: form.tables(),
             form,
             step: 0,
             rows: 0,
@@ -1984,7 +1988,7 @@ impl Run {
             .bind(self.at_ms)
             .bind(self.form.what())
             .bind(self.form.arg())
-            .bind(self.form.tables())
+            .bind(&self.tables)
             .bind(state)
             .bind(self.step)
             .bind(self.rows)
@@ -2046,6 +2050,11 @@ async fn steps(
     }
     if run.form.has_keys() {
         keys::forget(store, lock, run.id).await?;
+    }
+    // So that no table is rebuilt after an action that only keeps an author out. A run that a kill stopped after the
+    // delete of its keys has rows.
+    if matches!(run.form, Form::Keys(_)) && months.is_empty() && run.rows == 0 {
+        run.tables.clear();
     }
     run.log(store, lock, "done").await?;
     Ok(Some(rebuilds))

@@ -3415,8 +3415,8 @@ async fn doctor_clean(db: &TempDb) {
 // rows of those ids, and nothing else; a dry run gives the counts and changes nothing; each action is one `prune_log`
 // row `done` at step 3 with the rows it removed, no `prune_keys` row is left, every locator is queued for rebuild, the
 // touched partitions of `events`, `sightings` and `transitions` are marked for compaction, and `doctor` exits 0. An id
-// removed already, or never stored, removes nothing and writes no row; an author never stored has a row that removed
-// none, and one removed already no second row and the time of the first. Source of truth: docs/spec/config.md#prune (what
+// removed already, or never stored, removes nothing and writes no row; an author never stored has a row with no
+// table and no rows, and one removed already no second row and the time of the first. Source of truth: docs/spec/config.md#prune (what
 // each form deletes), docs/spec/data.md#prune (the steps, the marks, the rebuild of the locators), the fixture's events
 // and `record_rows` before the prunes, and the NIP-19 encodings of the `nostr` crate.
 #[tokio::test]
@@ -3570,7 +3570,13 @@ async fn author_and_id_exact() {
             rows("author", &format!("\"{}\"", hex::encode(a1.0))),
             rows("id", &format!("[\"{hex_id}\"]")),
             rows("id", &format!("[\"{nevent_hex}\"]")),
-            rows("author", &format!("\"{unknown}\"")),
+            (
+                "author".to_owned(),
+                format!("\"{unknown}\""),
+                String::new(),
+                "done".to_owned(),
+                3,
+            ),
         ]
     );
     assert_eq!(
