@@ -134,6 +134,8 @@ pub struct Net<R> {
     gap: Duration,
     /// The same before a `GET` or a handshake: `HOST_GAP`, but in a check by hand (`Net::by_hand`).
     get_gap: Duration,
+    /// The relay whose row counts a check by hand: a person asked for it, so it is checked in any state, also `blocked`.
+    asked_for: Option<RelayId>,
     pub(crate) parts: Parts,
     /// collect runs beside the census: a dial leaves the live sockets of the relays their part.
     pub(crate) beside_live: bool,
@@ -257,6 +259,7 @@ impl<R> Net<R> {
             ranks: None,
             gap: CLI_GAP,
             get_gap: HOST_GAP,
+            asked_for: None,
             parts: Parts::new(pace::HOST_CONNS.size.try_into().unwrap_or(u32::MAX)),
             beside_live: false,
             asks: Asks::default(),
@@ -403,12 +406,13 @@ impl<R> Net<R> {
         self.turn_after(url, self.get_gap).await
     }
 
-    /// The dialer of the check of one relay by hand: a person waits for its three connections, so the `GET` and the
-    /// handshake come `CLI_GAP` after the open before, as the opens do.
+    /// The dialer of the check of one relay by hand, whose connections the row of `counts` counts: a person waits for
+    /// them, so the `GET` and the handshake come `CLI_GAP` after the open before, as the opens do.
     #[must_use]
-    pub fn by_hand(self) -> Net<R> {
+    pub fn by_hand(self, counts: Option<RelayId>) -> Net<R> {
         Net {
             get_gap: CLI_GAP,
+            asked_for: counts,
             ..self
         }
     }
@@ -1493,7 +1497,10 @@ impl<R: Resolve + Sync> Net<R> {
         let at = system_time(at_ms);
         let coordination = &self.coordination;
         let read = async {
-            let relay = coordination.measured(r.id).await?;
+            let relay = match self.asked_for == Some(r.id) {
+                true => coordination.in_any_state(r.id).await?,
+                false => coordination.measured(r.id).await?,
+            };
             Ok::<_, bigbrotr_store::Error>((relay, coordination.host(r.host, at).await?))
         };
         let (status, host) = match read.await {

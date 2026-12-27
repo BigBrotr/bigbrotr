@@ -1894,7 +1894,10 @@ mod line {
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicI64, Ordering};
 
+    use bigbrotr_census::by_hand::Named;
+    use bigbrotr_census::canary::Canary;
     use bigbrotr_census::validate;
+    use bigbrotr_core::url::canonical;
     use bigbrotr_store::Store;
 
     use super::*;
@@ -2077,6 +2080,56 @@ mod line {
             }
             let found = (opens > 0, w.reached() > opens);
             assert_eq!(found, (checks, gets), "collect: {collects}, {used} used");
+        }
+    }
+
+    // Property: a check by hand of a relay with no new connection left opens none, and each of its checks is a `skip`; with
+    // some left each check runs, also on a relay that the user blocked, which no round checks. A relay on a network that is
+    // not dialled is a `skip` too, and says nothing of Tor. Source of truth: docs/spec/census.md#checks ("One relay by
+    // hand") and docs/spec/collect.md#limits (12 an hour); what reached the replay relay.
+    #[tokio::test]
+    async fn by_hand_in_any_state_and_in_the_budget() {
+        let w = Many::new(1, false).await;
+        let id = w.relay(0, "blocked", "unknown").await;
+        let coordination = Coordination::connect(&w.db.postgres_url()).await.unwrap();
+        coordination.count_connection(id, at(T0)).await.unwrap();
+        let host = "SELECT host FROM relay";
+        let host = w.db.postgres().query_one(host, &[]).await.unwrap();
+        let host: i32 = host.get(0);
+        let named = |url: &str, counts| Named {
+            url: canonical(url).unwrap(),
+            counts,
+            write_probe: false,
+            seeds: Vec::new(),
+        };
+        let relay = named(&w.url("0"), Some((id, u32::try_from(host).unwrap())));
+        let onion = "ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion";
+        let dialer = w.dialer.by_hand(Some(id));
+        let mut census = Checks::new(&dialer, STILL, None);
+        let mut canary = Canary::new(&[], &[], Box::new(|| Ok(Fixed::default())));
+        for (of, used, status, reaches) in [
+            (relay.clone(), 12, CheckStatus::Skip, false),
+            (relay, 0, CheckStatus::Ok, true),
+            (named(onion, None), 0, CheckStatus::Skip, false),
+        ] {
+            let full = at(w.sim.ms() + used * 5 * MIN + MIN);
+            let sql = "UPDATE relay_status SET conns_full = $1";
+            w.db.postgres().execute(sql, &[&full]).await.unwrap();
+            let reached = || w.net.counters(0).http.len();
+            let before = reached();
+            let found = census.by_hand(&w.store, &mut canary, &of, &w.sim);
+            let found = found.await.unwrap();
+            let open = &found.rows[0];
+            assert_eq!(
+                (open.kind, open.status),
+                (CheckKind::Open, status),
+                "{found:?}"
+            );
+            assert_eq!(reached() > before, reaches, "{found:?}");
+            assert_eq!(found.tor, None);
+            let kinds: HashSet<String> =
+                found.rows.iter().map(|r| format!("{:?}", r.kind)).collect();
+            assert_eq!(kinds.len(), 9, "{kinds:?}");
         }
     }
 

@@ -59,8 +59,8 @@ pub struct ByHand {
     /// What the probe of this host's own network found. After one that failed, no failure of `rows` is one of the
     /// relay: it is `unknown`.
     pub canary: Probe,
-    /// Whether Tor reached a relay, this one or another; `None` for a relay that is not on Tor. When it reached none, the
-    /// silence of this one says nothing of it: it is `unknown`.
+    /// Whether Tor reached a relay, this one or another; `None` for a relay that is not on Tor, or to which no
+    /// connection went. When it reached none, the silence of this one says nothing of it: it is `unknown`.
     pub tor: Option<bool>,
 }
 
@@ -93,8 +93,9 @@ impl<R: Resolve + Sync> Checks<'_, R> {
             canary.probe(self, store, clock, started)
         );
         let (mut checked, probe) = (made, probe?);
+        let ran = |r: &CheckRow| r.kind == CheckKind::Open && r.status != CheckStatus::Skip;
         let tor = match of.url.network() {
-            Network::Tor => {
+            Network::Tor if checked.rows.iter().any(ran) => {
                 let now = (true, clock.now_ms());
                 Some(Tor::of(self, store, clock, checked.rows.iter(), &of.seeds, now).await?)
             }

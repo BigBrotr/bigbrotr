@@ -606,8 +606,9 @@ fn relay_line(url: &str, relay: Option<u32>) -> String {
     relay.map_or(url.clone(), |relay| format!("{url} · relay {relay}"))
 }
 
-/// `relay unblock <relay>`: a `blocked` relay goes back, `active` when it was so before the block and else `dormant`, with
-/// the same id, and is checked at once; a relay in another state is not written; a URL that is no relay exits 4.
+/// `relay unblock <relay>`: a `blocked` relay goes back, `active` when it was so before the block and else `dormant`,
+/// with the same id, and the next round checks it; a relay in another state is not written; a URL that is no relay
+/// exits 4.
 pub(crate) fn unblock(input: &str, out: &Out) -> u8 {
     let url = match relay_reference(input, out) {
         Ok(url) => url,

@@ -272,6 +272,18 @@ impl Coordination {
         Ok(row.into())
     }
 
+    /// As `measured`, of a relay in any state, also an alias or a blocked one: a person asked for the check of it.
+    pub async fn in_any_state(&self, relay: RelayId) -> Result<RelayLookup, Error> {
+        let key = relay_key(relay)?;
+        let row = self
+            .run(Again::Always, |c| async move {
+                let row = relay_status::read(&c, key).await;
+                (c, row)
+            })
+            .await?;
+        Ok(Some(row).into())
+    }
+
     /// The URL of the relay with the number `relay`, for a command that names a relay by the number that logs and
     /// notifications print (docs/spec/cli.md#grammar); `None` when no relay has it. The pseudo relay of an import has
     /// no host and is no relay to name.

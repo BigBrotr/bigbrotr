@@ -42,8 +42,8 @@ pub(super) fn is_unblocked(doc: &RelayDoc) -> bool {
     waits_for_its_check(doc.state, &doc.state_reason, doc.health, doc.down_since_ms)
 }
 
-/// The health word of a relay, and in its place that it was unblocked and waits for its check, or the line of its refusal from the seventh day of a run on
-/// (docs/spec/census.md#refusals); `None` when it is not measured.
+/// The health word of a relay, and in its place that it was unblocked and waits for its check, or the line of its
+/// refusal from the seventh day of a run on (docs/spec/census.md#refusals); `None` when it is not measured.
 pub(super) fn health(doc: &RelayDoc) -> Option<Html> {
     if is_unblocked(doc) {
         return Some(state::unknown(BEING_CHECKED));

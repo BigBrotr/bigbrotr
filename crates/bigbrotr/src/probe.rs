@@ -129,8 +129,8 @@ pub(crate) struct ProbeDoc {
     pub(crate) stored: bool,
     /// When a collect probes the relay again; null when nothing was written.
     pub(crate) next_probe_ms: Option<i64>,
-    /// Step 1 got `CLOSED auth-required:` or `restricted:`.
-    pub(crate) auth_required: bool,
+    /// Step 1 got `CLOSED auth-required:` or `restricted:`; null with no class.
+    pub(crate) auth_required: Option<bool>,
     /// Class `nip77`: the largest NIP-77 frame of the client, in bytes before hex, from the largest frame of step 2;
     /// `null` for the other classes.
     pub(crate) frame_limit_bytes: Option<u32>,
@@ -152,7 +152,7 @@ pub(crate) struct CanaryDoc {
     /// DNS answered, or no name was asked for.
     pub(crate) dns: bool,
     /// Tor reached a relay, this one or another. False: the silence of a relay on Tor says nothing of it. Null for a
-    /// relay that is not on Tor.
+    /// relay that is not on Tor, or to which no connection went.
     pub(crate) tor: Option<bool>,
 }
 
@@ -677,7 +677,7 @@ async fn checks(
     let net = Net::new(guard, resolver, table, clock, budget, Duration::ZERO)
         .with_own_hosts(config.own_hosts.clone())
         .beside_live(beside_live)
-        .by_hand();
+        .by_hand(named.counts.map(|(relay, _)| relay));
     let of = Installation::read(store).await.map_err(Fail::Store)?;
     let mut checks = Checks::new(&net, of, None).with_places(census::places(config));
     let mut canary = Canary::new(&config.census.canary, &named.seeds, Box::new(Resolver::new));
@@ -700,7 +700,10 @@ async fn checks(
         Some(_) => since().await.map_err(Fail::Read)?,
         None => None,
     };
-    let failed = |r: &&CheckRow| r.kind == CheckKind::Open && r.status != CheckStatus::Ok;
+    // An `open` that a pause or the budget held back is no answer: what reads the budget before the probe says why.
+    let failed = |r: &&CheckRow| {
+        r.kind == CheckKind::Open && !matches!(r.status, CheckStatus::Ok | CheckStatus::Skip)
+    };
     let not_opened = found.rows.iter().find(failed).map(|open| {
         if open.reason_text == DialError::ProxyUnreachable.to_string() {
             return NoClass::Proxy;
@@ -758,7 +761,7 @@ fn without_class(url: &RelayUrl, of: Checked, no: &NoClass, counted: bool) -> Pr
         was: of.was,
         stored: false,
         next_probe_ms: None,
-        auth_required: false,
+        auth_required: None,
         frame_limit_bytes: None,
         broad_filters_refused: None,
     }
@@ -773,7 +776,7 @@ fn document(url: &RelayUrl, p: &Probed, of: Checked, written: Option<SystemTime>
         no_class: None,
         stored: written.is_some(),
         next_probe_ms: written.map(|at| unix_ms(at + AGAIN)),
-        auth_required: p.probe.auth_required,
+        auth_required: Some(p.probe.auth_required),
         frame_limit_bytes: (p.probe.class == Class::Nip77).then_some(p.probe.frame_limit),
         broad_filters_refused: broad_filters(p),
         ..without_class(url, of, &NoClass::Nothing, true)
@@ -1187,7 +1190,10 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
                 dash(doc.relay_id.map(|id| id.to_string())),
                 inert_line(&doc.network),
                 class,
-                if doc.auth_required { "auth" } else { "anon" }.to_owned(),
+                dash(
+                    doc.auth_required
+                        .map(|auth| if auth { "auth" } else { "anon" }.to_owned()),
+                ),
                 dash(doc.frame_limit_bytes.map(|b| b.to_string())),
                 dash(broad.map(str::to_owned)),
                 dash(was),
@@ -1228,7 +1234,7 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
         Some(was) => format!("{class} (was {was})"),
         None => class,
     };
-    let access = if doc.auth_required {
+    let access = if doc.auth_required == Some(true) {
         "auth required"
     } else {
         "access anon"
@@ -1713,7 +1719,7 @@ pub(crate) mod tests {
         assert_eq!(got.frame_limit_bytes, Some(4_096));
         assert_eq!(
             (got.auth_required, got.broad_filters_refused),
-            (false, Some(false))
+            (Some(false), Some(false))
         );
 
         let paged = relay(old(5), None, ReplayClass::Paged, Rate::off()).await;
@@ -2174,7 +2180,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             super::text(&down, &PIPE).lines().next().unwrap(),
-            "wss://nos.lol\t17\tclearnet\t-\tanon\t-\t-\tnip77\tnot written"
+            "wss://nos.lol\t17\tclearnet\t-\t-\t-\t-\tnip77\tnot written"
         );
     }
 

@@ -131,10 +131,9 @@ impl Coordination {
         .await
     }
 
-    /// `relay unblock` (docs/spec/census.md#life-cycle): a `blocked` relay that was `active` before is `active` again, any
-    /// other one is `dormant` with `recheck_at` at its time, with the same id and a `relay-unblock` log row; a relay in
-    /// another state is not written. One transaction, as
-    /// `relay_block`.
+    /// `relay unblock` (docs/spec/census.md#life-cycle): a `blocked` relay that was `active` before is `active` again,
+    /// any other one is `dormant` with `recheck_at` at its time, with the same id and a `relay-unblock` log row; a relay
+    /// in another state is not written. One transaction, as `relay_block`.
     pub async fn relay_unblock(
         &self,
         url: &RelayUrl,
