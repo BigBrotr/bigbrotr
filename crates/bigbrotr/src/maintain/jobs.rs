@@ -28,7 +28,7 @@ use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::governor::{self, Bulk, Turns};
 use bigbrotr_store::migrations::rewrite::{self, Ran as Rewritten};
 use bigbrotr_store::migrations::{Files, SchemaLock};
-use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify};
+use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify, Wait};
 use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
 use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild};
 use bigbrotr_store::ops::{
@@ -281,6 +281,26 @@ fn due(every: Every, last: Option<Last>, now_ms: i64, quiet_ms: i64) -> i64 {
             last.map_or(first, |l| first.max(l.started_ms + CHECKS_EVERY_MS))
         }
         Every::Needed => now_ms,
+    }
+}
+
+/// Whether a due backup still waits for the end of the job that runs: up to an hour before the alert of a late one,
+/// which counts from the last good backup. The first backup, one that failed, and one after a run of a clock that was
+/// ahead (`due`), wait for nothing.
+fn backup_waits(last: Option<Last>, now_ms: i64) -> bool {
+    last.is_some_and(|last| {
+        last.again_at_ms.is_none()
+            && last.started_ms <= now_ms + AGAIN_MS
+            && now_ms < last.started_ms + BACKUP_LATE_MS - BACKUP_SPARE_MS
+    })
+}
+
+/// When a run that a pause of the governor ended is due again. The wait for live has an end soon, and the 5 min after it
+/// are short: a try each hour would miss them for days, as 60 min are four whole waits (docs/spec/flow.md#jobs-wait).
+async fn after_pause(store: &Store) -> End {
+    match governor::gives_way(store).await {
+        true => End::Again(MINUTE_MS),
+        false => End::Again(AGAIN_MS),
     }
 }
 
@@ -766,7 +786,7 @@ impl Jobs {
             if !self.loaded || busy || !self.exists(job) || self.due(job, now_ms) > now_ms {
                 continue;
             }
-            if beside && self.backup_waits(job, now_ms) {
+            if beside && backup_waits(self.last.get(job.name).copied(), now_ms) {
                 let of = self.running.iter().find(|r| r.job.turns);
                 self.waiting.extend(of.map(|r| wait(job, r.job.name)));
                 continue;
@@ -806,15 +826,6 @@ impl Jobs {
             self.running.push(Running { job, task });
             return;
         }
-    }
-
-    /// Whether a due backup still waits for the end of the job that runs: up to an hour before the alert of a late one,
-    /// which counts from the last good backup. The first backup, and one that failed, wait for nothing.
-    fn backup_waits(&self, job: &Job, now_ms: i64) -> bool {
-        self.last.get(job.name).is_some_and(|last| {
-            last.again_at_ms.is_none()
-                && now_ms < last.started_ms + BACKUP_LATE_MS - BACKUP_SPARE_MS
-        })
     }
 
     /// Whether a disk guard holds: then no go-ahead comes until space is free. The backup does not wait for that: it
@@ -900,6 +911,7 @@ impl Jobs {
     /// heavy: the engine goes on with the statement of a task that stopped, until a cancel.
     async fn halt(&mut self, now_ms: i64) -> (Vec<String>, bool) {
         let running = std::mem::take(&mut self.running);
+        self.waiting.clear();
         let rows = running.iter().map(|r| r.job.row()).collect();
         let heavy = running.iter().any(|r| r.job.heavy);
         for r in running {
@@ -1147,7 +1159,10 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                 }
                 Ended::Waits { wait, .. } => {
                     tracing::info!("verify waits: {wait}");
-                    Ok(End::Again(AGAIN_MS))
+                    Ok(match wait {
+                        Wait::Governor(_) => after_pause(store).await,
+                        Wait::Room { .. } => End::Again(AGAIN_MS),
+                    })
                 }
             }
         }
@@ -1244,6 +1259,8 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
             );
             Ok(if r.goes_on() {
                 End::Again(0)
+            } else if r.stopped.is_some() {
+                after_pause(store).await
             } else if r.busy || !r.waiting.is_empty() {
                 End::Again(AGAIN_MS)
             } else {

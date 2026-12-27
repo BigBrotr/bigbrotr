@@ -635,6 +635,57 @@ async fn jobs_go_between_two_partitions() {
     .await;
 }
 
+// Property: a compaction that finds a late live is due again a minute after its end, and one that a pause of the engine
+// stopped an hour after it. Source of truth: docs/spec/flow.md#jobs-wait, docs/spec/code.md#maintain-jobs, the
+// `governor` row written here.
+#[tokio::test]
+async fn a_compaction_comes_back_soon_after_a_late_live() {
+    const JOBS: [Job; 1] = [Job {
+        go_ahead: false,
+        ..daily("compaction", Work::Compaction)
+    }];
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    events(&db, JANUARY, 20).await;
+    repeats(&db).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = with_table(&db, &no_target(), &JOBS, 1).await;
+    let mut now = NOW;
+    for (late, wait) in [(true, MINUTE_MS), (false, HOUR_MS)] {
+        if late {
+            live_is_late(&db, true).await;
+        } else {
+            collect(&db, 0, Bulk::Pause, NOW).await;
+        }
+        assert_eq!(step(&mut m, now).await, Some("compaction"), "{late}");
+        now += TICK_MS;
+        assert_eq!(step(&mut m, now).await, None, "{late}");
+        assert_eq!(next(&db).await, [("compaction".to_owned(), now + wait)]);
+        now += wait;
+    }
+}
+
+// Property: a backup that is due waits for the job that runs up to 25 h after the start of the last one; the first one,
+// one after a failure, and one after a run that a clock a year ahead dated, wait for nothing. Source of truth:
+// docs/spec/flow.md#jobs-wait, the times written here.
+#[test]
+fn how_long_a_backup_waits() {
+    let last = |started_ms, again_at_ms| {
+        Some(Last {
+            started_ms,
+            again_at_ms,
+            bad: None,
+            no_room: None,
+        })
+    };
+    let from = NOW - 25 * HOUR_MS;
+    assert!(backup_waits(last(from + 1, None), NOW));
+    assert!(!backup_waits(last(from, None), NOW));
+    assert!(!backup_waits(None, NOW));
+    assert!(!backup_waits(last(NOW - DAY_MS, Some(NOW)), NOW));
+    assert!(!backup_waits(last(NOW + 365 * DAY_MS, None), NOW));
+}
+
 // maintain::tick_never_waits_for_a_job. Property: during a backup that takes more than 100 s, each of ten ticks, 10 s
 // apart on the clock of the test, writes the status row (`running`, with no backup in `next`) and `alert_state` (the
 // age of the row of a collect that went away). A go-ahead that ends does not stop the job, and no other heavy job
@@ -1058,8 +1109,13 @@ async fn a_due_backup_waits_for_the_day() {
     m.tick(at(NOW + HOUR_MS)).await;
     assert_eq!(running(&m), ["statistics", "backup"]);
     assert_eq!(waiting().await, json!([]));
+    live_is_late(&db, true).await;
+    m.tick(at(NOW + HOUR_MS)).await;
+    assert_eq!(waiting().await.as_array().unwrap().len(), 2);
     drop(turn);
     m.stop(at(NOW + HOUR_MS)).await;
+    // No job runs any more, so none waits.
+    assert_eq!(waiting().await, json!([]));
     s3.clean().await;
 }
 

@@ -248,7 +248,8 @@ const DAY_SPENT: &str = "day quota of transfer_per_month used, credit 0 until 00
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GiveWay {
     /// The time that the jobs waited and have not had back: a wait adds to it, and any other time takes `GO_ON` times
-    /// itself off. A short moment of a live in time therefore starts no new wait of the full length.
+    /// itself off. A short moment of a live in time therefore starts no new wait of the full length. At most `GIVE_WAY`: a
+    /// clock of the host that jumps ahead in a wait gives the jobs no hours beside a late live.
     waited: Duration,
     /// The bound was reached: the jobs go until `waited` is 0.
     over: bool,
@@ -264,7 +265,7 @@ impl GiveWay {
             .and_then(|last| at.duration_since(last).ok())
             .unwrap_or_default();
         self.waited = match self.waits {
-            true => self.waited + since,
+            true => (self.waited + since).min(GIVE_WAY),
             false => self.waited.saturating_sub(since * GO_ON),
         };
         self.over = match self.over {

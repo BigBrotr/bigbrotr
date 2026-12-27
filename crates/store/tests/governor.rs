@@ -1435,6 +1435,16 @@ fn the_wait_for_live_has_a_bound() {
             assert!((all.len() - go) <= 60 + 2 * go, "{every} {in_time}: {go}");
         }
     }
+    // The clock of the host goes 8 h ahead in a wait: the jobs go on for their 5 min, not for 4 h.
+    let mut way = GiveWay::default();
+    let ahead = |n: u64| if n < 30 { 0 } else { 8 * 3_600 };
+    let waits: Vec<bool> = (0..200)
+        .map(|n| way.tick(time(n * 10 + ahead(n)), true))
+        .collect();
+    assert_eq!(
+        lengths(&waits),
+        [(true, 30), (false, 30), (true, 60), (false, 30)]
+    );
 }
 
 // Property: a live lag past its target takes the go-ahead from every job, in the row that they ask, and says so; at the
