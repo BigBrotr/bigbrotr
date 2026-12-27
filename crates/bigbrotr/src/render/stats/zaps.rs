@@ -4,13 +4,15 @@
 use bigbrotr_core::doc::{ZapTarget, Zaps, ZapsDoc};
 
 use super::super::event::{npub, short};
-use super::super::form::{Columns, Listing, count, counted, or_dash, percent_whole, thousands};
+use super::super::form::{
+    Columns, Listing, count, counted, or_dash, percent_whole, thousands, word,
+};
 use super::super::inert::inert_line;
 use super::{Answer, Fact, Frame, PLAIN, Paged, table};
 use crate::cli::Style;
 
 /// The width of a terminal that shows the whole key or id of a target.
-const WHOLE: usize = 200;
+const WHOLE: usize = 230;
 
 impl Answer for ZapsDoc {
     fn frame(&self) -> Frame<'_> {
@@ -127,15 +129,13 @@ impl Paged for ZapsDoc {
         let at = names.len();
         let header = [names, &numbers].concat();
         let right: Vec<usize> = (at..header.len()).collect();
-        // the classes that a terminal of 80 columns has no room for, fewer of them where no target stands beside them
-        let from: Vec<(usize, usize)> = (at..header.len())
-            .filter_map(|i| match (i - at, at) {
-                (7.., 1) => Some((i, 125)),
-                (_, 1) | (..4, _) => None,
-                (4..7, _) => Some((i, 104)),
-                _ => Some((i, 150)),
-            })
-            .collect();
+        // where each class has room beside amounts of 1,000 bitcoin: a target takes the columns of two of them
+        let wide = if at == 1 {
+            [0, 0, 104, 104, 150, 150, 150]
+        } else {
+            [104, 120, 120, 120, 180, 180, 180]
+        };
+        let from: Vec<(usize, usize)> = (at + 3..).zip(wide).collect();
         let columns = Columns {
             header: &header,
             right: &right,

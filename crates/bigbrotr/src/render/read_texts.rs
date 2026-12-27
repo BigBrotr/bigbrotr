@@ -1024,8 +1024,9 @@ fn zap_words() {
     assert!(shown.starts_with(head), "{shown}");
     assert!(shown.contains(" 14,778,495.021 "), "{shown}");
     assert!(shown.contains(" 14,123,858 "), "{shown}");
+    let words: Vec<&str> = shown.split_whitespace().collect();
     let unknown = "2026-10: 4,118 receipts stored without the tags: what they state is not known";
-    assert!(shown.contains(unknown), "{shown}");
+    assert!(words.join(" ").contains(unknown), "{shown}");
     let piped = page(&doc, &PIPE);
     let row =
         "2026-11\t49926\t14778495021\t100000\t3402\t1204\t18\t1207\t96500100\t3118\t402330000\t0";
@@ -1295,6 +1296,29 @@ fn first_screen_fits() {
         (item["open_p50_ms"], item["read_p50_ms"]) = (59_000.into(), 59_000.into());
     });
     fits("stats relay-reach", &page(&doc, &TTY));
+    // a month of 1,000 bitcoin, whole and by receiver, on each width that shows one more column
+    let class = json!({ "count": 999_999, "msat": 99_999_999_999_999_u64 });
+    for name in ["target", "month"] {
+        let mut doc = serde_json::to_value(golden::<ZapsDoc>("stats.zaps")).unwrap();
+        if name == "month" {
+            doc = serde_json::to_value(zaps_by_month()).unwrap();
+        }
+        let item = &mut doc["items"][0];
+        for field in ["receipts", "invalid", "repeated", "implausible", "unknown"] {
+            item[field] = 999_999.into();
+        }
+        (item["self"], item["receiver_signed"]) = (class.clone(), class.clone());
+        (item["msat"], item["p50_msat"]) = (class["msat"].clone(), 999_999_999.into());
+        let doc: ZapsDoc = serde_json::from_value(doc).unwrap();
+        for wide in [80, 104, 120, 150, 180, 230] {
+            let shown = page(&doc, &Style { width: wide, ..TTY });
+            let shown = shown.split("\ncite\n").next().unwrap();
+            for line in shown.lines() {
+                assert!(width(line) <= wide, "{name}, {wide}: {line}");
+            }
+            assert!(shown.contains("99,999,999,999.999"), "{shown}");
+        }
+    }
 }
 
 // Property: `stats` has one line for each question, with the question in words: those with a number first, with the
