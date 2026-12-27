@@ -15,6 +15,7 @@ use super::fmt;
 use super::head::{Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
+use super::relay_cells;
 use super::state;
 use crate::http::params::Params;
 use crate::http::{App, Problem};
@@ -131,6 +132,10 @@ impl<'a> AboutPage<'a> {
 
     fn operators(&self) -> Option<&str> {
         operators(self.agent)
+    }
+
+    fn measures_from(&self) -> Option<String> {
+        self.doc.vantage.as_ref().and_then(relay_cells::vantage)
     }
 
     fn contact_href(&self) -> Option<&str> {
@@ -360,6 +365,7 @@ mod tests {
                 "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj",
                 "version 0.6.0 · commit 3f9c2ab",
                 "ClickHouse 9, PostgreSQL 6",
+                "AS 24940, area u0, IPv4 and IPv6",
                 "public",
             ],
         );

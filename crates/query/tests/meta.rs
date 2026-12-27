@@ -186,6 +186,24 @@ async fn fields_per_installation() {
     assert_eq!(doc.source, source());
     assert_eq!(doc.identity.name, source().name);
 
+    // the place of the newest round; one round with no place says nothing, and neither does one of a census that stopped
+    assert_eq!(as_json["vantage"], Value::Null, "no round yet");
+    let round = |n: u32, place: &str, asn: &str| {
+        format!(
+            "INSERT INTO rounds (round, monitor, started, finished, canary, status, families, vantage, vantage_asn) \
+             VALUES ({n}, 1, now64(3) - 600 + {n}, now64(3) - 300 + {n}, 'ok', 'ok', 'v4v6', '{place}', {asn})"
+        )
+    };
+    run(&db, &round(1, "u0", "24940")).await;
+    let place = json!({"families": ["v4", "v6"], "geohash": "u0", "asn": 24940});
+    let vantage = async || serde_json::to_value(meta(&q).await.vantage).unwrap();
+    assert_eq!(vantage().await, place);
+    census(&db, "stopped").await;
+    assert_eq!(vantage().await, Value::Null);
+    census(&db, "running").await;
+    run(&db, &round(2, "", "NULL")).await;
+    assert_eq!(vantage().await, Value::Null, "the file withholds it");
+
     // the last day of the table that is most behind; the job of a month holds nothing back
     for table in [
         "active_authors",

@@ -10,7 +10,9 @@ use serde_json::Value;
 use crate::common::{OPS, asked, get, private, query_storing, start};
 use crate::first_day::first_hour;
 use crate::markup::{Tag, within};
-use crate::watched::{ALIAS, ONION, cell, hrefs, page, percent, rows, serve, watched, words};
+use crate::watched::{
+    ALIAS, ONION, cell, chosen, hrefs, page, percent, rows, serve, watched, words,
+};
 
 type Row = Vec<(String, String)>;
 
@@ -225,6 +227,62 @@ async fn directory_fields() {
         &one,
         "/relays?view=directory&network=clearnet&sort=open_p50_ms"
     ));
+}
+
+// Property (`web::directory_choice`): the directory says of each relay what a person chooses it by, in the words of the
+// document: what it asks for and which source says so, what it did with a written event, how far back it goes beside what
+// it declares, how many authors name it, and under the name of a relay that it gives direct messages to anyone. What was
+// not measured has its word and never a "no"; the collection has none of these columns. Source of truth:
+// `/v1/relays` over the same socket, and the rows of `chosen` by hand.
+#[tokio::test]
+async fn directory_choice() {
+    let db = chosen().await;
+    let addr = serve(&db).await;
+    let found = page(&asked(addr, "/relays?view=directory&limit=100", OPS).await);
+    let list = list(&found);
+    let of = |url: &str| {
+        let row = row(&list, url);
+        ["access", "writes", "keeps", "declared by, authors"].map(|name| cell(row, name).to_owned())
+    };
+    assert_eq!(
+        of("wss://r8.example"),
+        ["open", "stored, kept 24 h", "90 d measured", "1,234"]
+    );
+    assert_eq!(
+        of("wss://r9.example"),
+        ["auth", "refused", "no limit seen", "1"]
+    );
+    let doc = json(addr, "/v1/relays?sort=reachable_share&limit=100").await;
+    let mut unknown = 0;
+    for item in doc["items"].as_array().unwrap() {
+        let url = item["relay"].as_str().unwrap();
+        let [access, writes, keeps, _] = of(url);
+        let missing = |field: &str| item["missing"][field].as_str();
+        if missing("writes") == Some("not_tested") {
+            assert_eq!(writes, "not tested", "{url}");
+            unknown += 1;
+        }
+        if missing("keeps.audited_ms") == Some("not_audited") {
+            assert_eq!(keeps, "not audited", "{url}");
+        }
+        assert_eq!(
+            missing("access") == Some("not_measured"),
+            access == "not measured by this installation",
+            "{url}: {access}"
+        );
+    }
+    assert!(unknown > 10, "{unknown}");
+    let titles: Vec<&str> = found.iter().filter_map(|t| t.get("title")).collect();
+    let title = "no NIP-11 document is read; it asked here for: auth";
+    assert!(titles.contains(&title), "{titles:?}");
+    let line = "serves direct-message kinds without AUTH";
+    let main = words(within(&found, "main"));
+    assert_eq!(main.matches(line).count(), 1, "{main}");
+    assert!(main.contains(&format!("r9.example {line}")), "{main}");
+
+    let collection = page(&asked(addr, "/relays?view=collection", OPS).await);
+    let main = words(within(&collection, "main"));
+    assert!(!main.contains(line) && !main.contains("not tested"), "{main}");
 }
 
 // Property (`web::directory_missing_columns`): a view has no column of a field that no relay has, and no empty one: with

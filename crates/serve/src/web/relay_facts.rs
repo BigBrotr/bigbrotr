@@ -2,7 +2,7 @@
 //! the relay and the comparison write the same facts, so a relay has one form in both.
 
 use bigbrotr_core::doc::{
-    CheckStatus, Limitation, MissingWord, Nip11Check, RelayDoc, StatsRelayDoc,
+    Asks, Limitation, MissingWord, Nip11Check, RelayAccess, RelayDoc, StatsRelayDoc,
 };
 use bigbrotr_core::relay_lines;
 use bigbrotr_core::relay_state::Words;
@@ -105,14 +105,27 @@ pub(super) fn facts(
     for (name, ms) in medians {
         fact("Reach", name.to_owned(), latency(ms), true);
     }
+    let by_share = doc.reach.as_ref().map(|reach| {
+        let of = format!("of {{}} {} relays with a share", doc.network.as_str());
+        cells::based(
+            fmt::number(reach.place),
+            cells::with(&of, fmt::number(reach.places)),
+            None,
+        )
+    });
+    fact("Reach", "Place by that share".to_owned(), by_share, false);
 
+    let or_why = |shown: Option<Html>, path: &str| {
+        let word = state::word(path, &doc.missing);
+        shown.or_else(|| word.map(|word| state::unknown(word.label())))
+    };
     let nip11 = doc.latest.nip11.as_ref();
     let limitation = nip11.and_then(|nip11| nip11.limitation.as_ref());
-    fact("Access", "Reads".to_owned(), reads(doc, limitation), false);
-    let writes = is_measured(doc).then(|| match cells::writes(doc.latest.write.as_ref()) {
-        "not tested" => state::unknown("not tested"),
-        word => fmt::said(word),
-    });
+    let reads = doc.access.as_ref().map(reads);
+    let reads = or_why(reads, "access").filter(|_| is_measured(doc));
+    fact("Access", "Reads".to_owned(), reads, false);
+    let writes = doc.writes.as_ref().map(|w| fmt::said(&w.label()));
+    let writes = or_why(writes, "writes").filter(|_| is_measured(doc));
     fact("Access", "Writes".to_owned(), writes, false);
     fact(
         "Access",
@@ -121,6 +134,9 @@ pub(super) fn facts(
         false,
     );
 
+    let keeps = doc.keeps.as_ref().filter(|k| k.audited_ms.is_some());
+    let keeps = or_why(keeps.map(cells::measured_horizon), "keeps.audited_ms");
+    fact("Keeps", "Goes back".to_owned(), keeps, false);
     let retention = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
     fact(
         "Keeps",
@@ -129,16 +145,12 @@ pub(super) fn facts(
         false,
     );
     let collection = doc.collection.as_ref();
-    let of_record = |shown: Option<Html>, path: &str| {
-        let word = state::word(path, &doc.missing);
-        shown.or_else(|| word.map(|word| state::unknown(word.label())))
-    };
     let removals = collection.and_then(|c| c.removals.as_ref());
     let gone = collection.map(|_| cells::gone(removals));
     fact(
         "Keeps",
         of_month("Gone with no cause"),
-        of_record(gone, "collection.removals"),
+        or_why(gone, "collection.removals"),
         false,
     );
 
@@ -146,7 +158,7 @@ pub(super) fn facts(
     fact(
         "Holds",
         "Events seen, 30 d".to_owned(),
-        of_record(events.map(fmt::number), "collection.events_30d"),
+        or_why(events.map(fmt::number), "collection.events_30d"),
         false,
     );
     let no_other = collection.and_then(|c| c.seen_on_no_other.as_ref());
@@ -154,12 +166,41 @@ pub(super) fn facts(
     fact(
         "Holds",
         of_month("On no other relay"),
-        of_record(no_other, "collection.seen_on_no_other"),
+        or_why(no_other, "collection.seen_on_no_other"),
         false,
     );
     let history = collection.map(|c| cells::history(c.history.as_ref()));
-    let history = of_record(history.flatten(), "collection.history");
+    let history = or_why(history.flatten(), "collection.history");
     fact("Holds", "History covered".to_owned(), history, false);
+    let first = collection.and_then(|c| c.arrived_first.as_ref());
+    let first = first.map(|first| {
+        let of = format!("of {{}} live events of {}", first.month);
+        cells::based(
+            fmt::share(first.share),
+            cells::with(&of, fmt::number(first.events)),
+            Some("The first live arrival at this host, which is no measure of the speed of the relay".to_owned()),
+        )
+    });
+    fact("Holds", "Came from it first".to_owned(), first, false);
+
+    let declared = doc.declared_by.as_ref();
+    let authors = declared.map(|d| {
+        let names = if d.authors == 1 { "author names it" } else { "authors name it" };
+        cells::based(fmt::number(d.authors), Html::text(names), None)
+    });
+    fact(
+        "Who writes there",
+        "Declared by".to_owned(),
+        or_why(authors, "declared_by"),
+        false,
+    );
+    let theirs = declared.and_then(|d| d.events_share).map(fmt::share);
+    fact(
+        "Who writes there",
+        "Events from them".to_owned(),
+        theirs,
+        false,
+    );
 
     let software = nip11.and_then(software);
     fact("Software", "Software".to_owned(), software, false);
@@ -195,25 +236,25 @@ pub(super) fn software(nip11: &Nip11Check) -> Option<Html> {
     cells::software(nip11.software.as_deref(), nip11.version.as_deref())
 }
 
-/// What a reader needs: what this installation saw before what the relay declares.
-fn reads(doc: &RelayDoc, limitation: Option<&Limitation>) -> Option<Html> {
-    let asks_login = doc.refused.login_ms.is_some();
-    let declares = |of: fn(&Limitation) -> Option<bool>| limitation.and_then(of) == Some(true);
-    let read = doc.latest.read.as_ref();
-    let mut words = Vec::new();
-    if asks_login {
-        words.push("a login (NIP-42), as it asked here");
-    } else if declares(|l| l.auth_required) {
-        words.push("a login (NIP-42), as declared");
-    } else if read.is_some_and(|read| read.status == CheckStatus::Ok) {
-        words.push("open, as the last check saw");
-    }
-    if declares(|l| l.payment_required) {
-        words.push("a payment, as declared");
-    } else if words.is_empty() && limitation.is_some() {
-        words.push("open, as declared");
-    }
-    (!words.is_empty()).then(|| fmt::said(&words.join("; ")))
+/// What a reader needs, each thing as the relay asked for it here before as its document states it.
+fn reads(access: &RelayAccess) -> Html {
+    let seen = |asks: &Asks| access.seen.as_ref().is_some_and(|s| s.contains(asks));
+    let asks: Vec<String> = access
+        .asks
+        .iter()
+        .map(|asks| {
+            let what = match asks {
+                Asks::Auth => "a login (NIP-42)",
+                Asks::Payment => "a payment",
+            };
+            let from = if seen(asks) { "as it asked here" } else { "as declared" };
+            format!("{what}, {from}")
+        })
+        .collect();
+    fmt::said(&match asks.is_empty() {
+        true => "open, as the last check saw".to_owned(),
+        false => asks.join("; "),
+    })
 }
 
 /// Each limit that the relay declares, `max_limit 500`, but the two that say what a reader needs.

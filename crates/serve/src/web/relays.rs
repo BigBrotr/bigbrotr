@@ -4,8 +4,8 @@
 use askama::Template;
 use axum::extract::RawQuery;
 use bigbrotr_core::doc::{
-    CollectionOf, CollectionRole, CollectionScope, Health, RelayItem, RelayScope, RelayState,
-    RelaysDoc,
+    CollectionOf, CollectionRole, CollectionScope, DmWithoutAuth, Health, RelayItem, RelayScope,
+    RelayState, RelaysDoc,
 };
 use bigbrotr_core::{relay_state, shell_word};
 use bigbrotr_query::{RelayFilter, Sort, missing};
@@ -352,6 +352,9 @@ fn columns<'a>(items: &'a [RelayItem], asked: &'a Asked, now_ms: i64) -> Columns
             },
         );
     }
+    if is_directory {
+        choice(&mut c);
+    }
     // in the directory it stands in the place of the reach, by which the list is sorted
     if collects && (!is_directory || c.all.iter().all(|column| column.label != "reachable, 30 d")) {
         let about = "Events seen, 30 d: the events of the last 30 days, by their own date, that this installation saw on \
@@ -394,6 +397,41 @@ fn columns<'a>(items: &'a [RelayItem], asked: &'a Asked, now_ms: i64) -> Columns
         );
     }
     c
+}
+
+/// The columns of what a person who chooses a relay asks of it. The words are those of the document
+/// (docs/spec/api.md#relay-facts).
+fn choice(c: &mut Columns<'_>) {
+    let about = "Access: what the relay asks for before it serves, as its NIP-11 document states or as it asked here; the \
+                 title of a cell says which of the two. A document that states no demand is no proof that the relay is \
+                 open: a check has to read it.";
+    let column = ("access", one_line("Access"), "nowrap", about);
+    c.push("access", column, None, |item| {
+        item.access.as_ref().map(cells::access)
+    });
+    let about = "Writes: what the relay did with a test event of this installation, from \"refused\" to \"stored, kept \
+                 24 h\". Not tested: the write probe is off, or it has not written to the relay.";
+    let column = ("writes", one_line("Writes"), "w", about);
+    c.push("writes", column, None, |item| {
+        item.writes.as_ref().map(|w| fmt::said(&w.label()))
+    });
+    let about = "Keeps: how far back the relay held the events that an audit asked for, and under it how long its NIP-11 \
+                 document says that it keeps them.";
+    let column = ("keeps", one_line("Keeps"), "w", about);
+    c.push("keeps.audited_ms", column, None, |item| {
+        let keeps = item.keeps.as_ref()?;
+        let declared = keeps.declared_label();
+        (keeps.audited_ms.is_some() || declared.is_some())
+            .then(|| cells::keeps(keeps, declared.as_deref()))
+    });
+    let about = "Declared by: the authors whose current relay list (NIP-65) names the relay, seen there or not.";
+    let head = two_lines("Declared by,", "authors");
+    c.push(
+        "declared_by",
+        ("declared by, authors", head, "num", about),
+        None,
+        |item| item.declared_by.as_ref().map(|d| fmt::number(d.authors)),
+    );
 }
 
 /// The columns of what the record has of each relay.
@@ -622,7 +660,7 @@ impl ListPage {
             },
             matching: doc.matching,
             csv: source.csv.clone(),
-            rows: doc.items.iter().map(|item| row(context, item)).collect(),
+            rows: doc.items.iter().map(|item| row(context, item, is_directory)).collect(),
             compare: is_directory.then_some(super::compare::PATH),
             whole: PATH.to_owned(),
             sizes: SIZES.iter().map(size).collect(),
@@ -677,15 +715,22 @@ impl ListPage {
     }
 }
 
-fn row(context: &Context, item: &RelayItem) -> Row {
+/// `is_directory`: the view for a person who chooses a relay, who sees under its name that it serves direct messages to
+/// anyone.
+fn row(context: &Context, item: &RelayItem, is_directory: bool) -> Row {
     let whole = relay::whole(&item.url);
     let host = whole.as_ref().map_or(item.url.as_str(), |url| {
         url.as_str()
             .split_once("://")
             .map_or(url.as_str(), |(_, rest)| rest)
     });
+    let link = relay::link(context, &item.url);
+    let dm = item.dm_without_auth.as_ref().filter(|_| is_directory);
     Row {
-        relay: relay::link(context, &item.url),
+        relay: match dm {
+            Some(dm) => cells::based(link, Html::text(DmWithoutAuth::LABEL), Some(cells::of_dm(dm))),
+            None => link,
+        },
         host: fmt::visible(host),
         url: whole.map(|url| url.as_str().to_owned()),
     }
