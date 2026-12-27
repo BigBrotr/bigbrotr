@@ -1434,6 +1434,7 @@ fn stats_flags() {
         &["relay", RELAY],
         &["arrival-spread"],
         &["spot-checks"],
+        &["zaps"],
     ] {
         let ask = [&["stats"], question, &["--as-of"]].concat();
         reads_its_arguments(&[&ask[..], &["2026-12-09"]].concat());
@@ -1480,7 +1481,6 @@ fn stats_flags() {
             None,
         ),
         ("stats relay-reach", "bigbrotr stats relay-reach", None),
-        ("stats zaps", "bigbrotr stats zaps", None),
     ] {
         let args: Vec<&str> = line.split_whitespace().collect();
         reads_its_arguments(&args);
