@@ -458,7 +458,7 @@ CREATE TABLE IF NOT EXISTS checks (
   rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
-ORDER BY (type, host, relay, at)
+ORDER BY (type, method, host, relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- The first and the last time that collect read each address, by its sessions and by the connections that it tried, and

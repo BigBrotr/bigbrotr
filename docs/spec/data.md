@@ -887,7 +887,7 @@ CREATE TABLE bigbrotr.checks (
   rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows (v0.5)
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
-ORDER BY (type, host, relay, at)
+ORDER BY (type, method, host, relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.docs (                     -- NIP-11 documents, global by content

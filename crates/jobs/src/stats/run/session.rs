@@ -2,6 +2,8 @@
 //! that rests on a lock goes through it. The client never connects again, so an answer on it proves that the session
 //! has held its locks since it took them.
 
+use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 use bigbrotr_core::unix_ms;
@@ -14,6 +16,9 @@ use crate::Error;
 
 pub struct Session {
     pub(crate) pg: Client,
+    /// The tables of which this session made the `<table>_slice` of the last statement, which ended well: nothing writes
+    /// into it any more.
+    slices: Mutex<BTreeSet<String>>,
 }
 
 impl Session {
@@ -23,7 +28,21 @@ impl Session {
             .map_err(pg_failed("connect for a job lock"))?;
         // An end of the connection shows as the error of the next statement on the client.
         tokio::spawn(connection);
-        Ok(Session { pg })
+        Ok(Session {
+            pg,
+            slices: Mutex::default(),
+        })
+    }
+
+    /// `is_free`: the statement that filled the `<table>_slice` of `of` has ended, and the next one can take the table.
+    /// Returns whether it could before.
+    pub(super) fn slice(&self, of: &str, is_free: bool) -> bool {
+        let mut slices = self.slices.lock().unwrap_or_else(PoisonError::into_inner);
+        let was_free = slices.remove(of);
+        if is_free {
+            slices.insert(of.to_owned());
+        }
+        was_free
     }
 
     /// Takes the job lock `name` when it is free. It ends with the session, so a crash frees it.

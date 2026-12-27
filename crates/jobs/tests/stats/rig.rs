@@ -300,7 +300,7 @@ impl Rig {
         let limits = limits.into();
         let mut all = Report::default();
         let logged = async || -> i32 {
-            let sql = "SELECT coalesce(max(done_ins), 0) FROM derived WHERE tbl = 'deletion_log'";
+            let sql = "SELECT coalesce(max(1000 * done_ins + epoch), 0) FROM derived WHERE tbl = 'deletion_log'";
             self.db.postgres().query_one(sql, &[]).await.unwrap().get(0)
         };
         loop {

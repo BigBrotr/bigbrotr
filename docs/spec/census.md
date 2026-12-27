@@ -697,7 +697,7 @@ Release: v0.3 (`open`, `read`), v0.5 (the other checks).
 <a id="check-result"></a>
 ## The result of a check
 
-One row per check per subject per round in `checks` (ClickHouse), never updated, never deleted, never re-dated. Key order `(type, host, relay, at)`; `relay = 0` for host-level and address-level rows. Two writers: the census, and from v0.3 collect, which writes one `open` row and one `read` row for each new connection it opens to a relay, and one `live` row per relay and 5-min bucket in which its sockets delivered ([life cycle](#health-evidence)).
+One row per check per subject per round in `checks` (ClickHouse), never updated, never deleted, never re-dated. Key order `(type, method, host, relay, at)`, so a reader of the rows of one writer reads no row of the other; `relay = 0` for host-level and address-level rows. Two writers: the census, and from v0.3 collect, which writes one `open` row and one `read` row for each new connection it opens to a relay, and one `live` row per relay and 5-min bucket in which its sockets delivered ([life cycle](#health-evidence)).
 
 | Field | What it holds |
 |---|---|

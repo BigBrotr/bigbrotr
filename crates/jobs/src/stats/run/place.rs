@@ -7,7 +7,7 @@
 
 use bigbrotr_store::Store;
 
-use super::{failed, open};
+use super::{Session, failed, open};
 use crate::Error;
 
 /// Every statement that can remove a partition or a table passes the engine's drop limits
@@ -59,16 +59,29 @@ pub async fn next(store: &Store, table: &'static str) -> Result<Next, Error> {
     Ok(Next { table })
 }
 
-/// Makes `<table>_slice` new for one statement of a fill of `target`: a failed statement can leave whole blocks in it.
-pub(super) async fn slice(store: &Store, target: Target) -> Result<(), Error> {
-    empty_copy(store, &target.name(), target.table(), "slice").await
+/// Gives the next statement of a fill of `target` a `<table>_slice` with no row. The one of a statement of this session
+/// that ended well is emptied, because the engine writes each new table to the disk. Any other is made new: a failed
+/// statement can leave whole blocks in it, and one whose client is gone can still write.
+pub(super) async fn slice(store: &Store, session: &Session, target: Target) -> Result<(), Error> {
+    let (table, name) = (target.table(), target.name());
+    if session.slice(&name, false) {
+        let empty = format!("TRUNCATE TABLE {table}_slice {NO_DROP_LIMIT}");
+        return run(store, &empty, table, "empty_slice").await;
+    }
+    empty_copy(store, &name, table, "slice").await
 }
 
-/// Adds the rows of `<table>_slice` to `target`, all at once.
-pub(super) async fn add_slice(store: &Store, target: Target) -> Result<(), Error> {
+/// Adds the rows of `<table>_slice`, whose statement ended well, to `target`, all at once.
+pub(super) async fn add_slice(
+    store: &Store,
+    session: &Session,
+    target: Target,
+) -> Result<(), Error> {
     let (table, name) = (target.table(), target.name());
     let add = format!("ALTER TABLE {name} ATTACH PARTITION ALL FROM {table}_slice");
-    run(store, &add, table, "add_slice").await
+    run(store, &add, table, "add_slice").await?;
+    session.slice(&name, true);
+    Ok(())
 }
 
 /// The step of an insert day: adds the rows of `<table>_next` to the table, all at once. An empty `<table>_next` changes
@@ -128,7 +141,10 @@ pub(crate) async fn drop_part(store: &Store, table: &str) -> Result<(), Error> {
 }
 
 /// Drops the `<table>_slice` that the last fill of `table` left.
-pub(crate) async fn drop_slice(store: &Store, table: &str) -> Result<(), Error> {
+pub(crate) async fn drop_slice(store: &Store, session: &Session, table: &str) -> Result<(), Error> {
+    for name in ["", "_next", "_part"] {
+        session.slice(&format!("{table}{name}"), false);
+    }
     let drop = format!("DROP TABLE IF EXISTS {table}_slice {NO_DROP_LIMIT}");
     run(store, &drop, table, "drop_slice").await
 }

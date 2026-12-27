@@ -266,8 +266,9 @@ async fn the_first_row_names_the_relay_map() {
 
 // Property: a request that was stored at `meta` has no targets, so a row counted meanwhile is lower than the record is
 // after a refetch brought its tags and `deletion` was built again. The document never gives the low number: it has none
-// until the next day closes, whose row has the target, and none for the days before, each time with the word. Source of
-// truth: the request written here; docs/spec/config.md#change-level, docs/spec/api.md#res-stats.
+// until the next run of the job, which counts the last day again, and none for the days before, each time with the word.
+// The same after an import with the request is removed: its target leaves the last day too. Source of truth: the request
+// written here; docs/spec/config.md#change-level, docs/spec/api.md#res-stats.
 #[tokio::test]
 async fn a_count_from_before_a_raise_is_not_given() {
     let rig = Rig::new().await;
@@ -319,13 +320,29 @@ async fn a_count_from_before_a_raise_is_not_given() {
     assert_eq!(said(doc(None).await), none("not_yet"));
     assert_eq!(said(doc(Some(D)).await), none("not_kept_per_insert_day"));
 
+    let counts = |doc: &Value| (doc["targets"]["id"].clone(), doc["missing"].clone());
+    rig.run(D + 1).await;
+    assert_eq!(counts(&doc(None).await), (json!(1), json!({})));
+    assert_eq!(said(doc(Some(D)).await), none("not_kept_per_insert_day"));
+
     write(&rig, &[note(3, D + 2)]).await;
     rig.run(D + 2).await;
-    let last = doc(None).await;
-    assert_eq!(
-        (&last["targets"]["id"], &last["missing"]),
-        (&json!(1), &json!({}))
-    );
+    assert_eq!(counts(&doc(None).await), (json!(1), json!({})));
+    assert_eq!(counts(&doc(Some(D + 1)).await), (json!(1), json!({})));
+
+    // the request goes with its import, whose removal asks for the rebuild
+    rig.ch("ALTER TABLE events DELETE WHERE kind = 5 SETTINGS mutations_sync = 2")
+        .await;
+    rig.ch("INSERT INTO prune_log VALUES \
+            (1, now64(3), 'import', '{\"import\": 1, \"meta\": [], \"unread\": []}', ['events'], 'done', 3, 1, now64(3))")
+        .await;
+    rig.pg("INSERT INTO job (name, state, args) VALUES ('rebuild:deletion', 'queued', '{}')")
+        .await;
+    assert_eq!(said(doc(None).await), none("not_yet"));
+    let built = rebuild::trigger(rig.job(), after(D + 2), ONE).await;
+    assert!(built.unwrap().unwrap().failed.is_empty());
+    rig.run(D + 2).await;
+    assert_eq!(counts(&doc(None).await), (json!(0), json!({})));
     assert_eq!(
         said(doc(Some(D + 1)).await),
         none("not_kept_per_insert_day")

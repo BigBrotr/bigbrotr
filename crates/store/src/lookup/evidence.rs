@@ -152,7 +152,7 @@ pub(super) enum Rows {
 }
 
 impl Rows {
-    /// The condition on the rows, on the key of `checks` (type, host, relay, at).
+    /// The condition on the rows, on the key of `checks` (type, method, host, relay, at).
     fn sql(&self, now_ms: i64) -> String {
         match self {
             Rows::Relay(relay, host) => {

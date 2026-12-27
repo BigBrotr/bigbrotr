@@ -514,7 +514,7 @@ impl Run<'_> {
                 part_snapshot::forget(&self.session.pg, &name, &gone).await?;
                 place::drop_partitions(self.job.store, &name, &old).await?;
             }
-            place::drop_slice(self.job.store, table).await?;
+            place::drop_slice(self.job.store, self.session, table).await?;
         }
         Ok(())
     }
