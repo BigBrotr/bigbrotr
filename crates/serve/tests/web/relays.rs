@@ -349,8 +349,9 @@ async fn directory_presets_and_form() {
 }
 
 // Property: the pages of the list follow each other in one order and hold each relay once, the size of a page and a part
-// of a host stay in every link, an empty field of the form is no filter, and a filter that no relay has says so. Source
-// of truth: the 23 relays of `watched`, by hand.
+// of a host stay in every link, an empty field of the form is no filter, a space around a part of a host is none of it and
+// the file has the relays of the page, and a filter that no relay has says so. Source of truth: the 23 relays of
+// `watched`, by hand.
 #[tokio::test]
 async fn relay_list_pages() {
     let db = watched().await;
@@ -392,6 +393,12 @@ async fn relay_list_pages() {
     let field = part.iter().find(|t| t.get("id") == Some("f-q")).unwrap();
     assert_eq!(field.get("value"), Some("r1.example"));
     assert_eq!(list(&part).len(), 2);
+    let spaced = page(&asked(addr, "/relays?q=%20r1.example%20", OPS).await);
+    assert_eq!(list(&spaced).len(), 2);
+    let links = hrefs(&spaced);
+    let csv = links.iter().find(|href| href.ends_with("&format=csv"));
+    let file = asked(addr, csv.unwrap(), OPS).await;
+    assert_eq!(file.text().split_terminator("\r\n").count(), 1 + 2);
     let none = page(&asked(addr, "/relays?q=nowhere", OPS).await);
     assert!(words(&none).contains("No relay here has all of these filters"));
     for wrong in [

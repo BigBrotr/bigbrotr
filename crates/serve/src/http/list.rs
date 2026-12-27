@@ -33,6 +33,8 @@ const RANGE: [&str; 3] = ["month", "since", "until"];
 
 const RELAYS: [&str; 3] = ["relay", "relay_a", "relay_b"];
 
+const SHARES: [&str; 3] = ["author_share", "group_containment", "relay_share"];
+
 /// The parameters that take any text.
 const ANY_TEXT: [&str; 5] = ["q", "relay", "relay_a", "relay_b", "software"];
 
@@ -118,13 +120,20 @@ impl AsFile {
     }
 }
 
-/// The value of a parameter in its one form, a relay without its secret path. The path is not in the hash either: with the
-/// hash of a path that names a key, a list of keys would find it.
+/// The value of a parameter in its one form: a share as `0.1`, also where `.1` was asked, which reads as `1` in the name
+/// of a file; a relay without its secret path, also in a text that takes a part of a host. The path is not in the hash
+/// either: with the hash of a path that names a key, a list of keys would find it.
 fn shown(name: &str, value: &str) -> String {
-    if !RELAYS.contains(&name) {
-        return value.to_owned();
+    if SHARES.contains(&name) {
+        // digits and one point, never an exponent
+        return value.parse().map_or(String::new(), |s: f64| s.to_string());
     }
-    relay(value).map_or(String::new(), |r| r.shown())
+    let is_relay = RELAYS.contains(&name);
+    match relay(value) {
+        Ok(r) if is_relay || r.secret_path() => r.shown(),
+        Err(_) if is_relay => String::new(),
+        _ => value.to_owned(),
+    }
 }
 
 impl<T: Serialize + Named> IntoResponse for List<T> {

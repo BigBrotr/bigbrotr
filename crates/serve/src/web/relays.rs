@@ -97,8 +97,10 @@ pub(super) async fn relays(
 ) -> Result<Html, Problem> {
     let view: Option<View> = p.one("view", params::word);
     let mut filter = matching(&mut p);
-    // the form of a part of a host sends its field also when it is empty
-    filter.q = filter.q.filter(|q| !q.is_empty());
+    // the form of a part of a host sends its field also when it is empty, and a keyboard adds a space: the address, which
+    // the documents of the page are written from, has neither
+    let q = filter.q.map(|q| q.trim().to_owned());
+    filter.q = q.filter(|q| !q.is_empty());
     let sort: Option<Sort> = p.one("sort", params::word);
     let asked = p.page();
     p.done()?;

@@ -1214,6 +1214,18 @@ async fn csv_file_names_differ() {
             "/v1/stats/selective-absence?relay_share=0.25",
             "selective-absence-relay-share-0-25",
         ),
+        (
+            "/v1/stats/selective-absence?relay_share=.1",
+            "selective-absence-relay-share-0-1",
+        ),
+        (
+            "/v1/stats/selective-absence?relay_share=1",
+            "selective-absence-relay-share-1",
+        ),
+        (
+            "/v1/stats/overlap?group_containment=1e-2",
+            "overlap-group-containment-0-01",
+        ),
         ("/v1/relays?q=nostr", "relays-q-nostr"),
     ] {
         assert_eq!(named(path).await, name, "{path}");
@@ -1258,6 +1270,14 @@ async fn csv_file_names_differ() {
         "{hidden}"
     );
     assert_eq!(named(&secret("b")).await, hidden);
+    // the same URL in the field of a part of a host
+    let host = |digit: &str| secret(digit).replace("?relay=", "?q=");
+    let in_host = named(&host("a")).await;
+    assert!(
+        in_host.starts_with("relays-q-wss-paid-example-hidden-"),
+        "{in_host}"
+    );
+    assert_eq!(named(&host("b")).await, in_host);
     let path = named("/v1/relays?relay=wss://paid.example/hidden").await;
     assert_ne!(path, hidden);
     // a new parameter that takes any text needs a pair above, and its place in `ANY_TEXT`
