@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    Cost, Missing, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat,
-    NoHolderLeftItem, NoHolderLeftMeaning, NoParams, Question, StatsPage,
+    Missing, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat,
+    NoHolderLeftItem, NoHolderLeftMeaning, NoParams, Question,
 };
 use clickhouse::Row as ChRow;
 use serde::Deserialize;
@@ -108,6 +108,7 @@ pub async fn no_holder_left(
     let mut missing = Missing::default();
     let items = frame.known(q, items, ("items", &kinds), &mut missing);
     let params = NoParams {};
+    let page = frame.page(next);
     Ok(NoHolderLeftDoc {
         format: NoHolderLeftFormat::V1,
         meaning: NoHolderLeftMeaning::Sentence,
@@ -117,11 +118,7 @@ pub async fn no_holder_left(
         complete: frame.complete(),
         kept: kept_months(frame.kept("no_holder_left", &runs)),
         citation: frame.citation_with(&params)?,
-        page: StatsPage {
-            next,
-            plan: "stats.no_holder_left".to_owned(),
-                cost: Cost::default(),
-        },
+        page,
     })
     })
     .await

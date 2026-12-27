@@ -5,8 +5,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::Page;
 use super::page::costed;
+use super::{Links, Page};
 
 format_word!(RankFormat, "bigbrotr.rank/1");
 costed!(RankDoc: page.cost);
@@ -89,6 +89,7 @@ pub struct RankEstimateDoc {
     pub visits: u64,
     /// By `position`.
     pub items: Vec<EstimatedKey>,
+    pub links: Links,
 }
 
 /// What the scores are and how far they are from the exact ones, the same in every answer.

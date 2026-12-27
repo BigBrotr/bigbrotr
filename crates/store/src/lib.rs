@@ -165,7 +165,13 @@ pub enum Error {
     PruneNoRoom { detail: String, fix: String },
     /// `prune --id` finds no event, and an incomplete `id_index` can hide it (docs/spec/cli.md#prune): before step 0 with
     /// no row, or at step 1 with its row `running`. Nothing is removed. `detail` says which; `fix` is the way on.
-    PruneIndexIncomplete { detail: String, fix: String },
+    PruneIndexIncomplete {
+        detail: String,
+        fix: String,
+        /// The insert days whose rows the table lacks; empty for the whole table.
+        days: Vec<i32>,
+        progress: u8,
+    },
     /// A prune that pauses the writers of bodies gave up its wait for them to stop, before its first step
     /// (docs/spec/collect.md#prune-pause, step 3). `detail` names the writer, collect or an import, and what still ran of
     /// it: its lock, or its inserts with that lock free. `fix` is the way on.

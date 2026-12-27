@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Cost, Cut, Missing, MissingWord, thousands};
+use super::{Cost, Cut, Links, Missing, MissingWord, thousands};
 use crate::time::Date;
 
 use super::page::costed;
@@ -54,6 +54,7 @@ pub struct CountDoc {
     pub plan: String,
     pub cost: Cost,
     pub as_of_ms: i64,
+    pub links: Links,
 }
 
 /// How complete the history of a count is: the rule of the denominators of a month, for the time of the filter, now.
