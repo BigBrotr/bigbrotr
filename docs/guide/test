@@ -89,7 +89,7 @@ def check(path, *args, root=ROOT):
 
 
 def html_files(folder):
-    return sorted(p for p in folder.rglob("*.html") if "design" not in p.relative_to(folder).parts)
+    return sorted(folder.rglob("*.html"))
 
 
 class Check(unittest.TestCase):
@@ -289,9 +289,9 @@ class Build(unittest.TestCase):
         return folder / "bigbrotr"
 
     def test_the_site_has_its_pages(self):
-        # design/study/tools/build.py --check renders design/ in two browsers: pages.yml runs it before the build.
-        for page in ("index.html", "operators/index.html", "docs/dev/index.html", "design/study/index.html"):
+        for page in ("index.html", "operators/index.html", "docs/dev/index.html"):
             self.assertTrue((self.site / page).is_file(), page)
+        self.assertFalse((self.site / "design").exists(), "design/ gives the build its style, and is no page")
 
     def test_the_command_reference_has_a_section_per_command_of_help(self):
         top = subprocess.run([str(BIN), "--help"], capture_output=True, text=True, check=True).stdout
@@ -604,6 +604,7 @@ class Build(unittest.TestCase):
 class Front(unittest.TestCase):
     """The pages of no version (docs/guide/front.py, docs/spec/product.md#site): the landing page, the blog, the links."""
 
+    OTHER = "https://example.github.io/bigbrotr/"
     # What lies beside one post: a picture, a script whose text has the marks of a page, and results.
     beside = {"seen.webp": b"a picture", "count.py": b'# <h1>no page</h1> [a](nowhere.html)\nprint("{{#include x}}")\n',
               "results.csv": b"relay,cut\nwss://a.example,1\n"}
@@ -615,8 +616,7 @@ class Front(unittest.TestCase):
         (cls.tmp / "bigbrotr").write_text(plain % (guide.workspace_version(ROOT), BIN))
         (cls.tmp / "bigbrotr").chmod(0o755)
         cls.bin = cls.tmp / "bigbrotr"
-        # A tree of its own with no folder docs/blog/, then with one post, then with more, at the domain of the project and
-        # with a demo.
+        # A tree of its own with no folder docs/blog/, then with one post, then with more, at another address and with a demo.
         cls.repo = cls.tmp / "repo"
         blog = cls.repo / "docs/blog"
         shutil.copytree(ROOT, cls.repo, ignore=shutil.ignore_patterns(".git", "target", "node_modules", "__pycache__"))
@@ -641,7 +641,7 @@ class Front(unittest.TestCase):
         demo = cls.tmp / "pages of the demo"
         demo.mkdir()
         (demo / "index.html").write_text('<a href="nowhere">its own checkers judge it</a>')
-        cls.moved = guide.build(cls.tmp / "moved", cls.bin, [], MDBOOK, root=cls.repo, url="https://bigbrotr.com/", demo=demo)
+        cls.other = guide.build(cls.tmp / "other", cls.bin, [], MDBOOK, root=cls.repo, url=cls.OTHER, demo=demo)
 
     @classmethod
     def tearDownClass(cls):
@@ -654,9 +654,9 @@ class Front(unittest.TestCase):
 
     def test_a_post_added_as_one_file_is_on_every_list(self):
         ns = "{http://www.w3.org/2005/Atom}"
-        for site, url in ((self.moved, "https://bigbrotr.com/"), (self.site, "https://bigbrotr.github.io/bigbrotr/")):
+        for site, url in ((self.other, self.OTHER), (self.site, "https://bigbrotr.com/")):
             entry = xml.etree.ElementTree.parse(site / "blog/atom.xml").getroot().find(ns + "entry")
-            # The id stays when the site moves, so no reader gets the post twice.
+            # The id is the same at each address, so no reader gets the post twice.
             self.assertEqual([entry.findtext(ns + k) for k in ("title", "id", "updated", "summary")], [
                 "A new post & more", "https://bigbrotr.com/blog/a-new-post/", "2999-01-02T00:00:00Z", "What it & we found."])
             self.assertEqual(entry.find(ns + "link").get("href"), url + "blog/a-new-post/")
@@ -668,21 +668,21 @@ class Front(unittest.TestCase):
     def test_the_posts_stand_with_the_newest_first(self):
         days = [("2999-01-02", "a-new-post"), ("2998-03-01", "older-3"), ("2998-02-01", "older-2"), ("2998-01-01", "older-1")]
         ns = "{http://www.w3.org/2005/Atom}"
-        feed = xml.etree.ElementTree.parse(self.moved / "blog/atom.xml").getroot()
+        feed = xml.etree.ElementTree.parse(self.other / "blog/atom.xml").getroot()
         self.assertEqual(feed.findtext(ns + "updated"), "2999-01-02T00:00:00Z")
         self.assertEqual([(e.findtext(ns + "published"), e.findtext(ns + "id")) for e in feed.iter(ns + "entry")],
                          [(day + "T00:00:00Z", "https://bigbrotr.com/blog/%s/" % name) for day, name in days])
         for page, up, shown in (("index.html", "blog/", days[:3]), ("blog/index.html", "", days)):
             self.assertEqual(re.findall(r'<li><time>([\d-]+)</time><a href="%s([a-z0-9-]+)/index\.html">' % up,
-                                        (self.moved / page).read_text()), shown)
+                                        (self.other / page).read_text()), shown)
 
     def test_the_files_beside_a_post_lie_beside_its_page_as_they_are(self):
-        folder = self.moved / "blog/older-1"
+        folder = self.other / "blog/older-1"
         self.assertEqual({f.name: f.read_bytes() for f in folder.iterdir() if f.name != "index.html"}, self.beside)
         page = (folder / "index.html").read_text()
         self.assertRegex(page, r'<h1 id="older-1">.*Older 1</a></h1>')
         self.assertLessEqual(set(self.beside), front.Links(page).links)
-        self.assertEqual(front.dead_links(self.moved, "https://bigbrotr.com/"), [])
+        self.assertEqual(front.dead_links(self.other, self.OTHER), [])
 
     def test_the_blog_comes_with_its_first_post(self):
         # One file is all that the trees of these two sites differ in.
@@ -704,16 +704,21 @@ class Front(unittest.TestCase):
                     self.assertTrue(there or not said, said)
             self.assertEqual("Blog</a></li>" in (site / "404.html").read_text(), there)
 
-    def test_the_design_and_the_demo_follow_the_domain_and_the_release(self):
-        self.assertTrue((self.site / "design/study/index.html").is_file())
-        self.assertFalse((self.moved / "design").exists())
-        self.assertTrue((self.moved / "demo/index.html").is_file())
-        self.assertIn('href="demo/index.html"', (self.moved / "index.html").read_text())
+    def test_the_demo_is_there_only_when_the_build_gets_one(self):
+        self.assertTrue((self.other / "demo/index.html").is_file())
+        self.assertIn('href="demo/index.html"', (self.other / "index.html").read_text())
+        self.assertFalse((self.site / "demo").exists())
         self.assertNotIn("demo/index.html", (self.site / "index.html").read_text())
-        self.assertIn('href="https://bigbrotr.com/blog/index.html"', (self.moved / "404.html").read_text())
-        # The page for a wrong address has no address of its own to share.
-        self.assertNotIn("og:url", (self.moved / "404.html").read_text())
-        self.assertIn('<meta property="og:url" content="https://bigbrotr.com/how/">', (self.moved / "how/index.html").read_text())
+
+    def test_the_pages_name_the_address_of_the_site(self):
+        for site, url in ((self.site, "https://bigbrotr.com/"), (self.other, self.OTHER)):
+            page = (site / "how/index.html").read_text()
+            self.assertIn('<link rel="canonical" href="%show/">' % url, page)
+            self.assertIn('<meta property="og:url" content="%show/">' % url, page)
+            # The page for a wrong address stands at any address: whole links, and none of its own to share.
+            lost = (site / "404.html").read_text()
+            self.assertIn('href="%sblog/index.html"' % url, lost)
+            self.assertNotIn("og:url", lost)
 
     def test_the_nostr_identity_of_the_project_answers(self):
         # The source of truth: https://bigbrotr.com/.well-known/nostr.json and the profile of the project (its kind 0),

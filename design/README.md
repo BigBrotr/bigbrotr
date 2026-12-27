@@ -2,7 +2,7 @@
 
 <p align="center"><b>The design of BigBrotr, the Nostr network observatory.</b></p>
 
-This folder holds how BigBrotr looks and how it is named. It is published at https://bigbrotr.github.io/bigbrotr/design/ on every merge to `dev`, until `bigbrotr.com` leads to the site ([product.md](../docs/spec/product.md#site)).
+This folder holds how BigBrotr looks and how it is named. The project site does not have it: to see its pages, open [`index.html`](index.html) of a checkout in a browser.
 
 What the product does is in the specification, [`docs/spec/`](../docs/spec/). The plan is [`ROADMAP.md`](../ROADMAP.md). The decisions are in [`DECISIONS.md`](../DECISIONS.md).
 

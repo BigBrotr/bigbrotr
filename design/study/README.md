@@ -2,7 +2,7 @@
 
 One direction for the design of BigBrotr itself: how the product looks on every surface, and how it is named and shaped below the surface. It is shown at real depth for a small set of cases. Stage 2 builds the full system in this direction; its first part repaired the craft of these pages and added the checks that keep a class of defect from coming back.
 
-Browse the pages on the site: https://bigbrotr.github.io/bigbrotr/study/
+To see the pages, open [`index.html`](index.html) of a checkout in a browser.
 
 The rules, the decisions with what was rejected, and where the design strains are in [`SPEC.md`](SPEC.md). Every number on the pages is a mockup unless it is marked measured.
 

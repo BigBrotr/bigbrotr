@@ -16,14 +16,13 @@ import sys
 import tempfile
 import tomllib
 from pathlib import Path
-from urllib.parse import urlsplit
 
 GUIDE = Path(__file__).resolve().parent
 ROOT = GUIDE.parent.parent
 # The pages of the site that are not versioned; the rest of docs/guide/ is the book of one version.
 SITE_PAGES = {"landing.md": "index.md", "how.md": "how/index.md", "operators.md": "operators/index.md"}
-# Where GitHub Pages serves the site until bigbrotr.com leads to it (#784).
-URL = "https://bigbrotr.github.io/bigbrotr/"
+# The address of the site: every text of the project names it.
+URL = "https://bigbrotr.com/"
 # Not pages: the theme and the fixtures of docs/guide/test.
 NOT_PAGES = ("theme", "tests")
 # A command of the binary takes at most this long to print its help: a hang guard, never a wait.
@@ -717,8 +716,8 @@ def number(tag):
 
 
 def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
-    """The whole site in out: the pages of front.py, /docs/dev/, /docs/X.Y/ for each tag, /demo/ from the folder demo,
-    and /design/ until the site is at bigbrotr.com."""
+    """The whole site in out: the pages of front.py, /docs/dev/, /docs/X.Y/ for each tag, and /demo/ from the folder
+    demo."""
     import front  # beside this file; the book of a tag needs none of it
     out = Path(out).resolve()
     # The folder is replaced: refuse one that holds the repository or that is not a site of an earlier build.
@@ -758,8 +757,6 @@ def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
             shutil.copytree(site / "docs/dev", site / "docs" / coming)
         if demo is not None:
             shutil.copytree(demo, site / "demo")
-        if urlsplit(url).hostname != "bigbrotr.com":
-            shutil.copytree(root / "design", site / "design", ignore=shutil.ignore_patterns(".gitignore", "__pycache__"))
         dead = front.dead_links(site, url)
         if dead:
             raise SystemExit("build: links to nothing:\n" + "\n".join(dead))

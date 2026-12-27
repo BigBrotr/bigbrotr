@@ -83,7 +83,7 @@ best 20 relays and the third with `7d`.
 thing on the host: `docker rmi ghcr.io/bigbrotr/bigbrotr:0.1.0`.
 
 The [documentation](https://bigbrotr.com/docs/0.1/) goes on from here: alerts, backup, restore, upgrade, and what to do when
-something is wrong. Until the domain has moved, the same pages are at https://bigbrotr.github.io/bigbrotr/docs/dev/.
+something is wrong.
 
 **You run a relay** and see `bigbrotr` in your log? [What it asks of you, and how to slow or block
 it](https://bigbrotr.com/operators).
