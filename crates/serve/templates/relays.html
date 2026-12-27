@@ -14,7 +14,7 @@
 {{ filters }}
 <section class="block" id="list" aria-labelledby="h-list">
   <div class="head"><h2 id="h-list">{{ head }}</h2></div>
-  <p class="say">{{ fmt::number(matching) }} {{ self.many(matching) }}{% if matching > 1 %}&nbsp;· sorted by {{ order }}{% endif %}</p>
+  <p class="say">{{ fmt::number(matching) }} {{ self.many(matching) }}{% if matching > 1 %}&nbsp;· sorted by {{ order }}{% endif %}{% if let Some(csv) = csv %}&nbsp;· <a href="{{ csv }}">Export CSV</a>{% endif %}</p>
   {%- if rows.is_empty() %}
   <p class="say">No relay here has all of these filters. <a href="{{ whole }}">The list with no filter</a></p>
   {%- else %}
