@@ -1734,7 +1734,7 @@ async fn ids_of_the_last_days_from_pools_of_hours() {
         let mut check = november(relay, HashMap::new(), 0);
         check.stretch.window = window;
         let of = (&check.stretch, window);
-        let got = c.pools.sample(relay, of, |_| false, (3, now_ms)).await;
+        let got = c.pools.sample(relay, of, (3, now_ms)).await;
         let ids: Vec<EventId> = got.unwrap().into_iter().map(|k| k.id).collect();
         ids.into_iter().collect::<BTreeSet<EventId>>()
     };
