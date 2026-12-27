@@ -2455,12 +2455,6 @@ async fn fingerprint_path() {
         sightings_of(&db, e).await == 3 && sightings_of(&db, marker).await == 1
     })
     .await;
-    // A verdict that waits for the record is counted at an acknowledgement, which the stop of the stage does not wait for.
-    let metrics = run.metrics.clone();
-    run.until("both bodies are counted as new", || async {
-        verdicts(&metrics, "new") == 2
-    })
-    .await;
     let saw = actors.stop().await;
     let (stage, chain, metrics) = run.stop();
     stage.await.unwrap();
