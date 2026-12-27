@@ -895,6 +895,7 @@ CREATE TABLE IF NOT EXISTS write_relay_span (
   t_from     UInt64                 COMMENT 'created_at of the version.',
   list       FixedString(32)        COMMENT 'Id of the version.',
   t_to       UInt64                 COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.',
+  ins        UInt16                 COMMENT 'Insert day of the version.',
   tags_known UInt8                  COMMENT '0: the version is stored at meta, so its relays are not known.'
 ) ENGINE = ReplacingMergeTree ORDER BY (pubkey, url, marker, t_from, list)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
@@ -2552,15 +2553,16 @@ CREATE OR REPLACE VIEW bb.write_relay_span (
   t_from     UInt64           COMMENT 'created_at of the list, Unix seconds: it holds from here.',
   t_to       Nullable(UInt64) COMMENT 'created_at of the next list of the author, excluded; NULL: none is stored.',
   list_id    String           COMMENT 'Event id of the kind 10002, lower-case hex.',
+  insert_day Date             COMMENT 'The UTC day that list entered.',
   tags_known Bool             COMMENT 'false: the list is stored at level meta, so its relays are not known.',
   as_of      Nullable(Date)   COMMENT 'The last insert day in the table, UTC.'
 ) AS
 SELECT lower(hex(w.pubkey)) AS pubkey, nullIf(w.url, '') AS url, nullIf(if(r.relay = '', w.url, r.relay), '') AS relay,
        w.t_from AS t_from, nullIf(w.t_to, 18446744073709551615) AS t_to, lower(hex(w.list)) AS list_id,
-       toBool(w.tags_known) AS tags_known,
+       toDate(w.ins) AS insert_day, toBool(w.tags_known) AS tags_known,
        (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'write_relay_span')
          AS as_of
-FROM (SELECT DISTINCT pubkey, url, t_from, t_to, list, tags_known   -- a list can name a relay with write and with no marker
+FROM (SELECT DISTINCT pubkey, url, t_from, t_to, list, ins, tags_known   -- a list can name a relay with write and with no marker
       FROM bigbrotr.write_relay_span FINAL WHERE marker IN ('', 'write')) AS w
 LEFT JOIN (SELECT a.url AS url, any(c.url) AS relay
            FROM bigbrotr.relays AS a

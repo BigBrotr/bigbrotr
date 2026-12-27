@@ -2,9 +2,11 @@
 //! only what the changed addresses touch is counted again.
 
 use std::collections::BTreeMap;
+use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
+use bigbrotr_store::ops::prune::Poorer;
 
 use crate::rebuild::{months, moved, prune_before, rig, rows, trigger};
 use crate::rig::{A, B, D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
@@ -185,15 +187,7 @@ async fn rebuilt(
 #[tokio::test]
 async fn equals_a_rebuild() {
     let rig = rig().await;
-    let relays: Vec<String> = [5, 6, 7, 8, 9, 10]
-        .iter()
-        .map(|&relay| format!("({relay}, '{}', 'clearnet', {relay})", url(relay)))
-        .collect();
-    rig.ch(&format!(
-        "INSERT INTO relays (id, url, network, host) VALUES {}",
-        relays.join(", ")
-    ))
-    .await;
+    registry(&rig, 5..=10).await;
     rig.write(&drawn()).await;
     rig.ch(&format!(
         "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
@@ -263,15 +257,28 @@ async fn equals_a_rebuild() {
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, day).await);
 }
 
+/// Writes the relays `relays` into the registry.
+async fn registry(rig: &Rig, relays: RangeInclusive<u32>) {
+    let relays: Vec<String> = relays
+        .map(|relay| format!("({relay}, '{}', 'clearnet', {relay})", url(relay)))
+        .collect();
+    rig.ch(&format!(
+        "INSERT INTO relays (id, url, network, host) VALUES {}",
+        relays.join(", ")
+    ))
+    .await;
+}
+
+/// The small relays of `Drawn`.
+pub(crate) async fn small_relays(rig: &Rig) {
+    registry(rig, 5..=9).await;
+}
+
 /// The relay 5 is an alias of 1 from before the first day, or a relay of its own; beside it sixty events on the relay 2,
 /// so that the events of a changed address are no large part of the record.
 async fn five(alias: bool) -> Rig {
     let rig = rig().await;
-    rig.ch(&format!(
-        "INSERT INTO relays (id, url, network, host) VALUES (5, '{}', 'clearnet', 5)",
-        url(5)
-    ))
-    .await;
+    registry(&rig, 5..=5).await;
     if alias {
         rig.map(&[(5, 1)], 1).await;
         rig.pg("UPDATE derived SET canon = 1").await;
@@ -444,9 +451,9 @@ async fn one_percent_of_a_month() {
     }
 }
 
-// Property: a list that comes after an event of its author, as each one that history brings, takes nothing from the
-// relay that an alias leaves: the copy of the other author stays. Source of truth: `rebuild::run`, and the two events
-// written here.
+// Property: a list that comes after an event of its author, as each one that history brings, says nothing of it, on the
+// day, after another map and in a rebuild: the copy of the other author stays with the relay that an alias leaves. Source
+// of truth: `rebuild::run`, and the two events written here.
 #[tokio::test]
 async fn a_list_that_came_later() {
     let rig = five(true).await;
@@ -461,25 +468,60 @@ async fn a_list_that_came_later() {
     rig.run(D + 1).await;
     rig.map(&[(5, 5)], 2).await;
     moved(&rig, D + 1).await;
+    assert_eq!(sent(&rig, "relay_first[.]difference", 1).await.len(), 1);
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D + 1).await);
+}
+
+// Property: a list that a prune lowered to `meta` after its events were counted says no more what these events were
+// counted by, so the next map builds the two tables of declared relays again whole. Source of truth: `rebuild::run`.
+#[tokio::test]
+async fn a_list_that_lost_its_relays() {
+    let rig = five(true).await;
+    let author = hex32(0xa1, 1);
+    let list = Ev::new(10_002, &author, T - 10 * DAY, &hex32(0xc0, 1), D).tag(&["r", &url(5)]);
+    let id = hex::decode(&list.id).unwrap().try_into().unwrap();
+    rig.write(&[list, on(5, &author, T, 1), on(1, &author, T - 20 * DAY, 2)])
+        .await;
+    rig.run(D).await;
+    rig.db
+        .lower_to(&[bigbrotr_core::EventId(id)], Poorer::Meta)
+        .await;
+    rig.ch(
+        "INSERT INTO prune_log VALUES (7, now64(3), 'level', '{\"marked\":true,\"to\":\"meta\"}', ['events'], \
+         'done', 3, 1, now64(3))",
+    )
+    .await;
+    trigger(&rig, D).await.unwrap();
+    rig.map(&[(5, 5)], 2).await;
+    moved(&rig, D).await;
+    let of_lists = ["relay_first", "relay_lag"];
+    assert!(seen(&rig, &of_lists).await["relay_lag"].is_empty());
+    assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D).await);
 }
 
 /// The days of `drawn_days`: notes and lists of eight authors, with what a repair could count otherwise than a rebuild. A
 /// note is dated in the hundred days before its insert day or on that day, and it is on one or two of the relays 1 and 2,
 /// or on one or two of the small ones too; a live row that came in the last seconds of a day can be written after
 /// midnight. The list of an author comes on a day of its own, often after the notes that it says something of.
-struct Drawn {
+pub(crate) struct Drawn {
     numbers: Numbers,
     n: u64,
 }
 
 impl Drawn {
+    pub(crate) fn new(seed: u64) -> Drawn {
+        Drawn {
+            numbers: Numbers(seed),
+            n: 0,
+        }
+    }
+
     fn of<T: Copy>(&mut self, of: &[T]) -> T {
         let n = self.numbers.below(u64::try_from(of.len()).unwrap());
         of[usize::try_from(n).unwrap()]
     }
 
-    fn day(&mut self, day: i32) -> Vec<Ev> {
+    pub(crate) fn day(&mut self, day: i32) -> Vec<Ev> {
         const METHODS: [&str; 7] = ["live", "live", "live", "req", "neg", "live_auth", "import"];
         const SMALL: [u32; 5] = [5, 6, 7, 8, 9];
         let start = u64::try_from(day).unwrap() * DAY;
@@ -544,19 +586,8 @@ impl Drawn {
 #[tokio::test]
 async fn drawn_days() {
     let rig = five(true).await;
-    let relays: Vec<String> = [6, 7, 8, 9]
-        .iter()
-        .map(|&relay| format!("({relay}, '{}', 'clearnet', {relay})", url(relay)))
-        .collect();
-    rig.ch(&format!(
-        "INSERT INTO relays (id, url, network, host) VALUES {}",
-        relays.join(", ")
-    ))
-    .await;
-    let mut drawn = Drawn {
-        numbers: Numbers(SEED),
-        n: 0,
-    };
+    registry(&rig, 6..=9).await;
+    let mut drawn = Drawn::new(SEED);
     // On the relay 6: a horizon of the second day, and a request to vanish of the last one.
     rig.ch(&format!(
         "INSERT INTO retention (relay, at, t_from, t_min, session, ins) \
