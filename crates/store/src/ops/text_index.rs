@@ -7,13 +7,14 @@
 //! keep the data of the index out of the parts: the one of the table for a merge, and the one of the user `collect` for
 //! its inserts. The one of the user is also the mark of a build that is not done: it goes last.
 
+use std::cmp::Reverse;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{IndexStep, SearchSurface, StopReason, TextIndexStop};
 use bigbrotr_core::{Kind, KindRuns};
 
 use crate::ops::compact;
-use crate::{Error, Store, ch_error, disk};
+use crate::{Error, Store, calendar, ch_error, disk};
 
 /// The setting of the table: a merge neither builds nor keeps the index.
 const ON_MERGE: &str = "exclude_materialize_skip_indexes_on_merge";
@@ -90,6 +91,11 @@ impl Reading {
         }
     }
 
+    /// The column holds `kinds` and the merges build its index: the index is built, or a build of it goes on.
+    pub fn is_on(&self, kinds: &KindRuns) -> bool {
+        !self.merges_exclude && self.kinds == kinds.to_string()
+    }
+
     /// Nothing writes the column or the index, and no part holds the index.
     pub fn is_off(&self) -> bool {
         let is_excluded = self.merges_exclude && self.inserts_exclude;
@@ -100,6 +106,13 @@ impl Reading {
     fn is_to_clear(&self) -> bool {
         self.clears == 0 && (self.bytes > 0 || !self.kinds.is_empty())
     }
+}
+
+/// The first second of the partition `id` of `events`. A build goes from the newest partition back in this order, so with
+/// one built each event from its first second on is: the ids do not sort so, for `1` holds what is from 2040 on
+/// (docs/spec/data.md#events).
+pub fn start_of(id: &str) -> u64 {
+    id.parse().map_or(0, |v| calendar::partition_bounds(v).0)
 }
 
 /// The index of the database of a store.
@@ -297,25 +310,26 @@ impl<'a> TextIndex<'a> {
         }))
     }
 
-    /// The partitions of `events` after the partition `done`, in the order of the build, each with its rows, and the
-    /// rows of all.
-    pub async fn left(&self, done: Option<&str>) -> Result<(Vec<(String, u64)>, u64), Error> {
-        let all: Vec<(String, u64)> = self
+    /// The partitions of `events` before the second `from`, down to which the index is built, in the order of the build, each
+    /// with its rows, and the rows of all: the newest one first, because a search asks for what is new. A partition that
+    /// came since behind `from` is none of them: a merge builds the index of its parts, and a search reads the others in
+    /// full.
+    pub async fn left(&self, from: Option<u64>) -> Result<(Vec<(String, u64)>, u64), Error> {
+        let mut all: Vec<(String, u64)> = self
             .store
             .clickhouse()
             .query(
                 "SELECT partition_id, sum(rows) FROM system.parts \
                  WHERE database = currentDatabase() AND table = 'events' AND active \
-                 GROUP BY partition_id ORDER BY partition_id",
+                 GROUP BY partition_id",
             )
             .fetch_all()
             .await
             .map_err(ch_error("read the partitions of the text index"))?;
         let rows = all.iter().map(|(_, rows)| rows).sum();
-        let left = all
-            .into_iter()
-            .filter(|(id, _)| done.is_none_or(|d| id.as_str() > d));
-        Ok((left.collect(), rows))
+        all.retain(|(id, _)| from.is_none_or(|from| start_of(id) < from));
+        all.sort_unstable_by_key(|(id, _)| Reverse(start_of(id)));
+        Ok((all, rows))
     }
 
     /// The free space that the build of the partition `id` misses now; `None` when there is room.

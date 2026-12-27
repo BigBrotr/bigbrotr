@@ -31,9 +31,12 @@
   {%- endif %}
   {%- endfor %}
   {%- if *rows == 0 %}
-  <p class="say">{% if is_at_end %}No new event since this cursor.{% else if next.is_some() %}No event on this page. The list goes on.{% else if is_first && !is_filtered %}No {% if later.is_some() %}other {% endif %}event is stored here.{% else %}No stored event{% if !is_first %} is left in{% else %} matches{% endif %} this filter.{% endif %}</p>
+  <p class="say">{% if is_at_end %}No new event since this cursor.{% else if next.is_some() %}No event on this page. The list goes on.{% else if is_first && !is_filtered %}No {% if later.is_some() %}other {% endif %}event is stored here.{% else %}No {% if list.searched_from.is_some() %}event of the months searched so far{% else %}stored event{% endif %}{% if !is_first %} is left in{% else %} matches{% endif %} this filter.{% endif %}</p>
   {%- else %}
   {{ table }}
+  {%- endif %}
+  {%- if let Some(from) = self.searched_from() %}
+  <p class="cap">The text index is being built, the newest months first. This search read the events that were created from {{ from }} on; the older ones follow.</p>
   {%- endif %}
   {%- if let Some(read_to) = self.read_to() %}
   <p class="cap">This page ends here, at the most that one request may read: every event of the filter that was created after {{ read_to }} is on this page or on one before it.</p>
