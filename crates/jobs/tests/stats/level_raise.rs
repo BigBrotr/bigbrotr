@@ -144,7 +144,6 @@ async fn a_higher_content_max_is_a_raise() {
 async fn facet_month_marked() {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
-    rig.pg("UPDATE derived SET canon = 0").await;
     let note = Ev::new(1, &hex32(1, 1), T, &hex32(1, 1), D);
     let request = Ev::new(5, &hex32(1, 1), T, &hex32(2, 2), D);
     rig.write(&[note.clone().level("lean"), request.clone().level("meta")])
@@ -193,11 +192,12 @@ async fn facet_month_marked() {
     let left = "SELECT count(*) FROM level_raise WHERE state != 'done' OR rebuilt_at IS NULL";
     let left = rig.db.postgres().query_one(left, &[]).await.unwrap();
     assert_eq!(left.get::<_, i64>(0), 0);
+    // The log has the epoch of the requests that it counted.
     let epochs = "SELECT array_agg(tbl ORDER BY tbl) FROM derived WHERE epoch > 3";
     let rebuilt = rig.db.postgres().query_one(epochs, &[]).await.unwrap();
     assert_eq!(
         rebuilt.get::<_, Vec<String>>(0),
-        ["deletion", "facet_day", "facet_month"]
+        ["deletion", "deletion_log", "facet_day", "facet_month"]
     );
     let again = rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
     assert!(again.is_none(), "{again:?}");
@@ -375,7 +375,6 @@ async fn rebuild_v010_tables() {
 
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
-    rig.pg("UPDATE derived SET canon = 0").await;
     let low = events.clone().map(|ev| Ev {
         tags: Vec::new(),
         level: "meta",

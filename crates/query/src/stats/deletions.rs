@@ -96,8 +96,8 @@ pub async fn deletions(
             Some(_) => None,
         };
         if counted.is_none() {
-            // The log has the newest day, so its row is from before a raise, and the next day has the first one after it. An
-            // older day was counted before it too, or the job closed it together with a later one.
+            // The log has the newest day, so its row is from before a raise or a removal, and the job writes it again after the
+            // rebuild. An older day was counted before it too, or the job closed it together with a later one.
             let is_newest = frame.day == frame.newest;
             let word = unknown.or(frame.left_out(LOG)).unwrap_or(if is_newest {
                 MissingWord::NotYet
@@ -164,7 +164,8 @@ struct Counted {
 }
 
 /// The numbers of the insert day `day`, counted at `from` or later: a raise of the requests brings targets that an older
-/// row does not have, and no row is written again.
+/// row does not have, and it can have those of an import that was removed. Only the row of the newest day is written
+/// again.
 async fn counted(
     r: Reads<'_>,
     day: u16,

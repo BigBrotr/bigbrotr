@@ -127,7 +127,7 @@ impl Rig {
              (3, '{ALIAS}', 'clearnet', 3), (4, 'import:corpus', 'import', 0)"
         ))
         .await;
-        rig.ch("INSERT INTO relay_canon VALUES (3, 1, 1, now64(3), 'alias-test')")
+        rig.ch("INSERT INTO relay_canon VALUES (3, 1, 7, now64(3), 'alias-test')")
             .await;
         rig.ch(&format!("SYSTEM RELOAD DICTIONARY {}.canon", rig.db.name()))
             .await;
@@ -263,21 +263,29 @@ impl Rig {
         text.lines().map(|l| l.replace('\t', " ")).collect()
     }
 
-    /// Loads the map of the rig as version 7, the one that the rows of `checkpoint` name, as an installation has it. A
-    /// test of a rebuild counts the versions from 0 and leaves this out.
-    pub(crate) async fn load_map(&self) {
-        self.ch("INSERT INTO relay_canon VALUES (3, 1, 6, now64(3), 'alias-test')")
-            .await;
-        let change = Change {
-            relay: 3,
-            canonical: 1,
-            since_ms: 0,
-        };
-        let version = canon::reload(self.db.store(), &[change], "operator", 1).await;
-        assert_eq!(version.unwrap(), 7);
+    /// Loads the version `version` of the relay map: `relay` counts as `canonical`.
+    pub(crate) async fn map(&self, changes: &[(u32, u32)], version: u32) {
+        let changes: Vec<Change> = changes
+            .iter()
+            .map(|&(relay, canonical)| Change {
+                relay,
+                canonical,
+                since_ms: 0,
+            })
+            .collect();
+        let loaded = canon::reload(self.db.store(), &changes, "operator", 1).await;
+        assert_eq!(loaded.unwrap(), version);
     }
 
-    /// Writes the `derived` row of `table`, with a map version and months that no step may change.
+    /// The job row that names the loaded map of the rig, which the reads of an installation have.
+    pub(crate) async fn load_map(&self) {
+        self.pg(
+            "INSERT INTO job (name, state, checkpoint) VALUES ('canon', 'done', '{\"version\": 7, \"at_ms\": 1}')",
+        )
+        .await;
+    }
+
+    /// Writes the `derived` row of `table`, with the loaded map version and months that no step may change.
     pub(crate) async fn checkpoint(&self, table: &str, done: i32, state: &str) {
         self.pg(&format!(
             "INSERT INTO derived (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
@@ -311,7 +319,7 @@ impl Rig {
         let limits = limits.into();
         let mut all = Report::default();
         let logs = async || -> (i32, bool) {
-            let sql = "SELECT coalesce((SELECT done_ins FROM derived WHERE tbl = 'deletion_log'), 0), \
+            let sql = "SELECT coalesce((SELECT 1000 * done_ins + epoch FROM derived WHERE tbl = 'deletion_log'), 0), \
                        coalesce((SELECT (checkpoint->>'open')::bool FROM job WHERE name = 'headline'), false)";
             let row = self.db.postgres().query_one(sql, &[]).await.unwrap();
             (row.get(0), row.get(1))

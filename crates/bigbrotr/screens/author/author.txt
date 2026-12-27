@@ -14,8 +14,9 @@ writes to  wss://relay.damus.io · seen 54 of 61 in 90 d (89 %)
            wss://paid.example.net · not covered
 reads from wss://inbox.example.org
 found on   wss://relay.damus.io · 1,771 events
+           62.0 % of its events are of authors who declare it
            wss://relay.example.net · 1,102 events · not declared
-           41 % of the authors with events there declare it
+           41.0 % of its events are of authors who declare it
 counts     1,873 followers · 12 mutes · 3 reports received · 0 reports sent
            1,203 notes, 101 of them replies · 4,210 reactions received
            first event 2023-01-01

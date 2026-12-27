@@ -68,18 +68,6 @@ pub struct AuthorDoc {
     pub links: Links,
 }
 
-impl AuthorDoc {
-    /// The items of `found_on` that a page or a text lists: no aggregator (docs/spec/api.md#res-author).
-    pub fn listed(&self) -> impl Iterator<Item = &FoundOn> {
-        let total = self.events.map_or(0, |e| e.total);
-        self.found_on.iter().flatten().filter(move |f| {
-            f.declared
-                || u128::from(f.events) * 10 < u128::from(total) * 9
-                || f.declared_share.is_some_and(|share| share >= 0.5)
-        })
-    }
-}
-
 /// The current kind 0; `content` is null at `lean` and `meta`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Profile {
