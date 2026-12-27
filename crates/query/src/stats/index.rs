@@ -17,11 +17,18 @@ use super::{
     no_holder_left, overlap, relay, relay_reach, replication, selective_absence, spot_checks,
 };
 use crate::error::date;
+use crate::kept::Rests;
 use crate::provenance::Days;
 use crate::{Budget, Query, ReadError};
 
-/// Every question of the build. The headline log is read once for all of them.
+/// Every question of the build.
 pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
+    let read = Box::pin(read(q, budget));
+    q.kept("the index", Rests::OnClosedDays, budget, read).await
+}
+
+/// `index` from the tables. The headline log is read once for all of the questions.
+async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
     let r = Reads::new(q, budget);
     let of: Vec<(&StatsQuestion, &Built, Source)> = questions_of_the_build()
         .filter_map(|(question, built)| Some((question, built, Source::of(built.question)?)))
