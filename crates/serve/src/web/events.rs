@@ -21,7 +21,7 @@ use bigbrotr_query::resolve::is_secret;
 use bigbrotr_query::{Budget, EventSort, Filter, Newest, ReadError};
 
 use super::address::Address;
-use super::blocks::{Add, Notice, Source, Title, Tone};
+use super::blocks::{Add, Field, Notice, Source, Title, Tone};
 use super::event::{cut, level};
 use super::fmt::{self, To, Whole};
 use super::head::{Context, Share, Visit};
@@ -261,23 +261,11 @@ impl Later {
     }
 }
 
-/// One field of the form.
-struct Field {
-    id: String,
-    name: String,
-    label: &'static str,
-    value: String,
-    hint: &'static str,
-    is_wide: bool,
-    /// What the reader has to know before he fills it.
-    note: Option<Html>,
-}
-
 /// The filter as one line, and as the form that asks it again. A new list starts at its first page, so the cursor is no
 /// field.
 struct Form {
     line: Vec<Html>,
-    fields: Vec<Field>,
+    fields: Vec<Html>,
     is_by_arrival: bool,
     is_open: bool,
 }
@@ -326,7 +314,7 @@ impl Form {
 
     /// The form with what `address` holds, read or not. `search`: what a search finds now; `None`: not asked.
     fn written(address: &Address, search: Option<SearchSurface>) -> Form {
-        let mut fields: Vec<Field> = Vec::new();
+        let mut fields: Vec<Html> = Vec::new();
         let mut add = |name: &str, label, hint, is_wide| {
             // A coordinate and a value of a tag can hold a comma, so each has an input of its own.
             let is_list = matches!(name, "ids" | "authors" | "kinds");
@@ -335,7 +323,7 @@ impl Form {
                 values = vec![values.join(",").replace(',', ", ")];
             }
             for (at, value) in values.into_iter().enumerate() {
-                fields.push(Field {
+                let field = Field {
                     id: match at {
                         0 => format!("f-{name}"),
                         at => format!("f-{name}-{at}"),
@@ -346,7 +334,8 @@ impl Form {
                     hint,
                     is_wide,
                     note: search.filter(|_| name == "search").and_then(note),
-                });
+                };
+                fields.push(field.into());
             }
         };
         for (name, label, hint, is_wide) in FIELDS {
