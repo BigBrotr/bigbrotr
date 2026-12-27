@@ -131,17 +131,13 @@ impl TryFrom<SelectiveAbsenceFields> for SelectiveAbsence {
         )
         .err()
         .or_else(|| {
-            let limit = [("stated_limit".to_owned(), MissingWord::NotMeasured)];
-            let not_audited = not_audited(f.expected, f.removed, f.missing_share);
-            let is_of = |words: &[(String, MissingWord)]| {
-                let known = not_audited.iter().map(|(field, word)| (*field, *word));
-                let given = words.iter().map(|(field, word)| (field.as_str(), *word));
-                known.eq(given)
-            };
-            let fits = match f.missing.0.strip_suffix(&limit) {
-                Some(others) => f.stated_limit.is_none() && is_of(others),
-                None => is_of(&f.missing.0),
-            };
+            let mut words = not_audited(f.expected, f.removed, f.missing_share);
+            let limit = ("stated_limit", MissingWord::NotMeasured);
+            let given: Vec<(&str, MissingWord)> = (f.missing.0.iter())
+                .map(|(field, word)| (field.as_str(), *word))
+                .collect();
+            words.extend((f.stated_limit.is_none() && given.contains(&limit)).then_some(limit));
+            let fits = given.len() == words.len() && words.iter().all(|word| given.contains(word));
             (!fits).then_some(
                 "missing names removed and missing_share where they are null with no audit, a null stated_limit not \
                  measured, and nothing else",
