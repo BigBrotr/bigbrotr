@@ -1177,7 +1177,7 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
   .tbl.cmp td .nowrap, .tbl.cmp td .d { white-space: normal; }
   /* a host with no room beside its scheme stands whole under it */
   .tbl.cmp thead th .url { display: inline; }
-  .tbl.cmp thead th .url > .h { display: inline-block; max-width: 100%; }
+  .tbl.cmp thead th .url > .h { display: inline-block; max-width: 100%; text-decoration: inherit; }
 }
 /* the health of several relays on one time axis: a name, then its strip of 30 day cells */
 .strips { display: grid; row-gap: var(--s-2); margin-top: var(--s-2); }

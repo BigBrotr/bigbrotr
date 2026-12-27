@@ -8,8 +8,8 @@ use bigbrotr_core::session::Status;
 
 use bigbrotr_serve::http::{Pages, Routes};
 use bigbrotr_serve::web::chart::{
-    self, Arrival, Axis, Band, Chart, Compared, Cover, Curve, Day, Frame, Health, Part, Plot, Rank,
-    Ranking, Series, Share, Tables, Value, Whole, band_lines, meter_bar, sparklines,
+    self, Arrival, Axis, Band, Chart, Compared, Cover, Curve, Day, Frame, Health, Part, Period,
+    Plot, Rank, Ranking, Series, Share, Tables, Value, Whole, band_lines, meter_bar, sparklines,
 };
 use bigbrotr_serve::web::{Html, fmt};
 use bigbrotr_store::testkit::TempDb;
@@ -31,7 +31,7 @@ macro_rules! with_numbers {
 }
 
 with_numbers! {
-    bands(frame: &Frame<'_>, axis: (u64, u64), of: &[Band<'_>]);
+    bands(frame: &Frame<'_>, axis: Period, of: &[Band<'_>]);
     columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]);
     cumulative(frame: &Frame<'_>, cover: &Cover<'_>);
     health_strip(frame: &Frame<'_>, first: i64, n: usize, relays: &[Health<'_>]);
@@ -88,8 +88,8 @@ fn one(name: &str, values: Vec<Value>) -> Series<'_> {
 
 /// A mark that states a value or a gap: its class, and its points in pixels of a box.
 #[derive(Clone, Debug, PartialEq)]
-struct Mark {
-    class: String,
+pub(crate) struct Mark {
+    pub(crate) class: String,
     at: Vec<(f64, f64)>,
     /// What the chart says of it under a pointer: the words of the target that covers its middle.
     title: String,
@@ -191,7 +191,7 @@ struct Target {
 
 /// The lines, bars, hatches and dots of the SVGs of a figure that `form` names (`chart-w`, `chart-n`; empty: a bare
 /// SVG) as a browser places them in a box `width` pixels wide.
-fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
+pub(crate) fn marks(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
     let from = tags
         .iter()
         .position(|t| form.is_empty() || t.is(form))
@@ -1685,10 +1685,13 @@ fn own_forms() -> Vec<(&'static str, String)> {
         ("bands", year_of_bands()),
         (
             "bands",
-            bands(&frame("b"), (0, u64::MAX), &[band(&odd), band(&[])]),
+            bands(&frame("b"), dates(0, u64::MAX), &[band(&odd), band(&[])]),
         ),
-        ("bands", bands(&frame("b"), (0, 1), &[band(&odd)])),
-        ("bands", bands(&frame("b"), (50 * year, 57 * year), &[])),
+        ("bands", bands(&frame("b"), dates(0, 1), &[band(&odd)])),
+        (
+            "bands",
+            bands(&frame("b"), dates(50 * year, 57 * year), &[]),
+        ),
         (
             "health",
             health_strip(&frame("h"), 20_785, 7, &[relay("wss://a.example", week())]),
@@ -1907,7 +1910,7 @@ async fn tables_open() {
             ),
             chart::bands(
                 &frame("i"),
-                (0, DAY),
+                dates(0, DAY),
                 &[Band::of_method(
                     None,
                     Method::Req,
@@ -2046,6 +2049,15 @@ fn words(tags: &[Tag]) -> String {
     tags.iter().map(|t| t.text.as_str()).collect()
 }
 
+/// An axis up to the last closed day.
+fn dates(from: u64, to: u64) -> Period {
+    Period {
+        from,
+        to,
+        is_last: true,
+    }
+}
+
 fn window(t_from: u64, t_to: u64, status: Status) -> Window {
     Window {
         t_from,
@@ -2075,7 +2087,7 @@ fn year_of_bands() -> String {
         band(Method::Req, req.as_slice(), 0.4137),
         band(Method::Neg, neg.as_slice(), 0.0),
     ];
-    bands(&frame("b"), (at(0), at(365)), &given)
+    bands(&frame("b"), dates(at(0), at(365)), &given)
 }
 
 // Property: each span of a band has a row with its method, its window and its result, each row its span at the place
@@ -2116,43 +2128,52 @@ fn bands_table_twin() {
         .collect();
     assert_eq!(drawings.len(), 2);
     for (drawing, method) in drawings.iter().zip(["req", "neg"]) {
+        let rows: Vec<_> = expected.iter().filter(|row| row.0 == method).collect();
         for width in [160.0, 960.0] {
-            let mut spans = said(drawing, width);
-            // the ground of a hatch
-            spans.retain(|m| m.class != "plate");
-            spans.sort_by(|a, b| a.at[0].0.total_cmp(&b.at[0].0));
-            // the two pieces of one form are one span
-            spans.dedup_by(|a, b| a.title == b.title);
-            let rows: Vec<_> = expected.iter().filter(|row| row.0 == method).collect();
-            assert_eq!(spans.len(), rows.len(), "{method}");
-            for (span, (_, from, to, result, first, last)) in spans.iter().zip(rows) {
-                assert_eq!(
-                    span.title,
-                    format!(
-                        "{method} · {result} · {} to {}",
-                        said_day(from),
-                        said_day(&day_before(to))
-                    )
+            let place = |day: f64| day / 365.0 * width;
+            let marks = marks(drawing, "", width);
+            let targets = hits(drawing);
+            assert_eq!(targets.len(), rows.len(), "{method}");
+            for (hit, (_, from, to, result, first, last)) in targets.iter().zip(&rows) {
+                let words = format!(
+                    "{method} · {result} · {} to {}",
+                    said_day(from),
+                    said_day(&day_before(to))
                 );
-                // a path gives its places in thousandths of the band
-                let off = width / 2_000.0 + 0.01;
+                assert_eq!(hit.words, words);
+                let start = along(hit.target, "x", width);
+                let end = start + along(hit.target, "width", width);
                 assert!(
-                    near(span.at[0].0, first / 365.0 * width, off)
-                        && near(span.at[1].0, last / 365.0 * width, off),
-                    "{span:?}"
+                    near(start, place(*first), 0.02) && near(end, place(*last), 0.02),
+                    "{words}: {start} to {end}"
                 );
                 let class = match (*result, method) {
                     ("ok", _) => "cell-full",
                     (NEVER, _) => "hatchbox",
                     ("open", _) => "band-out",
-                    // the stretch of a NIP-77 session that the room of `wanted` cut
-                    ("no_credit", _) => "cell-half",
-                    (_, "neg") => "cell-ring",
-                    _ => "cell-half",
+                    (_, "neg") if *result != "no_credit" => "cell-ring",
+                    // and the stretch of a NIP-77 session that the room of `wanted` cut
+                    _ => "cell-halffill",
                 };
-                assert_eq!(span.class, class, "{span:?}");
+                // from its first pixel to its last one; a path gives its places in thousandths of the band
+                let off = width / 2_000.0 + 0.01;
+                for x in [
+                    place(*first) + off,
+                    place(f64::midpoint(*first, *last)),
+                    place(*last) - off,
+                ] {
+                    assert_eq!(seen_at(&marks, x).class, class, "{words}, {x}");
+                }
             }
         }
+        let title = drawing.iter().find(|t| t.name == "title").unwrap();
+        let times = match method {
+            "req" => "covered: 151 days · covered up to a point: 123 days · never asked: 91 days",
+            _ => {
+                "covered up to a point: 31 days · covers nothing: 59 days · still running: 275 days"
+            }
+        };
+        assert_eq!(title.text, times);
     }
     // the lines of the years stand once, and each band shows them: a copy has the class of its own, no rule reaches into it
     let years = |name: &str| {
@@ -2183,85 +2204,101 @@ fn bands_table_twin() {
 }
 
 /// The mark that a reader sees at `x`.
-fn seen_at(marks: &[Mark], x: f64) -> &Mark {
+pub(crate) fn seen_at(marks: &[Mark], x: f64) -> &Mark {
     let mut over = marks.iter().rev();
     over.find(|m| m.at[0].0 <= x && x <= m.at[1].0).unwrap()
 }
 
 // Property: a relay that was never asked is one hatch; windows that overlap show what covers the time; a window outside
 // the axis or with no length has no mark and no row; a gap of one second in six years is seen and hides no window beside
-// it; the rest of the last day is no hole; and a list with no band says so. Source of truth: the two rules of docs/spec/data.md#sessions, "a gap is unknown" and "only `ok` covers".
+// it; a window under a pixel is in the title alone; the rest of the last closed day is no hole; and a list with no band
+// says so. Source of truth: the two rules of docs/spec/data.md#sessions, "a gap is unknown" and "only `ok` covers".
 #[test]
 fn bands_of_odd_windows() {
     const FROM: u64 = 1_577_836_800; // 2020-01-01
     let at = |day: u64| FROM + day * DAY;
-    let draw = |windows: &[Window]| {
+    let draw = |axis: Period, windows: &[Window]| {
         let band = Band::of_method(Some(ONION), Method::Req, windows, 0.5);
-        let lines = band_lines(&frame("b"), (at(0), at(2000)), &[band]);
-        let marks = said(&tags(lines.lines[0].as_str()), 160.0);
-        (marks, table(&tags(lines.numbers.as_str())))
+        let lines = band_lines(&frame("b"), axis, &[band], None);
+        let line = tags(lines.lines[0].as_str());
+        let title = line.iter().find(|t| t.name == "title").unwrap();
+        (
+            marks(&line, "", 160.0),
+            table(&tags(lines.numbers.as_str())),
+            title.text.clone(),
+        )
     };
-    // what is seen at a place of a band of 160 px over so many days
-    let seen = |days: u64, windows: &[Window], x: f64| {
-        let band = Band::of_method(None, Method::Req, windows, 0.5);
-        let lines = band_lines(&frame("b"), (at(0), at(days)), &[band]).lines;
-        let line = tags(lines[0].as_str());
-        seen_at(&marks(&line, "", 160.0), x).class.clone()
-    };
-    let (marks, rows) = draw(&[]);
+    // 2,000 days are 160 px, 12.5 days each
+    let axis = dates(at(0), at(2000));
+    let (marks, rows, title) = draw(axis, &[]);
     assert_eq!(rows.len(), 1);
-    assert_eq!(seen_at(&marks, 80.0).class, "hatchbox");
-    assert!(marks.iter().all(|m| (m.at[0].0, m.at[1].0) == (0.0, 160.0)));
+    assert!(marks.iter().all(|m| m.class == "hatchbox"), "{marks:?}");
+    assert_eq!((marks[0].at[0].0, marks[0].at[1].0), (0.0, 160.0));
     assert_eq!((rows[0][0].as_str(), rows[0][4].as_str()), (ONION, NEVER));
+    assert_eq!(title, "never asked: 2,000 days");
 
-    let (marks, rows) = draw(&[
-        window(at(0), at(1000), Status::Refused),
-        window(at(400), at(600), Status::Ok),
-        window(at(900), at(2000), Status::Ok),
-        window(at(2000), at(2100), Status::Ok),
-        window(at(700), at(700), Status::RefusedSize),
-        window(FROM - DAY, FROM, Status::Ok),
-    ]);
+    let (marks, rows, _) = draw(
+        axis,
+        &[
+            window(at(0), at(1000), Status::Refused),
+            window(at(400), at(600), Status::Ok),
+            window(at(900), at(2000), Status::Ok),
+            window(at(2000), at(2100), Status::Ok),
+            window(at(700), at(700), Status::RefusedSize),
+            window(FROM - DAY, FROM, Status::Ok),
+        ],
+    );
     assert_eq!(rows.len(), 3);
     assert!(rows.iter().all(|row| row[4] != NEVER));
     assert_eq!(seen_at(&marks, 40.0).class, "cell-full");
     assert_eq!(seen_at(&marks, 20.0).class, "cell-halffill");
     assert_eq!(seen_at(&marks, 75.0).class, "cell-full");
 
-    let (marks, rows) = draw(&[
-        window(at(0), at(1000), Status::Ok),
-        window(at(1000) + 1, at(2000), Status::Ok),
-    ]);
+    let (marks, rows, title) = draw(
+        axis,
+        &[
+            window(at(0), at(1000), Status::Ok),
+            window(at(1000) + 1, at(2000), Status::Ok),
+        ],
+    );
     assert_eq!(rows[1][4], NEVER);
-    let gap: Vec<&Mark> = marks.iter().filter(|m| m.class == "hatchbox").collect();
-    let widest = gap
-        .iter()
-        .map(|m| m.at[1].0 - m.at[0].0)
-        .fold(0.0, f64::max);
-    assert!(near(widest, 12.0, 0.01), "{widest}");
+    assert!(title.ends_with(" · never asked: 1 second"), "{title}");
     assert_eq!(seen_at(&marks, 80.0).class, "hatchbox");
+    // the covered time leaves 2 px free, and the ground under it 12 px of the hatch
+    for (class, wide) in [("cell-full", 2.0), ("plate", 12.0)] {
+        let own: Vec<&Mark> = marks.iter().filter(|m| m.class == class).collect();
+        assert_eq!(own.len(), 2, "{class}");
+        let free = own[1].at[0].0 - own[0].at[1].0;
+        assert!(near(free, wide, 0.2), "{class}: {free}");
+    }
 
-    // 40 days, 3.2 px, between a hole of one second and the rest of the last day; and one day between two long holes
+    // 40 days are 3.2 px, between a hole of one second and the rest of the last day; one day is under a pixel
     let last = [
         window(at(0), at(1960) - 1, Status::Ok),
         window(at(1960), at(2000) - 800, Status::Refused),
     ];
     let one = [window(at(1000), at(1001), Status::Ok)];
-    for (windows, x, class) in [
-        (&last[..], 156.8, "hatchbox"),
-        (&last, 158.5, "cell-halffill"),
-        (&last, 159.9, "cell-halffill"),
-        (&one, 78.0, "hatchbox"),
-        (&one, 80.0, "cell-full"),
-        (&one, 82.0, "hatchbox"),
+    let until = Period {
+        is_last: false,
+        ..axis
+    };
+    for (axis, windows, x, class) in [
+        (axis, &last[..], 156.8, "hatchbox"),
+        (axis, &last, 158.5, "cell-halffill"),
+        (axis, &last, 159.9, "cell-halffill"),
+        // the same hole before a day that the reader chose
+        (until, &last, 159.0, "hatchbox"),
+        (axis, &one, 80.0, "hatchbox"),
+        // half of a band is a hole, also where it is the rest of a day
+        (dates(at(1000), at(1002)), &one, 120.0, "hatchbox"),
     ] {
-        assert_eq!(seen(2000, windows, x), class, "{x}");
+        let (marks, ..) = draw(axis, windows);
+        assert_eq!(seen_at(&marks, x).class, class, "{x}");
     }
-    // half of a band is a hole, also where it is the rest of a day
-    let first = [window(at(0), at(1) + 1, Status::Ok)];
-    assert_eq!(seen(2, &first, 120.0), "hatchbox");
+    let (_, _, title) = draw(axis, &one);
+    assert_eq!(title, "covered: 24 hours · never asked: 1,999 days");
 
-    for (axis, given) in [((at(0), at(9)), 0), ((at(9), at(9)), 1)] {
+    for (axis, given) in [(dates(at(0), at(9)), 0), (dates(at(9), at(9)), 1)] {
         let band = Band::of_method(None, Method::Req, &[], 0.0);
         let found = tags(bands(&frame("b"), axis, &vec![band; given]).as_str());
         assert!(found.iter().any(|t| t.text == "Nothing to draw."));
@@ -2269,49 +2306,89 @@ fn bands_of_odd_windows() {
     }
 }
 
-// Property: a band with more windows than it has room for has 80 parts at most, and 20 among 20 bands, each in the form of
-// what it holds: one with a covered day and a day that was not is covered up to a point. A chart has words for the widest windows of each band, as
-// many as it has room for, and a band with fewer leaves its room to the others. Source of truth: the days and the windows,
-// counted by hand, and the room for 400 pieces.
+// Property: windows under a pixel are joined into pieces in the look that holds the most of their time: days that are
+// covered every second time have half of their pixels covered, and eleven seconds have none and are in the title. With less
+// room the pieces are longer, and no band has a look that its windows do not have. Under a pointer the widest windows have
+// their words, as many as there is room for, and a band with fewer leaves its room to the others. Source of truth: the days
+// and the windows, counted by hand, and the bytes of the lines.
 #[test]
 fn bands_of_many_windows() {
     const FROM: u64 = 1_577_836_800; // 2020-01-01
     let at = |day: u64| FROM + day * DAY;
-    let axis = (at(0), at(2000));
-    // 500 days that are covered, 1,000 of which every second one is, and 500 that nobody asked for
-    let days: Vec<Window> = (0..1500)
-        .map(|day| {
-            let is_ok = day < 500 || day % 2 == 0;
-            window(
-                at(day),
-                at(day + 1),
-                if is_ok { Status::Ok } else { Status::Saturated },
-            )
-        })
-        .collect();
+    let axis = dates(at(0), at(2000));
     let band = |windows| Band::of_method(Some(ONION), Method::Req, windows, 0.5);
-    let lines = band_lines(&frame("b"), axis, &[band(&days)]);
-    assert_eq!(table(&tags(lines.numbers.as_str())).len(), 1501);
-    let line = tags(lines.lines[0].as_str());
-    assert_eq!(under_a_pointer(&line).len(), 1, "a day is too thin");
-    let form = |m: Mark| (m.class, m.at[0].0, m.at[1].0);
-    let drawn: Vec<_> = marks(&line, "", 160.0).into_iter().map(form).collect();
-    let expected = [
-        ("hatchbox", 120.0, 160.0),
-        ("cell-half", 40.0, 120.0),
-        ("cell-halffill", 40.0, 120.0),
-        ("cell-full", 0.0, 40.0),
-    ];
-    let mut drawn = drawn.iter();
-    for (class, from, to) in expected {
-        let next = drawn.next().unwrap();
-        assert_eq!(next.0, class);
-        assert!(
-            near(next.1, from, 0.01) && near(next.2, to, 0.01),
-            "{next:?}"
-        );
+    let bytes = |lines: &[Html]| -> usize { lines.iter().map(|l| l.as_str().len()).sum() };
+    // the pixels of a band in a look: what is seen in the middle of each quarter of one
+    let pixels = |line: &Html, class: &str, range: std::ops::Range<u16>| -> f64 {
+        let marks = marks(&tags(line.as_str()), "", 160.0);
+        let quarters = (range.start * 4..range.end * 4).map(|q| f64::from(q) / 4.0 + 0.125);
+        let own = quarters.filter(|x| seen_at(&marks, *x).class == class);
+        own.map(|_| 0.25).sum()
+    };
+
+    // 500 days that are covered, 1,000 of which every second one is, and 500 that nobody asked for
+    let of_days = |day: u64| {
+        let is_ok = day < 500 || day.is_multiple_of(2);
+        let status = if is_ok { Status::Ok } else { Status::Saturated };
+        window(at(day), at(day + 1), status)
+    };
+    let of_days: Vec<Window> = (0..1500).map(of_days).collect();
+    for room in [None, Some(700)] {
+        let lines = band_lines(&frame("b"), axis, &[band(&of_days)], room);
+        assert_eq!(table(&tags(lines.numbers.as_str())).len(), 1501);
+        let line = &lines.lines[0];
+        assert_eq!(pixels(line, "cell-full", 0..40), 40.0, "{room:?}");
+        assert_eq!(pixels(line, "hatchbox", 120..160), 40.0, "{room:?}");
+        let half = ["cell-full", "cell-halffill"].map(|class| pixels(line, class, 40..120));
+        // with the same time in both looks a piece says the less
+        let least = if room.is_none() { 20.0 } else { 0.0 };
+        assert!((least..60.0).contains(&half[0]), "{room:?}: {half:?}");
+        assert_eq!(half[0] + half[1], 80.0, "{room:?}");
     }
-    assert_eq!(drawn.next(), None);
+
+    // eleven seconds that were read up to a point, in years that are covered
+    let mut seconds = Vec::new();
+    for k in 0..11 {
+        let end = at((k + 1) * 180);
+        seconds.push(window(at(k * 180), end - 1, Status::Ok));
+        seconds.push(window(end - 1, end, Status::Saturated));
+    }
+    seconds.push(window(at(1980), at(2000), Status::Ok));
+    for n in [1, 20] {
+        let lines = band_lines(&frame("b"), axis, &vec![band(&seconds); n], None);
+        for line in &lines.lines {
+            assert_eq!(pixels(line, "cell-full", 0..160), 160.0);
+            let line = tags(line.as_str());
+            let title = line.iter().find(|t| t.name == "title").unwrap();
+            let words = "covered: 2,000 days · covered up to a point: 11 seconds";
+            assert_eq!(title.text, words);
+        }
+    }
+
+    // 25 windows that were asked in vain, with a time that nobody asked for after each: nothing is covered in any part
+    let in_vain = |k: u64| window(at(k * 80), at(k * 80 + 40), Status::RefusedAuth);
+    let in_vain: Vec<Window> = (0..25).map(in_vain).collect();
+    // 30 windows of 60 days, the next one always of another status, with a hole of 6 days before each
+    let statuses = [Status::Ok, Status::Interrupted, Status::RefusedAuth];
+    let mixed = |k: u64| {
+        let status = statuses[usize::try_from(k).unwrap() % 3];
+        window(at(k * 66 + 6), at((k + 1) * 66), status)
+    };
+    let mixed: Vec<Window> = (0..30).map(mixed).collect();
+    // the least room: the frames of the bands with a few pieces
+    for room in [16_000, 20_000, 30_000, 60_000] {
+        for windows in [&in_vain, &mixed, &of_days, &seconds] {
+            let lines = band_lines(&frame("b"), axis, &vec![band(windows); 20], Some(room)).lines;
+            assert!(bytes(&lines) <= room, "{room}: {}", bytes(&lines));
+        }
+        let lines = band_lines(&frame("b"), axis, &vec![band(&in_vain); 20], Some(room)).lines;
+        for class in ["cell-full", "cell-half", "cell-halffill"] {
+            assert_eq!(pixels(&lines[7], class, 0..160), 0.0, "{room}, {class}");
+        }
+    }
+    let lines = band_lines(&frame("b"), axis, &vec![band(&in_vain); 20], Some(60_000)).lines;
+    // 40 of each 80 days, 80 of the 160 pixels
+    assert!(near(pixels(&lines[7], "hatchbox", 0..160), 80.0, 4.0));
 
     // `n` windows of 60 days, the last one of so many times 60
     let of = |n: u64, last: u64| -> Vec<Window> {
@@ -2323,39 +2400,19 @@ fn bands_of_many_windows() {
         );
         (0..n - 1).map(month).chain([last]).collect()
     };
-    // 30 windows of 60 days, every second one covered: a band alone shows each, and 20 bands show parts of 90 days
-    let mut windows = of(30, 1);
-    windows
-        .iter_mut()
-        .step_by(2)
-        .for_each(|w| w.status = Status::Ok);
-    for (n, covered) in [(1, 15), (20, 0)] {
-        let bands = vec![band(&windows); n];
-        let lines = band_lines(&frame("b"), (at(0), at(1800)), &bands).lines;
-        let marks = marks(&tags(lines[n - 1].as_str()), "", 160.0);
-        let full = marks.iter().filter(|m| m.class == "cell-full").count();
-        assert_eq!(full, covered, "{n}");
-    }
-
-    // 25 windows that were asked in vain, with a time that nobody asked for after each: nothing is covered in any part
-    let in_vain = |k: u64| window(at(k * 80), at(k * 80 + 40), Status::RefusedAuth);
-    let in_vain: Vec<Window> = (0..25).map(in_vain).collect();
-    let lines = band_lines(&frame("b"), axis, &vec![band(&in_vain); 20]).lines;
-    let drawn = marks(&tags(lines[0].as_str()), "", 160.0).into_iter();
-    let drawn: Vec<_> = drawn.map(form).collect();
-    assert_eq!(drawn, [("cell-ring".to_owned(), 0.0, 160.0)]);
-
     // 30 windows of one width, and 29 of which the last one is twice as wide
     let (one, even, odd) = (of(1, 30), of(30, 1), of(29, 2));
-    let bands = [&one, &even, &odd, &even, &even].map(|windows| band(windows));
-    let lines = band_lines(&frame("b"), (at(0), at(1800)), &bands).lines;
+    let given = [&one, &even, &odd, &even, &even].map(|windows| band(windows));
+    let room = 20_000;
+    let lines = band_lines(&frame("b"), dates(at(0), at(1800)), &given, Some(room)).lines;
     let words: Vec<Vec<String>> = lines
         .iter()
         .map(|line| under_a_pointer(&tags(line.as_str())))
         .collect();
     let each: Vec<usize> = words.iter().map(Vec::len).collect();
-    // the bands have 120 pieces, and the words of a window take the room of five of the other 280
-    assert_eq!(each, [1, 13, 13, 13, 13]);
+    assert!(each[0] == 1 && (5..29).contains(&each[1]), "{each:?}");
+    assert!(each[1..].iter().all(|n| *n == each[1]), "{each:?}");
+    assert!(bytes(&lines) <= room, "{}", bytes(&lines));
     let wide = words[2].last().unwrap();
     assert!(wide.ends_with("7 August 2024 to 4 December 2024"), "{wide}");
 }
@@ -3540,7 +3597,7 @@ fn names_are_text() {
             curves: &[curve, curve],
         };
         vec![
-            bands(&frame("a"), (0, DAY), &[band]),
+            bands(&frame("a"), dates(0, DAY), &[band]),
             health_strip(&frame("b"), 20_785, 7, &[relay(), relay()]),
             timeline(&frame("c"), 1, &[arrival(name, Method::Live, 5_000)]),
             ranked(&frame("d"), &ranking, &[rank]),

@@ -17,7 +17,7 @@ use bigbrotr_query::{By, CoverageFilter, ReadError, missing};
 use super::address::Address;
 use super::blocks::{Answer, Source, Title, failed};
 use super::chart::{
-    self, Axis as Along, Band, Chart, Frame, Part, Plot, Series, Share as Of, Tables,
+    self, Axis as Along, Band, Chart, Frame, Part, Period, Plot, Series, Share as Of, Tables,
     Value as Drawn,
 };
 use super::filters::Filters;
@@ -45,6 +45,12 @@ const OLDEST: u64 = 1_577_836_800;
 /// (docs/spec/web.md#speed).
 const RELAYS: u16 = 20;
 const DAY: u64 = 86_400;
+/// The shortest month, in seconds.
+const MONTH: u64 = 28 * DAY;
+/// The bytes of the rows of the relays: what the page writes beside them leaves so much of its budget
+/// (docs/spec/web.md#speed). A row takes `ROW` of them and its texts, and the bands share the rest.
+const ROOM: usize = 46_000;
+const ROW: usize = 200;
 
 /// The filters of the relays: each value is a link. The first list of names takes several values.
 const SEVERAL: [(&str, &[&str]); 2] = [
@@ -314,9 +320,21 @@ struct Relay {
     method: &'static str,
     band: Html,
     covered: Option<Html>,
-    stopped: Vec<Stopped>,
-    /// The stopped windows that the row leaves out.
+    stopped: Html,
+}
+
+/// The stopped windows of a row, the first ones by name.
+#[derive(Template)]
+#[template(
+    source = r#"{% if first.is_empty() %}<span class="muted">none</span>{% endif %}{% for of in first %}{% if !loop.first %}, {% endif %}{% for months in of.months %}{% if loop.first %}<span class="nowrap">{{ of.status }} <span class="d">{{ months }}</span></span>{% else %}, <span class="d nowrap">{{ months }}</span>{% endif %}{% endfor %}{% endfor %}{% if more > 0 %} and {{ fmt::number(more) }} more{% endif %}{% if let Some(all) = all %}&nbsp;· {{ all }} in all{% endif %}{% if refused > 0 %}&nbsp;· {{ fmt::number(refused) }} refused {{ fmt::things(refused, "session") }}{% endif %}"#,
+    ext = "html"
+)]
+struct StoppedWindows {
+    first: Vec<Stopped>,
+    /// Those that the row leaves out.
     more: usize,
+    /// The time of all of them, where it is under the months that name them.
+    all: Option<Html>,
     refused: u64,
 }
 
@@ -376,7 +394,7 @@ struct Bands {
 pub(super) fn relays(
     context: &Context,
     items: &[RelayCoverage],
-    axis: (u64, u64),
+    axis: Period,
     is_one: bool,
 ) -> Html {
     struct Row<'a> {
@@ -422,20 +440,35 @@ pub(super) fn relays(
         what: "History asked for",
         is_narrow: false,
     };
-    let bands: Vec<Band<'_>> = rows.iter().map(|row| row.band.clone()).collect();
-    let drawn = chart::band_lines(&frame, axis, &bands);
-    let rows = rows.iter().zip(drawn.lines).map(|(row, band)| {
+    let texts = rows.iter().map(|row| {
         let windows = row.windows.iter().filter(|w| w.status != Status::Ok);
         let all: Vec<&Window> = windows.collect();
-        Relay {
-            relay: relay::link(context, &row.relay.relay),
-            method: row.method,
-            band,
-            covered: row.covered.map(fmt::share),
+        let time = row.band.stopped(axis);
+        let stopped = Html::of(&StoppedWindows {
+            first: stopped(all.get(..STOPPED).unwrap_or(&all)),
             more: all.len().saturating_sub(STOPPED),
-            stopped: stopped(all.get(..STOPPED).unwrap_or(&all)),
+            all: (1..MONTH)
+                .contains(&time)
+                .then(|| fmt::said(&fmt::lasted(time))),
             refused: row.refused,
-        }
+        });
+        (relay::link(context, &row.relay.relay), stopped)
+    });
+    let texts: Vec<(Html, Html)> = texts.collect();
+    let of_texts = texts
+        .iter()
+        .map(|(relay, stopped)| relay.as_str().len() + stopped.as_str().len());
+    let taken: usize = of_texts.map(|bytes| bytes + ROW).sum();
+    let room = (!is_one).then(|| ROOM.saturating_sub(taken));
+    let bands: Vec<Band<'_>> = rows.iter().map(|row| row.band.clone()).collect();
+    let drawn = chart::band_lines(&frame, axis, &bands, room);
+    let rows = rows.iter().zip(texts).zip(drawn.lines);
+    let rows = rows.map(|((row, (relay, stopped)), band)| Relay {
+        relay,
+        method: row.method,
+        band,
+        covered: row.covered.map(fmt::share),
+        stopped,
     });
     Html::of(&Bands {
         rows: rows.collect(),
@@ -447,11 +480,7 @@ pub(super) fn relays(
 
 /// The seconds of `created_at` that the bands stand on: those of the filter, else from the year of the oldest window to
 /// the end of the day that the tables are complete to.
-pub(super) fn axis(
-    items: &[RelayCoverage],
-    filter: &CoverageFilter,
-    complete_to: &str,
-) -> (u64, u64) {
+pub(super) fn axis(items: &[RelayCoverage], filter: &CoverageFilter, complete_to: &str) -> Period {
     let last = match time::parse(complete_to, Axis::CreatedAt, End::Last) {
         Ok(Time::At(second)) => second,
         _ => 0,
@@ -464,8 +493,12 @@ pub(super) fn axis(
         u64::try_from(fmt::first_day(year, 1)).unwrap_or_default() * DAY
     });
     let from = filter.since.unwrap_or(year.max(OLDEST));
-    // an axis has a length
-    (from, to.saturating_add(1).max(from.saturating_add(DAY)))
+    Period {
+        from,
+        // an axis has a length
+        to: to.saturating_add(1).max(from.saturating_add(DAY)),
+        is_last: to == last,
+    }
 }
 
 fn choices(address: &Address, filter: &CoverageFilter) -> Html {
@@ -588,7 +621,7 @@ impl CoveragePage {
                 place: Some(Place::Coverage),
                 tables: lists.tables,
                 numbers: chart.iter().map(|chart| chart.numbers.clone()).collect(),
-                method: method(complete_to.as_deref(), of_relays.map(|_| axis.0)),
+                method: method(complete_to.as_deref(), of_relays.map(|_| axis.from)),
                 sources,
                 share: Some(Share {
                     path: address.to(PATH, &["cursor", "limit"], &[]),

@@ -1,7 +1,7 @@
 {%- macro across(x) -%}
 {% match x %}{% when Across::Share(from, width) %}x="{{ from }}" width="{{ width }}"{% when Across::Pixels(at, width, anchor) %}x="{{ at }}" width="{{ width }}"{% match anchor %}{% when Anchor::Start %}{% when Anchor::Middle %} transform="translate(-{{ width.half() }} 0)"{% when Anchor::End %} transform="translate(-{{ width }} 0)"{% endmatch %}{% endmatch %}
 {%- endmacro -%}
-<svg class="ch {{ drawing.class }}{% if drawing.left > 0.0 %} pl-{{ drawing.left }}{% endif %}{% if drawing.right > 0.0 %} pr-{{ drawing.right }}{% endif %}" width="100%" height="{{ drawing.height }}" role="img" aria-label="{{ what }}"{% if let Some(numbers) = numbers %} aria-describedby="nums-{{ numbers }}"{% endif %}>{% if shared.1 %}<defs><pattern id="pat-{{ shared.0 }}" width="6" height="6" patternUnits="userSpaceOnUse">{% if drawing.has_ground %}<path d="M0 0H6V6H0Z" class="plate"/>{% endif %}<path d="M-1 7L7 -1M-1 1L1 -1M5 7L7 5" class="hl"/></pattern></defs>{% endif %}
+<svg class="ch {{ drawing.class }}{% if drawing.left > 0.0 %} pl-{{ drawing.left }}{% endif %}{% if drawing.right > 0.0 %} pr-{{ drawing.right }}{% endif %}" width="100%" height="{{ drawing.height }}" role="img" aria-label="{{ what }}"{% if let Some(numbers) = numbers %} aria-describedby="nums-{{ numbers }}"{% endif %}>{% if !drawing.title.is_empty() %}<title>{{ drawing.title }}</title>{% endif %}{% if shared.1 %}<defs><pattern id="pat-{{ shared.0 }}" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M-1 7L7 -1M-1 1L1 -1M5 7L7 5" class="hl"/></pattern></defs>{% endif %}
 {%- for mark in drawing.marks -%}
 {%- match mark -%}
 {%- when Mark::Horizontal { y, class } -%}

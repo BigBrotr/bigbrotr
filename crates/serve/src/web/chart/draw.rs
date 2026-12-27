@@ -207,8 +207,8 @@ pub(super) struct Drawing {
     pub unnamed: Vec<&'static str>,
     /// What a letter of the y axis stands for: "M is a million".
     pub scale: &'static str,
-    /// Its hatches lie over other marks, on the ground of the page: nothing shows through them.
-    pub has_ground: bool,
+    /// What the whole drawing says beside its name, where its marks cannot.
+    pub title: String,
     /// The boxes of the texts so far, for the smallest box of the form: left, right, top, bottom.
     taken: Vec<[f64; 4]>,
 }
@@ -242,7 +242,7 @@ impl Drawing {
             hits: Vec::new(),
             unnamed: Vec::new(),
             scale: "",
-            has_ground: false,
+            title: String::new(),
             taken: Vec::new(),
         }
     }
