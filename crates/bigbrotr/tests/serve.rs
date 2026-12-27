@@ -25,6 +25,8 @@ mod conformance;
 mod doors;
 #[path = "serve/first_row.rs"]
 mod first_row;
+#[path = "serve/http.rs"]
+mod http;
 #[path = "serve/one_count.rs"]
 mod one_count;
 #[path = "common/record.rs"]
