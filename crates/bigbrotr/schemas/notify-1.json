@@ -32,7 +32,7 @@
     },
     "fix": {
       "title": "Fix",
-      "description": "The commands of its `fix`.",
+      "description": "The commands of its `fix`; none for an alert that ended.",
       "type": "array",
       "items": {
         "type": "string"
