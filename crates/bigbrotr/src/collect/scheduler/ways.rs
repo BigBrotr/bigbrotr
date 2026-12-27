@@ -1,7 +1,7 @@
 //! Which relays history can give work to now (docs/spec/collect.md#limits, "History sockets"): one value for one choice
-//! of the plan, of the probes, of the sweep or of the body fetch, from what the per-address table says of each relay
-//! (`Table::reach`). A relay whose work would only wait for a connection has no way, so nothing that another relay could
-//! use is held for it: no place of the pool, no month of the plan, no request of the fetch. No I/O and no clock.
+//! of the plan, of the probes or of a refetch, from what the per-address table says of each relay (`Table::reach`). A
+//! relay whose work would only wait for a connection has no way, so nothing that another relay could use is held for it:
+//! no place of the pool, no month of the plan, no id of a refetch. No I/O and no clock.
 //!
 //! A place of the pool is free while no work uses it, also under an idle socket, which closes for the next dial. So a
 //! choice that takes at most the free places never closes the socket of a relay with work left.
@@ -22,9 +22,6 @@ pub(crate) struct Ways {
     visits: BTreeSet<RelayId>,
     /// The new connections that each host has left for history.
     hosts: HashMap<String, usize>,
-    /// The relays whose actor runs a session or a probe: it does one thing at a time, so a body request would wait
-    /// behind it.
-    runs: BTreeSet<RelayId>,
 }
 
 /// What more work for a relay takes.
@@ -81,21 +78,6 @@ impl Ways {
             self.visits.insert(relay);
         }
         self.relays.insert(relay, way);
-    }
-
-    /// The actor of `relay` runs a session or a probe.
-    pub(crate) fn runs(&mut self, relay: RelayId) {
-        self.runs.insert(relay);
-    }
-
-    /// The relays of `runs`.
-    pub(crate) fn running(&self) -> impl Iterator<Item = RelayId> {
-        self.runs.iter().copied()
-    }
-
-    /// Leaves `n` of the free places to other work.
-    pub(crate) fn keep(&mut self, n: usize) {
-        self.places = self.places.saturating_sub(n);
     }
 
     /// The places that no work uses.

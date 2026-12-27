@@ -516,7 +516,8 @@ mod sync {
     /// Property: a piece has the ids that the memory of collect has room for, and no more than four times those that the
     /// relay serves in 2 min: it is cut by its `COUNT`, or without one by the length of the piece that was too large;
     /// the pieces lie end to end down to the bottom of the window, and each event comes once. A second is cut for the
-    /// memory alone: one with more ids than room ends the session `refused_size` with nothing below the pieces above it.
+    /// memory alone: one with more ids than room ends the session above it, and the next one, which starts with it,
+    /// `refused_size`.
     /// With every body here one session names the whole window whatever the room. Source of truth:
     /// docs/spec/collect.md#nip77, "Pieces"; the members of each set, counted here.
     #[tokio::test(start_paused = true)]
@@ -572,9 +573,17 @@ mod sync {
         let (_net, _tap, mut run) = tapped(set, 1_000_000, Play::pass()).await;
         let mut stage = Stage::new(100);
         let (end, _) = stage.session(&mut run, 101, w).await;
+        assert_eq!((end.status, end.parked), (Status::Ok, false));
+        assert_eq!(end.window.t_to, w.t_to);
+        assert_eq!(stage.took.iter().map(|(_, n)| n).sum::<u64>(), 60);
+        let w = Window {
+            t_to: end.window.t_from,
+            ..w
+        };
+        let (end, _) = stage.session(&mut run, 102, w).await;
         assert_eq!((end.status, end.parked), (Status::RefusedSize, false));
         assert!(end.window.is_empty());
-        assert_eq!(stage.took.iter().map(|(_, n)| n).sum::<u64>(), 60);
+        assert_eq!(w.t_to, at + 1);
     }
 
     /// Property: a session that had its relay for `Limits::visit` ends `ok` after the piece that it is in, with the stretch
@@ -714,8 +723,9 @@ mod sync {
         /// Property: against a relay without `COUNT` that answers a set above its maximum with `NEG-ERR blocked`
         /// (no maximum named), whatever the window and the point of refusal, the session halves its window and
         /// reports each piece it reconciled once, with `count` `None`, inside the window and apart from the others;
-        /// the `Piece` reports of an `ok` session tile the window with no gap or overlap, and each `need` is the
-        /// relay's set in its bounds (the local set is empty).
+        /// the `Piece` reports of an `ok` session tile what it covers with no gap or overlap, and each `need` is the
+        /// relay's set in its bounds (the local set is empty). It covers the window down to an hour that the relay
+        /// refuses, and the next session, which starts with that hour, ends `refused_size`.
         #[test]
         fn pieces_tile_window((w, offsets, max_sync) in case()) {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -728,11 +738,19 @@ mod sync {
                 .zip(0..)
                 .map(|(o, i)| member(i, w.t_from + o, 3))
                 .collect();
-            let (got, end) = runtime.block_on(async {
+            let (got, end, next) = runtime.block_on(async {
                 let (_net, mut run) = nip77(set.clone(), max_sync, no_count()).await;
                 run.actor.history(w, Class::Nip77, SESSION, None);
-                pieces(&mut run).await
+                let (got, end) = pieces(&mut run).await;
+                let left = Window { t_to: end.window.t_from, ..w };
+                if end.status != Status::Ok || left.is_empty() {
+                    return (got, end, None);
+                }
+                run.actor.history(left, Class::Nip77, SessionId(102), None);
+                let (_, next) = run.until_end().await;
+                (got, end, Some(next.status))
             });
+            prop_assert!(next.is_none_or(|s| s == Status::RefusedSize), "{:?}", next);
             let mut sorted: Vec<Window> = got.iter().map(|p| p.0).collect();
             sorted.sort_by_key(|p| p.t_from);
             for pair in sorted.windows(2) {
@@ -746,7 +764,7 @@ mod sync {
                 prop_assert_eq!(*have, 0);
             }
             if end.status == Status::Ok {
-                prop_assert_eq!(sorted.first().map(|p| p.t_from), Some(w.t_from));
+                prop_assert_eq!(sorted.first().map(|p| p.t_from), Some(end.window.t_from));
                 prop_assert_eq!(sorted.last().map(|p| p.t_to), Some(w.t_to));
                 for pair in sorted.windows(2) {
                     prop_assert_eq!(pair[0].t_to, pair[1].t_from, "gap: {:?}", sorted);

@@ -555,15 +555,15 @@ impl Tally {
         t.run.months = months;
     }
 
-    /// `n` bodies came for the body fetch at `at_ms`.
+    /// `n` bodies came at `at_ms` for the NIP-77 sessions that asked them.
     pub(super) fn fetched(&self, at_ms: i64, n: u64) {
         if n > 0 {
             self.inner().fetched.add(at_ms, n);
         }
     }
 
-    /// Since when the oldest session that waits on its wanted ids waits; `None` with none.
-    pub(super) fn wanted_since(&self, since_ms: Option<i64>) {
+    /// Since when the ids of the oldest open piece wait for a body; `None` with none.
+    pub(super) fn waiting_since(&self, since_ms: Option<i64>) {
         self.inner().run.wanted_since_ms = since_ms;
     }
 

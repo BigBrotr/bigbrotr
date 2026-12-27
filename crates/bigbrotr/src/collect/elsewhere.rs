@@ -50,12 +50,11 @@ impl Elsewhere {
     }
 
     /// At most `SAMPLE` ids of each month of `window` that other relays gave and `relay` did not, none of them named by
-    /// the session (`claimed`, `Stretch::absent`).
+    /// the session (`Stretch::absent`).
     pub(super) async fn sample(
         &mut self,
         relay: RelayId,
         (stretch, window): (&Stretch, Window),
-        claimed: impl Fn(&EventId) -> bool,
         (seed, now_ms): (u64, i64),
     ) -> Result<Vec<Known>, bigbrotr_store::Error> {
         /// The candidates of one month, and those that its relay did not give.
@@ -68,7 +67,6 @@ impl Elsewhere {
             let mut held = self.pool(month, now_ms).await?.to_vec();
             held.retain(|h| window.contains(h.created_at));
             stretch.absent(&mut held);
-            held.retain(|h| !claimed(&h.id));
             months.push(Of {
                 left: samples::elsewhere(&held, window, seed).into(),
                 sample: Vec::new(),

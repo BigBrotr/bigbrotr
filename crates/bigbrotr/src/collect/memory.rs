@@ -8,9 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use bigbrotr_net::walk::{CHECK_EVENTS, PAGE_START};
-
-use super::scheduler::unserved::WANTED_BYTES;
+use bigbrotr_net::walk::CHECK_EVENTS;
 
 /// What the stage keeps of each copy of a walk until the next spot check of the walk, and of each held `neg` sighting.
 pub(super) const WALKED: u64 = 16;
@@ -23,10 +21,15 @@ pub(super) const WALK: u64 = CHECK_EVENTS as u64 * WALKED;
 /// An id of the local set of a NIP-77 session, which its actor holds: `created_at` and the id. The client of each piece
 /// reads the set in place (`net::neg::Local`).
 pub(super) const LOCAL_ID: u64 = 40;
-/// What a NIP-77 session takes from its start to its end beside its local set: the wanted ids of one body request. So
-/// each session can want some ids, however little is left.
-#[allow(clippy::as_conversions)] // from usize, in a const
-pub(super) const FIRST: u64 = PAGE_START as u64 * WANTED_BYTES;
+/// An id of the open piece of a NIP-77 session (`scheduler::piece`), with what the session keeps of it after it asked:
+/// its hash for the spot check, and the id again when the relay does not serve it.
+pub(super) const WAITING: u64 = 64;
+/// That hash alone, once the piece is done, and an unserved id.
+pub(super) const ASKED: u64 = 8;
+pub(super) const UNSERVED: u64 = 32;
+/// What a NIP-77 session takes from its start to its end beside its local set: 4,000 ids of a piece, 8 requests. So each
+/// session has a piece, however little is left.
+pub(super) const FIRST: u64 = 4_000 * WAITING;
 /// What a NIP-77 session with a local set of `ids` takes at its start.
 pub(super) fn of_set(ids: usize) -> u64 {
     let ids = u64::try_from(ids).unwrap_or(u64::MAX);
@@ -125,13 +128,20 @@ impl Account {
         usize::try_from(most / LOCAL_ID).unwrap_or(usize::MAX)
     }
 
-    /// The ids that a NIP-77 session whose wanted ids take `own` bytes may still want: all of them take at most a fifth
-    /// of what the other sessions leave of the part, so a relay that gives no body leaves room to each one after it.
-    /// `FIRST` is its own in any case.
-    pub(super) fn for_wanted(&self, own: u64) -> u64 {
-        let free = self.part(Lists::Neg).saturating_sub(self.lists(Lists::Neg));
-        let most = (free.saturating_add(own) / 5).max(FIRST);
-        most.saturating_sub(own) / WANTED_BYTES
+    /// The most ids of the next piece of a NIP-77 session (docs/spec/collect.md#nip77, "Pieces"): a fifth of what the
+    /// sessions leave of the part, so a relay that gives no body leaves room to each one after it, and `FIRST` in any
+    /// case.
+    pub(super) fn of_piece(&self) -> u64 {
+        (self.free() / 5).max(FIRST) / WAITING
+    }
+
+    fn free(&self) -> u64 {
+        self.part(Lists::Neg).saturating_sub(self.lists(Lists::Neg))
+    }
+
+    /// The ids that all pieces have room for beside those that they hold.
+    pub(super) fn ids_free(&self) -> u64 {
+        self.free().max(FIRST) / WAITING
     }
 
     /// The memory of collect is short: no session of history starts.

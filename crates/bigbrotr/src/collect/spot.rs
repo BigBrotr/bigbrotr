@@ -1,7 +1,7 @@
 //! The ids of the spot checks (docs/spec/collect.md#spot-checks): collect chooses them and the actor asks them by id,
 //! so collect sends no `REQ` of its own. The admission stage holds the claims of each NIP-77 session (`Claims`): its
-//! need ids whose body is known, which are its `neg` sightings until its samples pass (with those of the bodies that
-//! come on other relays meanwhile), and a random sample of its have ids. `history::Checker` adds what the record says:
+//! need ids whose body is known, which are its `neg` sightings until its samples pass, the ids of its open piece, and a
+//! random sample of its have ids. `history::Checker` adds what the record says:
 //! the missing known ids of a walk's stretch (`missing_known`) and, for both, the ids held elsewhere, and gives the
 //! actor the ids. No id of a kind of the restricted set is in a sample (docs/spec/collect.md#restricted). The actor
 //! says what came of each id (`Report::Checked`), and with the claim of each id (`Sampled`) that says how each check
@@ -19,7 +19,10 @@ use bigbrotr_store::coverage::Held;
 use bigbrotr_store::dedupe::KnownId;
 use bigbrotr_store::writer::{Claim, SampleOutcome, SampleRow};
 
+use super::memory;
+use super::scheduler::piece::Piece;
 use super::scheduler::samples::{self, Known, Reservoir};
+use super::scheduler::unserved::Tally;
 use crate::metrics::{SpotKind, SpotResult};
 
 /// A check asks no id whose `created_at` is later than this before the start of its session: such an event can have
@@ -58,9 +61,14 @@ pub(super) struct Claims {
     /// The need ids whose body is stored or in an open epoch: the `neg` sightings of the session, held until its
     /// samples pass (docs/spec/collect.md#nip77, "Announced is not served").
     announced: Arc<Vec<KnownId>>,
-    /// The bodies that came on other relays for ids that the session wanted, while it waited for its end: their rows
-    /// go with the end, after the sightings that it gives.
-    arrived: Arc<Vec<KnownId>>,
+    /// The ids that it asked its relay for their bodies, as `hash` gives them: the record can say of one that other
+    /// relays alone gave it, while the copy of this relay waits for its epoch. The key of the hash is of this process, so
+    /// no relay can choose an id that hides another one.
+    bodies: Arc<Vec<u64>>,
+    hash: RandomState,
+    /// The piece whose bodies it asks (docs/spec/collect.md#nip77, "Bodies"); `None` between two pieces.
+    pub(super) piece: Option<Piece>,
+    pub(super) tally: Tally,
     /// `HAVE` of the have ids at random, with their `created_at`: a have list can name every id of a local set, so only
     /// these are held. Their kinds come from the record (`have_sample`).
     have: Reservoir<(u64, EventId)>,
@@ -71,10 +79,7 @@ pub(super) struct Claims {
     asked: bool,
     /// `announced` can hold an id twice: the relay named one outside the piece of its `created_at`.
     twice: bool,
-    /// The session stopped before the end of its window (docs/spec/collect.md#nip77, "Pieces").
-    pub(super) cut: bool,
     needs: Needs,
-    verdict: Option<Verdict>,
 }
 
 /// What came of the need ids whose body is known and that the session asked (docs/spec/collect.md#nip77, "Unserved
@@ -106,43 +111,21 @@ pub(super) enum Asked {
     },
 }
 
-/// The end of a NIP-77 session as its claims take it (docs/spec/collect.md#spot-checks, "What a failed check does").
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Verdict {
-    /// `ok` after its samples passed: every held `neg` sighting goes.
-    Passed,
-    /// `inconsistent` or `violation`: the session's own claims, its held need ids and its `wanted` rows, are void.
-    Failed,
-    /// Any other end, or `ok` with no samples asked (provenance `off`, an empty window): no sample proved the held need
-    /// ids, so they are dropped. A `wanted` row stays a claim of the relay, which a body that comes later turns into a
-    /// `neg` sighting (docs/spec/collect.md#nip77, "When a body arrives"), so a body that came while it waited does too.
-    Unproved,
-}
-
-/// What the end of a NIP-77 session hands on: the `neg` sightings of its need ids, and the bodies of its wanted ids
-/// that came while it waited, whose rows now go (`Stage::verdict`).
-#[derive(Debug, Default, PartialEq, Eq)]
-pub(super) struct Ended {
-    pub(super) sightings: Vec<KnownId>,
-    pub(super) arrived: Vec<KnownId>,
-    /// The known ids that the relay did not serve: those of `arrived` among them give no sighting.
-    pub(super) unserved: HashSet<EventId>,
-}
-
 impl Claims {
     /// `seed`: one that the relay cannot guess.
-    pub(super) fn new(seed: u64, kinds: AskedKinds) -> Claims {
+    pub(super) fn new(seed: u64, hash: RandomState, kinds: AskedKinds) -> Claims {
         Claims {
             announced: Arc::default(),
-            arrived: Arc::default(),
+            bodies: Arc::default(),
+            hash,
+            piece: None,
+            tally: Tally::default(),
             have: Reservoir::of(HAVE, seed),
             seed,
             kinds,
             asked: false,
             twice: false,
-            cut: false,
             needs: Needs::default(),
-            verdict: None,
         }
     }
 
@@ -150,7 +133,24 @@ impl Claims {
         self.asked = true;
     }
 
-    /// The need ids `known` of a finished piece; `twice`: another piece can have named one of them.
+    /// The session goes on for one that opened with `kinds`.
+    pub(super) fn goes_on(&mut self, kinds: AskedKinds) {
+        self.kinds = kinds;
+    }
+
+    /// It asks its relay for the bodies of `ids`, not all of them for the first time.
+    pub(super) fn asks(&mut self, ids: &[EventId]) {
+        let bodies = Arc::make_mut(&mut self.bodies);
+        bodies.extend(ids.iter().map(|id| self.hash.hash_one(id)));
+    }
+
+    /// Takes out of `ids` those that it asked its relay for.
+    pub(super) fn not_asked(&self, ids: &mut Vec<EventId>) {
+        let bodies: HashSet<u64> = self.bodies.iter().copied().collect();
+        ids.retain(|id| !bodies.contains(&self.hash.hash_one(id)));
+    }
+
+    /// The need ids `known`, whose body came from elsewhere; `twice`: another piece can have named one of them.
     pub(super) fn need(&mut self, known: Vec<KnownId>, twice: bool) {
         self.twice |= twice;
         let announced = Arc::make_mut(&mut self.announced);
@@ -168,8 +168,7 @@ impl Claims {
 
     /// The need ids whose body is known, each once, but those of a kind that no check asks (`checks`).
     fn needs(&self) -> impl Iterator<Item = &KnownId> {
-        let all = self.announced.iter().chain(self.arrived.iter());
-        all.filter(|k| self.checks(k.kind()))
+        self.announced.iter().filter(|k| self.checks(k.kind()))
     }
 
     /// What `came` of the need ids of `sampled`: the sample of the session, or the ids that it asked after it. `more`:
@@ -225,21 +224,17 @@ impl Claims {
         self.needs.more.take()
     }
 
-    /// The ids that it holds, but for the sample.
-    pub(super) fn len(&self) -> usize {
-        self.announced.len() + self.arrived.len()
-    }
-
-    /// The actor has not reported the end.
-    pub(super) fn waits(&self) -> bool {
-        self.verdict.is_none()
-    }
-
-    /// The body of an id that this session wanted came on another relay while the session waits for its end
-    /// (docs/spec/collect.md#nip77, "When a body arrives"): its sighting and the delete of its row wait for the end
-    /// too. It is a need id whose body is known now, so the need sample can take it.
-    pub(super) fn hold(&mut self, known: KnownId) {
-        Arc::make_mut(&mut self.arrived).push(known);
+    /// What it takes in RAM, but for the samples.
+    pub(super) fn bytes(&self) -> u64 {
+        let of = |n: usize, each: u64| u64::try_from(n).unwrap_or(u64::MAX).saturating_mul(each);
+        [
+            of(self.announced.len(), memory::ANNOUNCED),
+            of(self.bodies.len(), memory::ASKED),
+            of(self.piece.as_ref().map_or(0, Piece::len), memory::WAITING),
+            of(self.tally.len(), memory::UNSERVED),
+        ]
+        .into_iter()
+        .fold(0, u64::saturating_add)
     }
 
     /// A have id. The actor names each one of a session once.
@@ -257,44 +252,30 @@ impl Claims {
             announced.dedup();
         }
         let known: Vec<Known> = self.needs().map(of_map).collect();
-        let have = std::mem::replace(&mut self.have, Reservoir::of(HAVE, self.seed));
         let sampled = Sampled(vec![(SpotKind::Need, samples::random(&known, self.seed))]);
-        let named = Named::Announced([Arc::clone(&self.announced), Arc::clone(&self.arrived)]);
-        (sampled, have.ids(), named)
+        let named = Named::Announced {
+            known: Arc::clone(&self.announced),
+            bodies: Arc::clone(&self.bodies),
+            hash: self.hash.clone(),
+        };
+        // They stay: a session that goes on for this one can ask for its samples again.
+        (sampled, self.have.clone().ids(), named)
     }
 
-    /// The end that the actor reported with `status`, once: a second end, the final row of the session, gives
-    /// nothing. `ok` comes only when every sample passed. The arrivals of a failed session are its caller's to sort:
-    /// the rows that it alone wanted are void, those that another session of the relay wanted too are not
-    /// (`Stage::verdict`).
-    pub(super) fn verdict(&mut self, status: Status) -> Option<(Verdict, Ended)> {
-        if self.verdict.is_some() {
-            return None;
-        }
-        let verdict = match status {
-            Status::Ok if self.asked => Verdict::Passed,
-            Status::Inconsistent | Status::Violation => Verdict::Failed,
-            _ => Verdict::Unproved,
-        };
-        self.verdict = Some(verdict);
+    /// The `neg` sightings that the end `status` of the session gives, once, with which it gives up every list. `ok`
+    /// comes only when every sample passed, and a relay gets no sighting of an id that it did not serve to them.
+    pub(super) fn sightings(&mut self, status: Status) -> Vec<KnownId> {
         self.have = Reservoir::of(HAVE, self.seed);
+        (self.bodies, self.piece) = (Arc::default(), None);
         let mut announced = Arc::unwrap_or_clone(std::mem::take(&mut self.announced));
-        let arrived = Arc::unwrap_or_clone(std::mem::take(&mut self.arrived));
         let unserved = std::mem::take(&mut self.needs).unserved;
-        let sightings = if verdict == Verdict::Passed {
-            if !unserved.is_empty() {
-                announced.retain(|k| !unserved.contains(&k.id()));
-            }
-            announced
-        } else {
-            Vec::new()
-        };
-        let ended = Ended {
-            sightings,
-            arrived,
-            unserved,
-        };
-        Some((verdict, ended))
+        if status != Status::Ok || !self.asked {
+            return Vec::new();
+        }
+        if !unserved.is_empty() {
+            announced.retain(|k| !unserved.contains(&k.id()));
+        }
+        announced
     }
 }
 
@@ -317,8 +298,13 @@ pub(super) enum Named {
         ids: HashMap<u64, u64>,
         hash: RandomState,
     },
-    /// The need ids of a NIP-77 session whose body is known, before and after it asked.
-    Announced([Arc<Vec<KnownId>>; 2]),
+    /// The need ids of a NIP-77 session whose body came from elsewhere, and those that it asked its relay for, as `hash`
+    /// gives them.
+    Announced {
+        known: Arc<Vec<KnownId>>,
+        bodies: Arc<Vec<u64>>,
+        hash: RandomState,
+    },
 }
 
 impl Named {
@@ -333,16 +319,14 @@ impl Named {
         }
     }
 
-    /// How many of them lie in `window`.
+    /// How many of them lie in `window`, but for those that a NIP-77 session asked its relay for.
     pub(super) fn within(&self, window: Window) -> usize {
         let inside = |at: u64| window.contains(at);
         match self {
             Named::Returned { ids, .. } => ids.values().filter(|at| inside(**at)).count(),
-            Named::Announced(lists) => lists
-                .iter()
-                .flat_map(|l| l.iter())
-                .filter(|k| inside(k.created_at()))
-                .count(),
+            Named::Announced { known, .. } => {
+                known.iter().filter(|k| inside(k.created_at())).count()
+            }
         }
     }
 
@@ -350,7 +334,7 @@ impl Named {
     fn returned(&self, id: &EventId) -> bool {
         match self {
             Named::Returned { ids, hash } => ids.contains_key(&hash.hash_one(id)),
-            Named::Announced(_) => false,
+            Named::Announced { .. } => false,
         }
     }
 
@@ -358,16 +342,19 @@ impl Named {
     fn leave_out(&self, held: &mut Vec<Held>) {
         match self {
             Named::Returned { .. } => held.retain(|h| !self.returned(&h.id)),
-            Named::Announced(lists) => {
+            Named::Announced {
+                known,
+                bodies,
+                hash,
+            } => {
                 // `held` is the short side: a session can announce 1,000,000 ids.
-                let asked: HashSet<EventId> = held.iter().map(|h| h.id).collect();
-                let named: HashSet<EventId> = lists
-                    .iter()
-                    .flat_map(|l| l.iter())
-                    .map(KnownId::id)
-                    .filter(|id| asked.contains(id))
+                let of = |id: EventId| hash.hash_one(id);
+                let of_held: HashSet<u64> = held.iter().map(|h| of(h.id)).collect();
+                let named: HashSet<u64> = (known.iter().map(|k| of(k.id())))
+                    .chain(bodies.iter().copied())
+                    .filter(|id| of_held.contains(id))
                     .collect();
-                held.retain(|h| !named.contains(&h.id));
+                held.retain(|h| !named.contains(&of(h.id)));
             }
         }
     }

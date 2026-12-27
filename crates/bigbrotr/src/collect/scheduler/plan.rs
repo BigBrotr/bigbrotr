@@ -32,12 +32,10 @@ pub(crate) struct Relay {
     pub(crate) top: Option<u64>,
     /// Bytes this relay served in the last 24 h.
     pub(crate) served: u64,
-    /// `wanted` has room for a NIP-77 session of it (`share::starts`).
-    pub(crate) room: bool,
     /// `relay_status.depth_limit`: no history below it until the next probe.
     pub(crate) depth_limit: Option<u64>,
-    /// The written windows of its closed `req` and `neg` sessions. A written window is exactly what the session
-    /// covers (docs/spec/collect.md#sessions), so none of it is asked again.
+    /// The written windows of its closed `req` and `neg` sessions (`History::covered`). A written window is exactly what
+    /// the session covers (docs/spec/collect.md#sessions), so none of it is asked again.
     pub(crate) covered: Vec<Window>,
     /// The highest top that a revisit covered.
     pub(crate) revisited: Option<u64>,
@@ -71,9 +69,6 @@ pub(crate) struct Inputs {
     /// The relays that a session can start on now, and the free places of the history pool: a relay whose session would
     /// wait for a new connection gets none.
     pub(crate) ways: Ways,
-    /// New NIP-77 sessions may start: the governor's `neg` is `may_start` (docs/spec/flow.md#neg). With `false` a
-    /// NIP-77 relay gets only the paged `REQ` of the top of a `refused_size` window, which adds no `wanted` row.
-    pub(crate) nip77: bool,
 }
 
 /// A history session to start: `relay` on `window`, by the method of `class`.
@@ -88,8 +83,7 @@ pub(crate) struct Start {
 /// served in 24 h, fewest first (rule 3), to a relay that a session can start on now (`Ways::fits`); each relay gets
 /// the newest part of what `left` gives it, as long as its `Range`. No relay waits for the range of another. A NIP-77
 /// relay without the broad-filters flag gets a window whose top is the top of a `refused_size` window by paged `REQ`,
-/// one month of it (docs/spec/collect.md#history-asks), also while new NIP-77 sessions are held (`Inputs::nip77`), when
-/// it gets no other session.
+/// one month of it (docs/spec/collect.md#history-asks).
 pub(crate) fn next(inputs: &Inputs) -> Vec<Start> {
     if inputs.credit == 0 {
         return Vec::new();
@@ -97,11 +91,7 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Start> {
     let mut queue: Vec<&Relay> = inputs
         .relays
         .iter()
-        .filter(|r| match r.class {
-            Class::Live => false,
-            Class::Nip77 => r.room,
-            Class::Paged => true,
-        })
+        .filter(|r| r.class != Class::Live)
         .collect();
     queue.sort_by_key(|r| (!inputs.ways.visits(r.id), r.served, r.id));
     // Most steps give nothing out, so the ways of the thousands of relays are copied only by the first `take`.
@@ -121,9 +111,6 @@ pub(crate) fn next(inputs: &Inputs) -> Vec<Start> {
                 .refused
                 .iter()
                 .any(|r| r.status == Status::RefusedSize && r.top == gap.t_to);
-        if relay.class == Class::Nip77 && !by_req && !inputs.nip77 {
-            continue;
-        }
         let (window, class) = if by_req {
             (Range::default().of(gap), Class::Paged)
         } else {

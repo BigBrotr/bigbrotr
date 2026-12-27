@@ -621,8 +621,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     break Err(status);
                 }
                 c.finished();
-            } else if let Err(status) = self.piece(c, set, s).await {
-                break Err(status);
+            } else {
+                match self.piece(c, set, s).await {
+                    Ok(()) => {}
+                    // What the session finished above it is covered; the next one starts with it.
+                    Err(Status::RefusedSize) if !c.stretch.is_empty() => break Ok(()),
+                    Err(status) => break Err(status),
+                }
             }
             let turn = self.ctx.shared.clock.now().saturating_sub(started);
             if c.stretch != before

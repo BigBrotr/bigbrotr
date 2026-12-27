@@ -5,7 +5,6 @@
 use std::time::Duration;
 
 use bigbrotr_net::walk::{EVENT_BYTES_START, PAGE_START};
-use bigbrotr_store::governor::WANTED_MAX;
 
 use super::estimate::index_need;
 use super::seeds::{self, Seeds};
@@ -33,10 +32,6 @@ pub(crate) const COLD_PER_RELAY: u64 = 32 * MB;
 const COLD_PER_RELAY_MIN: u64 = 2 * MIB;
 /// The traffic model of docs/spec/deploy.md#sizing: 2,500 B per copy, 30.4 days a month.
 const COPY_BYTES: u64 = 2_500;
-/// A `wanted` row with its entry in the primary key, about (measured, docs/spec/flow.md#wanted-share).
-const WANTED_ROW: u64 = 180;
-/// The `wanted` rows of one relay are at most this part of all.
-const WANTED_PART: u64 = 5;
 const DAYS_A_MONTH_X10: u64 = 304;
 
 /// The gap between two opens of collect over all its addresses: 3/4 of `[resources] new_connections_per_second`
@@ -572,27 +567,6 @@ impl Split {
     }
 }
 
-/// The bounds of `wanted`, in rows (docs/spec/flow.md#wanted-share).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct WantedRows {
-    /// Above it the governor holds new NIP-77 sessions, and a running one adds no row.
-    pub(crate) total: u64,
-    /// A relay with this many rows gets no more.
-    pub(crate) per_relay: u64,
-}
-
-impl WantedRows {
-    /// `share`: the PostgreSQL share. At the bound the table and its primary key fill it: past it each key comes from
-    /// the disk, and every statement of PostgreSQL waits for that.
-    pub(crate) fn of(share: u64) -> WantedRows {
-        let total = (share / WANTED_ROW).min(WANTED_MAX);
-        WantedRows {
-            total,
-            per_relay: total / WANTED_PART,
-        }
-    }
-}
-
 /// What a text says beside a number that counts a relay outside the seed list.
 pub(crate) const AS_THE_LARGEST: &str =
     "a relay that is not on the seed list counts as one of the largest";
@@ -894,22 +868,6 @@ mod tests {
                 Some(gb),
                 "{relays}"
             );
-        }
-    }
-
-    // Property: the bounds of `wanted` follow the PostgreSQL part up to 5,000,000 rows in all and 1,000,000 of one relay,
-    // and four relays at their cap leave room for the sessions of the others. Source of truth: the rule of
-    // docs/spec/flow.md#wanted-share by hand (180 B a row, a fifth for one relay).
-    #[test]
-    fn wanted_rows_follow_the_part() {
-        for (bytes, total, per_relay) in [
-            (Part::Postgres.need(), 1_491_308, 298_261),
-            (GB, 5_000_000, 1_000_000),
-            (0, 0, 0),
-        ] {
-            let rows = WantedRows::of(bytes);
-            assert_eq!(rows, WantedRows { total, per_relay }, "{bytes}");
-            assert!(total == 0 || 4 * rows.per_relay < rows.total, "{bytes}");
         }
     }
 

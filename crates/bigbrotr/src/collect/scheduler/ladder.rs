@@ -183,6 +183,12 @@ impl Ladder {
         }
     }
 
+    /// `relay` waits until `until_ms` for a cause that is no failure: its runs stay as they are.
+    pub(crate) fn rest(&mut self, relay: RelayId, until_ms: u64) {
+        let runs = self.relays.entry(relay).or_default();
+        runs.until_ms = runs.until_ms.max(until_ms);
+    }
+
     /// Whether a wait of `relay` runs at `now_ms`: then the role leaves it out of the plan's relays. A wait that
     /// ends at `now_ms` runs no more.
     pub(crate) fn waits(&self, relay: RelayId, now_ms: u64) -> bool {
