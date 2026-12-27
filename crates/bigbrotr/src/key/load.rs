@@ -285,6 +285,13 @@ pub(crate) fn identity(env: impl Fn(&str) -> Option<String>) -> Option<PubKey> {
     Some(key.public_key())
 }
 
+/// The identity key, for a command that does what a role does with it; `Err`: why its file cannot be used.
+pub(crate) fn identity_signer(env: impl Fn(&str) -> Option<String>) -> Result<Signer, String> {
+    // Its path never misses.
+    let path = KeyFile::Identity.path(None, env).unwrap_or_default();
+    read(KeyFile::Identity, &path).map(Signer::from)
+}
+
 /// The public identity key as `config env` writes it into `.env`, for a role that does not hold the file.
 pub(crate) fn identity_npub(env: impl Fn(&str) -> Option<String>) -> Option<PubKey> {
     match decode(env(IDENTITY_NPUB)?.trim()).ok()? {

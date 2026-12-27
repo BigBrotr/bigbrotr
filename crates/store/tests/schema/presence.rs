@@ -266,6 +266,41 @@ async fn presence_view_cases() {
     );
 }
 
+// Property: a sighting behind AUTH answers `served` or `announced`, and its proof says `access: auth`, only while no
+// reader without a key got the event from that relay: relay h gives E1 behind AUTH alone; relay a gave it so 1 h before
+// its anonymous live copy, and the proof stays that copy. Source of truth: docs/spec/data.md#presence and the sightings
+// written here.
+#[tokio::test]
+async fn a_proof_behind_auth_is_the_last_one() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    let early = F1 - HOUR;
+    for (relay, method) in [
+        ("wss://a.example", "live_auth"),
+        ("wss://h.example", "req_auth"),
+    ] {
+        db.clickhouse()
+            .query(&format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT DISTINCT created_at, id, (SELECT id FROM relays WHERE url = '{relay}'), '{method}', 0, \
+                   fromUnixTimestamp64Milli({early}), ins, kind FROM sightings WHERE id = unhex('{E1}') LIMIT 1"
+            ))
+            .execute()
+            .await
+            .unwrap();
+    }
+    let auth = sighting("req", early).replace("anon", "auth");
+    for (relay, proof) in [
+        ("wss://a.example", sighting("live", F1)),
+        ("wss://h.example", auth),
+    ] {
+        assert_eq!(
+            presence(&db, relay, E1, AT).await,
+            [answer(relay, "served", "", None, &proof)]
+        );
+    }
+}
+
 /// The client of `presence` and `presence_of` is the reader of the test (`TempDb::reader`), with the grants and the
 /// profile bb_reader of the user reader: it logs in as that user, and the profile holds its limits
 /// (docs/spec/api.md#sql-limits). Its query slots are its own, so a read never fails with code 202 because other tests

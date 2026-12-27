@@ -280,7 +280,8 @@ async fn rule_is_one() {
         };
         assert_eq!(word, want, "bb.presence: {name}");
         let says = if case.given {
-            let set = dedupe::relay_ids(&collect, (NOV_1, DEC_1), *relay, None, usize::MAX).await;
+            let of = (*relay, Access::Anon);
+            let set = dedupe::relay_ids(&collect, (NOV_1, DEC_1), of, None, usize::MAX).await;
             set.unwrap().ids.is_empty()
         } else {
             collect_says(&collect, holder, case, e).await

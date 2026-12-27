@@ -128,6 +128,7 @@ pub fn received(raw: Vec<u8>) -> Option<Received> {
         relay: RelayId(0),
         session: SessionId(0),
         method: Method::Req,
+        access: bigbrotr_core::Access::Anon,
         raw: raw.into(),
         recv_ms: 0,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len)?,

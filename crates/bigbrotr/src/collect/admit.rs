@@ -31,8 +31,8 @@ use bigbrotr_core::time::Partition;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{
-    CheckedId, Fingerprints, IdOutcome, Judged, Report, Samples, SessionEnd, SessionOpen, Sinks,
-    Skipped, Took,
+    CheckedId, Fingerprints, IdOutcome, Judged, Report, Retry, Samples, SessionEnd, SessionOpen,
+    Sinks, Skipped, Took,
 };
 use bigbrotr_net::addr;
 use bigbrotr_net::neg::ListPermit;
@@ -687,13 +687,18 @@ impl Hub {
     }
 
     /// The end that the actor reported: `None` when it went to the runner, else the end to write. It is sent under the
-    /// lock, so every end of a runner that is not closed is in its channel when `close` returns (`Runner::run`).
+    /// lock, so every end of a runner that is not closed is in its channel when `close` returns (`Runner::run`). With
+    /// it the session that asks the window again after an `AUTH` is one of the runner, before its actor opens it.
     fn ended(&self, mut e: SessionEnd) -> Option<SessionEnd> {
         let mut s = self.state();
         if !s.sessions.contains(&e.session) {
             return Some(e);
         }
         if !s.closed {
+            if let Some(Retry::Auth(next)) = e.retry {
+                s.sessions.insert(next);
+                s.queued.insert(next);
+            }
             match self.tx.send(Toward::End(e)) {
                 Ok(()) => return None,
                 Err(back) => {
@@ -2150,7 +2155,7 @@ impl Stage {
             let item = Item::Announced {
                 id,
                 relay: e.relay,
-                access: Access::Anon,
+                access: e.access,
                 recv_ms: e.ended_ms,
             };
             self.send(item).await?;
@@ -2759,6 +2764,7 @@ impl Stage {
                     items.push(Item::Announced {
                         id: known,
                         relay,
+                        // A NIP-77 session answers no challenge.
                         access: Access::Anon,
                         recv_ms: b.at_ms,
                     });
@@ -2832,7 +2838,7 @@ impl Stage {
         Some(SessionRow {
             id: o.session,
             relay: o.relay,
-            access: Access::Anon,
+            access: o.access,
             method: session_method(o.method)?,
             filter: o.filter,
             t_from: 0,
@@ -2881,7 +2887,7 @@ impl Stage {
         Some(SessionRow {
             id: e.session,
             relay: e.relay,
-            access: Access::Anon,
+            access: e.access,
             method: session_method(e.method)?,
             filter: e.filter,
             t_from: e.window.t_from,
@@ -2955,20 +2961,29 @@ impl Asked {
         let Ok(serde_json::Value::Object(f)) = serde_json::from_str(filter) else {
             return Asked::default();
         };
-        let asked = f.get("kinds").and_then(|k| k.as_array()).map(|ks| {
-            ks.iter()
-                .filter_map(|k| u16::try_from(k.as_u64()?).ok())
-                .collect()
-        });
+        let runs = |key| -> Option<Vec<(u16, u16)>> {
+            f.get(key)
+                .and_then(|runs| serde_json::from_value(runs.clone()).ok())
+        };
+        // A history session that asks a list of the known kinds names their runs alone (`net::actor::HistoryAsks`).
+        let asked = match f.get("kinds").and_then(|k| k.as_array()) {
+            Some(ks) => Some(
+                ks.iter()
+                    .filter_map(|k| u16::try_from(k.as_u64()?).ok())
+                    .collect(),
+            ),
+            None => runs("kept").map(|runs| {
+                runs.into_iter()
+                    .flat_map(|(first, last)| first..=last)
+                    .collect()
+            }),
+        };
         Asked {
             since: f.get("since").and_then(serde_json::Value::as_u64),
             until: f.get("until").and_then(serde_json::Value::as_u64),
             kinds: AskedKinds {
                 asked,
-                skipped: f
-                    .get("skipped")
-                    .and_then(|runs| serde_json::from_value(runs.clone()).ok())
-                    .unwrap_or_default(),
+                skipped: runs("skipped").unwrap_or_default(),
             },
             audit: f.get("audit").and_then(serde_json::Value::as_bool) == Some(true),
         }

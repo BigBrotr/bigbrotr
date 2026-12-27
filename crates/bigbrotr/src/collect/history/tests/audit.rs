@@ -5,12 +5,13 @@
 use std::sync::atomic::AtomicBool;
 
 use bigbrotr_core::doc::Provenance;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_core::{Access, Kind};
 use bigbrotr_replay::fixtures;
 use bigbrotr_store::dedupe::known::known_ids;
 
 use super::neg::canon_loader;
-use super::samples::fronted;
+use super::samples::{fronted, samples_of};
 use super::spot::{elsewhere, hidden_at, of_kinds, shown_at};
 use super::*;
 
@@ -245,6 +246,73 @@ async fn walk_gone_rows() {
     assert_eq!(compared, 0, "a walk compares no set");
     assert_eq!(transitions(&db, rb, "gone").await, Vec::new());
     assert_eq!(transitions(&db, rb, "back").await, Vec::new());
+}
+
+// Property: a walk proves the absence of a known id for its own reader. Two paged relays hold the same 6 events and
+// lost 2: one that they gave to a session with no key, and one that they gave behind a login alone. The first relay
+// refuses every request before an `AUTH`: its walk behind the login misses both, and each gets a `gone` row. The second
+// one asks for no login: its walk counts and samples the first alone, and says nothing of the other one. The walk that
+// the first relay refused writes no row. Oracles: the events that each relay holds; `sessions FINAL`, `transitions` and
+// `samples`, read with SQL of these tests; docs/spec/data.md#silence ("Absence holds for one access class only").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_walk_proves_for_its_own_reader() {
+    let db = TempDb::new().await;
+    let at = |i: u64| shown_at(NOV_1 + 86_400 + 60 * i);
+    let holds: Vec<Event> = (0..6).map(at).collect();
+    let (open, behind) = (at(6), at(7));
+    let login = replay(holds.clone(), vec![Hostile::AuthRead], ReplayClass::Paged).await;
+    let none = replay(holds.clone(), Vec::new(), ReplayClass::Paged).await;
+    let mut relays = Vec::new();
+    for net in [&login, &none] {
+        relays.push(fronted(&db, net.addr(0).port(), Class::Paged).await);
+    }
+    let [a, b] = [relays[0].0, relays[1].0];
+    let known: Vec<(&Event, RelayId)> = (holds.iter().chain([&open]))
+        .flat_map(|e| [(e, a), (e, b)])
+        .chain([(&behind, elsewhere(&db).await)])
+        .collect();
+    sightings_by_writer(&db, &known).await;
+    for relay in [a, b] {
+        announced_to_auth(&db, relay, &behind).await;
+    }
+    let signer = Signer::from_secret([200; 32]).unwrap();
+    let (_offset, offset) = watch::channel(Some(0));
+    let wiring = Wiring {
+        auth: Some(Identity::new(Arc::new(signer), offset)),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let walk = async |relay: RelayId| -> Option<(u64, String, u64)> {
+        db.clickhouse()
+            .query(
+                "SELECT id, toString(access), missing_known FROM sessions FINAL WHERE relay = ? AND method = 'req' \
+                 AND status = 'ok' AND t_from <= ? AND t_to >= ?",
+            )
+            .bind(relay.0)
+            .bind(NOV_1)
+            .bind(DEC_1)
+            .fetch_optional()
+            .await
+            .unwrap()
+    };
+    role.until("the walks of 2023-11", || async {
+        walk(a).await.is_some() && walk(b).await.is_some()
+    })
+    .await;
+    role.stop().await;
+    for (relay, access, lost) in [(a, "auth", vec![&open, &behind]), (b, "anon", vec![&open])] {
+        let (session, by, missing) = walk(relay).await.unwrap();
+        let count = u64::try_from(lost.len()).unwrap();
+        assert_eq!((by.as_str(), missing), (access, count), "{relay:?}");
+        let want: Vec<(String, u64)> = sorted(&lost).into_iter().map(|id| (id, session)).collect();
+        assert_eq!(transitions(&db, relay, "gone").await, want, "{relay:?}");
+        let mut asked: Vec<String> = (samples_of(&db, relay).await.iter())
+            .filter(|s| s.claim == "known")
+            .map(|s| hex::encode(s.id.0))
+            .collect();
+        asked.sort();
+        assert_eq!(asked, sorted(&lost), "{relay:?}");
+    }
 }
 
 // audit::horizon_hole_return. Property: the first audit of a NIP-77 relay that lost every id below T and 3 ids above it

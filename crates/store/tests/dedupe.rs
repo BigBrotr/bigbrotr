@@ -12,7 +12,8 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
 use bigbrotr_core::{
-    Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId, parse,
+    Access, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId,
+    parse,
 };
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
@@ -37,6 +38,9 @@ fn policy() -> &'static KindPolicy {
     POLICY.get_or_init(|| KindPolicy::all(Level::Full))
 }
 
+/// Relay 1, as a session with no key reads it.
+const FIRST: (RelayId, Access) = (RelayId(1), Access::Anon);
+
 /// The copy of `e` that `relay` served, through `admit` with the fingerprint of the map as its closure.
 fn admit_by(map: &Recent, e: &Event, relay: RelayId, recv_ms: i64) -> Result<Admitted, Reject> {
     let raw = e.to_json();
@@ -45,6 +49,7 @@ fn admit_by(map: &Recent, e: &Event, relay: RelayId, recv_ms: i64) -> Result<Adm
         relay,
         session: SessionId(1_000),
         method: Method::Req,
+        access: Access::Anon,
         raw: raw.into(),
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
@@ -688,7 +693,7 @@ async fn local_set_equals_the_record() {
         };
         for r in &relays {
             let ids = read(&format!("sightings WHERE relay = {} AND src = 0", r.0)).await;
-            let got = relay_ids(&collect, (from, to), *r, only, usize::MAX).await;
+            let got = relay_ids(&collect, (from, to), (*r, Access::Anon), only, usize::MAX).await;
             assert_eq!(got.unwrap(), NewestIds { from, ids }, "{r:?} {only:?}");
         }
         let ids = read("events WHERE true").await;
@@ -747,13 +752,13 @@ async fn local_set_is_the_newest_part() {
         let from = FROM + from;
         let ids = all.iter().filter(|(at, _)| *at >= from).copied().collect();
         let want = NewestIds { from, ids };
-        let of_relay = relay_ids(db.store(), range, RelayId(1), None, most).await;
+        let of_relay = relay_ids(db.store(), range, FIRST, None, most).await;
         assert_eq!(of_relay.unwrap(), want, "at most {most}");
         let of_all = stored_ids(db.store(), range, None, most).await;
         assert_eq!(of_all.unwrap(), want, "at most {most}");
     }
     // Below the newest second its next one has 4 ids, more than the bound.
-    let below = relay_ids(db.store(), (FROM, FROM + 4), RelayId(1), None, 3).await;
+    let below = relay_ids(db.store(), (FROM, FROM + 4), FIRST, None, 3).await;
     let ids = all.iter().filter(|(at, _)| *at == FROM + 3).copied();
     let want = NewestIds {
         from: FROM + 3,
@@ -767,10 +772,11 @@ async fn local_set_is_the_newest_part() {
 // below the start of the audited window, one at `t_min`, one that came back, one that the relay gave after the removal
 // or in the same millisecond, by a method that had not given it before, a kind of the restricted set below a horizon,
 // one of a kind that the audit of the horizon did not ask, one that only authenticated sessions got below an anonymous
-// horizon, and an id that another relay lost. A `back` in the millisecond of a removal is not after it. An id that only an
-// import gave is not in it. So also for a part of the range, and with a bound. `lost_ids` gives the others that the relay
-// gave, of the seconds that it is asked, and asks for no second of a relay that lost nothing. Source of truth: the lists
-// below, made by hand from docs/spec/data.md#presence.
+// horizon, and an id that another relay lost. A `back` in the millisecond of a removal is not after it. An id that
+// only an import gave is not in it. So also for a part of the range, and with a bound. Each reader has a set of its
+// own: an id that came back behind the login alone is back for no session with no key. `lost_ids` gives the others
+// that the relay gave, of the seconds that it is asked, and asks for no second of a relay that lost nothing. Source of
+// truth: the lists below, made by hand from docs/spec/data.md#presence.
 #[tokio::test]
 async fn local_set_excludes_removed() {
     const FROM: u64 = 1_796_688_000;
@@ -871,23 +877,33 @@ async fn local_set_excludes_removed() {
         .unwrap();
     }
 
+    // Lost, and given again behind the login alone: it is back for that reader only.
+    sighting(25, 3, "req", 0, T[0]).await;
+    transition(25, 3, T[1], "gone").await;
+    sighting(25, 3, "live_auth", 0, T[2]).await;
+
     let keys = |ns: &[u8]| ns.iter().map(|&n| key(n)).collect::<Vec<_>>();
     let lists = [
-        (RelayId(1), keys(&[0, 1, 3, 4, 5, 6, 9, 10, 11, 13, 15, 17])),
-        (RelayId(2), keys(&(0..15).collect::<Vec<u8>>())),
-        (RelayId(3), keys(&[20, 22])),
+        (FIRST, keys(&[0, 1, 3, 4, 5, 6, 9, 10, 11, 13, 15, 17])),
+        (
+            (RelayId(2), Access::Anon),
+            keys(&(0..15).collect::<Vec<u8>>()),
+        ),
+        ((RelayId(3), Access::Auth), keys(&[20, 22, 25])),
+        // A session with no key has not to find what the relay gave behind AUTH alone.
+        ((RelayId(3), Access::Anon), keys(&[20])),
     ];
     let collect = db.store_as("collect").await;
     for (from, to) in [(FROM, FROM + 100), (FROM + 3, FROM + 9)] {
-        for (r, held) in &lists {
+        for (of, held) in &lists {
             let inside = |k: &&(u64, EventId)| (from..to).contains(&k.0);
             let ids = held.iter().filter(inside).copied().collect();
-            let got = relay_ids(&collect, (from, to), *r, None, usize::MAX).await;
-            assert_eq!(got.unwrap(), NewestIds { from, ids }, "{r:?}");
+            let got = relay_ids(&collect, (from, to), *of, None, usize::MAX).await;
+            assert_eq!(got.unwrap(), NewestIds { from, ids }, "{of:?}");
         }
     }
     // The bound counts rows: those of 17, 15 and 14, which is lost, then the first of 13.
-    let got = relay_ids(&collect, (FROM, FROM + 100), RelayId(1), None, 4).await;
+    let got = relay_ids(&collect, (FROM, FROM + 100), FIRST, None, 4).await;
     let want = NewestIds {
         from: FROM + 14,
         ids: keys(&[15, 17]),
@@ -895,19 +911,21 @@ async fn local_set_excludes_removed() {
     assert_eq!(got.unwrap(), want);
 
     let whole = (FROM, FROM + 100);
+    let (anon, auth) = (Access::Anon, Access::Auth);
     for (relay, seconds, lost) in [
-        (1, 0..100, &[2, 7, 8, 12, 14][..]),
-        (1, 7..13, &[7, 8, 12]),
-        (1, 9..12, &[]),
-        (2, 0..100, &[15]),
-        (3, 0..100, &[21, 23, 24]),
+        ((1, anon), 0..100, &[2, 7, 8, 12, 14][..]),
+        ((1, anon), 7..13, &[7, 8, 12]),
+        ((1, anon), 9..12, &[]),
+        ((2, anon), 0..100, &[15]),
+        ((3, auth), 0..100, &[21, 23, 24]),
+        ((3, anon), 0..100, &[21, 23, 25]),
     ] {
         let seconds = || seconds.map(|n| FROM + n).collect();
-        let got = lost_ids(&collect, RelayId(relay), whole, seconds).await;
-        assert_eq!(got.unwrap(), keys(lost), "{relay}");
+        let got = lost_ids(&collect, (RelayId(relay.0), relay.1), whole, seconds).await;
+        assert_eq!(got.unwrap(), keys(lost), "{relay:?}");
     }
     let part = (FROM + 10, FROM + 14);
-    let got = lost_ids(&collect, RelayId(2), part, || {
+    let got = lost_ids(&collect, (RelayId(2), anon), part, || {
         panic!("it lost nothing here")
     })
     .await;
@@ -918,7 +936,8 @@ async fn local_set_excludes_removed() {
 // what the caller knows to be gone, and the ids below it that the record says removed: by a `gone` row or by a horizon
 // of that kind. A kind with nothing left has no second, one that the relay never gave has nothing. The read starts again
 // when half of the kinds are found, and names no id of that second twice. 1,000 ids of a kind at most, the oldest first.
-// Source of truth: the rows below, by hand.
+// An id that the relay gave behind AUTH alone is one of them for an authenticated session alone. Source of truth: the
+// rows below, by hand.
 #[tokio::test]
 async fn first_held_of_each_kind() {
     const FROM: u64 = 1_796_688_000;
@@ -966,6 +985,11 @@ async fn first_held_of_each_kind() {
          SELECT created_at, id, relay, toDateTime64('2026-12-09 00:00:00', 3, 'UTC'), 'gone', 1 FROM sightings \
          WHERE relay = 2"
             .to_owned(),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {FROM} + 4, unhex(repeat('13', 32)), 1, 'req_auth', 0, \
+                    toDateTime64('2026-12-08 00:00:00', 3, 'UTC'), 20795, 3"
+        ),
     ] {
         db.clickhouse().query(&sql).execute().await.unwrap();
     }
@@ -974,7 +998,7 @@ async fn first_held_of_each_kind() {
     let range = (FROM, FROM + 10_000);
     let kinds = [1, 3, 6, 7].map(Kind);
     let now_gone = [key(11, 1), key(17, 9)];
-    let got = first_held(&collect, RelayId(1), range, &kinds, |id| {
+    let got = first_held(&collect, (RelayId(1), Access::Anon), range, &kinds, |id| {
         now_gone.contains(id)
     });
     let first = |at: Option<u64>, lost: &[(u64, EventId)]| FirstHeld {
@@ -988,8 +1012,18 @@ async fn first_held_of_each_kind() {
         (Kind(7), first(Some(5), &[key(13, 3)])),
     ];
     assert_eq!(got.await.unwrap(), want.into());
+    let of = (RelayId(1), Access::Auth);
+    let got = first_held(&collect, of, range, &[Kind(3)], |id| now_gone.contains(id));
+    let behind_auth = [(Kind(3), first(Some(4), &[]))];
+    assert_eq!(got.await.unwrap(), behind_auth.into());
 
-    let got = first_held(&collect, RelayId(2), range, &kinds[..1], |_| false);
+    let got = first_held(
+        &collect,
+        (RelayId(2), Access::Anon),
+        range,
+        &kinds[..1],
+        |_| false,
+    );
     let lost = got.await.unwrap().remove(&Kind(1)).unwrap().lost;
     let seconds: Vec<u64> = lost.iter().map(|(at, _)| at - FROM).collect();
     assert_eq!(seconds, (0..1_000).collect::<Vec<u64>>());
@@ -997,9 +1031,10 @@ async fn first_held_of_each_kind() {
 
 // Property (#2513): the read of the ids of one relay gets from ClickHouse the rows of that relay with `src = 0` and no
 // other, and gives each id once, in `created_at` then id order, also an id with rows of more than one method and one in
-// two parts not merged. A relay with imports alone, and a range
-// with no row, give an empty set. The reads run as the user `collect`. Source of truth: `result_rows` of each read in
-// `system.query_log` against the rows counted by SQL; the ids by SQL.
+// two parts not merged. An id that the relay gave only behind AUTH is one of them for an authenticated session alone. A
+// relay with imports and such ids alone gives an anonymous one an empty set, as a range with no row does. The reads run
+// as the user `collect`. Source of truth: `result_rows` of each read in `system.query_log` against the rows counted by
+// SQL; the ids by SQL.
 #[tokio::test]
 async fn relay_ids_reads_the_rows_of_one_relay() {
     const FROM: u64 = 1_796_688_000;
@@ -1018,6 +1053,10 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
         ("live", 0, 2, "numbers(20000)"),
         ("import", 5, 1, "numbers(390, 100)"),
         ("import", 5, 3, "numbers(100)"),
+        // Ids that the relays gave only behind AUTH, and one that relay 1 gave without it too.
+        ("req_auth", 0, 1, "numbers(5000, 100)"),
+        ("live_auth", 0, 1, "numbers(1)"),
+        ("neg_auth", 0, 3, "numbers(100)"),
     ];
     for (method, src, relay, ids) in parts {
         ch.query(&format!(
@@ -1029,28 +1068,32 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
         .await
         .unwrap();
     }
-    let relays = [RelayId(1), RelayId(2), RelayId(3)];
+    let anonymous = [(1, true), (2, true), (3, false)].map(|(r, some)| (r, Access::Anon, some));
+    let behind = [(1, true), (3, true)].map(|(r, some)| (r, Access::Auth, some));
     let (from, to) = (FROM + 1, FROM + 5);
     let collect = db.store_as("collect").await;
     let mut want_rows = Vec::new();
-    for (r, some) in relays.into_iter().zip([true, true, false]) {
-        let set = relay_ids(&collect, (from, to), r, None, usize::MAX).await;
+    for (r, access, some) in anonymous.into_iter().chain(behind) {
+        let of = (RelayId(r), access);
+        let set = relay_ids(&collect, (from, to), of, None, usize::MAX).await;
+        let seen = match access {
+            Access::Anon => " AND NOT endsWith(toString(method), '_auth')",
+            Access::Auth => "",
+        };
         let ids = pairs(
             &db,
             &format!(
                 "SELECT DISTINCT created_at, hex(id) FROM sightings WHERE created_at >= {from} AND created_at < {to} \
-                 AND relay = {} AND src = 0 ORDER BY created_at, id",
-                r.0
+                 AND relay = {r} AND src = 0{seen} ORDER BY created_at, id"
             ),
         )
         .await;
-        assert_eq!(!ids.is_empty(), some, "{r:?}");
-        assert_eq!(set.unwrap(), NewestIds { from, ids }, "{r:?}");
+        assert_eq!(!ids.is_empty(), some, "{of:?}");
+        assert_eq!(set.unwrap(), NewestIds { from, ids }, "{of:?}");
         let rows: u64 = ch
             .query(&format!(
                 "SELECT count() FROM (SELECT 1 FROM sightings WHERE created_at >= {from} AND created_at < {to} \
-                 AND relay = {} AND src = 0)",
-                r.0
+                 AND relay = {r} AND src = 0{seen})"
             ))
             .fetch_one()
             .await
@@ -1059,7 +1102,8 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
     }
     // 700 rows of relay 1 with `src` 0, 4 of each 6 in the range: more than its 400 ids there.
     assert!(want_rows[0] > 400 && want_rows[1] > 10 * want_rows[0] && want_rows[2] == 0);
-    let empty = relay_ids(&collect, (FROM + 6, FROM + 60), relays[0], None, usize::MAX).await;
+    assert!(want_rows[3] > want_rows[0] && want_rows[4] > 0);
+    let empty = relay_ids(&collect, (FROM + 6, FROM + 60), FIRST, None, usize::MAX).await;
     assert_eq!(empty.unwrap().ids, []);
     want_rows.push(0);
 
@@ -1071,7 +1115,7 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
                  AND startsWith(query, 'SELECT created_at, id FROM') ORDER BY event_time_microseconds",
                 db.name()
             ),
-            4,
+            6,
         )
         .await;
     assert_eq!(read, want_rows);
@@ -1140,6 +1184,7 @@ fn skip_copy(map: &mut Recent, e: &Event, relay: RelayId, recv_ms: i64) -> bool 
         relay,
         session: SessionId(1_001),
         method: Method::Live,
+        access: Access::Anon,
         raw: raw.clone().into(),
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),

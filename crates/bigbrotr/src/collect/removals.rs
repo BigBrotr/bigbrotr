@@ -197,7 +197,8 @@ pub(super) async fn gone(
     let mut proved = Proved::default();
     let whole = held.oldest.unwrap_or(window.t_to).min(window.t_to);
     lost.values_mut().for_each(|ids| ids.sort_unstable());
-    let of_kinds = horizons_of_kinds(store, relay, (whole, window.t_to), have, held, &lost, at_ms);
+    let of = (relay, access);
+    let of_kinds = horizons_of_kinds(store, of, (whole, window.t_to), have, held, &lost, at_ms);
     let of_kinds = of_kinds.await?;
     let mut skipped = kinds.not_claimed();
     let mut below = 0;
@@ -233,7 +234,7 @@ pub(super) async fn gone(
 /// kind"). The ids that an earlier audit proved gone count too: a relay that drops a kind loses a few of it a day.
 async fn horizons_of_kinds(
     store: &Store,
-    relay: RelayId,
+    (relay, access): (RelayId, Access),
     (whole, end): (u64, u64),
     have: &[(u64, EventId)],
     held: &Holds,
@@ -248,7 +249,7 @@ async fn horizons_of_kinds(
     }
     let goes_on = store.kinds_with_a_horizon(relay).await?;
     let is_gone = |id: &(u64, EventId)| have.binary_search(id).is_ok();
-    for (kind, first) in first_held(store, relay, (whole, end), &kinds, is_gone).await? {
+    for (kind, first) in first_held(store, (relay, access), (whole, end), &kinds, is_gone).await? {
         let t_min = first.at.into_iter().chain(held.of_kind.get(&kind).copied());
         let t_min = t_min.min().unwrap_or(end);
         let ids = &lost[&kind];

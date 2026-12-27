@@ -148,6 +148,7 @@ mod sync {
         (mut room, first): (u64, Option<u64>),
     ) -> (Vec<(Window, u64)>, usize, SessionEnd) {
         let local = LocalSet {
+            asks: None,
             ids: Vec::new(),
             room: actor::Room { ids: room, first },
         };

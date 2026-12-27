@@ -144,8 +144,11 @@ impl RelayWrites {
             at_ms,
         };
         if write.status != CheckStatus::Ok {
-            let says_no = |r: CheckReason| {
-                r == CheckReason::RateLimited || r.is_answer() && r != CheckReason::Mute
+            // An `OK false` with any prefix but `mute:` refuses the event. `ANSWERS` leaves out the two that refuse
+            // the reader of a `REQ`.
+            let says_no = |r: CheckReason| match r {
+                CheckReason::RateLimited | CheckReason::Blocked => true,
+                r => r.is_answer() && r != CheckReason::Mute,
             };
             let word = match write.reason.is_some_and(says_no) {
                 true => Written::Refused,

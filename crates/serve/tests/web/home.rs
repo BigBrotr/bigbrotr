@@ -52,6 +52,59 @@ pub(crate) fn numbers() -> Vec<String> {
         .into()
 }
 
+// Property: the home shows each headline number as soon as the log has it, whatever other table of the day goes on: the
+// events of the month and no keys, then both. Source of truth: the rows written here, docs/spec/web.md#home.
+#[tokio::test]
+async fn a_number_waits_for_no_other_one() {
+    let first = shown("events_month", "2026-11-01", 11);
+    let db = world_with(&[first]).await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let home = async || words(&tags(asked(addr, "/", OPS).await.text()));
+    let page = home().await;
+    in_order(
+        &page,
+        &["Events seen, November 2026".to_owned(), "11".to_owned()],
+    );
+    assert!(!page.contains("Keys that signed an event"), "{page}");
+    ch(&db, &shown("authors_month", "2026-11-01", 4)).await;
+    in_order(
+        &home().await,
+        &[
+            "Keys that signed an event, November 2026".to_owned(),
+            "4".to_owned(),
+        ],
+    );
+}
+
+// Property: while the job of a day goes on, the page says which of its numbers are still those of the day before, and
+// says it no more once they are counted. Source of truth: the rows written here, docs/spec/web.md#home.
+#[tokio::test]
+async fn a_number_of_the_day_before_is_named() {
+    let of = |day: u16, name: &str| {
+        shown(name, "2026-11-01", 4).replace(&format!("({D}, "), &format!("({day}, "))
+    };
+    let mark = |names: &str| {
+        format!(
+            "DELETE FROM job WHERE name = 'headline'; INSERT INTO job (name, state, checkpoint) \
+             VALUES ('headline', 'done', '{{\"day\": {D}, \"written\": [{names}]}}')"
+        )
+    };
+    let rows = [of(D - 1, "authors_month"), of(D, "events_month")];
+    let db = world_with(&rows).await;
+    let run = async |sql: String| db.postgres().batch_execute(&sql).await.unwrap();
+    run(mark("\"events_month\"")).await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let home = async || words(&tags(asked(addr, "/", OPS).await.text()));
+    let to_come = "complete to 2026-12-09. Not counted up to that day yet: the keys.";
+    let page = home().await;
+    assert!(page.contains(to_come), "{page}");
+    ch(&db, &of(D, "authors_month")).await;
+    run(mark("\"events_month\", \"authors_month\"")).await;
+    let page = home().await;
+    assert!(page.contains("complete to 2026-12-09."), "{page}");
+    assert!(!page.contains("Not counted up to"), "{page}");
+}
+
 /// `words` stand in the order of the page, each behind the one before.
 fn in_order(text: &str, words: &[String]) {
     let mut from = 0;

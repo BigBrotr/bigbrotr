@@ -28,7 +28,7 @@ use bigbrotr_core::{Access, EventId, Kind, Method, RelayId, Window};
 use serde::Deserialize;
 
 use crate::ops::prune::Select;
-use crate::writer::AUTHENTICATED;
+use crate::writer::unseen;
 use crate::{Error, Store, ch_error};
 
 pub use deletion::Target;
@@ -49,6 +49,10 @@ pub const HISTORY: &str =
 /// window and no clock tells it apart: a revisit that a relay refused in a live gap has its top inside the window of the
 /// recovery that follows.
 pub const REVISIT: &str = "JSONExtractBool(filter, 'revisit')";
+
+/// A session whose window is asked again: its refusal for AUTH stops no history (docs/spec/collect.md#sessions, the key
+/// `retry` of `filter`).
+const RETRY: &str = "JSONExtractBool(filter, 'retry')";
 
 /// An audit of a month that history covered, by the note of its `filter` (docs/spec/collect.md#audit): a revisit too.
 const AUDIT: &str = "JSONExtractBool(filter, 'audit')";
@@ -213,7 +217,8 @@ impl Store {
     /// The id of the newest sighting of `relay` that this installation made (`src = 0`) with `created_at` at or below
     /// `until`, of a kind outside the restricted set, the largest id on a tie: the "newest known id of that relay" of
     /// the class probe, step 4 (docs/spec/collect.md#class). A kind with versions too: a relay can be known by such ids
-    /// alone. An imported sighting is no proof that the relay served the id here, and no probe samples a restricted kind
+    /// alone. An imported sighting is no proof that the relay served the id here, one behind AUTH none that it serves
+    /// the id to every reader (`unseen`), and no probe samples a restricted kind
     /// (docs/spec/collect.md#restricted, rule 1). `None`: the relay has no such sighting. The statement reads
     /// `sightings` backwards on its key order from `until` and stops at the first match; the skip index `relay_set`
     /// passes the granules without a row of `relay`, so a relay with no sighting costs the read of the index alone.
@@ -222,11 +227,12 @@ impl Store {
             .clickhouse()
             .query(
                 "SELECT id FROM sightings WHERE created_at <= ? AND relay = ? AND src = 0 AND kind NOT IN ? \
-                 ORDER BY created_at DESC, id DESC LIMIT 1",
+                 AND NOT has(?, toInt8(method)) ORDER BY created_at DESC, id DESC LIMIT 1",
             )
             .bind(until)
             .bind(relay.0)
             .bind(RESTRICTED.map(|k| k.0))
+            .bind(unseen(Access::Anon))
             .fetch_optional()
             .await
             .map_err(ch_error("read the newest id of a relay"))?;
@@ -310,10 +316,6 @@ impl Store {
         by_ms: i64,
         access: Access,
     ) -> Result<Vec<(u64, EventId, Kind)>, Error> {
-        let closed: &[i8] = match access {
-            Access::Anon => &AUTHENTICATED,
-            Access::Auth => &[],
-        };
         let asked: HashSet<&(u64, EventId)> = ids.iter().collect();
         let mut seconds: Vec<u64> = ids.iter().map(|(at, _)| *at).collect();
         seconds.sort_unstable();
@@ -331,7 +333,7 @@ impl Store {
                 )
                 .bind(seconds)
                 .bind(relay.0)
-                .bind(closed)
+                .bind(unseen(access))
                 .bind(by_ms)
                 .fetch_all()
                 .await
@@ -498,7 +500,8 @@ impl Store {
     }
 
     /// Per relay, its newest closed revisit of the recent window that ended at or after `since`: no audit. One whose
-    /// filter names no window below its `t_to` is not in it.
+    /// filter names no window below its `t_to` is not in it, and one whose window is asked again (`RETRY`) is as one never
+    /// asked.
     pub async fn revisits(&self, since: SystemTime) -> Result<BTreeMap<RelayId, Revisited>, Error> {
         type Raw = (u32, u8, u64, u64, u64, i64, i64);
         let rows: Vec<Raw> = self
@@ -507,7 +510,7 @@ impl Store {
                 "SELECT relay, toUInt8(status), JSONExtractUInt(filter, 'since') AS since, t_from, t_to, \
                    toUnixTimestamp64Milli(started) AS started_ms, toUnixTimestamp64Milli(ended) AS ended_ms \
                  FROM sessions FINAL \
-                 WHERE {HISTORY} AND {REVISIT} AND NOT {AUDIT} AND status != 'open' AND ended_ms >= ? \
+                 WHERE {HISTORY} AND {REVISIT} AND NOT {AUDIT} AND NOT {RETRY} AND status != 'open' AND ended_ms >= ? \
                    AND JSONHas(filter, 'since') AND since < t_to \
                  ORDER BY relay, started_ms DESC, id DESC LIMIT 1 BY relay"
             ))

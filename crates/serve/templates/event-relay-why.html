@@ -6,5 +6,5 @@
 {%- when Proof::Retention(r) -%}older than the oldest event {% if let Some(kind) = r.kind %}of kind <span class="d">{{ kind }}</span> {% endif %}that the relay holds, of {{ self.second(r.t_min) }}: audit session <span class="d">{{ r.session }}</span>, cause <code>retention</code>
 {%- endmatch -%}
 {%- else -%}
-{%- for s in item.sightings -%}{% if !loop.first %}&nbsp;· {% endif %}<code>{{ s.method.as_str() }}</code> {{ self.milli(s.first_seen_ms) }}{%- endfor -%}
+{%- for s in item.sightings -%}{% if !loop.first %}&nbsp;· {% endif %}<code>{{ fmt::way(s) }}</code> {{ self.milli(s.first_seen_ms) }}{%- endfor -%}
 {%- endif -%}

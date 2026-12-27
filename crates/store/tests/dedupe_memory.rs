@@ -7,7 +7,7 @@
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
 
-use bigbrotr_core::{Event, EventId, Kind, PubKey, RelayId};
+use bigbrotr_core::{Access, Event, EventId, Kind, PubKey, RelayId};
 use bigbrotr_replay::cases::Cases;
 use bigbrotr_store::dedupe::{Recent, lost_ids, relay_ids};
 use bigbrotr_store::testkit::TempDb;
@@ -184,7 +184,7 @@ async fn removals_of_a_relay_cost_no_memory() {
         ] {
             db.clickhouse().query(&sql).execute().await.unwrap();
         }
-        let (relay, range) = (RelayId(1), (FROM, FROM + MONTH));
+        let (relay, range) = ((RelayId(1), Access::Anon), (FROM, FROM + MONTH));
         // The first read of a client opens its connection.
         let before = relay_ids(db.store(), (FROM - 9, FROM), relay, None, 500_000);
         assert!(before.await.unwrap().ids.is_empty());

@@ -1,5 +1,6 @@
 //! `arrival_spread` (docs/spec/statistics.md#arrival-spread): the step of the insert day and its rebuild.
 
+use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 
 use crate::rebuild::prune_before;
@@ -212,9 +213,9 @@ async fn a_second_over_the_limit_is_cut() {
     rig.run(D).await;
     let removals =
         "SELECT relay, retention, unexplained, back, audited FROM relay_removal_month FINAL";
-    // Each with a limit under the memory of its whole second, 12 MiB and 106 MiB here.
+    // Each with a limit between the memory of its whole second, 13.8 MB and 111 MB here, and that of its halves.
     let tables = [
-        ("arrival_spread", ROWS, 10_000_000),
+        ("arrival_spread", ROWS, 11_500_000),
         ("relay_removal_month", removals, 70_000_000),
     ];
     let mut whole = Vec::new();
@@ -239,9 +240,17 @@ async fn a_second_over_the_limit_is_cut() {
         ))
         .await;
         let job = rig.job_on(&store);
-        let report = rebuild::run(job, &[table], Removed::Keep, after(D), ONE).await;
-        let failed = report.unwrap().unwrap().failed;
-        assert!(failed.is_empty(), "{failed:?}");
+        if table == "arrival_spread" {
+            // The step of a day holds the ids of its events; a rebuild streams them, and fits whatever the second has.
+            rig.checkpoint(table, D - 1, "ok").await;
+            let report = Box::pin(day::run(job, after(D), ONE)).await;
+            let failed = report.unwrap().unwrap().failed;
+            assert!(failed.is_empty(), "{failed:?}");
+        } else {
+            let report = rebuild::run(job, &[table], Removed::Keep, after(D), ONE).await;
+            let failed = report.unwrap().unwrap().failed;
+            assert!(failed.is_empty(), "{failed:?}");
+        }
         assert_eq!(rig.read(rows).await, whole, "{table}");
         let sent = sent(&rig, table, 4).await;
         assert_eq!(sent[1].code, 241, "{table}");

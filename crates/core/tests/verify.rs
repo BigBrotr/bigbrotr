@@ -131,6 +131,7 @@ fn admitted_keeps_its_receipt() {
         relay: RelayId(4_000_000_001),
         session: SessionId(u64::MAX - 3),
         method: Method::Neg,
+        access: bigbrotr_core::Access::Auth,
         raw: spaced.clone().into(),
         recv_ms: -1_765_000_000_123,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
@@ -139,6 +140,7 @@ fn admitted_keeps_its_receipt() {
     assert_eq!(a.relay(), r.relay);
     assert_eq!(a.session(), r.session);
     assert_eq!(a.method(), r.method);
+    assert_eq!(a.access(), r.access);
     assert_eq!(a.recv_ms(), r.recv_ms);
     assert_eq!(a.raw_len(), u32::try_from(spaced.len()).unwrap());
     assert_eq!(a.level(), Level::Lean);
