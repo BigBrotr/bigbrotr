@@ -1056,21 +1056,18 @@ async fn budget_refuses_before_running() {
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
-            135,
+            131,
         )
         .await;
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
-    // each refusal (a page, then a count, of each filter) ran estimates, a count the small read of its cut before them,
-    // and nothing else. A page: the whole range, then
+    // each refusal (a page, then a count, of each filter) ran estimates and nothing else. A page: the whole range, then
     // the hour and its 12 halves down to one second. An author with a kind has three paths, each estimated every time, and
     // `events` in key order first, for the hour and four halves. A count: the whole range, 1970 to `until`, by each path,
     // then by the best one, with its halves for the `since` that fits: 31 down to one second of `by_time`, whose granule
     // never does, and 21 to the last granule of `events`, of 904 rows. `address`: one. The page of `ids` with `coordinates` read the `id_index` rows
     // and the body of its id, and ended at the estimate of the versions; then the page inside the budget: the estimate of
     // the range of `by_time`, its batch, then the bodies and their marks. A read by a few keys has no estimate
-    let ground = "query ground of a count";
     let mut expected = vec!["query by_time estimate"; 1 + 13];
-    expected.push(ground);
     expected.extend(["query by_time estimate"; 1 + 31]);
     let paths = [
         "query events_key estimate",
@@ -1080,11 +1077,10 @@ async fn budget_refuses_before_running() {
     expected.extend(paths);
     expected.extend([paths[0]; 5]);
     expected.extend(paths.repeat(13));
-    expected.push(ground);
     expected.extend(paths);
     expected.extend([paths[0]; 1 + 21]);
     let address = "query address estimate";
-    expected.extend([address, ground, address].repeat(2));
+    expected.extend([address, address].repeat(2));
     expected.extend([
         "query id_index estimate",
         "query id_index read",

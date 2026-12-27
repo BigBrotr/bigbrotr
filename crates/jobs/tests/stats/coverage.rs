@@ -177,9 +177,9 @@ fn hours((from, to): (u64, u64)) -> impl Iterator<Item = u64> {
 // gives the same rows. Odd input: a session still open at the cut, one that ended after it, a live one, the events
 // before the `EOSE` of a live `REQ`, whose filter has no `until`, a kept list with no kind.
 // Then the denominators: a relay whose first event is younger than the month and one whose horizons take more than 10% of
-// it are collected and not covered, one whose horizons take 10% of it is covered; many small relays that covered it keep
-// the plain ratio at 0.8 or more, and the large one that refused it takes the weighted share below: `low_coverage`,
-// until the relays that covered it have more of the events.
+// it, also for a kind that their audits did not ask, are collected and not covered, one whose horizons take 10% of it is
+// covered; many small relays that covered it keep the plain ratio at 0.8 or more, and the large one that refused it takes
+// the weighted share below: `low_coverage`, until the relays that covered it have more of the events.
 // Source of truth: the walks as written here, tested hour by hour and kind by kind; the counts by hand.
 #[tokio::test]
 async fn coverage_tables_equal_sessions() {
@@ -316,8 +316,9 @@ pub(crate) async fn sessions(rig: &Rig) -> Vec<Walk> {
 
 /// The confounding case, for 2025-09, on the first day: the sessions, written by the caller. With an event of July each,
 /// the relay 10 with 100: 40 small relays (100 to 139) that covered the month; 1 by two addresses, one half each; 10,
-/// refused; 12, with two horizons over 3 days and a second of the month, where 101 has one of 3 days; 14, one half by
-/// `req` and the other by `neg`. The first event of 11 is of October. The relay 13 has a check of collect alone.
+/// refused; 12, with two horizons over 3 days and a second of the month, by audits that did not ask kind 1, where 101 has
+/// one of 3 days; 14, one half by `req` and the other by `neg`. The first event of 11 is of October. The relay 13 has a
+/// check of collect alone.
 async fn september(rig: &Rig) -> Vec<Walk> {
     let month = (SEPTEMBER, OCTOBER);
     let half = SEPTEMBER + 15 * DAY;
@@ -332,9 +333,10 @@ async fn september(rig: &Rig) -> Vec<Walk> {
     events.push(on(D, 101, OCTOBER, &[11]));
     rig.write(&events).await;
     rig.ch(&format!(
-        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
-         (12, {}, 1, 'anon', {}, {}, 5), (12, {}, 2, 'anon', {}, {}, 5), \
-         (101, {}, 2, 'anon', {}, {}, 5), (100, {}, 1, 'anon', {}, {SEPTEMBER}, 5), (101, {}, 1, 'anon', {OCTOBER}, {}, 5)",
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
+         (12, {}, 1, 'anon', {}, {}, 5, [(1, 1)]), (12, {}, 2, 'anon', {}, {}, 5, [(1, 1)]), \
+         (101, {}, 2, 'anon', {}, {}, 5, []), (100, {}, 1, 'anon', {}, {SEPTEMBER}, 5, []), \
+         (101, {}, 1, 'anon', {OCTOBER}, {}, 5, [])",
         T + HOUR,
         SEPTEMBER - DAY,
         SEPTEMBER + 2 * DAY,
