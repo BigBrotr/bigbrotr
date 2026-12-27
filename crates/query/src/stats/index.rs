@@ -82,6 +82,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
     }
     let with_items = with_items(r, &can_have).await?;
     let log = Log::read(r, u16::MAX).await?;
+    let not_yet: BTreeMap<_, _> = log.not_yet(r).await?.into_iter().collect();
 
     let mut missing = Missing::default();
     let mut items = Vec::new();
@@ -110,12 +111,10 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
             cause(source, source.kinds)
         };
         let now = now(&log, built);
-        // The number of a question that cannot be answered is missing with it. Once the log has a day, a number that it
-        // does not have is of periods with no event: no later day is sure to bring it.
+        // The number of a question that cannot be answered is missing with it.
         let no_now = built.headline.filter(|_| now.is_none() && why.is_none());
-        let no_now = no_now.and_then(|(_, args)| {
-            let word = cause(source, &kinds_of(args));
-            let word = word.or(log.is_empty().then_some(MissingWord::NotYet))?;
+        let no_now = no_now.and_then(|(name, args)| {
+            let word = cause(source, &kinds_of(args)).or(not_yet.get(&name).copied())?;
             Some((format!("{}.now", built.question.word()), word))
         });
         let links = QuestionLinks {

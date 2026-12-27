@@ -22,6 +22,7 @@ use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::rank::LastRuns;
 use bigbrotr_store::{Store, disk};
 
+use crate::collect::reach::{PROXY_WAIT, of_tor, waiting};
 use crate::config::edit::{Change, Lowered, Stored, changes, indexed};
 use crate::config::seeds::LARGE;
 use crate::config::{
@@ -30,6 +31,7 @@ use crate::config::{
 };
 use crate::date::now_ms;
 use crate::doc::{KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
+use crate::host::tor_proxy;
 use crate::key::{KeyFile, file_mode, identity, npub_text};
 use crate::login::{self, User};
 use crate::render::form::{disk_size, gb, gb1, thousands};
@@ -325,11 +327,15 @@ fn relays(checked: &mut Checked, postgres_url: &str) -> Option<u64> {
     };
     let (count, warnings) = read_by(config, &registry);
     let of_no_relay = without_relay(config, &registry);
+    let of_tor = proxy_down(config, &registry);
     for message in warnings {
         warn(checked, "collect.relays", "relay-state", message);
     }
     for message in of_no_relay {
         warn(checked, "resources.own_hosts", "own-host", message);
+    }
+    if let Some(message) = of_tor {
+        warn(checked, "collect.networks", "tor-proxy", message);
     }
     Some(count)
 }
@@ -397,6 +403,18 @@ fn read_by(config: &Config, registry: &[Registered]) -> (u64, Vec<String>) {
         }
     };
     (u64::try_from(count).unwrap_or(u64::MAX), warnings)
+}
+
+/// The Tor relays that wait for a proxy that does not answer (docs/spec/collect.md#tor); `None`: there is none, or it
+/// answers. A value of its variable that is no proxy is the error of each role at its start.
+fn proxy_down(config: &Config, registry: &[Registered]) -> Option<String> {
+    let relays = of_tor(registry.iter().filter(|r| match &config.relays {
+        Relays::Discovered => true,
+        Relays::Listed(list) => list.iter().any(|u| u.as_str() == r.url),
+    }));
+    let proxy = tor_proxy(config).ok().flatten().filter(|_| relays > 0)?;
+    let answers = read(async { Ok(proxy.answers(PROXY_WAIT).await) }) == Ok(true);
+    (!answers).then(|| waiting(relays))
 }
 
 /// One line for each of `own_hosts` that is the host of no relay of the registry: a name with a mistake lifts no limit.

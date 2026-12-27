@@ -3,6 +3,7 @@
 //! modes; the oracles are the request log of each replay relay and the record, read with SQL of these tests.
 
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_core::{Access, Kind};
 use bigbrotr_net::actor::Fit;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
@@ -700,7 +701,7 @@ async fn missing_known_counts_all() {
     }
 }
 
-// spot::restricted_never_sampled, anonymous sessions. Property: no id of a kind of the restricted set (4, 78, 1059,
+// spot::restricted_never_sampled. Property: no id of a kind of the restricted set (4, 78, 1059,
 // 30078) is put into a sample, a relay that keeps them from an anonymous reader still ends its sessions `ok`, and no
 // absence is claimed for them. Two `Hostile::AuthorOnly` relays, one NIP-77 and one paged, hold 6 events of 2023-11 and
 // 8 of the restricted kinds, which they serve only to a party after AUTH. The record holds 4 of the 8 and 3 events that
@@ -709,10 +710,21 @@ async fn missing_known_counts_all() {
 // the walk hold the 4 and the 3: each sample asks the 3 only. The other 4 and the event of kind 1 are held elsewhere:
 // that sample asks the event alone, and `bb.presence` answers none of the 4 `absent` on either relay, while it answers
 // the event `absent` (the control: both windows are covered). Restricted: the sessions are anonymous, and the relays
-// keep the 8 from them. Oracles: the request log of each replay relay, `sessions FINAL` and `bb.presence`, read with
-// SQL of this test; the kinds of docs/spec/collect.md#restricted written out here, not the constant of `core`.
+// keep the 8 from them; with a key the relays (`Hostile::AuthReadOwn`) refuse each anonymous request, so the sessions
+// that cover the windows have `access = auth`, and the relays keep the 8 from that key too, which is no party of them.
+// Oracles: the request log of each replay relay, `sessions FINAL` and `bb.presence`, read with SQL of this test; the
+// kinds of docs/spec/collect.md#restricted written out here, not the constant of `core`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restricted_never_sampled() {
+    Box::pin(never_sampled(Hostile::AuthorOnly, None)).await;
+    let signer = Signer::from_secret([200; 32]).unwrap();
+    let (_offset, offset) = watch::channel(Some(0));
+    let key = Identity::new(Arc::new(signer), offset);
+    Box::pin(never_sampled(Hostile::AuthReadOwn, Some(key))).await;
+}
+
+async fn never_sampled(mode: Hostile, auth: Option<Identity>) {
+    let access = if auth.is_some() { "auth" } else { "anon" };
     let db = TempDb::new().await;
     let own = of_kinds(&[4, 78, 1059, 30078], SYNTHETIC_BASE - 3_600);
     let elsewhere_only = of_kinds(&[4, 78, 1059, 30078], SYNTHETIC_BASE - 7_200);
@@ -727,7 +739,7 @@ async fn restricted_never_sampled() {
         corpus,
         relays: 0,
         rate: Rate::off(),
-        hostile: vec![Hostile::AuthorOnly, Hostile::AuthorOnly],
+        hostile: vec![mode.clone(), mode],
         classes: vec![ReplayClass::Nip77(Nip77::default()), ReplayClass::Paged],
         served_log: None,
     })
@@ -743,23 +755,38 @@ async fn restricted_never_sampled() {
         .chain(elsewhere_only.iter().chain([&control]).map(|e| (e, x)))
         .collect();
     sightings_by_writer_as(&db, &held, Method::Live).await;
-    let mut role = Role::start(&db, &relays, NOV_1).await;
+    let wiring = Wiring {
+        auth,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
+    let covered = "SELECT uniqExact(relay) FROM sessions FINAL WHERE status = 'ok' AND access = ? \
+         AND method IN ('neg', 'req') AND t_from <= ? AND t_to >= ?";
     role.until("both sessions of 2023-11 closed", || async {
-        !asked_november(&db, n, "neg").await.is_empty()
-            && !asked_november(&db, p, "req").await.is_empty()
+        let ch = db.clickhouse().query(covered);
+        let ch = ch.bind(access).bind(NOV_1).bind(DEC_1);
+        ch.fetch_one::<u64>().await.unwrap() == 2
     })
     .await;
     role.stop().await;
 
     let restricted: BTreeSet<EventId> = own.iter().chain(&elsewhere_only).map(|e| e.id).collect();
     let gone = ids(&gone.iter().collect::<Vec<_>>());
-    for (i, relay, method) in [(0, n, "neg"), (1, p, "req")] {
-        let (status, t_from, t_to, ..) = asked_november(&db, relay, method).await.remove(0);
-        assert_eq!(
-            (status.as_str(), t_from, t_to),
-            ("ok", NOV_1, DEC_1),
-            "{method}"
-        );
+    // Only a walk answers a challenge: with the key the class of both is `paged`.
+    let of_n = if access == "auth" { "req" } else { "neg" };
+    for (i, relay, method) in [(0, n, of_n), (1, p, "req")] {
+        let asked = asked_november(&db, relay, method).await;
+        let ends: Vec<_> = asked.iter().map(|a| (a.0.as_str(), a.1, a.2)).collect();
+        let covered = ("ok", NOV_1, DEC_1);
+        match access {
+            "anon" => assert_eq!(ends[0], covered, "{method}"),
+            // The refused one covers nothing, and the same window is asked again with the key.
+            _ => assert_eq!(
+                ends[..2],
+                [("refused_auth", DEC_1, DEC_1), covered],
+                "{method}"
+            ),
+        }
         let asked = asked_ids(&net, i);
         assert!(
             asked.is_disjoint(&restricted),
@@ -960,7 +987,9 @@ async fn known_set_of_wide_window() {
         t_from: 0,
         t_to: Y2020,
     };
-    let set = relay_set(db.store(), window, r).await.unwrap();
+    let set = relay_set(db.store(), window, (r, Access::Anon))
+        .await
+        .unwrap();
 
     let mut expected: Vec<(u64, EventId)> = own.iter().map(|e| (e.created_at, e.id)).collect();
     expected.sort_unstable();
@@ -1412,6 +1441,7 @@ async fn depth_limit_outlives_a_later_failure() {
     let h = relays[0].0;
     let probed = SystemTime::now() - Duration::from_secs(7 * 86_400 - 7_200);
     let probe = bigbrotr_store::pg::Probe {
+        history_filter: None,
         class: Some(Class::Paged),
         probed_at: Some(probed),
         auth_required: Some(false),
@@ -1838,6 +1868,7 @@ async fn ids_given_after_the_pools_were_read() {
 /// The end that the runner writes for the walk of `november`, once `c` checked it.
 fn end_of_november(c: &Checker, relay: RelayId) -> (Status, u64) {
     let mut e = SessionEnd {
+        retry: None,
         session: SessionId(7),
         relay,
         access: Access::Anon,

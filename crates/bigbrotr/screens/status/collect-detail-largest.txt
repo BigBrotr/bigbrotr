@@ -2,6 +2,7 @@ $ bigbrotr status collect -v
 Collect keeps up: a new event is stored 1.9 s after it arrives. History is as
 fast as your limit allows: bandwidth, 60MB/s. Nothing to do.
 collect   ● running   up 6 d 3 h · last tick 3 s ago
+                      clock off by -1815125760 s: nothing is signed
 STAGE     IN FLIGHT         OLDEST  RATE              USE
 sockets   4,294,967,295     —       10000000.0 MB/s   read pauses 1000000000 s
           live                                        in 10 min

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
     AvailableDays, Change, Compare, Compared, Complete, Cost, Denominator, Grain, Headline,
-    Missing, Moved, Number, Period, Question, Shown, ShownCoverage, StatsPage, StatsSummaryDoc,
-    StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams,
+    Missing, MissingWord, Moved, Number, Period, Question, Shown, ShownCoverage, StatsPage,
+    StatsSummaryDoc, StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams,
     questions_of_the_build,
 };
 use clickhouse::Row;
@@ -15,7 +15,7 @@ use serde::Deserialize;
 use super::ask::{Filter, Paging, Range};
 use super::compare::other;
 use super::cursor::Cursor;
-use super::frame::{Reads, cite, cut, links, states};
+use super::frame::{Origin, Reads, cite, cut, links, states};
 use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::doors::rows;
@@ -123,6 +123,17 @@ pub async fn summary(
             Cursor::after(of, &BTreeMap::new(), &[name, start], day).text()
         });
         let items = asked.into_iter().map(|row| log.item(row)).collect();
+        let is_named = |name: &Headline| {
+            (names.is_empty() || names.contains(name)) && (is_whole || name.grain() != Grain::Whole)
+        };
+        // An older cut is one of a past day, which gets no more headlines.
+        let missing = match day == newest {
+            true => log.not_yet(r).await?.into_iter(),
+            false => Vec::new().into_iter(),
+        };
+        let missing = missing.filter(|(name, _)| is_named(name));
+        let missing = missing.map(|(name, word)| (name.as_str().to_owned(), word));
+        let missing = Missing(missing.collect());
         let cut = cut(r, day, &states).await?;
         let link = filter.link(Question::Summary);
         let link = link.with("as_of", &date(day.into()));
@@ -139,7 +150,7 @@ pub async fn summary(
             changes: log.changes(),
             unknown_names: log.unknown,
             items,
-            missing: Missing::default(),
+            missing,
             complete: Complete {
                 complete_to: date(newest.into()),
                 rebuilding: None,
@@ -281,9 +292,35 @@ impl Log {
         Log { entries, unknown }
     }
 
-    /// Whether no closed day has shown a number yet.
-    pub(super) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+    /// The headlines that a job can still bring at the newest day of the log, which was read up to it, each with the word
+    /// for it: the log has no row of one, or its newest row is of a day before. One that had its turn at that day and has
+    /// no row has no event in its periods.
+    pub(super) async fn not_yet(
+        &self,
+        r: Reads<'_>,
+    ) -> Result<Vec<(Headline, MissingWord)>, ReadError> {
+        let day = self.entries.iter().map(|entry| entry.last.1).max();
+        let last = |name: &Headline| self.newest(*name).map(|entry| entry.last.1);
+        let lacks = |name: &Headline| last(name).is_none() || last(name) < day;
+        let mut lacking: Vec<Headline> = Headline::ALL.iter().copied().filter(lacks).collect();
+        if lacking.is_empty() {
+            return Ok(Vec::new());
+        }
+        let turns = r.within(async { Ok(r.q.coordination.lock().await.headlines().await?) });
+        let turns = turns.await?;
+        // Once the job of a later day began, no name gets a row of this day any more.
+        let is_open = day.is_some_and(|day| turns.day == i32::from(day));
+        lacking.retain(|name| {
+            !turns.written.contains(name.as_str()) && (is_open || last(name).is_none())
+        });
+        let has_census = !Origin::Census.is_off(r).await?;
+        let word = |name| match name {
+            Headline::RelaysAnswered if !has_census => MissingWord::NotMeasured,
+            Headline::RelaysAnswered => MissingWord::NotYet,
+            _ if !r.q.collect.runs => MissingWord::NotCollected,
+            _ => MissingWord::NotYet,
+        };
+        Ok(lacking.into_iter().map(|name| (name, word(name))).collect())
     }
 
     /// The periods of `name`, the oldest first.

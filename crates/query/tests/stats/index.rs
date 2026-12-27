@@ -227,8 +227,7 @@ async fn available_as_the_documents() {
         );
     }
 
-    // the job has shown a day whose last two months hold no event, as after an import of old ones: a number that no day
-    // is sure to bring has no word that promises it
+    // the tables of one headline are done and those of the others are not: its row says nothing of them
     insert(
         &db,
         "headline_log",
@@ -236,10 +235,16 @@ async fn available_as_the_documents() {
         &["20796, 'events_total', '1970-01-01', 31, 0, 0, 0, now64(3)"],
     )
     .await;
+    turns(&db, &[Headline::EventsTotal]).await;
+    assert_eq!(index(&q).await["missing"], first["missing"]);
+    // the job has shown a day whose last two months hold no event, as after an import of old ones: a number that no day
+    // is sure to bring has no word that promises it
+    turns(&db, &Headline::ALL).await;
     let old = index(&q).await;
     assert_eq!(old["missing"], json!({}));
     assert_eq!(of(&old, "events")["now"], Value::Null);
     run(&db, "TRUNCATE TABLE headline_log").await;
+    turns(&db, &[]).await;
 
     // no kind 1: its share and its authors come never, the others only not yet
     let at = |level: Level, kinds: &[u16]| {
