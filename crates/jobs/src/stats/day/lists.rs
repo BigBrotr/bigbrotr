@@ -53,7 +53,8 @@ impl<'a> Lists<'a> {
     fn new(job: Job<'a>, session: &'a Session, kinds: &[u16], (d1, d2): (u16, u16)) -> Lists<'a> {
         let every = d1 == 0;
         let since = if kinds == RELAYS { d1 } else { 0 };
-        let from = if every {
+        // A rebuild of the other lists alone has no such table.
+        let from = if every && kinds == RELAYS {
             "write_relay_span_next"
         } else {
             "write_relay_span"

@@ -178,15 +178,19 @@ pub(in crate::stats) async fn sweep(job: Job<'_>, session: &Session) -> Result<(
     let slices = [SIGHTINGS, EVENTS].map(|(name, _)| format!("{name}_slice"));
     let sums = SUMS.iter().chain([&SPAN]);
     let asides = sums.flat_map(|table| [format!("{table}_was"), format!("{table}_now")]);
-    let names: Vec<String> = parts.into_iter().chain(slices).chain(asides).collect();
+    let made = parts.into_iter().chain(slices).chain(asides);
+    let names: Vec<String> = made.chain([place::CANON_WAS.to_owned()]).collect();
     let sql = "SELECT name FROM system.tables WHERE database = currentDatabase() \
                AND name IN {names:Array(String)} ORDER BY name";
     let left: Vec<String> = run::read(job, sql, &[("names", names.into())], KIND).await?;
+    if left.is_empty() {
+        return Ok(());
+    }
     session.prove().await?;
     for name in left {
         place::drop_left(job.store, session, &name).await?;
     }
-    place::drop_canon_was(job.store).await
+    Ok(())
 }
 
 /// The tables that count by the map `was` up to the insert day `day`.

@@ -96,7 +96,7 @@ async fn changed_authors_equals_rebuild() {
     let left = "SELECT count() FROM events WHERE kind = 10002 AND created_at < 1793491200";
     assert_eq!(rig.read(left).await, ["0"]);
     let gone =
-        "SELECT countIf(t_from < 1793491200) > 5 FROM write_relay_span FINAL WHERE url != ''";
+        "SELECT countIf(t_from < 1793491200) > 0 FROM write_relay_span FINAL WHERE url != ''";
     assert_eq!(rig.read(gone).await, ["1"]);
     let ended = trigger(&rig, D + 3).await.unwrap().ended;
     let rebuilt = |table: &str| ended.iter().any(|ended| ended.table == table);

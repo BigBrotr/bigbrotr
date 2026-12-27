@@ -229,13 +229,13 @@ async fn second_run_changes_nothing() {
     let report = rig.run(D).await;
     assert_eq!(steps(&report), []);
     assert_eq!(content(&rig).await, before);
-    let after = sent(&rig, sent_before.len() + 5).await;
+    let after = sent(&rig, sent_before.len() + 6).await;
     // Reads alone, which say that there is no work: `due` and the run each read the days that the census ended and the
-    // version of the loaded relay map, and the run the levels.
+    // version of the loaded relay map, and the run what a killed repair left, and the levels.
     let due = ["census_days", "loaded_map"];
     assert_eq!(
         after[sent_before.len()..],
-        [&due[..], &["config_levels"], &due].concat()
+        [&due[..], &["moved_left", "config_levels"], &due].concat()
     );
     assert_eq!(rig.checkpoints().await, all_at(D));
 }

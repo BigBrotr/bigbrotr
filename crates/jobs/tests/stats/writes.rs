@@ -236,10 +236,9 @@ async fn write_relay_span_swap() {
 }
 
 // Property: a list that comes again after its month was removed has its spans, whichever other authors the record
-// holds: `current` leaves such a version out, so an author with no other list is not in it. Between the prune and the
-// list `maintain` rebuilds the table, as after each prune that took lists: the day job leaves it out until then. Source
-// of truth: the rows written here, once with that author alone and once beside a list of another author with the same
-// first byte.
+// holds: `current` leaves such a version out, so an author with no other list is not in it. No rebuild of the table comes
+// between, because it keeps the lists of a removed month. Source of truth: the rows written here, once with that author
+// alone and once beside a list of another author with the same first byte.
 #[tokio::test]
 async fn a_list_that_came_again_has_its_spans() {
     let november = T - 20 * DAY;
@@ -255,7 +254,7 @@ async fn a_list_that_came_again_has_its_spans() {
         rig.write(&[Ev::new(1, &other, T - DAY, &hex32(0x41, 1), D - 1)])
             .await;
         let ended = trigger(&rig, D - 1).await.unwrap().ended;
-        assert!(ended.iter().any(|ended| ended.table == "write_relay_span"));
+        assert!(ended.iter().all(|ended| ended.table != "write_relay_span"));
         let list = |author: &str, at: u64, n: u64| {
             Ev::new(10_002, author, at, &hex32(0x40, n), D).tag(&["r", A])
         };

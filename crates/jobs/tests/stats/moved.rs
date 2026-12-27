@@ -25,6 +25,8 @@ const SUMS: [&str; 10] = [
     "restricted_served",
     "seen_day",
 ];
+/// Those of them that count an event by the lists of its author.
+const OF_LISTS: [&str; 2] = ["relay_lag", "relay_first"];
 /// The other ones that count relays.
 const OTHERS: [&str; 15] = [
     "author_dist",
@@ -464,6 +466,7 @@ async fn a_list_that_came_later() {
     rig.write(&[on(5, &x, T, 1), on(1, &y, T, 2), list(&y, 1, 1, D)])
         .await;
     rig.run(D).await;
+    rebuilt(&rig, &OF_LISTS, D).await;
     rig.write(&[list(&x, 5, 2, D + 1)]).await;
     rig.run(D + 1).await;
     rig.map(&[(5, 5)], 2).await;
@@ -483,6 +486,7 @@ async fn a_list_that_lost_its_relays() {
     rig.write(&[list, on(5, &author, T, 1), on(1, &author, T - 20 * DAY, 2)])
         .await;
     rig.run(D).await;
+    rebuilt(&rig, &OF_LISTS, D).await;
     rig.db
         .lower_to(&[bigbrotr_core::EventId(id)], Poorer::Meta)
         .await;
@@ -494,8 +498,7 @@ async fn a_list_that_lost_its_relays() {
     trigger(&rig, D).await.unwrap();
     rig.map(&[(5, 5)], 2).await;
     moved(&rig, D).await;
-    let of_lists = ["relay_first", "relay_lag"];
-    assert!(seen(&rig, &of_lists).await["relay_lag"].is_empty());
+    assert!(seen(&rig, &OF_LISTS).await["relay_lag"].is_empty());
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D).await);
 }
 
@@ -529,6 +532,11 @@ async fn what_a_kill_left_goes() {
     assert_eq!(after, before.iter().collect::<Vec<_>>());
     assert!(!rig.read(NAMES).await.contains(&"events_slice".to_owned()));
 }
+/// An author of the drawn days. `author_relay` knows one by the first 8 bytes of the key.
+fn one_of_eight(n: u64) -> String {
+    hex32(0xa0 + u8::try_from(n).unwrap(), n)
+}
+
 /// The days of `drawn_days`: notes and lists of eight authors, with what a repair could count otherwise than a rebuild. A
 /// note is dated in the hundred days before its insert day or on that day, and it is on one or two of the relays 1 and 2,
 /// or on one or two of the small ones too; a live row that came in the last seconds of a day can be written after
@@ -562,7 +570,7 @@ impl Drawn {
                 0 => start + self.of(&[1, 4_000, 40_000]),
                 _ => start - self.numbers.below(100) * DAY - self.n,
             };
-            let author = hex32(0xa0, self.numbers.below(8));
+            let author = one_of_eight(self.numbers.below(8));
             let id = self.numbers.id();
             let kind = self.of(&[1, 1, 1, 7, 6, 1059, 4, 30_023]);
             let mut event = Ev::new(kind, &author, at, &id, day);
@@ -594,7 +602,7 @@ impl Drawn {
         }
         for _ in 0..4 {
             self.n += 1;
-            let author = hex32(0xa0, self.numbers.below(8));
+            let author = one_of_eight(self.numbers.below(8));
             let at = start - self.numbers.below(100) * DAY;
             let mut list = Ev::new(10_002, &author, at, &self.numbers.id(), day);
             for relay in [1, 2, 5, 6, 7, 8, 9] {
@@ -628,7 +636,7 @@ async fn drawn_days() {
         D + 1
     ))
     .await;
-    let vanish = Ev::new(62, &hex32(0xa0, 3), T - 5 * DAY, &hex32(0xc2, 1), D + 4);
+    let vanish = Ev::new(62, &one_of_eight(3), T - 5 * DAY, &hex32(0xc2, 1), D + 4);
     rig.write(&[vanish.tag(&["relay", &url(6)])]).await;
     let mut day = D - 1;
     for (version, map) in [(2, [(5, 5), (6, 2), (8, 1)]), (3, [(6, 6), (7, 2), (9, 1)])] {
@@ -640,6 +648,8 @@ async fn drawn_days() {
         if version == 2 {
             // The rows written after the last midnight are of a day that is not closed.
             months(&rig).await;
+            // As in an installation, whose first tables a rebuild makes.
+            rebuilt(&rig, &OF_LISTS, day).await;
         } else {
             // They are counted here, for a month with less than 1% of new pairs does not run again.
             day += 1;
@@ -677,4 +687,6 @@ async fn drawn_days() {
             assert_eq!(rows, rebuilt[table], "{table}, the map {version}");
         }
     }
+    let differences = sent(&rig, "(relay_lag|relay_first)[.]difference", 8).await;
+    assert_eq!(differences.len(), 8);
 }
