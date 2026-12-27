@@ -3,6 +3,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_serve::http::{self, App};
@@ -195,6 +196,8 @@ async fn a_search_without_a_token() {
     let page = search().await.ok();
     assert_eq!((ids(&page), &page["plan"]), (vec![first], &json!("search")));
     assert_eq!(page["matching_at_most"], 2);
+    // The whole range was read: the key is absent, not null.
+    assert_eq!(page.get("searched_from"), None);
     let words = "search=fast%20relays&limit=1&until=4102444800";
     assert_eq!(
         get(addr, &format!("/v1/events?{words}")).await.ok()["next"],
@@ -211,4 +214,53 @@ async fn a_search_without_a_token() {
     assert!(!shown.text().contains(building), "{}", shown.text());
     let list = said(within(&tags(shown.text()), "list"));
     assert!(list.contains("2 events match"), "{list}");
+}
+
+// Property: while the text index is built, the box leads the words to the list, the list is whole down to the time that it
+// names, also where it has more pages and its number is counted beside it, and with no match it says no more than that
+// nothing of the months read so far matches. Source of truth: docs/spec/web.md#home, #events, and the texts written here.
+#[tokio::test]
+async fn the_pages_of_a_search_while_its_index_is_built() {
+    let db = TempDb::new().await;
+    let index = TextIndex::of(db.store()).await.unwrap();
+    index.on(&KindRuns::all()).await.unwrap();
+    // 3 events of now, which fill the page, and 20,000 of 40 days before: to count them costs more than the page.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let (now, day) = (now.as_secs(), 86_400);
+    let (month_before, from) = (now - 40 * day, now - 100 * day);
+    let events = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
+         SELECT 1, unhex('{AUTHOR}'), if(number < 3, {now}, {month_before}) - number, SHA256(toString(number)), \
+                toFixedString('', 64), [], 'fast relays', 11, 'full', 20785 FROM numbers(20003)"
+    );
+    db.clickhouse().query(&events).execute().await.unwrap();
+    let fields = json!({ "text_index": {
+        "state": "building", "progress": 60, "from": from, "kinds": [[0, 65_535]], "stop": null
+    }});
+    let row = format!(
+        "INSERT INTO role_status (role, at, state, since, fields) \
+         VALUES ('maintain', now(), 'running', now(), '{fields}')"
+    );
+    db.postgres().batch_execute(&row).await.unwrap();
+    let addr = open(&db).await;
+
+    let boxed = get(addr, "/go?q=fast%20relays").await;
+    let list = "/events?search=fast%20relays";
+    assert_eq!((boxed.status, boxed.header("location")), (303, Some(list)));
+    for words in ["fast%20relays", "%22fast%20relays%22"] {
+        let page = get(addr, &format!("/events?search={words}&limit=1")).await;
+        let text = said(&tags(page.text()));
+        assert_eq!(page.status, 200, "{words}: {text}");
+        assert!(text.contains("The text index is being built"), "{text}");
+        assert!(text.contains("Next page"), "{text}");
+    }
+    let none = get(addr, "/events?search=nobody").await;
+    let text = said(&tags(none.text()));
+    assert_eq!(none.status, 200, "{text}");
+    assert!(text.contains("The text index is being built"), "{text}");
+    assert!(
+        !text.contains("No stored event matches this filter"),
+        "{text}"
+    );
 }

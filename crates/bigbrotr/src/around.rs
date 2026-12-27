@@ -240,7 +240,12 @@ pub(crate) fn changed(
                 let (_, rows) = text_index::TextIndex::of(&store).await?.left(None).await?;
                 Ok::<_, bigbrotr_store::Error>(rows)
             };
-            read(async { rows.await.map_err(|e| e.problem().title) }).ok()
+            let in_time = async {
+                tokio::time::timeout(COUNT, rows)
+                    .await
+                    .map_err(|e| e.to_string())
+            };
+            read(in_time).ok()?.ok()
         });
         change.effects.push(indexed(now.search.enabled, rows));
     }

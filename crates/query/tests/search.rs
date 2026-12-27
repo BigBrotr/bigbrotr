@@ -11,7 +11,7 @@ use bigbrotr_core::{Kind, KindRuns};
 use bigbrotr_query::live::{Arrived, Lane, Watch};
 use bigbrotr_query::search::analyzer::v1;
 use bigbrotr_query::{Budget, Filter, Newest, Party, Query, ReadError};
-use bigbrotr_store::ops::text_index::TextIndex;
+use bigbrotr_store::ops::text_index::{TextIndex, start_of};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::{ANSWER, T0, filter, run};
@@ -1048,6 +1048,84 @@ async fn a_search_reads_the_months_that_are_built() {
     let inside = of(&format!(r#", "since": {}"#, T0 + 2));
     let counted = q.count(&inside, None, ANSWER).await.unwrap();
     assert_eq!(counted.count, Some(3));
+}
+
+/// The core over one event of each time of `at` with the word `nostr`, collected with the search off, and the index that is
+/// on and has built no partition: the rows do not hold their words yet.
+async fn unbuilt(at: &[u64]) -> (TempDb, Query) {
+    let db = common::database().await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, SHA256('a'), at, SHA256(toString(at)), toFixedString('', 64), [], 'nostr', 5, 'full', {} \
+             FROM (SELECT arrayJoin({at:?}) AS at)",
+            common::INS,
+        ),
+    )
+    .await;
+    common::rebuild(&db, &common::ALL).await;
+    index_of(&db, &KindRuns::all()).await;
+    let q = common::query(&db).await;
+    (db, q)
+}
+
+/// Builds the newest partitions of `db` down to that of `at`, and says it as maintain does; gives the time of the build.
+async fn build_to(db: &TempDb, at: u64) -> u64 {
+    let index = TextIndex::of(db.store()).await.unwrap();
+    let mut built = None;
+    while built.is_none_or(|from| from > at) {
+        let (left, _) = index.left(built).await.unwrap();
+        index.build(&left[0].0).await.unwrap();
+        built = Some(start_of(&left[0].0));
+    }
+    let says = json!({ "state": "building", "progress": 41, "from": built, "kinds": [[0, 65_535]], "stop": null });
+    maintain_says(db, &says.to_string()).await;
+    built.unwrap()
+}
+
+// Property: a list of ids tells of the months whose index is not built as every other list does: their rows do not hold
+// their words yet, so it is refused before the first month is built, and then it says from when on it read. Source of
+// truth: the texts written here, and docs/spec/api.md#search ("Index states").
+#[tokio::test]
+async fn ids_of_a_month_that_is_not_built() {
+    let june = 1_812_000_000;
+    let (db, q) = unbuilt(&[T0, june]).await;
+    let says = json!({ "state": "building", "progress": 0, "from": null, "kinds": [[0, 65_535]], "stop": null });
+    maintain_says(&db, &says.to_string()).await;
+    let ids = common::direct(&db, "1").await;
+    let f = filter(&json!({ "search": "nostr", "ids": ids }).to_string());
+    let refused = refusal(q.events(&f, Newest::OfAnyDate, None, ANSWER).await);
+    assert_eq!((refused.status, refused.progress), (503, Some(0)));
+
+    let from = build_to(&db, june).await;
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await;
+    let page = page.unwrap();
+    assert_eq!(numbers(&page), [june - T0]);
+    assert_eq!(page.searched_from, Some(from));
+    assert_eq!(refusal(q.count(&f, None, ANSWER).await).status, 503);
+}
+
+// Property: from the time of a build on, every event is found, also those dated 2040 and later, whose partition has an
+// id below that of each month; and at the end of the build the whole range is. Source of truth: the texts written here,
+// and docs/spec/data.md#events (the partitions).
+#[tokio::test]
+async fn every_event_from_the_time_of_a_build_on_is_found() {
+    let (june, year_2041) = (1_812_000_000, 2_240_000_000);
+    let (db, q) = unbuilt(&[1_500_000_000, T0, june, year_2041]).await;
+    let from = build_to(&db, june).await;
+    assert!(T0 < from && from <= june, "{from}");
+    let inside = filter(&json!({ "search": "nostr", "since": from }).to_string());
+    let counted = q.count(&inside, None, ANSWER).await.unwrap();
+    assert_eq!(counted.count, Some(2), "June 2027 and 2041");
+
+    assert_eq!(build_to(&db, 0).await, 0);
+    let all = filter(&searches("nostr"));
+    let page = q.events(&all, Newest::OfAnyDate, None, ANSWER).await;
+    let page = page.unwrap();
+    assert_eq!((page.items.unwrap().len(), page.searched_from), (4, None));
+    let counted = q.count(&all, None, ANSWER).await.unwrap();
+    assert_eq!(counted.count, Some(4));
 }
 
 // Property: with search off, or before maintain said anything, a search is refused, and while the index is built it is told

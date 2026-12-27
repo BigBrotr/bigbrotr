@@ -163,10 +163,10 @@ pub(crate) struct BuiltPart {
 }
 
 impl Query {
-    /// The part of the range of `f` that a search can read now, when the index lacks months of it; `None`: all of it, as with
-    /// `ids` or `coordinates`, whose words are tested on the bodies. `422 search-unavailable` with search off, or when `f`
-    /// names kinds and the index holds none of them, `503 search-building` when no month of the range is built. It reads
-    /// no event.
+    /// The part of the range of `f` that a search can read now, when the index lacks months of it; `None`: all of it. A row of
+    /// a month that is not built does not hold its words yet, so neither can a list of ids be read there.
+    /// `422 search-unavailable` with search off, or when `f` names kinds and the index holds none of them,
+    /// `503 search-building` when no month of the range is built. It reads no event.
     pub(crate) async fn built_part(&self, f: &Filter) -> Result<Option<BuiltPart>, ReadError> {
         let index = self.text_index().await?;
         let Some(index) = index.filter(|index| index.state != SearchSurface::Disabled) else {
@@ -176,13 +176,12 @@ impl Query {
         if !f.kinds.is_empty() && !f.kinds.iter().any(holds) {
             return Err(ReadError::SearchUnavailable(NoSearch::Kinds(index.kinds)));
         }
-        let is_by_id = !f.ids.is_empty() || !f.coordinates.is_empty();
-        if index.state == SearchSurface::Ready || is_by_id {
+        if index.state == SearchSurface::Ready {
             return Ok(None);
         }
         let progress = index.progress;
         match index.from {
-            Some(from) if f.since >= Some(from) => Ok(None),
+            Some(from) if f.since.unwrap_or(0) >= from => Ok(None),
             Some(from) if f.until.is_none_or(|until| until >= from) => {
                 Ok(Some(BuiltPart { from, progress }))
             }
@@ -202,10 +201,13 @@ impl Query {
         }
     }
 
-    /// Whether the search of the words of the events can run now.
-    pub async fn search_state(&self) -> Result<SearchSurface, ReadError> {
+    /// The state of the search of the words of the events, and whether it can read a month now.
+    pub async fn search_state(&self) -> Result<(SearchSurface, bool), ReadError> {
         let index = self.text_index().await?;
-        Ok(index.map_or(SearchSurface::Disabled, |index| index.state))
+        Ok(index.map_or((SearchSurface::Disabled, false), |index| {
+            let reads = index.state == SearchSurface::Ready || index.from.is_some();
+            (index.state, reads)
+        }))
     }
 
     /// The text index as maintain last said it; `None` while search is off, or before the first tick of maintain.

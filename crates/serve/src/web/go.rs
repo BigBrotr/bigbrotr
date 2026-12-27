@@ -109,8 +109,8 @@ async fn judge(visit: &Visit, input: &str) -> Result<Way, Problem> {
         Target::Broken => Way::Page(Answer::Broken),
         Target::Text if input.is_empty() => Way::Page(Answer::Forms),
         Target::Text => match visit.query().search_state().await? {
-            SearchSurface::Ready => Way::To(list("search", input.to_owned())),
-            state => Way::Page(Answer::NoSearch(state)),
+            (_, true) => Way::To(list("search", input.to_owned())),
+            (state, false) => Way::Page(Answer::NoSearch(state)),
         },
     })
 }

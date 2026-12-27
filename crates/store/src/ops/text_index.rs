@@ -7,6 +7,7 @@
 //! keep the data of the index out of the parts: the one of the table for a merge, and the one of the user `collect` for
 //! its inserts. The one of the user is also the mark of a build that is not done: it goes last.
 
+use std::cmp::Reverse;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{IndexStep, SearchSurface, StopReason, TextIndexStop};
@@ -90,6 +91,11 @@ impl Reading {
         }
     }
 
+    /// The column holds `kinds` and the merges build its index: the index is built, or a build of it goes on.
+    pub fn is_on(&self, kinds: &KindRuns) -> bool {
+        !self.merges_exclude && self.kinds == kinds.to_string()
+    }
+
     /// Nothing writes the column or the index, and no part holds the index.
     pub fn is_off(&self) -> bool {
         let is_excluded = self.merges_exclude && self.inserts_exclude;
@@ -102,48 +108,11 @@ impl Reading {
     }
 }
 
-/// The partitions that have the index while it is built: all from `oldest` to `newest`. The ids of the partitions of
-/// `events` sort as their times: `0` holds what is before 2020, `1` what is from 2040 on, and a month is `YYYYMM`; but
-/// `1` is before the months, so it is built after them (docs/spec/data.md#events).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Built {
-    pub newest: String,
-    pub oldest: String,
-}
-
-impl Built {
-    /// `built` with the partition `id` too.
-    pub fn with(built: Option<Built>, id: String) -> Built {
-        match built {
-            None => Built {
-                newest: id.clone(),
-                oldest: id,
-            },
-            Some(built) => Built {
-                newest: built.newest.max(id.clone()),
-                oldest: built.oldest.min(id),
-            },
-        }
-    }
-
-    /// The first second from which on every month is built, Unix seconds.
-    pub fn from(&self) -> u64 {
-        // The partition of 2040 and later is built after the last month.
-        let of = |id: &str| id.parse().map_or(0, |v| calendar::partition_bounds(v).0);
-        match self.oldest.as_str() {
-            "1" => calendar::partition_bounds(0).1,
-            id => of(id),
-        }
-    }
-
-    /// What a build had reached that said `from` and whose maintain is gone: with no partition newer than its first one,
-    /// for a month that came since is small.
-    pub fn until(from: u64) -> Built {
-        Built {
-            newest: "9".to_owned(),
-            oldest: calendar::partition(from).to_string(),
-        }
-    }
+/// The first second of the partition `id` of `events`. A build goes from the newest partition back in this order, so with
+/// one built each event from its first second on is: the ids do not sort so, for `1` holds what is from 2040 on
+/// (docs/spec/data.md#events).
+pub fn start_of(id: &str) -> u64 {
+    id.parse().map_or(0, |v| calendar::partition_bounds(v).0)
 }
 
 /// The index of the database of a store.
@@ -341,30 +310,26 @@ impl<'a> TextIndex<'a> {
         }))
     }
 
-    /// The partitions of `events` that `built` does not hold, in the order of the build, each with its rows, and the rows
-    /// of all: the newest month first, because a search asks for what is new. A partition that came since the first one
-    /// was built goes last: it is small, and a search reads it in full until then.
-    pub async fn left(&self, built: Option<&Built>) -> Result<(Vec<(String, u64)>, u64), Error> {
-        let all: Vec<(String, u64)> = self
+    /// The partitions of `events` before the second `from`, down to which the index is built, in the order of the build, each
+    /// with its rows, and the rows of all: the newest one first, because a search asks for what is new. A partition that
+    /// came since behind `from` is none of them: a merge builds the index of its parts, and a search reads the others in
+    /// full.
+    pub async fn left(&self, from: Option<u64>) -> Result<(Vec<(String, u64)>, u64), Error> {
+        let mut all: Vec<(String, u64)> = self
             .store
             .clickhouse()
             .query(
                 "SELECT partition_id, sum(rows) FROM system.parts \
                  WHERE database = currentDatabase() AND table = 'events' AND active \
-                 GROUP BY partition_id ORDER BY partition_id DESC",
+                 GROUP BY partition_id",
             )
             .fetch_all()
             .await
             .map_err(ch_error("read the partitions of the text index"))?;
         let rows = all.iter().map(|(_, rows)| rows).sum();
-        let Some(built) = built else {
-            return Ok((all, rows));
-        };
-        let (newer, older): (Vec<_>, Vec<_>) = all
-            .into_iter()
-            .filter(|(id, _)| *id < built.oldest || *id > built.newest)
-            .partition(|(id, _)| *id > built.newest);
-        Ok((older.into_iter().chain(newer).collect(), rows))
+        all.retain(|(id, _)| from.is_none_or(|from| start_of(id) < from));
+        all.sort_unstable_by_key(|(id, _)| Reverse(start_of(id)));
+        Ok((all, rows))
     }
 
     /// The free space that the build of the partition `id` misses now; `None` when there is room.

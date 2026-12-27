@@ -129,7 +129,7 @@ pub(super) async fn events(
     };
     let rows = q.events(&asked.filter, newest, asked.cursor.as_ref(), budget);
     let (list, later) = visit.both(rows, later).await;
-    let search = q.search_state().await?;
+    let (search, _) = q.search_state().await?;
     let form = Form::new(&own, &asked.filter, search);
     let list = match list {
         Ok(list) => list,
@@ -144,6 +144,10 @@ pub(super) async fn events(
     let filter = Filter {
         until: list.until,
         ..asked.filter
+    };
+    let read = Filter {
+        since: list.searched_from.or(filter.since),
+        ..filter.clone()
     };
     let later = match later {
         Some((end, count)) => Later::of(end, count, &own)?,
@@ -164,14 +168,14 @@ pub(super) async fn events(
             if let Some(most) = list.matching_at_most {
                 return Ok(Total::AtMost(most));
             }
-            match q.count_to(&filter, COUNTED + 1, few).await {
+            match q.count_to(&read, COUNTED + 1, few).await {
                 Ok(Some(n)) if n <= COUNTED => Ok(Total::Is(n.max(shown))),
                 Ok(_) => Ok(Total::MoreThan(COUNTED)),
                 Err(ReadError::QueryTooBroad { .. }) => Ok(Total::MoreThan(shown)),
                 Err(e) => Err(e),
             }
         };
-        let (total, behind) = visit.both(count, q.behind(&filter, few)).await;
+        let (total, behind) = visit.both(count, q.behind(&read, few)).await;
         (Some(total?), Some(behind?.said(None)))
     };
     let asked = Shown {
@@ -693,9 +697,16 @@ impl<'a> EventsPage<'a> {
             .until
             .filter(|_| !own.has("month"))
             .map(|t| t.to_string());
-        let until = until.as_deref().map(|until| ("until", until));
+        let since = list
+            .searched_from
+            .filter(|_| !own.has("month"))
+            .map(|t| t.to_string());
+        let ends = [("since", since), ("until", until)];
+        let ends = ends
+            .iter()
+            .filter_map(|(name, at)| Some((*name, at.as_deref()?)));
         let without = ["cursor", "sort", "limit"];
-        let count = own.to("/v1/events/count", &without, until.as_slice());
+        let count = own.to("/v1/events/count", &without, &ends.collect::<Vec<_>>());
         EventsPage {
             title: title(Some(filter.sort)),
             notice: skipped(list).or_else(|| restricted(list)),
