@@ -128,7 +128,7 @@ pub(super) async fn relay(
         limited: measured.limited,
         pace: measured.pace,
         live: collected.then(|| sessions.live(&r)),
-        received: sessions.received(),
+        received: sessions.received(&r.open_found),
         alerts,
         latest: measured.latest,
         tested_nips: measured.tested_nips,
@@ -585,6 +585,8 @@ struct Sessions {
     gave_ms: i64,
     /// The open sessions that the relay serves behind a login: it lets the identity key read.
     admitted: u64,
+    /// The ids of the open sessions.
+    open: Vec<u64>,
 }
 
 impl Sessions {
@@ -607,7 +609,7 @@ impl Sessions {
                    toUnixTimestamp64Milli(maxIf(assumeNotNull(ended), status = 'refused_auth')) AS login_ms, \
                    toUnixTimestamp64Milli(maxIf(assumeNotNull(ended), \
                      status = 'ok' OR status NOT IN ('open', 'refused_auth') AND found > 0)) AS gave_ms, \
-                   countIf({open} AND access = 'auth') AS admitted \
+                   countIf({open} AND access = 'auth') AS admitted, groupArrayIf(id, {open}) AS open \
                  FROM bb.session WHERE relay_id = ?"
             ))
             .bind(relay)
@@ -654,11 +656,19 @@ impl Sessions {
         (login > gave.max(self.since_ms)).then_some(login)
     }
 
-    fn received(&self) -> Received {
+    /// `found`: `Registered::open_found`. The number of a session that ended meanwhile is in its row, so its last one
+    /// here counts nothing.
+    fn received(&self, found: &BTreeMap<u64, u64>) -> Received {
+        let counted: Vec<u64> = self
+            .open
+            .iter()
+            .filter_map(|id| found.get(id).copied())
+            .collect();
+        let open: u64 = counted.iter().sum();
         Received {
-            open_sessions: self.live + self.history,
-            last_24h: self.last_24h,
-            total: self.total,
+            open_sessions: u64::try_from(self.open.len() - counted.len()).unwrap_or(u64::MAX),
+            last_24h: self.last_24h + open,
+            total: self.total + open,
             rejected: self.rejected,
             announced: Announced {
                 last_24h: self.announced_24h,

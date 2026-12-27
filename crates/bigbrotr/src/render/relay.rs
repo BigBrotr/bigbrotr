@@ -475,21 +475,18 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     s.end()
 }
 
-/// What the sessions of the relay brought. An open one is counted when it ends, so it is never a 0 here.
+/// What the sessions of the relay brought. An open one with no number yet is never a 0 here.
 fn received(style: &Style, c: &Received) -> Vec<Vec<String>> {
     let n = |n: u64| count(style, n);
     let mut lines = Vec::new();
-    let has_ended = [c.total, c.announced.total, c.rejected];
-    if has_ended.iter().any(|n| *n > 0) || c.open_sessions == 0 {
+    let known = [c.total, c.announced.total, c.rejected];
+    if known.iter().any(|n| *n > 0) || c.open_sessions == 0 {
         lines.push(vec![
-            format!(
-                "{} in the sessions that ended in the last 24 h",
-                n(c.last_24h)
-            ),
+            format!("{} in the last 24 h", n(c.last_24h)),
             format!("{} announced", n(c.announced.last_24h)),
         ]);
         lines.push(vec![
-            format!("{} in all that ended", n(c.total)),
+            format!("{} in all", n(c.total)),
             format!("{} announced", n(c.announced.total)),
             format!("{} rejected", n(c.rejected)),
         ]);

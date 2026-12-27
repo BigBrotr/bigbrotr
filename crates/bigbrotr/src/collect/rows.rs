@@ -72,6 +72,8 @@ pub(super) struct Board {
     hosts: Arc<RwLock<HashMap<RelayId, u32>>>,
     /// The ids that wait for a body (`relay_status.wanted`).
     wanted: Arc<Mutex<Wanted>>,
+    /// The copies so far of each open session of each relay (`relay_status.open_found`).
+    found: Arc<Mutex<HashMap<RelayId, BTreeMap<u64, u64>>>>,
     /// The relays with no live place and why, as the runner last placed them.
     revisit: Arc<Mutex<BTreeMap<RelayId, relays::Reason>>>,
     /// The start of the oldest live gap of each relay that no recovery answered, as its actors reported it, else as the
@@ -297,6 +299,15 @@ impl Board {
 
     fn wanted(&self) -> MutexGuard<'_, Wanted> {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn found_of(&self) -> MutexGuard<'_, HashMap<RelayId, BTreeMap<u64, u64>>> {
+        self.found.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The copies so far of each open session, by its id, of each relay.
+    pub(super) fn found(&self, open: HashMap<RelayId, BTreeMap<u64, u64>>) {
+        *self.found_of() = open;
     }
 
     /// The ids in the open pieces of each relay.
@@ -640,6 +651,7 @@ impl Rows {
         let shares = self.shares.of(unix_ms(at));
         let wanted = self.board.wanted().clone();
         let revisit = self.board.revisit_of().clone();
+        let found = self.board.found_of().clone();
         let mut invalid = self.board.invalid_on(at);
         let mut spots = self.board.spots_on(at);
         let judged = self.board.judgements().clone();
@@ -655,6 +667,7 @@ impl Rows {
                     judged: judged.get(relay).copied(),
                     wanted: wanted.of(relay),
                     revisit: revisit.get(relay).copied(),
+                    found: found.get(relay).map(|open| serde_json::json!(open)),
                     no_other: shares
                         .as_ref()
                         .filter(|_| running.contains(relay))
@@ -924,8 +937,8 @@ fn shares_left(
 /// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
 /// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
 /// the depth limit after failed sessions (`None`: no change, the row keeps its values), the ids that
-/// wait for a body, why it has no live place (`None`: it has one, NULL)
-/// and the seen-on-no-other share (`None`: no running actor, or under the floor of the sample, NULL).
+/// wait for a body, why it has no live place (`None`: it has one, NULL), the copies so far of its open sessions (`None`:
+/// none is open, NULL) and the seen-on-no-other share (`None`: no running actor, or under the floor of the sample, NULL).
 struct Ours {
     cold: u64,
     pinned: Option<i64>,
@@ -934,6 +947,7 @@ struct Ours {
     judged: Option<After>,
     wanted: u64,
     revisit: Option<relays::Reason>,
+    found: Option<serde_json::Value>,
     no_other: Option<f64>,
 }
 
@@ -997,6 +1011,7 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
         t.wanted = Some(i32::try_from(ours.wanted).unwrap_or(i32::MAX));
     }
     t.seen_on_no_other = ours.no_other.map(real);
+    t.open_found = ours.found;
     let reason = ours.revisit.filter(|_| s.socket == Socket::Revisit);
     t.revisit_reason = reason.map(|r| match r {
         relays::Reason::LiveBudget => relay_status::RevisitReason::LiveBudget,
@@ -1275,6 +1290,7 @@ pub(super) mod tests {
                 judged: None,
                 wanted: 0,
                 revisit: None,
+                found: None,
                 no_other: None,
             };
             let t = tick(7, Some(&base), &s, ours);
@@ -1656,6 +1672,7 @@ pub(super) mod tests {
                 judged: None,
                 wanted: 0,
                 revisit: reason,
+                found: None,
                 no_other: None,
             };
             tick(7, None, &snapshot(socket, Outcome::Answered), ours).revisit_reason
@@ -1705,6 +1722,7 @@ pub(super) mod tests {
                 judged: Some(After { class, depth_limit }),
                 wanted: 0,
                 revisit: None,
+                found: None,
                 no_other: None,
             };
             let t = tick(7, Some(&base), &no_attempt, ours);

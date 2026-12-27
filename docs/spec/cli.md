@@ -531,7 +531,7 @@ dns · http  203.0.113.45 · no AAAA · http 101 · nginx/1.26.2
 | live | `live` (`socket`, `sockets`, `session`, `since_ms`); `now` (`live_rate`, `attempts`, `next_attempt_ms`, `last_error`, `seen_on_no_other`) | v0.3 |
 | host, spot checks, serves, invalid, silence, reading, cold, wanted, written | the rest of `now`, with `-v` | v0.3 |
 | the first sentence, for a relay that asks for a login | `refused.login_ms`, and `auth`: whether `[collect] auth` is `"on"`, so that collect answers it | v0.5 |
-| received | `received` (`last_24h`, `total`, `rejected`, `announced`), and the open sessions, whose copies are "not counted yet" (`open_sessions`) | v0.3 |
+| received | `received` (`last_24h`, `total`, `rejected`, `announced`), and the open sessions with no number yet, "not counted yet" (`open_sessions`) | v0.3 |
 | refusals | `refused.by`, with the words `login`, `rate`, `payment` and `blocked` that are not 0 | v0.6 |
 | history | `collection.history` | v0.3 |
 | collection | `collection.events_30d`, `collection.seen_on_no_other` | v0.4 |

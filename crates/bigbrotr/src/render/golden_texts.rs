@@ -371,7 +371,7 @@ fn alias() -> RelayShown {
     shown(doc)
 }
 
-/// A relay on a host with many, some of whose rounds the host answered with a limit, and that is read once a day.
+/// A relay on a host with many, some of whose rounds the host answered with a limit, and that collect reads with no live place.
 fn limited_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["live"] = json!({
