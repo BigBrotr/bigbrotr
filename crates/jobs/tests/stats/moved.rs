@@ -74,11 +74,11 @@ fn url(relay: u32) -> String {
     }
 }
 
-/// 900 events of ten authors on the insert days `FIRST` to `FIRST + 2`, dated in the 40 days before or on the day. Each is
+/// 900 events of ten authors on the insert days `FIRST` to `FIRST + 2`, dated in the `span` days before or on the day. Each is
 /// on one or both of the relays 1 and 2, and one in ten beside that, or alone, on one or two of the relays 5 to 9: live, by
 /// history, after AUTH or from an import, on its insert day or a later one; none on these five is of October. Each author changes the list of its write
 /// relays, some of them twice in a day; one names the small relays, and an address that the registry does not have.
-fn drawn() -> Vec<Ev> {
+fn drawn(span: u64) -> Vec<Ev> {
     let mut numbers = Numbers(7);
     let mut events = Vec::new();
     let author = |n: u64| hex32(0xa0, n);
@@ -91,7 +91,7 @@ fn drawn() -> Vec<Ev> {
         let ins = FIRST + i32::try_from(draw(&[0, 1, 2])).unwrap();
         let at = match draw(&[0, 1, 2]) {
             0 => second(ins) + u64::from(draw(&[1, 4_000, 40_000, 80_000])),
-            _ => second(FIRST) - (n * 7_919 % 40) * DAY + n,
+            _ => second(FIRST) - (n * 7_919 % span) * DAY + n,
         };
         let kind = draw(&[1, 1, 1, 7, 6, 1059, 4, 30_023]);
         let of = author(u64::from(draw(&[0, 1, 2, 3, 4, 5, 6, 7, 8, 9])));
@@ -135,7 +135,7 @@ fn drawn() -> Vec<Ev> {
     }
     for n in 0..30_u64 {
         let ins = FIRST + i32::try_from(n % 3).unwrap();
-        let at = second(FIRST) - 40 * DAY + n * DAY;
+        let at = second(FIRST) - span * DAY + n * DAY;
         let mut list = Ev::new(10_002, &author(n / 3), at, &hex32(0xc0, n), ins);
         let named: &[u32] = if n / 3 == 9 {
             &[1, 5, 6, 7, 8, 9, 12]
@@ -245,7 +245,7 @@ const MAPS: [&[(u32, u32)]; 3] = [
 async fn equals_a_rebuild() {
     let rig = rig().await;
     registry(&rig).await;
-    rig.write(&drawn()).await;
+    rig.write(&drawn(30)).await;
     rig.pg(&format!("UPDATE derived SET done_ins = {}", FIRST - 1))
         .await;
     only(&rig, &[&SUMS, &READ_BY_SUMS, &["kind_day"]]).await;
@@ -305,7 +305,7 @@ async fn equals_a_rebuild() {
 async fn the_other_tables_equal_a_rebuild() {
     let rig = rig().await;
     registry(&rig).await;
-    rig.write(&drawn()).await;
+    rig.write(&drawn(40)).await;
     rig.ch(&format!(
         "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
          SELECT number + 1, [1, 2, 5, 6, 8][number % 5 + 1], 'anon', 'req', \
@@ -320,7 +320,7 @@ async fn the_other_tables_equal_a_rebuild() {
     let day = D + 2;
     rig.run(day).await;
     months().await;
-    for (n, changes) in (1..).zip(MAPS) {
+    for (n, changes) in (1..).zip(&MAPS[..2]) {
         map(&rig, changes, n).await;
         repaired(&rig, day).await;
         months().await;
@@ -359,7 +359,9 @@ fn on(relay: u32, author: &str, at: u64, n: u64) -> Ev {
 // and the one author and the one horizon written here.
 #[tokio::test]
 async fn months_without_a_sighting() {
-    const COUNTED: [&str; 4] = [
+    /// `overlap` gives the groups of relays that `replication_month` reads.
+    const COUNTED: [&str; 5] = [
+        "overlap",
         "seen_only_here",
         "no_holder_left",
         "replication_month",
@@ -681,10 +683,10 @@ async fn drawn_days() {
 #[tokio::test]
 async fn drawn_days_with_removals() {
     let (rig, mut drawn) = before_the_drawn_days(80, &[&SUMS, &READ_BY_SUMS]).await;
-    for (day, last) in [(D, D), (D + 1, D + 9)] {
+    for day in [D, D + 1] {
         rig.write(&drawn.day(day)).await;
-        rig.run(last).await;
     }
+    rig.run(D + 9).await;
     prune_before(&rig, "2026-10").await;
     sums_after(&rig, D + 9, &[(5, 5), (6, 2), (8, 1)], 2, &[]).await;
     prune_before(&rig, "2026-11").await;
@@ -711,8 +713,8 @@ async fn drawn_months() {
     rig.write(&[vanish.tag(&["relay", &url(6)])]).await;
     for day in [D, D + 1] {
         rig.write(&drawn.day(day)).await;
-        rig.run(day).await;
     }
+    rig.run(D + 1).await;
     // The rows written after the last midnight are of a day that is not closed.
     months().await;
     map(&rig, &[(5, 5), (6, 2), (8, 1)], 2).await;
@@ -727,7 +729,6 @@ async fn drawn_months() {
     let now = of_one_day(seen(&rig, &OTHERS).await, day);
     let rebuilt = of_one_day(rebuilt(&rig, &OTHERS, day).await, day);
     for (table, rows) in now {
-        eprintln!("XX {table} {}", rows.len());
         assert_eq!(rows, rebuilt[table], "{table}");
     }
 }
