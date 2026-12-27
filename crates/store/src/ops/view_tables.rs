@@ -1,6 +1,6 @@
 //! The small tables that views of `sessions` and `checks` write at each insert (docs/spec/data.md#collect-span,
-//! #session-span, #tried-day, #check-day), computed again from the rows of the two: for the rows that passed no view or
-//! whose rows here were lost.
+//! #session-span, #check-day), computed again from the rows of the two: for the rows that passed no view or whose rows
+//! here were lost.
 
 use std::time::{Duration, SystemTime};
 
@@ -11,7 +11,7 @@ use super::rebuild::NO_DROP_LIMIT;
 use crate::{Error, Store, ch_error, count};
 
 /// The tables. A view of one is named `<table>_of_<its source>`.
-pub(super) const TABLES: [&str; 4] = ["collect_span", "session_span", "tried_day", CHECK_DAY];
+pub(super) const TABLES: [&str; 3] = ["collect_span", "session_span", CHECK_DAY];
 
 const CHECK_DAY: &str = "check_day";
 /// The days that `check_day` keeps before today: its readers take 30, and a month goes as a whole.

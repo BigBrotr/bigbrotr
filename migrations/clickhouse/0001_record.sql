@@ -508,19 +508,6 @@ SELECT ins AS day, relay, access, method,
 FROM sessions WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)
 GROUP BY day, relay, access, method;
 
--- The UTC days on which collect tried a connection to each address, for the relays that it read in a month
--- (docs/spec/data.md#tried-day). In checks its rows lie between those of the census. Written and computed again as
--- collect_span.
-CREATE TABLE IF NOT EXISTS tried_day (
-  day   Date   CODEC(LZ4),
-  relay UInt32 CODEC(LZ4)                                                   -- the address, as checks.relay
-) ENGINE = ReplacingMergeTree ORDER BY (day, relay)
-SETTINGS storage_policy = 'derived';
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS tried_day_of_checks TO tried_day SQL SECURITY NONE AS
-SELECT toDate(at, 'UTC') AS day, relay FROM checks
-WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY day, relay;
-
 -- What the checks of one UTC day say of a relay: the newest one of each kind, and the runs of the day, each once. The
 -- relay list and the document of a relay read their last 30 days here and no row of checks, which has a hundred for each
 -- of these (docs/spec/data.md#check-day). Written and computed again as collect_span; maintain drops the old months.
@@ -1593,10 +1580,9 @@ GRANT SELECT, INSERT ON * TO collect;
 -- included, but never inserts a relay_state_log row (docs/spec/code.md#roles).
 REVOKE INSERT ON relay_state_log FROM collect;
 
--- Their views alone write these four.
+-- Their views alone write these three.
 REVOKE INSERT ON collect_span FROM collect;
 REVOKE INSERT ON session_span FROM collect;
-REVOKE INSERT ON tried_day FROM collect;
 REVOKE INSERT ON check_day FROM collect;
 
 -- collect inserts into no table of the questions either: maintain fills them, and migrate fills kinds.
@@ -1821,8 +1807,7 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrot
     SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
     SELECT ON bigbrotr.nip11_facts, SELECT ON bb.session, SELECT ON bigbrotr.stored_facts,
     SELECT ON bigbrotr.session_span, SELECT ON bigbrotr.relay_list_stats, SELECT ON bigbrotr.relay_removal_month,
-    SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day,
-    SELECT ON bigbrotr.tried_day
+    SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day
   TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
 
@@ -2171,8 +2156,8 @@ WITH
      SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(address), address) AS r, max(at) AS last
      FROM (SELECT relay AS address, max(started) AS at FROM bigbrotr.sessions WHERE started < cut GROUP BY relay
            UNION ALL
-           SELECT relay, toDateTime64(max(day), 3, 'UTC') FROM bigbrotr.tried_day WHERE day < toDate(cut, 'UTC')
-           GROUP BY relay)
+           SELECT relay, max(at) FROM bigbrotr.checks
+           WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at < cut GROUP BY relay)
      GROUP BY r)) AS collected,
   -- the months that have an event on a relay, with the part of each that history asks for up to the cut
   months AS (SELECT month, toUInt64(toUInt16(month)) * 86400 AS m_from,
