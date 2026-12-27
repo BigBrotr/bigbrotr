@@ -42,6 +42,8 @@ const TAGGED: [u16; 8] = [1, 3, 6, 7, 16, 1984, 9735, 10_000];
 pub(crate) struct Periods {
     writers: Vec<Writer>,
     raises: Raises,
+    /// When the last removal of an import ended, or its last step so far, in Unix milliseconds; 0: none was removed.
+    import_removed: i64,
 }
 
 struct Writer {
@@ -169,13 +171,15 @@ impl Periods {
         self.lacks(kind, true)
     }
 
-    /// The time, in Unix milliseconds, before which a count of the requests can lack tags that `deletion` has now: the start
-    /// of its last rebuild where a writer left a request with none, else 0.
+    /// The time, in Unix milliseconds, before which a count of the requests can lack tags that `deletion` has now, or can
+    /// have the requests of an import that was removed: the start of its last rebuild where a writer left a request with
+    /// none, or the end of the removal; 0: every count stands.
     pub(crate) fn requests_from(&self) -> i64 {
         let is_request = |kind: &u16| matches!(*kind, DELETION | VANISH);
         let mut writers = self.writers.iter();
         let was_left_out = writers.any(|writer| writer.meta.iter().any(is_request));
-        self.raises.rebuilt.filter(|_| was_left_out).unwrap_or(0)
+        let raised = self.raises.rebuilt.filter(|_| was_left_out).unwrap_or(0);
+        raised.max(self.import_removed)
     }
 
     fn lacks(&self, kind: u16, in_deletion: bool) -> bool {
@@ -370,7 +374,10 @@ impl Query {
     /// The periods of `rows`, those of `Periods::SQL`. Where a writer can have left rows with no tags of a kind that the
     /// installation stores with them today, with the raises that brought them back since.
     pub(crate) async fn periods_of(&self, rows: Vec<PeriodRow>) -> Result<Periods, Error> {
+        let removed = rows.iter().filter(|row| row.0.starts_with("import "));
+        let removed = removed.map(|row| row.3).max().unwrap_or(0);
         let mut periods = Periods {
+            import_removed: i64::try_from(removed).unwrap_or(i64::MAX),
             writers: Writer::of(rows),
             raises: Raises::default(),
         };
