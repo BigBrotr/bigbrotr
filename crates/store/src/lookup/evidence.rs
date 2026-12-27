@@ -337,7 +337,7 @@ pub(super) async fn facts(
     let (stored, retained) = (read_back("stored"), read_back("retained"));
     reads
         .query(&format!(
-            "SELECT f.*, d.facts AS document FROM (SELECT relay, \
+            "SELECT f.* EXCEPT (sha256), d.facts AS document FROM (SELECT relay, \
                toUnixTimestamp64Milli(maxIfOrNull(at, census AND status != 'skip')) AS last_ms, \
                argMaxIf(tuple(toString(status), toString(reason), http_status), tuple(at, toInt8(type)), \
                         census AND status != 'skip') AS last, \
@@ -391,7 +391,10 @@ impl Stated {
         if facts.is_empty() {
             return Ok(Stated::default());
         }
-        serde_json::from_str(facts).map_err(|e| LookupError::Row {
+        // serde reads an array into a struct too, by position
+        let fields = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(facts);
+        let stated = fields.and_then(|f| Stated::deserialize(serde_json::Value::Object(f)));
+        stated.map_err(|e| LookupError::Row {
             view: "docs",
             detail: format!("the facts of a document: {e}"),
         })

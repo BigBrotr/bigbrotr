@@ -78,7 +78,7 @@ pub(crate) async fn collections(
     if q.never_collects(&[RELAY_LIST]) {
         all.declared_by = Err(MissingWord::NotCollected);
     } else if let Some(day) = closed.day("relay_list_stats") {
-        all.declared_by = Ok(declared_by(r, relay).await?);
+        all.declared_by = Ok(declared_by(r, relay, day).await?);
         all.no_author = Some(DeclaredBy {
             authors: 0,
             events_share: None,
@@ -153,28 +153,28 @@ pub(crate) async fn collections(
     Ok(all)
 }
 
-/// The authors that name each relay in their relay list, and the part of its pairs that come from them. A relay that
-/// only one of the two tables has is here too.
+/// The authors that name each relay in their relay list at the insert day `day`, and the part of its pairs that come from
+/// them. A relay that only one of the two tables has is here too.
 async fn declared_by(
     r: Reads<'_>,
     relay: Option<u32>,
+    day: u16,
 ) -> Result<HashMap<u32, DeclaredBy>, ReadError> {
     let sql = format!(
-        "SELECT if(l.relay = 0, d.relay, l.relay) AS id, l.authors, l.run, d.events, d.declared \
-         FROM (SELECT toUInt32OrZero(key) AS relay, sum(authors) AS authors, max(as_of) AS run \
+        "SELECT if(l.relay = 0, d.relay, l.relay) AS id, l.authors, d.events, d.declared \
+         FROM (SELECT toUInt32OrZero(key) AS relay, sum(authors) AS authors \
                FROM bigbrotr.relay_list_stats WHERE class = 'relay'{} GROUP BY relay) AS l \
-         FULL JOIN (SELECT relay, events, declared, (SELECT max(as_of) FROM bigbrotr.relay_list_stats) AS run \
-                    FROM bigbrotr.relay_declared WHERE relay != 0{}) AS d ON d.relay = l.relay",
+         FULL JOIN (SELECT relay, events, declared FROM bigbrotr.relay_declared WHERE relay != 0{}) AS d \
+           ON d.relay = l.relay",
         relay.map_or_else(String::new, |id| format!(" AND key = '{id}'")),
         and_relay(relay)
     );
-    let rows: Vec<(u32, u64, u16, u64, u64)> =
-        r.rows("authors that name a relay", &sql, &[]).await?;
-    let of = |(id, authors, run, events, declared): (u32, u64, u16, u64, u64)| {
+    let rows: Vec<(u32, u64, u64, u64)> = r.rows("authors that name a relay", &sql, &[]).await?;
+    let of = |(id, authors, events, declared): (u32, u64, u64, u64)| {
         let by = DeclaredBy {
             authors,
             events_share: share(declared, events),
-            as_of: date(run.into()),
+            as_of: date(day.into()),
         };
         (id, by)
     };
@@ -261,8 +261,9 @@ async fn removals(
     };
     let month = last_month(day);
     let sql = format!(
-        "SELECT relay, sum(gone.1), sum(gone.2), sum(gone.3), sum(gone.4), sum(gone.5), sum(gone.6), sum(pass) \
-         FROM (SELECT relay, w_month, sum((retention, superseded, deleted, expired, unexplained, back)) AS gone, \
+        "SELECT relay, sum(a), sum(b), sum(c), sum(d), sum(e), sum(f), sum(pass) \
+         FROM (SELECT relay, w_month, sum(retention) AS a, sum(superseded) AS b, sum(deleted) AS c, \
+                      sum(expired) AS d, sum(unexplained) AS e, sum(back) AS f, \
                       max(audited) AS pass \
                FROM bigbrotr.relay_removal_month FINAL WHERE ins <= {day} AND month = {month}{} \
                GROUP BY relay, w_month) \

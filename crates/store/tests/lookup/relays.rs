@@ -1304,7 +1304,7 @@ async fn relay_list_filters() {
             }),
             urls_of(&db, "s.auth_required").await,
         ),
-        // no NIP-11 before v0.5: a declared NIP, a software and a payment match no relay
+        // no relay has a NIP-11 document here: a declared NIP, a software and a payment match none
         (
             known(RelayFilter {
                 requires: Some(Asks::Payment),
@@ -1436,10 +1436,14 @@ async fn relay_list_filters() {
         (Some(NOW - 30 * MIN), Some("timeout"))
     );
     assert_eq!(item(4).open_p50_ms, None);
-    assert_eq!(item(4).missing.0, Vec::new());
+    // the write probe is off
+    let not_tested = ("writes".to_owned(), MissingWord::NotTested);
+    assert_eq!(item(4).missing.0, [not_tested]);
     let dormant = item(7);
     assert!(!dormant.collected);
-    assert_eq!(dormant.missing.0.len(), 4);
+    let words = dormant.missing.0.iter().map(|(_, word)| *word);
+    let not_collected = words.filter(|w| *w == MissingWord::NotCollected);
+    assert_eq!(not_collected.count(), 4);
 
     // collect off: no relay is collected
     let off = Collect {

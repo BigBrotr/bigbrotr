@@ -492,6 +492,7 @@ async fn access_states_and_asks() {
     // collect saw it refuse an anonymous read
     let refused = Status {
         at: NOW - HOUR,
+        socket: "refused",
         ..Status::default()
     };
     status(&db, 6, &refused).await;

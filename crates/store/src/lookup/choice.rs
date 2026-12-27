@@ -35,7 +35,10 @@ impl Choice {
         collections: Option<&Collections>,
     ) -> Result<Choice, LookupError> {
         if r.state == RelayState::Alias {
-            return Ok(Choice::default());
+            return Ok(Choice {
+                no_reach: Some(MissingWord::NotMeasured),
+                ..Choice::default()
+            });
         }
         let stated = facts.map(Facts::stated).transpose()?.flatten();
         let writes = facts.map(Facts::writes).transpose()?.flatten();

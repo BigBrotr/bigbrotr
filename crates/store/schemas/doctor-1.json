@@ -780,6 +780,11 @@
           "const": "not_audited"
         },
         {
+          "description": "The write probe is off, or it has not come to the relay yet.",
+          "type": "string",
+          "const": "not_tested"
+        },
+        {
           "description": "The census or the job that measures it is off, or an input kind is stored at `meta`.",
           "type": "string",
           "const": "not_measured"
