@@ -74,11 +74,11 @@ fn url(relay: u32) -> String {
     }
 }
 
-/// 900 events of ten authors on the insert days `FIRST` to `FIRST + 2`, dated in the `span` days before or on the day. Each
-/// is on one or both of the relays 1 and 2, and one in ten beside that, or alone, on one or two of the relays 5 to 9: live,
-/// by history, after AUTH or from an import, on its insert day or a later one. With a span of 40 none on these five is of
-/// October. Each author changes the list of its write relays, some of them twice in a day; one names the small relays, and
-/// an address that the registry does not have.
+/// 900 events of ten authors on the insert days `FIRST` to `FIRST + 2`, dated in the `span` days before or on the day.
+/// Each is on one or both of the relays 1 and 2, and one in ten beside that, or alone, on one or two of the relays 5 to
+/// 9: live, by history, after AUTH or from an import, on its insert day or a later one. With a span of 40 none on these
+/// five is of October. Each author changes the list of its write relays, some of them twice in a day; one names the
+/// small relays, and an address that the registry does not have.
 fn drawn(span: u64) -> Vec<Ev> {
     let mut numbers = Numbers(7);
     let mut events = Vec::new();
@@ -238,10 +238,11 @@ const MAPS: [&[(u32, u32)]; 3] = [
     &[(5, 2), (6, 6), (7, 6), (9, 9), (3, 1)],
 ];
 
-// Property: after two relay maps, with no rebuild between them, and after one more every sum over events equals its rebuild.
-// The sums are brought there by the events of the changed addresses; an address with no event at all moves none of them.
-// A day that closes between the reload and the repair leaves those tables out and counts the others, and the day after
-// the repair brings them forward. Source of truth: `rebuild::run`, whose rows the other tests compare with direct queries.
+// Property: after two relay maps, with no rebuild between them, and after one more every sum over events equals its
+// rebuild. The sums are brought there by the events of the changed addresses; an address with no event at all moves
+// none of them. A day that closes between the reload and the repair leaves those tables out and counts the others, and
+// the day after the repair brings them forward. Source of truth: `rebuild::run`, whose rows the other tests compare
+// with direct queries.
 #[tokio::test]
 async fn equals_a_rebuild() {
     let rig = rig().await;
@@ -330,8 +331,9 @@ async fn the_other_tables_equal_a_rebuild() {
     assert_eq!(now, of_one_day(rebuilt(&rig, &OTHERS, day).await, day));
 }
 
-/// The relay 5 is an alias of 1 from before the first day, or a relay of its own; beside it sixty events on the relay 2,
-/// so that the events of a changed address are no large part of the record. The jobs have work for the tables of `of` alone.
+/// The relay 5 is an alias of 1 from before the first day, or a relay of its own; beside it sixty events on the relay
+/// 2, so that the events of a changed address are no large part of the record. The jobs have work for the tables of
+/// `of` alone.
 async fn five(alias: bool, of: &[&[&str]]) -> Rig {
     let rig = rig().await;
     registry(&rig).await;
@@ -419,8 +421,8 @@ async fn months_without_a_sighting() {
     assert_eq!(now, counts().await);
 }
 
-// Property: after a removal of whole months an alias that becomes a relay of its own takes with it what it had there, in
-// the two tables whose rows name no month: after any map they are built again. Source of truth: `rebuild::run`.
+// Property: after a removal of whole months an alias that becomes a relay of its own takes with it what it had there,
+// in the two tables whose rows name no month: after any map they are built again. Source of truth: `rebuild::run`.
 #[tokio::test]
 async fn a_parted_alias_after_a_removal() {
     let rig = five(true, &[&SUMS, &READ_BY_SUMS]).await;
@@ -456,8 +458,8 @@ async fn the_time_of_a_row_written_after_midnight() {
 }
 
 // Property (race): a removal that begins between the count by the map before and the one by the loaded map takes
-// nothing from a table: the repair puts nothing in place, and the next one counts as after the removal. Source of truth:
-// the pairs per month before it; docs/spec/data.md#prune, "a removal writes its row first".
+// nothing from a table: the repair puts nothing in place, and the next one counts as after the removal. Source of
+// truth: the pairs per month before it; docs/spec/data.md#prune, "a removal writes its row first".
 #[tokio::test]
 async fn a_removal_beside_the_repair() {
     let rig = five(false, &[&SUMS, &READ_BY_SUMS]).await;
@@ -546,10 +548,10 @@ async fn a_list_that_came_later() {
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D + 1).await);
 }
 
-/// The drawn days: notes and lists of eight authors, with what a repair could count otherwise than a rebuild. A
-/// note is dated in the `span` days before its insert day or on that day, and it is on one or two of the relays 1 and 2,
-/// or on one or two of the small ones too; a live row that came in the last seconds of a day can be written after
-/// midnight. The list of an author comes on a day of its own, often after the notes that it says something of.
+/// The drawn days: notes and lists of eight authors, with what a repair could count otherwise than a rebuild. A note is
+/// dated in the `span` days before its insert day or on that day, and it is on one or two of the relays 1 and 2, or on
+/// one or two of the small ones too; a live row that came in the last seconds of a day can be written after midnight.
+/// The list of an author comes on a day of its own, often after the notes that it says something of.
 struct Drawn {
     numbers: Numbers,
     n: u64,
@@ -620,8 +622,8 @@ impl Drawn {
     }
 }
 
-/// The relays 5 to 9, of which 5 is an alias, and the drawn days from the first one. The jobs have work for the tables of
-/// `of` alone.
+/// The relays 5 to 9, of which 5 is an alias, and the drawn days from the first one. The jobs have work for the tables
+/// of `of` alone.
 async fn before_the_drawn_days(span: u64, of: &[&[&str]]) -> (Rig, Drawn) {
     let rig = rig().await;
     registry(&rig).await;
@@ -639,7 +641,8 @@ async fn before_the_drawn_days(span: u64, of: &[&[&str]]) -> (Rig, Drawn) {
     )
 }
 
-/// Loads another relay map after the day `day`: each of the sums has rows, but the `empty` ones, and those of its rebuild.
+/// Loads another relay map after the day `day`: each of the sums has rows, but the `empty` ones, and those of its
+/// rebuild.
 async fn sums_after(
     rig: &Rig,
     day: i32,
@@ -660,8 +663,8 @@ async fn sums_after(
 
 // Property: on days that each closed alone, as those of an installation, with lists that came after the notes of their
 // authors and rows written after midnight, every sum over events equals its rebuild after each of two relay maps, where
-// aliases part and other addresses join. The spread of the arrivals is counted 8 days after them, so the first map finds
-// none. Source of truth: `rebuild::run`, whose rows the other tests compare with direct queries.
+// aliases part and other addresses join. The spread of the arrivals is counted 8 days after them, so the first map
+// finds none. Source of truth: `rebuild::run`, whose rows the other tests compare with direct queries.
 #[tokio::test]
 async fn drawn_days() {
     let (rig, mut drawn) = before_the_drawn_days(35, &[&SUMS, &READ_BY_SUMS]).await;
@@ -691,9 +694,9 @@ async fn drawn_days_with_removals() {
     sums_after(&rig, D + 9, &[(5, 1), (6, 7), (8, 8), (9, 1)], 3, &[]).await;
 }
 
-// Property: on such days, with months that have no sighting of a changed address, a horizon and a request to vanish on a
-// small relay, and a removal of a whole month between them, every other table that counts relays equals its rebuild after
-// two relay maps, once its months ran 30 days later. Source of truth: as above.
+// Property: on such days, with months that have no sighting of a changed address, a horizon and a request to vanish on
+// a small relay, and a removal of a whole month between them, every other table that counts relays equals its rebuild
+// after two relay maps, once its months ran 30 days later. Source of truth: as above.
 #[tokio::test]
 async fn drawn_months() {
     let (rig, mut drawn) = before_the_drawn_days(45, &[&OTHERS, &READ_BY_OTHERS]).await;
