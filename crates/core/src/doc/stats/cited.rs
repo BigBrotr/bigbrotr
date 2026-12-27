@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::CitedMeaning;
-use crate::doc::{Citation, Complete, EventBody, Marks, Missing, StatsPage, Stored};
+use crate::doc::{AuthorRankRun, Citation, Complete, EventBody, Marks, Missing, StatsPage, Stored};
 
 use crate::doc::page::costed;
 format_word!(CitedFormat, "bigbrotr.stats.cited/1");
@@ -18,6 +18,8 @@ pub struct CitedDoc {
     pub format: CitedFormat,
     pub meaning: CitedMeaning,
     pub params: CitedParams,
+    /// The ranking that `ranked` is of: the newest run when the day was counted. Null when `ranked` is.
+    pub ranking: Option<AuthorRankRun>,
     /// Null when every kind of the reference is stored at `skip` (`not_collected`) or some at `meta` and the others so
     /// (`not_measured`).
     pub items: Option<Vec<CitedEvent>>,
@@ -34,6 +36,26 @@ pub struct CitedDoc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CitedParams {
     pub reference: Reference,
+    /// Absent for the events that are not in this record too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Only")]
+    pub only: Option<Only>,
+}
+
+/// Which of the cited events the answer has. A closed list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Only {
+    /// Those that are in this record.
+    Stored,
+}
+
+impl Only {
+    pub fn word(self) -> &'static str {
+        match self {
+            Only::Stored => "stored",
+        }
+    }
 }
 
 /// How an event refers to another one. An open list.
@@ -88,6 +110,9 @@ pub struct CitedEvent {
     pub id: String,
     /// Those of the reference of `params`: they give the event its place.
     pub authors: u64,
+    /// Of these, the keys that the ranking puts closer to its seeds than a key picked at random: a score above 1 / `nodes`.
+    /// Null when the day was counted with no ranking, or `[rank] seeds` is empty.
+    pub ranked: Option<u64>,
     /// Those who replied to it. Null, as the next four, when the kinds of the reference are stored at `skip` or `meta`.
     pub replies: Option<u64>,
     /// Those who quoted it.

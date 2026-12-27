@@ -1469,6 +1469,11 @@
           "const": "not_audited"
         },
         {
+          "description": "The write probe is off, or it has not come to the relay yet.",
+          "type": "string",
+          "const": "not_tested"
+        },
+        {
           "description": "The census or the job that measures it is off, or an input kind is stored at `meta`.",
           "type": "string",
           "const": "not_measured"
@@ -1640,9 +1645,18 @@
       "description": "Where the ranking stands.",
       "type": "object",
       "properties": {
+        "due_ms": {
+          "title": "Due",
+          "description": "With `computed_anew`: from when the new run is due, in Unix milliseconds. Null while a statistics table that it reads is rebuilt, whose end is not known, and with every other state.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
         "in_force": {
           "title": "In force",
-          "description": "The newest converged run, whose keys every surface shows; null when there is none.",
+          "description": "The newest converged run that has its keys, which every surface shows; null when there is none.",
           "type": [
             "integer",
             "null"
@@ -1684,7 +1698,8 @@
         "state",
         "in_force",
         "last",
-        "over"
+        "over",
+        "due_ms"
       ]
     },
     "RankSurface": {
@@ -1706,6 +1721,11 @@
           "description": "The graph needs more than `memory` / 16, so the job does not run.",
           "type": "string",
           "const": "over_memory_bound"
+        },
+        {
+          "description": "The keys of the last run are gone, after a restore or a broken part: a new run follows when the statistics are complete.",
+          "type": "string",
+          "const": "computed_anew"
         }
       ]
     },
@@ -2091,6 +2111,16 @@
       "description": "The build of the text index.",
       "type": "object",
       "properties": {
+        "from": {
+          "title": "From",
+          "description": "While the index is built, the newest months first: a search can read the events with a `created_at` from this time on, Unix seconds. Null before the first month is built, and with the whole index.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "kinds": {
           "title": "Kinds",
           "description": "The kinds that the index holds, or will hold after its build, as closed runs: `[[0,1],[30023,30023]]`.",
@@ -2125,6 +2155,7 @@
       "required": [
         "state",
         "progress",
+        "from",
         "kinds",
         "stop"
       ]

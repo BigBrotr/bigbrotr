@@ -13,7 +13,7 @@ use super::ask::{Filter, Paging, Range};
 use super::compare::{Comparison, Key, Value, covered, ends, is_one_of};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, of_months};
 use super::groups::{Groups, GroupsAsk, Sort};
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::month_of;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -47,7 +47,7 @@ pub async fn events(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<StatsEventsDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let groups = Groups::read(&ask.groups)?;
         let period = ask.period.unwrap_or(Period::Day);

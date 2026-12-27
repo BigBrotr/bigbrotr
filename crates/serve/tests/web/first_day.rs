@@ -184,7 +184,7 @@ async fn first_hour_has_numbers() {
     let coverage = tags(coverage.text());
     let text = words(&coverage);
     let done = format!(
-        "has asked {} of {} relays for all that it wants of their past so far",
+        "has asked {} of {} relays for all that it wants of the past so far",
         count(&read["history_done"]),
         count(&read["history"])
     );
@@ -386,7 +386,9 @@ async fn a_clock_ahead_is_not_first() {
 #[tokio::test]
 async fn an_unchecked_map_has_no_zero() {
     let db = first_hour().await;
-    ch(&db, "TRUNCATE TABLE checks").await;
+    for table in ["checks", "check_day"] {
+        ch(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
     let addr = serve(&db).await;
     let counts = async || {
         let doc = asked(addr, "/v1/relays/count?by=network&scope=known", OPS)

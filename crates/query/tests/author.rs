@@ -12,8 +12,8 @@ mod fixture;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AuthorDoc, AuthorMarked, DeclaredRelay, FoundOn, Marker, MissingWord, OutboxReason,
-    PresenceWord, RankState, Stored, UnknownReason,
+    AuthorDoc, AuthorMarked, DeclaredRelay, Marker, MissingWord, OutboxReason, PresenceWord,
+    RankState, Stored, UnknownReason,
 };
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey, nip19};
@@ -366,12 +366,18 @@ async fn outbox_record() -> TempDb {
         ),
     )
     .await;
-    // the events up to 12 days ago are below the horizon of r4, all are below the one of r10
-    for (relay, t_min) in [(4, start(12)), (10, end)] {
+    // the events up to 12 days ago are below the horizon of r4, all are below the one of r10, and below one of r4 whose
+    // audit asked none of their kinds
+    for (relay, t_min, skipped) in [
+        (4, start(12), "[]"),
+        (4, end, "[(0, 65535)]"),
+        (10, end, "[]"),
+    ] {
         run(
             &db,
             &format!(
-                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES ({relay}, {}, {relay}, 'anon', 0, {t_min}, 1)",
+                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+                 VALUES ({relay}, {}, {relay}, 'anon', 0, {t_min}, 1, {skipped})",
                 ago(1)
             ),
         )
@@ -430,7 +436,7 @@ async fn found(db: &TempDb, rows: &[(u32, u64, u64)]) {
 
 // Property: the outbox check counts for each declared relay only the events that the relay was expected to hold, and
 // says why it expects none; a prune of the sightings of a month takes its events out of `expected`, from its first row
-// on; a relay that holds 90 % of the events and whose events seldom come from authors who declare it is not listed.
+// on; each relay is in the one list, with the share of its events that come from authors who declare it.
 // Source of truth: the counts by hand from the rows of `outbox_record`, by the six tests and the order of the reasons of
 // docs/spec/api.md#res-author.
 #[tokio::test]
@@ -460,15 +466,16 @@ async fn outbox_share_direct() {
     assert_eq!(doc.last, "90d");
     assert_eq!(doc.complete_to.as_deref(), Some("2026-12-09"));
 
-    // 16 of 17 is over 90 %, 15 of 17 is not
     assert_eq!(doc.events.unwrap().total, 17);
-    let ids =
-        |found: Vec<&FoundOn>| -> Vec<String> { found.iter().map(|f| f.relay.clone()).collect() };
-    let all = [1, 20, 21, 22].map(|id| format!("wss://r{id}.example"));
-    assert_eq!(ids(doc.found_on.iter().flatten().collect()), all);
+    let found = doc.found_on.iter().flatten();
+    let found: Vec<_> = found
+        .map(|f| (f.relay.as_str(), f.declared_share))
+        .collect();
+    let all = [(1, 0.9), (20, 0.49), (21, 0.5), (22, 0.0)];
+    let all = all.map(|(id, share)| (format!("wss://r{id}.example"), Some(share)));
     assert_eq!(
-        ids(doc.listed().collect()),
-        [0, 2, 3].map(|i: usize| all[i].clone())
+        found,
+        all.each_ref().map(|(url, share)| (url.as_str(), *share))
     );
 
     // An author with every event of the window in 2026-10, and one whose only event of the window is restricted.
@@ -1156,7 +1163,9 @@ async fn a_miss_is_an_absence() {
             }
             if NOT_HELD.contains(&n) {
                 let on = |id: u8| want[&format!("wss://r{id}.example")].as_str();
-                assert_eq!((on(1), on(3)), ("seen", "missed"), "the event {n}");
+                // the silence of a relay says nothing of a replaced version
+                let lacks = if n == 11 { "NotCovered" } else { "missed" };
+                assert_eq!((on(1), on(3)), ("seen", lacks), "the event {n}");
                 for word in want.values_mut().filter(|w| *w != "NotCollected") {
                     "NoEvents".clone_into(word);
                 }
@@ -1887,6 +1896,14 @@ async fn rank_and_counts() {
     maintain_says(&db, &over).await;
     let doc = author(&q, A).await;
     assert_eq!(doc.rank_state, Some(RankState::OverTheMemoryBound));
+    assert_eq!(numbers(&doc).1, of_today[0].1);
+
+    // the last run has no key any more, as after a restore
+    let last = json!({"run": 40, "as_of": "2026-12-09", "passes": 80, "converged": true});
+    let lost = json!({"state": "computed_anew", "in_force": null, "last": last, "over": null, "due_ms": null});
+    maintain_says(&db, &lost).await;
+    let doc = author(&q, A).await;
+    assert_eq!(doc.rank_state, Some(RankState::ComputedAnew));
     assert_eq!(numbers(&doc).1, of_today[0].1);
 
     // the run read the graph two days before D

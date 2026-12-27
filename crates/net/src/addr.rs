@@ -62,6 +62,10 @@ pub const CONNECTIONS_PER_HOST: usize = HOST_CONNS.size;
 /// The part of live in the budget of a relay: a history socket of collect opens only while it leaves this many, so a
 /// live socket that drops has them (docs/spec/collect.md#limits, "The part of live").
 pub const LIVE_PER_RELAY: usize = 6;
+/// The last connections of the budget of a relay that collect reads live: of the census only the `open` check takes one of
+/// them, once in 30 min at most, and no probe and no command does. So four starts of collect in a row find one each,
+/// whatever the others asked. Less than `LIVE_PER_RELAY`: a check that is due goes before a history socket.
+pub const LIVE_ONLY: usize = 5;
 /// The part of the live sockets of all relays of a host in its budget.
 pub const LIVE_PER_HOST: usize = 30;
 /// What live leaves of the budget of a host: the census takes it when it has a check, so a host of many relays that
@@ -481,9 +485,9 @@ impl Host {
         (self.pace, self.complete, self.unwritten) = (Some(pace), 0, true);
     }
 
-    /// A complete answer: the pace grows after as many as it has requests a minute, while they fill it. One
+    /// A complete answer: the pace grows (`Pace::grown`) after as many as it has requests a minute, while they fill it. One
     /// that the requests do not reach is not tried, so it says nothing.
-    fn answered(&mut self, now: Duration, unix_ms: i64, part: Part) {
+    fn answered(&mut self, now: Duration, unix_ms: i64, part: Part, own: bool) {
         self.answered = true;
         if !part.learns {
             return;
@@ -493,7 +497,7 @@ impl Host {
         let full = usize::try_from(pace.per_minute).unwrap_or(usize::MAX);
         if self.complete >= pace.per_minute
             && self.requests.room(now, MINUTE, full).is_err()
-            && let Some(pace) = pace.grown(unix_ms, part.requests_per_minute_max)
+            && let Some(pace) = pace.grown(unix_ms, part.requests_per_minute_max, own)
         {
             self.set_pace(pace);
         }
@@ -1327,8 +1331,8 @@ impl Table {
     }
 
     /// Room for `n` requests to `relay` under the ceiling of its host now, or why not; `take`: they count. A ceiling
-    /// below `n` has room when nothing went out in the last minute. A host of the user has a ceiling only for the 24 h after
-    /// a refusal.
+    /// below `n` has room when nothing went out in the last minute. A host of the user has a ceiling only after a refusal,
+    /// until its pace has grown back to the most or 24 h have passed.
     fn room_for_requests(&self, relay: &RelayUrl, n: usize, take: bool) -> Result<(), NoRequest> {
         let now = self.inner.clock.now();
         let unix_ms = self.inner.clock.unix_ms();
@@ -1463,10 +1467,10 @@ impl Table {
     pub fn on_success(&self, relay: &RelayUrl) {
         let (now, unix_ms) = (self.inner.clock.now(), self.inner.clock.unix_ms());
         let mut state = self.inner.state();
-        let part = state.part;
+        let (part, own) = (state.part, state.own.hold(relay));
         state
             .host(relay, unix_ms, &self.inner.metrics)
-            .answered(now, unix_ms, part);
+            .answered(now, unix_ms, part, own);
     }
 
     /// Sets the refusal pause of the host of `relay`: nothing new goes to that host before `pause.until_ms`,

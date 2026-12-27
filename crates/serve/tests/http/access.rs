@@ -15,7 +15,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, PubKey};
 use bigbrotr_query::stats::{self, OverlapAsk, Paging, Range, RelayAsk};
 use bigbrotr_query::{
-    Budget, By, CheckFilter, CoverageFilter, Cursor, EventRelayFilter, Filter, Newest, Query,
+    Budget, By, CheckFilter, CoverageFilter, Cursor, EventRelayFilter, Filter, LOOK, Newest, Query,
     ReadError, RelayFilter, Scope, SessionFilter, Sort,
 };
 use bigbrotr_serve::access::Access;
@@ -456,9 +456,10 @@ async fn paid_relays() -> TempDb {
 /// Serves `api` over `db` in `public` mode: `reader` for a token, `reader_public` for a request without one.
 async fn public(db: &TempDb, api: Routes) -> SocketAddr {
     let visitor = visitor(db).await;
+    // with the memory of serve, so that no class of callers gets the answer of another
     let (operator, anonymous) = (
-        query(db, &db.reader().await).await,
-        query(db, &visitor).await,
+        query(db, &db.reader().await).await.keeping(LOOK),
+        query(db, &visitor).await.keeping(LOOK),
     );
     let installation = installation(&db.postgres_url()).await;
     let app = Arc::new(App::public(access(), operator, anonymous, installation));
@@ -1052,15 +1053,22 @@ async fn xff_used_from_trusted_proxy() {
     assert!(has_a_try(addr, file, "2001:db8:1:3::3").await);
 }
 
-/// `rows` checks of the last hour of one relay. The relay list aggregates every check of the last 30 days, in one
-/// statement whose filter drops none of these, so each page reads them all again.
+/// One relay, and `rows` look-ups of the country of one address that has one. The relay list aggregates every look-up,
+/// of any age, in one statement whose filter drops none of these, so each page reads them all again.
 pub(crate) async fn checked(db: &TempDb, rows: u64) {
     world::registry(db, &[R::active(1, "wss://a.example.com", 1, "up")]).await;
+    // with no place in `ip_info` the engine reads no look-up
+    run(
+        db,
+        "INSERT INTO ip_info (ip, edition, country, cdn) VALUES (toIPv6('198.51.100.1'), '2026-11', 'US', '')",
+    )
+    .await;
     run(
         db,
         &format!(
-            "INSERT INTO checks (type, host, relay, at, method, status, ms) \
-             SELECT 'open', 1, 1, now64(3) - toIntervalSecond(number % 3600), 1, 'ok', 20 FROM numbers({rows})"
+            "INSERT INTO checks (type, host, relay, at, method, status, ip, ip_edition) \
+             SELECT 'geo', 1, 0, now64(3) - toIntervalSecond(number % 3600), 1, 'ok', toIPv6('198.51.100.1'), '2026-11' \
+             FROM numbers({rows})"
         ),
     )
     .await;

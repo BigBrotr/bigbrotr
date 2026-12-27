@@ -1,12 +1,12 @@
 //! How much of the past the relays gave (docs/spec/api.md#res-coverage), from the coverage tables of the statistics job:
-//! one item per relay and method, or one per month of `created_at`.
+//! one item per relay, or one per month of `created_at`.
 
 use std::collections::BTreeMap;
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    Cost, CoverageDoc, CoverageFormat, CoverageItems, Link, MonthRelayCounts, MonthRelays, Network,
-    Page, ProblemField, RelayCoverage, RelayState, Sought, Window,
+    Cost, CoverageDoc, CoverageFormat, CoverageItems, Link, MethodCoverage, MonthRelayCounts,
+    MonthRelays, Network, Page, ProblemField, RelayCoverage, RelayState, Sought, Window,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
@@ -22,6 +22,7 @@ use crate::denominator::{Denominator, month_kindless, month_of};
 use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
+use crate::kept::Rests;
 use crate::windows::{Range, covered, covered_share, cut, second, union, without};
 use crate::{Budget, Query, ReadError};
 
@@ -33,7 +34,7 @@ const TABLES: [&str; 4] = ["coverage_month", "coverage_span", "kind_day", "relay
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum By {
-    /// A relay and a method, in the order of the URLs (`RelayPlace`).
+    /// A relay, in the order of the URLs (`RelayPlace`).
     #[default]
     Relay,
     /// A month of `created_at`, the newest first.
@@ -49,6 +50,7 @@ pub struct CoverageFilter {
     pub network: Vec<Network>,
     /// The state of the canonical relay.
     pub state: Vec<RelayState>,
+    /// What the relays gave by this method alone.
     pub method: Option<Method>,
     /// The items that have a window with this status.
     pub status: Option<Status>,
@@ -170,12 +172,13 @@ struct Spans {
     failed: Vec<(u64, u64, String)>,
 }
 
-/// The key of an item by relay: the place of its URL and its method.
-type Key = (RelayPlace, String);
-
 impl Spans {
-    fn key(&self) -> Key {
-        (RelayPlace::of(&self.url, self.relay), self.method.clone())
+    fn method(&self) -> Method {
+        if self.method == "neg" {
+            Method::Neg
+        } else {
+            Method::Req
+        }
     }
 }
 
@@ -201,48 +204,18 @@ impl Query {
     ) -> Result<CoverageDoc, ReadError> {
         costed(self, budget, async {
             f.check(by)?;
-            let (limit, rest, fields) = (rows(limit)?, Rest::of(budget), f.fields(by));
+            let limit = rows(limit)?;
             let as_of_ms = self.as_of().await?;
             let link = f.link(by).page(limit, after);
-            let broad = |e| match &f.relay {
-                Some(url) => of_relay(e, url, budget, vec![USE_SQL.to_owned()]),
-                None => refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]),
-            };
-            let day = rest
-                .within(self.last_day(&TABLES, rest))
-                .await
-                .map_err(broad)?
-                .ok();
-            let (items, next) = match (by, day) {
-                (By::Relay, day) => {
-                    let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
-                    let read = self.by_relay(f, limit, after, day, rest);
-                    let read = rest.within(read).await.map_err(broad);
-                    let (items, next) = self.known(read).await?;
-                    let next = next.map(|key| cursor::next(&key, &fields));
-                    (CoverageItems::Relays(items), next)
-                }
-                (By::Month, None) => {
-                    after.map(|c| cursor::read::<u32>(c, &fields)).transpose()?;
-                    (CoverageItems::Months(Vec::new()), None)
-                }
-                (By::Month, Some(day)) => {
-                    let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
-                    let months = rest.within(self.asked_months(f, day, rest)).await;
-                    let mut months = months.map_err(broad)?;
-                    months.retain(|month| after.is_none_or(|after: u32| *month < after));
-                    let is_last = months.len() <= limit;
-                    months.truncate(limit);
-                    let next = months.last().filter(|_| !is_last);
-                    let next = next.map(|month| cursor::next(month, &fields));
-                    let items = self.by_month(&months, day, rest).await?;
-                    (CoverageItems::Months(items), next)
-                }
-            };
-            Ok(self.give(CoverageDoc {
+            // the rest is of closed days alone, where `as_of_ms` moves with each epoch
+            let read = Box::pin(self.closed_coverage(by, f, limit, after, budget));
+            let asked = (by, f, limit, after);
+            let read = self.kept(asked, Rests::OnClosedDays, budget, read);
+            let (items, next, complete_to) = read.await?;
+            Ok(CoverageDoc {
                 format: CoverageFormat::V1,
                 items,
-                complete_to: day.map(|day| date(day.into())),
+                complete_to,
                 page: Page {
                     next,
                     plan: "coverage".to_owned(),
@@ -250,20 +223,69 @@ impl Query {
                     as_of_ms,
                     links: link.into(),
                 },
-            }))
+            })
         })
         .await
     }
 
-    /// The items by relay after the key `after`, and the key of the last one when more follow.
+    /// The items of `coverage`, its `next`, and the day up to which they are.
+    async fn closed_coverage(
+        &self,
+        by: By,
+        f: &CoverageFilter,
+        limit: usize,
+        after: Option<&str>,
+        budget: Budget,
+    ) -> Result<(CoverageItems, Option<String>, Option<String>), ReadError> {
+        let (rest, fields) = (Rest::of(budget), f.fields(by));
+        let broad = |e| match &f.relay {
+            Some(url) => of_relay(e, url, budget, vec![USE_SQL.to_owned()]),
+            None => refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]),
+        };
+        let day = rest
+            .within(self.last_day(&TABLES, rest))
+            .await
+            .map_err(broad)?
+            .ok();
+        let (items, next) = match (by, day) {
+            (By::Relay, day) => {
+                let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
+                let read = self.by_relay(f, limit, after, day, rest);
+                let read = rest.within(read).await.map_err(broad);
+                let (items, next) = self.known(read).await?;
+                let next = next.map(|key| cursor::next(&key, &fields));
+                (CoverageItems::Relays(items), next)
+            }
+            (By::Month, None) => {
+                after.map(|c| cursor::read::<u32>(c, &fields)).transpose()?;
+                (CoverageItems::Months(Vec::new()), None)
+            }
+            (By::Month, Some(day)) => {
+                let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
+                let months = rest.within(self.asked_months(f, day, rest)).await;
+                let mut months = months.map_err(broad)?;
+                months.retain(|month| after.is_none_or(|after: u32| *month < after));
+                let is_last = months.len() <= limit;
+                months.truncate(limit);
+                let next = months.last().filter(|_| !is_last);
+                let next = next.map(|month| cursor::next(month, &fields));
+                let items = self.by_month(&months, day, rest).await?;
+                (CoverageItems::Months(items), next)
+            }
+        };
+        // what is kept has no path that these callers may not see
+        Ok((self.give(items), next, day.map(|day| date(day.into()))))
+    }
+
+    /// The items by relay after the place `after`, and the place of the last one when more follow.
     async fn by_relay(
         &self,
         f: &CoverageFilter,
         limit: usize,
-        after: Option<Key>,
+        after: Option<RelayPlace>,
         day: Option<u16>,
         rest: Rest,
-    ) -> Result<(Vec<RelayCoverage>, Option<Key>), LookupError> {
+    ) -> Result<(Vec<RelayCoverage>, Option<RelayPlace>), LookupError> {
         let mut cond = vec!["true".to_owned()];
         if let Some(url) = &f.relay {
             let (relay, _) = self.canonical(url, rest).await?;
@@ -288,7 +310,7 @@ impl Query {
             cond.push(format!("c.method = '{}'", method.as_str()));
         }
         // Every relay, not a page of them: a `status` is known only once the windows are made. The table has a row for
-        // each relay, access and method, so about two for each relay. The registry gives the URL: `bb.relay` finds the state
+        // each relay, access and method, so two to four for each relay. The registry gives the URL: `bb.relay` finds the state
         // and the NIP-11 document of every relay first.
         let sql = format!(
             "SELECT c.relay AS relay, r.url AS url, toString(c.method) AS method, \
@@ -301,10 +323,13 @@ impl Query {
             cond.join(" AND ")
         );
         let found: Vec<Spans> = self.read(&sql, "coverage of the relays", rest).await?;
-        let mut found: Vec<(Key, &[Spans])> = found
-            .chunk_by(|a, b| (a.relay, &a.method) == (b.relay, &b.method))
-            .filter_map(|rows| Some((rows.first()?.key(), rows)))
-            .filter(|(key, _)| after.as_ref().is_none_or(|after| key > after))
+        let mut found: Vec<(RelayPlace, &[Spans])> = found
+            .chunk_by(|a, b| a.relay == b.relay)
+            .filter_map(|rows| {
+                let first = rows.first()?;
+                Some((RelayPlace::of(&first.url, first.relay), rows))
+            })
+            .filter(|(place, _)| after.as_ref().is_none_or(|after| place > after))
             .collect();
         found.sort_by(|(a, _), (b, _)| a.cmp(b));
         let asked = self.door(rest).asked_at(day).await?;
@@ -312,17 +337,14 @@ impl Query {
         // The end of the last closed day: nothing after it is asked for yet.
         let end = (u64::from(day) + 1) * DAY_S;
         let end = f.until.map_or(end, |until| end.min(until + 1));
+        let range = (f.since.unwrap_or(0), end);
 
         let (mut items, mut ids, mut next) = (Vec::new(), BTreeMap::new(), None);
         let mut last = None;
-        for (key, rows) in found {
-            let Some(Spans {
-                relay, url, method, ..
-            }) = rows.first()
-            else {
+        for (place, rows) in found {
+            let Some(Spans { relay, url, .. }) = rows.first() else {
                 continue;
             };
-            let range = (f.since.unwrap_or(0), end);
             let windows = Windows::of(rows, range)?;
             if f.status
                 .is_some_and(|s| windows.list.iter().all(|w| w.status != s))
@@ -333,26 +355,35 @@ impl Query {
                 next = last;
                 break;
             }
-            last = Some(key);
-            ids.insert((*relay, method.clone()), items.len());
+            let methods = rows.chunk_by(|a, b| a.method == b.method);
+            let methods = methods.filter_map(|of| Some((of.first()?.method(), of)));
+            let methods = methods.map(|(method, of)| {
+                let windows = Windows::of(of, range)?;
+                Ok(MethodCoverage {
+                    method,
+                    covered_share: covered_share(&windows.ok, since, oldest(of), range),
+                    windows: windows.list,
+                    refused: 0,
+                })
+            });
+            last = Some(place);
+            ids.insert(*relay, items.len());
             items.push(RelayCoverage {
                 relay: url.clone(),
-                method: if method == "neg" {
-                    Method::Neg
-                } else {
-                    Method::Req
-                },
                 covered_share: covered_share(&windows.ok, since, oldest(rows), range),
                 windows: windows.list,
                 refused: 0,
+                methods: methods.collect::<Result<_, LookupError>>()?,
             });
         }
-        for (relay, method, n) in self
-            .refusals(ids.keys().map(|(id, _)| *id), day, rest)
-            .await?
-        {
-            if let Some(item) = ids.get(&(relay, method)).and_then(|i| items.get_mut(*i)) {
-                item.refused = n;
+        for (relay, method, n) in self.refusals(ids.keys().copied(), day, rest).await? {
+            let Some(item) = ids.get(&relay).and_then(|i| items.get_mut(*i)) else {
+                continue;
+            };
+            let mut methods = item.methods.iter_mut();
+            if let Some(of) = methods.find(|of| of.method.as_str() == method) {
+                of.refused = n;
+                item.refused += n;
             }
         }
         Ok((items, next))
@@ -508,7 +539,7 @@ impl Query {
     }
 }
 
-/// The windows of one relay and method, over every access.
+/// The windows of some rows of one relay: those of a method over every access, or all of them.
 struct Windows {
     /// The time that some session covered, sorted, with no two windows that touch.
     ok: Vec<Range>,

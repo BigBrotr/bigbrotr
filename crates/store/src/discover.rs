@@ -13,7 +13,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, RelayId};
 use serde::{Deserialize, Serialize};
 
-use crate::client::{Query, RowStream};
+use crate::client::Query;
 use crate::locator::Look;
 use crate::ops::doctor::Day;
 use crate::pg::Again;
@@ -30,6 +30,12 @@ pub const EVENT_URLS: usize = 100;
 /// docs/spec/census.md#sources): the memory of a pass has a bound whatever a spammer writes, and a relay that many
 /// events name comes before a URL of one event.
 pub const READ_URLS: usize = 50_000;
+/// The bytes of these texts at most (start value): `READ_URLS` texts of a usual length take 2 MB, of the longest one
+/// hundreds.
+pub const READ_BYTES: usize = 16 << 20;
+/// The events of one read, about at most (start value, docs/spec/census.md#sources): its memory grows with them, 150 MiB
+/// for so many contact lists, and a statement of a job has 256 MiB in the smallest installation.
+pub const READ_EVENTS: u64 = 250_000;
 /// A URL text is cut here, past the longest URL of the rules: the cut text is refused as too long.
 const TEXT_CHARS: usize = 2 * bigbrotr_core::url::MAX_CHARS;
 /// The events over `EVENT_URLS` of one read are named up to this many.
@@ -77,6 +83,14 @@ impl Events {
         format!("epoch > {after} AND epoch <= {to} AND {}", self.kinds())
     }
 
+    /// The word of `discovered_source` for a URL of the source.
+    pub fn word(self) -> &'static str {
+        match self {
+            Events::RelayLists | Events::Contacts | Events::Links => "event",
+            Events::Monitors => "nip66",
+        }
+    }
+
     /// The URL texts of one row, in their order in the event.
     fn urls(self) -> &'static str {
         match self {
@@ -116,38 +130,21 @@ struct MentionRow {
     found: u64,
 }
 
-/// The answer of `Store::mentions`: its counts, and its URL texts part by part.
+/// The answer of `Store::mentions`.
 pub struct Mentions {
-    /// The events of the source in the days read.
+    /// The events of the read.
     pub events: u64,
     /// The URLs that count: at most `EVENT_URLS` of each event.
     pub urls: u64,
     /// The events with more than `EVENT_URLS` URLs, the first `CAPPED`.
     pub capped: Vec<EventId>,
-    rows: RowStream<MentionRow>,
-}
-
-impl Mentions {
-    /// The next `n` URL texts; an empty part is the end.
-    pub async fn next(&mut self, n: usize) -> Result<Vec<Mention>, Error> {
-        let mut part = Vec::new();
-        while part.len() < n {
-            let row = self.rows.next().await.map_err(ch_error(MENTIONS))?;
-            let Some(row) = row else { break };
-            part.push(Mention {
-                text: row.text,
-                from: Some(EventId(row.from)),
-            });
-        }
-        Ok(part)
-    }
+    /// The URL texts, the ones that the most events name first.
+    pub texts: Vec<Mention>,
 }
 
 const MENTIONS: &str = "read the URLs of the stored events";
-const ARRIVALS: &str = "count the events that arrived";
 
-/// The position of a source in `job`: `discover:event`, `discover:nip66`, `discover:links`,
-/// `discover:directory:<name>`.
+/// The position of a source in `job`: `discover:event`, `discover:links`, `discover:directory:<name>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Position {
     #[serde(flatten)]
@@ -166,7 +163,7 @@ pub enum UpTo {
     Ins(Day),
 }
 
-/// The events that one read of `Store::mentions` takes.
+/// The events that a step of a pass takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Arrived {
     /// The insert days, the first and the last one: the whole days, or where the events of `epochs` are looked for first.
@@ -174,6 +171,60 @@ pub struct Arrived {
     /// Every event that `by_arrival` has with a number over the first one, up to the second one, of any insert day;
     /// `None`: the whole days.
     pub epochs: Option<(u64, u64)>,
+}
+
+/// One read of `Store::mentions`: the events of a source in an `Arrived`, of the authors whose first byte is one of
+/// `authors`, the first and the last one. The key of `events` is the kind and then the author, so the reads of a source
+/// take no part of the table twice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cut {
+    pub source: Events,
+    pub authors: (u8, u8),
+    /// The events that arrived; of whole days the rows, so an event with two copies counts twice.
+    pub events: u64,
+}
+
+impl Cut {
+    /// The condition on the author in `column`, after another one.
+    fn authors_in(&self, column: &str) -> String {
+        let (first, last) = self.authors;
+        let from = (first > 0).then(|| format!(" AND {column} >= unhex('{first:02x}')"));
+        let end = last.checked_add(1);
+        let to = end.map(|end| format!(" AND {column} < unhex('{end:02x}')"));
+        from.into_iter().chain(to).collect()
+    }
+}
+
+/// The events that arrived for each source, of the authors with one first byte.
+#[derive(clickhouse::Row, Deserialize)]
+struct Counted {
+    author: u8,
+    events: Vec<u64>,
+}
+
+/// The reads of `source`, in the order of the authors: about `most` events in each, or those of one first byte that has
+/// more. `counts`: the events of each first byte, in order.
+fn cuts(source: Events, counts: impl Iterator<Item = (u8, u64)>, most: u64) -> Vec<Cut> {
+    let mut cuts: Vec<Cut> = Vec::new();
+    for (byte, events) in counts.filter(|(_, events)| *events > 0) {
+        let first = match cuts.last_mut() {
+            Some(cut) if cut.events + events <= most => {
+                cut.events += events;
+                continue;
+            }
+            Some(cut) => {
+                cut.authors.1 = byte - 1;
+                byte
+            }
+            None => 0,
+        };
+        cuts.push(Cut {
+            source,
+            authors: (first, u8::MAX),
+            events,
+        });
+    }
+    cuts
 }
 
 /// A read of what arrived after a position, with the position after it.
@@ -333,32 +384,68 @@ impl Store {
         Ok(look.proves_miss(&later).is_ok())
     }
 
-    /// The URLs that the events of `source` in `arrived` name, by arrival and never by `created_at`, so an old event that
-    /// arrived today is read today. Each text comes once, the ones that the most events name first.
+    /// The reads that take what `arrived` for `sources`, of about `most` events each: none for a source that got nothing.
+    /// One read of `by_arrival` counts the events of all of them; whole days are counted in `events`.
+    pub async fn arrived_of(
+        &self,
+        sources: &[Events],
+        arrived: Arrived,
+        most: u64,
+    ) -> Result<Vec<Cut>, Error> {
+        let each = |form: &dyn Fn(Events) -> String, by: &str| -> String {
+            let of: Vec<String> = sources.iter().map(|&source| form(source)).collect();
+            of.join(by)
+        };
+        let sql = match arrived.epochs {
+            Some((after, to)) => format!(
+                "SELECT reinterpretAsUInt8(substring(pk4, 1, 1)) AS author, [{}] AS events FROM by_arrival \
+                 WHERE epoch > {after} AND epoch <= {to} AND ({}) GROUP BY author ORDER BY author",
+                each(
+                    &|s| format!("uniqExactIf(reinterpretAsUInt64(id8), {})", s.kinds()),
+                    ", "
+                ),
+                each(&|s| s.kinds().to_owned(), " OR ")
+            ),
+            None => format!(
+                "SELECT reinterpretAsUInt8(substring(pubkey, 1, 1)) AS author, [{}] AS events FROM events \
+                 WHERE ins BETWEEN {} AND {} AND ({}) GROUP BY author ORDER BY author",
+                each(&|s| format!("countIf({})", s.rows()), ", "),
+                arrived.days.0,
+                arrived.days.1,
+                each(&|s| format!("({})", s.rows()), " OR ")
+            ),
+        };
+        let counts: Vec<Counted> = self
+            .pass_query(&sql)
+            .await?
+            .fetch_all()
+            .await
+            .map_err(ch_error("count the events that arrived"))?;
+        let of = |(i, &source): (usize, &Events)| {
+            let counts = counts
+                .iter()
+                .map(move |c| (c.author, c.events.get(i).copied().unwrap_or(0)));
+            cuts(source, counts, most)
+        };
+        Ok(sources.iter().enumerate().flat_map(of).collect())
+    }
+
+    /// The URLs that the events of `cut` in `arrived` name, by arrival and never by `created_at`, so an old event that
+    /// arrived today is read today. Each text comes once, the ones that the most events name first: at most `READ_URLS`
+    /// of them and `READ_BYTES`. The statement has ended when they are here: the engine waits 30 s for a client that
+    /// reads slowly, and what a pass does with a text can take longer.
     ///
     /// The insert days of what arrived bound the read. They are those of the epochs, and some bodies have an older one: a
     /// richer body keeps the first insert day of its id (docs/spec/data.md#events), and a cut epoch that collect completes
     /// later has no `batch` row. So a read that found fewer events than arrived runs again over every day.
-    pub async fn mentions(&self, source: Events, arrived: Arrived) -> Result<Mentions, Error> {
+    pub async fn mentions(&self, arrived: Arrived, cut: &Cut) -> Result<Mentions, Error> {
         let (mentions, found) = self
-            .mentions_in(source, Some(arrived.days), arrived.epochs)
+            .mentions_in(cut, Some(arrived.days), arrived.epochs)
             .await?;
-        let Some((after, to)) = arrived.epochs else {
-            return Ok(mentions);
-        };
-        let there: u64 = self
-            .pass_query(&format!(
-                "SELECT uniqExact(created_at, id8) FROM by_arrival WHERE {}",
-                source.arrival_rows(after, to)
-            ))
-            .await?
-            .fetch_one()
-            .await
-            .map_err(ch_error(ARRIVALS))?;
-        if found >= there {
+        if arrived.epochs.is_none() || found >= cut.events {
             return Ok(mentions);
         }
-        let (mentions, _) = self.mentions_in(source, None, arrived.epochs).await?;
+        let (mentions, _) = self.mentions_in(cut, None, arrived.epochs).await?;
         Ok(mentions)
     }
 
@@ -366,12 +453,13 @@ impl Store {
     /// the events that arrived it found, at any level.
     async fn mentions_in(
         &self,
-        source: Events,
+        cut: &Cut,
         days: Option<(Day, Day)>,
         epochs: Option<(u64, u64)>,
     ) -> Result<(Mentions, u64), Error> {
+        let source = cut.source;
         let (levels, urls) = (source.levels(), source.urls());
-        let mut wanted = vec![source.kinds().to_owned()];
+        let mut wanted = vec![format!("{}{}", source.kinds(), cut.authors_in("pubkey"))];
         if let Some((from, to)) = days {
             wanted.push(format!("ins BETWEEN {from} AND {to}"));
         }
@@ -379,8 +467,9 @@ impl Store {
             // `created_at` and the start of the id come before the tags and the content, which only the rows that
             // arrived give. With none, the engine reads no row of `events`: `created_at` is in its key.
             Some((after, to)) => wanted.push(format!(
-                "(created_at, substring(id, 1, 8)) IN (SELECT created_at, id8 FROM by_arrival WHERE {})",
-                source.arrival_rows(after, to)
+                "(created_at, substring(id, 1, 8)) IN (SELECT created_at, id8 FROM by_arrival WHERE {}{})",
+                source.arrival_rows(after, to),
+                cut.authors_in("pk4")
             )),
             None => wanted.push(levels.to_owned()),
         }
@@ -395,7 +484,7 @@ impl Store {
                     "SELECT toValidUTF8(item.2) AS text, argMin(id, (created_at, id)) AS from, countIf(holds) AS events, \
                        sum(least(n, {EVENT_URLS})) AS urls, \
                        groupArrayIf({CAPPED})(id, item.1 AND n > {EVENT_URLS}) AS capped, \
-                       uniqExactIf((created_at, substring(id, 1, 8)), item.1) AS found \
+                       uniqExactIf(reinterpretAsUInt64(substring(id, 1, 8)), item.1) AS found \
                      FROM (SELECT id, created_at, holds, length(named) AS n, \
                              arrayJoin(arrayConcat([(true, '')], \
                                arrayMap(v -> (false, substringUTF8(v, 1, {TEXT_CHARS})), arraySlice(named, 1, {EVENT_URLS})) \
@@ -411,11 +500,23 @@ impl Store {
         let (events, urls, capped, found) = counts.map_or((0, 0, Vec::new(), 0), |c| {
             (c.events, c.urls, c.capped, c.found)
         });
+        let mut texts = Vec::new();
+        let mut bytes = 0;
+        while let Some(row) = rows.next().await.map_err(ch_error(MENTIONS))? {
+            bytes += row.text.len();
+            if bytes > READ_BYTES {
+                break;
+            }
+            texts.push(Mention {
+                text: row.text,
+                from: Some(EventId(row.from)),
+            });
+        }
         let mentions = Mentions {
             events,
             urls,
             capped: capped.into_iter().map(EventId).collect(),
-            rows,
+            texts,
         };
         Ok((mentions, found))
     }
@@ -624,5 +725,43 @@ pub fn candidate(url: RelayUrl, source: &str, from: Option<EventId>, at: SystemT
         next_attempt_at: Some(at),
         last_reason: None,
         status: crate::pg::rows::candidate::Status::Waiting,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property (`store::cuts_take_each_author_once`): the reads of a source take each first byte of an author once, in
+    // order, and none has more events than the bound but one of a single byte. With few events one read takes every
+    // author, with no condition on it. Source of truth: the counts written here.
+    #[test]
+    fn cuts_take_each_author_once() {
+        let cut = |counts: &[(u8, u64)], most| -> Vec<((u8, u8), u64)> {
+            let cuts = cuts(Events::Contacts, counts.iter().copied(), most);
+            cuts.iter().map(|c| (c.authors, c.events)).collect()
+        };
+        assert_eq!(cut(&[], 10), []);
+        assert_eq!(cut(&[(7, 0)], 10), []);
+        assert_eq!(cut(&[(7, 3), (9, 0), (200, 7)], 10), [((0, 255), 10)]);
+        let counts = [(0, 6), (1, 5), (2, 40), (9, 4), (254, 6), (255, 1)];
+        let of = [
+            ((0, 0), 6),
+            ((1, 1), 5),
+            ((2, 8), 40),
+            ((9, 254), 10),
+            ((255, 255), 1),
+        ];
+        assert_eq!(cut(&counts, 10), of);
+        let authors = |authors| Cut {
+            source: Events::Contacts,
+            authors,
+            events: 1,
+        };
+        assert_eq!(authors((0, 255)).authors_in("pk4"), "");
+        assert_eq!(
+            authors((9, 254)).authors_in("pk4"),
+            " AND pk4 >= unhex('09') AND pk4 < unhex('ff')"
+        );
     }
 }

@@ -169,8 +169,8 @@ struct Waiting {
 }
 
 impl Waiting {
-    /// The wait before the next try; `None` once it would go over `patience`.
-    fn next(&mut self, patience: Option<Duration>) -> Option<Duration> {
+    /// The wait before the next try; `None` once it is longer than what is `left`.
+    fn next(&mut self, left: Option<Duration>) -> Option<Duration> {
         self.refusals.0.total.inc();
         let waited = self.since.elapsed();
         if self.refusals.says_now(waited) {
@@ -182,9 +182,7 @@ impl Waiting {
         }
         let wait = self.next;
         self.next = (wait * 2).min(AGAIN.1);
-        patience
-            .is_none_or(|most| waited + wait <= most)
-            .then_some(wait)
+        left.is_none_or(|left| wait <= left).then_some(wait)
     }
 }
 
@@ -207,6 +205,9 @@ pub struct Client {
     places: Arc<Semaphore>,
     /// How long a statement waits, for its place and then after a refusal; `None`: until it runs or its caller goes.
     patience: Option<Duration>,
+    /// Whether a refused statement ends with its patience also when it went out again and its answer is not there yet: a
+    /// read, for an insert that ClickHouse took runs to its end.
+    is_read: bool,
     refusals: Refusals,
 }
 
@@ -217,6 +218,7 @@ impl Client {
             part: places.part,
             places: Arc::new(Semaphore::new(places.most)),
             patience: None,
+            is_read: false,
             refusals: Refusals::default(),
         }
     }
@@ -237,12 +239,20 @@ impl Client {
         self
     }
 
-    /// A statement of this client waits this long for its place, and this long after a refusal; then its caller gets the
+    /// A statement of this client waits this long, for its place and after a refusal together; then its caller gets the
     /// refusal.
     #[must_use]
     pub(crate) fn with_patience(mut self, patience: Duration) -> Client {
         self.patience = Some(patience);
         self
+    }
+
+    /// The same for the reads of a request that has the time `left`: a little less, so the refusal comes before the end of
+    /// the request, which then says it.
+    #[must_use]
+    pub(crate) fn for_reads(mut self, left: Duration) -> Client {
+        self.is_read = true;
+        self.with_patience(left - left / 20)
     }
 
     /// Since when the oldest statement of this part waits after a refusal, Unix ms.
@@ -319,20 +329,35 @@ impl Client {
         &self,
         mut send: impl FnMut() -> F,
     ) -> Result<(T, OwnedSemaphorePermit)> {
+        let ends = self.patience.map(|most| Instant::now() + most);
         let place = self.place().await?;
         let mut waiting = None;
+        let mut refusal = None;
         loop {
             // On the heap: the future of a request is larger than all the others of its caller.
-            let e = match Box::pin(send()).await {
+            let answer = Box::pin(send());
+            let answer = match (refusal.take(), ends) {
+                (Some(e), Some(ends)) if self.is_read => {
+                    match tokio::time::timeout_at(ends.into(), answer).await {
+                        Ok(answer) => answer,
+                        // whatever ClickHouse says now, the refusal took the time
+                        Err(_) => return Err(e),
+                    }
+                }
+                _ => answer.await,
+            };
+            let e = match answer {
                 Ok(done) => return Ok((done, place)),
                 Err(e) if is_refused(&e) => e,
                 Err(e) => return Err(e),
             };
             let waiting = waiting.get_or_insert_with(|| self.refusals.wait(self.part));
-            match waiting.next(self.patience) {
+            let left = ends.map(|ends| ends.saturating_duration_since(Instant::now()));
+            match waiting.next(left) {
                 Some(wait) => tokio::time::sleep(wait).await,
                 None => return Err(e),
             }
+            refusal = Some(e);
         }
     }
 
@@ -515,5 +540,34 @@ impl Bytes {
     #[cfg(feature = "testkit")]
     pub fn received_bytes(&self) -> u64 {
         self.cursor.received_bytes()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a read that ClickHouse refused is refused at the end of the time of its request, also when it went out again
+    // and no answer is there: its caller never takes it for a read that needs more time. Source of truth:
+    // docs/spec/api.md#budget (`503 busy`), and the answers that this test gives, a refusal and then none.
+    #[tokio::test]
+    async fn a_late_answer_leaves_the_refusal() {
+        let left = Duration::from_millis(500);
+        let client = clickhouse::Client::default();
+        let client = Client::new(client, Places::CENSUS).for_reads(left);
+        let mut is_first = true;
+        let send = || {
+            let is_first = std::mem::take(&mut is_first);
+            async move {
+                if !is_first {
+                    std::future::pending::<()>().await;
+                }
+                Err::<(), Error>(Error::BadResponse("Code: 202. refused".to_owned()))
+            }
+        };
+        let answer = tokio::time::timeout(left, client.placed(send)).await;
+        assert!(is_refused(
+            &answer.expect("the refusal comes first").unwrap_err()
+        ));
     }
 }

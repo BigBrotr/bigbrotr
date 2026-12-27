@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use bigbrotr_core::time::Partition;
-use bigbrotr_core::{EventId, RelayId, Window};
+use bigbrotr_core::{Access, EventId, RelayId, Window};
 use bigbrotr_store::Store;
 use bigbrotr_store::coverage::Held;
 
@@ -185,7 +185,10 @@ impl Elsewhere {
             }
             let ids: Vec<(u64, EventId)> =
                 asked.iter().map(|(_, k)| (k.created_at, k.id)).collect();
-            let given = self.store.given_by(relay, &ids, i64::MAX).await?;
+            // To a session of either access: what the relay gave once is not held elsewhere alone.
+            let given = (self.store)
+                .given_by(relay, &ids, i64::MAX, Access::Auth)
+                .await?;
             let given: HashSet<EventId> = given.into_iter().map(|(_, id, _)| id).collect();
             for (n, k) in asked {
                 if samples[n].sample.len() < SAMPLE && !given.contains(&k.id) {

@@ -1413,13 +1413,14 @@ async fn next_time_is_pasted() {
             relay,
             format,
             after,
+            graph,
             public,
             dry_run,
         } = pasted(&next.replace("<DIR>", "new"));
         assert_eq!(
-            (kinds, since, until, relay, format, public),
+            (kinds, since, until, relay, format, graph, public),
             (
-                run.kinds, run.since, run.until, run.relay, run.format, run.public
+                run.kinds, run.since, run.until, run.relay, run.format, run.graph, run.public
             ),
             "{next}"
         );
@@ -2566,8 +2567,8 @@ async fn delta_reads_as_one() {
         ))
         .await;
         rig.ch(&format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
-             VALUES (5, {at}, {session}, 'anon', {DEC} - 9, {DEC}, {session})"
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+             VALUES (5, {at}, {session}, 'anon', {DEC} - 9, {DEC}, {session}, [(4, 4)])"
         ))
         .await;
     };
@@ -2610,7 +2611,7 @@ async fn delta_reads_as_one() {
         ),
         (
             "retention",
-            "relay, access, {ms}(observed_at), session, t_from, t_min, gone_events",
+            "relay, access, {ms}(observed_at), session, t_from, t_min, gone_events, length(kinds_skipped)",
         ),
     ];
     let mut audited = Vec::new();
@@ -3946,9 +3947,10 @@ fn all_columns(folder: &Path, table: &str) -> Vec<String> {
 
 // Property (`export::edge_tables`): DuckDB reads the four tables of the graph with no join: every span and every list of
 // the follow history, the current follows, the keys of the newest converged run with its counts, and each run up to the
-// cut; keys as 64 lower-case hex, no mute and no older state of a row. A filter and JSONL leave them whole. A folder of an
-// installation with no seeds has no rank, and one with no list whose follows are known has no graph at all. Source of
-// truth: the rows of the fixture, written out here.
+// cut; keys as 64 lower-case hex, no mute and no older state of a row. JSONL has them whole. A folder with a filter has
+// none of them, and its plan says their size and the flag that adds them, whole, with the line for the next folder. A
+// folder of an installation with no seeds has no rank, and one with no list whose follows are known has no graph at all.
+// Source of truth: the rows of the fixture, written out here, and `system.parts`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn edge_tables() {
     let db = fixture::record().await;
@@ -3991,12 +3993,49 @@ async fn edge_tables() {
     }
     valid(&dir.join("all"));
     sums_hold(&dir.join("all"));
-    let few = ExportCmd {
+    let few = |name: &str, graph: bool| ExportCmd {
         format: Form::Jsonl,
         kinds: vec![1],
-        ..command(&dir.join("few"))
+        graph,
+        ..command(&dir.join(name))
     };
-    assert_eq!(graph_of(&export(&db, few).await.unwrap().0.unwrap()), four);
+    let (manifest, said) = export(&db, few("few", true)).await.unwrap();
+    assert_eq!(graph_of(&manifest.unwrap()), four);
+    let flat = |said: &str| said.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(!said.contains("without the follow graph"), "{said}");
+    assert!(
+        flat(&said).ends_with("--kinds 1 --format jsonl --graph"),
+        "{said}"
+    );
+    let sql = "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase() \
+               AND table IN ('list_span', 'rank', 'rank_runs')";
+    let on_disk: u64 = db.clickhouse().query(sql).fetch_one().await.unwrap();
+    for month in [None, Some("2026-11")] {
+        let cmd = ExportCmd {
+            month: month.map(str::to_owned),
+            kinds: month.map_or(vec![1], |_| Vec::new()),
+            dry_run: true,
+            ..command(&dir.join("plan"))
+        };
+        let Done::Plan(plan) = fixture::run(&db, cmd).await.unwrap().0 else {
+            panic!("a plan writes no folder")
+        };
+        let left_out = plan.without_graph_bytes.unwrap();
+        assert!(
+            (1..=2 * on_disk).contains(&left_out),
+            "{left_out}, {on_disk}"
+        );
+    }
+    let (manifest, said) = export(&db, few("lone", false)).await.unwrap();
+    assert_eq!(graph_of(&manifest.unwrap()), []);
+    assert!(!dir.join("lone/follows").exists() && !dir.join("lone/follow_span").exists());
+    let said = flat(&said);
+    assert!(
+        said.contains("without the follow graph and the ranking of the whole installation, about")
+            && said.contains(": --graph adds them")
+            && said.ends_with("--kinds 1 --format jsonl"),
+        "{said}"
+    );
 
     let seedless = Installation {
         ranks: false,

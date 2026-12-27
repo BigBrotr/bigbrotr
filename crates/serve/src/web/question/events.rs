@@ -13,10 +13,9 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
 use bigbrotr_query::ReadError;
-use bigbrotr_query::filter::MAX_LIMIT;
 use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Paging, Range, Sort, When, insert_day};
 
-use super::over_time::OverTime;
+use super::over_time::{MOST_DAYS, OverTime};
 use super::{Counted, Field, Question, TIMES, silent};
 use crate::http::Problem;
 use crate::http::api::stats::{paging, range};
@@ -81,6 +80,8 @@ struct Point {
     start: i64,
     events: u64,
     is_low: bool,
+    /// How its month was read is known.
+    is_covered: bool,
     is_closed: bool,
 }
 
@@ -112,7 +113,7 @@ pub(in crate::web) async fn events(
     };
     let mut of_page = p.page();
     if !own.has("limit") {
-        of_page.limit = MAX_LIMIT;
+        of_page.limit = MOST_DAYS;
     }
     let asked = Asked {
         own,
@@ -130,12 +131,18 @@ pub(in crate::web) async fn events(
     let notice = match read {
         Ok(read) => return Ok(asked.page(&visit, base, &read).await?.into_response()),
         Err(ReadError::InvalidFilter { errors }) => {
+            // the form keeps what was written, and each link leads out of it
+            let fields = asked.question(Vec::new()).fields;
+            let mut right = asked;
+            let is_wrong = |name: &str| errors.iter().any(|error| error.field == name);
+            right.own.0.retain(|(name, _)| !is_wrong(name));
             let page = super::page(
                 &visit,
                 base,
                 Question {
                     errors: &errors,
-                    ..asked.question(Vec::new())
+                    fields,
+                    ..right.question(Vec::new())
                 },
                 None,
             );
@@ -288,19 +295,24 @@ impl Asked {
         (from, month_before(to, -1) - 1)
     }
 
-    /// The last month, `2026-11`, that is closed at the end of the insert day `as_of` and ends in the request.
+    /// The last month, `2026-11`, that is closed at the end of the insert day `as_of` and ends in the request; `None` for a
+    /// request that begins after it.
     fn last_month(&self, as_of: &str) -> Option<String> {
         let closed = last_month(as_of)?;
         let named = self.given("month").or(self.given("until"));
         let named = named.and_then(last_month);
-        Some(named.map_or(closed.clone(), |named| named.min(closed)))
+        let month = named.map_or(closed.clone(), |named| named.min(closed));
+        let from = self.given("month").or(self.given("since"));
+        (from.and_then(fmt::first_of) <= fmt::last_day(&month)).then_some(month)
     }
 
     /// `events of kinds 1, 7`, the words after the number `n`.
     fn what(&self, n: u64) -> String {
-        let events = if n == 1 { "event" } else { "events" };
-        self.of_which()
-            .map_or(events.to_owned(), |which| format!("{events} of {which}"))
+        let events = fmt::things(n, "event");
+        match self.of_which() {
+            Some(which) => format!("{events} of {which}"),
+            None => events,
+        }
     }
 
     fn of_which(&self) -> Option<String> {
@@ -357,26 +369,33 @@ impl Asked {
 
     fn choices(&self) -> Choices {
         let own = &self.own;
-        let back = |months| Some(month_of(month_before(self.newest() + 1, months)));
-        let spans = if self.is_by_month() {
-            let whole = Some(WHOLE.to_owned());
-            [("3 months", back(3)), ("12 months", None), ("all", whole)]
-        } else {
-            let long = back(12);
-            [
-                ("30 days", None),
+        // so many months, the one that still runs with them: the same start by day and by month
+        let back = |months| month_of(month_before(self.newest(), months - 1));
+        let days = fmt::day(self.newest() + 1 - DAYS);
+        let (spans, unnamed) = if self.is_by_month() {
+            let spans = [
                 ("3 months", back(3)),
-                ("12 months", long),
-            ]
+                ("12 months", back(MONTHS)),
+                ("all", WHOLE.to_owned()),
+            ];
+            (spans, "12 months")
+        } else {
+            let spans = [
+                ("30 days", days),
+                ("3 months", back(3)),
+                ("12 months", back(MONTHS)),
+            ];
+            (spans, "30 days")
         };
         let since = self.given("since");
         let has_end = own.has("until") || own.has("month");
         let spans = spans.map(|(text, start)| {
-            let start = start.as_deref();
+            let is_unnamed = text == unnamed;
+            let given = if is_unnamed { "" } else { &*start };
             Choice {
                 text: text.to_owned(),
-                href: own.to(PATH, &TIMES, &[("since", start.unwrap_or_default())]),
-                is_here: !has_end && start == since,
+                href: own.to(PATH, &TIMES, &[("since", given)]),
+                is_here: !has_end && since.map_or(is_unnamed, |since| since == start),
             }
         });
         // the days of the whole record are more than a chart can show
@@ -421,7 +440,8 @@ impl Asked {
         if let Some(word) = state::word("items", &doc.missing) {
             question.notices = vec![silent(visit, "The events", word).await?];
         } else {
-            question.chart = Some(self.over_time(&points, span));
+            let has_period = !points.is_empty() || span.0 <= span.1.min(counted.last_day());
+            question.chart = has_period.then(|| self.over_time(&points, span));
             if points.is_empty() && question.answer.is_none() {
                 // no 0: nothing says whether the relays were asked for a time with no event
                 question.notices = vec![self.nothing(span, counted.last_day())];
@@ -448,6 +468,7 @@ impl Asked {
                 start: Date::parse_day(&item.start)?.days(),
                 events: item.numbers.events,
                 is_low: is_low(&doc.coverage, &item.start),
+                is_covered: coverage_of(&doc.coverage, &item.start).is_some(),
                 is_closed: !self.is_by_month()
                     || item.start.get(..7).is_some_and(|month| *month <= *closed),
             })
@@ -530,11 +551,19 @@ impl Asked {
 
     /// In the place of the answer: no event of the request has a date in its time.
     fn nothing(&self, (from, to): (i64, i64), cut: i64) -> Html {
-        let to = to.min(cut);
-        let why = if from > to {
+        // by month the periods start after the request does, when it starts inside a month
+        let since = self.given("since").and_then(fmt::first_of).unwrap_or(from);
+        let until = self.given("until").and_then(fmt::last_day);
+        let last = until.map_or(cut, |until| until.min(cut));
+        let why = if since > cut {
             format!("The numbers end on {}.", fmt::day_said(cut))
+        } else if from > last {
+            let (since, last) = (fmt::day_said(since), fmt::day_said(last));
+            format!(
+                "No month begins from {since} to {last}, and a month is here with its first day."
+            )
         } else {
-            let (from, to) = (fmt::day_said(from), fmt::day_said(to));
+            let (from, to) = (fmt::day_said(from), fmt::day_said(to.min(cut)));
             format!("None has a date from {from} to {to}.")
         };
         Notice {
@@ -564,7 +593,11 @@ impl Asked {
             )),
             change: before.map(|before| {
                 let day = fmt::day_short(before.start);
-                let reading = Reading::of((before.is_low, last.is_low), false);
+                let reading = if last.is_covered {
+                    Reading::of((before.is_low, last.is_low), false)
+                } else {
+                    Reading::Unknown
+                };
                 fmt::against(last.events, before.events, &day, reading)
             }),
             also: Vec::new(),
@@ -640,9 +673,8 @@ impl Asked {
     ) -> Vec<Source> {
         let views = ["bb.kind_day", "bb.coverage_month"];
         let source = |json: String, sql: Option<String>| Source {
-            json: context.json(json),
             sql,
-            ..Source::new(&views, as_of_ms)
+            ..Source::new(&views, as_of_ms).of_list(context.json(json))
         };
         let mut sources = vec![source(counted.document.clone(), self.sql(span))];
         if let Some(of) = &read.month {
@@ -661,7 +693,7 @@ impl Asked {
     /// The address of the document of the chart.
     fn document(&self, since: &str) -> String {
         let period = if self.is_by_month() { "month" } else { "day" };
-        let limit = MAX_LIMIT.to_string();
+        let limit = MOST_DAYS.to_string();
         let limit = self.given("limit").unwrap_or(&limit);
         let with = [
             ("by", "all"),
@@ -743,7 +775,12 @@ mod tests {
             ask: EventsAsk::default(),
             today: 20_797,
         };
-        let failed = || Err(ReadError::SearchBuilding { progress: 3 });
+        let failed = || {
+            Err(ReadError::SearchBuilding {
+                progress: 3,
+                from: None,
+            })
+        };
         let of = OfMonth {
             month: "2026-11".to_owned(),
             total: failed(),
@@ -753,6 +790,7 @@ mod tests {
             start: 20_796,
             events: 7,
             is_low: false,
+            is_covered: true,
             is_closed: true,
         };
         let answer = asked.answer(&[day], Some(&of)).unwrap();

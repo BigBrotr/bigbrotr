@@ -32,7 +32,7 @@ use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify};
 use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
 use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild};
 use bigbrotr_store::ops::{
-    Checked, Facts, Hooks, OpsCmd, bulk, compact, repair, scrub, text_index,
+    Checked, Facts, Hooks, OpsCmd, bulk, compact, repair, scrub, text_index, view_tables,
 };
 use bigbrotr_store::pg::rows::job::STARTS;
 use serde_json::{Value, json};
@@ -430,6 +430,8 @@ pub(crate) struct Jobs {
     refetch: bool,
     /// Where the ranking stood at the last `start` that read it; `None`: the next one reads it.
     ranking: Option<Standing>,
+    /// When the last look of the job `rank` found a run due; `None`: it found none.
+    rank_due_ms: Option<i64>,
     /// How far the clock of the host is off, as a census that runs measured it.
     clock_offset_s: Option<i64>,
     /// The text index at the last `start` that read it; `None` before the first.
@@ -476,6 +478,7 @@ impl Jobs {
             rewrites: None,
             refetch: false,
             ranking: None,
+            rank_due_ms: None,
             clock_offset_s: None,
             index: None,
             cancel: None,
@@ -544,7 +547,18 @@ impl Jobs {
 
     /// `maintain.rank` of `bigbrotr.status/1`; `None` with no seeds, and before the first read of the runs.
     pub(crate) fn ranking(&self) -> Option<RankStatus> {
+        let ranking = |standing| ranking(standing, self.rank_due_ms);
         self.ranking.as_ref().map(ranking)
+    }
+
+    /// Takes the time from which the ranking is due of the last row of maintain, which a restart does not move.
+    pub(crate) fn restore_ranking(&mut self, last: Option<RankStatus>) {
+        self.rank_due_ms = last.and_then(|rank| rank.due_ms);
+    }
+
+    /// The keys of a run of the ranking are gone: the next `start` reads where it stands.
+    pub(crate) fn lost_a_run(&mut self) {
+        (self.ranking, self.rank_due_ms) = (None, None);
     }
 
     /// Takes `migration` of the last row of maintain, which stands until ClickHouse answers.
@@ -784,6 +798,14 @@ impl Jobs {
             Work::Nip85 => signing_due(of, self.with.rank.as_ref(), self.clock_offset_s).await,
             _ => return true,
         };
+        if job.work == Work::Rank {
+            match asked {
+                // the run that failed is the one that is due: the time of the first look stands
+                Ok(true) => _ = self.rank_due_ms.get_or_insert(unix_ms(now)),
+                Ok(false) => self.rank_due_ms = None,
+                Err(_) => {}
+            }
+        }
         let wanted = asked.unwrap_or_else(|e| {
             tracing::warn!(job = job.name, error = %e, "the work of a job was not read; the next check reads it");
             false
@@ -1030,6 +1052,7 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                     "the weeks of by_arrival before its window are removed"
                 );
             }
+            view_tables::trim_check_days(store, now).await?;
             removal(with, now).await
         }
         Work::Statistics => statistics(with, now).await,
@@ -1296,7 +1319,7 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
 }
 
 /// Whether the ranking has a run to make at `now`: that of a day from the first quiet hour after the day, and at once
-/// that of a view that has none yet.
+/// that of a view that has none yet or whose keys are gone.
 async fn ranking_due(job: block::Job<'_>, with: &With, now: SystemTime) -> Result<bool, Error> {
     let Some(view) = &with.rank else {
         return Ok(false);
@@ -1304,7 +1327,7 @@ async fn ranking_due(job: block::Job<'_>, with: &With, now: SystemTime) -> Resul
     let session = Session::open(job).await?;
     let due = graph::due(job, &session, view).await?;
     Ok(due.is_some_and(|due| {
-        due.new_view || unix_ms(now) >= (i64::from(due.cut) + 1) * DAY_MS + with.quiet_ms
+        due.at_once || unix_ms(now) >= (i64::from(due.cut) + 1) * DAY_MS + with.quiet_ms
     }))
 }
 
@@ -1376,16 +1399,21 @@ async fn assertions(with: &With, now: SystemTime) -> Result<End, Error> {
 }
 
 /// The words of `standing` in the status document. A run in force stays so while a later graph is over the bound.
-fn ranking(standing: &Standing) -> RankStatus {
+/// `due_ms`: when the run that waits was first found due.
+fn ranking(standing: &Standing, due_ms: Option<i64>) -> RankStatus {
     let day = |cut: u16| Date::from_days(cut.into()).to_string();
+    let state = match standing {
+        Standing {
+            in_force: Some(_), ..
+        } => RankSurface::Ready,
+        Standing { over: Some(_), .. } => RankSurface::OverTheMemoryBound,
+        Standing {
+            last: Some(last), ..
+        } if last.converged == 1 => RankSurface::ComputedAnew,
+        Standing { .. } => RankSurface::NoConvergedRun,
+    };
     RankStatus {
-        state: match standing {
-            Standing {
-                in_force: Some(_), ..
-            } => RankSurface::Ready,
-            Standing { over: Some(_), .. } => RankSurface::OverTheMemoryBound,
-            Standing { .. } => RankSurface::NoConvergedRun,
-        },
+        state,
         in_force: standing.in_force.as_ref().map(|run| run.run),
         last: standing.last.as_ref().map(|run| RankRun {
             run: run.run,
@@ -1400,6 +1428,7 @@ fn ranking(standing: &Standing) -> RankStatus {
             need_bytes: over.need.need,
             bound_bytes: over.need.bound,
         }),
+        due_ms: due_ms.filter(|_| state == RankSurface::ComputedAnew),
     }
 }
 
@@ -1416,7 +1445,7 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
         tracing::info!(
             table = t.table,
             day = t.day,
-            "a statistics table is rebuilt"
+            "a statistics table is made again"
         );
     }
     let mut no_room = None;

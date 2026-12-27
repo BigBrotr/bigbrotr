@@ -52,7 +52,7 @@ use super::flow::{Actors, Shares, read_actors};
 use super::relays;
 use super::scheduler::samples::After;
 use super::stages::{States, Tally};
-use crate::date::{now_ms, unix_ms};
+use crate::date::unix_ms;
 use crate::metrics::{SpotKind, SpotLabel, SpotResult};
 use crate::status::stages::NoOther;
 
@@ -352,12 +352,15 @@ impl Board {
         }
     }
 
-    /// One spot check of a claim of `relay` ended with `result` at `at_ms`: it counts in the UTC day of its end, and in
-    /// the metric (docs/spec/collect.md#spot-checks).
+    /// One spot check of `relay` ended with `result` at `at_ms`: it counts in the UTC day of its end, and in the metric
+    /// (docs/spec/collect.md#spot-checks). One of a deleted target tests no claim of the relay, so its day does not count it.
     pub(super) fn spot(&self, relay: RelayId, at_ms: i64, kind: SpotKind, result: SpotResult) {
         self.spot_checks
             .get_or_create(&SpotLabel { kind, result })
             .inc();
+        if kind == SpotKind::DeletedTarget {
+            return;
+        }
         let key = format!("{}/{}", kind.word(), result.word());
         self.spots()
             .add(relay, at_ms.div_euclid(DAY_MS), [(key, 1)]);
@@ -523,8 +526,9 @@ impl Rows {
     }
 
     /// The actors of `relays` were refused: the pause of each host goes into the rows of all its relays, once per
-    /// host. A write that fails is written again at the next tick. Returns the hosts whose pause runs.
-    pub(super) async fn refused(&self, relays: impl IntoIterator<Item = RelayId>) -> Vec<String> {
+    /// host. A write that fails is written again at the next tick. `tally` counts the hosts whose pause runs, before the
+    /// write: a PostgreSQL that is slow holds up no count.
+    async fn refused(&self, relays: impl IntoIterator<Item = RelayId>, tally: &Tally) {
         let at = SystemTime::now();
         let mut hosts = HashSet::new();
         for relay in relays {
@@ -535,10 +539,10 @@ impl Rows {
                 continue;
             };
             if hosts.insert(url.host().to_owned()) {
+                tally.refused(unix_ms(at), [url.host().to_owned()]);
                 self.pause_host(relay, at, pause).await;
             }
         }
-        hosts.into_iter().collect()
     }
 
     /// The snapshot of each running actor.
@@ -582,8 +586,7 @@ impl Rows {
                     while let Ok(r) = refused.try_recv() {
                         relays.insert(r);
                     }
-                    let hosts = self.refused(relays).await;
-                    tally.refused(now_ms(), hosts);
+                    self.refused(relays, &tally).await;
                 }
                 changed = due.changed() => {
                     if changed.is_err() {
@@ -1107,6 +1110,7 @@ pub(super) mod tests {
             last_error: None,
             live_rate: 0.0,
             live_event_at_ms: None,
+            live_since_ms: None,
             live_filter: None,
             bucket: 0.0,
             credit_bytes: 0,
@@ -1560,7 +1564,8 @@ pub(super) mod tests {
     // Property: each spot check counts once, by its claim and its result, in the row of its relay for the UTC day of
     // its end and in the metric for all relays and days; a check of the day before that ends late counts in no row; a
     // new process goes on from the counts that the row of the same day has, once, and never from those of an earlier
-    // day; a relay with no check today has no value. Source of truth: docs/spec/collect.md#spot-checks ("Each result
+    // day; a relay with no check today has no value; the check of a deleted target counts in the metric alone. Source of
+    // truth: docs/spec/collect.md#spot-checks ("Each result
     // counts"), docs/spec/data.md#postgresql (`spot_checks_day`), the sums by hand. Race: a check that ends before the
     // first read of the rows, and one of the day before that ends after midnight. Hostile: a row whose object has a
     // level that is no object and a count that is no integer.
@@ -1592,6 +1597,12 @@ pub(super) mod tests {
         board.seed(&rows, at(day_ms(d, 200)));
         board.spot(a, day_ms(d, 300), SpotKind::Elsewhere, SpotResult::Failed);
         board.spot(
+            b,
+            day_ms(d, 300),
+            SpotKind::DeletedTarget,
+            SpotResult::Failed,
+        );
+        board.spot(
             c,
             day_ms(d, DAY_MS - 1),
             SpotKind::Probe,
@@ -1622,6 +1633,7 @@ pub(super) mod tests {
         assert_eq!(of(SpotKind::Need, SpotResult::Failed), 1);
         assert_eq!(of(SpotKind::Elsewhere, SpotResult::Failed), 1);
         assert_eq!(of(SpotKind::Probe, SpotResult::NotCheckable), 1);
+        assert_eq!(of(SpotKind::DeletedTarget, SpotResult::Failed), 1);
     }
 
     // Property: the row of a relay with no live place says why, live budget or address cap, as the runner placed it, and

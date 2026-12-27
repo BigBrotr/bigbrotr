@@ -14,7 +14,8 @@ pub struct Cut {
     /// The last insert day included, `YYYY-MM-DD`.
     pub as_of: String,
     pub source: Source,
-    /// The version of the relay map that the tables were built with; for the reach of the relays the newest one.
+    /// The version of the relay map that the tables were built with, and the oldest one while a table or a month of an
+    /// answer still counts by it; for the reach of the relays the newest one.
     pub canon: u32,
     /// The map version of the rows of removed months that a rebuild carried over; null when no removed month is
     /// kept.
@@ -35,6 +36,31 @@ pub struct Source {
     pub name: Option<String>,
     /// The public part of the identity key; null with no key file.
     pub npub: Option<String>,
+}
+
+/// The most characters of `[identity] name` in the name of a file.
+const SLUG: usize = 32;
+
+impl Source {
+    /// The installation in the name of a file: its name in the characters `a-z0-9-`, the 8 characters after `npub1` where
+    /// it has none, or `unnamed`.
+    pub fn slug(&self) -> String {
+        let name = self.name.as_deref().map(|name| slug(name, SLUG));
+        let key = || self.npub.as_ref()?.strip_prefix("npub1")?.get(..8);
+        match name.filter(|name| !name.is_empty()) {
+            Some(name) => name,
+            None => key().unwrap_or("unnamed").to_owned(),
+        }
+    }
+}
+
+/// `text` in lower case, each run of characters outside `a-z0-9` as one `-`, none at an end; at most `most` characters.
+pub fn slug(text: &str, most: usize) -> String {
+    let text = text.to_ascii_lowercase();
+    let words = text.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()));
+    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    let slug: String = words.join("-").chars().take(most).collect();
+    slug.trim_end_matches('-').to_owned()
 }
 
 impl fmt::Display for Source {

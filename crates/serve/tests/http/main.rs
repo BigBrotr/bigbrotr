@@ -15,6 +15,7 @@ mod access;
 mod api;
 mod http;
 mod index;
+mod kept;
 mod links;
 mod lists;
 mod methods;

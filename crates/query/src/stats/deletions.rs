@@ -14,7 +14,7 @@ use super::compare::{Comparison, Value, covered};
 use super::events::{PerGroup, Which, of_kinds, others, others_of, per_group};
 use super::frame::{Frame, Origin, Reads, Start, Tables, of_months};
 use super::groups::Sort;
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::presence::{DELETION, Periods, VANISH};
 use crate::{Budget, Query, ReadError};
@@ -54,7 +54,7 @@ pub async fn deletions(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<DeletionsDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let mut filter = Filter::default();
         filter.range(&ask.range);
@@ -96,8 +96,8 @@ pub async fn deletions(
             Some(_) => None,
         };
         if counted.is_none() {
-            // The log has the newest day, so its row is from before a raise, and the next day has the first one after it. An
-            // older day was counted before it too, or the job closed it together with a later one.
+            // The log has the newest day, so its row is from before a raise or a removal, and the job writes it again after the
+            // rebuild. An older day was counted before it too, or the job closed it together with a later one.
             let is_newest = frame.day == frame.newest;
             let word = unknown.or(frame.left_out(LOG)).unwrap_or(if is_newest {
                 MissingWord::NotYet
@@ -164,7 +164,8 @@ struct Counted {
 }
 
 /// The numbers of the insert day `day`, counted at `from` or later: a raise of the requests brings targets that an older
-/// row does not have, and no row is written again.
+/// row does not have, and it can have those of an import that was removed. Only the row of the newest day is written
+/// again.
 async fn counted(
     r: Reads<'_>,
     day: u16,

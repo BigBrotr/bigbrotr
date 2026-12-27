@@ -237,6 +237,12 @@ async fn a_statement_that_does_not_fit_is_cut() {
                 '', 0, 'full', {D} FROM numbers(100000)"
     ))
     .await;
+    // A third of the authors stand in a ranking.
+    rig.ch("INSERT INTO rank_runs (run, converged) VALUES (7, 1)")
+        .await;
+    rig.ch("INSERT INTO rank (run, below, pubkey) \
+         SELECT 7, 0, pubkey FROM events GROUP BY pubkey HAVING cityHash64(pubkey) % 3 = 0")
+        .await;
     let made = async |table: &str, store: &Store| {
         let names = [table];
         let run = rebuild::run(rig.job_on(store), &names, Removed::Keep, after(D), ONE);
@@ -252,6 +258,10 @@ async fn a_statement_that_does_not_fit_is_cut() {
             table != "cited_day" || whole[0].starts_with("3000 "),
             "{whole:?}"
         );
+        if table == "cited_day" {
+            let ranked = "SELECT sum(ranked) > 0 AND sum(ranked) < sum(authors), min(run), max(run) FROM cited_day";
+            assert_eq!(rig.read(ranked).await, ["1 7 7"]);
+        }
         // With three quarters of what the largest statement took, and no spill.
         let peak: Vec<u64> = (rig.db)
             .query_log(
@@ -363,6 +373,8 @@ async fn parts_of_a_second_make_it_whole() {
         ("removed_sg", Vec::<u32>::new().into()),
         ("facets", true.into()),
         ("content", false.into()),
+        ("sightings", "sightings".into()),
+        ("canon", "canon".into()),
     ];
     for table in ["day_pairs", "day_events", "day_new", "day_tags"] {
         place::renew(rig.db.store(), table).await.unwrap();
@@ -423,7 +435,7 @@ pub(crate) async fn killed<T>(rig: &Rig, run: impl Future<Output = T>, reached: 
 }
 
 /// Polls `run` until `seen` gives a value.
-async fn during<T, S>(
+pub(crate) async fn during<T, S>(
     mut run: Pin<&mut impl Future<Output = T>>,
     seen: impl Future<Output = S>,
 ) -> S {
@@ -450,7 +462,8 @@ pub(crate) async fn at_go_ahead<T>(rig: &Rig, run: Pin<&mut impl Future<Output =
 }
 
 // Property: a statement that fails after its first blocks leaves no row in the table that the slices fill: each event of
-// the slice is there once, and none beside it, also with a slice that begins inside an hour. Property (race): a run
+// the slice is there once, and none beside it, also with a slice that begins inside an hour; only a table that a failed
+// statement wrote into, or none yet, is made new for the next one. Property (race): a run
 // whose PostgreSQL session ends before it cuts its slice ends with the error of the lock, and leaves the
 // `<table>_slice` of the run that has the lock now, and the table, as they are. The test lets the statement of the
 // first run fail while nobody polls that run, and holds it at the go-ahead of its next statement. Source of truth: the
@@ -495,6 +508,10 @@ async fn failed_slice_leaves_no_row() {
     let first = &sent(&rig, "blocks", 3).await[0];
     assert_eq!(first.code, 241);
     assert!(first.rows > 0, "no block before the failure");
+    let of = |what: &str| format!("blocks[.]{what}_slice");
+    for (what, n) in [("create", 2), ("empty", 2), ("add", 3)] {
+        assert_eq!(sent(&rig, &of(what), n).await.len(), n, "{what}");
+    }
 
     // The rows of the last part are still in `blocks_slice`: only those of the next run may let the test go on.
     for table in ["blocks", "blocks_slice"] {

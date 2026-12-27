@@ -19,7 +19,9 @@ use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Lane;
 
 use super::*;
-use crate::alerts::notify::tests::{Answering, Got, all_answered, courier, idle, receiver};
+use crate::alerts::notify::tests::{
+    Answering, Got, all_answered, courier, courier_of_all, idle, receiver,
+};
 use crate::alerts::notify::{Kind, NotifyDoc};
 use crate::collect::Collecting;
 use crate::render;
@@ -871,16 +873,16 @@ async fn sighting(db: &TempDb) {
     db.writer().await.commit(&epoch).await.unwrap();
 }
 
-/// Cuts a file of the first active part of `sightings` inside the ClickHouse container of compose.yaml, which its host
+/// Cuts a file of the first active part of `table` inside the ClickHouse container of compose.yaml, which its host
 /// name names, and loads the table again, as a server start after a lost write does: the engine sets the part aside.
-async fn break_a_sightings_part(db: &TempDb) {
+pub(in crate::maintain) async fn break_a_part(db: &TempDb, table: &str) {
     let ch = db.clickhouse();
-    sighting(db).await;
     let (host, path): (String, String) = ch
         .query(
             "SELECT hostName(), path FROM system.parts \
-             WHERE database = currentDatabase() AND table = 'sightings' AND active LIMIT 1",
+             WHERE database = currentDatabase() AND table = ? AND active LIMIT 1",
         )
+        .bind(table)
         .fetch_one()
         .await
         .unwrap();
@@ -893,8 +895,11 @@ async fn break_a_sightings_part(db: &TempDb) {
         .unwrap();
     assert!(cut.success(), "docker exec {host}");
     // SYNC: the DETACH returns only when no query holds the table, so the ATTACH never meets one.
-    for sql in ["DETACH TABLE sightings SYNC", "ATTACH TABLE sightings"] {
-        ch.query(sql).execute().await.unwrap();
+    for sql in [
+        format!("DETACH TABLE {table} SYNC"),
+        format!("ATTACH TABLE {table}"),
+    ] {
+        ch.query(&sql).execute().await.unwrap();
     }
 }
 
@@ -908,7 +913,8 @@ async fn break_a_sightings_part(db: &TempDb) {
 async fn record_part_broken() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
-    break_a_sightings_part(&db).await;
+    sighting(&db).await;
+    break_a_part(&db, "sightings").await;
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     row::upsert(db.postgres(), &collect(NOW, NOW))
         .await
@@ -1061,7 +1067,7 @@ async fn a_job_killed_twice_is_an_alert() {
 }
 
 // alert::relay_map_cycle. Property: two decisions of an import that make a cycle fire `RelayMapCycle` at the next tick,
-// with both addresses named by their ids; `relay alias --none` on one of them, which leaves the other a plain alias,
+// with both addresses named by their host and their ids; `relay alias --none` on one of them, which leaves the other a plain alias,
 // ends it. An alias of a relay that is none is in no value. Source of truth: docs/spec/flow.md#alerts
 // (`RelayMapCycle`), docs/spec/data.md#canonical (a cycle maps each address to itself), the rows written here.
 #[tokio::test]
@@ -1090,7 +1096,7 @@ async fn relay_map_cycle() {
         (r.state, r.value.as_deref(), r.since),
         (
             alert_state::State::Firing,
-            Some("relay 1, relay 2"),
+            Some("h.example (relay 1), h.example (relay 2)"),
             Some(at(NOW))
         )
     );
@@ -1884,7 +1890,7 @@ async fn two_relays_above() {
     let db = TempDb::new().await;
     let pg = db.postgres();
     let (hook, mut got) = receiver(Answering::Status(200)).await;
-    let mut m = maintain(&db, &db.postgres_url(), courier(Some(hook), None)).await;
+    let mut m = maintain(&db, &db.postgres_url(), courier_of_all(Some(hook), None)).await;
     let mut ids = Vec::new();
     for url in ["wss://one.example.net", "wss://two.example.org"] {
         let url = canonical(url).unwrap();
@@ -1914,7 +1920,8 @@ async fn two_relays_above() {
     };
     let since = Some(NOW + 10_000);
     let goes_on = |relay: &i32, share: &str| {
-        let value = format!("relay {relay}: seen on no other {share}%");
+        let host = if relay == a { one.host() } else { two.host() };
+        let value = format!("{host} (relay {relay}): seen on no other {share}%");
         (alert_state::State::Firing, since, value)
     };
     let clock = bigbrotr_store::chain::Wall;
@@ -1946,7 +1953,7 @@ async fn no_actor_ends_the_alert() {
     let db = TempDb::new().await;
     let pg = db.postgres();
     let (hook, mut got) = receiver(Answering::Status(200)).await;
-    let mut m = maintain(&db, &db.postgres_url(), courier(Some(hook), None)).await;
+    let mut m = maintain(&db, &db.postgres_url(), courier_of_all(Some(hook), None)).await;
     let mut ids = Vec::new();
     for url in ["wss://flood.example.net", "wss://other.example.org"] {
         let url = canonical(url).unwrap();
@@ -2027,6 +2034,50 @@ pub(in crate::maintain) fn log_lines() -> Vec<String> {
     });
     let log = String::from_utf8(LOG.take()).unwrap();
     log.lines().map(str::to_owned).collect()
+}
+
+// Property: a tick reads no URL of the registry, though the rules judge each active relay: it asks for ids. Source of
+// truth: the log, in which each read of the registry names a stored URL that the URL rules refuse, as the read of the
+// census does here.
+#[tokio::test]
+async fn a_tick_reads_no_registry() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES (1, 'h.example', 'clearnet'); \
+             INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) OVERRIDING SYSTEM VALUE \
+             SELECT n, 'no url ' || n, 1, 1, 'clearnet', state, 'unknown', now(), now(), 'import:1' \
+             FROM (VALUES (1, 'active'), (2, 'dormant')) AS r (n, state); \
+             INSERT INTO relay_status (relay, at, socket, attempts, seen_on_no_other) VALUES (1, now(), 'connected', 0, 0.3)",
+        )
+        .await
+        .unwrap();
+    let reads = || -> usize {
+        let lines = log_lines();
+        let named = lines
+            .iter()
+            .filter(|l| l.contains("that the URL rules refuse"));
+        named.count()
+    };
+    reads();
+    db.store().census_relays().await.unwrap();
+    assert_eq!(reads(), 2);
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    for n in 0..2 {
+        let now = NOW + n * 10_000;
+        let mut g = collect(now, now);
+        g.stages["collect"]["no_other"] =
+            serde_json::json!({ "since_ms": now - 30 * HOUR, "enough": true });
+        row::upsert(db.postgres(), &g).await.unwrap();
+        m.tick(at(now)).await;
+    }
+    assert_eq!(reads(), 0);
+    // The ticks did judge the relay: a tick whose rules were not evaluated reads nothing either.
+    let share = stored_row(&db, "SeenOnNoOtherHigh").await;
+    assert_eq!(share.state, alert_state::State::Firing);
+    unlock(m).await;
 }
 
 /// The `open_epoch` rows by number, and the token of the collect fence.

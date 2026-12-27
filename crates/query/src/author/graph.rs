@@ -116,6 +116,7 @@ impl Author<'_> {
             (None, _) if !self.q.ranks => RankState::NoSeeds,
             (None, _) => match self.q.unranked().await? {
                 RankSurface::OverTheMemoryBound => RankState::OverTheMemoryBound,
+                RankSurface::ComputedAnew => RankState::ComputedAnew,
                 _ => RankState::NoConvergedRun,
             },
         };
@@ -185,18 +186,7 @@ impl Author<'_> {
                 rank: key.rank,
                 score: key.score,
                 position: key.position,
-                run: AuthorRankRun {
-                    run: run.run,
-                    as_of: date(run.as_of.into()),
-                    seeds: run.seeds(),
-                    seeds_hash: hex::encode(run.seeds_hash),
-                    nodes: run.nodes,
-                    listed: run.listed,
-                    dangling: run.dangling,
-                    edges: run.edges,
-                    passes: run.passes,
-                    converged: true,
-                },
+                run: AuthorRankRun::from(run),
             };
             (rank, key.into())
         }))

@@ -13,7 +13,7 @@ use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::ops::rebuild as whole;
 use bigbrotr_store::ops::repair::{self, DayStep};
-use bigbrotr_store::ops::{Hooks, LOCATORS};
+use bigbrotr_store::ops::{Hooks, LOCATORS, view_tables};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::TempDb;
@@ -97,11 +97,12 @@ pub(crate) async fn clear_marks(db: &TempDb) {
         .unwrap();
 }
 
-// Property: a start of the engine or of the host gives the small tables of the views, `collect_span` and `session_span`,
-// the rows that they lost, from those of `sessions` and `checks`, and adds nothing to the rows that are there; a check
-// with no start since the last one does not. Each statement that fills them has the limits of a job
-// (docs/spec/flow.md#jobs-limits) and reads the sessions of one month alone, so its memory does not grow with the record.
-// Source of truth: docs/spec/data.md#collect-span and #session-span, and the rows written here.
+// Property: a start of the engine or of the host gives the small tables of the views, `collect_span`, `session_span` and
+// `check_day`, the rows that they lost, those of the last 40 days in `check_day`, from those of `sessions` and `checks`,
+// and adds nothing to the rows that are there; a check with no start since the last one does not. Each statement that
+// fills them has the limits of a job (docs/spec/flow.md#jobs-limits) and reads the sessions of one month alone, or the
+// checks of one day, so its memory does not grow with the record.
+// Source of truth: docs/spec/data.md#collect-span, #session-span and #check-day, and the rows written here.
 #[tokio::test]
 async fn the_tables_of_the_views_are_whole_after_a_restart() {
     let db = TempDb::new().await;
@@ -121,6 +122,14 @@ async fn the_tables_of_the_views_are_whole_after_a_restart() {
     run("INSERT INTO checks (type, relay, at, method) VALUES ('open', 8, 5000, 128), ('live', 9, 6000, 128), \
          ('open', 7, 9000, 1)")
     .await;
+    for days in [0, 40, 41] {
+        run(&format!(
+            "INSERT INTO checks (type, relay, at, method, status) VALUES \
+             ('read', 5, toDateTime64({}, 3, 'UTC'), 1, 'ok')",
+            noon(D - days) / 1000
+        ))
+        .await;
+    }
     let rows = async || -> Vec<(u32, i64, i64)> {
         ch.query(
             "SELECT relay, toInt64(min(first_at)), toInt64(max(last_at)) FROM collect_span \
@@ -138,6 +147,15 @@ async fn the_tables_of_the_views_are_whole_after_a_restart() {
         .await
         .unwrap()
     };
+    let days = async || -> Vec<(u32, i32, u64)> {
+        let sql = "SELECT relay, toInt32(day), length(groupUniqArrayArray(runs)) FROM check_day \
+                   WHERE relay = 5 GROUP BY relay, day ORDER BY day";
+        ch.query(sql).fetch_all().await.unwrap()
+    };
+    let kept = vec![(5, D - 40, 1), (5, D, 1)];
+    let mut all = kept.clone();
+    all.insert(0, (5, D - 41, 1));
+    assert_eq!(days().await, all);
     let whole = vec![(7, 1000, 6_000_001), (8, 5000, 5000)];
     assert_eq!(rows().await, whole);
     let covered = [(7, 50, 60), (7, 60, 70), (7, 70, 80)];
@@ -151,11 +169,14 @@ async fn the_tables_of_the_views_are_whole_after_a_restart() {
         if lost {
             run("TRUNCATE TABLE collect_span").await;
             run("TRUNCATE TABLE session_span").await;
+            run("TRUNCATE TABLE check_day").await;
         }
         repair::run(db.store(), boot, now).await.unwrap();
         assert_eq!(rows().await, found, "{boot}");
         let covered = if found.is_empty() { &[][..] } else { &covered };
         assert_eq!(spans().await, covered, "{boot}");
+        let kept = if found.is_empty() { &[][..] } else { &kept };
+        assert_eq!(days().await, kept, "{boot}");
     }
     let fills: Vec<(String, u64)> = db
         .query_log(
@@ -166,6 +187,50 @@ async fn the_tables_of_the_views_are_whole_after_a_restart() {
         .await;
     // three repairs, each of three months with one window
     assert_eq!(fills, vec![("jobs".to_owned(), 1); 9]);
+    let fills: Vec<(String, u64, u64)> = db
+        .query_log(
+            "SELECT Settings['workload'] AS w, max(written_rows), sum(written_rows) FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? AND startsWith(query, 'INSERT INTO check_day') GROUP BY w",
+            1,
+        )
+        .await;
+    // three repairs, each with the one row of the relay on two days, and no statement with both
+    assert_eq!(fills, [("jobs".to_owned(), 1, 6)]);
+}
+
+// Property: each month of `check_day` that ended over 40 days ago goes as a whole, the month with the 40th day stays with
+// all its days, a second run removes nothing, and no row of `checks` goes. Source of truth: docs/spec/data.md#check-day,
+// and the days written here: D is 2026-12-10, so the 40th day before it is 2026-10-31.
+#[tokio::test]
+async fn check_day_drops_its_old_months() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    ch.query(
+        "INSERT INTO checks (type, relay, at, method, status) SELECT 'open', 5, toDateTime64(d, 3, 'UTC'), 1, 'ok' \
+         FROM values('d String', '2026-08-31 23:59:59', '2026-09-30 12:00:00', '2026-10-01 00:00:00', \
+                     '2026-10-31 12:00:00', '2026-12-10 00:00:00')",
+    )
+    .execute()
+    .await
+    .unwrap();
+    let days = async || -> Vec<String> {
+        let sql = "SELECT toString(day) FROM check_day ORDER BY day";
+        ch.query(sql).fetch_all().await.unwrap()
+    };
+    assert_eq!(days().await.len(), 5);
+    let now = at(noon(D));
+    let trim = async || view_tables::trim_check_days(db.store(), now).await.unwrap();
+    assert_eq!(trim().await, 2);
+    let left = ["2026-10-01", "2026-10-31", "2026-12-10"];
+    assert_eq!(days().await, left);
+    assert_eq!(trim().await, 0);
+    assert_eq!(days().await, left);
+    let rows: u64 = ch
+        .query("SELECT count() FROM checks")
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(rows, 5);
 }
 
 // Property: with no stored check, a ClickHouse start older in the checkpoint than the engine's (3 s: two reads of one
@@ -811,4 +876,48 @@ async fn broken_statistics_part() {
     let sql = "SELECT concat(toString(tbl), ' ', toString(done_ins), ' ', toString(state)) FROM derived_state FINAL";
     let copied: Vec<String> = db.clickhouse().query(sql).fetch_all().await.unwrap();
     assert_eq!(copied, ["kind_day 20000 rebuilding"]);
+}
+
+// Property: a run of the ranking that lost a part, in one table or in both, loses its keys and its follows whole and is
+// named once; its row in `rank_runs` and the other run stay, and no rebuild is queued, as none makes them. The next start
+// meets the same broken parts and does nothing. Source of truth: docs/spec/data.md#unclean-stop, step 2, the rows
+// written here.
+#[tokio::test]
+async fn broken_part_of_a_run() {
+    let db = TempDb::new().await;
+    let now = at(noon(D));
+    repair::run(db.store(), "boot-a", now).await.unwrap();
+    for run in [1, 2, 3] {
+        super::backup::ranking_run(&db, run, true).await;
+        let edge = format!("INSERT INTO rank_edges VALUES ({run}, 0, 1)");
+        db.clickhouse().query(&edge).execute().await.unwrap();
+    }
+    let runs = async |table: &str| -> Vec<u32> {
+        let sql = format!("SELECT DISTINCT run FROM {table} ORDER BY run");
+        db.clickhouse().query(&sql).fetch_all().await.unwrap()
+    };
+    let check = async || {
+        start_back(&db, 3).await;
+        let check = repair::run(db.store(), "boot-a", now).await.unwrap();
+        assert_eq!(check.queued, Vec::<String>::new());
+        check.runs.into_iter().collect::<Vec<String>>()
+    };
+    // The first part by name: that of the first run that is left.
+    for (tables, lost, left) in [
+        (&["rank", "rank_edges"][..], "1", vec![2, 3]),
+        (&["rank_edges"], "2", vec![3]),
+    ] {
+        for table in tables {
+            let reason = break_a_part(&db, table).await;
+            assert!(reason.starts_with("broken"), "{table}: {reason}");
+        }
+        assert_eq!(check().await, [lost]);
+        assert_eq!(
+            [runs("rank").await, runs("rank_edges").await],
+            [left.clone(), left]
+        );
+    }
+    assert_eq!(check().await, Vec::<String>::new());
+    assert_eq!(runs("rank_runs").await, [1, 2, 3]);
+    assert_eq!(runs("rank").await, [3]);
 }

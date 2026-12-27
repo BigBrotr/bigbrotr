@@ -6,24 +6,28 @@
 //! the ids held elsewhere, which the spot check "absence of ids held elsewhere" and probe step 4 ask, and the kinds of
 //! the ids that a relay gave and a session claims absent (docs/spec/collect.md#spot-checks). Each read here is one statement, but that of the
 //! kinds, one for each 10,000 ids, with the ClickHouse user of the store: `collect` in the role. The targets of the
-//! deletion requests that a relay gave, which the spot check "deletion" asks, are in `deletion`; the denominators of a
+//! deletion requests that a relay gave, which the spot check "deletion" asks, are in `deletion`; the versions that no
+//! newer one replaced, in `versions`; the denominators of a
 //! count, for the readers of the statistics, in `denominators`; those of a count of any time now in `window`. And from
 //! `relay_day`, what each relay gave on the last closed day, for the order in which collect connects.
 
 mod deletion;
 mod denominators;
 mod history;
+mod versions;
 mod window;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::SystemTime;
 
-use bigbrotr_core::policy::RESTRICTED;
+use bigbrotr_core::policy::{RESTRICTED, Removed};
 use bigbrotr_core::session::Status;
 pub(crate) use bigbrotr_core::unix_ms;
-use bigbrotr_core::{EventId, Kind, Method, RelayId, Window};
+use bigbrotr_core::{Access, EventId, Kind, Method, RelayId, Window};
 use serde::Deserialize;
 
+use crate::ops::prune::Select;
+use crate::writer::AUTHENTICATED;
 use crate::{Error, Store, ch_error};
 
 pub use deletion::Target;
@@ -44,6 +48,9 @@ pub const HISTORY: &str =
 /// window and no clock tells it apart: a revisit that a relay refused in a live gap has its top inside the window of the
 /// recovery that follows.
 pub const REVISIT: &str = "JSONExtractBool(filter, 'revisit')";
+
+/// An audit of a month that history covered, by the note of its `filter` (docs/spec/collect.md#audit): a revisit too.
+const AUDIT: &str = "JSONExtractBool(filter, 'audit')";
 
 /// The window `[asked.1, asked.2)` of `created_at` that a closed `req` or `neg` row of `sessions` stands for: the
 /// written one; when that covers nothing, the asked one, `[since, until + 1)` of `filter`
@@ -282,14 +289,20 @@ impl Store {
     }
 
     /// Those of `ids`, each with its `created_at`, that `relay` gave this installation (`src = 0`) at `by_ms` or before,
-    /// with their kinds. One that `sightings` does not hold of the relay is not in the answer. The statement names the
-    /// seconds of the ids, so it reads the key head of those seconds alone; none for no id.
+    /// with their kinds: to a session of `access`, as an anonymous one says nothing of what only an authenticated one got.
+    /// One that `sightings` does not hold of the relay is not in the answer. The statement names the seconds of the ids, so
+    /// it reads the key head of those seconds alone; none for no id.
     pub async fn given_by(
         &self,
         relay: RelayId,
         ids: &[(u64, EventId)],
         by_ms: i64,
+        access: Access,
     ) -> Result<Vec<(u64, EventId, Kind)>, Error> {
+        let closed: &[i8] = match access {
+            Access::Anon => &AUTHENTICATED,
+            Access::Auth => &[],
+        };
         let asked: HashSet<&(u64, EventId)> = ids.iter().collect();
         let mut seconds: Vec<u64> = ids.iter().map(|(at, _)| *at).collect();
         seconds.sort_unstable();
@@ -300,12 +313,14 @@ impl Store {
                 .clickhouse()
                 .query(
                     "SELECT created_at, id, any(kind) AS held_kind FROM sightings \
-                     WHERE created_at IN ? AND relay = ? AND src = 0 GROUP BY created_at, id \
+                     WHERE created_at IN ? AND relay = ? AND src = 0 AND NOT has(?, toInt8(method)) \
+                     GROUP BY created_at, id \
                      HAVING min(first_seen) <= fromUnixTimestamp64Milli(toInt64(?)) \
                      ORDER BY created_at, id SETTINGS optimize_aggregation_in_order = 1",
                 )
                 .bind(seconds)
                 .bind(relay.0)
+                .bind(closed)
                 .bind(by_ms)
                 .fetch_all()
                 .await
@@ -377,8 +392,96 @@ impl Store {
         Ok(out)
     }
 
-    /// Per relay, its newest closed revisit that ended at or after `since`. One whose filter names no window below its
-    /// `t_to` is not in it.
+    /// The NIP-77 sessions that ended `ok` at or after `since` and compared the set of their relay down to one of
+    /// `bottoms`, the first seconds that history asks of the months, or below it: an audit or a session of history. Per
+    /// relay and bottom the start of the newest, in Unix seconds.
+    pub async fn compared_since(
+        &self,
+        since: SystemTime,
+        bottoms: &[u64],
+    ) -> Result<Vec<(RelayId, u64, u64)>, Error> {
+        let rows: Vec<(u32, u64, u32)> = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT relay, arrayJoin(arrayFilter(b -> t_from <= b AND b < t_to, CAST(? AS Array(UInt64)))) AS bottom, \
+                   toUnixTimestamp(max(started)) \
+                 FROM sessions FINAL \
+                 WHERE method = 'neg' AND status = 'ok' AND t_from < t_to \
+                   AND ended >= fromUnixTimestamp64Milli(?) AND ({AUDIT} OR NOT {REVISIT}) \
+                 GROUP BY relay, bottom"
+            ))
+            .bind(bottoms)
+            .bind(unix_ms(since))
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the last audits"))?;
+        let row = |(relay, bottom, started)| (RelayId(relay), bottom, u64::from(started));
+        Ok(rows.into_iter().map(row).collect())
+    }
+
+    /// The partitions whose events a prune took by whole months, and the partition below which one took events by their
+    /// kind, 0 for none (docs/spec/data.md#prune): history does not ask these seconds again, and a comparison of ids there
+    /// would bring back what went.
+    pub async fn pruned_partitions(&self) -> Result<(HashSet<u32>, u32), Error> {
+        let (months, below): (Vec<u32>, u32) = self
+            .clickhouse()
+            .query(
+                "SELECT groupUniqArrayArrayIf(JSONExtract(arg, 'Array(UInt32)'), what IN ('months', 'provenance', 'keep')), \
+                   maxIf(if(JSONHas(arg, 'before'), toUInt32(JSONExtractUInt(arg, 'before')), \
+                            toYYYYMM(addMonths(toDate(at, 'UTC'), 1))), what = 'kind') \
+                 FROM prune_log FINAL",
+            )
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the months that a prune took"))?;
+        Ok((months.into_iter().collect(), below))
+    }
+
+    /// The events that a `prune` by author or by id took (docs/spec/data.md#stays-removed): of a row in any state, as the
+    /// row is there before the first of them goes.
+    pub async fn removed(&self) -> Result<Removed, Error> {
+        let rows: Vec<(String, String, u32)> = self
+            .clickhouse()
+            .query(
+                "SELECT toString(what), arg, toUnixTimestamp(at) FROM prune_log FINAL \
+                 WHERE what IN ('author', 'id')",
+            )
+            .fetch_all()
+            .await
+            .map_err(ch_error("read what a prune took by name"))?;
+        let mut removed = Removed::default();
+        for (what, arg, at) in rows {
+            match Select::parse(&what, &arg) {
+                Some(Select::Author(author)) => {
+                    let last = removed.authors.entry(author).or_default();
+                    *last = u64::from(at).max(*last);
+                }
+                Some(Select::Id(id)) => _ = removed.ids.insert(id),
+                Some(Select::Kind { .. }) | None => {}
+            }
+        }
+        Ok(removed)
+    }
+
+    /// The start of the newest history session of `relay` that ended `ok` and started before the second `before`, in Unix
+    /// seconds.
+    pub async fn last_ok(&self, relay: RelayId, before: u64) -> Result<Option<u64>, Error> {
+        let started: u32 = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT toUnixTimestamp(max(started)) FROM sessions FINAL \
+                 WHERE relay = ? AND {HISTORY} AND status = 'ok' AND toUnixTimestamp(started) < ?"
+            ))
+            .bind(relay.0)
+            .bind(before)
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the last history session of a relay"))?;
+        Ok((started > 0).then_some(u64::from(started)))
+    }
+
+    /// Per relay, its newest closed revisit of the recent window that ended at or after `since`: no audit. One whose
+    /// filter names no window below its `t_to` is not in it.
     pub async fn revisits(&self, since: SystemTime) -> Result<BTreeMap<RelayId, Revisited>, Error> {
         type Raw = (u32, u8, u64, u64, u64, i64, i64);
         let rows: Vec<Raw> = self
@@ -387,7 +490,7 @@ impl Store {
                 "SELECT relay, toUInt8(status), JSONExtractUInt(filter, 'since') AS since, t_from, t_to, \
                    toUnixTimestamp64Milli(started) AS started_ms, toUnixTimestamp64Milli(ended) AS ended_ms \
                  FROM sessions FINAL \
-                 WHERE {HISTORY} AND {REVISIT} AND status != 'open' AND ended_ms >= ? \
+                 WHERE {HISTORY} AND {REVISIT} AND NOT {AUDIT} AND status != 'open' AND ended_ms >= ? \
                    AND JSONHas(filter, 'since') AND since < t_to \
                  ORDER BY relay, started_ms DESC, id DESC LIMIT 1 BY relay"
             ))

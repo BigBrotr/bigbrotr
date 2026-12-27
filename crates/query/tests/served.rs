@@ -10,8 +10,10 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::EventBody;
-use bigbrotr_core::{Digest, Sha256};
+use bigbrotr_core::sign::{Signer, Template};
+use bigbrotr_core::{Digest, Kind, Sha256};
 use bigbrotr_query::{Budget, Party, Query};
+use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication};
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A3, Ev, TWIN1, fixture, id_of};
 use common::{
@@ -233,4 +235,40 @@ async fn a_set_by_a_walk() {
         .await;
     let (_, fix) = too_broad(&e.unwrap_err());
     assert!(fix.iter().any(|f| f == "add authors"), "{fix:?}");
+}
+
+// Property: the count of a filter of the key that this installation signs with is whole where a scan of `events` is over
+// the budget and a walk with no end reads its copies. Source of truth: the events that this test writes, one in
+// `own_events` and five in the record.
+#[tokio::test]
+async fn an_own_key_by_a_walk() {
+    let db = common::database().await;
+    let own = Template {
+        created_at: T0,
+        kind: Kind(10_166),
+        tags: Vec::new(),
+        content: String::new(),
+    };
+    let own = Signer::from_secret([0x5a; 32]).unwrap().sign(own, [7; 32]);
+    let row = OwnEvent {
+        publication: Publication::Nip66,
+        pubkey: own.pubkey.0,
+        addr: "10166:".to_owned(),
+        id: own.id.0,
+        kind: 10_166,
+        created_at: T0.try_into().unwrap(),
+        event: own.to_json(),
+        send_until: None,
+    };
+    assert!(own_events::put(db.postgres(), &row, &[]).await.unwrap());
+    let key = hex::encode(own.pubkey.0);
+    let (author, at) = (format!("unhex('{key}')"), format!("{T0} + number"));
+    bodies(&db, "own", 5, ["1", &author, &at, "[]"]).await;
+    let (kind, author) = ("number % 1000", "SHA256(toString(number))");
+    bodies(&db, "far", 100_000, [kind, author, &at, "[]"]).await;
+    common::rebuild(&db, &common::ALL).await;
+    let q = query(&db).await.with_own_events(&[Publication::Nip66]);
+    let f = filter(&format!(r#"{{"authors": ["{key}"]}}"#));
+    let n = q.served_count(&f, &Party::default(), budget(60_000)).await;
+    assert_eq!(n.unwrap(), exact(6));
 }

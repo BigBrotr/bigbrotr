@@ -879,6 +879,7 @@ fn example_file_passes_with_origins() {
         ("resources.quiet_hour", "default".to_owned()),
         ("resources.arrivals", "default".to_owned()),
         ("resources.backups", "default".to_owned()),
+        ("alerts.notify", "default".to_owned()),
     ];
     let want: Vec<(String, String)> = want
         .iter()
@@ -2458,8 +2459,8 @@ fn keep_block(text: &str) -> Vec<String> {
 
 /// Property: `keep` takes "off", months, years and a size, and prints as the file writes it; days, a short form, a bare
 /// number, another word and a duration below the 3 newest months exit 2 with one error each at the line of the key, and
-/// the last names the floor. A `since` older than the duration is a warning, and one at the duration or with no history
-/// is none. Source of truth: docs/spec/config.md#keep, #time-window and #errors.
+/// the last names the floor. A `since` older than the duration is no warning, as history asks no month that `keep` does
+/// not keep. Source of truth: docs/spec/config.md#keep, #time-window and #errors.
 #[test]
 fn keep_values() {
     let file = |keep: &str, since: &str| {
@@ -2487,7 +2488,7 @@ fn keep_values() {
         let row = row(&doc, "collect.keep");
         let line = row["origin"].as_str().unwrap().rsplit_once(':').unwrap().1;
         assert_eq!((&row["value"], line), (&value.into(), "3"), "{written}");
-        assert_eq!(row["not_applied"].is_null(), written == "off", "{row}");
+        assert!(row["not_applied"].is_null(), "{row}");
         assert_eq!(doc["keep"].is_null(), written == "off");
     }
     for (written, rule, says) in [
@@ -2545,27 +2546,11 @@ fn keep_values() {
         );
     }
 
-    let old = crate::date::today().months_ago(18).month_start();
-    let before = crate::date::Date::from_days(old.days() - 1);
-    for (since, warns) in [
-        ("all".to_owned(), true),
-        ("19 months".to_owned(), true),
-        (before.to_string(), true),
-        (old.to_string(), false),
-        ("18 months".to_owned(), false),
-        ("none".to_owned(), false),
-    ] {
-        let (_, doc) = check(&file("\"18 months\"", &since), &[]);
-        let warnings = doc["warnings"].as_array().unwrap();
-        assert_eq!(warnings.len(), usize::from(warns), "{since}: {doc}");
-        if warns {
-            assert_eq!(
-                (&warnings[0]["rule"], &warnings[0]["line"]),
-                (&"since-keep".into(), &4.into())
-            );
+    for since in ["all", "19 months", "18 months", "none"] {
+        for keep in ["\"18 months\"", "\"390GB\""] {
+            let (_, doc) = check(&file(keep, since), &["--strict"]);
+            assert_eq!(doc["warnings"], serde_json::json!([]), "{since} {keep}");
         }
-        let (_, sized) = check(&file("\"390GB\"", &since), &["--strict"]);
-        assert_eq!(sized["warnings"], serde_json::json!([]), "{since}");
     }
 }
 
@@ -2776,6 +2761,7 @@ fn keep_lines() {
                 "keep        4 months → {} is the first month kept",
                 name(month(4))
             ),
+            "            history asks no month before it, whatever since says".to_owned(),
             format!("            {} goes on {day}", name(month(5))),
             "            after a rebuild relay_span, author_kind and".to_owned(),
             "            author_relay cover only the months still in the record".to_owned(),
@@ -3473,8 +3459,42 @@ fn errors_v03() {
                 "[collect]\n{relays}{res}[alerts]\nnotify_url = \"https://hooks.example.com/secret-path\"\n"
             ),
             "alert-target",
-            5,
+            6,
+            "alerts.notify_url",
+        ),
+        (
+            "alert target of another name",
+            format!(
+                "[collect]\n{relays}{res}[alerts]\nurl = \"https://hooks.example.com/secret-path\"\n"
+            ),
+            "alert-target",
+            6,
+            "alerts.url",
+        ),
+        (
+            "alert target as the name of a key",
+            format!(
+                "[collect]\n{relays}{res}[alerts]\n\"https://hooks.example.com/secret-path\" = \"all\"\n"
+            ),
+            "alert-target",
+            6,
+            "alerts.…",
+        ),
+        (
+            "alerts as a line",
+            format!("alerts = \"https://hooks.example.com/secret-path\"\n[collect]\n{relays}{res}"),
+            "alert-target",
+            1,
             "alerts",
+        ),
+        (
+            "alert target as the word of notify",
+            format!(
+                "[collect]\n{relays}{res}[alerts]\nnotify = \"https://hooks.example.com/secret-path\"\n"
+            ),
+            "type",
+            6,
+            "alerts.notify",
         ),
         (
             "own relay",

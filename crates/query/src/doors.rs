@@ -19,7 +19,8 @@ use bigbrotr_store::lookup::{
 
 use crate::cost::costed;
 use crate::filter::{MAX_LIMIT, invalid};
-use crate::stats::{collections, reach};
+use crate::kept::Rests;
+use crate::stats::{Asked, collections};
 use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
 
 /// What a client changes in every lookup that does not fit its budget.
@@ -50,10 +51,12 @@ impl Query {
     pub async fn relay(&self, url: &RelayUrl, budget: Budget) -> Result<RelayDoc, ReadError> {
         let rest = Rest::of(budget);
         let refused = |e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]);
-        let id = lookup::collected_id(self.door(rest), url, &self.collect).await;
-        let all = match self.known(id.map_err(refused)).await? {
-            Some(id) => collections(self, Some(id), rest).await?,
-            None => Collections::not_collected(),
+        let found = lookup::relay_id(self.door(rest), url, &self.collect).await;
+        let all = match self.known(found.map_err(refused)).await? {
+            Some((id, is_collected)) => {
+                Box::pin(collections(self, Asked::One(id, is_collected), rest)).await?
+            }
+            None => Collections::default(),
         };
         lookup::relay_with(self.door(rest), url, &self.collect, Wall.now_ms(), &all)
             .await
@@ -95,13 +98,8 @@ impl Query {
     ) -> Result<RelaysDoc, ReadError> {
         costed(self, budget, async {
             let limit = rows(limit)?;
-            answerable(filter)?;
             let rest = Rest::of(budget);
-            let mut all = collections(self, None, rest).await?;
-            match reach(self, rest).await? {
-                Ok(of) => all.reach = of,
-                Err(word) => all.no_reach = Some(word),
-            }
+            let all = collections(self, Asked::Every, rest).await?;
             let (door, now_ms) = (self.door(rest), Wall.now_ms());
             lookup::relays_with(door, &self.collect, filter, limit, after, now_ms, &all)
                 .await
@@ -137,11 +135,15 @@ impl Query {
         by: RelaysBy,
         budget: Budget,
     ) -> Result<RelayCountsDoc, ReadError> {
-        answerable(filter)?;
-        let door = self.door(Rest::of(budget));
-        lookup::relay_counts(door, &self.collect, filter, by, Wall.now_ms())
+        // it reads the whole registry, for every home
+        let read = async {
+            let door = self.door(Rest::of(budget));
+            lookup::relay_counts(door, &self.collect, filter, by, Wall.now_ms())
+                .await
+                .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
+        };
+        self.kept((filter, by), Rests::OnNow, budget, Box::pin(read))
             .await
-            .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
     }
 
     /// The page of the versions of the NIP-11 document of the relay of `url`, the one it gave last first (`-/nip11`,
@@ -391,22 +393,6 @@ pub(crate) fn unread(what: &str, source: clickhouse::error::Error) -> LookupErro
         at: format!("read {what}"),
         source,
     })
-}
-
-/// Refuses the filters that the relay list cannot answer (`RelayFilter::of_the_document`).
-fn answerable(filter: &RelayFilter) -> Result<(), ReadError> {
-    let fields = filter.of_the_document();
-    if fields.is_empty() {
-        return Ok(());
-    }
-    let why = "this list does not read the NIP-11 documents of the relays, so it cannot say which relay states this; \
-               the page of one relay has its document";
-    let fields = fields.into_iter();
-    Err(invalid(
-        fields
-            .map(|name| ProblemField::new(name, why.to_owned()))
-            .collect(),
-    ))
 }
 
 /// The page size of a relay list. A page of these lists holds at least one row, so its cursor always moves.

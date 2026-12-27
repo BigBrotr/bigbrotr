@@ -31,7 +31,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::testkit::{self, Chains, TempDb};
-use bigbrotr_store::writer::{Ack, ColdBytes, Lanes, SessionMethod, SessionRow};
+use bigbrotr_store::writer::{Ack, ColdBytes, Epoch, Lanes, SessionMethod, SessionRow};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::registry::Registry;
@@ -121,6 +121,18 @@ impl chain::Clock for OneStatement {
 /// `Loopback` gives `r<i>.own.test` the address `own_address(i)`, so the socket caps of one address hold no relay back when
 /// a test has many.
 const OWN_ADDRESS: &str = ".own.test";
+
+/// The `config_log` row of no file: this harness reads none.
+pub(super) fn no_file() -> ConfigStart {
+    ConfigStart {
+        at_ms: 0,
+        config_hash: [0; 32],
+        provenance: bigbrotr_core::doc::Provenance::All,
+        levels: serde_json::json!({ "default": "full" }),
+        since: 0,
+        networks: vec![Network::Clearnet],
+    }
+}
 
 /// The port of a tap before `relay`: each text frame of the role goes through `up`.
 async fn front(
@@ -258,6 +270,8 @@ struct Wiring {
     /// At most this many `wanted` keys wait in the writer (`Writer::with_wanted_limit`), and its chain runs on
     /// `OneStatement`.
     wanted_limit: Option<usize>,
+    /// The key `keep` of the file.
+    keep: Keep,
     /// The history credit from before the runner starts, in bytes (`Role::credit` changes it later).
     credit: u64,
     /// The history credit of each step of the plan, set at its read of the clock: a step reads the credit after that.
@@ -283,6 +297,8 @@ struct Wiring {
     paused: Vec<RelayUrl>,
     /// `Role::hold_chain` from before the first row.
     hold_chain: bool,
+    /// `false`: `provenance = "off"`.
+    provenance: bool,
 }
 
 /// More sockets than any test here has relays, but for the tests of the live budget.
@@ -349,6 +365,7 @@ impl Default for Wiring {
             wanted_max: None,
             wanted: WantedRows::of(u64::MAX),
             wanted_limit: None,
+            keep: Keep::default(),
             credit: CREDIT,
             credit_at: None,
             policy: KindPolicy::all(Level::Full),
@@ -361,6 +378,7 @@ impl Default for Wiring {
             runner_pg: None,
             paused: Vec::new(),
             hold_chain: false,
+            provenance: true,
         }
     }
 }
@@ -544,6 +562,7 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         | Report::Asked { session }
         | Report::Checkpoint { session, .. }
         | Report::Checked { session, .. }
+        | Report::Targets { session, .. }
         | Report::Samples { session, .. } => sessions.get(session).copied(),
         Report::Mark { .. } => None,
     }
@@ -723,7 +742,7 @@ impl Role {
             board: Board::counting(spot_checks.clone()),
             tally: crate::collect::stages::Tally::default(),
             evidence: None,
-            provenance: true,
+            provenance: wiring.provenance,
             clock: Arc::new(chain::Wall),
             cold: cold.clone(),
         };
@@ -883,6 +902,9 @@ impl Role {
                 }
             })
         };
+        let policy = super::super::admitting(&store, &wiring.policy)
+            .await
+            .unwrap();
         let writer_ids = db.writer().await;
         let ids: Arc<dyn Ids> = Arc::new(StoreIds {
             block: tokio::sync::Mutex::new(writer_ids.session_ids()),
@@ -891,10 +913,7 @@ impl Role {
             Arc::new(Loopback { down: wiring.down }),
             Guard::default(),
             Arc::clone(&ids),
-            (
-                (Limits::start(512 << 10), Arc::new(wiring.policy.clone())),
-                None,
-            ),
+            ((Limits::start(512 << 10), policy), None),
             admit::fingerprints(&map),
             (
                 None,
@@ -1070,6 +1089,7 @@ impl Role {
         let runner = Runner::new(
             Parts {
                 store: Arc::clone(&store),
+                bottom: None,
                 hub,
                 toward,
                 stage: finals,
@@ -1106,7 +1126,9 @@ impl Role {
                 ),
                 sockets: wiring.sockets,
                 since: Some(since),
-                provenance: true,
+                keep: wiring.keep,
+                logged: no_file(),
+                provenance: wiring.provenance,
                 kinds: bigbrotr_core::policy::Kinds::history(&wiring.policy).asked(),
                 every: wiring.every,
                 visit: wiring.visit,
@@ -1678,13 +1700,21 @@ async fn sightings_by_writer_as(db: &TempDb, copies: &[(&Event, RelayId)], metho
 
 /// `sightings_by_writer_as` with the instant at which each relay gave its copy, in Unix ms.
 async fn sightings_given(db: &TempDb, copies: &[(&Event, RelayId, i64)], method: Method) {
+    in_next_epoch(db, |epoch| {
+        for (e, relay, recv_ms) in copies {
+            epoch.push(admitted(e, *relay, method, *recv_ms).unwrap(), Seen::New);
+        }
+    })
+    .await;
+}
+
+/// Commits what `fill` puts in the epoch after the last one, through the writer.
+async fn in_next_epoch(db: &TempDb, fill: impl FnOnce(&mut Epoch)) {
     let mut writer = db.writer().await;
     let next = "SELECT coalesce(max(epoch), 0) + 1 FROM batch";
     let next: i64 = db.postgres().query_one(next, &[]).await.unwrap().get(0);
     let mut epoch = testkit::epoch(u64::try_from(next).unwrap());
-    for (e, relay, recv_ms) in copies {
-        epoch.push(admitted(e, *relay, method, *recv_ms).unwrap(), Seen::New);
-    }
+    fill(&mut epoch);
     let now = crate::date::now_ms();
     testkit::seal(&mut epoch, now, now);
     writer.commit(&epoch).await.unwrap();
@@ -2742,13 +2772,16 @@ async fn broad_flag_after_restart() {
 }
 
 mod asks;
+mod audit;
 mod counts;
 mod credit;
 mod endpoints;
 mod failed;
+mod keep;
 mod line;
 mod neg;
 mod page;
+mod presence;
 mod probe;
 mod refetch;
 mod relays;

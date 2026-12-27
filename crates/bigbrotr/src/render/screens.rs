@@ -722,6 +722,12 @@ const SILENT: &[(&str, &str, &str)] = &[
          /items/*/marks",
     ),
     (
+        "bigbrotr.stats.cited/1",
+        "the line names the run that counts, `rank` says over which graph and whose opinion a ranking is",
+        "/ranking/converged /ranking/dangling /ranking/edges /ranking/listed /ranking/nodes /ranking/passes \
+         /ranking/seeds /ranking/seeds_hash",
+    ),
+    (
         "bigbrotr.stats.delay/1",
         "the parser takes only the edges of the buckets, and the text has them as spans",
         "/items/*/buckets/*/from_s /items/*/buckets/*/to_s /items/*/p50_s /items/*/p95_s",
@@ -893,13 +899,29 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.relay/1",
         "the statistics of v0.4 and the removals of v0.5",
-        "/collection/events_30d /collection/days /collection/removals /collection/seen_on_no_other",
+        "/collection/events_30d /collection/days /collection/complete_to /collection/removals \
+         /collection/seen_on_no_other",
     ),
     (
         "bigbrotr.relay/1",
         "the checks of v0.5",
         "/health_days /latest/dns /latest/geo /latest/http /latest/net /latest/nip11 /latest/ssl \
          /latest/write /latest/open/cdn /tested_nips",
+    ),
+    (
+        "bigbrotr.relay/1",
+        "the facts of a choice, the reach and the first arrivals: no line of the text yet (#2670)",
+        "/access/asks /access/seen /access/stated /writes /dm_without_auth \
+         /keeps/audited_ms /keeps/horizon_s /keeps/observed_ms /keeps/declared/*/kinds/* /keeps/declared/*/time \
+         /declared_by/as_of /declared_by/authors /declared_by/events_share \
+         /reach/measured_s /reach/place /reach/places /reach/reachable_share /reach/unknown_s \
+         /collection/arrived_first/as_of /collection/arrived_first/events /collection/arrived_first/first \
+         /collection/arrived_first/month /collection/arrived_first/share",
+    ),
+    (
+        "bigbrotr.relays/1",
+        "the facts of a choice: no column of the text yet (#2670)",
+        "/items/*/access /items/*/declared_by /items/*/dm_without_auth /items/*/keeps /items/*/writes",
     ),
     (
         "bigbrotr.relay/1",
@@ -968,11 +990,6 @@ const SILENT: &[(&str, &str, &str)] = &[
         "of v0.4 and later",
         "/roles/maintain/keep /roles/maintain/migration /roles/maintain/statistics_held_by \
          /roles/maintain/text_index /roles/maintain/waits_for_space",
-    ),
-    (
-        "bigbrotr.status/1",
-        "the line `rank` says it by the run in force and by the graph over the bound",
-        "/roles/maintain/rank/state",
     ),
     (
         "bigbrotr.status/1",

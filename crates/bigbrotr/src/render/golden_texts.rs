@@ -17,7 +17,7 @@ use bigbrotr_store::ops::backup::proof::Trust;
 use bigbrotr_store::ops::doctor::{EngineState, Engines};
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::prune::{HeldDoc, ImportDoc, KindDoc, MarkedDoc, PruneDoc, PruneFormat};
-use bigbrotr_store::ops::restore::{Damaged, PlanDoc, PlanFormat};
+use bigbrotr_store::ops::restore::{Damaged, PlanDoc, PlanFormat, Room};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde_json::{Value, json};
 
@@ -1809,6 +1809,12 @@ fn restore_plan() -> PlanDoc {
         schema_postgres: 8,
         partitions: 112,
         bytes: 2_100_000_000_000,
+        room: Room {
+            free_bytes: 3_560_000_000_000,
+            rebuilt_bytes: 610_000_000_000,
+            history_guard_bytes: 240_000_000_000,
+            missing_bytes: 0,
+        },
         postgres_tables: 14,
         damaged: Vec::new(),
         engines: Engines {
@@ -1831,6 +1837,11 @@ fn damaged_plan() -> PlanDoc {
     };
     PlanDoc {
         ok: false,
+        room: Room {
+            free_bytes: 2_400_000_000_000,
+            missing_bytes: 550_000_000_000,
+            ..restore_plan().room
+        },
         damaged: vec![
             damaged("sightings", None),
             damaged("events", Some("2027-05-15T0911Z")),

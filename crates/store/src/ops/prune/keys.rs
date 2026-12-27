@@ -58,7 +58,7 @@ impl Select {
         .unwrap_or_default()
     }
 
-    pub(super) fn parse(what: &str, arg: &str) -> Option<Select> {
+    pub(crate) fn parse(what: &str, arg: &str) -> Option<Select> {
         let bytes = |text: &str| -> Option<[u8; 32]> { hex::decode(text).ok()?.try_into().ok() };
         match what {
             "kind" => {
@@ -274,6 +274,22 @@ impl Rows {
             }
         }
         Ok(left)
+    }
+
+    /// The rows that `delete` removes now, each key once.
+    pub(super) async fn count(&self, store: &Store) -> Result<u64, Error> {
+        let (table, key) = (self.table.as_str(), self.key);
+        let mut rows = 0;
+        for (_, filter) in &self.partitions {
+            rows += bulk::limited(store.clickhouse())
+                .query(&format!(
+                    "SELECT uniqExact({key}) FROM {table} WHERE {filter}"
+                ))
+                .fetch_one::<u64>()
+                .await
+                .map_err(ch_error(format!("count the rows of {table} to delete")))?;
+        }
+        Ok(rows)
     }
 
     /// Deletes the rows, one partition at a time, each under a check of its room (docs/spec/flow.md#disk): a lightweight

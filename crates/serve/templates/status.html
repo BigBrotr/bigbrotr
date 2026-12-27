@@ -75,7 +75,7 @@
 <dt>merge pool</dt><dd class="w">{% if let Some(share) = c.governor.merge_pool_share %}{{ self.share(share) }} in use{% else %}{{ self.dash() }}{% endif %}</dd>
 <dt>delayed inserts</dt><dd class="w">{% if let Some(n) = c.governor.delayed_inserts %}{{ fmt::number(n) }} in the last tick{% else %}{{ self.dash() }}{% endif %}</dd>
 <dt>ids waiting for a body</dt><dd class="w">{{ fmt::number(c.governor.wanted) }}</dd>
-<dt>time left</dt><dd class="w">{% if let Some(days) = c.history.days_left %}about {{ fmt::number(days) }} days <span class="muted">est</span>{% if let Some(end) = c.history.end %}<span class="note">set by <code>{{ fmt::visible(end) }}</code></span>{% endif %}{% else %}{{ self.dash() }}{% endif %}</dd>
+<dt>time left</dt><dd class="w">{% if let Some(days) = c.history.days_left %}about {{ fmt::number_of(days, "day") }} <span class="muted">est</span>{% if let Some(end) = c.history.end %}<span class="note">set by <code>{{ fmt::visible(end) }}</code></span>{% endif %}{% else %}{{ self.dash() }}{% endif %}</dd>
 {%- if let Some(d) = doc.disk %}
 <dt>history guard</dt><dd class="w">history stops below {{ self.size(d.history_guard_bytes) }} free<span class="note">{{ self.size(d.free_bytes) }} free now</span></dd>
 {%- endif %}</dl>
@@ -104,7 +104,7 @@
 {%- if let Some(d) = doc.disk %}
 <p class="disk-line"><span class="fig-num">{{ self.size(d.free_bytes) }}</span> <span class="muted">free of</span> {{ self.size(d.volume_bytes) }}</p>
 <dl class="facts"><dt>used</dt><dd class="w">{{ self.size(d.used_bytes) }}<span class="note">by ClickHouse</span></dd>
-<dt>days to the history guard</dt><dd class="w">{% if let Some(days) = d.days_to_history_guard %}about {{ fmt::number(days) }} days <span class="muted">est</span><span class="note">at the growth of the last week</span>{% else %}{{ self.dash() }}{% endif %}</dd></dl>
+<dt>days to the history guard</dt><dd class="w">{% if let Some(days) = d.days_to_history_guard %}about {{ fmt::number_of(days, "day") }} <span class="muted">est</span><span class="note">at the growth of the last week</span>{% else %}{{ self.dash() }}{% endif %}</dd></dl>
 <table class="tbl own rows mid dense"><thead><tr><th>Guard</th><th class="num">Stops below, free</th><th>What stops</th></tr></thead><tbody>
 {%- for (guard, bytes, stops) in self.guards(d) -%}
 <tr><td class="lead">{{ guard }}</td><td class="num r">{{ self.size(bytes) }}</td><td class="w br" data-k="what stops"><span class="say">{{ stops }}</span></td></tr>
@@ -158,7 +158,7 @@ run {{ fmt::number(run.run) }} of <span class="d nowrap">{{ run.as_of }}</span>&
 {%- else -%}
 no run yet
 {%- endif -%}
-<span class="note">{% if let Some(run) = rank.in_force %}run {{ fmt::number(run) }} in force{% else %}no run in force{% endif %}</span></dd>
+<span class="note">{% if let Some(run) = rank.in_force %}run {{ fmt::number(run) }} in force{% else if rank.state == RankSurface::ComputedAnew %}its keys are gone, it is computed anew&nbsp;· {% if let Some(due) = rank.due_ms %}due since {{ self.at(due) }}{% else %}back some minutes after the statistics are complete{% endif %}{% else %}no run in force{% endif %}</span></dd>
 {%- endif -%}
 </dl>
 {% endcall %}

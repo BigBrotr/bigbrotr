@@ -33,19 +33,22 @@ async fn no_chart_reads_raw_events() {
     let author = moved.header("location").unwrap().to_owned();
     let document = format!("/v1/authors/{AUTHOR}");
     let latest = format!("/v1/events?authors={AUTHOR}&limit=10");
+    // Four statements of a relay document, and three of the list, are the facts of a choice (docs/spec/api.md#relay-facts):
+    // the authors that name the relay, its horizon, its direct messages without AUTH and its first arrivals. They read
+    // `retention` and tables of the statistics.
     let doors = [
-        ("/", 18),
+        ("/", 17),
         ("/coverage", 13),
-        ("/map", 4),
-        ("/relays?view=collection", 10),
-        ("/relays?view=directory", 10),
-        ("/relays/wss/r1.example", 28),
-        ("/relays/wss/r1.example?view=checks", 16),
-        ("/relays/wss/r1.example?view=collection", 40),
-        ("/relays/wss/r1.example?view=sessions", 17),
-        ("/relays/wss/r1.example?view=docs", 17),
+        ("/map", 3),
+        ("/relays?view=collection", 11),
+        ("/relays?view=directory", 11),
+        ("/relays/wss/r1.example", 31),
+        ("/relays/wss/r1.example?view=checks", 19),
+        ("/relays/wss/r1.example?view=collection", 43),
+        ("/relays/wss/r1.example?view=sessions", 20),
+        ("/relays/wss/r1.example?view=docs", 20),
         ("/relays/compare", 0),
-        ("/relays/compare?r=wss://r1.example&r=wss://r2.example", 64),
+        ("/relays/compare?r=wss://r1.example&r=wss://r2.example", 70),
         ("/status", 1),
         ("/status?last=month", 1),
         ("/status?last=all", 1),

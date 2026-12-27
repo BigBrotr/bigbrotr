@@ -20,7 +20,11 @@ use crate::rig::{D, DAY, Rig, T, after, hex32};
 
 /// The first second after the insert day `D`.
 const CUT: u64 = T + DAY;
-const RELAYS: [&str; 2] = ["wss://one.example", "wss://two.example"];
+/// The path of the second one is a credential.
+const RELAYS: [&str; 2] = [
+    "wss://one.example",
+    "wss://two.example/3f9a7c1e5b2d4860a1c3e5f7092b4d6e",
+];
 /// `rank_runs.first_ca` of a key with no stored event.
 const NONE: u64 = u64::MAX;
 
@@ -91,12 +95,14 @@ async fn try_sign(
     rig.beside_collect(sign).await
 }
 
-/// The own events of `key` by address, with their events: each one is signed by it and belongs to the publication.
+/// The own events of `key` by address, with their events: each one is signed by it, belongs to the publication and says
+/// nothing of a secret path.
 async fn events(rig: &Rig, key: [u8; 32]) -> BTreeMap<String, (OwnEvent, Event)> {
     let stored = own_events::of_key(rig.db.postgres(), &key).await.unwrap();
     let events = stored.into_iter().map(|own| {
         let event = parse(&own.event).unwrap().event;
         verify::signature(&event.id, &event.pubkey, &event.sig).unwrap();
+        assert!(!String::from_utf8_lossy(&own.event).contains("3f9a7c1e"));
         assert_eq!(
             (own.publication, own.pubkey, own.id),
             (Publication::Nip85, event.pubkey.0, event.id.0)
@@ -129,6 +135,27 @@ fn value<'a>(event: &'a Event, name: &str) -> Option<&'a str> {
 fn keys(ranks: &[(u8, u8)]) -> Vec<Key> {
     let key = |&(key, rank): &(u8, u8)| (hex32(key, 1), rank, 10, 1_600_000_000);
     ranks.iter().map(key).collect()
+}
+
+// Property: while the keys of the newest run are gone, the run before it is in force and is not signed over it: each event
+// keeps its bytes. The run that replaces the lost one is signed. Source of truth: docs/spec/nip85.md#signing, the runs
+// written here.
+#[tokio::test]
+async fn no_older_run_is_signed() {
+    let rig = Rig::new().await;
+    let view = view(&[1, 2], 9, &RELAYS);
+    let me = service(&view);
+    write(&rig, &view, 1, D, &keys(&[(0xa0, 100), (0x0b, 50)])).await;
+    assert_eq!(sign(&rig, &view, D).await.unwrap().run, 1);
+    let newer = keys(&[(0xa0, 90), (0xc0, 60)]);
+    write(&rig, &view, 2, D + 1, &newer).await;
+    assert_eq!(sign(&rig, &view, D + 1).await.unwrap().run, 2);
+    let signed = events(&rig, me).await;
+    rig.ch("ALTER TABLE rank DROP PARTITION 2").await;
+    assert_eq!(sign(&rig, &view, D + 1).await, None);
+    assert_eq!(events(&rig, me).await, signed);
+    write(&rig, &view, 3, D + 2, &newer).await;
+    assert_eq!(sign(&rig, &view, D + 2).await.unwrap().run, 3);
 }
 
 // nip85::changed_only, nip85::leave_floor_deletes. Property: the first run of a view signs every key of its floor set
@@ -344,7 +371,7 @@ async fn a_signing_holds_its_turn() {
     assert!(is_free().await, "a signing that is done keeps the turn");
 }
 
-/// A relay that keeps NIP-62: it drops each event of a key up to the date of a kind 62 that names it and takes no such
+/// A relay that keeps NIP-62: it drops each event of a key up to the date of a kind 62 for every relay and takes no such
 /// one again, and it keeps the latest event of an address, of two with one date the one with the lower id.
 #[derive(Default)]
 struct Relay {
@@ -353,7 +380,7 @@ struct Relay {
 }
 
 impl Relay {
-    fn take(&mut self, url: &str, own: &OwnEvent, event: &Event) {
+    fn take(&mut self, own: &OwnEvent, event: &Event) {
         let key = event.pubkey;
         if self
             .vanished
@@ -363,7 +390,7 @@ impl Relay {
             return;
         }
         if event.kind.0 == 62 {
-            assert_eq!(value(event, "relay"), Some(url));
+            assert_eq!(value(event, "relay"), Some("ALL_RELAYS"));
             self.vanished.insert(key, event.created_at);
             self.held
                 .retain(|(of, _), held| *of != key || held.created_at > event.created_at);
@@ -391,7 +418,7 @@ async fn deliver(rig: &Rig, url: &str, relay: &mut Relay, now: SystemTime) {
         let sql = "SELECT addr FROM own_events WHERE id = $1";
         let addr: String = pg.query_one(sql, &[&&send.id[..]]).await.unwrap().get(0);
         let own = OwnEvent::of(Publication::Nip85, &event, addr, None);
-        relay.take(url, &own, &event);
+        relay.take(&own, &event);
         let sent = own_events::Try::Sent(now);
         assert!(
             own_events::tried(pg, &send.id, url, "true", sent)
@@ -402,7 +429,7 @@ async fn deliver(rig: &Rig, url: &str, relay: &mut Relay, now: SystemTime) {
 }
 
 // nip85::view_end_is_said, nip85::kind0_and_new_view. Property: other seeds give another service key, whose first run
-// signs its whole floor set; the old key then has one kind 62 for each relay, sent to it alone, and a last kind 0 one
+// signs its whole floor set; the old key then has one kind 62 for every relay, which names none, and a last kind 0 one
 // second later that names the new key; both go when each relay took them, or after 7 days when one never answers; a view
 // that comes back at the cut at which it ended has every assertion on a relay that keeps NIP-62, also when it ends and
 // comes back again there. With no relay the last kind 0 stays 7 days; with another secret, which cannot sign for the
@@ -423,13 +450,14 @@ async fn view_end_is_said() {
     assert_eq!((signed.assertions, signed.ended), (2, 1));
     assert_eq!(events(&rig, new).await.len(), 3);
     let last = events(&rig, old).await;
-    let [one_at, two_at] = RELAYS.map(|r| format!("62:{r}"));
-    assert_eq!(last.keys().collect::<Vec<_>>(), ["0:", &one_at, &two_at]);
+    assert_eq!(last.keys().collect::<Vec<_>>(), ["0:", "62:"]);
     let to = |addr: &str, relay: &str| (addr.to_owned(), relay.to_owned());
     let [r1, r2] = RELAYS;
-    let expected = [to("0:", r1), to("0:", r2), to(&one_at, r1), to(&two_at, r2)];
+    let expected = [to("0:", r1), to("0:", r2), to("62:", r1), to("62:", r2)];
     assert_eq!(sends(&rig, old).await, expected);
-    assert_eq!(last[&one_at].1.created_at, CUT + DAY);
+    let vanish = &last["62:"].1;
+    assert_eq!(vanish.created_at, CUT + DAY);
+    assert_eq!(vanish.tags, [["relay", "ALL_RELAYS"]]);
     let word = &last["0:"].1;
     assert_eq!(word.created_at, CUT + DAY + 1);
     let said: serde_json::Value = serde_json::from_str(&word.content).unwrap();
@@ -455,11 +483,8 @@ async fn view_end_is_said() {
     };
     let now = after(D + 1);
     deliver(&rig, r1, &mut a, now).await;
-    assert_eq!(forget(now).await, 1);
-    assert_eq!(
-        events(&rig, old).await.keys().collect::<Vec<_>>(),
-        ["0:", &two_at]
-    );
+    assert_eq!(forget(now).await, 0);
+    assert_eq!(events(&rig, old).await, last);
     assert_eq!(a.held.keys().filter(|(key, _)| key.0 == old).count(), 1);
 
     // The seeds change back, twice, at the same cut.

@@ -29,7 +29,7 @@ use std::net::IpAddr;
 use std::ops::{Deref, RangeInclusive};
 use std::path::Path;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::doc::SetupGap;
 use bigbrotr_core::pace::OwnHosts;
@@ -38,7 +38,7 @@ use bigbrotr_core::time::quantity;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_core::{Level, PubKey};
 use bigbrotr_jobs::io::in_cli_service;
-use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
+use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST, Stays};
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::status::Limits;
@@ -76,11 +76,11 @@ use filters::Filters;
 pub(crate) use identity::{IDENTITY_NPUB, Identity, alone, needs, source};
 pub(crate) use keys::INSTALLED;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
-pub(crate) use loaded::{loaded, why};
+pub(crate) use loaded::{loaded, shown, why};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{
-    BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, start,
+    BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, shown_file, start,
 };
 use seeds::Seeds;
 pub(crate) use size::GB;
@@ -151,6 +151,26 @@ pub(crate) struct Config {
     pub(crate) arrivals: u32,
     /// `backups`: the days that a backup is kept at the target.
     pub(crate) backups: u32,
+    pub(crate) notify: Notify,
+}
+
+/// Which alerts are messages to `notify_url` (docs/spec/config.md#alerts).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Notify {
+    /// Those on which a person must act (`alerts::Rule::sends`).
+    #[default]
+    Action,
+    /// Every alert and every warning.
+    All,
+}
+
+impl Notify {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Notify::Action => "action",
+            Notify::All => "all",
+        }
+    }
 }
 
 impl Default for Config {
@@ -184,6 +204,7 @@ impl Default for Config {
             quiet_hour: QuietHour::default(),
             arrivals: ARRIVALS,
             backups: KEEP_DAYS,
+            notify: Notify::default(),
         }
     }
 }
@@ -203,6 +224,20 @@ impl Config {
         match tor {
             Some(proxy) => guard.with_tor(proxy),
             None => guard,
+        }
+    }
+
+    /// What history asks: from `since`, and nothing below the first month that a duration in `keep` keeps
+    /// (docs/spec/collect.md#history-asks). The months that `keep` removed are in the record alone.
+    pub(crate) fn asks(&self, today: Date) -> Window {
+        let window = self.since.resolve(today);
+        let Some(since) = window.first_s() else {
+            return window;
+        };
+        let now = Duration::from_secs(Window::From(today).first_s().unwrap_or(0));
+        match (self.keep).bottom(since, Stays::by_calendar(UNIX_EPOCH + now)) {
+            0 => Window::All,
+            s => i64::try_from(s / 86_400).map_or(window, |day| Window::From(Date::from_days(day))),
         }
     }
 
@@ -281,6 +316,17 @@ pub(crate) enum Window {
     From(Date),
 }
 
+impl Window {
+    /// The oldest `created_at` that history asks for; `None`: it asks nothing.
+    pub(crate) fn first_s(self) -> Option<u64> {
+        match self {
+            Window::All => Some(0),
+            Window::LiveOnly => None,
+            Window::From(d) => Some(u64::try_from(d.days()).unwrap_or(0) * 86_400),
+        }
+    }
+}
+
 impl fmt::Display for Window {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -344,6 +390,8 @@ pub(crate) struct FromKeys {
     pub(crate) collect_gap: Duration,
     pub(crate) census_gap: Duration,
     pub(crate) since: Window,
+    /// `Config::asks`.
+    pub(crate) asks: Window,
     pub(crate) filters: Filters,
 }
 
@@ -392,6 +440,7 @@ impl FromKeys {
             collect_gap: derived::collect_gap(config.new_connections_per_second),
             census_gap: derived::census_gap(config.new_connections_per_second),
             since: config.since.resolve(today),
+            asks: config.asks(today),
             filters: Filters::of(&config.kinds),
         }
     }
@@ -500,7 +549,7 @@ pub(crate) struct Finding {
     /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `seeds`, `collect-share`,
     /// `duplicate-relay`, `out-of-live`, `history-pool`, `registry-relays`, `transfer`, `provenance`, `skip-refetch`, `deletions`, `identity-name`,
     /// `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`, `bind-folder`, `generated-files`,
-    /// `relay-state`, `machine-memory`, `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`,
+    /// `relay-state`, `machine-memory`, `keep-floor`, `keep-size`, `secret-key`, `contact`, `nip05`,
     /// `directory`, `geohash`, `geo-places`, `network`, `publish-relays`, `key-file`, `key-separation`, `vantage`,
     /// `rank-seeds`, `service-key`, `not-own-relay`, `access`, `origin`, `proxy-address`, `surface`,
     /// `relay-url`, `own-host`.
@@ -764,6 +813,8 @@ const PAGE_MOST: usize = 10_000;
 const CORES_MAX: u64 = 1024;
 /// Alert targets are credentials: secret files, never keys (docs/spec/deploy.md#monitoring).
 const ALERT_KEYS: &[&str] = &["notify_url", "heartbeat_url"];
+/// The table of the one key on alerts, where a person can also look for the place of a target.
+const ALERTS: &str = "alerts";
 
 type Table<'i> = DeTable<'i>;
 type Item<'i> = Spanned<DeValue<'i>>;
@@ -864,7 +915,7 @@ impl File {
         self.outward(config);
         self.ranking(config);
         self.memory_parts(config);
-        if let Some(Service::Migrate | Service::Maintain) = self.service {
+        if let Some(Service::Migrate | Service::Maintain | Service::Serve) = self.service {
             return None;
         }
         let seeds = seeds.unwrap_or_else(|| match config.relays {
@@ -881,10 +932,7 @@ impl File {
                 Some(derived)
             }
             Err(why) => {
-                // `config env` has read the list for the roles that need it; serve shows no plan of collect without one.
-                if self.service != Some(Service::Serve) {
-                    self.no_seeds(why);
-                }
+                self.no_seeds(why);
                 None
             }
         }
@@ -1031,7 +1079,8 @@ impl File {
         let tables = keys::tables();
         for (key, item) in root.iter() {
             match key.get_ref().as_ref() {
-                "alerts" => {} // alert_targets reported it
+                // alert_targets reported it
+                ALERTS if !matches!(item.get_ref(), DeValue::Table(_)) => {}
                 name if tables.contains(&name) && !name.contains('.') => {
                     if let Some(table) = self.table(name, item) {
                         self.keys(name, table, &mut config);
@@ -1104,7 +1153,7 @@ impl File {
 
     /// A key or, with `table` empty, a table that this build does not read.
     fn other_key(&mut self, table: &str, name: &str, at: usize, candidates: &[&str]) {
-        if ALERT_KEYS.contains(&name) {
+        if ALERT_KEYS.contains(&name) || table == ALERTS {
             return; // alert_targets reported it
         }
         match table {
@@ -1144,21 +1193,39 @@ impl File {
         self.unread(name, key, at, "unknown-key", message);
     }
 
-    /// An `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table: the message names the secret file
-    /// and never prints the value.
+    /// A key `notify_url` or `heartbeat_url` in any table, and in `[alerts]` everything but its one key: the message
+    /// names the secret file and never prints the value.
     fn alert_targets(&mut self, table: &Table<'_>, path: &str) {
         for (key, item) in table.iter() {
             let name = key.get_ref().as_ref();
             let at = key.span().start;
-            if path.is_empty() && name == "alerts" {
+            let is_alerts = path.is_empty() && name == ALERTS;
+            let is_other =
+                path.strip_suffix('.') == Some(ALERTS) && keys::find(ALERTS, name).is_none();
+            // A name in quotes can be the URL itself.
+            let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+            let is_shown = !is_other || name.bytes().all(is_word);
+            let name = if is_shown { name } else { "…" };
+            if is_alerts && !matches!(item.get_ref(), DeValue::Table(_)) {
                 self.unread(
-                    "[alerts]".to_owned(),
-                    "alerts",
+                    ALERTS.to_owned(),
+                    ALERTS,
                     at,
                     "alert-target",
-                    "[alerts] holds alert targets, which are credentials and never go in this file; remove the \
-                     table and write each URL into its secret file, notify_url or heartbeat_url"
+                    "alerts is a table with one key, notify = \"action\" or \"all\"; remove the line, and write the \
+                     URL of an alert target into its secret file, notify_url or heartbeat_url"
                         .into(),
+                );
+            } else if is_other && !ALERT_KEYS.contains(&name) {
+                self.unread(
+                    format!("[{ALERTS}] {name}"),
+                    &format!("{path}{name}"),
+                    at,
+                    "alert-target",
+                    format!(
+                        "[{ALERTS}] has one key, notify, and `{name}` is another; remove the line, and write the URL of \
+                         an alert target into its secret file, notify_url or heartbeat_url"
+                    ),
                 );
             } else if ALERT_KEYS.contains(&name) {
                 let message = format!(
@@ -1774,6 +1841,27 @@ impl File {
             }
         }
         (hosts.len() == list.len()).then(|| OwnHosts::new(hosts))
+    }
+
+    /// The value of another word is not shown: it can be the URL of a target.
+    fn notify(&mut self, item: &Item<'_>) -> Option<Notify> {
+        let word = match item.get_ref() {
+            DeValue::String(word) => word.as_ref(),
+            _ => "",
+        };
+        let notify = [Notify::Action, Notify::All];
+        let notify = notify.into_iter().find(|n| n.word() == word);
+        if notify.is_none() {
+            let message = "notify in [alerts]: write \"action\" (the alerts on which a person must act) or \"all\" \
+                           (every alert); the URL of the target goes into the secret file notify_url";
+            self.error_at(
+                "alerts.notify",
+                item.span().start,
+                "type",
+                message.to_owned(),
+            );
+        }
+        notify
     }
 
     fn quiet_hour(&mut self, item: &Item<'_>) -> Option<QuietHour> {

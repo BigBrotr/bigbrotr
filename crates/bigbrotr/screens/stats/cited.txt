@@ -5,10 +5,14 @@ this installation on that day. An author is a key, and one person can hold many.
 
 AUTHORS  REPLIES  QUOTES  REACTIONS  REPOSTS  ZAPS  KIND  EVENT
     412       96      14        301       58     3     1  c25bcd77…ea93
-  npub1wj6…emf6: gm. backfill of 2023 done on my box
+  371 ranked · npub1wj6…emf6: gm. backfill of 2023 done on my box
     288        0       2        284        9     1     —  5c83da77…6f36
-  not in this record
+  31 ranked · not in this record
 
+only the events of this record: --only stored
+
+ranked     the authors that run 411 of the ranking, of insert day 2026-12-08,
+           puts closer to its seeds than a key picked at random
 complete   to insert day 2026-12-09
 cite
 observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·

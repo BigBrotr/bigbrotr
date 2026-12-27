@@ -17,7 +17,7 @@ use bigbrotr_query::config::{
 };
 use bigbrotr_query::meta::About;
 use bigbrotr_query::status::{self, ScreenLine};
-use bigbrotr_query::{Budget, Collect, Frame, Installation, Query, Relays};
+use bigbrotr_query::{Budget, Collect, Frame, Installation, Query, Relays, Shown};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Limits, Pages, Routes, Trust};
 use bigbrotr_serve::tokens;
@@ -132,15 +132,21 @@ pub(crate) async fn query_over(db: &TempDb, store: Store) -> Query {
 
 /// `query_over` of an installation with these levels of the kinds. It collects while one of them is kept.
 pub(crate) async fn query_storing(db: &TempDb, store: Store, kinds: KindPolicy) -> Query {
+    query_of(db, store, kinds, Source::default()).await
+}
+
+/// `query_storing` of the installation `source`.
+pub(crate) async fn query_of(
+    db: &TempDb,
+    store: Store,
+    kinds: KindPolicy,
+    source: Source,
+) -> Query {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let collect = Collect {
         runs: kinds != KindPolicy::all(Level::Skip),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
-    };
-    let source = Source {
-        name: None,
-        npub: None,
     };
     Query::new(store, coordination, collect, kinds, source)
         .await
@@ -154,6 +160,18 @@ pub(crate) async fn installation(url: &str) -> Installation {
 
 /// `installation` with the `identity.name` `name`.
 pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
+    let coordination = Coordination::connect(url).await.unwrap();
+    let frame = Frame {
+        name: name.map(str::to_owned),
+        config_hash: CONFIG_HASH.to_owned(),
+        user_agent: AGENT.to_owned(),
+        screen,
+    };
+    Installation::new(coordination, shown(), about(), frame)
+}
+
+/// What the file of the installation gives the documents.
+pub(crate) fn shown() -> Shown {
     let limits = status::Limits {
         bandwidth: None,
         live_pool: 16_000_000,
@@ -169,14 +187,8 @@ pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
         disk: || None,
         relays: Relays::Discovered,
     };
-    let coordination = Coordination::connect(url).await.unwrap();
-    let frame = Frame {
-        name: name.map(str::to_owned),
-        config_hash: CONFIG_HASH.to_owned(),
-        user_agent: AGENT.to_owned(),
-        screen,
-    };
-    Installation::new(coordination, limits, loaded(), about(), frame)
+    let loaded = loaded();
+    Shown { limits, loaded }
 }
 
 /// What relays read of the installation of `about`.

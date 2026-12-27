@@ -8,7 +8,7 @@ use bigbrotr_core::doc::{
     RelaysDoc,
 };
 use bigbrotr_core::{relay_state, shell_word};
-use bigbrotr_query::{RelayFilter, Requires, Sort, missing};
+use bigbrotr_query::{RelayFilter, Sort, missing};
 use serde::Deserialize;
 
 use super::address::Address;
@@ -69,27 +69,6 @@ impl View {
     }
 }
 
-/// Whether the list answers a filter on `name`: one that asks for the NIP-11 document of each relay is refused while the
-/// list does not read it, and no link leads to a refusal.
-fn is_answered(name: &str, value: &str) -> bool {
-    let filter = match name {
-        "nip" => RelayFilter {
-            nip: value.parse().ok(),
-            ..RelayFilter::default()
-        },
-        "software" => RelayFilter {
-            software: Some(value.to_owned()),
-            ..RelayFilter::default()
-        },
-        "requires" => RelayFilter {
-            requires: (value == "payment").then_some(Requires::Payment),
-            ..RelayFilter::default()
-        },
-        _ => return true,
-    };
-    filter.of_the_document().is_empty()
-}
-
 pub(super) async fn relays(
     visit: Visit,
     RawQuery(query): RawQuery,
@@ -97,8 +76,10 @@ pub(super) async fn relays(
 ) -> Result<Html, Problem> {
     let view: Option<View> = p.one("view", params::word);
     let mut filter = matching(&mut p);
-    // the form of a part of a host sends its field also when it is empty
-    filter.q = filter.q.filter(|q| !q.is_empty());
+    // the form of a part of a host sends its field also when it is empty, and a keyboard adds a space: the address, which
+    // the documents of the page are written from, has neither
+    let q = filter.q.map(|q| q.trim().to_owned());
+    filter.q = q.filter(|q| !q.is_empty());
     let sort: Option<Sort> = p.one("sort", params::word);
     let asked = p.page();
     p.done()?;
@@ -172,6 +153,7 @@ impl Asked {
             Sort::OpenP50Ms => "open_p50_ms",
             Sort::LastCheckMs => "last_check_ms",
             Sort::ReachableShare => "reachable_share",
+            Sort::UnexplainedShare => "unexplained_share",
         }
     }
 
@@ -197,7 +179,8 @@ impl Asked {
             format!("--scope {}", self.scope()),
         ];
         for name in [
-            "state", "health", "network", "nip", "software", "requires", "country", "q",
+            "state", "health", "socket", "network", "nip", "software", "requires", "writes",
+            "country", "q",
         ] {
             let given: Vec<&str> = self.address.values(name).collect();
             if !given.is_empty() {
@@ -572,6 +555,8 @@ struct ListPage {
     head: &'static str,
     order: &'static str,
     matching: u64,
+    /// This page of the list as a file.
+    csv: Option<String>,
     columns: Vec<Column>,
     unsaid: Vec<(&'static str, Vec<&'static str>)>,
     rows: Vec<Row>,
@@ -594,7 +579,11 @@ impl ListPage {
             ..
         } = columns(&doc.items, asked, now_ms);
         let own = |with: &[(&str, &str)]| asked.address.to(PATH, &["cursor"], with);
-        let json = asked.json();
+        let source = Source {
+            sql: sql(asked),
+            ..Source::new(&["bb.relay", "bigbrotr.relays/1"], doc.as_of_ms)
+                .of_list(context.json(asked.json()))
+        };
         let size = |rows: &u16| Size {
             rows: *rows,
             href: own(&[("limit", &rows.to_string())]),
@@ -629,8 +618,10 @@ impl ListPage {
                 Sort::OpenP50Ms => "open time, the shortest first",
                 Sort::LastCheckMs => "last check",
                 Sort::ReachableShare => "reachable, 30 d",
+                Sort::UnexplainedShare => "removed with no cause, last month",
             },
             matching: doc.matching,
+            csv: source.csv.clone(),
             rows: doc.items.iter().map(|item| row(context, item)).collect(),
             compare: is_directory.then_some(super::compare::PATH),
             whole: PATH.to_owned(),
@@ -641,11 +632,7 @@ impl ListPage {
                 as_of_ms: Some(doc.as_of_ms),
                 place: Some(Place::Relays),
                 method: columns.iter().map(|c| fmt::said(c.method)).collect(),
-                sources: vec![Source {
-                    json: context.json(json),
-                    sql: sql(asked),
-                    ..Source::new(&["bb.relay", "bigbrotr.relays/1"], doc.as_of_ms)
-                }],
+                sources: vec![source],
                 // the command has no filter on one relay
                 cli: asked.filter.url.is_none().then(|| asked.cli()),
                 share: Some(Share {
@@ -808,24 +795,21 @@ fn notices(asked: &Asked) -> Vec<Html> {
     notices.into_iter().map(notice).collect()
 }
 
-/// The ready filters that the list answers, each in the view of the page.
+/// The ready filters, each in the view of the page.
 fn presets(asked: &Asked) -> Vec<(&'static str, String)> {
     let view = asked.address.values("view");
     let view = Address(view.map(|v| ("view".to_owned(), v.to_owned())).collect());
-    let answered = PRESETS
+    PRESETS
         .iter()
-        .filter(|(_, name, value)| is_answered(name, value));
-    let link = |(words, name, value): &(&'static str, &str, &str)| {
-        (*words, view.to(PATH, &[], &[(name, value)]))
-    };
-    answered.map(link).collect()
+        .map(|(words, name, value)| (*words, view.to(PATH, &[], &[(name, value)])))
+        .collect()
 }
 
 /// The view, the scope and the filters of the request, for a phone, where the filters stand after the list.
 fn in_force(asked: &Asked) -> String {
     let mut words = vec![asked.view.word().to_owned(), asked.scope().to_owned()];
     for name in [
-        "network", "health", "state", "requires", "software", "nip", "country", "q",
+        "network", "health", "state", "requires", "writes", "software", "nip", "country", "q",
     ] {
         let given = asked.address.values(name).map(fmt::visible);
         words.extend(
@@ -864,21 +848,12 @@ fn filters(asked: &Asked, doc: &RelaysDoc) -> Html {
     if asked.filter.scope == RelayScope::Known || asked.address.has("state") {
         f.several("state", &STATES);
     }
-    let answered = |name: &'static str| move |value: &&str| is_answered(name, value);
-    let requires: Vec<&str> = ["auth", "payment"]
-        .into_iter()
-        .filter(answered("requires"))
-        .collect();
-    f.one("requires", &requires);
-    let software: Vec<&str> = SOFTWARE.into_iter().filter(answered("software")).collect();
-    if !software.is_empty() {
-        f.one("software", &software);
+    f.one("requires", &["auth", "payment"]);
+    f.one("software", &SOFTWARE);
+    f.named("NIP", "nip", &NIPS);
+    if !asked.filter.writes.is_empty() {
+        f.named("writes", "writes", &[]);
     }
-    let nips: Vec<(&str, &str)> = NIPS
-        .into_iter()
-        .filter(|(nip, _)| is_answered("nip", nip))
-        .collect();
-    f.named("NIP", "nip", &nips);
     for country in &asked.filter.country {
         f.only("country", country, country);
     }
@@ -915,17 +890,19 @@ fn sql(asked: &Asked) -> Option<String> {
         nip,
         software,
         requires,
+        writes,
         country,
         url,
         q,
     } = &asked.filter;
     // the view has the word of the last judged round, also of a relay that refuses or whose check is too old
-    let has_other = !(health.is_empty() && socket.is_empty() && country.is_empty())
-        || nip.is_some()
-        || software.is_some()
-        || requires.is_some()
-        || url.is_some()
-        || q.is_some();
+    let has_other =
+        !(health.is_empty() && socket.is_empty() && writes.is_empty() && country.is_empty())
+            || nip.is_some()
+            || software.is_some()
+            || requires.is_some()
+            || url.is_some()
+            || q.is_some();
     let collected = *scope == RelayScope::Collected;
     // the view has no word on `[collect] relays`, and none on a role that is off
     let is_registry = asked.here.scope == CollectionOf::Registry;
@@ -952,7 +929,7 @@ fn sql(asked: &Asked) -> Option<String> {
         }
     }
     Some(format!(
-        "SELECT url, network, state, state_reason\nFROM bb.relay\nWHERE {}\nORDER BY url",
+        "SELECT url, network, state, state_reason\n-- the census copies the states once a round: a later change is not here yet\nFROM bb.relay\nWHERE {}\nORDER BY url",
         conditions.join(" AND ")
     ))
 }

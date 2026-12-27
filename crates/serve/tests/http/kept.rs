@@ -1,0 +1,224 @@
+//! The answers that serve gives a second time (docs/spec/api.md#kept), over a socket.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bigbrotr_serve::http::{self, App, Pages};
+use bigbrotr_store::testkit::TempDb;
+use serde_json::{Value, json};
+
+use crate::api::answer;
+use crate::common::{HOUR, access, app, installation, query, start};
+use crate::recorded::{D, id, world};
+
+/// A serve that keeps answers, and looks at the state of the tables for each question.
+async fn keeping(db: &TempDb) -> SocketAddr {
+    let reader = db.reader().await;
+    let core = async || {
+        let core = Box::pin(query(db, &reader)).await;
+        core.keeping(Duration::ZERO)
+    };
+    let installation = installation(&db.postgres_url()).await;
+    let app = App::public(access(), core().await, core().await, installation);
+    start(Arc::new(app.limited(HOUR)), http::api(), Pages::default()).await
+}
+
+/// The document of `target`, without what its read cost and the time of its data.
+async fn document(addr: SocketAddr, target: &str) -> Value {
+    let answer = answer(addr, target).await;
+    assert_eq!(answer.status, 200, "{target}: {}", answer.text());
+    let mut doc: Value = serde_json::from_str(answer.text()).unwrap();
+    for volatile in ["cost", "as_of_ms"] {
+        doc.as_object_mut().unwrap().remove(volatile);
+    }
+    doc
+}
+
+// Property (`http::equal_questions_are_one_read`): four equal questions at one time and one after them send the
+// statements of one, beside the look at the state of the tables, and each gets the same document. Source of truth: the
+// statements that ClickHouse logged for the same question to a serve that keeps nothing, and its document.
+#[tokio::test]
+async fn equal_questions_are_one_read() {
+    let db = world().await;
+    let plain = start(app(&db).await, http::api(), Pages::default()).await;
+    let kept = keeping(&db).await;
+    let targets = [
+        "/v1/stats/events?month=2026-11&by=family&period=month",
+        "/v1/stats/summary",
+        "/v1/stats/relays/wss://r1.example?month=2026-11",
+        "/v1/stats/relay-reach",
+        "/v1/stats",
+        "/v1/coverage?by=month",
+        "/v1/coverage?limit=1",
+    ];
+    let mark = "SELECT 'the next serve'";
+    let next = async || db.clickhouse().query(mark).execute().await.unwrap();
+    for target in targets {
+        next().await;
+        let one = document(plain, target).await;
+        next().await;
+        let asked = || document(kept, target);
+        let four = tokio::join!(asked(), asked(), asked(), asked());
+        let after = asked().await;
+        for doc in [four.0, four.1, four.2, four.3, after] {
+            assert_eq!(doc, one, "{target}");
+        }
+    }
+    next().await;
+    let sent: Vec<String> = db
+        .query_log(
+            "SELECT query FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+             AND query_kind = 'Select' AND query NOT LIKE '%query_log%' ORDER BY query_start_time_microseconds",
+            targets.len() * 4 + 1,
+        )
+        .await;
+    let of_the_answer = |sql: &&String| !sql.contains("sipHash64");
+    let runs: Vec<BTreeMap<&String, usize>> = sent
+        .split(|sql| sql.starts_with(mark))
+        .skip(1)
+        .map(|sent| {
+            let mut times = BTreeMap::new();
+            for sql in sent.iter().filter(of_the_answer) {
+                *times.entry(sql).or_default() += 1;
+            }
+            times
+        })
+        .collect();
+    let (pairs, _) = runs.as_chunks::<2>();
+    assert_eq!(pairs.len(), targets.len());
+    for (target, [plain, kept]) in targets.iter().zip(pairs) {
+        assert!(!plain.is_empty(), "{target}");
+        assert_eq!(kept, plain, "{target}");
+    }
+}
+
+// Property (`http::a_new_state_is_read`): an answer stands while the state of the tables stands, and the first question
+// after the job wrote a new one is read again. An answer that is a problem is kept for nobody. Source of truth: the rows
+// written here, and docs/spec/statistics.md#checkpoint (the state is written after the rows).
+#[tokio::test]
+async fn a_new_state_is_read() {
+    let db = world().await;
+    let addr = keeping(&db).await;
+    let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
+    let target = "/v1/stats/events?month=2026-11&kinds=1&period=month";
+    let events = async || document(addr, target).await["items"][0]["events"].clone();
+    assert_eq!(events().await, json!(10));
+    run(format!(
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) VALUES (20786, 1, {D}, 7, 70, 0)"
+    ))
+    .await;
+    assert_eq!(events().await, json!(10));
+    run("INSERT INTO derived_state SELECT * REPLACE (updated + 1 AS updated) FROM derived_state FINAL \
+         WHERE tbl = 'kind_day'"
+        .to_owned())
+    .await;
+    assert_eq!(events().await, json!(17));
+
+    run(
+        "INSERT INTO derived_state SELECT * REPLACE (0 AS done_ins, updated + 2 AS updated) \
+         FROM derived_state FINAL WHERE tbl = 'id_checks'"
+            .to_owned(),
+    )
+    .await;
+    let checks = async || answer(addr, "/v1/stats/spot-checks").await.status;
+    assert_eq!(checks().await, 503);
+    // the state of before again, with the same time: only what was kept could still be a problem
+    run(format!(
+        "INSERT INTO derived_state SELECT * REPLACE ({D} AS done_ins, updated + 1 AS updated) FROM derived_state FINAL \
+         WHERE tbl = 'id_checks'"
+    ))
+    .await;
+    assert_eq!(checks().await, 200);
+}
+
+// Property (`http::a_removed_event_is_gone`): no reader gets an event, or the key of an author, from memory after its
+// removal, though no state of a table changes with it. Source of truth: the event 1 and the author of the world, and
+// docs/spec/data.md#prune (its rows are hidden at once).
+#[tokio::test]
+async fn a_removed_event_is_gone() {
+    let db = world().await;
+    let addr = keeping(&db).await;
+    let event = async || {
+        let doc = document(addr, "/v1/stats/cited?reference=reply").await;
+        doc["items"][0]["event"].clone()
+    };
+    assert!(event().await.is_object());
+    let authors = async || {
+        let doc = document(addr, "/v1/stats/selective-absence").await;
+        doc["authors"].as_array().unwrap().len()
+    };
+    assert_eq!(authors().await, 1);
+    for gone in [
+        format!("DELETE FROM events WHERE id = unhex('{}')", id(1)),
+        "DELETE FROM selective_absence_author WHERE true".to_owned(),
+    ] {
+        db.clickhouse().query(&gone).execute().await.unwrap();
+    }
+    assert_eq!(event().await, Value::Null);
+    assert_eq!(authors().await, 0);
+}
+
+// Property (`http::a_new_headline_is_read`): an answer that came between the last table of a day and the rows of the
+// headline log goes with these rows. Source of truth: docs/spec/statistics.md#headline-log, the day written here.
+#[tokio::test]
+async fn a_new_headline_is_read() {
+    let db = world().await;
+    let addr = keeping(&db).await;
+    let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
+    let last_day = async || document(addr, "/v1/stats/summary").await["complete_to"].clone();
+    run(format!(
+        "INSERT INTO derived_state SELECT * REPLACE ({D} + 1 AS done_ins, updated + 1 AS updated) FROM derived_state FINAL"
+    ))
+    .await;
+    assert_eq!(last_day().await, json!("2026-12-09"));
+    run(format!(
+        "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
+         VALUES ({D} + 1, 'events_day', {D} + 1, 5, 0, 0, 0, now64(3))"
+    ))
+    .await;
+    assert_eq!(last_day().await, json!("2026-12-10"));
+}
+
+// Property: counts of several filters that are asked at one time are each the length of the list of its own filter, also
+// where two callers share one read. Source of truth: `matching` of the list of the same filter, and the checks of the write
+// probe written here: two relays took the event, and one refused it.
+#[tokio::test]
+async fn the_count_of_each_filter_is_its_list_at_one_time() {
+    let db = world().await;
+    let addr = keeping(&db).await;
+    let probes = "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, probe_event) \
+                  SELECT 'write', number, number, now64(3) - toIntervalMinute(5), 1, 1, 1, \
+                         if(number = 3, 'fail', 'ok'), if(number = 3, 'blocked', ''), SHA256('probe') FROM numbers(1, 3)";
+    db.clickhouse().query(probes).execute().await.unwrap();
+    let count = async |filter: &str| {
+        let doc = document(addr, &format!("/v1/relays/count?scope=known&{filter}")).await;
+        doc["total"].as_u64().unwrap()
+    };
+    let list = async |filter: &str| {
+        let doc = document(addr, &format!("/v1/relays?scope=known&{filter}")).await;
+        doc["matching"].as_u64().unwrap()
+    };
+    let (took, refused) = ("writes=accepted", "writes=refused");
+    let (both, one) = ("writes=accepted,refused", "network=clearnet");
+    let counts = tokio::join!(
+        count(took),
+        count(refused),
+        count(both),
+        count(one),
+        count(took),
+        count(refused)
+    );
+    assert_eq!((counts.0, counts.1, counts.2), (2, 1, 3));
+    assert_eq!((counts.4, counts.5), (counts.0, counts.1));
+    assert!(counts.3 > 3);
+    for (filter, count) in [
+        (took, counts.0),
+        (refused, counts.1),
+        (both, counts.2),
+        (one, counts.3),
+    ] {
+        assert_eq!(list(filter).await, count, "{filter}");
+    }
+}

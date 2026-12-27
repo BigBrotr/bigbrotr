@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
 use bigbrotr_query::status::serve_fields;
-use bigbrotr_query::{Frame, Installation, Query};
+use bigbrotr_query::{Frame, Installation, Query, Shown};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Trust};
 use bigbrotr_serve::metrics::ServeMetrics;
@@ -33,7 +33,7 @@ use crate::cli::{Class, Failure, Global, Out, Role};
 use crate::collect::schema;
 use crate::config::seeds::{self, Seeds};
 use crate::config::serve::{NO_PROXY, public_without_proxy};
-use crate::config::{self, Config, Derived, Service, Split, Start};
+use crate::config::{self, Config, Service, Split, Start};
 use crate::deploy::env;
 use crate::heartbeat::{ANSWER_WAIT, Heartbeat};
 use crate::host::{Signals, Stopped, starts};
@@ -47,13 +47,18 @@ const LOOPBACK: &str = "127.0.0.1:7070";
 /// The variable of the release `compose.yaml` that names the network of its proxy service. There the listen address is
 /// the one of the container, and the host publishes it on its loopback address only (docs/spec/deploy.md#services).
 const EDGE: &str = "BIGBROTR_EDGE_SUBNET";
+/// The variable of the release `compose.yaml` that names the file with every key which the last `config env` made: serve
+/// shows it, and a change of it starts nothing again (docs/spec/config.md#reload). Without it the file of `-c` is shown as
+/// it was at the start.
+const SHOWN: &str = "BIGBROTR_SHOWN_CONFIG";
 /// The file of `init` with the MAC key of the session cookie (docs/spec/security.md#secrets).
 const COOKIE_KEY: &str = "serve_cookie_key";
 /// The ClickHouse user of the requests without a token, whose password is the file `ch_reader_public`.
 const PUBLIC_USER: &str = "reader_public";
 /// What a login takes that has no limit: that of `reader` on a large machine (docs/spec/flow.md#reader-limits).
 const UNLIMITED: usize = 16;
-/// The tokens file is looked at this often (start value): a change is in force after two or three looks, within 10 s.
+/// The tokens file and the shown file are looked at this often (start value): a change of the tokens is in force after
+/// two or three looks, within 10 s.
 const LOOK: Duration = Duration::from_secs(2);
 /// At the stop, the answers in flight get this long: under the 10 s after which Compose kills the process.
 const STOP_WAIT: Duration = Duration::from_secs(8);
@@ -79,6 +84,11 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     let env = |name: &str| std::env::var(name).ok();
+    let applied = env(SHOWN).map(PathBuf::from);
+    let shown = match shown(applied.as_deref().unwrap_or(&global.config)) {
+        Ok(shown) => shown,
+        Err(failure) => return failure.print(out),
+    };
     let ready = || {
         let secrets = Secrets::read(env, start.config.serve.access)?;
         let trust = Trust {
@@ -97,7 +107,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     };
     crate::metrics::serving(Role::Serve, out, |handles| {
         match runtime.block_on(run(
-            &start,
+            (&start, shown, applied),
             secrets,
             trust,
             addr,
@@ -144,7 +154,7 @@ impl Secrets {
 
 /// The run on the engines at the URLs `ch` and `pg`, to its clean stop.
 async fn run(
-    start: &Start,
+    (start, shown, applied): (&Start, Shown, Option<PathBuf>),
     secrets: Secrets,
     trust: Trust,
     addr: SocketAddr,
@@ -171,7 +181,7 @@ async fn run(
                 Some(readers(store, Places::visitors, pg, config).await?)
             }
         };
-        let installation = installation(start, pg).await?;
+        let installation = installation(start, shown, pg).await?;
         Ok::<_, Failure>((store, lock, operator, visitors, installation))
     };
     let (store, lock, (operator, operator_slots), visitors, installation) = tokio::select! {
@@ -181,22 +191,22 @@ async fn run(
     let names = names(&secrets.tokens);
     let in_force = Look::Tokens(secrets.tokens.clone());
     let access = Access::new(secrets.tokens, secrets.cookie_key);
-    if start.derived.is_none() {
-        tracing::warn!(
-            "serve has no seed list that it can read ({}): /v1/config and its page have no plan of collect",
-            seeds::ENV
-        );
-    }
     let edge = trust.edge.is_some();
     let mut limits = http::Limits {
         operator_slots,
         ..http::Limits::START
     };
+    let operator = operator.keeping(bigbrotr_query::LOOK);
     let app = match visitors {
         None => App::private(access, operator, installation),
         Some((anonymous, slots)) => {
             limits.anonymous_slots = slots;
-            App::public(access, operator, anonymous, installation)
+            App::public(
+                access,
+                operator,
+                anonymous.keeping(bigbrotr_query::LOOK),
+                installation,
+            )
         }
     };
     let app = app.limited(limits);
@@ -239,10 +249,12 @@ async fn run(
     let mut held = std::pin::pin!(hold(&store, lock));
     let replace = |tokens| app.access.replace(tokens);
     let mut watched = std::pin::pin!(watch(secrets.tokens_file, in_force, replace));
+    let mut followed = std::pin::pin!(follow(applied, |shown| app.installation.show(shown)));
     let how = loop {
         tokio::select! {
             how = signals.next() => break how,
             () = &mut watched => {}
+            () = &mut followed => {}
             e = &mut held => return Err(Failure::store(&e)),
             // The listener answers until the stop, so its end here is a fault.
             ended = &mut served => {
@@ -288,19 +300,11 @@ async fn readers(
 }
 
 /// What the operator resources say of this serve, over a connection of its own to PostgreSQL.
-async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> {
-    let keys = start.keys.as_ref().ok_or_else(|| {
-        Failure::internal(
-            "a valid file gives no shares".into(),
-            "serve reads memory".into(),
-        )
-    })?;
-    let derived = start.derived.as_ref();
+async fn installation(start: &Start, shown: Shown, pg: &str) -> Result<Installation, Failure> {
     let coordination = Coordination::connect(pg).await;
     Ok(Installation::new(
         coordination.map_err(|e| Failure::store(&e))?,
-        derived.map_or_else(|| keys.limits(), Derived::limits),
-        config::loaded(&start.config, keys, derived),
+        shown,
         read::about(&start.config),
         Frame {
             name: start.config.identity.name.clone(),
@@ -309,6 +313,58 @@ async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> 
             screen: crate::render::status::lines,
         },
     ))
+}
+
+/// What the documents say of the whole file at `path`; `Err`: `config check` refuses it, or it cannot be read.
+fn shown(path: &Path) -> Result<Shown, Failure> {
+    let shown = config::shown(path, crate::date::today(), Seeds::load());
+    let shown = shown.map_err(|errors| config::refused(path, &errors))?;
+    if shown.loaded.collect.is_none() {
+        tracing::warn!(
+            "serve has no seed list that it can read ({}): /v1/config and its page have no plan of collect",
+            seeds::ENV
+        );
+    }
+    Ok(shown)
+}
+
+/// Gives what each new copy of the file `applied` says to `show`; it does not end. `config env` renames a copy into place,
+/// so none is read half written. One that is refused, or away, changes nothing, and the log says a refusal once.
+async fn follow(applied: Option<PathBuf>, show: impl Fn(Shown)) {
+    let Some(file) = applied else {
+        return std::future::pending().await;
+    };
+    let file: Arc<Path> = file.into();
+    let mut last = None;
+    let mut every = tokio::time::interval(LOOK);
+    every.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        every.tick().await;
+        // The disk can stand still: a task of its own holds no answer up.
+        let of = Arc::clone(&file);
+        let was = last.clone();
+        let look = move || {
+            let text = std::fs::read(&of)
+                .ok()
+                .filter(|text| was.as_ref() != Some(text))?;
+            Some((text, shown(&of)))
+        };
+        let Ok(Some((text, found))) = tokio::task::spawn_blocking(look).await else {
+            continue;
+        };
+        let is_first = last.replace(text).is_none();
+        match found {
+            Ok(found) => show(found),
+            Err(e) => {
+                let why = format!("{}: {}", e.problem.title, e.problem.detail);
+                tracing::error!(%why, "the file to show is refused: the pages show the one before");
+                continue;
+            }
+        }
+        if !is_first {
+            tracing::info!(file = %file.display(), "the pages show what the last config env read");
+        }
+    }
 }
 
 /// The number and the names of `tokens`, for a log line: a name is no secret, and a secret is in no line.

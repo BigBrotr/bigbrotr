@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
-use bigbrotr_jobs::stats::run::Limits;
+use bigbrotr_jobs::stats::run::{Limits, Session};
+use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 
 use crate::rig::{D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
 
@@ -46,29 +47,37 @@ struct Direct {
     /// The authors of the events that the record holds.
     authors: BTreeMap<String, String>,
     refs: BTreeMap<(i32, String), BTreeSet<(usize, String)>>,
+    /// The keys above the floor of the ranking, and its run.
+    ranked: (BTreeSet<String>, u32),
 }
 
 impl Direct {
     /// The rows of the table, with `places` events for each kind of reference and for all of them: `ins`, `ref`, `target`,
-    /// `authors` and the five counts.
+    /// `authors`, `ranked`, the five counts and `run`.
     fn rows(&self, places: usize) -> Vec<String> {
         let mut rows = Vec::new();
         let days: BTreeSet<i32> = self.refs.keys().map(|(ins, _)| *ins).collect();
         for day in days {
-            let mut counted: Vec<(&str, [usize; 6])> = Vec::new();
+            let mut counted: Vec<(&str, [usize; 6], [usize; 6])> = Vec::new();
             for ((_, target), refs) in self.refs.iter().filter(|((ins, _), _)| *ins == day) {
                 let own = self.authors.get(target);
                 let others = refs.iter().filter(|(_, by)| Some(by) != own);
-                let of = |r: usize| others.clone().filter(|x| x.0 == r).count();
-                let every: BTreeSet<&String> = others.clone().map(|(_, by)| by).collect();
-                counted.push((target, [every.len(), of(0), of(1), of(2), of(3), of(4)]));
+                let count = |is: &dyn Fn(&String) -> bool| {
+                    let of = |r: usize| others.clone().filter(|x| x.0 == r && is(&x.1)).count();
+                    let every = others.clone().map(|(_, by)| by).filter(|by| is(by));
+                    let every: BTreeSet<&String> = every.collect();
+                    [every.len(), of(0), of(1), of(2), of(3), of(4)]
+                };
+                let ranked = count(&|by| self.ranked.0.contains(by));
+                counted.push((target, count(&|_| true), ranked));
             }
             for (place, name) in ["any"].into_iter().chain(REFS).enumerate() {
-                let mut of: Vec<_> = counted.iter().filter(|(_, n)| n[place] > 0).collect();
-                of.sort_by_key(|(target, n)| (usize::MAX - n[place], *target));
-                rows.extend(of.iter().take(places).map(|(target, n)| {
+                let mut of: Vec<_> = counted.iter().filter(|(_, n, _)| n[place] > 0).collect();
+                of.sort_by_key(|(target, n, _)| (usize::MAX - n[place], *target));
+                rows.extend(of.iter().take(places).map(|(target, n, ranked)| {
                     let [_, a, b, c, d, e] = n;
-                    format!("{day} {name} {target} {} {a} {b} {c} {d} {e}", n[place])
+                    let (authors, ranked, run) = (n[place], ranked[place], self.ranked.1);
+                    format!("{day} {name} {target} {authors} {ranked} {a} {b} {c} {d} {e} {run}")
                 }));
             }
         }
@@ -76,7 +85,7 @@ impl Direct {
     }
 }
 
-const ROWS: &str = "SELECT ins, ref, lower(hex(target)), authors, replies, quotes, reactions, reposts, zaps \
+const ROWS: &str = "SELECT ins, ref, lower(hex(target)), authors, ranked, replies, quotes, reactions, reposts, zaps, run \
                     FROM cited_day FINAL ORDER BY ins, ref, authors DESC, target";
 
 /// The locator rows of the events, as the write chain writes them.
@@ -89,8 +98,9 @@ const LOCATE: &str = "INSERT INTO id_index SELECT substring(id, 1, 8), created_a
 // event; an own event of a restricted kind counts as one that the record does not hold, which has its place, as one that
 // its author deleted has; a reference dated long
 // ago counts on the day that it came, one that came twice on the first of them, and one at `meta`, whose tags are not
-// known, nowhere. The slices of a day add up, and a rebuild gives the same rows. Source of truth: the
-// references that this test wrote, counted here.
+// known, nowhere. Of the authors, those above the floor of the newest converged run have a count of their own. The slices
+// of a day add up, and a rebuild gives the same rows. Source of truth: the references and the runs that this test wrote,
+// counted here.
 #[tokio::test]
 async fn equals_direct_count() {
     let rig = Rig::new().await;
@@ -149,6 +159,28 @@ async fn equals_direct_count() {
     events.push(unknown.level("meta"));
     rig.write(&events).await;
     rig.ch(LOCATE).await;
+    // Half of the authors are above the floor of run 8, one is below it, and the others are not in its graph; run 7 is
+    // older, run 9 did not converge, and run 10 has lost its keys, as a run of a restored installation.
+    let run = |run: u32, above: &[String], converged: bool| {
+        let key = |(key, score): (&String, f64)| Ranked {
+            pubkey: hex::decode(key).unwrap().try_into().unwrap(),
+            score,
+            rank: 50,
+        };
+        let above = above.iter().map(|k| (k, 0.2));
+        let keys = above.chain([(&authors[6], 0.1)]).map(key).collect();
+        let ranking = Ranking::of(run, keys, Vec::new());
+        Ranking {
+            converged,
+            ..ranking
+        }
+    };
+    run(7, &authors[7..], true).write(&rig.db).await;
+    run(8, &authors[..6], true).write(&rig.db).await;
+    run(9, &authors[7..], false).write(&rig.db).await;
+    run(10, &authors[7..], true).write(&rig.db).await;
+    rig.ch("ALTER TABLE rank DROP PARTITION 10").await;
+    direct.ranked = (authors[..6].iter().cloned().collect(), 8);
 
     let limits = |k: u64, most_cited: u64| Limits {
         most_cited,
@@ -188,15 +220,35 @@ async fn one_key_cannot_lead() {
     rig.run(D).await;
     let of_all = ROWS.replace("FINAL", "FINAL WHERE ref = 'any'");
     let want = [
-        format!("{D} any {quiet} 2 2 0 0 0 0"),
-        format!("{D} any {loud} 1 1 0 0 0 0"),
+        format!("{D} any {quiet} 2 0 2 0 0 0 0 0"),
+        format!("{D} any {loud} 1 0 1 0 0 0 0 0"),
     ];
     assert_eq!(rig.read(&of_all).await, want);
 }
 
+// Property: a note with 5,000 quotes of other events gives a row to its parent and to the first 100 of them, and no more.
+// Source of truth: the tags written here.
+#[tokio::test]
+async fn an_event_quotes_a_hundred() {
+    let rig = Rig::new().await;
+    let numbers = &mut Numbers(2);
+    let parent = numbers.id();
+    let quoted: Vec<String> = (0..5_000).map(|_| numbers.id()).collect();
+    let note = Ev::new(1, &hex32(1, 1), T, &numbers.id(), D);
+    let note = quoted.iter().fold(note, |ev, id| ev.tag(&["q", id]));
+    rig.write(&[note.tag(&["e", &parent])]).await;
+    rig.run(D).await;
+    let of_all = "SELECT lower(hex(target)) FROM cited_day FINAL WHERE ref = 'any' ORDER BY target";
+    let mut want = quoted[..100].to_vec();
+    want.push(parent);
+    want.sort_unstable();
+    assert_eq!(rig.read(of_all).await, want);
+}
+
 // Property: an event has one place, also when its author and a key that begins with the same 4 bytes refer to it: the
 // two together take one author from its counts, and the event after it keeps its place. Source of truth: the references
-// written here, `first` with the own one, the one of the like key and three more, `second` with two.
+// written here, `first` with the own one, the one of the like key and three more, `second` with two. The ranking has the
+// own key, the like one and one more: the first two count in `ranked` as little as in the count that it is a part of.
 #[tokio::test]
 async fn one_place_for_an_event() {
     let rig = Rig::new().await;
@@ -220,6 +272,18 @@ async fn one_place_for_an_event() {
     }
     rig.write(&events).await;
     rig.ch(LOCATE).await;
+    let above = [&own, &like, &hex32(4, 4)].map(|key| Ranked {
+        pubkey: hex::decode(key).unwrap().try_into().unwrap(),
+        score: 0.32,
+        rank: 50,
+    });
+    let below = Ranked {
+        pubkey: [9; 32],
+        score: 0.04,
+        rank: 0,
+    };
+    let keys = above.into_iter().chain([below]).collect();
+    Ranking::of(3, keys, Vec::new()).write(&rig.db).await;
     let limits = Limits {
         most_cited: 2,
         ..200.into()
@@ -228,8 +292,90 @@ async fn one_place_for_an_event() {
     assert!(ran.failed.is_empty(), "{:?}", ran.failed);
     let of_all = ROWS.replace("FINAL", "FINAL WHERE ref = 'any'");
     let want = [
-        format!("{D} any {first} 4 4 0 0 0 0"),
-        format!("{D} any {second} 2 2 0 0 0 0"),
+        format!("{D} any {first} 4 1 4 0 0 0 0 3"),
+        format!("{D} any {second} 2 1 2 0 0 0 0 3"),
     ];
     assert_eq!(rig.read(&of_all).await, want);
+}
+
+// Property: a day keeps the run that counted it when a newer one ends, and the next day has the newer one; a run whose row
+// is not written yet, with keys in `rank` already, counts nowhere; a rebuild counts every day with the newest run, and with
+// no keys left, as after a restore, no day has one. Source of truth: the replies and the runs written here.
+#[tokio::test]
+async fn a_day_names_its_run() {
+    let rig = Rig::new().await;
+    let target = hex32(0xf0, 1);
+    let keys = [1, 2, 3].map(|n| hex32(n, u64::from(n)));
+    let mut events = Vec::new();
+    for (day, by) in [(D, &keys[..]), (D + 1, &keys[..2])] {
+        for (key, n) in by.iter().zip(1..) {
+            let id = hex32(0xe0, u64::try_from(day).unwrap() * 10 + n);
+            events.push(Ev::new(1, key, T, &id, day).tag(&["e", &target]));
+        }
+    }
+    let ranking = |run: u32, above: &[String]| {
+        let key = |key: &String| hex::decode(key).unwrap().try_into().unwrap();
+        let above = above.iter().map(|k| (key(k), 0.9));
+        let keys = above.chain([([9; 32], 0.1)]).map(|(pubkey, score)| Ranked {
+            pubkey,
+            score,
+            rank: 50,
+        });
+        Ranking::of(run, keys.collect(), Vec::new())
+    };
+    ranking(1, &keys[..1]).write(&rig.db).await;
+    ranking(3, &keys).write(&rig.db).await;
+    rig.ch("DELETE FROM rank_runs WHERE run = 3").await;
+    rig.write(&events[..3]).await;
+    rig.run(D).await;
+    let rows =
+        "SELECT ins, authors, ranked, run FROM cited_day FINAL WHERE ref = 'any' ORDER BY ins";
+    let of = |day: i32, numbers: &str| format!("{day} {numbers}");
+    assert_eq!(rig.read(rows).await, [of(D, "3 1 1")]);
+    ranking(2, &keys[1..]).write(&rig.db).await;
+    rig.write(&events[3..]).await;
+    rig.run(D + 1).await;
+    assert_eq!(rig.read(rows).await, [of(D, "3 1 1"), of(D + 1, "2 1 2")]);
+    for (gone, want) in [("", ["3 2 2", "2 1 2"]), ("1 2 3", ["3 0 0", "2 0 0"])] {
+        for run in gone.split_whitespace() {
+            rig.ch(&format!("ALTER TABLE rank DROP PARTITION {run}"))
+                .await;
+        }
+        let ran = rebuild::run(rig.job(), &["cited_day"], Removed::Keep, after(D + 1), ONE).await;
+        assert!(ran.unwrap().unwrap().failed.is_empty());
+        assert_eq!(rig.read(rows).await, [of(D, want[0]), of(D + 1, want[1])]);
+    }
+}
+
+// Property: a run whose first pass left a table out brings the next day in a second pass, and its counts are those of a
+// run for each day. Source of truth: the two references written here.
+#[tokio::test]
+async fn two_passes_of_one_run() {
+    let rig = Rig::new().await;
+    let other = Session::open(rig.job()).await.unwrap();
+    assert!(other.try_lock("day:kind_day").await.unwrap());
+    let target = hex32(0xf0, 1);
+    let mut events = Vec::new();
+    for (n, day) in [(1, D), (2, D + 1)] {
+        rig.epoch(day, 1).await;
+        events.push(Ev::new(1, &hex32(1, n), T, &hex32(0xe0, n), day).tag(&["e", &target]));
+    }
+    rig.write(&events).await;
+    let limits = Limits {
+        pass: 1,
+        ..ONE.into()
+    };
+    let report = rig.run_k(D + 1, limits).await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(
+        report
+            .days
+            .iter()
+            .filter(|done| done.pass.is_some())
+            .count(),
+        2
+    );
+    let rows = "SELECT ins, ref, authors FROM cited_day FINAL ORDER BY ins, ref";
+    let of = |day: i32| [format!("{day} any 1"), format!("{day} reply 1")];
+    assert_eq!(rig.read(rows).await, [of(D), of(D + 1)].concat());
 }

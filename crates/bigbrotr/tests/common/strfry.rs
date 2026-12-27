@@ -73,6 +73,25 @@ impl Strfry {
             .collect()
     }
 
+    /// `strfry sync` from the relay at `url`, which strfry reaches itself: it reconciles the events of `filter` by NIP-77
+    /// and takes those that it lacks. What it says of it.
+    pub(crate) fn sync(&self, url: &str, filter: &str) -> String {
+        let sync = [
+            "/app/strfry",
+            "sync",
+            url,
+            "--filter",
+            filter,
+            "--dir",
+            "down",
+        ];
+        let out = self.stack.exec(&sync);
+        let said = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8_lossy(&said).into_owned();
+        assert!(out.status.success(), "sync {url}: {said}");
+        said
+    }
+
     /// The log of strfry.
     pub(crate) fn log(&self) -> String {
         let out = self.stack.compose(&["logs", "--no-color", "strfry"]);

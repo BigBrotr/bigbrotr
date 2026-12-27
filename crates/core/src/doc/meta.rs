@@ -38,6 +38,9 @@ pub struct MetaDoc {
     pub search_kinds: Option<KindRuns>,
     /// The share of the text index that is built, 0 to 100; null unless `surfaces.search` is `building`.
     pub search_progress: Option<u8>,
+    /// While the text index is built: a search can read the events with a `created_at` from this time on, Unix seconds.
+    /// Null before the first month is built, and with the whole index.
+    pub search_from: Option<u64>,
     /// The time of the answer, Unix ms.
     pub as_of_ms: i64,
     pub links: Links,
@@ -284,6 +287,10 @@ pub enum RankSurface {
     /// The graph needs more than `memory` / 16, so the job does not run.
     #[serde(rename = "over_memory_bound")]
     OverTheMemoryBound,
+    /// The keys of the last run are gone, after a restore or a broken part: a new run follows when the statistics are
+    /// complete.
+    #[serde(rename = "computed_anew")]
+    ComputedAnew,
     #[serde(rename = "ready")]
     Ready,
 }

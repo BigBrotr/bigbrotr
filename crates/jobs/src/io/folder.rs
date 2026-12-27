@@ -130,7 +130,7 @@ pub struct Cut {
     pub base_sha256: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Filter {
     /// The kinds that were exported; null for all.
     pub kinds: Option<Vec<u16>>,
@@ -555,7 +555,7 @@ pub const TABLES: [Table; 9] = [
     },
     Table {
         name: "transitions",
-        what: "One row per event that an audit found gone from inside the retained range of a relay, or back on it.",
+        what: "One row per event that a session found gone from inside the retained range of a relay, or back on it.",
         monthly: false,
         parquet: &[
             ID,
@@ -569,7 +569,7 @@ pub const TABLES: [Table; 9] = [
             col(
                 "observed_at",
                 "TIMESTAMP WITH TIME ZONE",
-                "End of the audit session that found the change, UTC milliseconds.",
+                "End of the session that found the change, UTC milliseconds.",
             ),
             col("session", "UBIGINT", "That session (sessions.id)."),
         ],
@@ -596,12 +596,19 @@ pub const TABLES: [Table; 9] = [
             col(
                 "t_min",
                 "UBIGINT",
-                "The horizon: the relay held no event with created_at in [t_from, t_min).",
+                "The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked \
+                 for.",
             ),
             col(
                 "gone_events",
                 "UBIGINT",
                 "Known events of the relay in [t_from, t_min): gone since the horizon before.",
+            ),
+            col(
+                "kinds_skipped",
+                "STRUCT(first USMALLINT, last USMALLINT)[]",
+                "Kinds that the audit did not ask for, as runs (first, last), both included: the horizon says nothing of \
+                 them.",
             ),
         ],
         jsonl: None,
@@ -890,7 +897,7 @@ pub const STATS: [Table; 9] = [
             col(
                 "late",
                 "VARCHAR",
-                "Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified; no for any other.",
+                "Class of an arrival an hour late or more: sync in a burst of old events, backdated when another address was asked before and had no such event, else unclassified; no for any other.",
             ),
             col(
                 "events",
@@ -1138,7 +1145,7 @@ pub const STATS: [Table; 9] = [
 ];
 
 /// The files of the follow graph, for graph tools: Parquet in either form. A folder has those that its installation can
-/// fill.
+/// fill, and with a filter only when `--graph` asked for them.
 pub const GRAPH: [Table; 4] = [
     Table {
         name: "follows",

@@ -49,7 +49,7 @@ pub use author_volume::{
     ByParams, VolumeBucket, top_shares,
 };
 pub use authors::{AuthorsDoc, AuthorsFormat, AuthorsPerPeriod, AuthorsThen};
-pub use cited::{CitedDoc, CitedEvent, CitedFormat, CitedParams, Reference};
+pub use cited::{CitedDoc, CitedEvent, CitedFormat, CitedParams, Only, Reference};
 pub use compare::{Against, Compare, CompareParams};
 pub use delay::{
     Delay, DelayBounds, DelayBoundsFields, DelayBucket, Late, StatsDelayDoc, StatsDelayFormat,

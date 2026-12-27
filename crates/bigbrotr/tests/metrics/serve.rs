@@ -240,8 +240,8 @@ fn listen_address() {
 }
 
 // Property: `/readyz` and `bigbrotr health <role>` give the last look of the role at its engines, the second one with the
-// line of the first: not ready before a look, ready after a good one, and not ready with its reason after one that an
-// engine did not answer. `health` is not ready, and says where it asked, when nothing listens on the port, another program
+// line of the first: not ready before a look, ready after a good one, and not ready with its reason, the first 1,000
+// characters of a longer one, after one that an engine did not answer. `health` is not ready, and says where it asked, when nothing listens on the port, another program
 // answers there, or no answer comes. Source of truth: docs/spec/deploy.md#ready; the looks of this test.
 #[tokio::test]
 async fn health_gives_the_last_look() {
@@ -256,6 +256,9 @@ async fn health_gives_the_last_look() {
     let line = "collect is not ready: PostgreSQL does not answer: refused";
     assert_eq!(get(addr, "/readyz").await, (503, format!("{line}\n")));
     assert_eq!(asked(Role::Collect, &at).await, Err(line.to_owned()));
+    engines.looked(Err::<(), _>("\u{1f980}".repeat(5_000)));
+    let cut = format!("collect is not ready: {}", "\u{1f980}".repeat(1_000));
+    assert_eq!(asked(Role::Collect, &at).await, Err(cut));
 
     // At port 0 no socket can listen: the connection is refused, also while other tests take ports.
     let no_role = |at: &str| Err(format!("census is not ready: no role answers at {at}"));

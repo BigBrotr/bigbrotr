@@ -9,7 +9,7 @@ use axum::Extension;
 use axum::extract::State;
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, Disk, HeavyState, Last,
-    MaintainStatus, RoleState, StatusDoc, StatusHoursDoc, VerdictState,
+    MaintainStatus, RankSurface, RoleState, StatusDoc, StatusHoursDoc, VerdictState,
 };
 use bigbrotr_query::status::{PRUNE, ScreenLine};
 use serde::Serialize;
@@ -493,8 +493,9 @@ impl StatusPage<'_> {
     }
 
     fn guards(&self, d: &Disk) -> [(&'static str, u64, &'static str); 3] {
-        let history = "history, audit, import, rebuilds, compaction";
-        let collection = "every live subscription; no epoch is lost";
+        let history =
+            "history, audit, imports, rebuilds, compaction, the ranking, the monthly statistics";
+        let collection = "every live subscription, the daily statistics; no epoch is lost";
         [
             ("history", d.history_guard_bytes, history),
             ("collection", d.collection_guard_bytes, collection),

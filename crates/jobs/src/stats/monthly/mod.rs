@@ -6,6 +6,7 @@
 
 mod absence;
 mod author_volume;
+pub(super) mod marks;
 pub mod whole;
 
 use std::collections::BTreeMap;
@@ -22,13 +23,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::Error;
-use crate::stats::day::step::OF_DATE;
+use crate::stats::day::step::{OF_DATE, STEPS};
+use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
     self, FROM_EVENTS, FROM_SIGHTINGS, Job, Params, Session, Slice, Sliced, count, removed, sliced,
     slices,
 };
 use crate::stats::sql;
+use marks::Marks;
 
 /// A month runs again at the earliest this many days after its last run (start value).
 const AGAIN_DAYS: Day = 30;
@@ -320,8 +323,9 @@ pub async fn waiting(job: Job<'_>, session: &Session) -> Result<Vec<(u32, Vec<Ta
 /// The months of `table` that are due, the oldest run first and before it the months that never ran: a month that has
 /// ended runs, and runs again 30 days after its last run when it got 1% more pairs or events since, or for a table that
 /// counts them after the removals when the relays removed 1% of its pairs, or for a table of what audits and checks found
-/// when the rows of one of them grew by 1%, and at once when a release moved one of its kinds to another NIP or family. A month that is kept is never due, nor is one of which the table has no row, nor is any
-/// while the table is rebuilt or has no `derived` row, which a rebuild makes.
+/// when the rows of one of them grew by 1%, and at once when a release moved one of its kinds to another NIP or family, and
+/// for a relay map by the rule of its marks (`marks`). A month that is kept is never due, nor is one of which the table has
+/// no row, nor is any while the table is rebuilt or has no `derived` row, which a rebuild makes.
 pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u32>, Error> {
     let due = due_since(job, session, table).await?;
     Ok(due.into_iter().map(|(_, month)| month).collect())
@@ -344,6 +348,7 @@ async fn due_since(
     }
     let runs = last_runs(session, table.name).await?;
     let names: Names = position(session, &names_of(table.name)).await?;
+    let marks = Marks::of(session, table.name, row.canon).await?;
     let mut due = Vec::new();
     for got in growth(job, table, &runs, day).await? {
         let month = got.month;
@@ -357,6 +362,7 @@ async fn due_since(
             let days = day - Day::from(last);
             let mut inputs = got.inputs.iter();
             inputs.any(|&(now, at_run)| again(days, now, at_run))
+                || marks.is_due(month, days, got.inputs.first().map_or(0, |input| input.0))
         };
         if last.is_none_or(|last| moved || grew(last)) {
             due.push((last, month));
@@ -601,6 +607,13 @@ async fn locked(
     {
         return Err(Error::NoOverlap { month });
     }
+    // Read before the first statement: a map that is loaded later moves the month again, and so does one that a table
+    // that this one reads does not have yet.
+    let mut canon = loaded(job).await?;
+    for step in (STEPS.iter()).filter(|step| step.relays && table.after().contains(&step.table)) {
+        let row = derived::get(&session.pg, step.table).await?;
+        canon = canon.min(row.map_or(0, |row| row.canon));
+    }
     let mut nexts = Vec::new();
     for name in table.step() {
         nexts.push(place::next(job.store, name).await?);
@@ -653,6 +666,7 @@ async fn locked(
     for name in table.step() {
         put(session, &monthly(name), month, d).await?;
     }
+    marks::end(job, session, table, month, canon).await?;
     Ok(Run::Done { as_of: day })
 }
 
@@ -697,6 +711,7 @@ async fn keep(
             })
             .await?;
     }
+    marks::end(job, session, table, month, i32::MAX).await?;
     Ok(Run::Kept { prune })
 }
 

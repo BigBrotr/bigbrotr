@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   status  Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
                 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
                 'no_credit' = 9, 'inconsistent' = 10) CODEC(LZ4),
-  compared UInt64 DEFAULT 0 CODEC(LZ4),             -- neg audit: ids of the local set compared (v0.5)
+  compared UInt64 DEFAULT 0 CODEC(LZ4),             -- ok audit: ids of the local set compared; 0 for every other session
   missing_known UInt64 DEFAULT 0 CODEC(LZ4),        -- req: known ids of the walked stretches that the walk did not return (v0.3)
   -- the window that the filter asked, both ends included; from 1 to 0 when it has no until: the req session of a live REQ
   asked_from UInt64 MATERIALIZED if(JSONHas(filter, 'until'), JSONExtractUInt(filter, 'since'), 1) CODEC(LZ4),
@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- One row per ok audit session (neg, anonymous or auth) that found a horizon; empty until the audit
+-- One row per ok audit (a neg session over a month that history covered) that found a horizon
 CREATE TABLE IF NOT EXISTS retention (
   relay   UInt32         COMMENT 'The address audited, as sessions.relay.' CODEC(ZSTD(3)),
   at      DateTime64(3)  COMMENT 'End of the session.' CODEC(ZSTD(3)),
@@ -121,14 +121,15 @@ CREATE TABLE IF NOT EXISTS retention (
   access  Enum8('anon' = 1, 'auth' = 2) COMMENT 'Access of the session.' CODEC(LZ4),
   t_from  UInt64         COMMENT 'Start of the audited window.' CODEC(ZSTD(3)),
   t_min   UInt64         COMMENT 'The relay holds nothing with created_at in [t_from, t_min).' CODEC(ZSTD(3)),
-  n       UInt64         COMMENT 'Ids of the local set in [t_from, t_min): gone since the last horizon.' CODEC(ZSTD(3)),
+  n       UInt64         COMMENT 'Ids of the local set in [t_from, t_min) that the session proves gone: since the last horizon.' CODEC(ZSTD(3)),
+  skipped Array(Tuple(UInt16, UInt16)) COMMENT 'The runs of kinds that the session did not ask: the row says nothing of them.' CODEC(ZSTD(3)),
   ins     UInt16 DEFAULT toUInt16(toDate(at, 'UTC')) COMMENT 'Insert day.' CODEC(ZSTD(3))
 ) ENGINE = MergeTree ORDER BY (relay, at)
 SETTINGS non_replicated_deduplication_window = 10000,  -- the chain inserts with token 'retention:<epoch>'
          fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- One row per event that an ok session finds gone from inside the retained range of a relay, or back on it; empty until
--- the audit. The partitions and the head of the key are those of sightings: the two are read together
+-- One row per event that an ok session finds gone from inside the retained range of a relay, or back on it. The partitions
+-- and the head of the key are those of sightings: the two are read together
 CREATE TABLE IF NOT EXISTS transitions (
   created_at UInt64                        COMMENT 'created_at of the event.' CODEC(Delta, ZSTD(3)),
   id         FixedString(32)               COMMENT 'Event id.' CODEC(ZSTD(3)),
@@ -157,7 +158,7 @@ CREATE TABLE IF NOT EXISTS relays (
 ) ENGINE = ReplacingMergeTree ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- One row per collect start or configuration reload
+-- One row per collect start, and one when the bottom of history moves
 CREATE TABLE IF NOT EXISTS config_log (
   at          DateTime64(3) CODEC(LZ4),
   config_hash FixedString(32) CODEC(LZ4),  -- sha256 of the normalized [collect] table
@@ -252,10 +253,12 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 -- The loaded map: an address without a row is its own canonical relay. The source user canon_loader is defined in
 -- deploy/clickhouse/users.d, never here. OR REPLACE, as for a view: a dictionary holds no row of the record, and a
 -- run again leaves exactly the definition of this file, never an older one.
-CREATE OR REPLACE DICTIONARY canon (relay UInt64, canonical UInt32)   -- a simple dictionary key is UInt64
+-- version: that of the loaded map, the same in each row, so that a job knows by which map its statements count.
+CREATE OR REPLACE DICTIONARY canon (relay UInt64, canonical UInt32, version UInt32)   -- a simple dictionary key is UInt64
 PRIMARY KEY relay
 SOURCE(CLICKHOUSE(USER 'canon_loader'
-                  QUERY 'SELECT toUInt64(relay), argMax(canonical, version) FROM bigbrotr.relay_canon GROUP BY relay'))
+                  QUERY 'SELECT toUInt64(relay), argMax(canonical, version), (SELECT max(version) FROM bigbrotr.relay_canon)
+                         FROM bigbrotr.relay_canon GROUP BY relay'))
 -- LIFETIME(0): the dictionary never reloads by itself.
 LAYOUT(HASHED()) LIFETIME(0);
 
@@ -458,7 +461,7 @@ CREATE TABLE IF NOT EXISTS checks (
   rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
-ORDER BY (type, host, relay, at)
+ORDER BY (type, method, host, relay, at)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- The first and the last time that collect read each address, by its sessions and by the connections that it tried, and
@@ -507,6 +510,49 @@ SELECT ins AS day, relay, access, method,
        groupUniqArray((t_from, t_to, skipped, found > 0)) AS spans
 FROM sessions WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)
 GROUP BY day, relay, access, method;
+
+-- What the checks of one UTC day say of a relay: the newest one of each kind, and the runs of the day, each once. The
+-- relay list and the document of a relay read their last 30 days here and no row of checks, which has a hundred for each
+-- of these (docs/spec/data.md#check-day). Written and computed again as collect_span; maintain drops the old months.
+CREATE TABLE IF NOT EXISTS check_day (
+  day   Date   CODEC(LZ4),
+  relay UInt32 CODEC(LZ4),                                                  -- the address, as checks.relay
+  -- the newest open or read of the census that ran, of two at one time the read; http_status 0: none
+  last  SimpleAggregateFunction(max, Tuple(at DateTime64(3), type Int8, status String, reason String,
+          http_status UInt16)) CODEC(ZSTD(3)),
+  -- the newest open of the census that is ok or fail; ip ::: it reached no address
+  address    SimpleAggregateFunction(max, Tuple(at DateTime64(3), ip IPv6, cdn String)) CODEC(ZSTD(3)),
+  challenged SimpleAggregateFunction(max, DateTime64(3)) CODEC(LZ4),        -- the newest read with an AUTH challenge, also of collect
+  -- the newest nip11 that ran; doc of zeros: it gave no document
+  nip11 SimpleAggregateFunction(max, Tuple(at DateTime64(3), status String, doc FixedString(32))) CODEC(ZSTD(3)),
+  write SimpleAggregateFunction(max, Tuple(at DateTime64(3), status String, reason String)) CODEC(ZSTD(3)), -- the newest that is ok or fail
+  -- the stored and retained checks that say whether the relay gave the event of the write probe
+  read_backs SimpleAggregateFunction(groupUniqArrayArray,
+               Array(Tuple(at DateTime64(3), type String, event FixedString(32), found Bool))) CODEC(ZSTD(3)),
+  -- the open and read checks of the census that ran; waits: the answer had a retry-after
+  runs  SimpleAggregateFunction(groupUniqArrayArray,
+          Array(Tuple(at DateTime64(3), type String, status String, reason String, http_status Nullable(UInt16),
+                      waits Bool, challenged Bool, ms Nullable(UInt32)))) CODEC(ZSTD(3))
+) ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, relay)
+SETTINGS index_granularity = 256, storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS check_day_of_checks TO check_day SQL SECURITY NONE AS
+SELECT toDate(at, 'UTC') AS day, relay,
+       maxIf((at, toInt8(type), toString(status), toString(reason), ifNull(http_status, 0)), census) AS last,
+       maxIf((at, ifNull(ip, toIPv6('::')), toString(cdn)), type = 'open' AND ended) AS address,
+       maxIf(at, type = 'read' AND auth_challenge = 1) AS challenged,
+       maxIf((at, toString(status), ifNull(doc, toFixedString('', 32))), type = 'nip11' AND method < 128 AND status != 'skip') AS nip11,
+       maxIf((at, toString(status), toString(reason)), type = 'write' AND ended) AS write,
+       groupUniqArrayIf((at, toString(type), assumeNotNull(probe_event), status = 'ok'),
+                        type IN ('stored', 'retained') AND method < 128 AND probe_event IS NOT NULL
+                          AND (status = 'ok' OR reason = 'missing')) AS read_backs,
+       groupUniqArrayIf((at, toString(type), toString(status), toString(reason), http_status, retry_after IS NOT NULL,
+                         auth_challenge = 1, ms), census) AS runs
+FROM (SELECT *, method < 128 AND type IN ('open', 'read') AND status != 'skip' AS census,
+             method < 128 AND status IN ('ok', 'fail') AS ended
+      FROM checks WHERE relay != 0 AND type IN ('open', 'read', 'write', 'nip11', 'stored', 'retained')
+                    AND (method < 128 OR auth_challenge = 1))
+GROUP BY day, relay;
 
 -- NIP-11 documents, once per content: checks.doc and relay_health_day.doc name a row. The row with the highest
 -- rule_version wins, so the facts of newer rules replace those of older ones
@@ -663,6 +709,7 @@ CREATE TABLE IF NOT EXISTS day_pairs (
   fs         DateTime64(3)           COMMENT 'first_seen of the pair on insert day mi, any method, any source.',
   fo         Nullable(DateTime64(3)) COMMENT 'first_seen on the first insert day with a local row (src 0), any method; NULL: none.',
   fl         Nullable(DateTime64(3)) COMMENT 'first_seen on insert day ll, of the local live arrivals; NULL: none.',
+  fl_address UInt32                  COMMENT 'The address of that arrival; 0: none.',
   ll         UInt16                  COMMENT 'First insert day with a local live arrival (src 0, method live or live_auth); 0: none.',
   la         UInt16                  COMMENT 'First insert day with a local row served with no AUTH (src 0, method live or req); 0: none.',
   readded    UInt8                   COMMENT '1: the created_at month of the pair was removed from sightings as a whole.'
@@ -680,7 +727,9 @@ CREATE TABLE IF NOT EXISTS day_events (
   fl         Nullable(DateTime64(3)) COMMENT 'First local live arrival among the pairs with ll <= x; NULL: none.',
   fl_relay   UInt32                  COMMENT 'The relay of that first local live arrival; 0: none.',
   pubkey     FixedString(32)         COMMENT 'The author, as in day_pairs.',
-  lr         Array(UInt32)           COMMENT 'The relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival.'
+  lr         Array(UInt32)           COMMENT 'The relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival.',
+  fa         Nullable(DateTime64(3)) COMMENT 'First local live arrival on the first insert day with one, up to x; NULL: none.',
+  fa_address UInt32                  COMMENT 'The address of that arrival; 0: none.'
 ) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS storage_policy = 'derived';
 
 -- The events whose first body row has an insert day of the pass
@@ -1082,11 +1131,13 @@ CREATE TABLE IF NOT EXISTS cited_day (
   ref       Enum8('any' = 0, 'reply' = 1, 'quote' = 2, 'reaction' = 3, 'repost' = 4, 'zap' = 5) COMMENT 'The kind of reference that gives the event its place; any: all of them.',
   target    FixedString(32) COMMENT 'The id that the references name; the event can be unknown here.',
   authors   UInt64          COMMENT 'Different authors of the references of any kind or of the kind ref, the author of the event left out.',
+  ranked    UInt64          COMMENT 'Of authors, those above 1 / nodes in the ranking of run.',
   replies   UInt64          COMMENT 'Different authors who replied to it.',
   quotes    UInt64          COMMENT 'Different authors who quoted it.',
   reactions UInt64          COMMENT 'Different authors who reacted to it.',
   reposts   UInt64          COMMENT 'Different authors who reposted it.',
-  zaps      UInt64          COMMENT 'Different keys that signed a zap receipt for it: services, not payers.'
+  zaps      UInt64          COMMENT 'Different keys that signed a zap receipt for it: services, not payers.',
+  run       UInt32          COMMENT 'The newest run of the ranking when the row was written (rank_runs); 0: there was none.'
 ) ENGINE = ReplacingMergeTree ORDER BY (ins, ref, target)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
@@ -1336,9 +1387,9 @@ CREATE TABLE IF NOT EXISTS month_events (
   write_relays Array(UInt32) COMMENT 'The canonical relays that this list names to write.',
   first      DateTime64(3, 'UTC') COMMENT 'Its first sighting anywhere.',
   copies     Array(Tuple(relay UInt32, given UInt8, served UInt8, audited UInt8, since DateTime64(3, 'UTC'),
-                         own Array(DateTime64(3, 'UTC')),
+                         own Array(DateTime64(3, 'UTC')), open UInt8,
                          removed Enum8('' = 0, 'retention' = 1, 'superseded' = 2, 'deleted' = 3, 'expired' = 4, 'unexplained' = 5)))
-    COMMENT 'One per canonical relay seen holding it: given, a copy came from there, by any source; served, to this installation; audited, an ok audit of the relay asked for it after its first sighting there; since, that sighting; own, the first time of each method that gave it to this installation; removed, the cause of a removal in force, empty for none.'
+    COMMENT 'One per canonical relay seen holding it: given, a copy came from there, by any source; served, to this installation; audited, an ok audit of the relay asked for it after its first sighting there; since, that sighting; own, the first time of each method that gave it to this installation; open, an anonymous session got it there; removed, the cause of a removal in force, empty for none.'
 ) ENGINE = MergeTree ORDER BY (created_at, id)
 SETTINGS storage_policy = 'derived';
 
@@ -1412,7 +1463,8 @@ CREATE TABLE IF NOT EXISTS rank_runs (
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY run
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- The keys of the two newest converged runs, one partition each. The keys above 1 / nodes come first: they are the ranking
+-- The keys of the two newest converged runs, one partition each. No backup holds them, as a run makes them again; they are
+-- synced, because the row in rank_runs says that they are whole. The keys above 1 / nodes come first: they are the ranking
 -- that people read and that NIP-85 publishes, a hundredth of the graph, so a page of them reads no other key. Behind them
 -- a key is found by its bytes in two ranges, and a node by the index, as the nodes follow the keys
 CREATE TABLE IF NOT EXISTS rank (
@@ -1432,7 +1484,7 @@ CREATE TABLE IF NOT EXISTS rank (
   reports_sent   UInt64 COMMENT 'Reports of the key.' CODEC(ZSTD(3)),
   INDEX node node TYPE minmax GRANULARITY 1
 ) ENGINE = MergeTree PARTITION BY run ORDER BY (below, pubkey)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- The graph of the two newest converged runs: serve walks the one of the newest from any key
 CREATE TABLE IF NOT EXISTS rank_edges (
@@ -1440,7 +1492,7 @@ CREATE TABLE IF NOT EXISTS rank_edges (
   source UInt32 COMMENT 'The follower: its node in rank.' CODEC(Delta, ZSTD(3)),
   target UInt32 COMMENT 'The followed key: its node in rank.' CODEC(Delta, ZSTD(3))
 ) ENGINE = MergeTree PARTITION BY run ORDER BY (source, target)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- The working tables of a run of the ranking, which each run makes new (docs/spec/statistics.md#rank-steps).
 
@@ -1537,9 +1589,10 @@ GRANT SELECT, INSERT ON * TO collect;
 -- included, but never inserts a relay_state_log row (docs/spec/code.md#roles).
 REVOKE INSERT ON relay_state_log FROM collect;
 
--- Their views alone write these two.
+-- Their views alone write these three.
 REVOKE INSERT ON collect_span FROM collect;
 REVOKE INSERT ON session_span FROM collect;
+REVOKE INSERT ON check_day FROM collect;
 
 -- collect inserts into no table of the questions either: maintain fills them, and migrate fills kinds.
 REVOKE INSERT ON kinds FROM collect;
@@ -1762,7 +1815,8 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrot
     SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
     SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
     SELECT ON bigbrotr.nip11_facts, SELECT ON bb.session, SELECT ON bigbrotr.stored_facts,
-    SELECT ON bigbrotr.session_span
+    SELECT ON bigbrotr.session_span, SELECT ON bigbrotr.relay_list_stats, SELECT ON bigbrotr.relay_removal_month,
+    SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day
   TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
 
@@ -1933,7 +1987,7 @@ CREATE OR REPLACE VIEW bb.session (
   status        Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
                       'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
                       'no_credit' = 9, 'inconsistent' = 10) COMMENT 'How the session ended (docs/spec/data.md#sessions).',
-  compared      Nullable(UInt64)                COMMENT 'neg audit: ids of the local set that it compared with the relay (from v0.5); NULL when it compared none.',
+  compared      Nullable(UInt64)                COMMENT 'Audit: ids of the local set that it compared with the relay; NULL for every other session.',
   missing_known UInt64                          COMMENT 'req: known ids of the walked stretches that the walk did not return.'
 ) AS
 SELECT s.id AS id, r.url AS url, s.relay AS relay_id, s.access AS access, s.method AS method, s.filter AS filter,
@@ -2075,9 +2129,9 @@ COMMENT 'Freshness of each derived table and the relay map version it was built 
 -- The statistics views: one per statistics table (docs/spec/statistics.md#reads), with the names and types of
 -- the documents. A table with ins in its key is summed over it up to as_of, the checkpoint of its job: the rows of a
 -- step are in the table before the checkpoint names their day. A monthly table is summed over its slices and has the
--- day of the run in its rows. as_of is NULL before the first checkpoint. A relay is the one that the table counted: a
--- table takes a new relay map at its rebuild, which counts its pairs again, and two sums of the old map never add up
--- to one of the new.
+-- day of the run in its rows. as_of is NULL before the first checkpoint. A relay is the one that the table counted:
+-- maintain counts the pairs of the changed addresses again by a new relay map, and two sums of the old map never add
+-- up to one of the new.
 -- A month of a table is the number YYYYMM. toDateOrZero(toString(month * 100 + 1)) never fails, and the engine takes a
 -- filter on it to the partition of a monthly table, which it does not do for a multiIf; it takes neither to the key.
 -- The monthly tables hold 0 for every month before 2020, which that expression gives as 1970-01-01, and no time from
@@ -2121,8 +2175,13 @@ WITH
              FROM (SELECT DISTINCT toDateOrZero(toString(r.month * 100 + 1)) AS month FROM bigbrotr.replication AS r)
              WHERE t > 0 AND w_from < w_to)
 SELECT c.month AS month, c.relay AS relay, h.before[c.month] AS weight,
-       -- the relay had an event of the month or an older one, and no horizon that an audit found meets the month
-       if(notEmpty(h.before) AND h.first <= c.month AND NOT arrayExists(x -> x.1 < c.m_to AND x.2 > c.m_from, g.gone),
+       -- the relay had an event of the month or an older one, and the horizons that the audits found take at most 10% of
+       -- the month
+       if(notEmpty(h.before) AND h.first <= c.month
+            AND arrayReduce('intervalLengthSum',
+                            arrayMap(x -> greatest(x.1, c.w_from),
+                                     arrayFilter(x -> x.1 < c.w_to AND x.2 > c.w_from, g.gone) AS of_month),
+                            arrayMap(x -> least(x.2, c.w_to), of_month)) <= 0.1 * (c.w_to - c.w_from),
           arrayFilter((k, s) -> s >= 0.9 * (c.w_to - c.w_from), v.kinds, v.covered), []) AS covering,
        skipped
 FROM (SELECT month, m_from, m_to, w_from, w_to, x.1 AS relay FROM months
@@ -2244,7 +2303,8 @@ FROM (SELECT toDateOrZero(toString(m.month * 100 + 1)) AS month, kind, k AS rela
       FROM bigbrotr.replication AS m FINAL WHERE ins <= done GROUP BY month, kind, relays HAVING events != 0) AS t
 LEFT JOIN (
   SELECT q.month AS month, q.kind AS kind, toNullable(sum(s.relays)) AS collected,
-         toNullable(sumIf(s.relays, arrayExists(c -> NOT arrayExists(r -> r.1 <= q.kind AND q.kind <= r.2, c), s.covering) AS is_covered))
+         toNullable(sumIf(s.relays, arrayExists(c -> NOT arrayExists(r -> r.1 <= q.kind AND q.kind <= r.2, c), s.covering)
+                                       AND q.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted')) AS is_covered))
            AS covered,
          sumIf(s.weight, is_covered) / nullIf(sum(s.weight), 0) AS share,
          toNullable(ifNull(covered / nullIf(collected, 0) < 0.8, true) OR ifNull(share < 0.8, false)) AS low
@@ -2329,13 +2389,14 @@ CREATE OR REPLACE VIEW bb.coverage_month (
   method        String                       COMMENT 'req (REQ walk) or neg (NIP-77).',
   covered_s     UInt32                       COMMENT 'Seconds of the month that the sessions covered, those of a month that was removed since too.',
   window_s      UInt32                       COMMENT 'Denominator of covered_s: seconds of the month that history asks for, up to the end of as_of; 0 for a month that it does not ask for.',
-  kinds_skipped Array(Tuple(UInt16, UInt16)) COMMENT 'Kinds that a covering session did not ask for, as runs (first, last), both included.',
+  kinds_skipped Array(Tuple(first UInt16, last UInt16)) COMMENT 'Kinds that a covering session did not ask for, as runs (first, last), both included.',
   statuses      Map(String, UInt32)          COMMENT 'Sessions that asked the month, by how they ended.',
   as_of         Nullable(Date)               COMMENT 'The insert day of the row: the last on which a session that asked the month ended.'
 ) AS
 SELECT r.url AS relay, toDateOrZero(toString(t.month * 100 + 1)) AS month, toString(t.access) AS access,
        toString(t.method) AS method, t.covered_s AS covered_s, t.window_s AS window_s,
-       t.kinds_skipped AS kinds_skipped, t.statuses AS statuses, toDate(t.as_of) AS as_of
+       CAST(t.kinds_skipped, 'Array(Tuple(first UInt16, last UInt16))') AS kinds_skipped,
+       t.statuses AS statuses, toDate(t.as_of) AS as_of
 FROM bigbrotr.coverage_month AS t FINAL
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 COMMENT 'How much of each month of created_at the sessions covered on each canonical relay, per access and method. A month that no session asked has no row. The windows themselves: bb.coverage.';
@@ -2419,7 +2480,8 @@ SELECT t.month AS month, t.kind AS kind, t.count_by AS count_by, t.relays AS rel
 FROM counts AS t
 LEFT JOIN (
   SELECT q.month AS month, q.kind AS kind, toNullable(sum(s.relays)) AS collected,
-         toNullable(sumIf(s.relays, arrayExists(c -> NOT arrayExists(r -> r.1 <= q.kind AND q.kind <= r.2, c), s.covering) AS is_covered))
+         toNullable(sumIf(s.relays, arrayExists(c -> NOT arrayExists(r -> r.1 <= q.kind AND q.kind <= r.2, c), s.covering)
+                                       AND q.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted')) AS is_covered))
            AS covered,
          sumIf(s.weight, is_covered) / nullIf(sum(s.weight), 0) AS share,
          toNullable(ifNull(covered / nullIf(collected, 0) < 0.8, true) OR ifNull(share < 0.8, false)) AS low
@@ -2632,17 +2694,19 @@ CREATE OR REPLACE VIEW bb.cited_day (
   reference  Enum8('any' = 0, 'reply' = 1, 'quote' = 2, 'reaction' = 3, 'repost' = 4, 'zap' = 5) COMMENT 'The kind of reference that authors counts; any: all of them, each author once.',
   id         String         COMMENT 'The event that the references name, lower-case hex; it can be missing from this record.',
   authors    UInt64         COMMENT 'Different authors of these references, the author of the event left out. Authors are keys: one person can hold many.',
+  ranked     Nullable(UInt64) COMMENT 'Of authors, those that the ranking of rank_run puts closer to its seeds than a key picked at random; NULL: there was no ranking.',
   replies    UInt64         COMMENT 'Different authors who replied to it (kinds 1 and 1111).',
   quotes     UInt64         COMMENT 'Different authors who quoted it (a q tag in kinds 1 and 1111).',
   reactions  UInt64         COMMENT 'Different authors who reacted to it (kind 7).',
   reposts    UInt64         COMMENT 'Different authors who reposted it (kinds 6 and 16).',
   zaps       UInt64         COMMENT 'Different keys that signed a zap receipt for it (kind 9735): the services, not the payers that a receipt names.',
+  rank_run   Nullable(UInt32) COMMENT 'The newest run of the ranking when the day was counted; a rebuild counts with the newest run of that time.',
   as_of      Nullable(Date) COMMENT 'The last insert day in the table, UTC.'
 ) AS
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'cited_day') AS done
 SELECT toDate(t.ins) AS insert_day, t.ref AS reference, lower(hex(t.target)) AS id, t.authors AS authors,
-       t.replies AS replies, t.quotes AS quotes, t.reactions AS reactions, t.reposts AS reposts, t.zaps AS zaps,
-       toDate(nullIf(done, 0)) AS as_of
+       if(t.run = 0, NULL, t.ranked) AS ranked, t.replies AS replies, t.quotes AS quotes, t.reactions AS reactions,
+       t.reposts AS reposts, t.zaps AS zaps, nullIf(t.run, 0) AS rank_run, toDate(nullIf(done, 0)) AS as_of
 FROM bigbrotr.cited_day AS t FINAL WHERE t.ins <= done
 COMMENT 'The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time. A removed month leaves it at the next rebuild.';
 
@@ -2929,7 +2993,7 @@ CREATE OR REPLACE VIEW bb.transition (
   created_at  UInt64        COMMENT 'created_at of the event, Unix seconds.',
   relay       String        COMMENT 'The canonical relay (relay map).',
   change      Enum8('gone' = 1, 'back' = 2) COMMENT 'gone: the relay no longer served the event; back: it served it again.',
-  observed_at DateTime64(3) COMMENT 'End of the audit session that found the change, UTC milliseconds.',
+  observed_at DateTime64(3) COMMENT 'End of the session that found the change, UTC milliseconds.',
   session     UInt64        COMMENT 'That session (bb.session).'
 ) AS
 SELECT lower(hex(t.id)) AS id, t.created_at AS created_at, r.url AS relay, t.state AS change, t.at AS observed_at,
@@ -2938,7 +3002,7 @@ FROM bigbrotr.transitions AS t FINAL
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(t.relay), t.relay)
 SETTINGS do_not_merge_across_partitions_select_final = 1
-COMMENT 'One row per event that an audit found gone from inside the retained range of a relay, or back on it. The cause of a gone row is in bb.presence and, counted, in bb.relay_removal_month.';
+COMMENT 'One row per event that a session found gone from inside the retained range of a relay, or back on it. The cause of a gone row is in bb.presence and, counted, in bb.relay_removal_month.';
 
 CREATE OR REPLACE VIEW bb.retention (
   relay       String        COMMENT 'The canonical relay (relay map).',
@@ -2946,11 +3010,13 @@ CREATE OR REPLACE VIEW bb.retention (
   observed_at DateTime64(3) COMMENT 'End of the audit session that found the horizon, UTC milliseconds.',
   session     UInt64        COMMENT 'That session (bb.session).',
   t_from      UInt64        COMMENT 'Start of the audited window of created_at, Unix seconds.',
-  t_min       UInt64        COMMENT 'The horizon: the relay held no event with created_at in [t_from, t_min).',
-  gone_events UInt64        COMMENT 'Known events of the relay in [t_from, t_min): gone since the horizon before.'
+  t_min       UInt64        COMMENT 'The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for.',
+  gone_events UInt64        COMMENT 'Known events of the relay in [t_from, t_min): gone since the horizon before.',
+  kinds_skipped Array(Tuple(first UInt16, last UInt16)) COMMENT 'Kinds that the audit did not ask for, as runs (first, last), both included: the horizon says nothing of them.'
 ) AS
 SELECT r.url AS relay, toString(h.access) AS access, h.at AS observed_at, h.session AS session, h.t_from AS t_from,
-       h.t_min AS t_min, h.n AS gone_events
+       h.t_min AS t_min, h.n AS gone_events,
+       CAST(h.skipped, 'Array(Tuple(first UInt16, last UInt16))') AS kinds_skipped
 FROM bigbrotr.retention AS h
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(h.relay), h.relay)
@@ -2989,7 +3055,7 @@ CREATE OR REPLACE VIEW bb.delay_first (
   kind   UInt16           COMMENT 'Event kind; a gift wrap (1059) has no row: its created_at is no time of publication.',
   from_s Nullable(UInt64) COMMENT 'Start of the delay bucket, included, seconds; NULL: the event arrived before its created_at.',
   to_s   UInt64           COMMENT 'End of the bucket, excluded, seconds.',
-  late   Enum8('no' = 0, 'unclassified' = 1, 'sync' = 2, 'backdated' = 3) COMMENT 'Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified.',
+  late   Enum8('no' = 0, 'unclassified' = 1, 'sync' = 2, 'backdated' = 3) COMMENT 'Class of an arrival an hour late or more: sync in a burst of old events, backdated when another address was asked before and had no such event, else unclassified.',
   events UInt64           COMMENT 'Events whose first live arrival has this delay after created_at.',
   as_of  Nullable(Date)   COMMENT 'The last insert day in the counts, UTC.'
 ) AS
@@ -3077,7 +3143,7 @@ CREATE OR REPLACE VIEW bb.retention_horizon (
   access      String           COMMENT 'anon, or auth for a session after NIP-42 AUTH.',
   observed_at DateTime64(3)    COMMENT 'End of the audit session that found the horizon, UTC milliseconds.',
   t_from      UInt64           COMMENT 'Start of the audited window of created_at, Unix seconds.',
-  t_min       UInt64           COMMENT 'The horizon: the relay held no event with created_at in [t_from, t_min).',
+  t_min       UInt64           COMMENT 'The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for (bb.retention).',
   horizon_s   Int64            COMMENT 'observed_at less t_min in whole seconds: how far back the relay reached.',
   declared    Nullable(String) COMMENT 'The retention entries of the latest NIP-11 document of the relay, as JSON: a policy that it states; NULL when it states none.'
 ) AS
@@ -3086,11 +3152,12 @@ SELECT r.url AS relay, toString(h.access) AS access, h.x.1 AS observed_at, h.x.2
        nullIf(JSONExtractRaw(f.facts, 'retention'), '') AS declared
 FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS relay, access,
              argMax((at, t_from, t_min), (toDate(at, 'UTC'), t_min, at)) AS x   -- the newest horizon of the latest audit day
-      FROM bigbrotr.retention GROUP BY relay, access) AS h
+      -- not one of a few events at the start of a window, which says nothing of how far back the relay reaches
+      FROM bigbrotr.retention WHERE t_min - t_from > 3 * 86400 GROUP BY relay, access) AS h
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = h.relay
 LEFT JOIN bigbrotr.nip11_facts AS f ON f.relay = h.relay
 SETTINGS join_use_nulls = 0
-COMMENT 'The newest horizon of the latest audit day of each relay and access, beside the retention that the relay declares. A relay whose audits found no horizon has no row.';
+COMMENT 'The newest horizon of the latest audit day of each relay and access, beside the retention that the relay declares. A relay whose audits found no horizon more than 3 days above the start of its window has no row.';
 
 CREATE OR REPLACE VIEW bb.arrival_spread (
   month   Date           COMMENT 'Month of created_at, UTC, as its first day.',
@@ -3346,8 +3413,9 @@ SELECT lower(hex(k.pubkey)) AS pubkey, k.position AS position, k.rank AS rank, k
        r.converged AS converged, r.floor AS floor, r.max_score AS max_score, r.service_key AS service_key
 FROM bigbrotr.rank AS k
 INNER JOIN bb.rank_runs AS r ON r.run = k.run
--- the number alone, so that the read opens the one partition of the run
-WHERE k.run = (SELECT max(run) FROM bigbrotr.rank_runs FINAL WHERE converged = 1)
+-- the number alone, so that the read opens the one partition of the run; of a run whose keys are here
+WHERE k.run = (SELECT max(run) FROM bigbrotr.rank
+               WHERE run IN (SELECT run FROM bigbrotr.rank_runs FINAL WHERE converged = 1))
 COMMENT 'The keys of the newest run of the ranking that converged, from the point of view of its seeds. Every run: bb.rank_runs.';
 
 -- v0.10: the zap receipts.
@@ -3722,7 +3790,7 @@ WITH
              WHERE url = {relay:String}),
   addresses AS (SELECT id FROM bigbrotr.relays
                 WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) IN target),
-  -- the row of the relay, and until the next rebuild those of the addresses that a new relay map joined to it
+  -- the row of the relay, and those of the addresses that a new relay map joined to it, until the table counts by it
   covered AS (SELECT spans, holes, as_of FROM bigbrotr.coverage_span FINAL
               WHERE relay IN addresses AND toString(method) = {method:String} AND toString(access) = {access:String}),
   (SELECT max(as_of) FROM covered) AS last_day,
@@ -3944,10 +4012,11 @@ WHERE ev.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restrict
 -- Not a view of bb: what the month tables of v0.8 share. The ok history sessions of the insert days up to {d} with a
 -- written window [t_from, t_to) that holds a part of [a, b], on the canonical relay. `skipped`: the runs of kinds that
 -- the session did not ask, so it says nothing of them. `audit`: it compared the ids of the relay with a local set.
+-- `auth`: it was authenticated; an anonymous one says nothing of what only such sessions got (docs/spec/data.md#silence).
 CREATE OR REPLACE VIEW ok_windows AS
 WITH JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept
 SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS relay,
-       method = 'neg' AND compared > 0 AS audit, ended, t_from, t_to,
+       method = 'neg' AND compared > 0 AS audit, access = 'auth' AS auth, ended, t_from, t_to,
        -- with a list of kept kinds, the skipped ones are the kinds between its runs
        if(JSONHas(filter, 'kept'),
           arrayFilter(r -> r.1 <= r.2, arrayZip(arrayPushFront(arrayMap(r -> r.2 + 1, kept), 0),
@@ -3998,6 +4067,7 @@ WITH
   sight AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
                    countIf(method NOT IN ('neg', 'neg_auth')) AS served,
                    countIf(method IN ('neg', 'neg_auth')) AS announced,
+                   countIf(NOT endsWith(toString(method), '_auth')) AS open,
                    argMin(tuple(replaceOne(toString(method), '_auth', ''),
                                 if(endsWith(toString(method), '_auth'), 'auth', 'anon'), nullIf(src, 0),
                                 toUnixTimestamp64Milli(first_seen)),
@@ -4011,10 +4081,10 @@ WITH
   -- no session proves the absence of a restricted kind (docs/spec/collect.md#restricted). With no row in kinds, which
   -- no migrate leaves, every kind counts as one: never an absence that is not proven.
   (SELECT count() = 0 OR countIf(kind = k AND has(marks, 'restricted')) > 0 FROM bigbrotr.kinds) AS restricted,
-  -- the newest gone row, back and horizon above created_at of each relay, up to the instant
+  -- the newest gone row and back, and the horizons above created_at of each relay, up to the instant
   removals AS (SELECT c, maxIf(at, what = 'back') AS back_at,
                       argMaxIf(tuple(at, session), tuple(at, session), what = 'gone') AS gone_row,
-                      argMaxIf(tuple(at, session, access, t_from, t_min), tuple(at, session), what = 'below') AS horizon
+                      arraySort(groupArrayIf(tuple(at, session, access, t_from, t_min), what = 'below')) AS horizons
                FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
                             toString(state) AS what, at, session, '' AS access, toUInt64(0) AS t_from, toUInt64(0) AS t_min
                      FROM bigbrotr.transitions FINAL
@@ -4052,6 +4122,14 @@ WITH
                     OR (SELECT count() FROM bigbrotr.sightings
                         WHERE repl AND created_at = ca AND id = eid AND ca > toUInt64(toUnixTimestamp(first_seen)) + 86400
                           AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')) > 0)) AS replaced,
+  -- a relay serves the newest version alone, so its silence says nothing of a version that the record knows to be
+  -- replaced (docs/spec/data.md#silence): also by one that came after the last day of `current`
+  replaced OR (SELECT count() FROM bigbrotr.events
+               WHERE repl AND kind = k AND pubkey = unhex(event.5) AND created_at >= ca
+                 AND ins > (SELECT max(if(state = 'ok', done_ins, 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current')
+                 AND tuple(created_at, bitNot(id)) > version AND created_at <= (toUInt64(ins) + 2) * 86400
+                 AND (k < 30000 OR hex(sipHash128(arrayFirst(t -> t[1] = 'd', tags)[2])) = substring(event.6, 1, 32))) > 0
+    AS stale,
   k = 62 AND gone = 0 OR requests.1 > 0 AS deleted,
   -- the canonical relays that the author vanished from (0: every relay)
   if(has(requests.2, ''), [toUInt32(0)],
@@ -4085,6 +4163,7 @@ WITH
                    maxIf(ended, proves) AS absent_at,
                    argMaxIf(tuple(id, toString(method), toString(access), t_from, t_to, toString(status),
                                   toUnixTimestamp64Milli(ended)), ended, proves) AS proving_session,
+                   groupArrayIf(id, method = 'neg' AND NOT proves) AS silent,
                    countIf(asked AND (status = 'inconsistent' OR skipped OR saturated OR unserved_e)) AS unprovable,
                    argMaxIf(tuple(id, toString(method), toString(access), t_from, t_to, toString(status),
                                   toUnixTimestamp64Milli(ended)), ended,
@@ -4103,16 +4182,19 @@ WITH
   'Tuple(at_ms Int64, session UInt64, access String, t_from UInt64, t_min UInt64, cause String)' AS retention_json,
   -- the relay has given or announced the event up to the instant, by a row that no prune removes
   g.served + g.announced > 0 AS seen,
+  -- the newest horizon whose own audit proves something of the event: it asked the kind, and did not name the event with
+  -- no body; and an anonymous one says nothing of an event that only authenticated sessions got
+  arrayLast(h -> NOT has(f.silent, h.2) AND (h.3 = 'auth' OR g.open > 0 OR NOT seen), n.horizons) AS horizon,
   -- the removal in force: no back comes after it and no sighting is at or after it (docs/spec/data.md#presence). A
   -- horizon comes before a gone row: it is the first cause. With no sighting left a gone row proves nothing.
-  multiIf(n.horizon.1 > g.last AND n.back_at <= n.horizon.1 AND (seen OR removed = 0), 'below',
+  multiIf(horizon.1 > g.last AND n.back_at <= horizon.1 AND (seen OR removed = 0) AND NOT stale, 'below',
           n.gone_row.1 > g.last AND n.back_at <= n.gone_row.1 AND seen, 'gone', '') AS removed_by
 SELECT lower({id:String}) AS id, u.url AS relay,
        multiIf(removed_by != '', 'absent', g.served > 0, 'served', g.announced > 0, 'announced',
-               removed > 0 OR restricted, 'unknown', f.proving > 0, 'absent', 'unknown') AS presence,
+               removed > 0 OR restricted, 'unknown', f.proving > 0 AND NOT stale, 'absent', 'unknown') AS presence,
        multiIf(presence != 'unknown', NULL, removed > 0, 'removed', restricted, 'restricted_kind',
-               f.unprovable > 0, 'not_provable', f.refusals > 0, 'refused', 'not_asked') AS reason,
-       multiIf(removed_by = 'below', n.horizon.1, removed_by = 'gone', n.gone_row.1, presence = 'absent', f.absent_at, NULL)
+               f.unprovable > 0 OR f.proving > 0, 'not_provable', f.refusals > 0, 'refused', 'not_asked') AS reason,
+       multiIf(removed_by = 'below', horizon.1, removed_by = 'gone', n.gone_row.1, presence = 'absent', f.absent_at, NULL)
          AS absent_as_of,
        multiIf(removed_by = 'below', 'retention', removed_by != 'gone', NULL,
                replaced, 'superseded',
@@ -4127,15 +4209,16 @@ SELECT lower({id:String}) AS id, u.url AS relay,
                                   toJSONString(CAST(tuple('gone', toUnixTimestamp64Milli(n.gone_row.1), n.gone_row.2,
                                                           assumeNotNull(cause)), gone_json))),
                            concat('{"retention":',
-                                  toJSONString(CAST(tuple(toUnixTimestamp64Milli(n.horizon.1), n.horizon.2, n.horizon.3,
-                                                          n.horizon.4, n.horizon.5, 'retention'), retention_json)))),
+                                  toJSONString(CAST(tuple(toUnixTimestamp64Milli(horizon.1), horizon.2, horizon.3,
+                                                          horizon.4, horizon.5, 'retention'), retention_json)))),
                         ',"served_before":',
                         if(seen, toJSONString(CAST(tuple(g.first.1, g.first.4),
                                                    'Tuple(method String, first_seen_ms Int64)')), 'null'), '}'),
                presence = 'absent', toJSONString(CAST(tuple(f.proving_session), session_json)),
                reason = 'removed',
                  toJSONString(CAST(tuple(removal.3), 'Tuple(prune Tuple(id UInt64, what String, at_ms Int64))')),
-               reason = 'not_provable', toJSONString(CAST(tuple(f.unprovable_session), session_json)),
+               reason = 'not_provable',
+                 toJSONString(CAST(tuple(if(f.unprovable > 0, f.unprovable_session, f.proving_session)), session_json)),
                reason = 'refused', toJSONString(CAST(tuple(f.refused_session), session_json)),
                '{}') AS proof
 FROM (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays WHERE id IN (
@@ -4344,7 +4427,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
   ('bb.cited_day', 'statistics', NULL,
    'Which events did the most different authors reply to, quote, react to, repost or zap on a day?',
    'ms with a day and a reference: at most 1,000 rows',
-   'SELECT id, authors, replies, quotes, reactions, reposts, zaps FROM bb.cited_day WHERE insert_day = today() - 1 AND reference = ''any'' ORDER BY authors DESC, id LIMIT 20'),
+   'SELECT id, authors, ranked, replies, quotes, reactions, reposts, zaps FROM bb.cited_day WHERE insert_day = today() - 1 AND reference = ''any'' ORDER BY authors DESC, id LIMIT 20'),
   ('bb.author_volume_month', 'statistics', NULL,
    'How many authors signed an event of a kind, a NIP or a family in a month, and how many events did the most active ones sign?',
    'ms: some thousand rows per month',

@@ -20,7 +20,7 @@ pub struct Transition {
 }
 
 /// The `retention` row of an audit session: `relay` holds nothing with a `created_at` in `[t_from, t_min)`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Retention {
     pub relay: RelayId,
     /// The end of `session`, in milliseconds.
@@ -29,8 +29,10 @@ pub struct Retention {
     pub access: Access,
     pub t_from: u64,
     pub t_min: u64,
-    /// The ids of the local set in that range.
+    /// The ids of the local set in that range that the session proves gone.
     pub n: u64,
+    /// The kinds that the session did not ask, as runs `[first, last]`: the row says nothing of them.
+    pub skipped: Vec<(u16, u16)>,
 }
 
 #[derive(Clone, Debug, clickhouse::Row, Serialize)]
@@ -71,6 +73,7 @@ pub(super) struct RetentionRecord {
     t_from: u64,
     t_min: u64,
     n: u64,
+    skipped: Vec<(u16, u16)>,
     pub(super) ins: u16,
 }
 
@@ -84,6 +87,7 @@ impl From<Retention> for RetentionRecord {
             t_from: r.t_from,
             t_min: r.t_min,
             n: r.n,
+            skipped: r.skipped,
             ins: 0,
         }
     }

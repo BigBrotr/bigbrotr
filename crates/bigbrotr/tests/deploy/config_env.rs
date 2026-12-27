@@ -313,7 +313,11 @@ fn config_env_golden() {
         ("collect", format!("{relays}{machine}"), &[]),
         ("census", relays.to_owned(), &[]),
         ("maintain", format!("{relays}{machine}"), &of_maintain),
-        ("serve", format!("{relays}{machine}"), &[]),
+        (
+            "serve",
+            format!("{relays}[resources]\nmemory = \"11GB\"\n"),
+            &[],
+        ),
     ];
     let hashes = roles.each_ref();
     let hashes =
@@ -483,8 +487,12 @@ secrets:
         assert_eq!(mounts(service), [of_service(path)], "{service}");
     }
     // serve answers `status` too, so it has the empty folder of the data disk (docs/spec/deploy.md#disk-folder).
+    // And it shows every key, from a folder that holds nothing else.
     let disk = (real("data/disk"), "/disk".to_owned());
-    assert_eq!(mounts("serve"), [disk, of_service(&serve)]);
+    let shown = (real("deploy/shown"), "/etc/bigbrotr/shown".to_owned());
+    assert_eq!(mounts("serve"), [shown, disk, of_service(&serve)]);
+    let shown = install.read("deploy/shown/bigbrotr.toml");
+    assert_eq!(shown, format!("{relays}{machine}"));
     let copies = (real("deploy/config"), "/etc/bigbrotr/install".to_owned());
     for (service, given) in [
         ("migrate", of_service(&migrate)),
@@ -554,6 +562,7 @@ fn scale_and_keys_of_each_service() {
         "[rank]\nseeds = [\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"]\n";
     let signs =
         format!("{ranks}[rank.publish]\nenabled = true\nrelays = [\"wss://own.example.com\"]\n");
+    let served = format!("{ranks}[rank.publish]\nenabled = true\n");
     let unsigned = signs.replace("true", "false");
     let nip85 = [("nip85_key", "BIGBROTR_NIP85_KEY_FILE")];
     type Keys<'a> = &'a [(&'a str, &'a str)];
@@ -605,6 +614,7 @@ fn scale_and_keys_of_each_service() {
         ("a publication that is off", "", &off, [1, 0], none, none),
         ("a ranking", "", ranks, [1, 0], none, none),
         ("a ranking that is signed", "", &signs, [1, 0], none, none),
+        ("a ranking served only", "", &served, [1, 0], none, none),
         (
             "a ranking signed no more",
             "",
@@ -644,6 +654,13 @@ fn scale_and_keys_of_each_service() {
             usize::from(scales != [1, 0]),
             "{written}"
         );
+        // of no other service, serve included (`deploy::nip85_secret_only_when_enabled`)
+        let is_signed = census == signs || census == served;
+        assert_eq!(
+            written.contains("nip85_key"),
+            is_signed,
+            "{case}: {written}"
+        );
         let services = &install.compose()["services"];
         let scale = |service: &str| services[service]["scale"].as_u64().unwrap_or(1);
         assert_eq!([scale("collect"), scale("tor")], scales, "{case}");
@@ -656,7 +673,7 @@ fn scale_and_keys_of_each_service() {
         for (service, keys) in [
             ("collect", of_collect),
             ("census", of_census),
-            ("maintain", if census == signs { &nip85 } else { none }),
+            ("maintain", if is_signed { &nip85 } else { none }),
             ("migrate", none),
             ("cli", none),
         ] {

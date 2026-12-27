@@ -10,7 +10,9 @@ mod world;
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{Collection, DayEvents, History, MissingWord, RelayDoc, RelayItem};
+use bigbrotr_core::doc::{
+    Collection, DayEvents, History, Missing, MissingWord, RelayDoc, RelayItem,
+};
 use bigbrotr_core::session::Status;
 use bigbrotr_query::stats::{self, Paging, RelayReachAsk};
 use bigbrotr_query::{Collect, Query, ReadError, RelayFilter, Relays, Scope, Sort};
@@ -18,7 +20,7 @@ use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use common::{ANSWER, budget, database, done, now, query, query_of, run, too_broad};
+use common::{ANSWER, Reads, budget, database, done, now, query, query_of, run, too_broad};
 use world::{R, url};
 
 /// The last closed insert day, 2026-12-09.
@@ -37,8 +39,13 @@ const C: &str = "wss://c.example.com";
 const DORMANT: &str = "wss://d.example.com";
 const OLD_C: &str = "wss://old.example.com";
 
-/// The word of each item of the list: the census of `installation` has ended no day yet.
-const NO_REACH: (&str, MissingWord) = ("reach", MissingWord::NotYet);
+/// The words of each relay: `installation` has no check of the census, which has ended no day yet.
+const UNMEASURED: [(&str, MissingWord); 4] = [
+    ("access", MissingWord::NotMeasured),
+    ("writes", MissingWord::NotTested),
+    ("keeps.audited_ms", MissingWord::NotAudited),
+    ("reach", MissingWord::NotYet),
+];
 
 /// The seconds that the sessions of C covered: 20 days without one saturated second.
 const COVERED_C: u64 = 20 * DAY - 1;
@@ -151,7 +158,14 @@ async fn installation() -> TempDb {
     )
     .await;
     ran(&db, json!({"0": 20795, "202610": 20795, "202611": 20795})).await;
-    for table in ["relay_day", "relay_kind_month"] {
+    for table in [
+        "relay_day",
+        "relay_kind_month",
+        "relay_removal_month",
+        "relay_first",
+        "relay_list_stats",
+        "restricted_served",
+    ] {
         done(&db, table, D, "ok").await;
     }
 
@@ -261,7 +275,7 @@ fn urls(items: &[RelayItem]) -> Vec<&str> {
 }
 
 fn missing(of: &[(&str, MissingWord)]) -> Value {
-    value(&bigbrotr_core::doc::Missing(
+    value(&Missing(
         of.iter().map(|(k, w)| ((*k).to_owned(), *w)).collect(),
     ))
 }
@@ -302,11 +316,14 @@ async fn relay_list_by_events() {
     let not_collected = MissingWord::NotCollected;
     let words =
         ["events_30d", "seen_on_no_other", "removals", "history"].map(|f| (f, not_collected));
-    let words = [&words[..], &[NO_REACH]].concat();
-    assert_eq!(value(&d.missing), missing(&words));
+    let dm = [("dm_without_auth", not_collected)];
+    let of_d = [&words[..], &UNMEASURED, &dm].concat();
+    assert_eq!(value(&d.missing), missing(&of_d));
     let last = page(second.next.as_deref()).await;
     assert_eq!((urls(&last.items), last.next), (vec![OLD_C], None));
-    assert_eq!(value(&last.items[0].missing), missing(&words));
+    // an alias has no measurements, so no word says that one is late
+    let of_alias = [&words[..], &[("reach", MissingWord::NotMeasured)]].concat();
+    assert_eq!(value(&last.items[0].missing), missing(&of_alias));
 
     let q = query_of(&db, listed(&[A, DORMANT], true)).await;
     let only: Vec<(String, Option<u64>)> = list(&q)
@@ -350,8 +367,8 @@ async fn relay_list_v04_fields() {
             assert_eq!(value(&doc.missing)["collection"], "not_collected");
             continue;
         };
-        assert_eq!(value(&item.missing), missing(&[NO_REACH]), "{}", item.url);
-        assert_eq!(value(&doc.missing), json!({}), "{}", item.url);
+        assert_eq!(value(&item.missing), missing(&UNMEASURED), "{}", item.url);
+        assert_eq!(value(&doc.missing), missing(&UNMEASURED), "{}", item.url);
         assert_eq!(item.events_30d, of.events_30d, "{}", item.url);
         assert_eq!(item.seen_on_no_other, of.seen_on_no_other, "{}", item.url);
         let [in_list, in_doc] = [&item.history, &of.history].map(|h| {
@@ -369,6 +386,7 @@ async fn relay_list_v04_fields() {
         events,
     });
     assert_eq!((c.events_30d, c.days), (Some(9), Some(days.to_vec())));
+    assert_eq!(c.complete_to.as_deref(), Some("2026-12-09"));
     let history = c.history.unwrap();
     assert_eq!(history.t_from, Some(SINCE));
     assert_eq!(history.last_status, Status::Interrupted);
@@ -561,13 +579,28 @@ async fn collection_not_there() {
                 .into_iter()
                 .chain(days)
         });
-        assert_eq!(
-            value(&doc.missing),
-            value(&bigbrotr_core::doc::Missing(with_days.collect()))
-        );
+        // the words of the fields of `facts_of_a_choice`, which has each of them
+        let without = |doc: &Missing| {
+            let others = [
+                "dm_without_auth",
+                "declared_by",
+                "removals",
+                "arrived_first",
+            ];
+            let mut of = value(doc);
+            let of_these = |field: &str| {
+                let name = field.trim_start_matches("collection.");
+                !others.contains(&name) && UNMEASURED.iter().all(|(f, _)| *f != field)
+            };
+            of.as_object_mut()
+                .unwrap()
+                .retain(|field, _| of_these(field));
+            of
+        };
+        assert_eq!(without(&doc.missing), value(&Missing(with_days.collect())));
         let items = Box::pin(list(&q)).await;
         let item = items.into_iter().find(|i| i.url == C).unwrap();
-        assert_eq!(value(&item.missing), missing(&[of, &[NO_REACH]].concat()));
+        assert_eq!(without(&item.missing), missing(of));
         let c = doc.collection.unwrap();
         assert!(c.history.is_some() && item.history.is_some());
         assert_eq!(
@@ -760,7 +793,13 @@ async fn reach_in_the_list() {
     .await;
     let q = query(&db).await;
     for item in list(&q).await {
-        assert_eq!(value(&item.missing)["reach"], "not_yet");
+        // an alias will have none
+        let word = if item.url == OLD_C {
+            "not_measured"
+        } else {
+            "not_yet"
+        };
+        assert_eq!(value(&item.missing)["reach"], word, "{}", item.url);
     }
     done(&db, "relay_reach", D, "ok").await;
     let page = Paging {
@@ -783,10 +822,12 @@ async fn reach_in_the_list() {
             Some(of) => {
                 let measured =
                     of["reachable_s"].as_u64().unwrap() + of["unreachable_s"].as_u64().unwrap();
-                assert_eq!(
-                    value(&item.reach),
-                    json!({"reachable_share": of["reachable_share"], "measured_s": measured, "unknown_s": of["unknown_s"]})
-                );
+                // of the three relays of clearnet with a share
+                let place = [DORMANT, C, A].iter().position(|u| *u == item.url).unwrap() + 1;
+                let want = json!({"reachable_share": of["reachable_share"], "measured_s": measured,
+                    "unknown_s": of["unknown_s"], "place": place, "places": 3});
+                assert_eq!(value(&item.reach), want);
+                assert_eq!(relay(&q, &item.url).await.reach, item.reach);
                 assert_eq!(word, None, "{}", item.url);
             }
             None => {
@@ -813,5 +854,276 @@ async fn reach_in_the_list() {
     for item in list(&q).await {
         assert_eq!(item.reach, None);
         assert_eq!(value(&item.missing)["reach"], "not_measured");
+    }
+}
+
+/// What an audit of `relay` compared: a session that ended at `ended` with this status.
+async fn audit(db: &TempDb, id: u32, relay: u32, ended: u64, status: &str, compared: u32) {
+    let filter = asked(SINCE, SINCE + DAY);
+    let (from, to, started) = (SINCE, SINCE + DAY, ended - 5);
+    let row = format!(
+        "{id}, {relay}, 'anon', 'neg', '{filter}', {from}, {to}, {started}, {ended}, '{status}', {compared}"
+    );
+    let columns =
+        "id, relay, access, method, filter, t_from, t_to, started, ended, status, compared";
+    insert(db, "sessions", columns, &[&row]).await;
+}
+
+// Property: a relay has the facts of a choice that the statistics count, in its document and in the list alike: the
+// authors that name it with the share of its events, collected or not; when an audit compared it, with the newest
+// horizon of an anonymous one; the direct messages of 30 insert days that it gave with no login; what it dropped in the
+// last complete month. "Not audited" is of a relay that no audit that ended ok compared, with no share, and the order by
+// that share puts it last. Source of truth: the rows below, counted by hand, and docs/spec/api.md#relay-facts.
+#[tokio::test]
+async fn facts_of_a_choice() {
+    let db = installation().await;
+    let at = NOVEMBER + 22 * DAY;
+    insert(
+        &db,
+        "relay_list_stats",
+        "class, key, authors, declarations, write_authors, read_authors, as_of",
+        &[
+            &format!("'relay', '3', 7, 8, 7, 1, {D}"),
+            &format!("'relay', '4', 2, 2, 2, 0, {D}"),
+            &format!("'size', '3', 900, 0, 0, 0, {D}"),
+        ],
+    )
+    .await;
+    insert(
+        &db,
+        "relay_declared",
+        "relay, events, declared, authors_seen, declared_authors",
+        &["3, 20, 5, 9, 2", "2, 4, 0, 3, 0"],
+    )
+    .await;
+    insert(
+        &db,
+        "restricted_served",
+        "relay, month, kind, ins, events",
+        &[
+            "2, '2026-11-01', 4, 20767, 3",
+            "2, '2026-10-01', 1059, 20796, 2",
+            // application data, a day before the 30 and a day that is not closed
+            "2, '2026-11-01', 78, 20796, 50",
+            "2, '2026-11-01', 4, 20766, 100",
+            "2, '2026-11-01', 4, 20797, 1000",
+            "3, '2026-11-01', 30078, 20796, 9",
+        ],
+    )
+    .await;
+    // of B with no horizon over 3 days, of A that failed, of the old address of C with one
+    audit(&db, 21, 2, at, "ok", 100).await;
+    audit(&db, 22, 1, at, "violation", 100).await;
+    audit(&db, 23, 5, at, "ok", 40).await;
+    let horizon = |relay: u32, access: &str, at: u64, t_min: u64| {
+        format!("{relay}, {at}, 23, '{access}', {SINCE}, {t_min}, 4")
+    };
+    insert(
+        &db,
+        "retention",
+        "relay, at, session, access, t_from, t_min, n",
+        &[
+            &horizon(5, "anon", at, at - 9 * DAY),
+            &horizon(5, "anon", at - DAY, at - 30 * DAY),
+            &horizon(3, "auth", at, at - 40 * DAY),
+            // the oldest events of a window are gone: 3 days or less are no limit
+            &format!(
+                "5, {at}, 23, 'anon', {}, {}, 1",
+                at - 5 * DAY,
+                at - 5 * DAY + 60
+            ),
+            &format!("2, {at}, 21, 'anon', {}, {}, 1", at - 5 * DAY, at - 2 * DAY),
+        ],
+    )
+    .await;
+    insert(
+        &db,
+        "relay_removal_month",
+        "relay, month, w_month, ins, retention, superseded, deleted, expired, unexplained, back, audited",
+        &[
+            // two passes over one window are the ids of one
+            "3, 202611, 202610, 20760, 1, 0, 0, 0, 2, 1, 80",
+            "3, 202611, 202610, 20761, 0, 3, 0, 0, 1, 0, 100",
+            "3, 202611, 202611, 20761, 0, 0, 1, 1, 0, 0, 50",
+            "3, 202612, 202611, 20794, 0, 0, 0, 0, 90, 0, 90",
+            "2, 202611, 202610, 20761, 0, 0, 0, 0, 0, 0, 100",
+        ],
+    )
+    .await;
+    insert(
+        &db,
+        "relay_first",
+        "relay, month, declared, ins, arrived_first, arrived_live",
+        &[
+            "3, '2026-11-01', 'yes', 20770, 4, 10",
+            "3, '2026-11-01', 'no', 20796, 1, 10",
+            "3, '2026-11-01', 'no', 20797, 100, 100",
+            "3, '2026-10-01', 'yes', 20745, 50, 60",
+            "2, '2026-10-01', 'yes', 20745, 50, 60",
+        ],
+    )
+    .await;
+
+    let q = query(&db).await;
+    let items = list(&q).await;
+    let day = "2026-12-09";
+    let named = |authors: u64, share: Value| json!({"authors": authors, "events_share": share, "as_of": day});
+    let ms = |s: u64| s * 1000;
+    let removed = |[
+        retention,
+        superseded,
+        deleted,
+        expired,
+        unexplained,
+        back,
+        audited,
+    ]: [u64; 7],
+                   share: Value| {
+        json!({"month": "2026-11", "retention": retention, "superseded": superseded, "deleted": deleted,
+               "expired": expired, "unexplained": unexplained, "back": back, "audited": audited,
+               "unexplained_share": share})
+    };
+    for (of, declared_by, keeps, dm, removals) in [
+        (
+            A,
+            named(0, Value::Null),
+            json!([null, null, null]),
+            Value::Null,
+            removed([0; 7], Value::Null),
+        ),
+        (
+            B,
+            named(0, json!(0.0)),
+            json!([ms(at), null, null]),
+            json!({"last": "30d", "events": 5, "as_of": day}),
+            removed([0, 0, 0, 0, 0, 0, 100], json!(0.0)),
+        ),
+        (
+            C,
+            named(7, json!(0.25)),
+            json!([ms(at), 9 * DAY, ms(at)]),
+            Value::Null,
+            removed([1, 3, 1, 1, 3, 1, 150], json!(0.02)),
+        ),
+        (
+            DORMANT,
+            named(2, Value::Null),
+            json!([null, null, null]),
+            Value::Null,
+            Value::Null,
+        ),
+    ] {
+        let item = value(items.iter().find(|i| i.url == of).unwrap());
+        let doc = value(&relay(&q, of).await);
+        for field in [
+            "access",
+            "writes",
+            "keeps",
+            "declared_by",
+            "dm_without_auth",
+            "reach",
+        ] {
+            assert_eq!(item[field], doc[field], "{of} {field}");
+        }
+        assert_eq!(item["declared_by"], declared_by, "{of}");
+        let k = &item["keeps"];
+        let got = json!([k["audited_ms"], k["horizon_s"], k["observed_ms"]]);
+        assert_eq!(got, keeps, "{of}");
+        assert_eq!(item["dm_without_auth"], dm, "{of}");
+        assert_eq!(item["removals"], removals, "{of}");
+        assert_eq!(doc["collection"]["removals"], removals, "{of}");
+        let word = &item["missing"]["keeps.audited_ms"];
+        assert_eq!(*word == "not_audited", keeps[0].is_null(), "{of}");
+    }
+    let first = async |of| value(&collection(&q, of).await.arrived_first);
+    let want = json!({"month": "2026-11", "as_of": day, "events": 20, "first": 5, "share": 0.25});
+    assert_eq!((first(C).await, first(B).await), (want, Value::Null));
+
+    let sorted = RelayFilter {
+        sort: Sort::UnexplainedShare,
+        ..known()
+    };
+    let page = q.relays(&sorted, 100, None, ANSWER).await.unwrap();
+    // 0.02, then 0 of 100, then those that no audit compared, by their URL
+    assert_eq!(urls(&page.items), [C, B, A, DORMANT, OLD_C]);
+
+    // before the first run of the statistics, and with no collect, each says which
+    run(&db, "TRUNCATE TABLE derived_state").await;
+    let missing = |doc: RelayDoc| {
+        let of = value(&doc.missing);
+        [
+            "declared_by",
+            "dm_without_auth",
+            "collection.removals",
+            "collection.arrived_first",
+        ]
+        .map(|field| of[field].as_str().map(str::to_owned))
+    };
+    let words = missing(relay(&q, C).await);
+    assert_eq!(words, [(); 4].map(|()| Some("not_yet".to_owned())));
+    let off = query_of(&db, listed(&[C], false)).await;
+    let words = missing(relay(&off, C).await);
+    let not_collected = Some("not_collected".to_owned());
+    assert_eq!(words, [not_collected.clone(), not_collected, None, None]);
+}
+
+// Property: a page of 100 relays costs the statements of a page of 5: one for all the relays of the list, none for each,
+// and no table of the record or of the statistics is read by two of them. Source of truth: `system.query_log`.
+#[tokio::test]
+async fn list_is_one_read_a_table() {
+    let db = installation().await;
+    done(&db, "relay_reach", D, "ok").await;
+    let q = query(&db).await;
+    let few = Reads::from_now(&db).await;
+    assert_eq!(list(&q).await.len(), 5);
+    let of_few = few.all_so_far(&db).await;
+
+    let relays: Vec<R> = (100..300)
+        .map(|id| R::active(id, &format!("wss://n{id}.example.com"), id, "up"))
+        .collect();
+    world::registry(&db, &relays).await;
+    let many = Reads::from_now(&db).await;
+    let page = q.relays(&known(), 100, None, ANSWER).await.unwrap();
+    assert_eq!((page.items.len(), page.matching), (100, 205));
+    let of_many = many.all_so_far(&db).await;
+    // The checks and the documents are lookups of the store, which have no comment in the query log.
+    let lookups = async |table: &str| -> Vec<String> {
+        let sql = format!(
+            "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND has(tables, concat(currentDatabase(), '.{table}')) AND log_comment = '' \
+             AND query_start_time_microseconds >= '{}'",
+            many.0
+        );
+        db.query_log(&sql, 1).await
+    };
+    // What the checks say of the relays, with their documents; and of `checks` itself the countries of the addresses and
+    // the months that collect read, for `seen_on_no_other`.
+    for (table, reads) in [("check_day", 1), ("docs", 1), ("checks", 2)] {
+        let sent = lookups(table).await;
+        assert_eq!(sent.len(), reads, "{table}: {sent:#?}");
+    }
+    let texts = |reads: &[common::Read]| -> Vec<String> {
+        // the instants of the request are in the text
+        let digits = |sql: &str| sql.chars().filter(|c| !c.is_ascii_digit()).collect();
+        reads.iter().map(|r| digits(&r.sql)).collect()
+    };
+    assert_eq!(texts(&of_many), texts(&of_few));
+    let mut unique = texts(&of_many);
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), of_many.len(), "a statement was sent twice");
+    for table in [
+        "sessions",
+        "retention",
+        "relay_day",
+        "relay_removal_month",
+        "relay_list_stats",
+        "relay_declared",
+        "restricted_served",
+        "relay_reach",
+        "seen_only_here",
+    ] {
+        let statements = of_many.iter().filter(|r| r.reads(table)).count();
+        assert_eq!(statements, 1, "{table}");
     }
 }
