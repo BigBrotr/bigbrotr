@@ -933,9 +933,9 @@ async fn v05_on_duckdb() {
         .await;
     }
     rig.ch(&format!(
-        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
-         (3, {a}, 11, 'auth', {NOV}, {NOV} + 9, 3), (2, {a}, 13, 'anon', {NOV} - 9, {NOV}, 0), \
-         (2, {}, 14, 'anon', {NOV}, {NOV} + 9, 0)",
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
+         (3, {a}, 11, 'auth', {NOV}, {NOV} + 9, 3, [(4, 4), (20000, 29999)]), \
+         (2, {a}, 13, 'anon', {NOV} - 9, {NOV}, 0, []), (2, {}, 14, 'anon', {NOV}, {NOV} + 9, 0, [])",
         ms(NEXT + DAY),
         a = ms(NEXT)
     ))
@@ -956,12 +956,15 @@ async fn v05_on_duckdb() {
         change(&old, A, "2026-12-10 00:00:00", "gone", 11),
     ];
     let horizons = [
-        format!("{A} auth 2026-12-10 00:00:00.250 11 {NOV} {} 3", NOV + 9),
-        format!("{B} anon 2026-12-10 00:00:00.250 13 {} {NOV} 0", NOV - 9),
+        format!(
+            "{A} auth 2026-12-10 00:00:00.250 11 {NOV} {} 3 [(4,4),(20000,29999)]",
+            NOV + 9
+        ),
+        format!("{B} anon 2026-12-10 00:00:00.250 13 {} {NOV} 0 []", NOV - 9),
     ];
     let late = [
         change(&note, B, "2026-12-11 00:00:00", "gone", 14),
-        format!("{B} anon 2026-12-11 00:00:00.250 14 {NOV} {} 0", NOV + 9),
+        format!("{B} anon 2026-12-11 00:00:00.250 14 {NOV} {} 0 []", NOV + 9),
     ];
     let views = [
         ("transition", &transitions[..], &late[0]),
@@ -989,7 +992,11 @@ async fn v05_on_duckdb() {
     let at = "strftime(observed_at, '%Y-%m-%d %H:%M:%S.%g')";
     let columns = [
         format!("id, created_at, relay, change, {at}, session"),
-        format!("relay, access, {at}, session, t_from, t_min, gone_events"),
+        format!(
+            "relay, access, {at}, session, t_from, t_min, gone_events, \
+             concat('[', array_to_string(list_transform(kinds_skipped, \
+                                                        lambda r: concat('(', r.first, ',', r.last, ')')), ','), ']')"
+        ),
     ];
     let of = |folder: &Path, view: usize| {
         let sql = format!(
