@@ -1,11 +1,12 @@
 //! The pages about the installation, `/config` and `/about` (docs/spec/web.md#config, #about), over a socket.
 
+use bigbrotr_query::config::KeyValue;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
-use crate::common::{AGENT, OPS, READ, asked, bare, get, private, query, start, tick};
+use crate::common::{AGENT, OPS, READ, asked, bare, get, private, query, shown, start, tick};
 use crate::markup::{Tag, said, tags, within};
 
 /// The words of `tags` with one space where the page has any.
@@ -115,6 +116,33 @@ async fn config_page() {
     assert_eq!(get(addr, "/config").await.status, 401);
     assert_eq!(asked(addr, "/config", READ).await.status, 403);
     assert_eq!(asked(addr, "/config?x=1", OPS).await.status, 400);
+}
+
+// Property: a value that the last `config env` read, and that this serve has not taken yet, is on the page as what that file
+// says, and what a reader can open stays that of this serve. Source of truth: docs/spec/config.md#serve-shows, and the
+// surfaces of `about` in `common`, with no relay.
+#[tokio::test]
+async fn config_page_before_the_restart() {
+    let db = TempDb::new().await;
+    let app = bare(&db).await;
+    let mut next = shown();
+    next.loaded.values.push(KeyValue {
+        key: "serve.surfaces".to_owned(),
+        value: serde_json::json!(["web", "api", "relay"]),
+    });
+    app.installation.show(next);
+    let addr = start(app, http::api(), web::pages()).await;
+    let page = tags(asked(addr, "/config", OPS).await.text());
+    let all = words(&page);
+    assert!(all.contains("the file as the last bigbrotr config env read it"));
+    let keys = words(within(&page, "keys"));
+    assert!(
+        keys.contains("serve.surfaces[\"web\", \"api\", \"relay\"]"),
+        "{keys}"
+    );
+    assert!(keys.contains("A role has a change once docker compose up -d has made it again."));
+    let block = words(within(&page, "anonymous"));
+    assert!(block.contains("relay interfaceoff"), "{block}");
 }
 
 // Property (`web::config_anonymous_block`): in `public` mode the block names the access mode, the budget of one

@@ -154,6 +154,18 @@ pub(crate) async fn installation(url: &str) -> Installation {
 
 /// `installation` with the `identity.name` `name`.
 pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
+    let coordination = Coordination::connect(url).await.unwrap();
+    let frame = Frame {
+        name: name.map(str::to_owned),
+        config_hash: CONFIG_HASH.to_owned(),
+        user_agent: AGENT.to_owned(),
+        screen,
+    };
+    Installation::new(coordination, shown(), about(), frame)
+}
+
+/// What the file of the installation gives the documents.
+pub(crate) fn shown() -> Shown {
     let limits = status::Limits {
         bandwidth: None,
         live_pool: 16_000_000,
@@ -169,15 +181,8 @@ pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
         disk: || None,
         relays: Relays::Discovered,
     };
-    let coordination = Coordination::connect(url).await.unwrap();
-    let frame = Frame {
-        name: name.map(str::to_owned),
-        config_hash: CONFIG_HASH.to_owned(),
-        user_agent: AGENT.to_owned(),
-        screen,
-    };
     let loaded = loaded();
-    Installation::new(coordination, Shown { limits, loaded }, about(), frame)
+    Shown { limits, loaded }
 }
 
 /// What relays read of the installation of `about`.

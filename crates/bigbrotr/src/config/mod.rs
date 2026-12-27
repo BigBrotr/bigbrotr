@@ -80,7 +80,7 @@ pub(crate) use loaded::{loaded, shown, why};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{
-    BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, start,
+    BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, shown_file, start,
 };
 use seeds::Seeds;
 pub(crate) use size::GB;

@@ -272,6 +272,12 @@ impl<R> Net<R> {
     pub fn in_role(mut self, collects: bool) -> Net<R> {
         self.gap = HOST_GAP;
         self.parts = Parts::new(pace::host_part(collects));
+        self.beside_live(collects)
+    }
+
+    /// Where collect runs (`collects`), a dial leaves the live sockets of the relays their part: of a census and of a
+    /// command.
+    pub fn beside_live(mut self, collects: bool) -> Net<R> {
         self.beside_live = collects;
         self
     }

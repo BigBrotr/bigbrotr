@@ -1,5 +1,5 @@
-//! `bigbrotr.config/1` (docs/spec/api.md#res-status): the configuration that is applied, with no secret, and what it
-//! became. A key that names a secret file holds its path.
+//! `bigbrotr.config/1` (docs/spec/api.md#res-status): the configuration as the last `bigbrotr config env` read it, with no
+//! secret, and what it became. A key that names a secret file holds its path.
 
 use std::time::SystemTime;
 

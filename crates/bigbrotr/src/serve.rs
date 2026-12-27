@@ -47,9 +47,9 @@ const LOOPBACK: &str = "127.0.0.1:7070";
 /// The variable of the release `compose.yaml` that names the network of its proxy service. There the listen address is
 /// the one of the container, and the host publishes it on its loopback address only (docs/spec/deploy.md#services).
 const EDGE: &str = "BIGBROTR_EDGE_SUBNET";
-/// The variable of the release `compose.yaml` that names the copy of the whole `bigbrotr.toml` which the last `config env`
-/// made: serve shows it, and a change of it starts nothing again (docs/spec/config.md#reload). Without it the file of `-c`
-/// is shown as it was at the start.
+/// The variable of the release `compose.yaml` that names the file with every key which the last `config env` made: serve
+/// shows it, and a change of it starts nothing again (docs/spec/config.md#reload). Without it the file of `-c` is shown as
+/// it was at the start.
 const SHOWN: &str = "BIGBROTR_SHOWN_CONFIG";
 /// The file of `init` with the MAC key of the session cookie (docs/spec/security.md#secrets).
 const COOKIE_KEY: &str = "serve_cookie_key";
@@ -57,7 +57,7 @@ const COOKIE_KEY: &str = "serve_cookie_key";
 const PUBLIC_USER: &str = "reader_public";
 /// What a login takes that has no limit: that of `reader` on a large machine (docs/spec/flow.md#reader-limits).
 const UNLIMITED: usize = 16;
-/// The tokens file and the applied file are looked at this often (start value): a change of the tokens is in force after
+/// The tokens file and the shown file are looked at this often (start value): a change of the tokens is in force after
 /// two or three looks, within 10 s.
 const LOOK: Duration = Duration::from_secs(2);
 /// At the stop, the answers in flight get this long: under the 10 s after which Compose kills the process.
@@ -322,7 +322,7 @@ fn shown(path: &Path) -> Result<Shown, Failure> {
     Ok(shown)
 }
 
-/// Gives what each new copy of the `applied` file says to `show`; it does not end. `config env` renames a copy into place,
+/// Gives what each new copy of the file `applied` says to `show`; it does not end. `config env` renames a copy into place,
 /// so none is read half written. One that is refused, or away, changes nothing, and the log says a refusal once.
 async fn follow(applied: Option<PathBuf>, show: impl Fn(Shown)) {
     let Some(file) = applied else {
@@ -351,12 +351,12 @@ async fn follow(applied: Option<PathBuf>, show: impl Fn(Shown)) {
             Ok(found) => show(found),
             Err(e) => {
                 let why = format!("{}: {}", e.problem.title, e.problem.detail);
-                tracing::error!(%why, "the applied file is refused: the pages show the one before");
+                tracing::error!(%why, "the file to show is refused: the pages show the one before");
                 continue;
             }
         }
         if !is_first {
-            tracing::info!(file = %file.display(), "the pages show the applied file as it is now");
+            tracing::info!(file = %file.display(), "the pages show what the last config env read");
         }
     }
 }
