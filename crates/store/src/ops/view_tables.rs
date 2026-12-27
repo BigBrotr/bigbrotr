@@ -20,7 +20,7 @@ const KEPT: Duration = Duration::from_secs(40 * 86_400);
 /// Sends the `SELECT` of each of their views over every row of its source. Rows that are there already change nothing: a
 /// value is the least or the greatest one, or a set. Under the limits of a job, and `sessions` one month of its key at a
 /// time: the windows of all sessions together grow with the record, and their sum fails at that limit, also with its
-/// spill. `check_day` gets the days that it keeps before `now`.
+/// spill. `check_day` gets the days that it keeps before `now`, one at a time for the same reason (`days`).
 pub(super) async fn fill(ch: &crate::client::Client, now: SystemTime) -> Result<(), Error> {
     let ch = &bulk::limited(ch);
     let months: Vec<u32> = ch
@@ -49,11 +49,9 @@ pub(super) async fn fill(ch: &crate::client::Client, now: SystemTime) -> Result<
                     .iter()
                     .map(|m| format!("{insert} SETTINGS additional_table_filters = {m}"))
                     .collect(),
-                false if table == CHECK_DAY => vec![format!(
-                    "{insert} SETTINGS additional_table_filters = \
-                     {{'checks': 'at >= fromUnixTimestamp64Milli({})'}}",
-                    unix_ms(now - KEPT)
-                )],
+                false if table == CHECK_DAY => days(now)
+                    .map(|day| format!("{insert} SETTINGS additional_table_filters = {day}"))
+                    .collect(),
                 false => vec![insert],
             };
             for insert in inserts {
@@ -65,6 +63,19 @@ pub(super) async fn fill(ch: &crate::client::Client, now: SystemTime) -> Result<
         }
     }
     Ok(())
+}
+
+/// The filters of `checks` for the days that `check_day` keeps before `now`, one UTC day each: the runs of a day are one
+/// row of every relay, and 40 days of 2,000 relays in one statement are over the memory of a job on a small machine.
+fn days(now: SystemTime) -> impl Iterator<Item = String> {
+    const DAY_MS: i64 = 86_400_000;
+    let day_of = |t| unix_ms(t).div_euclid(DAY_MS);
+    (day_of(now - KEPT)..=day_of(now)).map(|day| {
+        let (from, to) = (day * DAY_MS, (day + 1) * DAY_MS);
+        format!(
+            "{{'checks': 'at >= fromUnixTimestamp64Milli({from}) AND at < fromUnixTimestamp64Milli({to})'}}"
+        )
+    })
 }
 
 /// Removes from `check_day` the months that ended `KEPT` before `now` or earlier, and returns how many: no reader takes
