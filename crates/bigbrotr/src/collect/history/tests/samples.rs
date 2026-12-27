@@ -84,19 +84,20 @@ pub(super) async fn fronted(db: &TempDb, port: u16, class: Class) -> (RelayId, R
 }
 
 // samples::one_row_per_asked_id. Property: the samples of a session are one row for each id asked, with its claim, its
-// outcome, its `created_at` and kind, and the time of the last request for it. R (NIP-77) leaves 20 events of 2023-11 out of
-// its set, which the record holds as its sightings, and serves 5 of them by id; it announces 1 event whose body the
-// record has from X, and never serves it; it answers a request for 2 events of 2023-10, which X alone gave, with
-// `CLOSED auth-required:`. The session of 2023-11 has 21 rows and that of 2023-10 has 2. Hostile: a relay that denies
-// what it serves and serves not what it announces. Oracles: `samples` and `sessions FINAL`, read with SQL of these
-// tests; docs/spec/data.md#samples (the tables of `claim` and `outcome`).
+// outcome, its `created_at` and kind, and the time of the last request for it. R (NIP-77) leaves 20 events of 2023-12
+// out of its set, which the record holds as its sightings, and serves 5 of them by id; it announces 1 event whose body
+// the record has from X, and never serves it; it answers a request for 2 events of 2023-11, which X alone gave, with
+// `CLOSED auth-required:`. The session of 2023-12 has 21 rows; it fails, so the next one is of one month
+// (docs/spec/collect.md#ranges): 2023-11, with 2 rows. Hostile: a relay that denies what it serves and serves not what
+// it announces. Oracles: `samples` and `sessions FINAL`, read with SQL of these tests; docs/spec/data.md#samples (the
+// tables of `claim` and `outcome`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn one_row_per_asked_id() {
     let db = TempDb::new().await;
     let minutes = |from: u64, n: u64| (0..n).map(move |i| from + 60 * i);
-    let have: Vec<Event> = minutes(SYNTHETIC_BASE, 20).map(hidden_at).collect();
-    let need = shown_at(SYNTHETIC_BASE + 86_400);
-    let refused: Vec<Event> = minutes(OCT_15, 2).map(hidden_at).collect();
+    let have: Vec<Event> = minutes(DEC_1 + 3_600, 20).map(hidden_at).collect();
+    let need = shown_at(DEC_1 + 86_400);
+    let refused: Vec<Event> = minutes(SYNTHETIC_BASE, 2).map(hidden_at).collect();
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: have[..5].iter().chain([&need]).cloned().collect(),
         relays: 0,
@@ -152,13 +153,13 @@ async fn one_row_per_asked_id() {
     let row = |e: &Event, claim: &str, outcome: &str| {
         (e.id, e.created_at, 1, claim.to_owned(), outcome.to_owned())
     };
-    let november = first_with(&need);
+    let december = first_with(&need);
     let want: BTreeSet<_> = (have.iter().enumerate())
         .map(|(i, e)| row(e, "known", if i < 5 { "served" } else { "not_served" }))
         .chain([row(&need, "announced", "not_served")])
         .collect();
-    assert_eq!(as_asked(&november), want);
-    let asked_at = |e: &Event| november.iter().find(|s| s.id == e.id).unwrap().asked_ms;
+    assert_eq!(as_asked(&december), want);
+    let asked_at = |e: &Event| december.iter().find(|s| s.id == e.id).unwrap().asked_ms;
     assert!(
         have.iter().all(|e| asked_at(e) <= asked_at(&need)),
         "the need id has its third request"
