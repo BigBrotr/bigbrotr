@@ -855,7 +855,11 @@ impl Rebuild<'_> {
         };
         let now = self.now + self.start.elapsed();
         let health = Box::pin(health::run(job, now)).await;
-        let days = day::days(job, self.session, now, self.limits, &self.held);
+        let held = day::Held {
+            tables: &self.held,
+            day: self.last.into(),
+        };
+        let days = day::days(job, self.session, now, self.limits, Some(held));
         let days = match Box::pin(days).await {
             Ok(days) => days.failed.into_iter().map(|f| f.error).collect(),
             Err(error) => vec![error],

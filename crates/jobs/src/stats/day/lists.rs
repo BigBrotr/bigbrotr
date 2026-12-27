@@ -39,20 +39,24 @@ struct Lists<'a> {
     job: Job<'a>,
     session: &'a Session,
     params: Vec<(&'static str, Value)>,
+    /// The lists of every author, for a rebuild.
+    every: bool,
 }
 
 impl<'a> Lists<'a> {
     fn new(job: Job<'a>, session: &'a Session, kinds: &[u16], (d1, d2): (u16, u16)) -> Lists<'a> {
+        let every = d1 == 0;
         let params = vec![
             ("kinds", kinds.into()),
             ("d1", d1.into()),
             ("d2", d2.into()),
-            ("every", (d1 == 0).into()),
+            ("every", every.into()),
         ];
         Lists {
             job,
             session,
             params,
+            every,
         }
     }
 
@@ -93,11 +97,22 @@ impl<'a> Lists<'a> {
         Ok(())
     }
 
-    /// Makes `list_versions` new, with the versions of `parts`.
+    /// Makes `list_versions` new, with the versions of `parts`. Only a rebuild asks the record which of them competed,
+    /// and `list_early_part` holds the few events for which it has to.
     async fn versions(&self, parts: &[Keys]) -> Result<(), Error> {
+        const EARLY: &str = "list_early";
+        const FORM: &str =
+            "(created_at UInt64, id FixedString(32)) ENGINE = MergeTree ORDER BY (created_at, id)";
         self.session.prove().await?;
         place::renew(self.job.store, VERSIONS).await?;
-        self.send(VERSIONS, Target::Working(VERSIONS), parts).await
+        place::part(self.job.store, EARLY, FORM).await?;
+        if self.every {
+            let sql = sql::load(EARLY)?;
+            run::statement(self.job, self.session, sql, &self.params, EARLY).await?;
+        }
+        self.send(VERSIONS, Target::Working(VERSIONS), parts)
+            .await?;
+        place::drop_part(self.job.store, EARLY).await
     }
 }
 

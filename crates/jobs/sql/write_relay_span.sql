@@ -5,17 +5,17 @@
 -- versions that are new since {d1}, or whose span ends at another time.
 INSERT INTO write_relay_span_slice
 WITH changed AS (
-  SELECT author, created_at, t_to, id, tags_known FROM list_versions
+  SELECT author, created_at, t_to, id, tags_known, ins FROM list_versions
   WHERE kind = 10002 AND now = 1 AND author BETWEEN unhex({p:String}) AND unhex({q:String})
     AND (author, id, t_to) NOT IN (
       SELECT author, id, t_to FROM list_versions
       WHERE kind = 10002 AND now = 0 AND author BETWEEN unhex({p:String}) AND unhex({q:String})))
-SELECT author, '' AS url, '' AS marker, created_at, id, t_to, tags_known FROM changed
+SELECT author, '' AS url, '' AS marker, created_at, id, t_to, tags_known, ins FROM changed
 UNION ALL
 SELECT author, url, arrayJoin(if(has(markers, ''), arrayFilter(m -> m != 'other', markers), markers)), created_at, id,
-       t_to, 1
+       t_to, 1, ins
 FROM (
-  SELECT c.author AS author, u.canonical AS url, c.created_at AS created_at, c.id AS id, c.t_to AS t_to,
+  SELECT c.author AS author, u.canonical AS url, c.created_at AS created_at, c.id AS id, c.t_to AS t_to, c.ins AS ins,
          groupUniqArray(if(t[3] IN ('', 'read', 'write'), t[3], 'other')) AS markers
   FROM (
     SELECT pubkey, created_at, id, arrayJoin(arrayFilter(t -> t[1] = 'r', tags)) AS t FROM events
@@ -25,6 +25,6 @@ FROM (
   ) AS e
   INNER JOIN changed AS c ON c.author = e.pubkey AND c.created_at = e.created_at AND c.id = e.id
   INNER JOIN (SELECT url, canonical FROM relay_urls_part WHERE canonical != '') AS u ON u.url = e.t[2]
-  GROUP BY author, id, created_at, t_to, url)
+  GROUP BY author, id, created_at, t_to, ins, url)
 -- a merge join reads the URLs in their order: a hash join holds those of every author of the step
 SETTINGS join_algorithm = 'full_sorting_merge'

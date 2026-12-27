@@ -618,7 +618,8 @@ SETTINGS index_granularity = 1024, storage_policy = 'derived';
 -- The working tables of the day pass, made new at the start of each pass (docs/spec/statistics.md#day-job): no fsync,
 -- because a crash runs the pass again.
 
--- The body rows of the insert days of the pass, copied once, so that no slice reads events
+-- The body rows of the insert days of the pass, copied once, so that no slice reads events; and of the events that these
+-- days touch the body rows of the days before them, with the key, the author and ins alone
 CREATE TABLE IF NOT EXISTS day_bodies (
   kind        UInt16                                       COMMENT 'Event kind.',
   pubkey      FixedString(32)                              COMMENT 'The author.',
@@ -636,13 +637,6 @@ CREATE TABLE IF NOT EXISTS day_bodies (
               ))                                           COMMENT 'What a zap receipt (kind 9735) states, one element (docs/spec/statistics.md#zap-month); [] for every other event, at meta, and when no table asks for it.',
   ver         UInt32                                       COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
   ins         UInt16                                       COMMENT 'Insert day of the row.'
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
-
--- The events that the insert days of the pass touch and that had a body before them
-CREATE TABLE IF NOT EXISTS day_known (
-  created_at UInt64          COMMENT 'created_at of the event.',
-  id         FixedString(32) COMMENT 'Event id.',
-  pubkey     FixedString(32) COMMENT 'The author.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 
 -- The events that can break an invariant of the insert days of the pass (docs/spec/data.md#write-chain): most days, none
@@ -890,7 +884,8 @@ CREATE TABLE IF NOT EXISTS write_relay_span (
   t_from     UInt64                 COMMENT 'created_at of the version.',
   list       FixedString(32)        COMMENT 'Id of the version.',
   t_to       UInt64                 COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.',
-  tags_known UInt8                  COMMENT '0: the version is stored at meta, so its relays are not known.'
+  tags_known UInt8                  COMMENT '0: the version is stored at meta, so its relays are not known.',
+  ins        UInt16                 COMMENT 'Insert day of the version.'
 ) ENGINE = ReplacingMergeTree ORDER BY (pubkey, url, marker, t_from, list)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';

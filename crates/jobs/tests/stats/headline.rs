@@ -1,13 +1,17 @@
-//! `headline_log`: the last step of the job of an insert day (docs/spec/statistics.md#headline-log). D is a Wednesday,
-//! 2026-12-09, and D + 1 the Thursday after it: the last ended weeks start on 2026-11-30 and 2026-11-23.
+//! `headline_log`: each headline of an insert day when its tables are done (docs/spec/statistics.md#headline-log). D is a
+//! Wednesday, 2026-12-09, and D + 1 the Thursday after it: the last ended weeks start on 2026-11-30 and 2026-11-23.
 
+use bigbrotr_core::doc::Headline;
 use bigbrotr_jobs::stats::day::{self, Report};
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_query::stats::{self, Paging, SummaryAsk};
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
+use serde_json::json;
 
 use crate::author_cohort::session;
 use crate::coverage::{Walk, config, walks};
+use crate::query::{ANSWER, query};
 use crate::rebuild::{months, rig, trigger};
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
 
@@ -83,7 +87,7 @@ fn first_cut(day: &str) -> Vec<String> {
     rows.map(|row| format!("{day} {row}")).to_vec()
 }
 
-/// The rows of D + 1: those of the monthly tables are of their runs after D.
+/// The rows of D + 1: those of the monthly tables are of their runs after D, which gave D the same ones.
 const SECOND_CUT: [&str; 30] = [
     "authors_day 2026-12-10 1 0 2 true",
     "authors_day 2026-12-09 2 0 2 true",
@@ -129,10 +133,26 @@ fn second_cut() -> Vec<String> {
 /// The rows of D + 1 of the names that `first_cut` has: no run of the month end is done.
 fn before_the_months() -> Vec<String> {
     let mut rows = second_cut();
-    rows.retain(|row| {
-        let name = row.split(' ').nth(1).unwrap();
-        let named = format!(" {name} ");
-        first_cut("").iter().any(|r| r.contains(&named))
+    rows.retain(|row| is_of_a_day(row));
+    rows
+}
+
+/// Whether `first_cut` has the name of `row`: its table is one of the day job.
+fn is_of_a_day(row: &str) -> bool {
+    let named = format!(" {} ", row.split(' ').nth(1).unwrap());
+    first_cut("").iter().any(|r| r.contains(&named))
+}
+
+/// The rows of D once the runs of the month end that are due at it are done.
+fn first_cut_and_months() -> Vec<String> {
+    let of_months = second_cut().into_iter().filter(|row| !is_of_a_day(row));
+    let of_months = of_months.map(|row| row.replacen("2026-12-10", "2026-12-09", 1));
+    let mut rows = first_cut("2026-12-09");
+    rows.extend(of_months);
+    rows.sort_by_cached_key(|row| {
+        let name = row.split(' ').nth(1).unwrap().to_owned();
+        let start = row.split(' ').nth(2).unwrap().to_owned();
+        (name, std::cmp::Reverse(start))
     });
     rows
 }
@@ -159,9 +179,9 @@ async fn quiet(rig: &Rig, day: i32) {
 }
 
 // Property: after the job of a day each headline has a row for its last ended period and the one before, with the value
-// of its view at that cut and the kind-less coverage of its month; a period with no event has none, nor have the names
-// of a table of the month end before its first run; two rows of a period are its revision by a late event. Source of
-// truth: the events of `two_days`, counted by hand by the definitions of docs/spec/statistics.md.
+// of its view at that cut and the kind-less coverage of its month; a period with no event has none; the names of a table
+// of the month end get theirs after its run, while the tables stand at the day; two rows of a period are its revision by
+// a late event. Source of truth: the events of `two_days`, counted by hand by the definitions of docs/spec/statistics.md.
 #[tokio::test]
 async fn rows_of_a_closed_day() {
     let rig = rig().await;
@@ -169,12 +189,64 @@ async fn rows_of_a_closed_day() {
     rig.run(D).await;
     assert_eq!(rig.read(LOG).await, first_cut("2026-12-09"));
     months(&rig).await;
+    let report = job(&rig, D).await;
+    assert!(report.days.is_empty() && report.failed.is_empty());
+    assert_eq!(rig.read(LOG).await, first_cut_and_months());
+    quiet(&rig, D).await;
     rig.run(D + 1).await;
-    assert_eq!(log_of(&rig, "2026-12-09").await, first_cut("2026-12-09"));
+    assert_eq!(log_of(&rig, "2026-12-09").await, first_cut_and_months());
     assert_eq!(log_of(&rig, "2026-12-10").await, second_cut());
 }
 
-// Property: a day gets its rows once: a second run writes none, also after a stop between the insert and the mark, and
+// Property: a table that the job has not ended holds back the headlines that read it and no other one. With the last
+// table of the day held, every headline whose tables are done is there; with a table of a headline held, the others are,
+// and it gets its rows, for the same day, once the table is done. Source of truth: the cut counted by hand.
+#[tokio::test]
+async fn each_when_its_tables_are_done() {
+    let rig = rig().await;
+    two_days(&rig).await;
+    let other = session(&rig).await;
+    let held = ["relay_reach", "replication", "active_authors"].map(|table| format!("day:{table}"));
+    for lock in &held {
+        assert!(other.try_lock(lock).await.unwrap());
+    }
+    job(&rig, D).await;
+    // The summary shows them, and names the others.
+    let ask = SummaryAsk {
+        names: vec![Headline::EventsTotal, Headline::EventsMonth],
+        ..SummaryAsk::default()
+    };
+    let page = Paging {
+        limit: 10,
+        after: None,
+    };
+    let q = query(&rig).await;
+    let summary = stats::summary(&q, &ask, page, ANSWER).await;
+    let summary = serde_json::to_value(summary.unwrap()).unwrap();
+    assert_eq!(summary["items"][0]["last"]["value"], 11);
+    assert_eq!(summary["missing"], json!({"events_month": "not_yet"}));
+    // `replication` is one of the tables of the coverage too.
+    let of_seen = |row: &String| row.contains("_total ");
+    let expected: Vec<String> = (first_cut("2026-12-09").into_iter())
+        .filter(of_seen)
+        .collect();
+    assert_eq!(rig.read(LOG).await, expected);
+    let stored = rig.read(STORED).await;
+    other.unlock(&held[1]).await.unwrap();
+    job(&rig, D).await;
+    let of_active = |row: &String| row.contains(" authors_");
+    let mut expected = first_cut("2026-12-09");
+    expected.retain(|row| !of_active(row));
+    assert_eq!(rig.read(LOG).await, expected);
+    other.unlock(&held[2]).await.unwrap();
+    job(&rig, D).await;
+    assert_eq!(rig.read(LOG).await, first_cut("2026-12-09"));
+    let now = rig.read(STORED).await;
+    assert!(stored.iter().all(|row| now.contains(row)), "written again");
+    other.unlock(&held[0]).await.unwrap();
+}
+
+// Property: a headline gets its rows once: a second run writes none, also after a stop between the insert and the mark, and
 // a run beside the one that holds the working tables does nothing. A step that did not write its rows gets another turn
 // while no table is past the day, and none after it. The rows that a run writes late have the values of their own cut.
 // Source of truth: the rows as stored, with their time, and the two cuts counted by hand.
@@ -203,7 +275,7 @@ async fn written_once() {
     quiet(&rig, D + 1).await;
 
     // A stop between the insert and the mark.
-    rig.pg("UPDATE job SET checkpoint = jsonb_set(checkpoint, '{open}', 'true') WHERE name = 'headline'")
+    rig.pg("UPDATE job SET checkpoint = jsonb_set(checkpoint, '{written}', '[]') WHERE name = 'headline'")
         .await;
     let stored = rig.read(STORED).await;
     job(&rig, D + 1).await;
@@ -265,9 +337,10 @@ async fn not_rebuilt() {
     );
 }
 
-// Property: a name whose table does not stand at the day has no row for it, then or later, and the other names have
-// theirs: a table that is not built, one in state `rebuilding`, and one that failed on the day and caught up after the
-// others had passed the day after it. Source of truth: the two cuts counted by hand.
+// Property: a name whose table does not stand at the day has no row for it, and the other names have theirs: a table that
+// is not built, one in state `rebuilding`, and one that failed on the day. A table that comes to the last day still gives
+// it its rows, and none to the day before, which it passed with the last one. Source of truth: the two cuts counted by
+// hand.
 #[tokio::test]
 async fn no_table_no_row() {
     let rig = rig().await;
@@ -282,6 +355,8 @@ async fn no_table_no_row() {
             .collect()
     };
     let of_active = ["authors_day", "authors_week", "authors_month"];
+    let of_cohort = ["authors_new_month", "authors_two_days_month"];
+    let of_holders = ["relays_month", "relays_half", "relays_90"];
     let report = job(&rig, D).await;
     assert_eq!(report.failed.len(), 1);
     let first = without(first_cut("2026-12-09"), &of_active);
@@ -289,14 +364,10 @@ async fn no_table_no_row() {
     months(&rig).await;
     rig.checkpoint("holder_month", D, "rebuilding").await;
     job(&rig, D + 1).await;
-    let gone = [
-        "authors_new_month",
-        "authors_two_days_month",
-        "relays_month",
-        "relays_half",
-        "relays_90",
-    ];
-    let second = without(second_cut(), &[&of_active[..], &gone].concat());
+    let gone = [&of_active[..], &of_cohort, &of_holders].concat();
+    let first = without(first_cut_and_months(), &gone);
+    assert_eq!(log_of(&rig, "2026-12-09").await, first);
+    let second = without(second_cut(), &gone);
     assert_eq!(log_of(&rig, "2026-12-10").await, second);
 
     rig.ch("ALTER TABLE active_authors DROP CONSTRAINT held")
@@ -305,6 +376,7 @@ async fn no_table_no_row() {
     let report = job(&rig, D + 1).await;
     let days: Vec<_> = report.days.iter().map(|done| done.days).collect();
     assert_eq!(days, [(D, D + 1)]);
+    let second = without(second_cut(), &of_cohort);
     assert_eq!(rig.read(LOG).await, [first, second].concat());
 }
 
@@ -348,26 +420,36 @@ async fn a_first_day_has_its_rows() {
     let removal = Session::open(rig.job()).await.unwrap();
     assert!(removal.try_lock("day_job").await.unwrap());
     trigger(&rig, D + 2).await.unwrap();
-    let mark = "SELECT checkpoint->>'day' || ' ' || (checkpoint->>'open') FROM job WHERE name = 'headline'";
+    let mark = "SELECT checkpoint->>'day' FROM job WHERE name = 'headline'";
     let mark: String = rig.db.postgres().query_one(mark, &[]).await.unwrap().get(0);
-    assert_eq!(mark, format!("{D} false"));
+    assert_eq!(mark, D.to_string());
 }
 
-// Property: a rebuild of one table alone, as a person asks for it before the others are made, leaves the first closed day
-// to the rebuild that makes them. Source of truth: the cut counted by hand.
+// Property: a rebuild of one table alone, as a person asks for it before the others are made, gives the last closed day
+// the headlines of that table and takes no other one from it: on the first day of an installation, and after a restore,
+// which leaves every table in state `rebuilding`. Source of truth: the cut counted by hand.
 #[tokio::test]
-async fn a_first_day_waits_for_every_table() {
-    let rig = rig().await;
-    two_days(&rig).await;
-    rig.pg("DELETE FROM derived").await;
-    let one = rebuild::run(rig.job(), &["kind_day"], Removed::Keep, after(D), ONE);
-    let report = rig.beside_collect(Box::pin(one)).await.unwrap().unwrap();
-    assert!(report.failed.is_empty(), "{:?}", report.failed);
-    quiet(&rig, D).await;
-    trigger(&rig, D).await.unwrap();
-    job(&rig, D).await;
-    let of_days = rig.read(LOG).await;
-    for row in first_cut("2026-12-09") {
-        assert!(of_days.contains(&row), "{row}");
+async fn one_table_first() {
+    for before in [
+        "DELETE FROM derived",
+        "UPDATE derived SET state = 'rebuilding'",
+    ] {
+        let rig = rig().await;
+        two_days(&rig).await;
+        rig.pg(before).await;
+        let one = rebuild::run(rig.job(), &["seen_day"], Removed::Keep, after(D), ONE);
+        let report = rig.beside_collect(Box::pin(one)).await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        job(&rig, D).await;
+        let first = rig.read(LOG).await;
+        assert_eq!(first.len(), 3, "{before}: {first:?}");
+        assert!(first.iter().all(|row| row.contains("_total all ")));
+        rig.pg("DELETE FROM derived WHERE tbl != 'seen_day'").await;
+        trigger(&rig, D).await.unwrap();
+        job(&rig, D).await;
+        let of_days = rig.read(LOG).await;
+        for row in first_cut("2026-12-09") {
+            assert!(of_days.contains(&row), "{before}: {row}");
+        }
     }
 }

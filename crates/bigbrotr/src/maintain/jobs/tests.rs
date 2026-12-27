@@ -1628,8 +1628,31 @@ async fn starts_count_the_kills() {
         assert_eq!(row["starts"], json!(starts));
         assert_eq!(Last::of_row(&row), Last::of_row(&end));
     }
-    with.stopped(&[job.row()]).await;
+    with.uncount(&[job.row()]).await;
     assert_eq!(row().await, end);
+}
+
+// Property: the starts of runs that were killed count no more once nothing is left of their work, as after a
+// `bigbrotr rebuild` of a person, so `DerivedLag` ends though no run of the job does. Source of truth: the starts written
+// here, docs/spec/code.md#maintain-jobs.
+#[tokio::test]
+async fn starts_end_with_their_work() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let mut m = working(&db, no_target()).await;
+    let (_, after) = until_idle(&mut m, NOW).await;
+    let session = m.jobs.with.session().await.unwrap();
+    let jobs = ["statistics", "rebuilds"].map(|name| TABLE.iter().find(|job| job.name == name));
+    for job in jobs.iter().flatten() {
+        begin(&session, job).await.unwrap();
+        begin(&session, job).await.unwrap();
+    }
+    let (started, _) = until_idle(&mut m, after + 5 * MINUTE_MS).await;
+    for job in jobs.iter().flatten() {
+        assert!(!started.iter().any(|name| *name == job.name), "{started:?}");
+        let row = session.position(&job.row()).await.unwrap().unwrap();
+        assert_eq!(row[STARTS], Value::Null, "{row}");
+    }
 }
 
 // Property: a wrong row in the weekly scrub raises `ScrubFailed` at the tick after it, and a maintain that starts again

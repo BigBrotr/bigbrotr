@@ -17,7 +17,7 @@ use crate::stats::sql;
 const BLOCKS: [(&str, &str); 3] = [
     ("min_insert_block_size_rows", "262144"),
     ("min_insert_block_size_bytes", "33554432"),
-    ("aggregation_in_order_max_block_bytes", "8000000"),
+    ("aggregation_in_order_max_block_bytes", "1000000"),
 ];
 
 /// One fill of `target`, sent slice by slice.
@@ -50,23 +50,44 @@ pub async fn sliced(
     fill: Sliced<'_>,
     slice: Slice,
 ) -> Result<(), Error> {
-    let bounds = |part: Slice| {
-        vec![
-            ("a", part.a.into()),
-            ("b", part.b.into()),
-            ("i", hex::encode(part.i).into()),
-            ("j", hex::encode(part.j).into()),
-        ]
-    };
     let statement = Statement {
         target: fill.target,
         sql: fill.sql,
         params: fill.params,
     };
-    in_parts(job, session, statement, slice, bounds, |part| {
+    in_parts(job, session, statement, slice, Slice::bounds, |part| {
         Box::pin(cut(job, fill, part))
     })
     .await?;
+    Ok(())
+}
+
+/// How many events a copy of the bodies takes at a time: the first number that fits
+/// (docs/spec/statistics.md#tag-blocks, start values).
+const EVENTS_AT_A_TIME: [u32; 3] = [512, 64, 8];
+
+/// Copies the body rows of `slice` into `target`, a working table, in one send. The copy holds no key: a run of events
+/// with long tags fills its memory, whatever the slice. So one that finds too little is sent again with fewer events at
+/// a time, and not for a part of the slice.
+pub(in crate::stats) async fn copied(
+    job: Job<'_>,
+    session: &Session,
+    target: Target,
+    sql: &str,
+    params: Params<'_>,
+    slice: Slice,
+) -> Result<(), Error> {
+    let statement = Statement {
+        target,
+        sql,
+        params: &[params, &slice.bounds()].concat(),
+    };
+    let block = |events: u32| vec![("block", events.into())];
+    let fewer = |events| -> Cut<'_, u32> {
+        let next = EVENTS_AT_A_TIME.into_iter().find(|next| *next < events);
+        Box::pin(async move { Ok(next.into_iter().collect()) })
+    };
+    in_parts(job, session, statement, EVENTS_AT_A_TIME[0], block, fewer).await?;
     Ok(())
 }
 

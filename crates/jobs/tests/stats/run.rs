@@ -274,8 +274,9 @@ async fn a_statement_that_does_not_fit_is_cut() {
 }
 
 // Property: a run of events whose tags are hundreds of times longer than those of the events beside them, in granules
-// that the engine took for small ones, makes no statement of the copy of the bodies that is thrown away: 1,024 of these
-// events have 70 MB of tags. Source of truth: the codes in `system.query_log`, and the events written here.
+// that the engine took for small ones, stops no copy of the bodies: 512 of these events have 35 MB of tags, which do not
+// fit, and the copy that is sent again with fewer events at a time gives each body once. Source of truth: the codes in
+// `system.query_log`, and the events written here.
 #[tokio::test]
 async fn long_tags_in_a_row_fit() {
     let rig = Rig::new().await;
@@ -292,9 +293,14 @@ async fn long_tags_in_a_row_fit() {
     let run = Box::pin(day::run(rig.job_on(&store), after(D), ONE));
     let report = rig.beside_collect(run).await.unwrap().unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
-    let copies = sent(&rig, "day_bodies", 2).await;
-    assert!(copies.iter().all(|s| s.code == 0), "{copies:?}");
-    assert_eq!(copies.iter().map(|s| s.rows).sum::<u64>(), 200_000);
+    // The one that holds the run finds too little with the blocks of the first send.
+    let copies = sent(&rig, "day_bodies", 3).await;
+    assert!(copies.iter().all(Sent::whole_or_cut), "{copies:?}");
+    assert!(copies.iter().any(|s| s.code != 0), "{copies:?}");
+    let bodies = rig
+        .read("SELECT count(), uniqExact(id) FROM day_bodies")
+        .await;
+    assert_eq!(bodies, ["200000 200000"]);
 }
 
 // Property: one event that no statement can hold makes the pass fail with code 241, and the checkpoint of no table moves.

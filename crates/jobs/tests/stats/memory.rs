@@ -38,16 +38,17 @@ fn status(name: &str) -> u64 {
     kib << 10
 }
 
-/// The pages of files, such as its program, that this process holds. The kernel takes them back, so they are not in the
-/// part of maintain.
+/// The pages of files, such as its program, that this process holds now. The kernel takes them back, so they are not in
+/// the part of maintain.
 fn files() -> u64 {
     status("RssFile:")
 }
 
-/// This process never held more than `limit` beside its `files` from before the jobs. The program of the jobs, which it
-/// reads while they run, counts too, so the true number is lower.
-fn holds_within(limit: u64, files: u64) {
-    let peak = status("VmHWM:") - files;
+/// This process never held more than `limit` beside the pages of its files. These are the fewer of `before`, those of
+/// before the jobs, and of now: the kernel can take pages back while the jobs run, and then the peak has fewer than
+/// before. What the process read of its program since then counts too, so the true number is lower.
+fn holds_within(limit: u64, before: u64) {
+    let peak = status("VmHWM:") - before.min(files());
     eprintln!("the process held at most {} KiB", peak >> 10);
     assert!(peak <= limit, "{peak} of {limit} bytes");
 }

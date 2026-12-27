@@ -1,10 +1,12 @@
 //! `headline_log` (docs/spec/statistics.md#headline-log): what this installation showed after each closed insert day. The
-//! job of a day writes its rows once, when its last table is done and before a table starts the next day; no rebuild
-//! corrects them.
+//! job of a day writes each headline once, when the tables that it reads are done and before one of them starts the next
+//! day; no rebuild corrects them.
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, State};
-use serde::{Deserialize, Serialize};
+use bigbrotr_store::pg::rows::job::{HEADLINE, Headlines};
 use serde_json::Value;
 
 use crate::Error;
@@ -14,7 +16,7 @@ use crate::stats::run::{self, FROM_EVENTS, Job, Session, removed};
 use crate::stats::sql;
 
 pub(super) const TABLE: &str = "headline_log";
-/// The one `INSERT` of a day.
+/// The `INSERT` of the headlines that are ready.
 const FILE: &str = "headline";
 
 /// The headlines of each table, and whether they carry the coverage of their period (docs/spec/statistics.md).
@@ -57,64 +59,117 @@ const HEADLINES: &[(&str, bool, &[&str])] = &[
 /// The tables of the day job that `month_coverage` reads.
 const COVERAGE: [&str; 3] = ["coverage_month", "relay_kind_month", "replication"];
 
-/// The newest insert day whose job began, the checkpoint of the job row `headline`: a run that stopped between the last
-/// table of the day and the log leaves it open, and the next run ends it.
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
-pub(super) struct Mark {
-    pub(super) day: Day,
-    /// The rows of the day are not written.
-    pub(super) open: bool,
+/// The tables that say whether a headline can be written: `HEADLINES`, and with `coverage` those of the coverage.
+fn sources_of(table: &'static str, coverage: bool) -> impl Iterator<Item = &'static str> {
+    let of_coverage = COVERAGE.into_iter().filter(move |_| coverage);
+    [table].into_iter().chain(of_coverage)
 }
 
-const MARK: &str = "headline";
+#[cfg(test)]
+pub(super) fn sources() -> impl Iterator<Item = &'static str> {
+    HEADLINES
+        .iter()
+        .flat_map(|&(table, coverage, _)| sources_of(table, coverage))
+}
+
+/// The headlines of the newest insert day whose job began. A run that stopped leaves the others to the next one.
+#[derive(Debug)]
+pub(super) struct Mark(Headlines);
+
+/// Names of one entry of `HEADLINES`, and what the entry says of them.
+struct Left {
+    table: &'static str,
+    coverage: bool,
+    names: Vec<&'static str>,
+}
 
 impl Mark {
     pub(super) async fn read(session: &Session) -> Result<Mark, Error> {
-        match session.position(MARK).await? {
-            Some(mark) => serde_json::from_value(mark).map_err(Error::Json),
-            None => Ok(Mark::default()),
-        }
+        let mark = session.position(HEADLINE).await?;
+        let mark = mark.map(serde_json::from_value).transpose();
+        Ok(Mark(mark.map_err(Error::Json)?.unwrap_or_default()))
     }
 
-    /// The job of `day` begins. A day at or before the mark had its turn: a table that failed on it gets it now, and its
-    /// names have no row.
+    pub(super) fn day(&self) -> Day {
+        self.0.day
+    }
+
+    /// The job of `day` begins. The names of the day before it that are not written have no row then: their tables go on.
     pub(super) async fn begin(&mut self, session: &Session, day: Day) -> Result<(), Error> {
-        if day > self.day {
-            *self = Mark { day, open: true };
+        if day > self.0.day {
+            let written = BTreeSet::new();
+            self.0 = Headlines { day, written };
             self.put(session).await?;
         }
         Ok(())
     }
 
-    /// Writes the rows of the open day. After an error the day stays open for the next run, unless a table of this one
-    /// starts the day after it.
-    pub(super) async fn end(&mut self, job: Job<'_>, session: &Session) -> Result<(), Error> {
-        self.open = false;
-        write(job, session, self.day).await?;
+    /// The headlines of the day that had no turn yet.
+    fn left(&self) -> impl Iterator<Item = Left> {
+        let is_left = |name: &&str| self.0.day > 0 && !self.0.written.contains(*name);
+        HEADLINES
+            .iter()
+            .map(move |&(table, coverage, names)| Left {
+                table,
+                coverage,
+                names: names.iter().copied().filter(is_left).collect(),
+            })
+            .filter(|left| !left.names.is_empty())
+    }
+
+    /// Those of `left` whose tables all stand at the day.
+    async fn ready(&self, job: Job<'_>, session: &Session) -> Result<Vec<&'static str>, Error> {
+        let mut at_day = BTreeMap::new();
+        let mut ready = Vec::new();
+        for left in self.left() {
+            let mut all = true;
+            for source in sources_of(left.table, left.coverage) {
+                let stands = match at_day.get(source) {
+                    Some(stands) => *stands,
+                    None => stands(job, session, source, self.0.day).await?,
+                };
+                at_day.insert(source, stands);
+                all &= stands;
+            }
+            if all {
+                ready.extend(left.names);
+            }
+        }
+        Ok(ready)
+    }
+
+    /// Whether `write` has a headline to write.
+    pub(super) async fn is_due(&self, job: Job<'_>, session: &Session) -> Result<bool, Error> {
+        Ok(!self.ready(job, session).await?.is_empty())
+    }
+
+    /// Whether a headline of the day waits for one of `tables`.
+    pub(super) fn waits_for(&self, tables: &[&str]) -> bool {
+        self.left()
+            .flat_map(|left| sources_of(left.table, left.coverage))
+            .any(|source| tables.contains(&source))
+    }
+
+    /// Writes the headlines of the day whose tables are done, each once: after an error they stay for the next call, as
+    /// long as no table that they read starts the day after it.
+    pub(super) async fn write(&mut self, job: Job<'_>, session: &Session) -> Result<(), Error> {
+        let names = self.ready(job, session).await?;
+        if names.is_empty() {
+            return Ok(());
+        }
+        write(job, session, self.0.day, &names).await?;
+        (self.0.written).extend(names.into_iter().map(str::to_owned));
         self.put(session).await
     }
 
-    async fn put(self, session: &Session) -> Result<(), Error> {
-        let mark = serde_json::to_value(self).map_err(Error::Json)?;
-        session.set_position(MARK, &mark).await
+    async fn put(&self, session: &Session) -> Result<(), Error> {
+        let mark = serde_json::to_value(&self.0).map_err(Error::Json)?;
+        session.set_position(HEADLINE, &mark).await
     }
 }
 
-/// One `INSERT` with the rows of `day`, for each name whose tables all stand at it.
-async fn write(job: Job<'_>, session: &Session, day: Day) -> Result<(), Error> {
-    let mut covered = true;
-    for table in COVERAGE {
-        covered &= stands(job, session, table, day).await?;
-    }
-    let mut names: Vec<&str> = Vec::new();
-    for &(table, coverage, of) in HEADLINES {
-        if (covered || !coverage) && stands(job, session, table, day).await? {
-            names.extend(of);
-        }
-    }
-    if names.is_empty() {
-        return Ok(());
-    }
+/// One `INSERT` with the rows `names` of `day`.
+async fn write(job: Job<'_>, session: &Session, day: Day, names: &[&str]) -> Result<(), Error> {
     let d = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
     let params: [(&str, Value); 3] = [
         ("d", d.into()),

@@ -303,6 +303,79 @@ async fn summary_says_unknown_names() {
     assert_eq!(index["items"][0]["now"]["value"], 20);
 }
 
+// Property: a headline whose tables are not done is `not_yet` under `missing`, by its name, while the ones that are done
+// have their items; one that had its turn and has no row has no event in its periods, and no word. So it is for the names
+// and the periods that a request asks for, and at the newest cut alone: a past day gets no more headlines. A number of a
+// role that does not run waits for no job. Source of truth: the rows by hand; docs/spec/api.md#res-stats-summary.
+#[tokio::test]
+async fn summary_names_what_is_to_come() {
+    let db = world().await;
+    let none = summary_of(&query(&db).await, &SummaryAsk::default()).await;
+    let named = |doc: &Value| doc["missing"].as_object().unwrap().len();
+    assert_eq!(named(&none), Headline::ALL.len());
+
+    let (day, before, c) = ("2026-12-09", "2026-12-08", (2, 3));
+    shown(
+        &db,
+        &[
+            (before, "authors_day", before, 3.0, c),
+            (day, "events_total", ALL_TIME, 31.0, NONE),
+            (day, "events_day", day, 4.0, c),
+        ],
+    )
+    .await;
+    let done = [
+        Headline::EventsTotal,
+        Headline::EventsDay,
+        Headline::EventsMonth,
+    ];
+    turns(&db, &done).await;
+    let q = query(&db).await;
+    let doc = summary_of(&q, &SummaryAsk::default()).await;
+    assert_eq!(doc["items"].as_array().unwrap().len(), 3);
+    assert_eq!(named(&doc), Headline::ALL.len() - 4, "{}", doc["missing"]);
+    let words = doc["missing"].as_object().unwrap();
+    assert_eq!(words["authors_month"], "not_yet");
+    for name in ["events_month", "events_total", "events_day", "authors_day"] {
+        assert!(!words.contains_key(name), "{name}");
+    }
+
+    let asked = [Headline::EventsMonth, Headline::RelaysP50];
+    let doc = summary_of(&q, &of(&asked)).await;
+    assert_eq!(
+        (&doc["items"], &doc["missing"]),
+        (&json!([]), &json!({"relays_p50": "not_yet"}))
+    );
+    let of_days = SummaryAsk {
+        names: vec![Headline::AuthorsTotal, Headline::AuthorsWeek],
+        range: Range {
+            since: Some(When::Day(D)),
+            until: None,
+        },
+        ..SummaryAsk::default()
+    };
+    // a total has no period
+    let doc = summary_of(&q, &of_days).await;
+    assert_eq!(doc["missing"], json!({"authors_week": "not_yet"}));
+    let past = SummaryAsk {
+        as_of: Some(D - 1),
+        ..SummaryAsk::default()
+    };
+    assert_eq!(summary_of(&q, &past).await["missing"], json!({}));
+
+    let census = Collect {
+        runs: false,
+        own_hosts: Default::default(),
+        relays: Relays::Discovered,
+    };
+    let asked = of(&[Headline::RelaysP50, Headline::RelaysAnswered]);
+    let doc = summary_of(&query_of(&db, census).await, &asked).await;
+    assert_eq!(
+        doc["missing"],
+        json!({"relays_p50": "not_collected", "relays_answered": "not_yet"})
+    );
+}
+
 // Property: the pages of a walk hold each item of the whole answer once, by headline in the order of the list and then
 // from the oldest period; a total of authors whose first month a removal moved is one item, with the oldest month that
 // it still covers; `since`, `until` and `month` keep the periods that start in them and leave out what has no period;

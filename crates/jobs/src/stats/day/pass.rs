@@ -10,14 +10,16 @@ use bigbrotr_store::pg::rows::invariant_day::Invariant;
 use crate::Error;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
-    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Slice, Sliced, count, removed, sliced, slices,
+    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Slice, Sliced, copied, count, removed, sliced,
+    slices,
 };
 use crate::stats::sql;
 
 /// The working tables, each one after the tables that its file reads.
-pub(in crate::stats) const TABLES: [&str; 7] = [BODIES, KNOWN, PAIRS, EVENTS, NEW, TAGS, FAULTS];
-/// The copy of the body rows of the days, and the events of the days that had a body before: every fill makes both.
+pub(in crate::stats) const TABLES: [&str; 6] = [BODIES, PAIRS, EVENTS, NEW, TAGS, FAULTS];
+/// The copy of the body rows of the days, with the earlier body rows of the events of the days: every fill makes it.
 pub(in crate::stats) const BODIES: &str = "day_bodies";
+/// The file that writes the earlier rows into `BODIES`.
 const KNOWN: &str = "day_known";
 pub(in crate::stats) const PAIRS: &str = "day_pairs";
 pub(in crate::stats) const EVENTS: &str = "day_events";
@@ -32,9 +34,13 @@ pub(in crate::stats) const RECEIPTS: &str = "receipt";
 /// The tables whose rows the slices of a pass count.
 pub(in crate::stats) const COUNTED: &[&str] = &["sightings", BODIES];
 
-/// The statement of `day_known` holds 8 bytes of an id in a set, and a slice about 400 B for each row
-/// (docs/spec/statistics.md#slices): so it takes this many slices at once.
+/// The statement of `KNOWN` holds the hour and 8 bytes of the id of each row in sets, and a slice about 400 B for each
+/// row (docs/spec/statistics.md#slices): so it takes this many slices at once.
 const KNOWN_SLICES: u64 = 8;
+
+/// The statements of the pairs, of the events and of the new events read their tables in the order of the keys, and hold
+/// 8 bytes of an id at most (docs/spec/statistics.md#streams): so they take this many slices at once (start value).
+const STREAMED_SLICES: u64 = 4;
 
 /// Makes the working tables new and fills those of `wanted` (`Step::pass`) with the insert days `d1` to `d2`, one slice
 /// of at most `k` rows of those days at a time, and returns the slices. `session` holds the job lock `day_pass`.
@@ -53,7 +59,7 @@ pub async fn pass(
 /// on every row is wanted, so no statement looks for the keys that the days touched, and no event was known before. With
 /// no `day_events` the arrival of an event in `day_new` is the end of its insert day. With `FACETS` wanted the copy of
 /// the bodies takes two sends: the kinds whose content gives a facet, then every other kind, whose content it does not
-/// read. Returns the slices, which hold every row.
+/// read. Returns the slices of at most `k` rows, which hold every row.
 pub(in crate::stats) async fn fill(
     job: Job<'_>,
     session: &Session,
@@ -98,21 +104,15 @@ pub(in crate::stats) async fn fill(
     let whole = Slice::new(*range.start(), *range.end());
     let copy = |content: bool| [&params[..], &[("content", content.into())]].concat();
     for params in facets.then(|| copy(true)).into_iter().chain([copy(false)]) {
-        let fill = Sliced {
-            target: Target::Working(BODIES),
-            sql: sql::load(BODIES)?,
-            params: &params,
-            tables: &["events"],
-            days,
-        };
-        sliced(job, session, fill, whole).await?;
+        let (target, file) = (Target::Working(BODIES), sql::load(BODIES)?);
+        copied(job, session, target, file, &params, whole).await?;
     }
     let tables = if pairs { COUNTED } else { &COUNTED[1..] };
     let counts = count(job, tables, days, range, k).await?;
-    let send = async |table, slice| {
+    let send = async |file, table, slice| {
         let fill = Sliced {
             target: Target::Working(table),
-            sql: sql::load(table)?,
+            sql: sql::load(file)?,
             params: &params,
             tables,
             days,
@@ -121,18 +121,24 @@ pub(in crate::stats) async fn fill(
     };
     if days.0 > 0 {
         for slice in slices(&counts, k.saturating_mul(KNOWN_SLICES)) {
-            send(KNOWN, slice).await?;
+            send(KNOWN, BODIES, slice).await?;
         }
     }
-    let slices = slices(&counts, k);
-    for &slice in &slices {
-        for table in [PAIRS, EVENTS, NEW, TAGS, FAULTS] {
-            if wants(table) {
-                send(table, slice).await?;
+    let narrow = slices(&counts, k);
+    let wide = slices(&counts, k.saturating_mul(STREAMED_SLICES));
+    for (tables, slices) in [
+        (&[PAIRS, EVENTS, NEW][..], &wide),
+        (&[TAGS, FAULTS], &narrow),
+    ] {
+        for &slice in slices {
+            for &table in tables {
+                if wants(table) {
+                    send(table, table, slice).await?;
+                }
             }
         }
     }
-    Ok(slices)
+    Ok(narrow)
 }
 
 /// How many events break an invariant on an insert day `d1` to `d2` of the pass that filled `day_faults` in `slices`

@@ -266,7 +266,8 @@ const OF_RECEIPT: &str =
 const OF_PERIOD: &str =
     "multiIf(start < '2020-01-01', 0, start >= '2040-01-01', 1, toYYYYMM(start))";
 
-/// Every step, each one below the steps of `after`: the whole tables last.
+/// Every step, each one below the steps of `after`: those that a headline waits for first (docs/spec/statistics.md#headline-log),
+/// the whole tables last.
 pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "kind_day",
@@ -306,15 +307,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::File("seen_day"),
     },
     Step {
-        table: "relay_span",
-        pass: &[PAIRS],
-        relays: true,
-        month: None,
-        after: &[],
-        place: Place::Attach,
-        fill: Fill::File("relay_span"),
-    },
-    Step {
         table: "replication",
         pass: &[PAIRS, EVENTS],
         relays: true,
@@ -322,6 +314,51 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         after: &[],
         place: Place::Attach,
         fill: Fill::File("replication"),
+    },
+    Step {
+        table: "coverage_month",
+        pass: &[],
+        relays: true,
+        month: None,
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Sessions("coverage_month"),
+    },
+    Step {
+        table: "author_day",
+        pass: &[NEW],
+        relays: false,
+        month: Some(OF_DAY),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("author_day"),
+    },
+    Step {
+        table: "active_authors",
+        pass: &[NEW],
+        relays: false,
+        month: None,
+        after: &["author_day"],
+        place: Place::Attach,
+        fill: Fill::Periods("active_authors"),
+    },
+    Step {
+        table: "relay_census_day",
+        pass: &[],
+        relays: true,
+        month: None,
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Census("relay_census_day"),
+    },
+    Step {
+        table: "relay_span",
+        pass: &[PAIRS],
+        relays: true,
+        month: None,
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("relay_span"),
     },
     Step {
         table: "author_kind",
@@ -342,15 +379,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::Sessions("coverage_span"),
     },
     Step {
-        table: "coverage_month",
-        pass: &[],
-        relays: true,
-        month: None,
-        after: &[],
-        place: Place::Attach,
-        fill: Fill::Sessions("coverage_month"),
-    },
-    Step {
         table: "id_checks",
         pass: &[],
         relays: true,
@@ -358,24 +386,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         after: &[],
         place: Place::Attach,
         fill: Fill::Samples("id_checks"),
-    },
-    Step {
-        table: "author_day",
-        pass: &[NEW],
-        relays: false,
-        month: Some(OF_DAY),
-        after: &[],
-        place: Place::Attach,
-        fill: Fill::File("author_day"),
-    },
-    Step {
-        table: "active_authors",
-        pass: &[NEW],
-        relays: false,
-        month: None,
-        after: &["author_day"],
-        place: Place::Attach,
-        fill: Fill::Periods("active_authors"),
     },
     Step {
         table: "current",
@@ -397,7 +407,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     },
     Step {
         table: "list_span",
-        pass: &[NEW],
+        pass: &[PAIRS, EVENTS, NEW],
         relays: false,
         month: None,
         after: &[],
@@ -406,7 +416,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     },
     Step {
         table: "write_relay_span",
-        pass: &[NEW],
+        pass: &[PAIRS, EVENTS, NEW],
         relays: false,
         month: None,
         after: &[],
@@ -559,15 +569,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         after: &[],
         place: Place::Attach,
         fill: Fill::Census("relay_reach"),
-    },
-    Step {
-        table: "relay_census_day",
-        pass: &[],
-        relays: true,
-        month: None,
-        after: &[],
-        place: Place::Attach,
-        fill: Fill::Census("relay_census_day"),
     },
     Step {
         table: "relay_list_stats",
@@ -1039,6 +1040,31 @@ mod tests {
         ] {
             let step = STEPS.iter().find(|s| s.table == table);
             assert!(step.is_some_and(|s| s.after.contains(&after)), "{table}");
+        }
+    }
+
+    // Property: no table comes before one that a headline waits for, but one that such a table reads, so the slowest
+    // tables hold no headline back. Source of truth: docs/spec/statistics.md#headline-log, the tables written here.
+    #[test]
+    fn the_tables_of_the_headlines_come_first() {
+        let first = [
+            "kind_day",
+            "relay_day",
+            "relay_kind_month",
+            "seen_day",
+            "replication",
+            "coverage_month",
+            "author_day",
+            "active_authors",
+            "relay_census_day",
+        ];
+        let steps: Vec<&str> = STEPS.iter().map(|step| step.table).collect();
+        assert_eq!(steps[..first.len()], first);
+        for source in crate::stats::headline::sources() {
+            assert!(
+                first.contains(&source) || !steps.contains(&source),
+                "{source}"
+            );
         }
     }
 
