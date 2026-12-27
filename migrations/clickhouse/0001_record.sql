@@ -4112,7 +4112,9 @@ WITH
                      SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay), 'below', at, session,
                             toString(access), t_from, t_min
                      FROM bigbrotr.retention
-                     WHERE known = 1 AND NOT restricted AND t_from <= ca AND ca < t_min AND at <= t)
+                     WHERE known = 1 AND NOT restricted AND t_from <= ca AND ca < t_min AND at <= t
+                       -- of a kind of its own, or not asked: the horizon says nothing of the event
+                       AND NOT arrayExists(r -> r.1 <= k AND k <= r.2, skipped))
                GROUP BY c),
   -- The cause of a gone row: the rule of event_causes for this one event, by the keys of its facts, because that view
   -- would cost as much as the rest of this one. An event whose body was removed has no cause.

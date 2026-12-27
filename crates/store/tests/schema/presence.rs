@@ -1156,3 +1156,53 @@ async fn a_horizon_keeps_the_rule() {
         ]
     );
 }
+
+// Property: the horizon of one kind says nothing of an event of another kind, which the relay gave and still lists: an
+// audit that asked both kinds found the notes of the relay gone below a second, and its other events there. Source of
+// truth: docs/spec/data.md#transitions ("The horizon of a kind") and the rows written here.
+#[tokio::test]
+async fn a_horizon_of_a_kind_is_of_that_kind_alone() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    reader_with_its_profile(&db).await;
+    write_relays(&db, &[(23, "wss://drops.example".to_owned())]).await;
+    let (note, other) = ("a2".repeat(32), "a1".repeat(32));
+    let at = C1 + 1;
+    let (from, to) = WINDOW;
+    for (id, kind) in [(&note, 1), (&other, 7)] {
+        for sql in [
+            format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+                 ({kind}, unhex('{P1}'), {at}, unhex('{id}'), '', [], '', 0, 'full', {INS})"
+            ),
+            format!(
+                "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
+                 WHERE id = unhex('{id}')"
+            ),
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
+                 ({at}, unhex('{id}'), 23, 'req', 0, fromUnixTimestamp64Milli({F1}), {INS}, {kind})"
+            ),
+        ] {
+            db.clickhouse().query_raw(&sql).execute().await.unwrap();
+        }
+    }
+    for sql in [
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, missing, unserved, status, compared) VALUES \
+             (98, 23, 'anon', 'neg', '{{\"revisit\":true,\"audit\":true}}', {from}, {to}, \
+              fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 0, [], 'ok', 5)"
+        ),
+        format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
+             (23, fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 98, 'anon', {from}, {C1} + 100, 10, [(0, 0), (2, 65535)])"
+        ),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+    let mut said = Vec::new();
+    for id in [&note, &other] {
+        said.push(presence(&db, "wss://drops.example", id, AT).await[0].1.clone());
+    }
+    assert_eq!(said, ["absent", "served"]);
+}
