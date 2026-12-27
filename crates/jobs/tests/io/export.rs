@@ -588,9 +588,9 @@ async fn no_closed_day() {
     exec(
         &db,
         &format!(
-            "INSERT INTO derived_state VALUES ('tags', {CUT}, 1, 1, 0, [], 'ok', now64(3)), \
-             ('relay_health_day', {CUT}, 1, 1, 0, [], 'ok', now64(3)), \
-             ('kind_day', {CUT}, 1, 1, 0, [], 'failed', now64(3))"
+            "INSERT INTO derived_state VALUES ('tags', {CUT}, 1, 1, 0, [], [], 'ok', now64(3)), \
+             ('relay_health_day', {CUT}, 1, 1, 0, [], [], 'ok', now64(3)), \
+             ('kind_day', {CUT}, 1, 1, 0, [], [], 'failed', now64(3))"
         ),
     )
     .await;
@@ -4096,7 +4096,7 @@ async fn follow_lists_of_another_day() {
     exec(
         &db,
         &format!(
-            "INSERT INTO derived_state VALUES ('list_span', {CUT}, 1, 1, NULL, [], 'rebuilding', now64(3))"
+            "INSERT INTO derived_state VALUES ('list_span', {CUT}, 1, 1, NULL, [], [], 'rebuilding', now64(3))"
         ),
     )
     .await;
