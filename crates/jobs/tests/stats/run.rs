@@ -9,7 +9,7 @@ use std::time::Duration;
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::place::{self, Target};
-use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, each_sliced, sliced};
+use bigbrotr_jobs::stats::run::{Cell, Session, Slice, Sliced, each_sliced, sliced};
 use bigbrotr_store::Store;
 use tokio_postgres::Client;
 
@@ -255,18 +255,22 @@ async fn a_heavy_second_costs_its_own_slice() {
         tables: &["events"],
         days: (day, day),
     };
-    let hours: Vec<Slice> = (0..5)
-        .map(|hour| Slice::new(T + 3_600 * hour, T + 3_600 * hour + 3_599))
+    let hours: Vec<Cell> = (0..5)
+        .map(|hour| Cell {
+            a: T + 3_600 * hour,
+            b: T + 3_600 * hour + 3_599,
+            n: AN_HOUR,
+        })
         .collect();
     let session = Session::open(job).await.unwrap();
-    each_sliced(job, &session, &[fill], &hours, AN_HOUR)
+    each_sliced(job, &session, fill, &hours, (AN_HOUR, AN_HOUR))
         .await
         .unwrap();
     let once = "SELECT count(), uniqExact(created_at, id) FROM blocks";
     assert_eq!(rig.read(once).await, ["4800 4800"]);
 
     let sent = sent(&rig, "blocks", 12).await;
-    let of = |hour: &Slice| -> Vec<i32> {
+    let of = |hour: &Cell| -> Vec<i32> {
         let in_it = sent
             .iter()
             .filter(|s| (hour.a..=hour.b).contains(&slice(&s.query).a));

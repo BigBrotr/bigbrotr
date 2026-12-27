@@ -23,7 +23,7 @@ use crate::stats::deletion_log;
 use crate::stats::headline::{self, Mark};
 use crate::stats::level_raise;
 use crate::stats::rebuild::{is_pruned, loaded, moved};
-use crate::stats::run::{self, Job, Limits, Session, Slice, pg_failed};
+use crate::stats::run::{self, Cell, Job, Limits, Session, pg_failed};
 use crate::{Error, NoRoom};
 use step::{Place, STEPS, Step, census_days};
 
@@ -244,7 +244,7 @@ pub(super) async fn days(
             pass: None,
             steps: Vec::new(),
         };
-        let mut slices = Vec::new();
+        let mut cells = Vec::new();
         let mut wanted = tables.wanted(first);
         if checks {
             wanted.push(pass::FAULTS);
@@ -253,12 +253,12 @@ pub(super) async fn days(
             let start = Instant::now();
             let kept = pass::kept(job, session, &wanted, days, limits.k).await?;
             let is_new = kept.is_none();
-            slices = match kept {
+            cells = match kept {
                 Some(kept) => kept,
                 None => pass(job, session, &wanted, days, limits.k).await?,
             };
             if checks {
-                let found = pass::faults(job, days, &slices).await?;
+                let found = pass::faults(job, days, &cells, limits.k).await?;
                 // With a prune that began since the start of the run, also one that has ended: left to the next run.
                 let holds = doctor::last_removal(job.store).await? == tables.removal;
                 if holds {
@@ -277,7 +277,7 @@ pub(super) async fn days(
         let mut left_out = false;
         for step in STEPS.iter().filter(|step| step.place != Place::Whole) {
             if tables.is_due(step, (first, last)) {
-                let ran = one(job, session, step, days, &slices, limits).await?;
+                let ran = one(job, session, step, days, &cells, limits).await?;
                 left_out |= !matches!(ran, Some(Ok(_)));
                 tables.took(step, last, ran, &mut done, &mut report);
                 show(job, session, &mut log, &mut report).await;
@@ -337,7 +337,7 @@ async fn one(
     session: &Session,
     step: &Step,
     days: (u16, u16),
-    slices: &[Slice],
+    cells: &[Cell],
     limits: Limits,
 ) -> Result<Option<Result<Duration, Error>>, Error> {
     let lock = format!("day:{}", step.table);
@@ -345,7 +345,7 @@ async fn one(
         return Ok(None);
     }
     let start = Instant::now();
-    let ran = step::run(job, session, step, days, slices, limits).await;
+    let ran = step::run(job, session, step, days, cells, limits).await;
     session.unlock(&lock).await?;
     Ok(Some(ran.map(|()| start.elapsed())))
 }
