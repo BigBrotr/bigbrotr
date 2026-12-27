@@ -339,6 +339,15 @@ async fn a_question_ends_where_its_numbers_do() {
             "No events seenNo month begins from 20 November 2026 to 25 November 2026, and a month is here with its \
              first day.",
         ),
+        (
+            "month=2027-03",
+            "No events seenThe numbers end on 9 December 2026.",
+        ),
+        // kind 1 has events in November and none in the month that still runs
+        (
+            "month=2026-12&kinds=1",
+            "No events of kind 1 seenNone has a date from 1 December 2026 to 9 December 2026.",
+        ),
     ] {
         let page = asked(addr, &format!("/stats/events?{query}"), OPS).await;
         let text = words(within(&tags(page.text()), "main"));

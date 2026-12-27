@@ -127,6 +127,16 @@ async fn one_row_per_relay() {
     };
     assert!(row.contains(&"100.0\u{a0}%".to_owned()), "{row:?}");
     assert_eq!(row.last().unwrap(), "none");
+    // the statement is of the method that covered it
+    let page = tags(page.text());
+    let sql = page.iter().find(|tag| tag.name == "pre").unwrap();
+    assert!(sql.text.contains("method = 'req'"), "{}", sql.text);
+
+    // a time that the other method covered is no "refused", and nobody reads that the relay was not asked
+    let refused = asked(addr, "/coverage?status=refused", OPS).await;
+    let text = said(&tags(refused.text()));
+    assert!(text.contains("choose a method to see"), "{text}");
+    assert!(!text.contains("not asked, not empty"), "{text}");
 
     let neg = asked(addr, "/coverage?method=neg", OPS).await;
     let shown = rows(&tags(neg.text()), "relays");

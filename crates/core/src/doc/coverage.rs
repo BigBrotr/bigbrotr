@@ -51,13 +51,18 @@ pub struct RelayCoverage {
     pub methods: Vec<MethodCoverage>,
 }
 
-/// What one relay gave by one method. The fields have the meaning of those of the relay.
+/// What one relay gave by one method.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct MethodCoverage {
     /// `req` or `neg`.
     pub method: Method,
+    /// The share of the asked time that the `ok` windows of this method cover, by the same measure as that of the relay;
+    /// null when history asks for no time.
     pub covered_share: Option<f64>,
+    /// The covered and failed windows of this method on the `created_at` axis, merged when adjacent with the same status;
+    /// a gap was never asked by it, and the other method can cover it.
     pub windows: Vec<Window>,
+    /// The sessions of this method that ended `refused_auth`, `refused_size` or `refused_age`.
     pub refused: u64,
 }
 

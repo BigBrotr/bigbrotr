@@ -7,7 +7,8 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use bigbrotr_core::doc::{
-    CollectionRole, CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, StatusDoc, Window,
+    CollectionRole, CoverageDoc, CoverageItems, MethodCoverage, MonthRelays, RelayCoverage,
+    StatusDoc, Window,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{self, Axis, End, Time, created_day};
@@ -504,6 +505,9 @@ struct CoveragePage {
     earlier: Option<String>,
     /// The relays of the page; `None` on a page of the months.
     relays: Option<usize>,
+    /// Only the relays that have a window with one status, and of one method.
+    has_status: bool,
+    has_method: bool,
     bands: Html,
     choices: Html,
     is_first: bool,
@@ -606,6 +610,8 @@ impl CoveragePage {
             earlier: earlier
                 .map(|next| address.to(PATH, own_months, &[("by", "month"), ("cursor", next)])),
             relays: of_relays.map(|_| items.len()),
+            has_status: filter.status.is_some(),
+            has_method: filter.method.is_some(),
             bands,
             choices: choices(address, filter),
             is_first: !address.has("cursor"),
@@ -623,10 +629,13 @@ impl CoveragePage {
     }
 }
 
-/// The windows of the first relay of the list by its first method: the view takes one of each.
+/// The windows of the first relay of the list by the method that covered the most of it: the view takes one of each.
 fn sql(item: &RelayCoverage) -> Option<String> {
     let is_text = item.relay.contains(['\'', '\\', '…']);
-    let of = item.methods.first().filter(|_| !is_text);
+    let share = |of: &MethodCoverage| of.covered_share.unwrap_or_default();
+    let most = item.methods.iter();
+    let most = most.max_by(|a, b| share(a).total_cmp(&share(b)));
+    let of = most.filter(|_| !is_text);
     of.map(|of| {
         format!(
             "SELECT t_from, t_to, sessions\nFROM bb.coverage(relay = '{}', method = '{}', access = 'anon')\nORDER BY t_from",
