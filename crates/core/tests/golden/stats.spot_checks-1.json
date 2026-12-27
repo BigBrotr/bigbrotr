@@ -4,6 +4,11 @@
   "params": {
     "min_answers": 20
   },
+  "range": {
+    "since": "2026-11",
+    "until": "2026-11",
+    "wider": null
+  },
   "items": [
     {
       "relay": "wss://relay.example.com",

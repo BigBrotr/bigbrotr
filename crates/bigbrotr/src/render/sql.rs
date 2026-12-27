@@ -262,6 +262,7 @@ mod tests {
         color: false,
         quiet: false,
         detail: false,
+        cite: false,
         width: 80,
     };
     const PIPE: Style = Style {
@@ -269,6 +270,7 @@ mod tests {
         color: false,
         quiet: false,
         detail: false,
+        cite: false,
         width: 80,
     };
 

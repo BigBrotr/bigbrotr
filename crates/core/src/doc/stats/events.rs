@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Against, By, Compare, EventsMeaning, KindGroup, MonthCoverage, Period};
-use crate::doc::{Citation, Complete, Missing, StatsPage, present};
+use crate::doc::{AnswerRange, Citation, Complete, Missing, StatsPage, present};
 
 use crate::doc::page::costed;
 format_word!(StatsEventsFormat, "bigbrotr.stats.events/1");
@@ -16,6 +16,7 @@ pub struct StatsEventsDoc {
     pub format: StatsEventsFormat,
     pub meaning: EventsMeaning,
     pub params: EventsParams,
+    pub range: AnswerRange,
     // docs/spec/api.md#res-stats, "An empty answer".
     /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<EventsPerPeriod>>,
