@@ -22,6 +22,7 @@ use crate::denominator::{Denominator, month_kindless, month_of};
 use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
+use crate::kept::Rests;
 use crate::windows::{Range, covered, covered_share, cut, second, union, without};
 use crate::{Budget, Query, ReadError};
 
@@ -189,7 +190,8 @@ impl Query {
             let as_of_ms = self.as_of().await?;
             // the rest is of closed days alone, where `as_of_ms` moves with each epoch
             let read = self.closed_coverage(by, f, limit, after, budget);
-            let read = self.kept((by, f, limit, after), budget, read);
+            let asked = (by, f, limit, after);
+            let read = self.kept(asked, Rests::OnClosedDays, budget, read);
             let (items, next, complete_to) = read.await?;
             Ok(self.give(CoverageDoc {
                 format: CoverageFormat::V1,

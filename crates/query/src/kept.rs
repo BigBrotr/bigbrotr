@@ -16,11 +16,21 @@ use crate::{Budget, Query, ReadError, Rest};
 /// The JSON of all answers that one memory holds, with their questions (start value). In memory an answer takes about
 /// twice that, and `serve` has one memory for each class of callers (docs/spec/config.md#shares).
 const BYTES: usize = 4 << 20;
-/// How long an answer is given again at most (start value): what the state of no table says, as a change of the file or
-/// the name of a relay, shows after it.
-const LONGEST: Duration = Duration::from_secs(600);
 /// How old the look at the state of the tables is at most (start value): the numbers of a new day show after it.
 pub const LOOK: Duration = Duration::from_secs(10);
+
+/// How long an answer is given again at most (start value): what the state of no table says, as another name of a relay or
+/// a kind that the file leaves out from now on, shows after it.
+const LONGEST: Duration = Duration::from_secs(600);
+
+/// What an answer rests on, which says how long it is given again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Rests {
+    /// On closed insert days: while the state of the tables stays.
+    OnClosedDays,
+    /// On what is so now: only the callers who ask while it is read share it.
+    OnNow,
+}
 
 type Answer = Arc<dyn Any + Send + Sync>;
 
@@ -34,8 +44,8 @@ pub(crate) struct Kept {
 }
 
 struct Entry {
-    /// The state of the tables before its read.
-    state: u64,
+    /// The state of the tables before its read; `None` for an answer of now.
+    state: Option<u64>,
     since: Instant,
     used: Instant,
     /// 0 until its read has ended.
@@ -63,17 +73,21 @@ impl Kept {
 
     /// The place of the answer to `question` with the tables in `state`: the one that is there, with its answer or with
     /// the read of another caller on its way, or a new one.
-    fn place(&self, question: &str, state: u64, now: Instant) -> Arc<OnceCell<Answer>> {
+    fn place(&self, question: &str, state: Option<u64>, now: Instant) -> Arc<OnceCell<Answer>> {
         let mut answers = self.answers();
-        let is_good =
-            |e: &Entry| e.state == state && now.saturating_duration_since(e.since) < LONGEST;
-        if let Some(entry) = answers.get_mut(question).filter(|e| is_good(e)) {
+        let is_good = |e: &Entry| {
+            let is_new = now.saturating_duration_since(e.since) < LONGEST;
+            // a read that failed, or whose client went away, left its place empty
+            let is_on_its_way = !e.answer.initialized() && Arc::strong_count(&e.answer) > 1;
+            is_new && (is_on_its_way || e.answer.initialized() && e.state.is_some())
+        };
+        let same = answers.get_mut(question);
+        if let Some(entry) = same.filter(|e| e.state == state && is_good(e)) {
             entry.used = now;
             return Arc::clone(&entry.answer);
         }
-        // a read that failed, or whose client went away, left its place empty
-        let is_read = |e: &Entry| e.answer.initialized() || Arc::strong_count(&e.answer) > 1;
-        answers.retain(|_, e| is_good(e) && is_read(e));
+        let is_of_now = |e: &Entry| state.is_none() || e.state.is_none() || e.state == state;
+        answers.retain(|_, e| is_good(e) && is_of_now(e));
         let answer = Arc::default();
         let entry = Entry {
             state,
@@ -122,12 +136,13 @@ fn bytes(question: &str, answer: &impl Serialize) -> Option<usize> {
 }
 
 impl Query {
-    /// What `read` gives for `question`, its name and all that it depends on, which rests on closed insert days alone. A
-    /// core that keeps answers (`Query::keeping`) reads it once while the state of the tables stays, and two equal
-    /// questions at one time share one read. An error is kept for nobody.
+    /// What `read` gives for `question`, its name and all that it depends on. A core that keeps answers
+    /// (`Query::keeping`) gives it again while it is good (`Rests`); two equal questions at one time share one read.
+    /// An error is kept for nobody.
     pub(crate) async fn kept<T>(
         &self,
         question: impl Debug,
+        rests: Rests,
         budget: Budget,
         read: impl Future<Output = Result<T, ReadError>>,
     ) -> Result<T, ReadError>
@@ -137,15 +152,20 @@ impl Query {
         let Some(kept) = &self.kept else {
             return read.await;
         };
-        // a state that cannot be read keeps nothing: the read of the answer says what is wrong
-        let Some(state) = self.state_of_tables(kept, budget).await else {
-            return read.await;
+        let state = match rests {
+            Rests::OnNow => None,
+            Rests::OnClosedDays => match self.state_of_tables(kept, budget).await {
+                // the read of the answer says what is wrong
+                None => return read.await,
+                state => state,
+            },
         };
         let question = format!("{question:?} {}", type_name::<T>());
         let place = kept.place(&question, state, Instant::now());
         let answer = place.get_or_try_init(|| async {
             let answer = read.await?;
-            kept.keep(&question, &place, bytes(&question, &answer));
+            let bytes = state.and_then(|_| bytes(&question, &answer));
+            kept.keep(&question, &place, bytes);
             Ok::<Answer, ReadError>(Arc::new(answer))
         });
         let answer = Arc::clone(answer.await?);
@@ -157,8 +177,9 @@ impl Query {
         Ok(T::clone(&answer))
     }
 
-    /// A hash of the state of every table of the statistics, at most `Kept::good_for` old. The job of a table writes its state after
-    /// its rows, so an answer that was read after a state has at least the rows of that state.
+    /// A hash of the state of every table of the statistics, at most `Kept::good_for` old; `None`: it cannot be read. The
+    /// job of a table writes its state after its rows (docs/spec/statistics.md#checkpoint), so an answer that was read
+    /// after a state has at least the rows of that state.
     async fn state_of_tables(&self, kept: &Kept, budget: Budget) -> Option<u64> {
         let mut look = kept.look.lock().await;
         if let Some((_, state)) = look.filter(|(at, _)| at.elapsed() < kept.good_for) {
@@ -172,5 +193,68 @@ impl Query {
         let state = read.await.ok()?.pop()?;
         *look = Some((at, state));
         Some(state)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn filled(kept: &Kept, question: &str, now: Instant, bytes: usize) {
+        let place = kept.place(question, Some(1), now);
+        place.set(Arc::new(())).unwrap();
+        kept.keep(question, &place, Some(bytes));
+    }
+
+    fn held(kept: &Kept) -> Vec<String> {
+        let mut held: Vec<String> = kept.answers().keys().cloned().collect();
+        held.sort_unstable();
+        held
+    }
+
+    // Property (`query::kept_answers_have_a_bound`): the answers of a memory never pass its bytes: the one that nobody
+    // asked for the longest goes first, and one that would take more than a quarter of them is not kept. Source of truth:
+    // docs/spec/api.md#kept, 4 MiB and 1 MiB.
+    #[test]
+    fn kept_answers_have_a_bound() {
+        const MIB: usize = 1_048_576;
+        let kept = Kept::new(LOOK);
+        let now = Instant::now();
+        let at = |s| now + Duration::from_secs(s);
+        for (s, question) in [(1, "a"), (2, "b"), (3, "c"), (4, "d")] {
+            filled(&kept, question, at(s), MIB);
+        }
+        assert_eq!(held(&kept), ["a", "b", "c", "d"]);
+        assert!(kept.place("a", Some(1), at(5)).initialized());
+        filled(&kept, "e", at(6), 1);
+        assert_eq!(held(&kept), ["a", "c", "d", "e"]);
+        filled(&kept, "large", at(7), MIB + 1);
+        assert_eq!(held(&kept), ["a", "c", "d", "e"]);
+    }
+
+    // Property (`query::kept_answers_end`): an answer is given for less than 10 minutes, with the state that it was read
+    // at and no other. An answer of now is given to those who ask while it is read, and to nobody after. A place whose read
+    // failed is a new one for the next caller, and goes with the next question. Source of truth: docs/spec/api.md#kept.
+    #[test]
+    fn kept_answers_end() {
+        const LAST: Duration = Duration::from_secs(600);
+        let kept = Kept::new(LOOK);
+        let now = Instant::now();
+        let is_there = |question: &str, state, at| kept.place(question, state, at).initialized();
+        filled(&kept, "a", now, 1);
+        assert!(is_there("a", Some(1), now + LAST - Duration::from_nanos(1)));
+        assert!(!is_there("a", Some(1), now + LAST));
+        filled(&kept, "a", now, 1);
+        assert!(!is_there("a", Some(2), now));
+
+        let first = kept.place("relays", None, now);
+        let second = kept.place("relays", None, now);
+        assert!(Arc::ptr_eq(&first, &second));
+        drop(kept.place("b", Some(3), now));
+        drop(kept.place("c", Some(3), now));
+        assert_eq!(held(&kept), ["c", "relays"]);
+        first.set(Arc::new(())).unwrap();
+        assert!(second.initialized());
+        assert!(!is_there("relays", None, now));
     }
 }

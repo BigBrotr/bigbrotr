@@ -5,6 +5,7 @@ use std::fmt::Debug;
 use bigbrotr_core::doc::{Cost, Costed};
 use serde::Serialize;
 
+use crate::kept::Rests;
 use crate::{Budget, Query, ReadError, RowCount};
 
 /// The document that `read` makes inside `budget` for the caller of `q`, with what it cost. The future of a whole read is large, and each
@@ -38,5 +39,5 @@ pub(crate) fn answered<'q, D>(
 where
     D: Costed + Clone + Serialize + Send + Sync + 'static,
 {
-    costed(q, budget, q.kept(asked, budget, read))
+    costed(q, budget, q.kept(asked, Rests::OnClosedDays, budget, read))
 }

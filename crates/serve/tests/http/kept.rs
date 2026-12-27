@@ -37,9 +37,8 @@ async fn document(addr: SocketAddr, target: &str) -> Value {
 }
 
 // Property (`http::equal_questions_are_one_read`): four equal questions at one time and one after them send the
-// statements of one, beside the look at the state of the tables and the time of the data; each gets the same document,
-// and the last one says that it read no row but those of the look. Source of truth: the statements that ClickHouse logged
-// for the same question to a serve that keeps nothing.
+// statements of one, beside the look at the state of the tables, and each gets the same document. Source of truth: the
+// statements that ClickHouse logged for the same question to a serve that keeps nothing, and its document.
 #[tokio::test]
 async fn equal_questions_are_one_read() {
     let db = world().await;
@@ -116,9 +115,11 @@ async fn a_new_state_is_read() {
     .await;
     assert_eq!(events().await, json!(17));
 
-    run("INSERT INTO derived_state SELECT * REPLACE (0 AS done_ins, updated + 2 AS updated) \
+    run(
+        "INSERT INTO derived_state SELECT * REPLACE (0 AS done_ins, updated + 2 AS updated) \
          FROM derived_state FINAL WHERE tbl = 'cited_day'"
-        .to_owned())
+            .to_owned(),
+    )
     .await;
     let cited = async || answer(addr, "/v1/stats/cited").await.status;
     assert_eq!(cited().await, 503);
