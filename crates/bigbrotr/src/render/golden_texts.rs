@@ -393,9 +393,16 @@ fn event_references() -> Vec<Reference> {
     largest.verified.sig = false;
     // The counts of a presence and of the write relays add up.
     let n = 1_000_000_000_000_u64;
+    let causes = [
+        120_000_000_001,
+        130_000_000_002,
+        140_000_000_003,
+        150_000_000_004_u64,
+    ];
     let counts = json!({ "relays": 6 * n + 51, "served": 40, "announced": 11, "absent": n, "gone": n,
         "unknown": 5 * n,
-        "gone_by_cause": { "retention": n - 4, "superseded": 1, "deleted": 1, "expired": 1, "unexplained": 1 },
+        "gone_by_cause": { "retention": n - causes.iter().sum::<u64>(), "superseded": causes[0], "deleted": causes[1],
+            "expired": causes[2], "unexplained": causes[3] },
         "unknown_by_reason": { "not_asked": n, "refused": n, "not_provable": n, "restricted_kind": n, "removed": n } });
     let write = json!({ "relay_list": "5c1e88a0…a0b2", "list_created_at": 1_809_252_900_u64, "declared": 120,
         "served": 70, "announced": 30, "absent": 15, "unknown": 5 });

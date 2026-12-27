@@ -1202,7 +1202,11 @@ async fn a_horizon_of_a_kind_is_of_that_kind_alone() {
     }
     let mut said = Vec::new();
     for id in [&note, &other] {
-        said.push(presence(&db, "wss://drops.example", id, AT).await[0].1.clone());
+        said.push(
+            presence(&db, "wss://drops.example", id, AT).await[0]
+                .1
+                .clone(),
+        );
     }
     assert_eq!(said, ["absent", "served"]);
 }

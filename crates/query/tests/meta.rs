@@ -199,6 +199,8 @@ async fn fields_per_installation() {
         "kind_day",
         "relay_day",
         "relay_kind_month",
+        "relay_lag",
+        "relay_removal_month",
         "replication",
     ] {
         done(
