@@ -1886,6 +1886,15 @@ async fn revisits_apart() {
         row(2, 1, mark, (100, 52), hour(100), "ok"),
         row(3, 1, mark, (53, 28), hour(28), "refused_auth"),
         row(4, 1, mark, (29, 4), hour(20), "interrupted"),
+        // Its last one did not get the answer to its login (docs/spec/collect.md#own-fault): as one never asked.
+        row(
+            12,
+            1,
+            r#","revisit":true,"retry":true"#,
+            (28, 3),
+            hour(3),
+            "refused_auth",
+        ),
         // Relay 2: a refused revisit whose top is inside the recovery window [10 h, 6 h), and a later one still open.
         row(5, 2, mark, (56, 8), hour(8), "refused_size"),
         Row {
@@ -1961,7 +1970,7 @@ async fn revisits_apart() {
         .iter()
         .map(|e| (e.asked.t_to, e.revisit))
         .collect();
-    let marks = [(90, false), (52, true), (28, true), (4, true)];
+    let marks = [(90, false), (52, true), (28, true), (4, true), (3, true)];
     assert_eq!(ends, marks.map(|(h, revisit)| (hour(h), revisit)));
     let last = |status, (from, reached, to)| Revisited {
         status,

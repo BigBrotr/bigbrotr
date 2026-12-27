@@ -397,7 +397,7 @@ impl Store {
     }
 
     /// Per relay, its newest closed revisit that ended at or after `since`. One whose filter names no window below its
-    /// `t_to` is not in it.
+    /// `t_to` is not in it, and one whose window is asked again (`RETRY`) is as one never asked.
     pub async fn revisits(&self, since: SystemTime) -> Result<BTreeMap<RelayId, Revisited>, Error> {
         type Raw = (u32, u8, u64, u64, u64, i64, i64);
         let rows: Vec<Raw> = self
@@ -406,7 +406,7 @@ impl Store {
                 "SELECT relay, toUInt8(status), JSONExtractUInt(filter, 'since') AS since, t_from, t_to, \
                    toUnixTimestamp64Milli(started) AS started_ms, toUnixTimestamp64Milli(ended) AS ended_ms \
                  FROM sessions FINAL \
-                 WHERE {HISTORY} AND {REVISIT} AND status != 'open' AND ended_ms >= ? \
+                 WHERE {HISTORY} AND {REVISIT} AND NOT {RETRY} AND status != 'open' AND ended_ms >= ? \
                    AND JSONHas(filter, 'since') AND since < t_to \
                  ORDER BY relay, started_ms DESC, id DESC LIMIT 1 BY relay"
             ))
