@@ -53,6 +53,31 @@ async fn tables(rig: &Rig) -> BTreeMap<&'static str, Vec<String>> {
     tables
 }
 
+// Property: the engine merges no working table of the day that has few parts, so nothing of a pass is written twice while
+// the job waits for live. Source of truth: the answer of the engine to `OPTIMIZE`, which merges what its selector gives
+// or says that it gives nothing, and the names of docs/spec/statistics.md#day-job.
+#[tokio::test]
+async fn few_parts_are_not_merged() {
+    let rig = Rig::new().await;
+    let one = "max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1";
+    for (table, column) in [
+        ("day_bodies", "created_at"),
+        ("day_pairs", "created_at"),
+        ("day_events", "created_at"),
+        ("day_new", "created_at"),
+        ("day_tags", "value"),
+        ("day_faults", "created_at"),
+    ] {
+        let rows = format!("SELECT number FROM numbers(12) SETTINGS {one}");
+        rig.ch(&format!("INSERT INTO {table} ({column}) {rows}"))
+            .await;
+        let merge = format!("OPTIMIZE TABLE {table} SETTINGS optimize_throw_if_noop = 1");
+        let said = rig.db.clickhouse().query(&merge).execute().await;
+        let said = said.expect_err(table).to_string();
+        assert!(said.contains("CANNOT_ASSIGN_OPTIMIZE"), "{table}: {said}");
+    }
+}
+
 // Property: a pass over three days that wait gives every table the rows of three passes over one day, also when a step
 // of it stops: its table stays behind, the others go on, and the next pass takes the three days for it. No list and no
 // deletion changes here what a relay owes for an event of a day before, which a pass reads as of its last day. Source

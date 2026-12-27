@@ -467,10 +467,23 @@ pub struct MaintainStatus {
     /// The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is
     /// none.
     pub migration: Option<HeavyMigration>,
+    /// The heavy jobs that give way, each with what it waits for; empty when none does.
+    pub waiting: Vec<JobWait>,
     /// The run of the statistics that waits for free space; null when there is none.
     pub waits_for_space: Option<SpaceWait>,
     /// `prune`: the daily statistics wait until a removal of whole months ends; null while nothing is known to hold them.
     pub statistics_held_by: Option<String>,
+}
+
+// docs/spec/flow.md#jobs-wait.
+/// A heavy job that gives way, before its start or between two of its steps.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct JobWait {
+    /// Its name, as in `next`.
+    pub job: String,
+    /// `live`: the live lag is past its target; else the name of the job that runs now.
+    #[serde(rename = "for")]
+    pub of: String,
 }
 
 // docs/spec/statistics.md#author-dist.

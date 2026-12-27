@@ -152,7 +152,7 @@ fn since_flag(since: Since) -> String {
 pub(super) fn kinds(text: &str) -> Result<Vec<Left>, String> {
     let mut kinds = text
         .split(',')
-        .map(|kind| kind_left(kind.trim()))
+        .map(|kind| kind_left(kind.trim()).map_err(|why| format!("\"{}\": {why}", kind.trim())))
         .collect::<Result<Vec<Left>, String>>()?;
     kinds.sort_by_key(|k| k.span());
     kinds.dedup();
