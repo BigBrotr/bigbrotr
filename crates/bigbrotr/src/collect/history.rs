@@ -3563,7 +3563,8 @@ impl Checker {
             seconds
         };
         let range = (window.t_from, window.t_to);
-        let mut lost = dedupe::lost_ids(&self.store, check.relay, range, seconds).await?;
+        let mut lost =
+            dedupe::lost_ids(&self.store, (check.relay, check.access), range, seconds).await?;
         let found = named.among(lost.iter().map(|(_, id)| *id));
         lost.retain(|(_, id)| found.contains(id));
         Ok(lost)

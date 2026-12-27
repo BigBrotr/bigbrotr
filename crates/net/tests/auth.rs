@@ -654,7 +654,8 @@ mod auth {
     #[tokio::test(start_paused = true)]
     async fn a_probe_behind_a_login_takes_one_connection() {
         for taken in [true, false] {
-            let net = replay(config(synthetic(3), 0, vec![Hostile::AuthRead])).await;
+            let old = synthetic_at(1, unix_s(BASE_MS) - 7_200);
+            let net = replay(config(old, 0, vec![Hostile::AuthRead])).await;
             let play = Play {
                 up: Box::new(move |text| match text.starts_with(r#"["AUTH""#) {
                     true if !taken => {
@@ -670,7 +671,7 @@ mod auth {
             let counted = run.table.new_connections();
             let got = run.actor.probe(Vec::new()).await.unwrap().probe;
             let class = if taken { Class::Paged } else { Class::Live };
-            assert_eq!((got.class, got.auth_required), (class, !taken));
+            assert_eq!((got.class, got.auth_required), (class, true));
             assert_eq!(run.metrics.connections_opened.get(), 1, "taken {taken}");
             assert_eq!(counted.len(), 1, "taken {taken}");
             assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "taken {taken}");

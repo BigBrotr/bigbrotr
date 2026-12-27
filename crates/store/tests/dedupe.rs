@@ -770,10 +770,11 @@ async fn local_set_is_the_newest_part() {
 // below the start of the audited window, one at `t_min`, one that came back, one that the relay gave after the removal
 // or in the same millisecond, by a method that had not given it before, a kind of the restricted set below a horizon,
 // one of a kind that the audit of the horizon did not ask, one that only authenticated sessions got below an anonymous
-// horizon, and an id that another relay lost. A `back` in the millisecond of a removal is not after it. An id that only an
-// import gave is not in it. So also for a part of the range, and with a bound. `lost_ids` gives the others that the relay
-// gave, of the seconds that it is asked, and asks for no second of a relay that lost nothing. Source of truth: the lists
-// below, made by hand from docs/spec/data.md#presence.
+// horizon, and an id that another relay lost. A `back` in the millisecond of a removal is not after it. An id that
+// only an import gave is not in it. So also for a part of the range, and with a bound. Each reader has a set of its
+// own: an id that came back behind the login alone is back for no session with no key. `lost_ids` gives the others
+// that the relay gave, of the seconds that it is asked, and asks for no second of a relay that lost nothing. Source of
+// truth: the lists below, made by hand from docs/spec/data.md#presence.
 #[tokio::test]
 async fn local_set_excludes_removed() {
     const FROM: u64 = 1_796_688_000;
@@ -874,6 +875,11 @@ async fn local_set_excludes_removed() {
         .unwrap();
     }
 
+    // Lost, and given again behind the login alone: it is back for that reader only.
+    sighting(25, 3, "req", 0, T[0]).await;
+    transition(25, 3, T[1], "gone").await;
+    sighting(25, 3, "live_auth", 0, T[2]).await;
+
     let keys = |ns: &[u8]| ns.iter().map(|&n| key(n)).collect::<Vec<_>>();
     let lists = [
         (FIRST, keys(&[0, 1, 3, 4, 5, 6, 9, 10, 11, 13, 15, 17])),
@@ -881,7 +887,7 @@ async fn local_set_excludes_removed() {
             (RelayId(2), Access::Anon),
             keys(&(0..15).collect::<Vec<u8>>()),
         ),
-        ((RelayId(3), Access::Auth), keys(&[20, 22])),
+        ((RelayId(3), Access::Auth), keys(&[20, 22, 25])),
         // A session with no key has not to find what the relay gave behind AUTH alone.
         ((RelayId(3), Access::Anon), keys(&[20])),
     ];
@@ -903,19 +909,21 @@ async fn local_set_excludes_removed() {
     assert_eq!(got.unwrap(), want);
 
     let whole = (FROM, FROM + 100);
+    let (anon, auth) = (Access::Anon, Access::Auth);
     for (relay, seconds, lost) in [
-        (1, 0..100, &[2, 7, 8, 12, 14][..]),
-        (1, 7..13, &[7, 8, 12]),
-        (1, 9..12, &[]),
-        (2, 0..100, &[15]),
-        (3, 0..100, &[21, 23, 24]),
+        ((1, anon), 0..100, &[2, 7, 8, 12, 14][..]),
+        ((1, anon), 7..13, &[7, 8, 12]),
+        ((1, anon), 9..12, &[]),
+        ((2, anon), 0..100, &[15]),
+        ((3, auth), 0..100, &[21, 23, 24]),
+        ((3, anon), 0..100, &[21, 23, 25]),
     ] {
         let seconds = || seconds.map(|n| FROM + n).collect();
-        let got = lost_ids(&collect, RelayId(relay), whole, seconds).await;
-        assert_eq!(got.unwrap(), keys(lost), "{relay}");
+        let got = lost_ids(&collect, (RelayId(relay.0), relay.1), whole, seconds).await;
+        assert_eq!(got.unwrap(), keys(lost), "{relay:?}");
     }
     let part = (FROM + 10, FROM + 14);
-    let got = lost_ids(&collect, RelayId(2), part, || {
+    let got = lost_ids(&collect, (RelayId(2), anon), part, || {
         panic!("it lost nothing here")
     })
     .await;

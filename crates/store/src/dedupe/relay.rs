@@ -147,12 +147,12 @@ async fn relay_rows(
 /// The seconds of one statement of `lost_ids`, under the 262,144 bytes of a statement (`max_query_size`).
 const SECONDS: usize = 10_000;
 
-/// The ids that `relay` lost, by the record, with a `created_at` among `seconds` of `[from, to)`: `relay_ids` leaves them
-/// out, so a session that finds one of them on the relay is the proof of its return. `seconds` is not made for a relay
-/// that lost nothing there.
+/// The ids that `relay` lost, by the record, with a `created_at` among `seconds` of `[from, to)`: `relay_ids` of the
+/// same `access` leaves them out, so a session that finds one of them on the relay is the proof of its return.
+/// `seconds` is not made for a relay that lost nothing there.
 pub async fn lost_ids(
     store: &Store,
-    relay: RelayId,
+    (relay, access): (RelayId, Access),
     (from, to): (u64, u64),
     seconds: impl FnOnce() -> BTreeSet<u64>,
 ) -> Result<Vec<(u64, EventId)>, Error> {
@@ -171,10 +171,12 @@ pub async fn lost_ids(
             .clickhouse()
             .query(
                 "SELECT created_at, id, kind, method, first_seen FROM sightings \
-                 WHERE created_at IN ? AND relay = ? AND src = 0 ORDER BY created_at, id",
+                 WHERE created_at IN ? AND relay = ? AND src = 0 AND NOT has(?, toInt8(method)) \
+                 ORDER BY created_at, id",
             )
             .bind(seconds)
             .bind(relay.0)
+            .bind(unseen(access))
             .fetch::<Sighting>();
         let mut open = Open::default();
         while let Some(s) = rows.next().await.map_err(ch_error(at))? {
