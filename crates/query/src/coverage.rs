@@ -210,7 +210,7 @@ impl Query {
             let asked = (by, f, limit, after);
             let read = self.kept(asked, Rests::OnClosedDays, budget, read);
             let (items, next, complete_to) = read.await?;
-            Ok(self.give(CoverageDoc {
+            Ok(CoverageDoc {
                 format: CoverageFormat::V1,
                 items,
                 complete_to,
@@ -221,7 +221,7 @@ impl Query {
                     as_of_ms,
                     links: link.into(),
                 },
-            }))
+            })
         })
         .await
     }
@@ -271,7 +271,8 @@ impl Query {
                 (CoverageItems::Months(items), next)
             }
         };
-        Ok((items, next, day.map(|day| date(day.into()))))
+        // what is kept has no path that these callers may not see
+        Ok((self.give(items), next, day.map(|day| date(day.into()))))
     }
 
     /// The items by relay after the key `after`, and the key of the last one when more follow.
