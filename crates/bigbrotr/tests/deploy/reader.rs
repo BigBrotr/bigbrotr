@@ -166,16 +166,19 @@ fn reads_at_once(release: &Release, made: &mut Made) {
 }
 
 /// Property: an answer about as large as the memory of the service goes through it as it comes, beside other reads.
-/// Source of truth: the bytes in the file and the exit codes.
+/// Source of truth: the bytes that came and the exit codes.
 fn a_large_answer_goes_through(release: &Release) {
-    let large = "./bigbrotr sql \"SELECT number, repeat('x', 1000) AS x FROM numbers(240000)\" >large & read=$!; \
-                 ./bigbrotr status >/dev/null && ./bigbrotr relay list >/dev/null && wait $read";
-    text(
-        &release.command("sh", &["-c", large]).output().unwrap(),
-        "a large read",
-    );
-    let size = fs::metadata(release.dir.join("large")).unwrap().len();
-    assert!(size > 240_000_000, "{size}");
+    let rows = "SELECT number, repeat('x', 1000) AS x FROM numbers(240000)";
+    let mut read = release.command("./bigbrotr", &["sql", rows]);
+    let mut read = read.stdout(Stdio::piped()).spawn().unwrap();
+    std::thread::scope(|threads| {
+        threads.spawn(|| release.bigbrotr(&["status"]));
+        threads.spawn(|| release.bigbrotr(&["relay", "list"]));
+        let mut answer = read.stdout.take().unwrap();
+        let bytes = std::io::copy(&mut answer, &mut std::io::sink()).unwrap();
+        assert!(bytes > 240_000_000, "{bytes}");
+    });
+    assert!(read.wait().unwrap().success());
 }
 
 /// Property: a read whose answer does not fit in the memory of the service ends with 137 and says so, with the way that
