@@ -35,8 +35,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::{Answer, Bodies, History, Outcomes, Read, Request};
 use crate::actor::{
-    Fit, IdOutcome, Judged, Limits, LocalSet, Missed, Next, Report, Running, SAMPLE_MAX, Samples,
-    Took, stop_signal, write,
+    Fit, IdOutcome, Judged, Limits, LocalSet, Missed, Next, Note, Report, Running, SAMPLE_MAX,
+    Samples, Took, stop_signal, write,
 };
 use crate::addr::Table;
 use crate::dial::{Resolve, Socket};
@@ -488,42 +488,59 @@ struct Set {
     ids: Local,
 }
 
+impl Set {
+    /// The sizes of the two sets of a reconciliation of `w`, whose have list is `have`.
+    fn beside(&self, w: Window, remote: u64, have: &[(EventId, u64)]) -> Sizes {
+        Sizes {
+            remote,
+            local: u64::try_from(self.ids.within(w).len()).unwrap_or(u64::MAX),
+            shared: self.ids.oldest_beside(w, have),
+        }
+    }
+}
+
+/// `remote_ids`, `local` and `shared` of `Report::Need`.
+struct Sizes {
+    remote: u64,
+    local: u64,
+    shared: Option<u64>,
+}
+
 impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One window of a NIP-77 relay against `local`: its session opens, the pieces are reconciled and their bodies asked,
     /// newest first, as a walk goes back from the end of its window, and the session ends with `remote_ids` summed over
     /// those that collect took. It goes on from the place that the last session of its kind left (`Course::resumed`).
     /// With `Shared::samples` the answers of its samples hold a history permit to the end, but for the waits of
-    /// `Standing`; at credit 0 before that permit comes, the session ends `no_credit`. `revisit`: the note of its row.
+    /// `Standing`; at credit 0 before that permit comes, the session ends `no_credit`.
     pub(super) async fn sync(
         &mut self,
         w: Window,
         session: SessionId,
         local: LocalSet,
-        revisit: bool,
+        note: Option<Note>,
     ) {
         // The kinds of the history sessions when they are listed (docs/spec/config.md#filters): collect gives a local
         // set of those kinds only, so a local id of another kind is no `have` id.
         let kinds = self.ctx.history_kinds.asked();
         let no_kind = kinds.as_ref().is_some_and(|k| k.is_empty());
         self.unanswered = false;
-        let place = usize::from(revisit);
-        let parked = self.courses[place].take();
+        // An audit goes on with nothing and leaves nothing (`Handle::audit`).
+        let is_audit = note == Some(Note::Audit);
+        let place = usize::from(note.is_some());
+        let parked = match is_audit {
+            true => None,
+            false => self.courses[place].take(),
+        };
         let parked = parked.and_then(|c| c.resumed(w, local.room));
         let resumes = parked.is_some();
         let limits = &self.ctx.shared.limits;
-        let mut c = parked.unwrap_or_else(|| Course::new(w, !revisit, local.room, limits));
+        let mut c = parked.unwrap_or_else(|| Course::new(w, note.is_none(), local.room, limits));
         let asked = Window {
             t_from: c.todo.w.t_from,
             t_to: c.stretch.t_to,
         };
         let mut s = self
-            .open_window(
-                asked,
-                (session, None),
-                Method::Neg,
-                kinds,
-                (revisit, resumes),
-            )
+            .open_window(asked, (session, None), Method::Neg, kinds, (note, resumes))
             .await;
         if no_kind {
             // No history kind is kept (each kept kind is ephemeral, or none is): no `COUNT` and no `NEG-OPEN`, as a walk
@@ -573,7 +590,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     status,
                     Status::Refused | Status::NoCredit | Status::Interrupted
                 );
-                s.parked = goes_on && !self.stopping() && !self.unanswered;
+                s.parked = goes_on && !is_audit && !self.stopping() && !self.unanswered;
                 status
             }
         };
@@ -642,8 +659,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 break Ok(());
             }
         };
-        s.found = s.found.saturating_add(b.r.found);
-        s.reject(b.r.rejected);
+        if ended.is_ok() && s.note == Some(Note::Audit) && !c.stretch.is_empty() {
+            // The next audit asks what is below, so this one is whole: what it finds gone counts.
+            s.filter.since = Some(c.stretch.t_from);
+        }
+        // The bytes of the bodies are not those of the comparison (docs/spec/data.md#session-bytes).
+        b.r.cost = Default::default();
+        s.takes(b.r);
         ended
     }
 
@@ -726,12 +748,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             match self.reconcile(&p, &set.ids, s).await {
                 Reconciled::Done {
                     need,
+                    have,
                     remote_ids,
                     room,
                     ..
                 } => {
-                    self.need(s.id, (w, remote_ids), need, u64::MAX, room)
-                        .await?;
+                    let sizes = set.beside(w, remote_ids, &have);
+                    self.need(s.id, (w, sizes), need, u64::MAX, room).await?;
                 }
                 Reconciled::End(status) => return Err(status),
                 Reconciled::Above | Reconciled::Blocked(_) | Reconciled::Silent => {}
@@ -743,11 +766,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         Ok(())
     }
 
-    /// Gives collect the need list of a piece, whose set at the relay has `remote_ids` ids, and gets its answer.
+    /// Gives collect the need list of the piece `window`, and gets its answer.
     async fn need(
         &mut self,
         session: SessionId,
-        (window, remote_ids): (Window, u64),
+        (window, of): (Window, Sizes),
         ids: Vec<EventId>,
         most: u64,
         room: ListPermit,
@@ -756,7 +779,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let list = Report::Need {
             session,
             window,
-            remote_ids,
+            remote_ids: of.remote,
+            local: of.local,
+            shared: of.shared,
             ids,
             most,
             room,
@@ -832,8 +857,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 room,
                 ..
             } => {
-                self.lists_of(c, p, (need, have), (remote_ids, room), s)
-                    .await
+                let sizes = set.beside(p.w, remote_ids, &have);
+                self.lists_of(c, p, (need, have), (sizes, room), s).await
             }
             // A range of several months: the relay is asked its newest month before it is taken at its word.
             Reconciled::Blocked(_) | Reconciled::Above if c.todo.falls(Fit::Cut) => {
@@ -877,9 +902,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         c: &mut Course,
         p: Piece,
         (need, have): (Vec<EventId>, Vec<(EventId, u64)>),
-        (remote_ids, mut room): (u64, ListPermit),
+        (sizes, mut room): (Sizes, ListPermit),
         s: &mut Running,
     ) -> Result<(), Status> {
+        let remote_ids = sizes.remote;
         let named = u64::try_from(need.len()).unwrap_or(u64::MAX);
         let piece = Report::Piece {
             session: s.id,
@@ -894,7 +920,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         drop(room);
         c.served = c.served.max(remote_ids);
         let over = c.sized.over(p.length());
-        let list = self.need(s.id, (p.w, remote_ids), need, over, of_need);
+        let list = self.need(s.id, (p.w, sizes), need, over, of_need);
         let took = match list.await {
             Ok(took) => took,
             Err(status) => {
@@ -1494,11 +1520,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if status.is_err() {
             c.checks = Some(checks);
         }
-        self.unsubscribe(&b.sub).await;
         s.asked = b.r.asked;
-        s.cost += b.r.cost;
-        s.found = s.found.saturating_add(b.r.found);
-        s.reject(b.r.rejected);
+        s.takes(b.r);
+        if matches!(status, Ok(Status::Ok | Status::Inconsistent)) {
+            self.ask_targets(session, &mut b.sub, s).await;
+        }
+        self.unsubscribe(&b.sub).await;
         status
     }
 

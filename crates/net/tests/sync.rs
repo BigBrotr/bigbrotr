@@ -195,12 +195,25 @@ mod sync {
 
         /// The session `n` of the relay on `w`, to its end, and whether it goes on with the piece of the one before.
         async fn session(&mut self, run: &mut Run, n: u64, w: Window) -> (SessionEnd, bool) {
-            let local = LocalSet {
+            let local = Some(self.local());
+            run.actor.history(w, Class::Nip77, SessionId(n), local);
+            self.answers(run).await
+        }
+
+        /// As `session`, an audit.
+        async fn audit(&mut self, run: &mut Run, n: u64, w: Window) -> (SessionEnd, bool) {
+            run.actor.audit(w, SessionId(n), self.local());
+            self.answers(run).await
+        }
+
+        fn local(&self) -> LocalSet {
+            LocalSet {
                 room: self.room,
                 ..LocalSet::default()
-            };
-            run.actor
-                .history(w, Class::Nip77, SessionId(n), Some(local));
+            }
+        }
+
+        async fn answers(&mut self, run: &mut Run) -> (SessionEnd, bool) {
             let mut resumes = false;
             loop {
                 match run.reports.recv().await.unwrap() {
@@ -658,6 +671,64 @@ mod sync {
         }
         assert!(n > 2, "{n} sessions");
         assert_eq!(stage.bodies, all);
+    }
+
+    /// Property: an audit that its visit ends is whole: its final row asked the stretch that it finished and nothing below,
+    /// while a session of history says the whole window that it was given. Source of truth: as
+    /// `a_visit_ends_after_its_piece`; docs/spec/collect.md#nip77, "The visit".
+    #[tokio::test(start_paused = true)]
+    async fn an_audit_ends_with_its_visit() {
+        let (events, w) = signed(1_500);
+        let all = ids_of(&events);
+        let limits = Limits {
+            piece_first: 500,
+            visit: Duration::ZERO,
+            ..limits()
+        };
+        let (_net, _tap, mut run) = tapped_with(events, 1_000_000, Play::pass(), limits).await;
+        let mut stage = Stage::new(u64::MAX);
+        let (mut left, mut n) = (w, 0);
+        while !left.is_empty() {
+            let (end, _) = stage.audit(&mut run, 101 + n, left).await;
+            assert_eq!((end.status, end.window.t_to), (Status::Ok, left.t_to));
+            assert_eq!(end.asked_from, end.window.t_from);
+            let since = format!(r#""since":{},"#, end.window.t_from);
+            assert!(end.filter.contains(&since), "{}", end.filter);
+            assert!(end.filter.contains(r#""audit":true"#), "{}", end.filter);
+            left.t_to = end.window.t_from;
+            n += 1;
+        }
+        assert!(n > 2, "{n} audits");
+        assert_eq!(stage.bodies, all);
+        let (end, _) = stage.session(&mut run, 200, w).await;
+        assert!(end.window.t_from > w.t_from);
+        assert_eq!(end.asked_from, w.t_from);
+    }
+
+    /// Property: an audit that credit 0 stops in its piece leaves nothing: the next one compares the window from the top.
+    /// What a session of history or a revisit left stays beside it, and the next session of that kind goes on with it.
+    /// Source of truth: docs/spec/collect.md#nip77, "An open piece"; the credit that this test sets.
+    #[tokio::test(start_paused = true)]
+    async fn an_audit_leaves_nothing() {
+        let (events, w) = signed(1_400);
+        let (_net, _tap, mut run) = tapped(events, 1_000_000, Play::pass()).await;
+        let mut stage = Stage::new(u64::MAX);
+        let pool = run.pool.clone();
+        let credit = pool.credit().get();
+        let end = |(end, resumes): (SessionEnd, bool)| (end.status, end.parked, resumes);
+        pool.credit().set(0);
+        let left = (Status::NoCredit, true, false);
+        assert_eq!(end(stage.session(&mut run, 101, w).await), left);
+        let mut audit = Stage::new(u64::MAX);
+        let nothing = (Status::NoCredit, false, false);
+        assert_eq!(end(audit.audit(&mut run, 102, w).await), nothing);
+        pool.credit().set(credit);
+        let whole = (Status::Ok, false, false);
+        assert_eq!(end(audit.audit(&mut run, 103, w).await), whole);
+        assert_eq!((audit.named, audit.took.len()), (2_800, 2));
+        let resumed = (Status::Ok, false, true);
+        assert_eq!(end(stage.session(&mut run, 104, w).await), resumed);
+        assert_eq!((stage.named, stage.took.len()), (1_400, 1));
     }
 
     /// Property: a window of 2,500 members that the relay refuses above 1,000, naming that maximum, is cut by its

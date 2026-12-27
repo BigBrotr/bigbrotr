@@ -382,6 +382,32 @@ fn hub_stage(map: &SharedMap) -> (Stage, testkit::Sent, Hub, mpsc::UnboundedRece
     (s, chain, hub, toward)
 }
 
+// Property: a NIP-77 session that ends before its first request, as at each failed dial, leaves nothing in the hub: it gets
+// no final row that takes what the session proves. Source of truth: the fields of the hub.
+#[tokio::test]
+async fn an_end_with_no_request_leaves_nothing() {
+    let (mut s, _chain, hub, _toward) = hub_stage(&Arc::default());
+    let (a, now) = (RelayId(1), now_ms());
+    for n in 1..=100 {
+        neg_session(&mut s, &hub, n, a, false).await;
+        let end = || {
+            let mut e = end_with(n, a, Method::Neg, (now, now), 0, BTreeMap::new());
+            if let Report::SessionEnd(e) = &mut e {
+                e.status = Status::Interrupted;
+                e.asked = false;
+                e.window = bigbrotr_core::Window::EMPTY;
+            }
+            e
+        };
+        // The end of the actor, then the final one of the runner.
+        assert!(s.take(end()).await.is_ok());
+        hub.end(SessionId(n));
+        assert!(s.take(end()).await.is_ok());
+    }
+    let state = hub.state();
+    assert_eq!((state.proved.len(), state.sessions.len()), (0, 0));
+}
+
 /// The NEG session `n` of `relay`, which the runner runs, opens.
 async fn neg_session(s: &mut Stage, hub: &Hub, n: u64, relay: RelayId, resumes: bool) {
     hub.run(SessionId(n));
@@ -425,6 +451,8 @@ fn piece(
         session: SessionId(n),
         window,
         remote_ids,
+        local: 0,
+        shared: None,
         ids: ids.to_vec(),
         most: u64::MAX,
         room: bigbrotr_net::neg::ListPermit::default(),
@@ -1813,8 +1841,11 @@ async fn levels_applied() {
     }
     let kept = events.iter().filter(|e| e.kind.0 != 1111).count();
     let kept = u64::try_from(kept).unwrap();
-    run.until("every kept copy is a sighting", || async {
-        count(&db, "SELECT count() FROM sightings").await == kept
+    // The stage counts a copy as new at the acknowledgement of its epoch, after its rows are there.
+    let counts = run.metrics.clone();
+    run.until("every kept copy is a counted sighting", || async {
+        verdicts(&counts, "new") == kept
+            && count(&db, "SELECT count() FROM sightings").await == kept
     })
     .await;
     let saw = actors.stop().await;

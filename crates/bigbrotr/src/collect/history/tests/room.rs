@@ -599,7 +599,8 @@ async fn what_nobody_goes_on_with_leaves() {
     let db = TempDb::new().await;
     let mut own = super::own::Own::default();
     let nip77 = ReplayClass::Nip77(Nip77::default());
-    for events in synthetic_at(2_400, DEC_1 + DAY).chunks(1_200) {
+    let events = synthetic_at(2_400, DEC_1 + DAY);
+    for events in events.chunks(1_200) {
         let relay = own.add(&db, events, nip77, None).await;
         write_class(&db, relay, Class::Nip77).await;
     }
@@ -624,6 +625,14 @@ async fn what_nobody_goes_on_with_leaves() {
     assert!(role.table.paused(&waits.1).is_some());
     covered(&db, &mut role, &both, DEC_1).await;
     role.stop().await;
+    for (relay, events) in both.into_iter().zip(events.chunks(1_200)) {
+        let seen = super::own::seen(&db, relay, "req").await;
+        assert_eq!(
+            seen,
+            super::hex_ids(events),
+            "{relay:?}: covered without a body"
+        );
+    }
     let rows = super::walk::sessions(&db, waits.0).await;
     let of = |status: &str| rows.iter().filter(|r| r.0 == status).count();
     assert_eq!((of("refused"), of("interrupted")), (1, 0), "{rows:?}");

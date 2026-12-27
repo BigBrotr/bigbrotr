@@ -231,6 +231,7 @@ pub(crate) fn retention(
         t_from,
         t_min,
         n,
+        skipped: vec![(20_000, 29_999)],
     }
 }
 

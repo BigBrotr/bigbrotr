@@ -81,6 +81,15 @@ impl Tally {
         too_many(self.estimate, self.remote)
     }
 
+    /// Takes out of `named`, ids that the relay listed, those that it did not serve.
+    pub(crate) fn served(&self, named: &mut Vec<(u64, EventId)>) {
+        if named.is_empty() {
+            return;
+        }
+        let unserved: HashSet<&EventId> = self.known.iter().chain(&self.unserved).collect();
+        named.retain(|(_, id)| !unserved.contains(id));
+    }
+
     /// The end of the session. `excused`: the id counts for nobody.
     pub(crate) fn end(self, excused: impl Fn(&EventId) -> bool) -> End {
         let mut seen: HashSet<EventId> = self.known.iter().copied().collect();
@@ -191,6 +200,22 @@ mod tests {
         ] {
             assert_eq!(too_many(unserved, remote), want, "{unserved} of {remote}");
         }
+    }
+
+    // Property: of the ids that a relay listed, those that it did not serve go, whether its samples or its pieces asked them,
+    // also those that the row has no room for. Source of truth: the numbers by hand.
+    #[test]
+    fn served_case_table() {
+        let mut t = Tally::default();
+        t.known(20, 20, ids(0..2));
+        t.unserved(ids(10..10 + 2 * UNSERVED_KEPT));
+        let named =
+            |of: Vec<EventId>| -> Vec<(u64, EventId)> { of.into_iter().map(|i| (7, i)).collect() };
+        let mut back = named(ids(0..300));
+        t.served(&mut back);
+        let mut want = ids(2..10);
+        want.extend(ids(10 + 2 * UNSERVED_KEPT..300));
+        assert_eq!(back, named(want));
     }
 
     // Property: the row has every unserved id once, with those of the samples first and 100 at most by name; an excused

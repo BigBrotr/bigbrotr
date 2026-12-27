@@ -1583,9 +1583,10 @@ def columns_parts(d):
 # =====================================================================================
 # form 3: coverage bands (where "absent" can be claimed)
 # =====================================================================================
-# the session status of data.md#sessions and its lens: half for a partial cover, ring for no cover
+# the session status of data.md#sessions and its lens: half for a partial cover, ring for no cover, dotted for a window
+# that is not proven
 OUTCOME_STATE = {"ok": None, "open": "open", "interrupted": "part", "saturated": "part", "refused": "part", "no_credit": "part",
-                 "refused_auth": "down", "refused_size": "down", "refused_age": "down", "violation": "down", "inconsistent": "down"}
+                 "refused_auth": "down", "refused_size": "down", "refused_age": "down", "violation": "down", "inconsistent": "unknown"}
 COVERS = {"ok", "open", "interrupted", "saturated", "refused", "no_credit"}     # a band with these statuses covered its time
 MIN_GAP, MIN_BAND, LENS_ROOM = 10, 6, 14
 

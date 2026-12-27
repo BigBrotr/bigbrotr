@@ -9,12 +9,13 @@ mod chain_common;
 #[path = "../../replay/tests/common/rounds.rs"]
 mod rounds;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::policy::Removed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{EventId, Kind, Method, RelayId, Window};
+use bigbrotr_core::{Access, EventId, Kind, Method, PubKey, RelayId, Window};
 use bigbrotr_store::Store;
 use bigbrotr_store::coverage::{Coverage, History, HistorySum, Refused};
 use bigbrotr_store::testkit::TempDb;
@@ -1171,7 +1172,8 @@ const HELD_TO: u64 = HELD_FROM + 86_400;
 
 // Property: `given_by` gives the kind of each id asked that the relay gave this installation, once whatever the number
 // of its methods and epochs, and no other id of its second: not of another relay, not of an import, none that is not
-// asked, none that the relay gave first after the instant asked. 10,001 ids of as many seconds need two statements.
+// asked, none that the relay gave first after the instant asked. One that only an authenticated session got is in the
+// answer to such a session alone. 10,001 ids of as many seconds need two statements.
 // Read as the SQL user `collect`. Source of truth: the rows by hand (`sight` writes each half a second after its
 // `created_at`).
 #[tokio::test]
@@ -1204,10 +1206,25 @@ async fn ids_that_a_relay_gave_by_an_instant() {
         (given_ms(t) - 1, 0),
         (0, 0),
     ] {
-        let got = collect.given_by(relay, &asked, by_ms).await.unwrap();
+        let got = collect
+            .given_by(relay, &asked, by_ms, Access::Anon)
+            .await
+            .unwrap();
         assert_eq!(got, want[..n], "{by_ms}");
     }
-    let none = collect.given_by(relay, &[], i64::MAX).await.unwrap();
+    sight(&db, 3, t, 7, ASKED, "live_auth", 0).await;
+    sight(&db, 7, t, 1, ASKED, "live_auth", 0).await;
+    sight(&db, 7, t, 1, ASKED, "neg_auth", 0).await;
+    let closed = [(t, id(3)), (t, id(7))];
+    let both = [(t, id(3), Kind(7)), (t, id(7), Kind(1))];
+    for (access, n) in [(Access::Anon, 1), (Access::Auth, 2)] {
+        let got = collect.given_by(relay, &closed, i64::MAX, access).await;
+        assert_eq!(got.unwrap(), both[..n], "{access:?}");
+    }
+    let none = collect
+        .given_by(relay, &[], i64::MAX, Access::Anon)
+        .await
+        .unwrap();
     assert!(none.is_empty());
 }
 
@@ -1979,6 +1996,235 @@ async fn revisits_apart() {
             (RelayId(2), last(Status::RefusedSize, (56, 8, 8))),
         ])
     );
+}
+
+// Property: an audit, the revisit whose `filter` says `"audit":true` too, is no last revisit of its relay, and it is what
+// `compared_since` gives, beside the NIP-77 sessions of history: of each relay and each asked bottom the start of the
+// newest one that ended `ok` at or after the instant and covered a window that holds that bottom, also of a window over
+// more than one of them. Neither a walk, a revisit
+// of the recent window, a session with another end, one that covered nothing, one that stopped above the bottom nor an
+// earlier one is it. `last_ok` is the newest history session of a relay that ended `ok` and started before an instant,
+// whatever its method. Read as the user `collect`. Source of truth: the rows below, by hand from
+// docs/spec/collect.md#audit-schedule and #spot-checks.
+#[tokio::test]
+async fn audits_apart() {
+    let db = TempDb::new().await;
+    let hour = |h: i64| u64::try_from((AT - h * H) / 1_000).unwrap();
+    let (october, november) = (hour(24 * 69), hour(24 * 38));
+    let audit = r#"{"revisit":true,"audit":true}"#;
+    let row = |id, relay, method, filter: &str, t_from: u64, h: i64, status| Row {
+        method,
+        filter: filter.to_owned(),
+        ..req(id, relay, t_from, t_from + 1_000, AT - h * H, status)
+    };
+    let rows = [
+        // Relay 1: two audits of October, a history session of November; then what counts for nothing.
+        row(1, 1, "neg", audit, october, 30, "ok"),
+        row(2, 1, "neg", audit, october, 20, "ok"),
+        row(3, 1, "neg", "{}", november, 25, "ok"),
+        row(4, 1, "neg", r#"{"revisit":true}"#, november, 10, "ok"),
+        row(5, 1, "req", "{}", november, 9, "ok"),
+        row(6, 1, "neg", audit, november, 8, "inconsistent"),
+        row(7, 1, "neg", audit, november + 1, 7, "ok"),
+        Row {
+            t_to: november,
+            ..row(8, 1, "neg", audit, november, 6, "ok")
+        },
+        // Relay 2: too old for the read, and still open.
+        row(9, 2, "neg", audit, october, 60, "ok"),
+        row(10, 2, "neg", audit, october, 5, "open"),
+        row(11, 3, "neg", audit, november, 48, "ok"),
+        Row {
+            t_to: november + 1,
+            ..row(12, 4, "neg", "{}", october - 1, 4, "ok")
+        },
+    ];
+    insert_unmerged(&db, &rows).await;
+    let collect = db.store_as("collect").await;
+    let since = UNIX_EPOCH + Duration::from_secs(hour(48));
+    let mut found = (collect.compared_since(since, &[october, november]).await).unwrap();
+    found.sort_unstable();
+    // A row starts an hour before it ends.
+    let want = [
+        (RelayId(1), october, hour(21)),
+        (RelayId(1), november, hour(26)),
+        (RelayId(3), november, hour(49)),
+        (RelayId(4), october, hour(5)),
+        (RelayId(4), november, hour(5)),
+    ];
+    assert_eq!(found, want);
+    let revisited = collect.revisits(since).await.unwrap();
+    assert_eq!(revisited, BTreeMap::new(), "the revisit 4 names no window");
+    assert_eq!(
+        collect.last_ok(RelayId(1), hour(7)).await.unwrap(),
+        Some(hour(8))
+    );
+    assert_eq!(
+        collect.last_ok(RelayId(1), hour(10)).await.unwrap(),
+        Some(hour(11))
+    );
+    assert_eq!(collect.last_ok(RelayId(2), hour(61)).await.unwrap(), None);
+    assert_eq!(collect.last_ok(RelayId(5), hour(0)).await.unwrap(), None);
+}
+
+// Property: `pruned_partitions` names the months that a prune by whole months, by provenance or by `keep` took, and the
+// partition below which one by kind took events: that of its `before`, or, with none, the month after the one in which it
+// began. A prune by author, by id, of an import or to a level names none. Read as the user `collect`. Source of truth:
+// docs/spec/data.md#small-record (the `arg` of each form) and #presence ("Removed data").
+#[tokio::test]
+async fn pruned_partitions_by_form() {
+    let db = TempDb::new().await;
+    let collect = db.store_as("collect").await;
+    let none = collect.pruned_partitions().await.unwrap();
+    assert_eq!((none.0.len(), none.1), (0, 0));
+    let write = async |rows: &[(u64, &str, &str)]| {
+        for (id, what, arg) in rows {
+            db.clickhouse()
+                .query_raw(&format!(
+                    "INSERT INTO prune_log (id, at, what, arg, state, updated) \
+                     VALUES ({id}, fromUnixTimestamp64Milli({AT}), '{what}', '{arg}', 'done', now64(3))"
+                ))
+                .execute()
+                .await
+                .unwrap();
+        }
+    };
+    let author = format!("\"{}\"", "ab".repeat(32));
+    write(&[
+        (1, "months", "[202601,202602]"),
+        (2, "provenance", "[202605]"),
+        (3, "keep", "[0,202601]"),
+        (4, "author", &author),
+        (5, "level", r#"{"kinds":[1],"to":"meta"}"#),
+        (6, "kind", r#"{"kinds":[7],"before":202604}"#),
+    ])
+    .await;
+    let (months, below) = collect.pruned_partitions().await.unwrap();
+    assert_eq!(
+        BTreeSet::from_iter(months),
+        BTreeSet::from([0, 202_601, 202_602, 202_605])
+    );
+    assert_eq!(below, 202_604);
+    write(&[(7, "kind", r#"{"kinds":[7]}"#)]).await;
+    assert_eq!(collect.pruned_partitions().await.unwrap().1, 202_701);
+}
+
+// Property: `removed` names what a prune by author took, up to the second of the newest one, and what one by id took, of a
+// row in each state; no other form names an event. Read as the user `collect`. Source of truth: the rows written here;
+// docs/spec/data.md#small-record (the `arg` of each form) and #stays-removed.
+#[tokio::test]
+async fn removed_by_name() {
+    let db = TempDb::new().await;
+    let collect = db.store_as("collect").await;
+    assert!(collect.removed().await.unwrap().is_empty());
+    let hex = |n: u8| hex::encode([n; 32]);
+    let author = |n: u8| format!("\"{}\"", hex(n));
+    for (id, later_s, what, arg, state) in [
+        (1, 50, "author", author(1), "done"),
+        (2, 10, "author", author(1), "done"),
+        (3, 0, "author", author(2), "running"),
+        (4, 0, "id", format!("[{}]", author(3)), "done"),
+        (5, 0, "id", format!("[{}]", author(4)), "running"),
+        (6, 0, "months", "[202601]".to_owned(), "done"),
+        (7, 0, "kind", r#"{"kinds":[7]}"#.to_owned(), "done"),
+    ] {
+        db.clickhouse()
+            .query_raw(&format!(
+                "INSERT INTO prune_log (id, at, what, arg, state, updated) VALUES \
+                 ({id}, fromUnixTimestamp64Milli({AT} + 1000 * {later_s}), '{what}', '{arg}', '{state}', now64(3))"
+            ))
+            .execute()
+            .await
+            .unwrap();
+    }
+    let at = u64::try_from(AT / 1_000).unwrap();
+    let want = Removed {
+        authors: HashMap::from([(PubKey([1; 32]), at + 50), (PubKey([2; 32]), at)]),
+        ids: HashSet::from([EventId([3; 32]), EventId([4; 32])]),
+    };
+    assert_eq!(collect.removed().await.unwrap(), want);
+}
+
+// Property: of the asked ids of replaceable and addressable events `newest_versions` gives those with no newer version in
+// the record: by `current` up to its last day, by the events that came after it, and with no `current` at all. At equal
+// `created_at` the lowest id is the newest. A version of another author, kind or `d` tag, and one dated 3 days after it
+// came, replace nothing; an id that the record does not hold, and one of a regular kind, are in no answer. Read as the
+// user `collect`. Source of truth: the rows below; docs/spec/data.md#current-state and #silence.
+#[tokio::test]
+async fn newest_versions_of_the_record() {
+    let db = TempDb::new().await;
+    let day = u16::try_from(AT / DAY).unwrap();
+    let from = u64::try_from(AT / 1_000).unwrap() - 86_400;
+    // The byte of the id, the kind, the author, the `d` tag, `created_at` after `from`, the insert day after `day - 1`.
+    let events: [(u8, u16, u8, &str, u64, u16); 13] = [
+        (1, 0, 1, "", 0, 0),
+        (2, 0, 1, "", 5, 0),
+        (3, 0, 2, "", 0, 0),
+        (4, 10_002, 2, "", 9, 0),
+        (5, 30_023, 1, "x", 0, 0),
+        (6, 30_023, 1, "x", 7, 1),
+        (7, 30_023, 1, "y", 0, 0),
+        // Equal times, and one of the future beside them.
+        (8, 3, 3, "", 2, 0),
+        (9, 3, 3, "", 2, 0),
+        (10, 3, 3, "", 4 * 86_400, 0),
+        // One that came later and is older.
+        (11, 10_000, 4, "", 3, 0),
+        (12, 10_000, 4, "", 2, 1),
+        (13, 1, 1, "", 0, 0),
+    ];
+    let hex = |n: u8| hex::encode([n; 32]);
+    for (n, kind, author, d, at, ins) in events {
+        let tags = if d.is_empty() {
+            String::new()
+        } else {
+            format!("['d', '{d}']")
+        };
+        for sql in [
+            format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+                 ({kind}, unhex('{}'), {}, unhex('{}'), '', [{tags}], '', 0, 'full', {})",
+                hex(author),
+                from + at,
+                hex(n),
+                day - 1 + ins
+            ),
+            format!(
+                "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
+                 WHERE id = unhex('{}')",
+                hex(n)
+            ),
+        ] {
+            db.clickhouse().query_raw(&sql).execute().await.unwrap();
+        }
+    }
+    let collect = db.store_as("collect").await;
+    let mut asked: Vec<(u64, EventId)> = (events.iter())
+        .map(|(n, .., at, _)| (from + at, EventId([*n; 32])))
+        .collect();
+    asked.push((from, EventId([99; 32])));
+    let newest = async || {
+        let ids = collect.newest_versions(&asked).await.unwrap();
+        ids.into_iter().map(|id| id.0[0]).collect::<BTreeSet<u8>>()
+    };
+    let want = BTreeSet::from([2, 3, 4, 6, 7, 8, 11]);
+    assert_eq!(newest().await, want, "with no `current`");
+    for sql in [
+        format!(
+            "INSERT INTO current SELECT kind, pubkey, if(kind = 30023, tags[1][2], '') AS d, \
+             max((created_at, bitNot(id))), count() FROM events \
+             WHERE kind != 1 AND ins = {} AND created_at < {from} + 86400 GROUP BY kind, pubkey, d",
+            day - 1
+        ),
+        format!(
+            "INSERT INTO derived_state (tbl, done_ins, state, updated) VALUES ('current', {}, 'ok', now64(3))",
+            day - 1
+        ),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+    assert_eq!(newest().await, want, "with `current` of the day before");
+    assert_eq!(collect.newest_versions(&[]).await.unwrap().len(), 0);
 }
 
 /// The authors of the deletion tests: each its pubkey, one byte 32 times.

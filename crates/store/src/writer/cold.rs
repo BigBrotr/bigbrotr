@@ -385,7 +385,8 @@ impl Cold {
 
     /// The horizon of a session, under the rule of `transition`.
     pub fn retention(&mut self, r: Retention) {
-        self.beside.entry(r.session).or_default().retention = Some(r);
+        let beside = self.beside.entry(r.session).or_default();
+        beside.retention = Some(r);
     }
 
     /// Fills `open`, the epoch about to be sealed at `now_ms`: the waiting sightings whose body is stored now; every

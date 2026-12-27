@@ -32,7 +32,7 @@ use std::time::Duration;
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::Limitation;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
-use bigbrotr_core::policy::{EPHEMERAL, KindClass, KindList, Kinds, LiveLists};
+use bigbrotr_core::policy::{KindClass, KindList, Kinds, LiveLists};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
@@ -40,8 +40,7 @@ use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::verify::{Admitted, Reject, admit};
 use bigbrotr_core::{
-    Access, Class, Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId, Window,
-    parse,
+    Access, Class, Event, EventId, KindPolicy, Method, Received, RelayId, SessionId, Window, parse,
 };
 use futures_util::SinkExt;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -230,7 +229,7 @@ pub struct SessionEnd {
     /// Why a live session ended `interrupted`, a name of ours and never text of the relay; `None` for every other end.
     pub cause: Option<String>,
     /// `neg`: a refusal, credit 0 or a lost socket ended it, and the actor keeps its place in the window until
-    /// `Handle::forget`. The next NIP-77 session of its kind, history or revisit, goes on from there
+    /// `Handle::forget`. The next NIP-77 session of its kind, history, revisit or audit, goes on from there
     /// (docs/spec/collect.md#nip77, "An open piece").
     pub parked: bool,
 }
@@ -281,15 +280,18 @@ pub enum Report {
         permit: Permit,
     },
     /// NIP-77: the piece `window` of `session` is reconciled. The relay has `ids` and we did not see them there; NIP-77
-    /// sends ids only, so no `created_at`. `remote_ids`: the size of the relay's set in the piece. Collect takes the piece
-    /// whole or not at all, at most `most` ids whose body is not known, and says so on `reply`: the session waits for it,
-    /// and one dropped unanswered ends it `interrupted`. `room`: their room in the share of the lists
-    /// (docs/spec/flow.md#neg-lists), which travels with the ids and is free when collect has read them. A second list of
-    /// the piece whose bodies the session asks is the answer to `Next::Again`.
+    /// sends ids only, so no `created_at`. `remote_ids`: the size of the relay's set in the piece; `local`: that of the
+    /// local set; `shared`: the `created_at` of the oldest id that both hold. Collect takes the piece whole or not at all,
+    /// at most `most` ids whose body is not known, and says so on `reply`: the session waits for it, and one dropped
+    /// unanswered ends it `interrupted`. `room`: their room in the share of the lists (docs/spec/flow.md#neg-lists), which
+    /// travels with the ids and is free when collect has read them. A second list of the piece whose bodies the session
+    /// asks is the answer to `Next::Again`.
     Need {
         session: SessionId,
         window: Window,
         remote_ids: u64,
+        local: u64,
+        shared: Option<u64>,
         ids: Vec<EventId>,
         most: u64,
         room: ListPermit,
@@ -382,6 +384,12 @@ pub enum Report {
         session: SessionId,
         ids: Vec<CheckedId>,
         reply: Option<oneshot::Sender<Judged>>,
+    },
+    /// What came of each target that collect gave `session` (`Handle::targets`), when their request went out: before the
+    /// end of the session.
+    Targets {
+        session: SessionId,
+        ids: Vec<CheckedId>,
     },
     /// With `Shared::evidence`: one dial of the live or the history socket (the history socket also carries the
     /// spot checks and the body fetches). A dial that found no live place on any address (`DialError::Revisit`), or
@@ -801,6 +809,7 @@ pub struct Handle {
     control: watch::Sender<Control>,
     work: mpsc::UnboundedSender<Work>,
     checks: mpsc::UnboundedSender<Check>,
+    targets: mpsc::UnboundedSender<Check>,
     status: Arc<watch::Sender<status::Status>>,
     clock: Arc<dyn Clock>,
     /// The table and the relay of `Status::host_wait`.
@@ -846,6 +855,20 @@ impl Handle {
         self.window(w, class, session, local, Some(pages));
     }
 
+    /// The audit of `w`, which history covered (docs/spec/collect.md#audit), for `session`, by NIP-77 against `local`: as
+    /// a revisit, and the row says that it is an audit too. It leaves nothing for a next session: what it says of the ids
+    /// that the relay gave before comes from one comparison. One whose visit ends before its window ends `ok` there: the
+    /// `since` of its final row is that point, as nothing asked what is older.
+    pub fn audit(&self, w: Window, session: SessionId, local: LocalSet) {
+        // As in `window`.
+        let _ = self.work.send(Work::Sync {
+            w,
+            session,
+            local,
+            note: Some(Note::Audit),
+        });
+    }
+
     fn window(
         &self,
         w: Window,
@@ -859,7 +882,7 @@ impl Handle {
                 w,
                 session,
                 local: local.unwrap_or_default(),
-                revisit: revisit.is_some(),
+                note: revisit.map(|_| Note::Revisit),
             },
             Class::Paged | Class::Live => Work::Window {
                 w,
@@ -893,6 +916,14 @@ impl Handle {
     /// to test, the check passes.
     pub fn check(&self, session: SessionId, ids: Vec<EventId>) {
         let _ = self.checks.send(Check { session, ids });
+    }
+
+    /// The targets of deletion requests that `session` asks once by id after its checks
+    /// (docs/spec/collect.md#spot-checks), named before the answer to one of its checks. What came of them is
+    /// `Report::Targets`; it tests no claim, so the session ends as without them. A session that ends before its request
+    /// can go out asks none.
+    pub fn targets(&self, session: SessionId, ids: Vec<EventId>) {
+        let _ = self.targets.send(Check { session, ids });
     }
 
     /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time. The ids
@@ -1036,12 +1067,10 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let (control, controls) = watch::channel(Control::default());
     let (work, queue) = mpsc::unbounded_channel();
     let (checks, answers) = mpsc::unbounded_channel();
+    let (targets, targeted) = mpsc::unbounded_channel();
     let kinds = Arc::new(Kinds::of(&shared.policy));
     let history_kinds = Arc::new(Kinds::history(&shared.policy));
-    let skips_stored = shared
-        .policy
-        .runs()
-        .any(|(run, level)| level == Level::Skip && !EPHEMERAL.contains(run.start()));
+    let skips_stored = shared.policy.leaves_out();
     let mut first = status::Status::new(shared.clock.unix_ms());
     let broad = live.is_some() && stored.broad_filters_refused;
     if broad {
@@ -1076,7 +1105,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let history = History::new(
         ctx.clone(),
         queue,
-        answers,
+        (answers, targeted),
         stopped.clone(),
         control.subscribe(),
     );
@@ -1096,6 +1125,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         control,
         work,
         checks,
+        targets,
         status,
         clock,
         table,
@@ -1132,8 +1162,8 @@ struct Ctx<R> {
     /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind
     /// (`Kinds::history`).
     history_kinds: Arc<Kinds>,
-    /// The policy keeps some kind at `skip` that is not ephemeral: each copy of one goes to collect
-    /// (`Report::Skipped`). With none, no copy at `skip` is parsed again but the bodies of a fetch.
+    /// The policy leaves out some event of a kind that is not ephemeral (`KindPolicy::leaves_out`): each copy of one goes
+    /// to collect (`Report::Skipped`). With none, no copy at `skip` is parsed again but the bodies of a fetch.
     skips_stored: bool,
     /// The status snapshot that both parts change in place (`note`) and `Handle::status` clones.
     status: Arc<watch::Sender<status::Status>>,
@@ -1160,6 +1190,16 @@ impl<R> Clone for Ctx<R> {
     }
 }
 
+/// What the row of a session that asks a window again says of it in its `filter`, so that a reader of the record tells it
+/// from a session of the relay's history, which has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Note {
+    /// The recent window (`Handle::recent`).
+    Revisit,
+    /// The audit of a month (`Handle::audit`), a revisit too: it is no part of the history.
+    Audit,
+}
+
 /// One session while it runs.
 struct Running {
     id: SessionId,
@@ -1181,9 +1221,7 @@ struct Running {
     policy: Arc<KindPolicy>,
     /// How a live session started; `None` for `req`.
     start: Option<&'static str>,
-    /// The session asks the recent window again (`Handle::recent`): its row says so, so that a reader of the record
-    /// tells it from a session of the relay's history.
-    revisit: bool,
+    note: Option<Note>,
     /// `SessionOpen::resumes`.
     resumes: bool,
     /// `SessionEnd::parked`.
@@ -1229,9 +1267,11 @@ struct Running {
 }
 
 impl Running {
-    /// The rejects of the requests by id that it made count in its row too.
-    fn reject(&mut self, more: BTreeMap<String, u32>) {
-        for (reason, n) in more {
+    /// Counts the copies, the cost and the rejects of `other`, a request beside the ones of this session.
+    fn takes(&mut self, other: Running) {
+        self.cost += other.cost;
+        self.found = self.found.saturating_add(other.found);
+        for (reason, n) in other.rejected {
             let count = self.rejected.entry(reason).or_default();
             *count = count.saturating_add(n);
         }
@@ -1260,8 +1300,10 @@ impl Running {
         if let Some(start) = self.start {
             members.push(format!(r#""start":"{start}""#));
         }
-        if self.revisit {
-            members.push(r#""revisit":true"#.to_owned());
+        match self.note {
+            Some(Note::Revisit) => members.push(r#""revisit":true"#.to_owned()),
+            Some(Note::Audit) => members.push(r#""revisit":true,"audit":true"#.to_owned()),
+            None => {}
         }
         if self.message_limit {
             members.push(r#""gap":"message_limit""#.to_owned());
@@ -1428,7 +1470,7 @@ impl<R> Ctx<R> {
             listed: None,
             policy: Arc::clone(&self.shared.policy),
             start: None,
-            revisit: false,
+            note: None,
             resumes: false,
             parked: false,
             message_limit: false,

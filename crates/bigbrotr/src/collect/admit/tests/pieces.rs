@@ -258,6 +258,94 @@ async fn what_a_stop_left_leaves() {
     drop(running);
 }
 
+// Property: in every order of events the ids of the stopped sessions stay within half of the largest part of the NIP-77
+// sessions, the actors hear of each one that left before the next session of its relay, and a session that goes on finds
+// its ids: `resumes` of its actor and the hub agree. Source of truth: docs/spec/flow.md#history-memory (rule 5); the
+// places of the actors that this test keeps.
+#[tokio::test]
+async fn the_room_holds_in_every_order() {
+    const ROOM: u64 = 2_400_000;
+    let mut x = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut draw = |n: u64| {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x % n
+    };
+    let account = Account::new(ROOM);
+    let hub = Hub::new().0.with_account(account.clone());
+    let mut walks = account.charge(Lists::Walks);
+    // The place of each actor, its session in the queue, and its session at work.
+    let mut course: HashSet<(RelayId, bool)> = HashSet::new();
+    let mut queued: HashMap<(RelayId, bool), SessionId> = HashMap::new();
+    let mut open: HashMap<(RelayId, bool), (SessionId, Charge)> = HashMap::new();
+    let (mut next, mut now, mut went_on, mut left) = (1, 1_800_000_000, 0, 0);
+    let mut hear = |gone: Vec<(RelayId, bool)>, course: &mut HashSet<(RelayId, bool)>| {
+        for of in gone {
+            left += 1;
+            course.remove(&of);
+        }
+    };
+    for _ in 0..200_000 {
+        let of = (RelayId(u32::try_from(draw(40)).unwrap()), draw(4) == 0);
+        match draw(8) {
+            // A session starts.
+            0..=2 if !queued.contains_key(&of) && !open.contains_key(&of) => {
+                hub.make_room(of.0, memory::LEAST, 0);
+                let session = SessionId(next);
+                next += 1;
+                hub.run(session);
+                let gone = hub.goes_on(of.0, of.1, session);
+                hear(gone, &mut course);
+                queued.insert(of, session);
+            }
+            // Its actor opens it, with the place that it has or a new one.
+            3 | 4 => {
+                if let Some(session) = queued.remove(&of) {
+                    let resumes = course.remove(&of) && draw(10) > 0;
+                    let got = hub.unpark(of, session, resumes);
+                    assert_eq!(got.is_some(), resumes, "{of:?}");
+                    went_on += u64::from(resumes);
+                    let charge = got.map_or_else(|| account.charge(Lists::Neg), |(_, c, _)| c);
+                    open.insert(of, (session, charge));
+                }
+            }
+            // It stops with its ids, or ends.
+            5 | 6 => {
+                if let Some((session, mut charge)) = open.remove(&of) {
+                    if draw(5) > 0 {
+                        charge.set(draw(400_000));
+                        course.insert(of);
+                        let claims = Claims::new(9, RandomState::new(), AskedKinds::default());
+                        hub.park(of, (session, 0), (claims, charge));
+                        let sum: u64 = hub.state().parked.iter().map(|p| p.charge.bytes()).sum();
+                        assert!(sum <= ROOM / 4 * 3 / 2, "{sum}");
+                    }
+                    hub.end(session);
+                }
+            }
+            // A step of the plan, and what the walks hold.
+            _ => {
+                now += draw(1_200);
+                walks.set(draw(ROOM));
+                let at = SystemTime::UNIX_EPOCH + Duration::from_secs(now);
+                let (away, paused) = (draw(40), draw(3));
+                let stays = |r: RelayId| u64::from(r.0) != away;
+                let gone = hub.expire(at, stays, |r| u64::from(r.0) % 3 == paused);
+                hear(gone, &mut course);
+            }
+        }
+    }
+    let parked = hub.state().parked.len();
+    assert!(
+        went_on > 500 && left > 500 && parked <= 80,
+        "{went_on} {left} {parked}"
+    );
+    drop(open);
+    hub.close();
+    assert_eq!(account.lists(Lists::Neg), 0);
+}
+
 /// The stage of a test with its hub and what it gives the runner.
 struct Staged {
     s: Stage,
@@ -418,6 +506,8 @@ async fn live_waits_for_no_memory_of_history() {
         session: SessionId(1),
         window: day(2),
         remote_ids: 3,
+        local: 0,
+        shared: None,
         ids: of(9, 3),
         most: 2,
         room: bigbrotr_net::neg::ListPermit::default(),
@@ -542,6 +632,120 @@ async fn a_row_waits_for_the_copies_of_the_stopped_session() {
         !sent.contains(&"covered"),
         "covered before its body: {sent:?}"
     );
+}
+
+// Property: what a stopped session said is back goes to the session that goes on for it, and an id that the relay lists
+// and does not serve for its body is not back. Source of truth: docs/spec/collect.md#audit, "Returns"; one of the three ids
+// is known, one is served and one is not.
+#[tokio::test]
+async fn an_unserved_id_is_not_back() {
+    let events = synthetic(3);
+    let map: SharedMap = Arc::default();
+    let (mut s, _chain, hub, _toward) = hub_stage(&map);
+    known(&map, &events[..1]);
+    neg_session(&mut s, &hub, 1, A, false).await;
+    assert!(need_of(&mut s, 1, ALL, &ids(&events)).await.taken);
+    let named = |events: &[Event]| -> Vec<(u64, EventId)> {
+        events.iter().map(|e| (e.created_at, e.id)).collect()
+    };
+    hub.proves(SessionId(1), |p| p.back = named(&events));
+    let end = SessionEnd {
+        parked: true,
+        ..neg_end(1, A, Status::Refused)
+    };
+    assert!(s.take(Report::SessionEnd(end)).await.is_ok());
+    hub.end(SessionId(1));
+    neg_session(&mut s, &hub, 2, A, true).await;
+    let mut next = bodies(&mut s, 2, None, false).await;
+    while let Next::Ask(_) = next {
+        next = bodies(&mut s, 2, Some(&[events[2].id]), false).await;
+    }
+    assert_eq!(next, Next::Done);
+    samples_of(&mut s, 2).await;
+    let end = Report::SessionEnd(neg_end(2, A, Status::Ok));
+    assert!(s.take(end).await.is_ok());
+    let proved = hub.take_proved(SessionId(2)).unwrap();
+    assert_eq!(proved.back, named(&events[..2]));
+}
+
+// Property: an audit takes nothing of what a revisit of its relay left, and leaves it there; it says the size of its
+// local set once for a piece that is compared twice, and nothing of a piece that the stage did not take; the oldest
+// second that the relay holds is the lowest one of what both have, of a known need id and of a body that came. One that
+// ends with its samples not passed says nothing. Source of truth: docs/spec/collect.md#audit; the numbers by hand.
+#[tokio::test]
+async fn an_audit_shares_no_piece() {
+    let events = synthetic(4);
+    let map: SharedMap = Arc::default();
+    let (mut s, _chain, hub, _toward) = hub_stage(&map);
+    let at = |e: &Event| e.created_at;
+    let oldest = events.iter().map(at).min().unwrap();
+    let revisit = |n| {
+        let filter = r#"{"revisit":true}"#;
+        open(n, A, Method::Neg, filter, now_ms())
+    };
+    hub.run(SessionId(1));
+    assert!(s.take(revisit(1)).await.is_ok());
+    assert!(need_of(&mut s, 1, ALL, &ids(&events)).await.taken);
+    let end = SessionEnd {
+        parked: true,
+        ..neg_end(1, A, Status::Refused)
+    };
+    assert!(s.take(Report::SessionEnd(end)).await.is_ok());
+    hub.end(SessionId(1));
+    for (n, status) in [(2, Status::Ok), (3, Status::Inconsistent)] {
+        hub.run(SessionId(n));
+        let filter = r#"{"revisit":true,"audit":true}"#;
+        let audit = open(n, A, Method::Neg, filter, now_ms());
+        assert!(s.take(audit).await.is_ok());
+        // Refused for its size, taken, and compared once more.
+        for (most, taken) in [(1, false), (u64::MAX, true), (u64::MAX, true)] {
+            let (reply, took) = oneshot::channel();
+            let list = Report::Need {
+                session: SessionId(n),
+                window: ALL,
+                remote_ids: 9,
+                local: 5,
+                shared: Some(oldest + 1_000_000),
+                ids: ids(&events),
+                most,
+                room: bigbrotr_net::neg::ListPermit::default(),
+                reply,
+            };
+            assert!(s.take(list).await.is_ok());
+            lists(&mut s).await;
+            assert_eq!(took.await.unwrap().taken, taken);
+        }
+        let have = Report::Have {
+            session: SessionId(n),
+            ids: vec![(made_up(1), 77)],
+            room: bigbrotr_net::neg::ListPermit::default(),
+        };
+        assert!(s.take(have).await.is_ok());
+        let first = asked(bodies(&mut s, n, None, false).await);
+        assert_eq!(first.len(), 4);
+        for e in &events {
+            let copy = copy(e, A, n, Method::Req, now_ms());
+            assert!(s.take(copy).await.is_ok());
+        }
+        assert_eq!(bodies(&mut s, n, Some(&[]), false).await, Next::Done);
+        samples_of(&mut s, n).await;
+        let end = Report::SessionEnd(neg_end(n, A, status));
+        assert!(s.take(end).await.is_ok());
+        let audited = hub.take_audited(SessionId(n));
+        let said = audited.map(|a| (a.compared, a.oldest, a.have));
+        let want = (5, Some(oldest), vec![(77, made_up(1))]);
+        assert_eq!(said, (status == Status::Ok).then_some(want));
+        hub.end(SessionId(n));
+        assert_eq!(hub.state().parked.len(), 1);
+    }
+    let Report::SessionOpen(o) = revisit(4) else {
+        panic!("no open");
+    };
+    let goes_on = Report::SessionOpen(SessionOpen { resumes: true, ..o });
+    hub.run(SessionId(4));
+    assert!(s.take(goes_on).await.is_ok());
+    assert!(hub.state().parked.is_empty());
+    bodies(&mut s, 4, None, false).await;
 }
 
 // Property: the spot checks of a session that goes on ask no id created later than 1 h before the start of the session

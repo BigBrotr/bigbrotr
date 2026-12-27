@@ -1559,6 +1559,8 @@ async fn late_event_not_asked() {
 async fn checker(db: &TempDb) -> Checker {
     let store = Arc::new(db.store_as("collect").await);
     Checker {
+        since_ms: 0,
+        targets: HashMap::new(),
         store: Arc::clone(&store),
         hub: Hub::new().0,
         actors: Actors::default(),
@@ -1573,6 +1575,7 @@ fn november(relay: RelayId, named: HashMap<EventId, u64>, full: u64) -> admit::S
     admit::SpotCheck {
         session: SessionId(7),
         relay,
+        access: Access::Anon,
         stretch: Stretch {
             window: Window {
                 t_from: NOV_1,
@@ -2002,4 +2005,216 @@ pub(super) async fn set_of_the_newest() {
     ))
     .await;
     Box::pin(list_of_the_newest(nip77(), "neg", &[1], "inconsistent")).await;
+}
+
+/// The request of `author`, one of the test keys, to delete the events `targets`, at `at`.
+fn deletion(author: usize, at: u64, targets: &[&Event]) -> Event {
+    let tags = (targets.iter())
+        .map(|e| vec!["e".to_owned(), hex::encode(e.id.0)])
+        .collect();
+    fixtures::signed(&fixtures::keys()[author], at, Kind(5), tags, String::new())
+}
+
+/// The record holds each copy as `relay` gave it `minutes` ago.
+async fn given_ago(db: &TempDb, copies: &[(&Event, RelayId, i64)]) {
+    let now = crate::date::now_ms();
+    let copies: Vec<_> = (copies.iter())
+        .map(|&(e, r, minutes)| (e, r, now - minutes * 60_000))
+        .collect();
+    sightings_given(db, &copies, Method::Req).await;
+}
+
+/// The `deleted_target` rows of `relay`: the ids with their outcomes.
+async fn targets_of(db: &TempDb, relay: RelayId) -> Vec<(EventId, String)> {
+    let rows = samples_of(db, relay).await;
+    one_each(db, &rows).await;
+    (rows.into_iter())
+        .filter(|s| s.claim == "deleted_target")
+        .map(|s| (s.id, s.outcome))
+        .collect()
+}
+
+/// Waits until `relay` has a closed session of each of the months from `since` on, and the outcomes of its checks.
+async fn months_closed(role: &mut Role, db: &TempDb, relay: RelayId, since: &[u64]) {
+    role.until("a session of each month", || async {
+        let rows = super::asks::rows(db, relay).await;
+        (since.iter()).all(|m| rows.iter().any(|(.., from, _)| from == m))
+    })
+    .await;
+}
+
+/// Every session of `relay` ended `ok`, but one that the stop of the role cut.
+async fn ends_ok(db: &TempDb, relay: RelayId) {
+    let mut rows = super::asks::rows(db, relay).await;
+    let last = rows.pop().unwrap();
+    assert!(["ok", "interrupted"].contains(&last.1.as_str()), "{last:?}");
+    assert!(
+        rows.iter().all(|(_, status, ..)| status == "ok"),
+        "{rows:?}"
+    );
+}
+
+// spot::deleted_target_after_request. Property: the first history session of a relay that starts at least 1 h after the
+// relay gave a deletion request asks the target of the request once by id, after its checks, and `samples` has its row
+// of claim `deleted_target`; the session ends as without it. A paged and a NIP-77 replay relay gave an event 3 h ago and
+// its author's kind 5 for it 2 h ago, and serve both. A third relay gave the event, and the request only now: it is not
+// asked. Restricted: the request names a kind 1059 too, which no relay is asked for. Oracles: the request log of each replay relay; `samples` and
+// `sessions FINAL`, read with SQL of these tests; docs/spec/collect.md#spot-checks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleted_target_after_request() {
+    let db = crate::record::database().await;
+    let target = shown_at(NOV_1 + 86_400);
+    let wrap = of_kinds(&[1059], NOV_1 + 86_000).remove(0);
+    let request = deletion(0, NOV_1 + 90_000, &[&target, &wrap]);
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: vec![target.clone(), wrap.clone(), request.clone()],
+        relays: 3,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![
+            ReplayClass::Paged,
+            ReplayClass::Nip77(Nip77::default()),
+            ReplayClass::Paged,
+        ],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let classes = [Class::Paged, Class::Nip77, Class::Paged];
+    for (((relay, _), class), i) in relays.iter().zip(classes).zip(0..) {
+        write_class(&db, *relay, class).await;
+        let mut given = vec![(&target, *relay, 180), (&wrap, *relay, 180)];
+        given.extend((i < 2).then_some((&request, *relay, 120)));
+        given_ago(&db, &given).await;
+    }
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    for (relay, _) in &relays {
+        months_closed(&mut role, &db, *relay, &[NOV_1]).await;
+    }
+    role.stop().await;
+    for (i, (relay, _)) in relays.iter().enumerate() {
+        let served = [(target.id, "served".to_owned())];
+        let due = usize::from(i < 2);
+        assert_eq!(targets_of(&db, *relay).await, served[..due], "relay {i}");
+        assert_eq!(times_asked(&net, i, &target.id), due, "relay {i}");
+        assert_eq!(times_asked(&net, i, &wrap.id), 0, "relay {i}");
+        ends_ok(&db, *relay).await;
+    }
+}
+
+// spot::deleted_target_outcomes. Property: the row of a target says what the relay did with the request: `served`,
+// `not_served` or, when it refused the request, `not_checkable`; none of the three changes the end of the session. The
+// target lies in the first month that the session walks, so the check of the walk could sample it as a known id that two
+// of the relays left out: it is asked once all the same, and has one row. Hostile: the third relay refuses that one
+// request with `CLOSED auth-required:`. Oracles: `samples` and `sessions FINAL`, read with SQL of these tests;
+// docs/spec/collect.md#spot-checks, the table of the outcomes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleted_target_outcomes() {
+    let db = crate::record::database().await;
+    let target = shown_at(DEC_1 + 86_400);
+    let request = deletion(0, DEC_1 + 90_000, &[&target]);
+    let mut nets = Vec::new();
+    let mut relays = Vec::new();
+    for how in 0..3 {
+        let holds = if how == 0 {
+            vec![&target, &request]
+        } else {
+            vec![&request]
+        };
+        let net = bigbrotr_replay::Server::spawn(Config {
+            corpus: holds.into_iter().cloned().collect(),
+            relays: 1,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: vec![ReplayClass::Paged],
+            served_log: None,
+        })
+        .await
+        .unwrap();
+        let id = hex::encode(target.id.0);
+        let port = front(net.addr(0), move |text| {
+            if how == 2 && by_id(text) && text.contains(&id) {
+                closed(text, "auth-required: not this one")
+            } else {
+                Up::Pass(text.to_owned())
+            }
+        })
+        .await;
+        let (relay, url) = fronted(&db, port, Class::Paged).await;
+        given_ago(&db, &[(&target, relay, 180), (&request, relay, 120)]).await;
+        relays.push((relay, url));
+        nets.push(net);
+    }
+    let mut role = Role::start(&db, &relays, DEC_1).await;
+    for (relay, _) in &relays {
+        months_closed(&mut role, &db, *relay, &[DEC_1]).await;
+    }
+    role.stop().await;
+    for ((relay, _), outcome) in relays.iter().zip(["served", "not_served", "not_checkable"]) {
+        assert_eq!(
+            targets_of(&db, *relay).await,
+            [(target.id, outcome.to_owned())]
+        );
+        let rows = samples_of(&db, *relay).await;
+        assert_eq!(rows.iter().filter(|s| s.id == target.id).count(), 1);
+        ends_ok(&db, *relay).await;
+    }
+}
+
+// spot::deleted_target_once. Property: the targets of a request are asked once and at the right time: a request that the
+// relay gave 59 min ago (A) asks nothing; the sessions after the one that asked (B, also those of a role that starts
+// again) ask nothing; of 30 due targets (C) a session asks 20; and a kind 5 of another author (D) has no target. Four
+// paged replay relays, which hold every event. Oracles: the request log of each replay relay and `samples`, read with
+// SQL of these tests; docs/spec/collect.md#spot-checks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn deleted_target_once() {
+    let db = crate::record::database().await;
+    let targets: Vec<Event> = (0..30).map(|i| shown_at(NOV_1 + 86_400 + 60 * i)).collect();
+    let every: Vec<&Event> = targets.iter().collect();
+    let one = deletion(0, NOV_1 + 200_000, &[&targets[0]]);
+    let all = deletion(0, NOV_1 + 200_001, &every);
+    let foreign = deletion(1, NOV_1 + 200_002, &[&targets[0]]);
+    let of = [(&one, 59), (&one, 120), (&all, 120), (&foreign, 120)];
+    let mut corpus = targets.clone();
+    corpus.extend([&one, &all, &foreign].map(Event::clone));
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus,
+        relays: 4,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged; 4],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    for ((relay, _), (request, ago)) in relays.iter().zip(of) {
+        write_class(&db, *relay, Class::Paged).await;
+        let mut copies: Vec<_> = targets.iter().map(|e| (e, *relay, 180)).collect();
+        copies.push((request, *relay, ago));
+        given_ago(&db, &copies).await;
+    }
+    for months in [&HISTORY[..2], &HISTORY[..4]] {
+        let since = months[months.len() - 1];
+        let mut role = Role::start(&db, &relays, since).await;
+        for (relay, _) in &relays {
+            months_closed(&mut role, &db, *relay, months).await;
+        }
+        role.stop().await;
+    }
+    let mut asked = Vec::new();
+    for (relay, _) in &relays {
+        let rows = targets_of(&db, *relay).await;
+        assert!(
+            rows.iter().all(|(_, outcome)| outcome == "served"),
+            "{rows:?}"
+        );
+        asked.push(rows.len());
+    }
+    assert_eq!(asked, [0, 1, 20, 0]);
+    for (i, n) in asked.into_iter().enumerate() {
+        let times: usize = targets.iter().map(|e| times_asked(&net, i, &e.id)).sum();
+        assert_eq!(times, n, "relay {i}");
+    }
 }

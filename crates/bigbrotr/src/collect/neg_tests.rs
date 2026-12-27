@@ -222,7 +222,12 @@ impl<'a> Harness<'a> {
                 table: Table::new(Arc::clone(&clock), &NetMetrics::default()),
                 clock,
                 ids: self.ids.clone(),
-                limits: Limits::start(512 << 10),
+                // A month is one piece: with its events in a few hours of it, the requests of many pieces wait for the
+                // pace of the host, a minute at a time.
+                limits: Limits {
+                    piece_first: u64::MAX,
+                    ..Limits::start(512 << 10)
+                },
                 lists: bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
                 policy: Arc::new(KindPolicy::all(Level::Full)),
                 live_lists: None,
