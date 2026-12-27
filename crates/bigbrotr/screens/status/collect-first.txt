@@ -2,6 +2,4 @@ $ bigbrotr status collect
 Collect has not started yet: nothing is stored.
 fix: docker compose up -d --no-recreate collect
 memory    collect — of 2.48 GB
-          clickhouse at most 5.49 GB
-          postgres at most 0.27 GB
 more      bigbrotr status collect -v

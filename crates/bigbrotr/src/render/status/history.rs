@@ -1,6 +1,8 @@
 //! `bigbrotr status history` (docs/spec/cli.md#status, docs/spec/flow.md#governor): what history does now, how far it
 //! is, and each limit of its speed beside the value of the last tick.
 
+use std::fmt::Write;
+
 use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
 
@@ -17,6 +19,8 @@ use crate::status::stages::{
 
 /// The command of the screen.
 const OWN: &str = "bigbrotr status history";
+/// The key of the memory of every service.
+const MEMORY: &str = "memory under [resources]";
 /// The column of the values of the limits, after an indent of two spaces.
 const VALUE: usize = 14;
 /// A value that the last tick did not read (docs/spec/api.md#res-status).
@@ -48,6 +52,10 @@ pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
         ));
     }
     s.row("speed", &[speed]);
+    if !style.detail {
+        s.more("bigbrotr status history -v");
+        return s.end();
+    }
     for (input, name, value, threshold) in inputs(doc, style) {
         // A value that is not read is past no threshold, and not under it either.
         let mark = if doc.held_by.contains(&input) {
@@ -198,15 +206,25 @@ fn traffic(t: &DayTransfer, now_ms: i64) -> String {
     }
 }
 
-/// Why the speed is below its most, one reason for each limit that holds it, and the command to go on with. `Wanted`
-/// holds the NIP-77 lists, not the speed.
-fn held(doc: &HistoryDoc) -> Vec<(String, Option<&'static str>)> {
+/// How history gets on again, for one limit that holds it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// A command that says more.
+    Look(&'static str),
+    /// A larger value of a key of `bigbrotr.toml`, which is a decision of the person.
+    Raise(&'static str),
+}
+use Way::{Look, Raise};
+
+/// Why the speed is below its most, one reason for each limit that holds it, and the way on. `Wanted` holds the NIP-77
+/// lists, not the speed.
+fn held(doc: &HistoryDoc) -> Vec<(String, Way)> {
     let held = |input| doc.held_by.contains(&input);
     let mut why = Vec::new();
     if held(Input::Disk) {
         why.push((
             "the disk is almost full".to_owned(),
-            Some("bigbrotr status disk"),
+            Look("bigbrotr status disk"),
         ));
     }
     let slow = [Input::Parts, Input::Merges, Input::Chain, Input::Delayed];
@@ -214,14 +232,14 @@ fn held(doc: &HistoryDoc) -> Vec<(String, Option<&'static str>)> {
         why.push((
             "the database cannot keep up with the writes, mostly because of a slow disk or too little memory"
                 .to_owned(),
-            Some("bigbrotr config check"),
+            Raise(MEMORY),
         ));
     }
     if held(Input::Cold) {
         why.push((
             "the events of old months fill their part of the memory until they are written"
                 .to_owned(),
-            Some("bigbrotr config check"),
+            Raise(MEMORY),
         ));
     }
     if held(Input::Memory) {
@@ -231,12 +249,11 @@ fn held(doc: &HistoryDoc) -> Vec<(String, Option<&'static str>)> {
         );
         why.push((
             format!("its part of the memory is full until collect uses less than {below}"),
-            Some("bigbrotr config check"),
+            Raise(MEMORY),
         ));
     }
     if let Some(t) = doc.transfer.filter(|_| held(Input::Transfer)) {
-        // The way on is a decision of the person, not a command.
-        why.push((traffic(&t, doc.as_of_ms), None));
+        why.push((traffic(&t, doc.as_of_ms), Raise("transfer_per_month")));
     }
     why
 }
@@ -270,30 +287,45 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
             "History is slow"
         };
         let reasons: Vec<&str> = why.iter().map(|(reason, _)| reason.as_str()).collect();
-        let mut fixes: Vec<String> = why
-            .iter()
-            .filter_map(|(_, fix)| fix.map(str::to_owned))
-            .collect();
-        fixes.dedup();
-        let edit = fixes.is_empty();
-        if edit {
-            fixes.push(APPLY.to_owned());
-        }
-        let more = match (edit, style.detail) {
-            (true, _) => {
-                " A higher transfer_per_month in bigbrotr.toml gives it more, once the file is applied."
-                    .to_owned()
+        let mut ways: Vec<String> = Vec::new();
+        let mut raise: Vec<&str> = Vec::new();
+        // the reason of the traffic says when it goes on
+        let itself = if why.iter().any(|(_, way)| *way == Raise(MEMORY)) {
+            "It goes on by itself; a"
+        } else {
+            "A"
+        };
+        for (_, way) in &why {
+            match way {
+                Look(command) => ways.push((*command).to_owned()),
+                Raise(key) if !raise.contains(key) => raise.push(key),
+                Raise(_) => {}
             }
-            (false, true) => format!(
+        }
+        let mut more = String::new();
+        if !raise.is_empty() {
+            let _ = write!(
+                more,
+                " {itself} higher {} in bigbrotr.toml gives it more, once the file is applied.",
+                raise.join(" or ")
+            );
+            ways.push(APPLY.to_owned());
+        }
+        if style.detail
+            && [Input::Parts, Input::Merges, Input::Chain]
+                .iter()
+                .any(|i| doc.held_by.contains(i))
+        {
+            let _ = write!(
+                more,
                 " Full speed comes back below {PARTS_CALM:.0} parts, {:.0} % of the merge threads and {:.0} % of \
                  the time of a write.",
                 MERGES_CALM * 100.0,
                 CHAIN_CALM * 100.0
-            ),
-            (false, false) => String::new(),
-        };
+            );
+        }
         let why = format!("{how}: {}.{more}", reasons.join("; "));
-        return (why, Next::Run(fixes));
+        return (why, Next::Run(ways));
     }
     if c.relays.history_done >= c.relays.history {
         let why = "The history of every relay is done.";

@@ -1,4 +1,3 @@
 $ bigbrotr status backup
 There is no good backup yet. Nothing to do.
 target    s3
-last ok   none yet

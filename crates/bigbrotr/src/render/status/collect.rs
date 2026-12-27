@@ -3,6 +3,7 @@
 
 use bigbrotr_core::doc::{CollectStatus, MemoryLimit, MemoryUse, RoleState};
 use bigbrotr_core::service::Service;
+use bigbrotr_store::ops::APPLY;
 
 use super::super::form::{
     DASH, age, age_between, bytes, clock, count, float, gb, or_dash, percent, percent_whole, ratio,
@@ -92,7 +93,7 @@ fn answer(doc: &CollectDoc) -> (String, Next) {
             Next::Run(vec!["bigbrotr status relays".to_owned()]),
         );
     }
-    let (speed, cause, fix) = limit(doc, c);
+    let (speed, cause, next) = limit(doc, c);
     let Some(lag) = doc.lag.live_p95_s else {
         let why = "Collect waits for new events: none came in the last minute.";
         return (format!("{why} {speed}"), Next::Nothing);
@@ -100,58 +101,60 @@ fn answer(doc: &CollectDoc) -> (String, Next) {
     let after = duration(whole((lag * 1000.0).round()));
     let after = format!("a new event is stored {after} after it arrives");
     if lag > LIVE_LAG_S {
-        let why = format!("Collect is behind: {after}. {cause}");
-        return (why, Next::Run(vec![fix.to_owned()]));
+        return (format!("Collect is behind: {after}. {cause}"), next);
     }
     (format!("Collect keeps up: {after}. {speed}"), Next::Nothing)
 }
 
 /// What limits collect now, by the stage of the bottleneck rule: the sentence while live keeps up, the one while it
-/// does not, and then the command to go on with.
-fn limit(doc: &CollectDoc, c: &CollectStatus) -> (String, String, &'static str) {
-    const TABLE: &str = "bigbrotr status collect -v";
-    const CHECK: &str = "bigbrotr config check";
+/// does not, and then what a person does.
+fn limit(doc: &CollectDoc, c: &CollectStatus) -> (String, String, Next) {
+    let raise = || Next::Run(vec![APPLY.to_owned()]);
     if let Some(b) = own_bandwidth(doc, c) {
         let b = size::text(b);
         return (
             format!("History is as fast as your limit allows: bandwidth, {b}/s."),
-            format!("History takes all of your limit: bandwidth, {b}/s."),
-            TABLE,
+            format!("History takes all of your limit: bandwidth, {b}/s. It catches up by itself."),
+            Next::Nothing,
         );
     }
-    let (speed, cause, fix) = match c.bottleneck.as_str() {
+    let (speed, cause, next) = match c.bottleneck.as_str() {
         "sockets" => (
             "History is as fast as the relays answer.",
-            "The relays answer slowly.",
-            TABLE,
+            "The relays answer slowly: it catches up by itself.",
+            Next::Nothing,
         ),
         "hosts" => (
             "History is as fast as the relays let it ask.",
-            "The relays limit how often they are asked.",
-            TABLE,
+            "The relays limit how often they are asked: it catches up by itself.",
+            Next::Nothing,
         ),
         "permits" => (
             "History is as fast as the memory allows.",
-            "The memory for the events on their way is full.",
-            CHECK,
+            "The memory for the events on their way is full. If it lasts: a higher memory under [resources] in \
+             bigbrotr.toml, once the file is applied.",
+            raise(),
         ),
         "admission" => (
             "History is as fast as the processor checks signatures.",
-            "The processor cannot check the signatures faster.",
-            CHECK,
+            "The processor cannot check the signatures faster. If it lasts: fewer relays or kinds in \
+             bigbrotr.toml, once the file is applied.",
+            raise(),
         ),
         "dedupe" | "writer" | "chain" | "engine" | "wanted" => (
             "History is as fast as the database writes.",
-            "The database writes too slowly, mostly because of a slow disk or too little memory.",
-            CHECK,
+            "The database writes too slowly, mostly because of a slow disk or too little memory, and history \
+             slows down by itself. If it lasts: a higher memory under [resources] in bigbrotr.toml, once the file \
+             is applied.",
+            raise(),
         ),
         _ => (
             "No history is left to fetch.",
-            "Nothing here is at its limit.",
-            TABLE,
+            "Nothing here is at its limit: it catches up by itself.",
+            Next::Nothing,
         ),
     };
-    (speed.to_owned(), cause.to_owned(), fix)
+    (speed.to_owned(), cause.to_owned(), next)
 }
 
 /// The limit of `bandwidth`, bytes a second, while history takes all of it: the person set it.
@@ -204,10 +207,10 @@ fn plain(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
         );
     }
     memory(s, doc, style);
-    s.row("more", &[vec!["bigbrotr status collect -v".to_owned()]]);
+    s.more("bigbrotr status collect -v");
 }
 
-/// The memory of collect beside its limit, and the limits of the engines: no role reads the memory of an engine.
+/// The memory of collect beside its limit, with `-v` the limits of the engines too: no role reads the memory of one.
 fn memory(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     let of = |name: &str, m: &MemoryUse| {
         let high = if memory_high(m) {
@@ -220,14 +223,12 @@ fn memory(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     let limit =
         |name: &str, m: MemoryLimit| vec![format!("{name} at most {} GB", gb(m.limit_bytes))];
     let m = &doc.memory;
-    s.row(
-        "memory",
-        &[
-            of("collect", &m.collect),
-            limit("clickhouse", m.clickhouse),
-            limit("postgres", m.postgres),
-        ],
-    );
+    let mut lines = vec![of("collect", &m.collect)];
+    if style.detail {
+        lines.push(limit("clickhouse", m.clickhouse));
+        lines.push(limit("postgres", m.postgres));
+    }
+    s.row("memory", &lines);
 }
 
 fn down(doc: &CollectDoc) -> bool {

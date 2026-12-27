@@ -1200,7 +1200,7 @@ The hash holds nothing that can be a credential. It takes the backup target as p
 
 Every state that an edit of your files and the two commands can reach, with the file going from A to B:
 
-| State | The role runs | `status` says | The fix |
+| State | The role runs | `status` says (`applied` with `-v`) | The fix |
 |---|---|---|---|
 | no edit | A | `applied` | — |
 | edit, no command; also after a restart, a reboot or `docker compose up -d` alone | A | `not applied: <roles>` · `generated files stale` | the one way |
@@ -1222,7 +1222,6 @@ A generated file that a person changed by hand is outside the table. `config env
 `status` prints the state on lines of its own: the services on the first, what the apply costs, then the generated files, so that every name fits 80 columns ([cli.md#status](cli.md#status)):
 
 ```
-bigbrotr 0.5.0 · up 6 d 3 h · config 7a1d0e4b · 2027-05-18 07:40 UTC
 config    not applied: collect, census, serve, maintain, clickhouse, postgres !
           applying restarts clickhouse and postgres: collection waits for them !
           generated files stale !

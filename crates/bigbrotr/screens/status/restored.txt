@@ -1,7 +1,5 @@
 $ bigbrotr status
 verdict   ok · it works; its setup has a part left
-setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
-bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC
 collect   ● running   1,642 of 1,812 relays answer · 158 do not connect now
                       9 wait · 3 refuse
                       34.7 events/s stored · live 1.9 s behind
@@ -15,6 +13,7 @@ backup    s3 · last ok 3 h ago · last proven 12 d ago
 rank      run 412 of 2027-05-16 · 84 passes
           its keys are gone, it is computed anew
           due since 2027-05-18 07:39 UTC
-alerts    none · ended in the last 24 h: none
-notify    on · heartbeat off
+notify    on
+bigbrotr 0.5.0 · up 6 d 3 h · 2027-05-18 07:40 UTC
+setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
 more      bigbrotr status collect|history|relays|census|disk|backup

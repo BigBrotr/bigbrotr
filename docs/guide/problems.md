@@ -1,7 +1,7 @@
 # When something goes wrong
 
-Start with `./bigbrotr status`. Its first line names what is wrong, and the next one the command that repairs it. Every
-[alert](alerts.md) has its own entry with the same command. An error of a command ends with its ways forward; with
+Start with `./bigbrotr status`. Its first line names what is wrong, and the next ones say what to type: after `fix:` a
+command that repairs it, after `more:` one that shows more. Every [alert](alerts.md) has its own entry with the same commands. An error of a command ends with its ways forward; with
 `--json`, its `type` is a stable name for a program.
 
 Do not delete data to repair something. No step on this page needs it.
