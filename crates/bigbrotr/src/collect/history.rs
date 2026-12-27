@@ -1984,14 +1984,17 @@ impl Runner {
     }
 
     /// Whether live has read `relay` with no break since `second`, so each event that came to it since then came to
-    /// collect too, also with an older date (docs/spec/collect.md#hourly-window).
+    /// collect too, also with an older date (docs/spec/collect.md#hourly-window). A relay that gave no event since then is
+    /// not known to send any: it can answer each ping and be mute.
     fn live_reads(&self, relay: RelayId, second: u64) -> bool {
         let since = i64::try_from(second.saturating_mul(1000)).unwrap_or(i64::MAX);
         let status = read_actors(&self.parts.actors)
             .get(&relay)
             .map(|a| a.status());
         status.is_some_and(|s| {
-            !s.limit_zero_ignored && s.live_since_ms.is_some_and(|began| began <= since)
+            !s.limit_zero_ignored
+                && s.live_since_ms.is_some_and(|began| began <= since)
+                && s.live_event_at_ms.is_some_and(|at| at >= since)
         })
     }
 

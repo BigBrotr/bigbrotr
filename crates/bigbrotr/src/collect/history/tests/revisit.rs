@@ -595,45 +595,64 @@ async fn nip77_relay_asked_each_hour() {
     }
 }
 
-// Property: a NIP-77 relay is asked its last 48 h until live has read it since the top of such a revisit, which can be
-// the first or the second one, as a top is 10 min before the clock; then, each hour, only the time from 1 h below its
-// last top. Source of truth: `sessions FINAL`, read with SQL of these tests; docs/spec/collect.md#hourly-window, the
-// windows by hand.
+/// The revisits of `relay` that ended `ok`, oldest first.
+async fn ok_revisits(db: &TempDb, relay: RelayId) -> Vec<Ended> {
+    let mut rows = ended(db, relay).await;
+    rows.retain(|r| r.revisit && r.status == "ok");
+    rows
+}
+
+// Property: a NIP-77 relay that live reads is asked its last 48 h until live has read it, and got an event, since the top
+// of such a revisit: the first one is before that, as a top is 10 min before the clock. Then, each hour, it is asked only
+// the time from 1 h below its last top. Its twin, which answers every ping and `REQ` and sends no live event, is asked
+// 48 h each time: it can be mute. Source of truth: `sessions FINAL`, read with SQL of these tests;
+// docs/spec/collect.md#hourly-window, the windows by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nip77_live_relay_asked_from_its_top() {
     let db = TempDb::new().await;
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: synthetic_at(20, START_S - 60),
-        relays: 1,
+        relays: 2,
         rate: Rate::off(),
         hostile: Vec::new(),
-        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        classes: vec![ReplayClass::Nip77(Nip77::default()); 2],
         served_log: None,
     })
     .await
     .unwrap();
     let relays = relays(&db, &net).await;
-    let relay = relays[0].0;
-    write_class(&db, relay, Class::Nip77).await;
+    for (relay, _) in &relays {
+        write_class(&db, *relay, Class::Nip77).await;
+    }
+    let (talks, mute) = (relays[0].0, relays[1].0);
     let wiring = Wiring {
         plan_net: true,
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring).await;
-    each_has(&mut role, &db, &relays, 6).await;
+    let (of, on) = (&db, &net);
+    let key = bigbrotr_replay::fixtures::keys()[0];
+    let mut sent = 0;
+    role.until("six revisits of each relay", move || {
+        sent += 1;
+        let text = format!("live {sent}");
+        let kind = bigbrotr_core::Kind(1);
+        let event = bigbrotr_replay::fixtures::signed(&key, START_S - 30, kind, Vec::new(), text);
+        on.publish(0, event);
+        async move { ok_revisits(of, talks).await.len() >= 6 && ok_revisits(of, mute).await.len() >= 6 }
+    })
+    .await;
     role.stop().await;
-    let rows = ended(&db, relay).await;
-    let revisits: Vec<&Ended> = (rows.iter())
-        .filter(|r| r.revisit && r.status == "ok")
-        .collect();
-    let is_whole = |r: &&&Ended| r.asked.0 == r.asked.1 - 48 * HOUR_S;
-    let whole = revisits.iter().take_while(is_whole).count();
-    assert!(matches!(whole, 1 | 2), "{rows:?}");
-    assert!(revisits.len() >= whole + 2, "{rows:?}");
-    for pair in revisits[whole - 1..].windows(2) {
+    let is_whole = |r: &Ended| r.asked.0 == r.asked.1 - 48 * HOUR_S;
+    let rows = ok_revisits(&db, talks).await;
+    let whole = rows.iter().take_while(|r| is_whole(r)).count();
+    assert!((1..=3).contains(&whole), "{rows:?}");
+    for pair in rows[whole - 1..].windows(2) {
         assert_eq!(pair[1].asked.0, pair[0].asked.1 - HOUR_S, "{rows:?}");
         assert!(pair[1].asked.1 >= pair[0].asked.1 + HOUR_S, "{rows:?}");
     }
+    let rows = ok_revisits(&db, mute).await;
+    assert!(rows.iter().all(is_whole), "{rows:?}");
 }
 
 // Property: a NIP-77 relay with a live place that live does not read is asked its last 48 h by each revisit: one flagged
@@ -690,22 +709,17 @@ async fn relays_that_live_does_not_read() {
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring).await;
-    let revisits = async |relay: RelayId| -> Vec<Ended> {
-        let mut rows = ended(&db, relay).await;
-        rows.retain(|r| r.revisit && r.status == "ok");
-        rows
-    };
     role.until("four revisits of each relay", || async {
         let mut all = true;
         for (relay, _) in &relays {
-            all &= revisits(*relay).await.len() >= 4;
+            all &= ok_revisits(&db, *relay).await.len() >= 4;
         }
         all
     })
     .await;
     role.stop().await;
     for (i, (relay, _)) in relays.iter().enumerate() {
-        for r in revisits(*relay).await {
+        for r in ok_revisits(&db, *relay).await {
             assert_eq!(r.asked.0, r.asked.1 - 48 * HOUR_S, "relay {i}: {r:?}");
         }
     }

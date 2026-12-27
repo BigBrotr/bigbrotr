@@ -866,14 +866,14 @@ A relay with no second left to ask is done. So a relay with no closed history se
 | `paged` | with a live socket, none: live and the windows of its live recoveries ([#recovery-windows](#recovery-windows)) bring it; without one, or on a relay that ignores `limit:0` ([#live](#live)), the daily walk below | none: no deep re-verification on paged relays; older coverage comes from the history session only |
 | `live` | nothing beyond live | none |
 
-<a id="hourly-window"></a>**A shorter hourly window while live reads the relay.** Live brings each event as it arrives, also one with an old `created_at`, and history asks the recovery windows again. So there the hourly 48 h window only puts each stored event in 48 reconciliations (at 10.8 M events a day, 22 pieces of 1 M each hour). Live reads a relay when it has read it with no break since the top of the last revisit of all 48 h: its subscription is open, was asked with no `since` ([#live](#live)) and had its `EOSE`, no gap waits for its recovery, and the relay obeys `limit:0`. A live place alone says nothing: the socket can be down, and a relay can refuse the live filter. In every other case the next revisit asks all 48 h, so also after a renewal of the subscription and after a start of collect; one that covers only its newest part is followed by its rest, as every revisit. An event that comes to the relay late is found after at most:
+<a id="hourly-window"></a>**A shorter hourly window while live reads the relay.** Live brings each event as it arrives, also one with an old `created_at`, and history asks the recovery windows again. So there the hourly 48 h window only puts each stored event in 48 reconciliations (at 10.8 M events a day, 22 pieces of 1 M each hour). Live reads a relay when it has read it with no break since the top of the last revisit of all 48 h: its subscription is open, was asked with no `since` ([#live](#live)) and had its `EOSE`, no gap waits for its recovery, the relay obeys `limit:0`, and at least one event came live since that top. A live place alone says nothing: the socket can be down, a relay can refuse the live filter, and one can answer every ping and send no event any more. A quiet relay costs little with 48 h each hour, as it has few events. In every other case the next revisit asks all 48 h, so also after a renewal of the subscription and after a start of collect; one that covers only its newest part is followed by its rest, as every revisit. An event that comes to the relay late is found after at most:
 
 | Live | The event | Found after at most |
 |---|---|---|
 | reads the relay | of a kind that live asks ([#live-filter](#live-filter)) | at once |
 | reads the relay | of another kind, less than 23 h old when it comes | about 25 h, by the 48 h window of the day |
-| does not read it | less than 47 h old when it comes | about 1 h, by the 48 h window of the hour |
-| either | older than that | by no revisit; from v0.5 by the audit |
+| does not read it, or gave no live event since the last revisit of all 48 h | less than 47 h old when it comes | about 1 h, by the 48 h window of the hour |
+| in the last two rows | older than that | by no revisit; from v0.5 by the audit |
 
 Tests: `revisit::nip77_window_from_top`, `revisit::nip77_whole_window_daily`, `revisit::nip77_live_relay_asked_from_its_top`, `revisit::relays_that_live_does_not_read`, `actor::live_reads_since_its_last_break`, `actor::a_subscription_from_now_reads_no_late_event`.
 
