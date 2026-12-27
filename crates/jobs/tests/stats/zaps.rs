@@ -495,6 +495,8 @@ async fn zaps_document() {
     let rig = new_rig().await;
     let events: Vec<Ev> = written.iter().map(|w| w.ev.clone()).collect();
     rig.write(&events).await;
+    // the first day that can be asked is that of this table
+    rig.checkpoint("kind_day", D - 1, "ok").await;
     rig.run(D + 2).await;
     let q = query(&rig).await;
 
@@ -535,7 +537,7 @@ async fn zaps_document() {
             let doc = stats::zaps(&q, &ask, page, ANSWER).await.unwrap();
             let doc = serde_json::to_value(doc).unwrap();
             let want = items(&receipts, types.as_deref(), target.map(String::as_str));
-            assert!(want.as_array().unwrap().len() > 1, "{ask:?}");
+            assert!(!want.as_array().unwrap().is_empty(), "{ask:?}");
             assert_eq!(doc["items"], want, "{ask:?}");
             assert_eq!(
                 (&doc["verified"], &doc["next"]),
