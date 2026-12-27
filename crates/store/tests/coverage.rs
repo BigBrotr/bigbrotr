@@ -2077,7 +2077,19 @@ async fn audits_apart() {
     ];
     assert_eq!(found, want);
     let revisited = collect.revisits(since).await.unwrap();
-    assert_eq!(revisited, BTreeMap::new(), "the revisit 4 names no window");
+    let window = |t_from, t_to| Window { t_from, t_to };
+    let of_five = bigbrotr_store::coverage::Revisited {
+        status: Status::RefusedAge,
+        asked: window(november, november + 99),
+        written: window(november + 99, november + 99),
+        started: hour(2),
+        ended: hour(1),
+    };
+    assert_eq!(
+        revisited,
+        BTreeMap::from([(RelayId(5), of_five)]),
+        "the revisit 4 names no window"
+    );
     assert_eq!(
         collect.last_ok(RelayId(1), hour(7)).await.unwrap(),
         Some(hour(8))

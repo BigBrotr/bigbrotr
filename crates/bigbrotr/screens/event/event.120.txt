@@ -13,7 +13,7 @@ on 3 of the author's 4 write relays
 of 100 collected relays, at 2027-05-14 09:41:12 UTC
   ● served    4
   ◐ announced 1
-  ○ absent    61 · at the last check
+  ○ absent    61 · at the last check · gone 1: unexplained 1
   ◌ unknown   34 · not asked 29 · refused 3 · not provable 2
   relay                     presence     method  first seen (UTC)         after created_at
   wss://relay.damus.io      ● served     live    2027-05-14 08:58:22.104  < 2 s

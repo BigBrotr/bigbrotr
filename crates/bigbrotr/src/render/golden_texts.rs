@@ -1363,8 +1363,9 @@ fn event_gone() {
         ),
         ([0; 5], "gone 0"),
     ] {
-        let screen = content(&text(causes, &TTY)).join(" ");
-        let line = format!(" ○ absent 61 · at the last check · {words} ◌ unknown ");
+        // A line that is too long for the screen ends before a dot, which goes.
+        let screen = content(&text(causes, &TTY)).join(" ").replace(" · ", " ");
+        let line = format!(" ○ absent 61 at the last check {words} ◌ unknown ");
         assert!(screen.contains(&line), "{screen}");
         let piped = text(causes, &PIPE);
         let line = format!("absent\t61\tat the last check\t{words}\n");
@@ -1382,6 +1383,7 @@ fn absence_proofs() {
     let mut absent = page.clone();
     let items = absent["items"].as_array_mut().unwrap();
     items.retain(|item| item["presence"] == "absent");
+    absent["next"] = Value::Null;
     let text = event_relays(&serde_json::from_value(absent).unwrap(), &TTY);
     let expected = [
         "RELAY                     PRESENCE  AS OF (UTC)",

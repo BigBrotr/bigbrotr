@@ -4468,7 +4468,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'SELECT change, count() FROM bb.transition GROUP BY change ORDER BY change LIMIT 20'),
   ('bb.retention', 'statistics', NULL,
    'What did each audit find as the oldest event of a relay?',
-   'ms: one row per audit session that found a horizon',
+   'ms: one row per horizon that an audit session found',
    'SELECT relay, observed_at, t_min, gone_events FROM bb.retention ORDER BY observed_at DESC, relay LIMIT 20'),
   ('bb.relay_removal_month', 'statistics', NULL,
    'Which copies did each relay stop serving, per month and removal cause?',

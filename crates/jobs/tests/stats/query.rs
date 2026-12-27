@@ -463,8 +463,12 @@ const KEPT: [&str; 5] = [
 async fn analytics_as_of() {
     let (rig, _) = days_and_months().await;
     let q = query(&rig).await;
-    // the fixture has no map version: the first rebuild gives the tables theirs
-    for table in KEPT {
+    // The fixture has no map version: the first rebuild gives the tables theirs. A day has no step for a table of relays
+    // that waits for its rebuild with a new map, and the document of a relay waits for the three others.
+    for table in ["relay_day", "relay_kind_month", "coverage_month"]
+        .iter()
+        .chain(&KEPT)
+    {
         asked(&rig, table, &[], D + 2).await;
     }
     let saved = [

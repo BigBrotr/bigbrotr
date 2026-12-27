@@ -707,6 +707,10 @@ async fn presence_words_match_bb_presence() {
     for e in &rec.events {
         cases.push((e, rng.ms(S0 + HOUR, 10 * DAY)));
     }
+    // The causes that a day brings, after it.
+    for n in [EXPIRING, DELETED] {
+        cases.push((&rec.events[n], S0 + 11 * DAY));
+    }
     let answers: Vec<Vec<Said>> = stream::iter(cases.into_iter().enumerate())
         .map(|(n, (e, t))| check(&db, &store, &rec, e, t, n))
         .buffer_unordered(8)
