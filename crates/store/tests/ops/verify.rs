@@ -1694,6 +1694,7 @@ async fn backup_facts_of_real_runs() {
         let facts = BackupFacts {
             done_at,
             target_at: Some(seen),
+            moved_ms: None,
             bad_chains,
             record_bad: 0,
             cycle: None,
