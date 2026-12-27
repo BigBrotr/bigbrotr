@@ -27,8 +27,7 @@ pub(crate) struct Start {
     pub(crate) config: Config,
     /// `None` for a service that does not read `memory`: the census.
     pub(crate) keys: Option<FromKeys>,
-    /// `None` for a service that takes nothing of the seed list or only names relays by it (`migrate`, maintain, the
-    /// census), and for a serve with no list.
+    /// `None` for a service that takes nothing of the seed list or only names relays by it: each one but collect.
     pub(crate) derived: Option<Derived>,
     /// `role_hash` of what this process has: `config`, the lines of its environment and the alert targets that it was
     /// given. A role writes it into its status row at each tick (`bigbrotr_store::applied::LOADED`).
@@ -54,7 +53,7 @@ pub(crate) fn for_role(
         let loaded = loaded(&config, service);
         (config, keys, derived, loaded)
     });
-    // Serve reads the values that need a key, to show them, and signs with none.
+    // Serve reads keys whose values need a secret key, and signs with none.
     file.needs.all.retain(|need| need.role == service.name());
     match start {
         Some((config, keys, derived, loaded)) if file.errors.is_empty() => Ok(Start {

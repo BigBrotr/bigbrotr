@@ -17,7 +17,7 @@ use bigbrotr_query::config::{
 };
 use bigbrotr_query::meta::About;
 use bigbrotr_query::status::{self, ScreenLine};
-use bigbrotr_query::{Budget, Collect, Frame, Installation, Query, Relays};
+use bigbrotr_query::{Budget, Collect, Frame, Installation, Query, Relays, Shown};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Limits, Pages, Routes, Trust};
 use bigbrotr_serve::tokens;
@@ -176,7 +176,8 @@ pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
         user_agent: AGENT.to_owned(),
         screen,
     };
-    Installation::new(coordination, limits, loaded(), about(), frame)
+    let loaded = loaded();
+    Installation::new(coordination, Shown { limits, loaded }, about(), frame)
 }
 
 /// What relays read of the installation of `about`.

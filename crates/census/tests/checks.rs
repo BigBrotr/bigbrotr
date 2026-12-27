@@ -2047,6 +2047,36 @@ mod line {
         }
     }
 
+    // Property: where collect runs, the census leaves an `active` relay its last 4 new connections for the live socket:
+    // over 6 h in which each round finds 5 left, its checks go and none of their `GET`s, and with 4 left nothing reaches
+    // the relay. With no collect there is no such socket, and both go. Source of truth: docs/spec/collect.md#limits, the
+    // row "of these, for live only"; the connections that the replay relay counted.
+    #[tokio::test]
+    async fn a_check_leaves_live_the_last_connections() {
+        for (collects, used, checks, gets) in [
+            (true, 7, true, false),
+            (true, 8, false, false),
+            (false, 8, true, true),
+        ] {
+            let w = Many::new(1, collects).await;
+            let id = w.relay(0, "active", "up").await;
+            let coordination = Coordination::connect(&w.db.postgres_url()).await.unwrap();
+            coordination.count_connection(id, at(T0)).await.unwrap();
+            let mut census = Checks::new(&w.dialer, STILL, None);
+            let mut opens = 0;
+            for round in 0..72 {
+                let started = T0 + round * SLICE;
+                // One new connection comes back each 5 min.
+                let full = at(started + used * 5 * MIN);
+                let sql = "UPDATE relay_status SET conns_full = $1";
+                w.db.postgres().execute(sql, &[&full]).await.unwrap();
+                opens += w.round(&mut census, started, &[]).await.len();
+            }
+            let found = (opens > 0, w.reached() > opens);
+            assert_eq!(found, (checks, gets), "collect: {collects}, {used} used");
+        }
+    }
+
     // Property: a host with 20 `active` relays, 20 `dormant` ones and candidates that never end, over 48 simulated hours
     // beside a collect: the census opens at most 10 new connections in a UTC hour and the end of one attempt (1: the
     // `GET` of a `dormant` relay that answered); no `active` relay waits more than its interval of 4 h and 1 h; each

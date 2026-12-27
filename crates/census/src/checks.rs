@@ -50,7 +50,9 @@ use bigbrotr_core::retry;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{RelayId, unix_ms};
-use bigbrotr_net::addr::{Clock, Kind, LIVE_PER_HOST, LIVE_PER_RELAY, Part, RequestSlot, Table};
+use bigbrotr_net::addr::{
+    Clock, Kind, LIVE_ONLY, LIVE_PER_HOST, LIVE_PER_RELAY, Part, RequestSlot, Table,
+};
 use bigbrotr_net::dial::{self, Guard, Kept, Resolve, Socket};
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, NotFollowed, Step};
 use bigbrotr_net::msg::{ClientMsg, Filter};
@@ -207,6 +209,11 @@ impl Drop for Turn {
 }
 
 impl<R> Net<R> {
+    /// The new connections that a dial to a relay which is not `dormant` leaves for its live socket alone.
+    pub(crate) fn for_live(&self) -> usize {
+        if self.beside_live { LIVE_ONLY } else { 0 }
+    }
+
     /// The dialer of a census run, with `table` paced at `gap`, the census part of `[resources]
     /// new_connections_per_second` (docs/spec/census.md#pace, rule 6): every open of a check or of a validation
     /// attempt waits for its turn, one every `gap` over all addresses. The table is paced here, before any dial, and
@@ -1202,7 +1209,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         };
         let kept = self.kept(&row.url);
         let (of_relay, of_host) = match near {
-            true => (kept, 0),
+            true => (kept + self.net.for_live(), 0),
             false => (kept.max(LIVE_PER_RELAY), LIVE_PER_HOST),
         };
         let host_spent = HOST_CONNS.room_at(host.conns_full, at, of_host).is_err();
@@ -1396,8 +1403,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
 
 impl<R: Resolve + Sync> Net<R> {
     /// The shared budget of one connection to `r` at `at_ms`, read in the turn of its host, and its count, there and in
-    /// the part of the census with `share`; it leaves the relay `kept` connections. Its rows of PostgreSQL
-    /// are those of this time: the round began up to a slice before.
+    /// the part of the census with `share`; it leaves the relay `kept` connections beside those of its live socket
+    /// (`for_live`). Its rows of PostgreSQL are those of this time: the round began up to a slice before.
     pub(crate) async fn budget(
         &self,
         r: &CensusRelay,
@@ -1424,6 +1431,10 @@ impl<R: Resolve + Sync> Net<R> {
             return Err(Held::Paused);
         }
         let conns_full = status.as_deref().and_then(|s| s.conns_full);
+        let kept = match r.state {
+            RelayState::Dormant => kept,
+            _ => kept + self.for_live(),
+        };
         let host_spent = HOST_CONNS.room_at(host.conns_full, at, 0).is_err();
         if (host_spent && !self.table.is_own_host(&r.url))
             || RELAY_CONNS.room_at(conns_full, at, kept).is_err()

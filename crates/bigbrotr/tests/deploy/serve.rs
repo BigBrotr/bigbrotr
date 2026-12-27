@@ -29,6 +29,17 @@ pub(super) fn published(release: &Release, service: &str, port: &str) -> String 
     text(&out, "port").trim().to_owned()
 }
 
+/// `/v1/config` as serve answers it to the token of `init`.
+pub(super) fn shown(release: &Release) -> Value {
+    let tokens = fs::read_to_string(release.dir.join("secrets/serve_tokens")).unwrap();
+    let secret = tokens.split(' ').nth(1).unwrap();
+    let bearer = format!("authorization: Bearer {secret}");
+    let url = format!("http://{}/v1/config", published(release, "serve", "7070"));
+    let (status, body) = curl(&["-H", &bearer, &url]);
+    assert_eq!(status, "200", "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
 /// Property: serve is healthy after `docker compose up -d --wait` of a new installation; 7070 is its one published port,
 /// on 127.0.0.1 alone; there the login page answers, every other request needs a token, and the link of
 /// `bigbrotr open` is taken; `/metrics` answers on 9466 of the internal network and is no route of 7070, also with the
@@ -170,8 +181,8 @@ fn set_access(release: &Release, access: &str) {
     fs::write(path, toml).unwrap();
 }
 
-/// Property: serve runs its own file, which holds each key that the file sets; after an edit of a key of `[serve]`
-/// `status` names serve alone, after one of the census the census and serve, and after the one way
+/// Property: serve runs its own file, which holds the keys that it reads and no other; after an edit of a key of `[serve]`
+/// `status` names serve alone, after one of the canary the census too, and after the one way
 /// (docs/spec/config.md#reload) nobody; `/v1/config` gives for each role that runs the hash of its row. Sources of truth:
 /// the mount of `docker inspect`, the bytes of the file, the rows of PostgreSQL.
 fn serve_runs_its_own_file(release: &Release) {
@@ -216,7 +227,8 @@ fn serve_runs_its_own_file(release: &Release) {
     let whole = keys(&fs::read_to_string(&path).unwrap());
     // `private` is the default, and a file of a role holds no key at its default.
     let own = keys(&fs::read_to_string(file).unwrap());
-    assert_eq!(own["census"]["canary"], whole["census"]["canary"]);
+    assert!(whole["census"].get("canary").is_some(), "{whole}");
+    assert!(!own.contains_key("census"), "{own}");
     assert_eq!(own["collect"]["relays"], whole["collect"]["relays"]);
     assert_eq!(own["resources"]["memory"], whole["resources"]["memory"]);
     assert!(!own.contains_key("serve"), "{own}");
@@ -228,16 +240,7 @@ fn serve_runs_its_own_file(release: &Release) {
     let rows = rows.lines().map(|l| l.split_once(' ').unwrap());
     let rows: serde_json::Map<String, Value> = rows.map(|(r, h)| (r.into(), h.into())).collect();
     assert_eq!(rows.len(), 4, "{rows:?}");
-    let tokens = fs::read_to_string(release.dir.join("secrets/serve_tokens")).unwrap();
-    let bearer = format!(
-        "authorization: Bearer {}",
-        tokens.split(' ').nth(1).unwrap()
-    );
-    let url = format!("http://{}/v1/config", published(release, "serve", "7070"));
-    let (status, body) = curl(&["-H", &bearer, &url]);
-    assert_eq!(status, "200", "{body}");
-    let doc: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(doc["config_loaded"], Value::Object(rows));
+    assert_eq!(shown(release)["config_loaded"], Value::Object(rows));
 }
 
 #[test]

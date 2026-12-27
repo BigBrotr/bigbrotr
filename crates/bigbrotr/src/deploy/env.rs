@@ -60,6 +60,9 @@ const GID: &str = "BIGBROTR_GID";
 const LIMIT: &str = "BIGBROTR_MEM_";
 /// The hash of ClickHouse in its container (`clickhouse/applied.xml`).
 const APPLIED: &str = "BIGBROTR_APPLIED";
+/// The whole file for the pages of serve, in a folder of its own: serve is the service that the outside reaches, and the
+/// folder of the backup copies holds the operator's lines of `.env` too.
+const SHOWN: &str = "deploy/shown/bigbrotr.toml";
 /// The lines of the operator that put Caddy in front of serve (docs/spec/deploy.md#compose-override).
 const PROFILES: &str = "COMPOSE_PROFILES";
 const DOMAIN: &str = "BIGBROTR_DOMAIN";
@@ -921,6 +924,7 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
     let copies = COPIED.map(|name| format!("{COPIES}/{name}"));
     let copies = copies.into_iter().zip([input.toml.text.clone(), own_lines]);
     files.extend(copies.map(|(path, text)| private(path, text)));
+    files.push(private(SHOWN.into(), input.toml.text.clone()));
     files.extend(engine);
     files.extend([
         private(

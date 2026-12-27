@@ -1,4 +1,4 @@
-//! The configuration of the installation (docs/spec/web.md#config), for its operator: the keys that this serve loaded,
+//! The configuration of the installation (docs/spec/web.md#config), for its operator: the keys of the file as the last `config env` read it,
 //! what they became, what an anonymous reader can open, and how to change them. The page changes nothing.
 
 use std::fmt::Write;
@@ -34,11 +34,8 @@ pub(super) async fn config(
     p.done()?;
     let doc = app.installation.config().await?;
     let anonymous = Anonymous::new(&app, &doc, &routes);
-    let hash = app.installation.config_hash();
     let agent = app.installation.user_agent();
-    Ok(Html::of(&ConfigPage::new(
-        context, &doc, hash, agent, anonymous,
-    )))
+    Ok(Html::of(&ConfigPage::new(context, &doc, agent, anonymous)))
 }
 
 /// What a reader with no token can open, or could in `public` mode.
@@ -101,7 +98,6 @@ struct ConfigPage<'a> {
     page: Page,
     title: Html,
     doc: &'a ConfigDoc,
-    hash: &'a str,
     /// The hash of each role that says one.
     roles: Vec<(&'static str, String)>,
     anonymous: Anonymous,
@@ -113,7 +109,6 @@ impl<'a> ConfigPage<'a> {
     fn new(
         context: Context,
         doc: &'a ConfigDoc,
-        hash: &'a str,
         agent: &'a str,
         anonymous: Anonymous,
     ) -> ConfigPage<'a> {
@@ -143,7 +138,6 @@ impl<'a> ConfigPage<'a> {
             }
             .into(),
             doc,
-            hash: hash.get(..12).unwrap_or(hash),
             roles: roles(&doc.config_loaded),
             anonymous,
             values: values

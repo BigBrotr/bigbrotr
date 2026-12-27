@@ -352,8 +352,7 @@ fn table_of_the_spec() -> Vec<(String, BTreeSet<String>)> {
 /// Property: every field of the configuration type is set by a key of the table, and the table in the code equals the
 /// one of the specification: each key has the readers of its row, and each row names a key. A changed key changes the file of the services of its row and of no other; a comment, the order of the keys,
 /// another spelling of a value and a default that is written out change none. Source of truth: the fields of `Config`,
-/// which the pattern in `fields` names with no `..`, and the table of docs/spec/config.md#reload, read from the text,
-/// where every row also names serve and only the rows of `[serve]` say so.
+/// which the pattern in `fields` names with no `..`, and the table of docs/spec/config.md#reload, read from the text.
 #[test]
 fn role_files_follow_the_table() {
     let mut set_by_a_key = BTreeSet::new();
@@ -397,11 +396,8 @@ fn role_files_follow_the_table() {
         for ((service, name), (file, before)) in
             SERVICES.iter().zip(files(&config).iter().zip(&default))
         {
-            assert_eq!(
-                file != before,
-                *service == Service::Serve || key.readers.contains(service),
-                "{path}: {name}"
-            );
+            let reads = key.readers.contains(service);
+            assert_eq!(file != before, reads, "{path}: {name}");
         }
     }
     let one = "[collect]\nrelays = [\"wss://a.example.com\"]\nsince = \"1 year\"\n[resources]\nmemory = \"6GB\"\n";
@@ -446,11 +442,11 @@ fn role_starts_from_its_keys() {
                 .unwrap_or_else(|e| panic!("{name} from {from}: {e:?}"));
             let got = fields(&start.config);
             for (field, value) in &got {
-                let reads = service == Service::Serve || row(key_of[field]).1.contains(name);
+                let reads = row(key_of[field]).1.contains(name);
                 let want = fields(if reads { &whole } else { &default });
                 assert_eq!(*value, want[field], "{name} from {from}: {field}");
             }
-            let sized = matches!(service, Service::Collect | Service::Serve);
+            let sized = service == Service::Collect;
             assert_eq!(start.derived.is_some(), sized, "{name} from {from}");
             let shares = service != Service::Census;
             assert_eq!(start.keys.is_some(), shares, "{name} from {from}");
@@ -480,11 +476,10 @@ fn role_starts_from_its_keys() {
         let unknown = start(service, &format!("unknown-{name}"), &file("relay = 1\n"));
         assert_eq!(unknown.unwrap_err()[0].rule, "unknown-key", "{name}");
         let since = start(service, &format!("since-{name}"), &file("since = 5\n"));
-        let all = service == Service::Serve;
-        assert_eq!(since.is_ok(), !all && service != Service::Collect, "{name}");
+        assert_eq!(since.is_ok(), service != Service::Collect, "{name}");
         let canary = format!("{}[census]\ncanary = 5\n", file(""));
         let canary = start(service, &format!("canary-{name}"), &canary);
-        assert_eq!(canary.is_ok(), !all && service != Service::Census, "{name}");
+        assert_eq!(canary.is_ok(), service != Service::Census, "{name}");
         // The login of a URL is in no message, which a role logs.
         let login = "[collect]\nrelays = \"wss://user:hunter2@relay.example.com\"\n[resources]\nmemory = \"6GB\"\n";
         if let Err(errors) = start(service, &format!("login-{name}"), login) {
@@ -498,8 +493,8 @@ fn role_starts_from_its_keys() {
 
 /// Property: with no seed list, and with one that cannot be read, a role that takes something of it does not start, and
 /// its error names the list and the variable: collect, which sizes itself by its rates, and the census, whose candidates
-/// it holds. The others start with the shares of the file; serve has no plan of collect to show, and has it with the
-/// list. The seeds of the ranking are keys of the file and no part of that list: without it maintain and serve have them
+/// it holds. The others start with the shares of the file; what serve shows has no plan of collect, and has it with the
+/// list; a file that is refused for another reason is not shown. The seeds of the ranking are keys of the file and no part of that list: without it maintain and serve have them
 /// with their bound, 1/16 of `memory`, and a wrong one stops maintain. Source of truth: "What reads it" of
 /// docs/spec/census.md#seeds, and docs/spec/config.md#shares.
 #[test]
@@ -524,12 +519,17 @@ fn seed_list_stops_only_its_readers() {
             let keys = start.keys.unwrap();
             assert!(start.derived.is_none(), "{name}");
             if service == Service::Serve {
-                let doc = super::loaded(&start.config, &keys, None);
+                let doc = super::shown(&file, today(), seeds()).unwrap().loaded;
                 assert!(doc.collect.is_none());
                 assert_eq!(doc.memory.bytes("serve"), keys.split.serve);
             }
         }
     }
+    let shown = |file: &PathBuf| super::shown(file, today(), Some(Ok(fixture(3_000_000))));
+    assert!(shown(&file).unwrap().loaded.collect.is_some());
+    let wrong = write("shown-not", &toml(&[MEMORY, ("collect.since", "5")]));
+    let errors = shown(&wrong).err().unwrap();
+    assert_eq!(errors.len(), 1, "{errors:?}");
 
     let key = "\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"";
     let ranks = |name, seed: &str| {
@@ -548,7 +548,7 @@ fn seed_list_stops_only_its_readers() {
     }
 }
 
-/// Property: collect, maintain and `migrate` derive from their keys what the whole file gives, for each key at a value
+/// Property: collect, maintain, serve and `migrate` derive from their keys what the whole file gives, for each key at a value
 /// that is not its default and for a file with no relay or with every kind at `skip`: collect every value, the others
 /// those that they use, the shares and whether collect runs. The same from its own file. Source of truth: the values of the whole file.
 #[test]
@@ -580,7 +580,7 @@ fn role_derives_what_the_file_gives() {
         let memory = config.memory.unwrap();
         let all = super::Derived::of(&config, memory, today(), &seeds);
         runs.insert(all.collects);
-        for service in [Service::Collect, Service::Maintain, Service::Migrate] {
+        for (service, _) in SERVICES.into_iter().filter(|(s, _)| *s != Service::Census) {
             let own = role_file(&config, service);
             for text in [text, &own] {
                 let start = start(service, "derives-role", text).unwrap();
@@ -813,10 +813,10 @@ fn role_hash_inputs() {
     assert_eq!(moved(&joined, &apart), ["maintain"]);
 }
 
-/// Property (`query::config_document`): what serve loaded from a file that sets every key holds each key at the value of
+/// Property (`query::config_document`): what serve shows of a file that sets every key holds each key at the value of
 /// the file, and from a file with `memory` alone each other key at its default; the derived values are those of
 /// `Derived`; no byte of a secret file is in it, only its path. Source of truth: the lines of `SET`, with the values
-/// that the file rules write in another form given here by hand, and `Derived` of the same start.
+/// that the file rules write in another form given here by hand, and `Derived` of the same file.
 #[test]
 fn config_document() {
     let secret = "5ecc0de5ecc0de5ecc0de5ecc0de5ecc0de5ecc0de5ecc0de5ecc0de5ecc0de5";
@@ -826,9 +826,13 @@ fn config_document() {
     std::fs::write(folder.join("monitor_key"), secret).unwrap();
 
     let loaded = |text: &str| {
-        let start = start(Service::Serve, "config-document", text).unwrap();
-        let derived = start.derived.unwrap();
-        let doc = super::loaded(&start.config, &derived, Some(&derived));
+        let file = write("config-document", text);
+        let seeds = fixture(3_000_000);
+        let config = whole("config-document", text);
+        let derived = super::Derived::of(&config, config.memory.unwrap(), today(), &seeds);
+        let doc = super::shown(&file, today(), Some(Ok(seeds)))
+            .unwrap()
+            .loaded;
         (doc, derived)
     };
     let (doc, derived) = loaded(&text);
