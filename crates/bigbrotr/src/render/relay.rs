@@ -1,6 +1,6 @@
 //! The relay commands (docs/spec/cli.md#relay): `relay list` from `bigbrotr.relays/1`, `relay show` from
-//! `bigbrotr.relay/1`, and the pages of its sessions and checks. The lines of v0.4 and v0.5 (`collection`,
-//! `removals`, `nip11`, `ssl`, `dns · http`, the write check) come with the stages that fill their fields.
+//! `bigbrotr.relay/1` (its lines on what the relay keeps, asks and does are in `relay_facts`), and the pages of its
+//! sessions and checks.
 
 use std::fmt::Write;
 
@@ -22,6 +22,7 @@ use super::form::{
 };
 use super::inert::{inert, inert_field, inert_line};
 use super::mark::Mark;
+use super::relay_facts;
 use super::screen::{Screen, WIDTH, words, wrap};
 use super::status::relays::{SPENT, beyond};
 use super::status::{Next, duration, reads_nothing, runs};
@@ -415,6 +416,9 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
                 vec![format!("last history session {}", word(&h.last_status))],
             ],
         );
+    }
+    for (label, facts) in relay_facts::lines(style, doc) {
+        s.row(label, &facts);
     }
     s.row("checks", &latest(style, doc));
     let l = &doc.latency;

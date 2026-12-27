@@ -30,6 +30,7 @@ pub(crate) mod query;
 pub(crate) mod rank;
 pub(crate) mod reference;
 pub(crate) mod relay;
+pub(crate) mod relay_facts;
 pub(crate) mod screen;
 pub(crate) mod sql;
 pub(crate) mod stats;

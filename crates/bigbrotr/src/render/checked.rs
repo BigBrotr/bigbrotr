@@ -33,7 +33,10 @@ pub(crate) fn facts(style: &Style, c: &CheckItem) -> Vec<String> {
     });
     let mut facts = Vec::new();
     if c.status != CheckStatus::Ok {
-        let why = [c.reason.as_deref().map(reason), c.reason_text.clone()];
+        // the text of a check that is turned off names the key that does it
+        let token = c.reason.as_deref();
+        let token = token.filter(|r| *r != "disabled" || c.reason_text.is_none());
+        let why = [token.map(reason), c.reason_text.clone()];
         let why = why.into_iter().flatten().map(|t| inert_field(style, &t));
         let status = match c.status {
             CheckStatus::Skip => "not run",
@@ -65,7 +68,7 @@ pub(crate) fn facts(style: &Style, c: &CheckItem) -> Vec<String> {
 }
 
 /// The words of a reason of `checks`: those that a person cannot read as they are.
-fn reason(token: &str) -> String {
+pub(crate) fn reason(token: &str) -> String {
     match token {
         "disabled" => "turned off",
         "no-database" => "no address database is set",
@@ -77,17 +80,18 @@ fn reason(token: &str) -> String {
     .to_owned()
 }
 
+/// The address is that of a CDN: what it says of the relay is what its edge says.
+pub(crate) fn behind(style: &Style, cdn: &str) -> String {
+    format!("behind CDN {}", inert_field(style, cdn))
+}
+
 fn open(style: &Style, c: &CheckItem) -> Vec<String> {
     let mut facts = Vec::new();
     if let Some(ip) = &c.ip {
         let family = c.family.as_ref().map_or(String::new(), |f| format!(" {f}"));
         facts.push(inert_line(&format!("{ip}{family}")));
     }
-    facts.extend(
-        c.cdn
-            .as_ref()
-            .map(|c| format!("behind {}", inert_field(style, c))),
-    );
+    facts.extend(c.cdn.as_ref().map(|c| behind(style, c)));
     if let Some(p) = &c.phases_ms {
         let phases = [
             ("dns", p.dns),
@@ -117,32 +121,39 @@ fn nip11(style: &Style, c: &CheckItem) -> Vec<String> {
     if c.status != CheckStatus::Ok {
         return Vec::new();
     }
-    let mut facts = vec![software(style, c.software.as_deref(), c.version.as_deref())];
-    facts.push(match c.declared_nips.as_deref() {
+    let mut facts = vec![
+        software(style, c.software.as_deref(), c.version.as_deref()),
+        nips(style, c.declared_nips.as_deref()),
+    ];
+    facts.extend(limits(style, c.limitation.as_ref()));
+    facts.push(retention(style, c.retention.as_deref()));
+    facts.extend(errors(
+        style,
+        c.conformance_errors.as_deref().unwrap_or_default(),
+    ));
+    facts
+}
+
+/// `declares NIPs 1 11 42`.
+pub(crate) fn nips(style: &Style, nips: Option<&[u16]>) -> String {
+    match nips {
         None | Some([]) => "declares no NIP".to_owned(),
         Some(nips) if nips.len() > NAMED => {
-            format!(
-                "declares {} NIPs",
-                count(style, nips.len().try_into().unwrap_or(0))
-            )
+            let n = nips.len().try_into().unwrap_or(u64::MAX);
+            format!("declares {} NIPs", count(style, n))
         }
         Some(nips) => {
             let nips: Vec<String> = nips.iter().map(u16::to_string).collect();
             format!("declares NIPs {}", nips.join(" "))
         }
-    });
-    facts.extend(limits(style, c.limitation.as_ref()));
-    facts.push(retention(style, c.retention.as_deref()));
-    let errors = c.conformance_errors.as_deref().unwrap_or_default();
-    facts.extend((!errors.is_empty()).then(|| {
-        let shown: Vec<String> = errors
-            .iter()
-            .take(NAMED)
-            .map(|e| inert_field(style, e))
-            .collect();
-        format!("errors of NIP-11: {}", shown.join(", "))
-    }));
-    facts
+    }
+}
+
+/// What the document breaks of NIP-11.
+pub(crate) fn errors(style: &Style, errors: &[String]) -> Option<String> {
+    let shown = errors.iter().take(NAMED).map(|e| inert_field(style, e));
+    let shown: Vec<String> = shown.collect();
+    (!shown.is_empty()).then(|| format!("errors of NIP-11: {}", shown.join(", ")))
 }
 
 /// `strfry 1.0.4`: the last part of a software that is a URL, without its `.git`.
@@ -222,52 +233,77 @@ pub(crate) fn retention(style: &Style, retention: Option<&[RetentionEntry]>) -> 
 }
 
 fn http(style: &Style, c: &CheckItem) -> Vec<String> {
-    let server = |s: &String| match s.is_empty() {
+    answered(style, c.http_status, c.server.as_ref())
+}
+
+/// The status and the `Server` header of the answer that opened the socket.
+pub(crate) fn answered(style: &Style, status: Option<u16>, server: Option<&String>) -> Vec<String> {
+    let mut facts: Vec<String> = status.iter().map(|s| format!("http {s}")).collect();
+    facts.extend(server.map(|s| match s.is_empty() {
         true => "no Server header".to_owned(),
         false => format!("server {}", inert_field(style, s)),
-    };
-    let mut facts: Vec<String> = c.http_status.iter().map(|s| format!("http {s}")).collect();
-    facts.extend(c.server.as_ref().map(server));
+    }));
     facts
 }
 
 fn dns(style: &Style, c: &CheckItem) -> Vec<String> {
-    let records = |name: &str, of: &Option<Vec<String>>| {
-        let of = of.as_deref()?;
-        Some(match of.len() {
-            0 => format!("no {name}"),
-            1..=NAMED => {
-                let of: Vec<String> = of.iter().map(|a| inert_field(style, a)).collect();
-                format!("{name} {}", of.join(" "))
-            }
-            n => format!("{} {name}", count(style, n.try_into().unwrap_or(0))),
-        })
+    records(style, (c.a.as_ref(), c.aaaa.as_ref()))
+}
+
+/// The addresses of the host name, `no AAAA` for a kind with none.
+pub(crate) fn records(
+    style: &Style,
+    (a, aaaa): (Option<&Vec<String>>, Option<&Vec<String>>),
+) -> Vec<String> {
+    let of = |name: &str, of: &Vec<String>| match of.len() {
+        0 => format!("no {name}"),
+        1..=NAMED => {
+            let of: Vec<String> = of.iter().map(|a| inert_field(style, a)).collect();
+            format!("{name} {}", of.join(" "))
+        }
+        n => format!("{} {name}", count(style, n.try_into().unwrap_or(u64::MAX))),
     };
-    [records("A", &c.a), records("AAAA", &c.aaaa)]
-        .into_iter()
-        .flatten()
+    let both = [("A", a), ("AAAA", aaaa)].into_iter();
+    both.filter_map(|(name, records)| Some(of(name, records?)))
         .collect()
 }
 
 fn ssl(style: &Style, c: &CheckItem) -> Vec<String> {
+    certificate(style, (&c.verify, &c.issuer, c.not_after_ms), c.at_ms)
+}
+
+/// The verdict on the certificate, who gave it, and its end as seen at `at_ms`.
+pub(crate) fn certificate(
+    style: &Style,
+    (verify, issuer, not_after_ms): (&Option<String>, &Option<String>, Option<i64>),
+    at_ms: i64,
+) -> Vec<String> {
     let mut facts = Vec::new();
     facts.extend(
-        c.verify
+        verify
             .as_ref()
             .map(|v| format!("verify {}", inert_field(style, v))),
     );
-    facts.extend(c.issuer.as_ref().map(|i| inert_field(style, i)));
-    facts.extend(c.not_after_ms.map(|at| match at < c.at_ms {
-        true => format!("expired {}", day(at)),
-        false => format!("expires {}", day(at)),
+    facts.extend(issuer.as_ref().map(|i| inert_field(style, i)));
+    facts.extend(not_after_ms.map(|end| match end < at_ms {
+        true => format!("expired {}", day(end)),
+        false => format!("expires {}", day(end)),
     }));
     facts
 }
 
 fn net(style: &Style, c: &CheckItem) -> Vec<String> {
+    network(style, c.asn, (c.as_org.as_ref(), c.prefix.as_ref()))
+}
+
+/// The network of an address: `AS64500`, who runs it, its prefix.
+pub(crate) fn network(
+    style: &Style,
+    asn: Option<u32>,
+    (org, prefix): (Option<&String>, Option<&String>),
+) -> Vec<String> {
     let mut facts = Vec::new();
-    facts.extend(c.asn.map(|n| format!("AS{n}")));
-    facts.extend(c.as_org.as_ref().map(|o| inert_field(style, o)));
-    facts.extend(c.prefix.as_ref().map(|p| inert_field(style, p)));
+    facts.extend(asn.map(|n| format!("AS{n}")));
+    facts.extend(org.into_iter().chain(prefix).map(|t| inert_field(style, t)));
     facts
 }

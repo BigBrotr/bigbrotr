@@ -6,8 +6,8 @@
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, EventRelaysDoc, Health, Missing, MissingWord, RelayDoc, RelayState,
-    RelaysDoc, RoleState, SessionsDoc,
+    ChecksDoc, EventDoc, EventRelaysDoc, Health, Latest, Missing, MissingWord, RelayDoc,
+    RelayState, RelaysDoc, RoleState, SessionsDoc,
 };
 use bigbrotr_core::relay_state::{Failing, Words};
 use bigbrotr_store::lookup::Candidates;
@@ -139,6 +139,8 @@ fn relay_references() -> Vec<Reference> {
             &left_relay(RoleState::Late, 47),
             relay,
         ),
+        Reference::new("relay/show-cdn", show, &cdn_relay(), relay),
+        Reference::new("relay/show-unblocked", show, &unblocked_relay(), relay),
         Reference::new("relay/show-down", show, &down_relay(), relay),
         Reference::new(
             "relay/show-spent",
@@ -252,7 +254,33 @@ fn shown(relay: RelayDoc) -> RelayShown {
     }
 }
 
-/// The first hour of a relay: no check, no session and no row of collect.
+/// A relay behind a CDN that asks for a login in its answers alone, keeps no test event and serves direct messages.
+fn cdn_relay() -> RelayShown {
+    let mut relay: Value = golden("relay");
+    relay["latest"]["open"]["cdn"] = "cloudflare".into();
+    relay["latest"]["net"] = json!({ "at_ms": READ_AT, "status": "ok", "ip": "203.0.113.45", "asn": 13335,
+        "as_org": "Cloudflare", "prefix": "203.0.113.0/24", "edge": true });
+    relay["latest"]["ssl"] = json!({ "at_ms": READ_AT, "status": "fail", "reason": "tls", "verify": "expired",
+        "not_after_ms": 1_796_000_000_000_i64, "issuer": "Let's Encrypt" });
+    relay["latest"]["nip11"]["conformance_errors"] = json!(["cors", "type:supported_nips"]);
+    relay["latest"]["nip11"]["declared_nips"] = Value::Null;
+    relay["access"] = json!({ "asks": ["auth"], "stated": [], "seen": ["auth"] });
+    relay["writes"] =
+        json!({ "word": "gone", "age_s": 86_400, "reason": null, "at_ms": READ_AT - 60 * MINUTE });
+    relay["dm_without_auth"] = json!({ "last": "30d", "events": 12, "as_of": "2026-12-08" });
+    relay["missing"] = json!({});
+    shown(serde_json::from_value(relay).unwrap())
+}
+
+/// A relay that a user unblocked, before anything checked it again.
+fn unblocked_relay() -> RelayShown {
+    let mut relay: Value = golden("relay");
+    relay["health"] = "unknown".into();
+    relay["state_reason"] = "relay-unblock".into();
+    shown(serde_json::from_value(relay).unwrap())
+}
+
+/// The first hour of a relay: no check, no audit, no session and no row of collect.
 fn new_relay() -> RelayShown {
     let mut doc: RelayDoc = golden("relay");
     doc.health = Some(Health::Unknown);
@@ -266,13 +294,25 @@ fn new_relay() -> RelayShown {
     let r = &mut doc.received;
     (r.last_24h, r.total) = (0, 0);
     (r.announced.last_24h, r.announced.total) = (0, 0);
-    (doc.latest.open, doc.latest.read) = (None, None);
     doc.asked = None;
     let l = &mut doc.latency;
     (l.checks, l.open_p50_ms, l.read_p50_ms) = (0, None, None);
     let o = &mut doc.open_success;
     (o.ok, o.limited, o.refused, o.unknown, o.attempted) = (0, 0, 0, 0, 0);
     doc.collection = None;
+    doc.latest = Latest::default();
+    (doc.access, doc.writes, doc.keeps) = (None, None, None);
+    (doc.declared_by, doc.dm_without_auth, doc.reach) = (None, None, None);
+    doc.missing = Missing(
+        [
+            ("access", MissingWord::NotMeasured),
+            ("writes", MissingWord::NotTested),
+            ("keeps", MissingWord::NotAudited),
+            ("declared_by", MissingWord::NotYet),
+        ]
+        .map(|(path, word)| (path.to_owned(), word))
+        .into(),
+    );
     RelayShown {
         relay: doc,
         now: None,

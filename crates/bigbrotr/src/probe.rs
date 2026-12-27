@@ -139,8 +139,9 @@ pub(crate) struct ProbeDoc {
 pub(crate) struct CanaryDoc {
     /// The network of this host works. False: no failure of `checks` says anything of the relay.
     pub(crate) ok: bool,
-    /// The relays asked, and those that answered.
+    /// The relays asked.
     pub(crate) asked: u32,
+    /// Those of them that answered.
     pub(crate) answered: u32,
     /// DNS answered, or no name was asked for.
     pub(crate) dns: bool,

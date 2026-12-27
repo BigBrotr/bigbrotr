@@ -1,0 +1,332 @@
+//! The lines of `relay show` on what the relay keeps, asks and does with an event (docs/spec/cli.md#relay), each from its
+//! part of `bigbrotr.relay/1`. A value that is not there says why in the word of `missing`, never as a 0.
+
+use bigbrotr_core::doc::{
+    Asks, CheckStatus, DmWithoutAuth, Limitation, MissingWord, RelayDoc, Written,
+};
+
+use crate::cli::Style;
+use crate::render::checked;
+use crate::render::form::{count, counted, day, minute, percent, word};
+use crate::render::inert::{inert_field, inert_line};
+
+/// A label and the groups of its facts.
+type Line = (&'static str, Vec<Vec<String>>);
+
+/// The lines in their order: what was seen on it, what it keeps, what it asks, what it does, how it is set up.
+pub(crate) fn lines(style: &Style, doc: &RelayDoc) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    lines.extend(collection(style, doc));
+    lines.extend(removals(style, doc));
+    lines.push(("keeps", keeps(style, doc)));
+    lines.push(("access", access(doc)));
+    lines.push(("writes", vec![writes(style, doc)]));
+    lines.extend(declared_by(style, doc));
+    lines.extend(reach(style, doc));
+    lines.extend(setup(style, doc));
+    lines
+}
+
+/// The word of `missing` for the field `path`; none for a field that is there or that says nothing.
+fn missing(doc: &RelayDoc, path: &str) -> Option<MissingWord> {
+    let of = doc.missing.0.iter().find(|(p, _)| p == path);
+    of.map(|(_, word)| *word)
+}
+
+fn collection(style: &Style, doc: &RelayDoc) -> Option<Line> {
+    let c = doc.collection.as_ref()?;
+    let mut facts = Vec::new();
+    match (c.events_30d, missing(doc, "collection.events_30d")) {
+        (Some(n), _) => facts.push(format!(
+            "seen in 30 d {}",
+            counted(style, n, "event", "events")
+        )),
+        (None, Some(why)) => facts.push(format!("events in 30 d {}", why.label())),
+        (None, None) => {}
+    }
+    let mut beside = Vec::new();
+    if let Some(s) = &c.seen_on_no_other {
+        facts.push(format!(
+            "on no other relay in {}: {}",
+            s.month,
+            percent(s.share)
+        ));
+        beside.extend(s.relays_covered.map(|n| {
+            format!(
+                "beside {} that covered it",
+                counted(style, n, "relay", "relays")
+            )
+        }));
+        beside.extend((s.low_coverage == Some(true)).then(|| "low coverage".to_owned()));
+        let known = s.declared.yes + s.declared.no;
+        beside.extend(
+            share(s.declared.yes, known).map(|yes| format!("{yes} declared by the author")),
+        );
+    }
+    if let Some(a) = &c.arrived_first {
+        beside.push(format!(
+            "{} of its live events came here from it first in {}",
+            percent(a.share),
+            a.month
+        ));
+    }
+    (!facts.is_empty()).then(|| ("collection", vec![facts, beside]))
+}
+
+fn removals(style: &Style, doc: &RelayDoc) -> Option<Line> {
+    let collection = doc.collection.as_ref()?;
+    let Some(r) = &collection.removals else {
+        let why = missing(doc, "collection.removals")?;
+        return Some(("removals", vec![vec![why.label().to_owned()]]));
+    };
+    if r.audited == 0 {
+        let not = MissingWord::NotAudited.label();
+        return Some(("removals", vec![vec![format!("{}: {not}", r.month)]]));
+    }
+    let causes = [
+        ("superseded", r.superseded),
+        ("deleted", r.deleted),
+        ("expired", r.expired),
+        ("retention", r.retention),
+    ];
+    let mut told: Vec<String> = causes
+        .iter()
+        .map(|(name, n)| format!("{name} {}", count(style, *n)))
+        .collect();
+    told[0].insert_str(0, &format!("{}: ", r.month));
+    let share = r.unexplained_share.map(percent).unwrap_or_default();
+    let unexplained = format!(
+        "unexplained {} ({share} of {} audited)",
+        count(style, r.unexplained),
+        count(style, r.audited)
+    );
+    Some((
+        "removals",
+        vec![
+            told,
+            vec![unexplained, format!("back {}", count(style, r.back))],
+        ],
+    ))
+}
+
+/// What the audits measured beside what the document states.
+fn keeps(style: &Style, doc: &RelayDoc) -> Vec<Vec<String>> {
+    let Some(k) = &doc.keeps else {
+        let why = missing(doc, "keeps").unwrap_or(MissingWord::NotAudited);
+        return vec![vec![why.label().to_owned()]];
+    };
+    let mut measured = vec![k.measured_label()];
+    measured.extend(k.audited_ms.map(|at| format!("audited {}", day(at))));
+    vec![
+        measured,
+        vec![checked::retention(style, k.declared.as_deref())],
+    ]
+}
+
+fn access(doc: &RelayDoc) -> Vec<Vec<String>> {
+    let Some(a) = &doc.access else {
+        let why = missing(doc, "access").unwrap_or(MissingWord::NotMeasured);
+        return vec![vec![why.label().to_owned()]];
+    };
+    let named = |asks: &[Asks]| {
+        let asks: Vec<&str> = asks
+            .iter()
+            .map(|a| match a {
+                Asks::Auth => "a login",
+                Asks::Payment => "a payment",
+            })
+            .collect();
+        match asks.is_empty() {
+            true => "nothing".to_owned(),
+            false => asks.join(" and "),
+        }
+    };
+    let mut facts = vec![format!("asks for {}", named(&a.asks))];
+    // where the two sources agree the one sentence is enough
+    if a.stated != a.seen {
+        facts.push(match &a.stated {
+            Some(stated) => format!("its document states {}", named(stated)),
+            None => "no document states it".to_owned(),
+        });
+        facts.push(match &a.seen {
+            Some(seen) => format!("its answers asked for {}", named(seen)),
+            None => "no answer to read it from".to_owned(),
+        });
+    }
+    let mut groups = vec![facts];
+    groups.extend(doc.dm_without_auth.as_ref().map(|d| {
+        let label = DmWithoutAuth::LABEL;
+        vec![format!("{label}: {} in {}", d.events, d.last)]
+    }));
+    groups
+}
+
+fn writes(style: &Style, doc: &RelayDoc) -> Vec<String> {
+    let Some(w) = &doc.writes else {
+        let why = missing(doc, "writes").unwrap_or(MissingWord::NotTested);
+        return vec![why.label().to_owned()];
+    };
+    let mut facts = vec![w.label()];
+    let why = w
+        .reason
+        .filter(|_| matches!(w.word, Written::Refused | Written::NoAnswer));
+    facts.extend(why.map(|r| inert_field(style, &word(&r))));
+    facts.push(format!("{} UTC", minute(w.at_ms)));
+    facts
+}
+
+fn declared_by(style: &Style, doc: &RelayDoc) -> Option<Line> {
+    let Some(d) = &doc.declared_by else {
+        let why = missing(doc, "declared_by")?;
+        return Some(("declared", vec![vec![why.label().to_owned()]]));
+    };
+    let mut facts = vec![format!(
+        "by {} in their relay lists",
+        counted(style, d.authors, "author", "authors")
+    )];
+    facts.extend(
+        d.events_share
+            .map(|s| format!("{} of its events are theirs", percent(s))),
+    );
+    Some(("declared", vec![facts]))
+}
+
+fn reach(style: &Style, doc: &RelayDoc) -> Option<Line> {
+    let r = doc.reach.as_ref()?;
+    let place = format!(
+        "place {} of {} on {}",
+        count(style, r.place),
+        count(style, r.places),
+        inert_line(&word(&doc.network))
+    );
+    let days = r.measured_s / 86_400;
+    let facts = vec![
+        format!(
+            "reachable {} of the time measured",
+            percent(r.reachable_share)
+        ),
+        format!("{} measured", counted(style, days, "day", "days")),
+        place,
+    ];
+    Some(("reach", vec![facts]))
+}
+
+/// The lines of the last checks of its setup: `nip11`, `ssl`, `dns · http`, `net · geo`. No line for a check that never ran.
+fn setup(style: &Style, doc: &RelayDoc) -> Vec<Line> {
+    let l = &doc.latest;
+    let failed = |status: CheckStatus, reason: Option<&String>, text: Option<&String>| {
+        let why = [reason.map(|r| checked::reason(r)), text.cloned()];
+        let why: Vec<String> = why
+            .into_iter()
+            .flatten()
+            .map(|t| inert_field(style, &t))
+            .collect();
+        let is = if status == CheckStatus::Fail {
+            "failed"
+        } else {
+            "not known"
+        };
+        match why.is_empty() {
+            true => is.to_owned(),
+            false => format!("{is}: {}", why.join(": ")),
+        }
+    };
+    let mut lines: Vec<Line> = Vec::new();
+    if let Some(n) = &l.nip11 {
+        let at = format!("fetched {} UTC", minute(n.at_ms));
+        if n.status == CheckStatus::Ok {
+            let first = vec![
+                checked::software(style, n.software.as_deref(), n.version.as_deref()),
+                at,
+            ];
+            let mut nips = vec![checked::nips(style, n.declared_nips.as_deref())];
+            nips.extend(tested(&doc.tested_nips));
+            let limits = checked::limits(
+                style,
+                n.limitation
+                    .as_ref()
+                    .filter(|l| **l != Limitation::default()),
+            );
+            let errors = checked::errors(style, &n.conformance_errors);
+            lines.push((
+                "nip11",
+                vec![first, nips, limits, errors.into_iter().collect()],
+            ));
+        } else {
+            let why = failed(n.status, n.reason.as_ref(), n.reason_text.as_ref());
+            lines.push(("nip11", vec![vec![why, format!("{} UTC", minute(n.at_ms))]]));
+        }
+    }
+    if let Some(c) = &l.ssl {
+        let mut facts = Vec::new();
+        if c.status != CheckStatus::Ok {
+            facts.push(failed(c.status, c.reason.as_ref(), c.reason_text.as_ref()));
+        }
+        facts.extend(checked::certificate(
+            style,
+            (&c.verify, &c.issuer, c.not_after_ms),
+            c.at_ms,
+        ));
+        lines.push(("ssl", vec![facts]));
+    }
+    let mut dns_http = Vec::new();
+    if let Some(d) = &l.dns {
+        dns_http.extend(match d.status {
+            CheckStatus::Ok => checked::records(style, (Some(&d.a), Some(&d.aaaa))),
+            _ => vec![format!(
+                "dns {}",
+                failed(d.status, d.reason.as_ref(), d.reason_text.as_ref())
+            )],
+        });
+    }
+    dns_http.extend(
+        l.open
+            .as_ref()
+            .and_then(|o| o.cdn.as_ref())
+            .map(|c| checked::behind(style, c)),
+    );
+    if let Some(h) = &l.http {
+        dns_http.extend(match h.status {
+            CheckStatus::Ok => checked::answered(style, h.http_status, h.server.as_ref()),
+            _ => vec![format!(
+                "http {}",
+                failed(h.status, h.reason.as_ref(), h.reason_text.as_ref())
+            )],
+        });
+    }
+    if !dns_http.is_empty() {
+        lines.push(("dns · http", vec![dns_http]));
+    }
+    let mut place = Vec::new();
+    if let Some(n) = l.net.as_ref().filter(|n| n.status == CheckStatus::Ok) {
+        let edge = l.open.as_ref().is_some_and(|o| o.cdn.is_some());
+        let network = checked::network(style, n.asn, (n.as_org.as_ref(), None));
+        place.extend(
+            network
+                .into_iter()
+                .enumerate()
+                .map(|(i, fact)| match (i, edge) {
+                    (0, true) => format!("edge network {fact}"),
+                    _ => fact,
+                }),
+        );
+    }
+    if let Some(g) = l.geo.as_ref().filter(|g| g.status == CheckStatus::Ok) {
+        place.extend(g.country.as_ref().map(|c| inert_field(style, c)));
+    }
+    if !place.is_empty() {
+        lines.push(("net · geo", vec![place]));
+    }
+    lines
+}
+
+/// `tested 11 77`: the NIPs whose behaviour this installation saw.
+fn tested(nips: &[u16]) -> Option<String> {
+    let nips: Vec<String> = nips.iter().map(u16::to_string).collect();
+    (!nips.is_empty()).then(|| format!("tested {}", nips.join(" ")))
+}
+
+/// `part / whole` in per cent; none with no whole.
+fn share(part: u64, whole: u64) -> Option<String> {
+    (whole > 0).then(|| percent(crate::render::form::ratio(part, whole)))
+}
