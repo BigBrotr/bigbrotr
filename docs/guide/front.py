@@ -42,7 +42,8 @@ def head_of(name, text):
 
 
 class Post:
-    """One file docs/blog/YYYY-MM-DD-name.md: the post at /blog/name/, with the pictures of docs/blog/name/."""
+    """One file docs/blog/YYYY-MM-DD-name.md: the post at /blog/name/, and beside it the files of docs/blog/name/: its
+    pictures, scripts and results, copied as they are."""
 
     def __init__(self, file):
         m = POST.fullmatch(file.name)
@@ -59,7 +60,10 @@ class Post:
             fail("docs/blog/%s: unsafe markup %r: the site has no script, style or form of a page" % (file.name, m.group(0)))
         if not self.text.startswith("# "):
             fail("docs/blog/%s: the first line of a post is its title, `# title`" % file.name)
-        self.pictures = file.parent / self.name
+        self.files = file.parent / self.name
+        for f in sorted(self.files.rglob("*")):
+            if f.suffix.lower() in (".md", ".html", ".htm"):
+                fail("docs/blog/%s/%s: a file beside a post is no page" % (self.name, f.relative_to(self.files).as_posix()))
 
     def page(self):
         end = self.text.index("\n") + 1
@@ -225,8 +229,8 @@ def build(root, out, commit, work, mdbook_bin, url, demo, versions):
     (src / "SUMMARY.md").write_text("# Summary\n\n" + "".join("- [Page](%s)\n" % path for path in pages), encoding="utf-8")
     shutil.copytree(guide_dir / "pictures", src / "pictures")
     for p in found:
-        if p.pictures.is_dir():
-            shutil.copytree(p.pictures, src / "blog" / p.name, dirs_exist_ok=True)
+        if p.files.is_dir():
+            shutil.copytree(p.files, src / "blog" / p.name, dirs_exist_ok=True)
     guide.assets(src / "assets", root)
     shutil.copy2(root / "design/brand/png/social-card.png", src / "assets/share.png")
     guide.theme(guide_dir, work / "theme", "", "the Nostr network observatory", commit)

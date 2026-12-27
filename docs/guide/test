@@ -604,6 +604,10 @@ class Build(unittest.TestCase):
 class Front(unittest.TestCase):
     """The pages of no version (docs/guide/front.py, docs/spec/product.md#site): the landing page, the blog, the links."""
 
+    # What lies beside one post: a picture, a script whose text has the marks of a page, and results.
+    beside = {"seen.webp": b"a picture", "count.py": b'# <h1>no page</h1> [a](nowhere.html)\nprint("{{#include x}}")\n',
+              "results.csv": b"relay,cut\nwss://a.example,1\n"}
+
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="guide-front-"))
@@ -628,9 +632,11 @@ class Front(unittest.TestCase):
         cls.site = guide.build(cls.tmp / "today", cls.bin, [], MDBOOK, root=cls.repo)
         for n in (1, 2, 3):
             (blog / ("2998-0%d-01-older-%d.md" % (n, n))).write_text(
-                "# Older %d\n\n<!-- summary: What it says. -->\n\n%s\n" % (n, "![What we saw](seen.webp)" if n == 1 else "Text."))
+                "# Older %d\n\n<!-- summary: What it says. -->\n\n%s\n" % (
+                    n, "![What we saw](seen.webp) [how](count.py) [results](results.csv)" if n == 1 else "Text."))
         (blog / "older-1").mkdir()
-        (blog / "older-1/seen.webp").write_bytes(b"a picture")
+        for name, holds in cls.beside.items():
+            (blog / "older-1" / name).write_bytes(holds)
         cls.commit("older posts")
         demo = cls.tmp / "pages of the demo"
         demo.mkdir()
@@ -669,7 +675,14 @@ class Front(unittest.TestCase):
         for page, up, shown in (("index.html", "blog/", days[:3]), ("blog/index.html", "", days)):
             self.assertEqual(re.findall(r'<li><time>([\d-]+)</time><a href="%s([a-z0-9-]+)/index\.html">' % up,
                                         (self.moved / page).read_text()), shown)
-        self.assertEqual((self.moved / "blog/older-1/seen.webp").read_bytes(), b"a picture")
+
+    def test_the_files_beside_a_post_lie_beside_its_page_as_they_are(self):
+        folder = self.moved / "blog/older-1"
+        self.assertEqual({f.name: f.read_bytes() for f in folder.iterdir() if f.name != "index.html"}, self.beside)
+        page = (folder / "index.html").read_text()
+        self.assertRegex(page, r'<h1 id="older-1">.*Older 1</a></h1>')
+        self.assertLessEqual(set(self.beside), front.Links(page).links)
+        self.assertEqual(front.dead_links(self.moved, "https://bigbrotr.com/"), [])
 
     def test_the_blog_comes_with_its_first_post(self):
         # One file is all that the trees of these two sites differ in.
@@ -766,10 +779,13 @@ class Front(unittest.TestCase):
                               ({"2027-01-02-post.md": "# A post\n\nText.\n"}, "no `<!-- summary"),
                               ({"2027-01-02-post.md": "Text.\n\n" + good}, "the first line of a post"),
                               ({"2027-01-02-post.md": good + "<script>1</script>"}, "unsafe markup"),
-                              ({"2027-01-02-post.md": good, "2027-01-03-post.md": good}, "two posts have the name post")):
+                              ({"2027-01-02-post.md": good, "2027-01-03-post.md": good}, "two posts have the name post"),
+                              # Each of these would take the place of the page of the post.
+                              ({"2027-01-02-post.md": good, "post/index.md": good}, "post/index.md: a file beside a post is no page"),
+                              ({"2027-01-02-post.md": good, "post/index.html": "x"}, "post/index.html: a file beside a post is no page")):
             root = Path(tempfile.mkdtemp(dir=self.tmp))
-            (root / "docs/blog").mkdir(parents=True)
             for name, text in files.items():
+                (root / "docs/blog" / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / "docs/blog" / name).write_text(text)
             with self.subTest(reason), self.assertRaises(SystemExit) as e:
                 front.posts(root)
