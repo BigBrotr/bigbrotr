@@ -16,6 +16,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Serialize;
 use serde_json::Value;
 
+use crate::alerts::by_id;
 use crate::cli::{Command, ConfigCmd, Global, Out, StatusArgs, StatusPart, json_line};
 use crate::doc::ConfigCheckDoc;
 
@@ -259,6 +260,7 @@ fn is_word(text: &str) -> bool {
         "",
         "discovered",
         "all",
+        "action",
         "text",
         "none",
         "auto",
@@ -327,14 +329,15 @@ impl Strip {
         each_text(value, &|text| self.text(text))
     }
 
-    /// `text` with `relay <number>` for each relay URL, `(URL)` for every other one but the page of the software,
-    /// `(path)` or `(name)` for each name of the installation, and `(secret)` for each secret.
+    /// `text` with `relay <number>` for each relay URL and for each relay that an alert names, `(URL)` for every other URL
+    /// but the page of the software, `(path)` or `(name)` for each name of the installation, and `(secret)` for each secret.
     fn text(&self, text: &str) -> String {
         const SCHEME: &str = "://";
+        let text = by_id(text);
         // A URL can hold any of `,;()'`, so it ends only where no URL goes on, and gives back the end of a sentence.
         let ends = |c: char| c.is_whitespace() || c.is_control() || "\"`<>".contains(c);
         let mut out = String::with_capacity(text.len());
-        let mut rest = text;
+        let mut rest = text.as_str();
         while let Some(at) = rest.find(SCHEME) {
             let scheme = rest[..at]
                 .rfind(|c: char| !c.is_ascii_alphanumeric() && !"+-.".contains(c))
@@ -616,6 +619,10 @@ mod tests {
         for (text, expected) in [
             ("calm: credit up", "calm: credit up"),
             ("relay 7 down, relay 9 down", "relay 7 down, relay 9 down"),
+            (
+                "a.example.com (relay 7) down and 2 more",
+                "relay 7 down and 2 more",
+            ),
             ("(wss://a.example.com), then", "(relay 7), then"),
             (
                 "dial WSS://A.example.com:443/: refused",
