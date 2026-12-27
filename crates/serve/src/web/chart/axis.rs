@@ -100,6 +100,15 @@ impl Axis {
         }
     }
 
+    /// The word between a value and the short name of its period: "0.98 at 14:00", "7,900 on 9 Dec".
+    pub(super) fn joint(&self) -> &'static str {
+        match self {
+            Axis::Time { .. } => " at ",
+            Axis::Days { .. } => " on ",
+            Axis::TwoWeeks { .. } | Axis::Months { .. } | Axis::Buckets { .. } => " in ",
+        }
+    }
+
     /// The head of the first column of the numbers.
     pub(super) fn head(&self, period: &str) -> String {
         match self {

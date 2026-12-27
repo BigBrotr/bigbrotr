@@ -12,6 +12,9 @@
 {%- if let Some(answer) = answer %}
 {{ answer }}
 {%- endif %}
+{%- if let Some(failed) = failed %}
+{{ failed }}
+{%- endif %}
 {%- if let Some(months) = months %}
 <section class="block" id="months" aria-labelledby="h-months">
   <div class="head"><h2 id="h-months">By month</h2></div>
@@ -28,10 +31,10 @@
 {%- endif %}
 {%- if let Some(relays) = relays %}
 <section class="block" id="relays" aria-labelledby="h-relays">
-  <div class="head"><h2 id="h-relays">By relay and method</h2></div>
+  <div class="head"><h2 id="h-relays">By relay</h2></div>
   {{ choices }}
   {%- if *relays == 0 %}
-  <p class="say">No relay with this filter has a session over its history yet: {{ self.unknown("not asked") }}, not empty.</p>
+  <p class="say">{% if has_status %}No relay with this filter has a time with this status.{% if !has_method %} A time that the other method covered is not among them: choose a method to see what that one missed.{% endif %}{% else %}No relay with this filter has a session over its history yet: {{ self.unknown("not asked") }}, not empty.{% endif %}</p>
   {%- else %}
   {{ bands }}
   {%- endif %}

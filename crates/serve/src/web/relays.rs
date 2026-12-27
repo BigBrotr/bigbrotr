@@ -924,7 +924,7 @@ fn sql(asked: &Asked) -> Option<String> {
         }
     }
     Some(format!(
-        "SELECT url, network, state, state_reason\nFROM bb.relay\nWHERE {}\nORDER BY url",
+        "SELECT url, network, state, state_reason\n-- the census copies the states once a round: a later change is not here yet\nFROM bb.relay\nWHERE {}\nORDER BY url",
         conditions.join(" AND ")
     ))
 }

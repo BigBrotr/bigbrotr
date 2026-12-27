@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use super::super::marks::winners;
 use super::super::{Body, IN_ORDER, ITEM_BYTES, Item, Reads, join, one_of, prefix, standing_of};
-use super::{Arrival, At, Conditions, whole_groups};
+use super::{Arrival, At, Conditions, is_one, whole_groups};
 use crate::coverage::DAY_S;
 use crate::filter::Filter;
 use crate::live::{Position, ROWS};
@@ -100,7 +100,7 @@ fn run(rows: &[&Arrival], by: By) -> String {
 /// How many rows the next try has, after `e` ended the read of the bodies of the first `n`: a page that is over a limit of
 /// the engine is over it at each try, so the first half of them. `None`: with no fewer, or after any other error.
 fn fewer(rows: &[Arrival], n: usize, e: &ReadError) -> Option<usize> {
-    let half = whole_groups(rows, (n / 2).max(1));
+    let half = whole_groups(rows, (n / 2).max(1), is_one);
     (matches!(e, ReadError::QueryTooBroad { .. }) && half < n).then_some(half)
 }
 
@@ -169,7 +169,7 @@ impl Reads<'_> {
         if let Some(last) = bodies.last().filter(|last| last.found() > read) {
             let last = prefix(last.id());
             let last = rows.iter().position(|r| r.idp == last);
-            n = last.map_or(n, |last| whole_groups(&rows, last + 1));
+            n = last.map_or(n, |last| whole_groups(&rows, last + 1, is_one));
         }
         let at = if n == rows.len() && n < after.rows {
             // the last row, and no other one waits

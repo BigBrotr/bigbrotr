@@ -78,7 +78,7 @@ fn document(rows: &[Hour], last: Last, now: SystemTime) -> StatusHoursDoc {
             .map(|period| {
                 let own = rows.iter().filter(|row| of(row) == period);
                 let to = (period < newest).then(|| span.start(period + 1));
-                item(own, rows, span.start(period), to)
+                item(own, rows, to)
             })
             .collect(),
         links: match last {
@@ -89,27 +89,21 @@ fn document(rows: &[Hour], last: Last, now: SystemTime) -> StatusHoursDoc {
     }
 }
 
-/// The period that starts with the hour `from`: its `own` rows among `rows`. `to`: the first hour after it; `None` for
-/// the period of now.
+/// The period of the rows `own` among `rows`. `to`: the first hour after it; `None` for the period of now.
 fn item<'a>(
     own: impl Iterator<Item = &'a Hour> + Clone,
     rows: &[Hour],
-    from: i32,
     to: Option<i32>,
 ) -> StatusHour {
-    // the count of events goes up from the first start on, so two of its values give the events between them
-    let counted = |hour: i32| rows.iter().find(|row| hour_of(row.at) == hour)?.events;
     let last = own.clone().last();
-    let end = match to {
-        Some(to) => counted(to),
-        None => last
-            .filter(|row| hour_of(row.at) > from)
-            .and_then(|row| row.events),
-    };
+    // The count of events goes up from the first start on, so two of its values give the events between them. An end of the
+    // period with no row, as the start of the day on which the installation began, is the row of its own nearest to it.
+    let end = to.and_then(|to| rows.iter().find(|row| hour_of(row.at) == to));
+    let ends = own.clone().next().zip(end.or(last));
+    let ends = ends.filter(|(start, end)| start.at < end.at);
+    let events = ends.and_then(|(start, end)| end.events?.checked_sub(start.events?));
     StatusHour {
-        events: counted(from)
-            .zip(end)
-            .and_then(|(from, to)| to.checked_sub(from)),
+        events,
         delay_p95_ms: own.clone().filter_map(|row| row.delay_ms).max(),
         disk_free_bytes: own.clone().filter_map(|row| row.disk_free).min(),
         tables_bytes: last.map(|row| row.tables),
@@ -192,6 +186,26 @@ mod tests {
 
     fn hour(h: i32) -> u64 {
         u64::try_from(h).unwrap()
+    }
+
+    // Property: the day on which an installation began has the events from its first row on, and a day whose next midnight
+    // has no row those up to its last one. Source of truth: the rows here, counted by hand.
+    #[test]
+    fn the_first_day_has_its_events() {
+        let first = MIDNIGHT - 24;
+        let rows = [
+            // it began at 15:00
+            row(first + 15, 0),
+            row(first + 20, 90),
+            row(MIDNIGHT, 130),
+            row(MIDNIGHT + 20, 200),
+            // nothing ran at the next midnight
+            row(MIDNIGHT + 26, 210),
+            row(MIDNIGHT + 27, 215),
+        ];
+        let doc = document(&rows, Last::Month, at(MIDNIGHT + 27));
+        let events: Vec<Option<u64>> = doc.items.iter().map(|item| item.events).collect();
+        assert_eq!(events, [Some(130), Some(70), Some(5)]);
     }
 
     // Property: with no row there is one item, that of now, and it is null; the longest answer has 28 times two weeks, each

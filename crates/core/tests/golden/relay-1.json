@@ -287,7 +287,8 @@
         "day": "2026-11-12",
         "events": 1302118
       }
-    ]
+    ],
+    "complete_to": "2026-12-08"
   },
   "missing": {
     "writes": "not_tested"
