@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::every_key_required;
+use super::{Links, every_key_required};
 
 format_word!(StatusHoursFormat, "bigbrotr.status.hours/1");
 
@@ -35,6 +35,7 @@ pub struct StatusHoursDoc {
     /// One item for each period up to that of now, the oldest first. A period in which maintain wrote no row has null in
     /// every field: it was down, or ClickHouse was.
     pub items: Vec<StatusHour>,
+    pub links: Links,
 }
 
 /// One period.

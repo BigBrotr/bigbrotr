@@ -144,6 +144,11 @@
       "description": "Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A stage with no sample is null.",
       "$ref": "#/$defs/Lag"
     },
+    "links": {
+      "title": "Links",
+      "description": "The paths of a document.",
+      "$ref": "#/$defs/Links"
+    },
     "memory": {
       "title": "Memory",
       "description": "The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.",
@@ -301,7 +306,8 @@
     "alerts_ended",
     "warnings",
     "pending",
-    "wrong_values"
+    "wrong_values",
+    "links"
   ],
   "$defs": {
     "AccessMode": {
@@ -1250,6 +1256,23 @@
         "chain_s",
         "derived_s",
         "live_p95_s"
+      ]
+    },
+    "Links": {
+      "description": "The paths of a document.",
+      "type": "object",
+      "properties": {
+        "self": {
+          "title": "This document",
+          "description": "The path that asks for this document again. Null where no path does: the filter came in a body or makes a path over 8 KiB, or the document names a relay whose path you may not see.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "self"
       ]
     },
     "MaintainStatus": {

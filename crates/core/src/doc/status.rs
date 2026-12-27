@@ -9,7 +9,7 @@
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
-use super::{Missing, MissingWord, RankSurface, SearchSurface};
+use super::{Links, Missing, MissingWord, RankSurface, SearchSurface};
 use crate::policy::KindRuns;
 
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
@@ -99,6 +99,7 @@ pub struct StatusDoc {
     /// The values of the row of collect that no collect gives, each named with what is wrong: the document holds the
     /// nearest value that is possible. `[]`: none; null without a row of collect.
     pub wrong_values: Option<Vec<String>>,
+    pub links: Links,
 }
 
 format_word!(StatusFormat, "bigbrotr.status/1");

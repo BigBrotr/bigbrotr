@@ -467,7 +467,8 @@ $ bigbrotr status --json
                           "last_proven_ms": 1809589200000, "unproven": 0 } },
   "notify": { "on": true, "last_sent_ms": null, "last_error": null },
   "heartbeat": { "on": false, "last_sent_ms": null, "last_error": null },
-  "alerts": [], "alerts_ended": [], "warnings": [], "pending": [], "wrong_values": [] }
+  "alerts": [], "alerts_ended": [], "warnings": [], "pending": [], "wrong_values": [],
+  "links": { "self": "/v1/status" } }
 ```
 
 Release: v0.2 (collect lines, `status collect`, `status history`, `status disk`), v0.3 (the first screen: verdict, `setup`, every role, `seen`, `history`, `traffic`, disk, backup, alerts with those that ended, notify; `status relays`, `status census`, `status backup`), v0.6 (serve line)
@@ -1332,7 +1333,7 @@ Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`c
 <a id="errors"></a>
 ## Errors under stress
 
-A problem that carries a wait prints it from `retry_after_s`: `retry in 41 s` (v0.6, [api.md#errors](api.md#errors)).
+A problem that carries a wait prints it from `retry_after_s`, before the ways forward: `retry in 41 s` (v0.6, [api.md#errors](api.md#errors)).
 
 A command that reads the engines and has no address of them runs in no installation: it exits 2 with `this command needs a running installation` and the command to give there, `./bigbrotr status` in the install folder (test `status::no_engine_address_text`).
 

@@ -258,5 +258,8 @@
       "fires_ms": 1815126180000
     }
   ],
-  "wrong_values": []
+  "wrong_values": [],
+  "links": {
+    "self": "/v1/status"
+  }
 }

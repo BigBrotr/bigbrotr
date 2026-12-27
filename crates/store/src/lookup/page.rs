@@ -6,17 +6,17 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::doc::{
-    Cost, EventBody, EventRelay, EventRelaysDoc, EventRelaysFormat, Missing, MissingWord,
-    NamesRelays, Presence, PresenceCounts, PresenceWord, Proof, ProofSession, Provenance,
-    RelaySighting, RetentionProof, Transition, UnknownByReason, UnknownReason,
+    Cost, EventBody, EventRelay, EventRelaysDoc, EventRelaysFormat, Link, Links, Missing,
+    MissingWord, NamesRelays, Presence, PresenceCounts, PresenceWord, Proof, ProofSession,
+    Provenance, RelaySighting, RetentionProof, Transition, UnknownByReason, UnknownReason,
 };
-use bigbrotr_core::time::Time;
+use bigbrotr_core::time::{End, Time};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Access, Method};
 use serde::Deserialize;
 
 use super::cursor::{self, Place, RelayPlace};
-use super::{Head, LookupError, Reads, lists};
+use super::{Head, LookupError, Reads, event, lists};
 use crate::migrations::view;
 use crate::{Error, ch_error};
 
@@ -58,16 +58,31 @@ pub(super) fn place(
     now_ms: i64,
 ) -> Result<Place<Key, 1>, LookupError> {
     let (name, asked) = match filter {
-        EventRelayFilter::Words(words) => {
-            let words: BTreeSet<PresenceWord> = words.iter().copied().collect();
-            let words: Vec<&str> = words.into_iter().map(PresenceWord::as_str).collect();
-            ("presence", words.into())
-        }
+        EventRelayFilter::Words(words) => ("presence", each_once(words).into()),
         // One item has no next page, so no page gives a cursor of this filter.
         EventRelayFilter::Relay(url) => ("relay", url.as_str().into()),
     };
     let fields = cursor::Fields::from([("id", id.into()), (name, asked)]);
     Place::of(fields, [("at_ms", at)], cursor, now_ms)
+}
+
+/// The path of the relays of the event `id` that `filter` names, at the instant `at`.
+pub(super) fn link(id: &str, filter: &EventRelayFilter, at: Option<Time>) -> Link {
+    let mut link = Link::to(format!("{}/relays", event::path(id)));
+    if let Some(at) = at {
+        link = link.with("at", &at.written(End::First));
+    }
+    match filter {
+        EventRelayFilter::Relay(url) => link.with("relay", url.as_str()),
+        words if *words == EventRelayFilter::default() => link,
+        EventRelayFilter::Words(words) => link.with("presence", &each_once(words).join(",")),
+    }
+}
+
+/// `words` in their one order.
+fn each_once(words: &[PresenceWord]) -> Vec<&'static str> {
+    let words: BTreeSet<PresenceWord> = words.iter().copied().collect();
+    words.into_iter().map(PresenceWord::as_str).collect()
 }
 
 /// One row of `bb.sightings_of`: a canonical relay, method, access and import run (`None`: this installation).
@@ -392,6 +407,7 @@ pub(super) async fn relays(
         plan: super::Plan::IdIndex.as_str().to_owned(),
         cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
+        links: Links::default(),
     };
     let of = (&*event.id, event.kind, &*event.pubkey, event.created_at);
     let answers = answers(reads, of, at_ms).await?;
