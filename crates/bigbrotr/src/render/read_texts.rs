@@ -8,6 +8,7 @@ use bigbrotr_core::doc::{
     SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
+use bigbrotr_query::ReadError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -393,13 +394,21 @@ pub(crate) fn references() -> Vec<Reference> {
         in_s: 40_800,
         meanwhile: "bigbrotr query '{}' --count --by kind".into(),
     };
+    let no_rank = ReadError::RankUnavailable {
+        last: None,
+        over: None,
+        first: Some(count.clone()),
+    };
+    let no_rank = no_rank.problem().detail;
     let index: StatsIndexDoc = golden("stats");
     let none: StatsIndexDoc = changed("stats", |doc| {
+        let mut missing = json!({});
         for item in doc["items"].as_array_mut().unwrap() {
             (item["available"], item["now"]) = (false.into(), Value::Null);
             item["complete_to"] = Value::Null;
-            doc["missing"][item["question"].as_str().unwrap()] = "not_yet".into();
+            missing[item["question"].as_str().unwrap()] = "not_yet".into();
         }
+        doc["missing"] = missing;
         doc["first_count"] = json!(count);
     });
     let uncovered: CoverageDoc = changed("coverage", |doc| {
@@ -437,11 +446,11 @@ pub(crate) fn references() -> Vec<Reference> {
     });
     let ranked: StatsEventsDoc = changed("stats.events", |doc| {
         doc["items"] = [
-            ("notes", 30_118_204_u64),
-            ("reactions", 14_004_118),
-            ("private", 8_204_377),
-            ("lists", 1_204_004),
-            ("zaps", 310_022),
+            ("note", 30_118_204_u64),
+            ("reaction", 14_004_118),
+            ("message", 8_204_377),
+            ("list", 1_204_004),
+            ("payment", 310_022),
         ]
         .into_iter()
         .map(|(family, events)| {
@@ -647,12 +656,14 @@ pub(crate) fn references() -> Vec<Reference> {
         ),
         Reference::new("stats/first", "bigbrotr stats", &first, stats::index),
         Reference::new("stats/first-day", "bigbrotr stats", &none, stats::index),
-        Reference::new(
+        Reference::fixed(
             "stats/question-first-day",
             "bigbrotr stats events",
-            &count,
-            stats::first_day,
+            move |style| stats::first_day(&count, style),
         ),
+        Reference::fixed("rank/first-day", "bigbrotr rank", move |_| {
+            rank::first_day(&no_rank)
+        }),
         Reference::new(
             "stats/events-recent",
             "bigbrotr stats events --period month --by all",
@@ -1227,14 +1238,14 @@ fn headlines_in_words() {
     );
     assert_eq!(
         of("replication "),
-        "replication How many notes are on one relay only? 46.6 % -3.0 %"
+        "replication What share is on one relay only? 46.6 % -3.0 %"
     );
     assert_eq!(of("authors "), "authors How many keys published?");
     assert!(text.starts_with("                "), "{text}");
     assert_eq!(text.lines().next().unwrap().trim(), "NOVEMBER 2026  CHANGE");
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let changed = words.matches("so the change can be that of the collector");
-    assert_eq!(changed.count(), 1, "{text}");
+    let other = words.matches("so the change can be that of the collector");
+    assert_eq!(other.count(), 1, "{text}");
     let detail = stats::index(&index, &DETAIL);
     let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
     for item in &index.items {
@@ -1247,8 +1258,8 @@ fn headlines_in_words() {
             .skip_while(|l| !l.starts_with("missing"))
             .collect::<Vec<_>>(),
         [
-            "missing    authors.now: not yet: after the next closed day",
-            "           delay: not recorded",
+            "missing    delay: not recorded",
+            "           the number of authors: not yet: after the next closed day",
             "complete   to 2026-12-09",
             "more       bigbrotr stats <question>"
         ]
@@ -1256,8 +1267,8 @@ fn headlines_in_words() {
     assert_eq!(
         stats::no_answer(&index),
         [
-            "missing\tauthors.now: not yet: after the next closed day",
-            "missing\tdelay: not recorded"
+            "missing\tdelay: not recorded",
+            "missing\tthe number of authors: not yet: after the next closed day"
         ]
     );
     let piped = stats::index(&index, &PIPE);
@@ -1400,7 +1411,7 @@ fn words_of_what_is_missing() {
     });
     let text = page(&doc, &TTY);
     for line in [
-        "\n—  no rows\n",
+        "—  no rows\n",
         "\nmissing    marked, targets: not kept per insert day\n",
         "rebuilding since 2026-12-09 10:42:17 UTC; numbers as of 2026-12-08\n",
     ] {

@@ -390,8 +390,8 @@ async fn summary_pages() {
     let november = ranged(Range::month(202_611));
     let doc = summary_of(&q, &november).await;
     assert_eq!(keys(&doc), want[5..]);
-    let of = json!({"since": "2026-11", "until": "2026-11", "wider": null});
-    assert_eq!(doc["range"], of);
+    let range = json!({"since": "2026-11", "until": "2026-11", "wider": null});
+    assert_eq!(doc["range"], range);
     let since = ranged(Range {
         since: Since::At(When::Day(D)),
         until: None,

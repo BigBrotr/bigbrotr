@@ -1040,7 +1040,6 @@ pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
     let mut s = String::new();
     if let Some(first) = &doc.first_count {
         s.push_str(&first_day(first, style));
-        s.push('\n');
     }
     let numbers: Vec<(&IndexItem, &Now)> = doc
         .items
@@ -1081,16 +1080,25 @@ pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
     let lists: Vec<Vec<String>> = lists
         .map(|i| name(i).into_iter().chain(more(i)).collect())
         .collect();
-    if !rows.is_empty() && !lists.is_empty() {
-        s.push('\n');
-    }
-    table(&mut s, style, &PLAIN, &lists, &mut Listing::default());
+    let mut below = String::new();
+    let columns = Columns {
+        header: &["", ""],
+        ..PLAIN
+    };
+    table(&mut below, style, &columns, &lists, &mut Listing::default());
+    // the line of a header with no word parts the two
+    let below = if s.is_empty() {
+        below.trim_start()
+    } else {
+        &below
+    };
+    s.push_str(below);
     if style.quiet {
         return s;
     }
     let mut facts = Vec::new();
     if doc.first_count.is_none() {
-        facts.extend(missing(&doc.missing));
+        facts.extend(unanswered(doc));
         facts.extend(some("complete", complete_to(&doc.items)));
     }
     facts.push(("more".into(), vec!["bigbrotr stats <question>".into()]));
@@ -1099,6 +1107,19 @@ pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
     rest(&mut screen, &facts);
     s.push_str(&screen.end());
     s
+}
+
+/// The questions with no answer, then those with no number, each with its reason.
+fn unanswered(doc: &StatsIndexDoc) -> Vec<Fact> {
+    const NUMBER: &str = ".now";
+    let all = doc.missing.0.iter().cloned();
+    let (numbers, questions) = all.partition(|(path, _)| path.ends_with(NUMBER));
+    let of = |text: String| format!("the number of {}", text.replace(NUMBER, ""));
+    let numbers = missing(&Missing(numbers)).into_iter();
+    let numbers = numbers.map(|(label, facts)| (label, facts.into_iter().map(of).collect()));
+    let mut facts = missing(&Missing(questions));
+    facts.extend(numbers);
+    facts
 }
 
 /// The width of the longest name of a question, so that both parts of the screen have one column of names.
@@ -1197,7 +1218,7 @@ pub(crate) fn sentence(clause: &str) -> String {
 
 /// The lines of a pipe for stderr: the questions with no answer and the numbers that are not there, each with its reason.
 pub(crate) fn no_answer(doc: &StatsIndexDoc) -> Vec<String> {
-    let facts = missing(&doc.missing).into_iter();
+    let facts = unanswered(doc).into_iter();
     let line = |(label, facts): Fact| format!("{label}\t{}", facts.join("\t"));
     facts.map(line).collect()
 }

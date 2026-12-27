@@ -51,8 +51,9 @@ later.
 
 ## Anything else
 
-`./bigbrotr stats` lists the statistics, and `./bigbrotr stats relay-reach` asks one of them. The first numbers come when a
-whole day has ended.
+`./bigbrotr stats` lists the statistics, each with its newest number, and `./bigbrotr stats events` asks one of them: the
+last 30 days, or the last 12 months of a question by month. `--since all` gives everything, `-v` says what a number counts,
+and `--cite` how to cite it. The first numbers come when a whole day has ended; until then each command says the hour.
 
 The read-only user of ClickHouse answers any question in SQL:
 

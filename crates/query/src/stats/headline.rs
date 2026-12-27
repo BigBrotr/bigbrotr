@@ -144,7 +144,8 @@ pub async fn summary(
             citation: cite(
                 cut,
                 Question::Summary,
-                &filter.with(range),
+                // the insert day gives it again, and a start leaves out the totals
+                &filter,
                 None,
                 Denominator::None,
             ),

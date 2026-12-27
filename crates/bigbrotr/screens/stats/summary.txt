@@ -1,7 +1,4 @@
 $ bigbrotr stats summary --name events_total,events_month,one_relay_share
-The headline numbers as this installation showed them: for each period the first
-and the last value that its log holds, each with the insert day of its cut.
-
 HEADLINE         PERIOD FROM  LAST SHOWN   ON          CHANGE
 events_total     —            684,120,977  2026-12-09       —
   first shown as 598,204,311 on 2026-10-31
@@ -17,11 +14,7 @@ one_relay_share  2026-11-01        46.6 %  2026-12-09  -3.0 %
 revised    events_month from 2026-10-01: 51,640,022 on 2026-12-02, 52,187,430 on
            2026-12-09
 unknown    relays_gone: not shown, another build wrote it
-complete   to insert day 2026-12-09
-cite
-observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
-bigbrotr 0.4.0 · summary events_total, events_month, one_relay_share ·
-as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c ·
-schema 8 · denominator none ·
-bigbrotr stats summary --name events_total,events_month,one_relay_share --as-of
-2026-12-09
+period     the last 12 months · 2026-01 to 2026-12
+complete   to 2026-12-09
+all        bigbrotr stats summary --name
+           events_total,events_month,one_relay_share --since all
