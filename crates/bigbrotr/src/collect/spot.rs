@@ -43,7 +43,7 @@ pub(super) struct AskedKinds {
 }
 
 impl AskedKinds {
-    fn claimed(&self, kind: Kind) -> bool {
+    pub(super) fn claimed(&self, kind: Kind) -> bool {
         self.asked.as_ref().is_none_or(|k| k.contains(&kind.0))
             && !self
                 .skipped

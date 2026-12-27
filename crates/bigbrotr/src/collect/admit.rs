@@ -1528,7 +1528,8 @@ impl Stage {
                 if o.method == Method::Neg {
                     let mut claims = Claims::new(seed, open.asked.kinds.clone());
                     if let Some(hub) = self.hub.as_ref().filter(|_| open.asked.audit) {
-                        claims.audited = Some(Audited::new(hub.account().charge(Lists::Neg)));
+                        let charge = hub.account().charge(Lists::Neg);
+                        claims.audited = Some(Audited::new(charge, open.asked.kinds.clone()));
                     }
                     open.claims = Some(claims);
                 }
@@ -1979,10 +1980,18 @@ impl Stage {
                 p.gone.extend(gone.map(|r| (r.created_at, r.id)));
             });
         }
+        let is_unchecked =
+            |r: &SampleRow| (r.claim, r.outcome) == (Claim::Known, SampleOutcome::NotCheckable);
+        let is_unchecked = rows.iter().any(is_unchecked);
         open.samples.extend(rows);
         let mut results = sampled.results(came);
         let mut judged = Judged::Passed;
         if let Some(claims) = open.claims.as_mut() {
+            // No answer about the have ids: nothing tells a lost one from one that the relay hides, so the audit proves
+            // none gone (docs/spec/collect.md#spot-checks, "Not checkable").
+            if is_unchecked {
+                claims.audited = None;
+            }
             let failed = results.iter().any(|(_, r)| *r == SpotResult::Failed);
             match claims.answered_needs(&sampled, came, reply.is_some() && !failed) {
                 spot::Asked::More(ids) => judged = Judged::Ask(ids),

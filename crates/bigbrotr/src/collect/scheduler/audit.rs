@@ -103,6 +103,12 @@ impl Audits {
                 at = month.t_to;
             }
         }
+        // History compares the set itself on its way down a month, so before its bottom an audit would ask each part
+        // again as soon as history covered it.
+        let is_whole = |start: u64| {
+            let bottom = start.max(since);
+            !history || relay.covered.iter().any(|w| w.contains(bottom))
+        };
         let mut next: Option<((u64, Reverse<u64>), Window)> = None;
         for (start, part) in parts {
             let m = self.months.entry(start).or_default();
@@ -112,7 +118,7 @@ impl Audits {
                         m.due = at.saturating_add(period(plan::month(start), now));
                     }
                 }
-                Some(part) if m.due <= now && !is_removed(start) => {
+                Some(part) if m.due <= now && !is_removed(start) && is_whole(start) => {
                     let place = (m.due, Reverse(start));
                     if next.is_none_or(|(first, _)| place < first) {
                         next = Some((place, part));
@@ -281,5 +287,12 @@ mod tests {
         fresh.ended(plan::month(october), (NOW, NOW + 500), End::Nothing);
         let at = |a: &mut Audits, now| a.due(&relay, 0, |_| false, true, now).is_some();
         assert!(!at(&mut fresh, NOW + 1_000) && at(&mut fresh, NOW + 1_001));
+        // A month that history is still on its way down waits; with no history left it is asked as it is.
+        let on_its_way = self::relay(vec![window(december + DAY_S, NOW)]);
+        let of = |history| Audits::default().due(&on_its_way, 0, |_| false, history, NOW);
+        assert_eq!(of(true), None);
+        assert_eq!(of(false).map(|w| w.t_from), Some(december + DAY_S));
+        let since = Audits::default().due(&on_its_way, december + DAY_S, |_| false, true, NOW);
+        assert_eq!(since.map(|w| w.t_from), Some(december + DAY_S));
     }
 }

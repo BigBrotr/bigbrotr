@@ -11,6 +11,7 @@ use bigbrotr_store::writer::{Retention, SessionRow, Transition};
 use bigbrotr_store::{Error, Store};
 
 use super::memory::Charge;
+use super::spot::AskedKinds;
 
 /// An id of a have list: `created_at` and the id.
 const HAVE_ID: u64 = 40;
@@ -27,14 +28,17 @@ pub(super) struct Audited {
     /// The oldest `created_at` that the relay holds in the window, of the ids that both sides have and of its need ids
     /// whose body is here.
     pub(super) oldest: Option<u64>,
+    /// The kinds that it makes claims about.
+    pub(super) kinds: AskedKinds,
     /// What `have` takes in RAM.
     charge: Charge,
 }
 
 impl Audited {
-    pub(super) fn new(charge: Charge) -> Audited {
+    pub(super) fn new(charge: Charge, kinds: AskedKinds) -> Audited {
         Audited {
             charge,
+            kinds,
             ..Audited::default()
         }
     }
@@ -116,6 +120,7 @@ pub(super) async fn gone(
     window: Window,
     have: &[(u64, EventId)],
     oldest: Option<u64>,
+    kinds: &AskedKinds,
 ) -> Result<Proved, Error> {
     let t_min = oldest.unwrap_or(window.t_to).min(window.t_to);
     let mut proved = Proved::default();
@@ -123,7 +128,7 @@ pub(super) async fn gone(
     for ids in have.chunks(STEP) {
         let (mut versions, mut gone) = (Vec::new(), Vec::new());
         for (created_at, id, kind) in store.given_by(relay, ids, i64::MAX).await? {
-            if kind.is_restricted() {
+            if kind.is_restricted() || !kinds.claimed(kind) {
                 continue;
             }
             let below = created_at < t_min;

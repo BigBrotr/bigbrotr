@@ -468,3 +468,72 @@ async fn an_audit_goes_before_the_backlog() {
         .unwrap();
     assert_eq!(order[..2], [(true, DEC_1), (false, NOV_1)], "{order:?}");
 }
+
+// Property: an audit whose check of the have ids got no answer about them (`CLOSED auth-required:`) writes no `gone` row
+// and no horizon, and has `compared` 0: the relay hides one id that it holds and lost another one, and nothing tells the
+// two apart. Hostile: the relay. Oracles: the events that it holds; docs/spec/collect.md#audit, #spot-checks ("Not
+// checkable").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unchecked_have_list_proves_nothing() {
+    let db = TempDb::new().await;
+    let at = |i: u64| DEC_1 + DAY_S + 60 * i;
+    let holds: Vec<Event> = (0..12).map(|i| shown_at(at(i))).collect();
+    let (hides, first) = (hidden_at(at(21)), hidden_at(at(0) - 600));
+    let corpus = holds.iter().chain([&hides, &first]).cloned().collect();
+    let hide = Hostile::HideFromSet { broad_req: false };
+    let net = replay(corpus, vec![hide], ReplayClass::Nip77(Nip77::default())).await;
+    let port = front(net.addr(0), move |text| {
+        if by_id(text) {
+            closed(text, "auth-required: sign in to read by id")
+        } else {
+            Up::Pass(text.to_owned())
+        }
+    })
+    .await;
+    let relays = vec![fronted(&db, port, Class::Nip77).await];
+    let r = relays[0].0;
+    let known: Vec<(&Event, RelayId)> = (holds.iter().chain([&hides, &first]))
+        .map(|e| (e, r))
+        .collect();
+    given(&db, &known).await;
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    role.stop().await;
+    let audits = audits(&db, r).await;
+    let gone = transitions(&db, r, "gone").await;
+    assert_eq!((gone, horizons(&db, r).await), (vec![], vec![]));
+    assert!(audits.iter().all(|a| a.compared == 0), "{audits:?}");
+}
+
+// Property: an id of a kind that history does not ask, here an ephemeral one that live gave, gets no `gone` row and makes
+// no horizon. Oracles: docs/spec/data.md#silence, the line of the kind; docs/spec/config.md#kinds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_kind_not_asked_is_not_gone() {
+    let db = TempDb::new().await;
+    let at = |i: u64| DEC_1 + DAY_S + 60 * i;
+    let holds: Vec<Event> = (0..12).map(|i| shown_at(at(i))).collect();
+    let mut short = of_kinds(&[20_001], at(0) - 600);
+    short.extend(of_kinds(&[20_001], at(5) + 1));
+    let net = replay(
+        holds.clone(),
+        Vec::new(),
+        ReplayClass::Nip77(Nip77::default()),
+    )
+    .await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let known: Vec<(&Event, RelayId)> = holds.iter().map(|e| (e, r)).collect();
+    given(&db, &known).await;
+    let before = i64::try_from((START_S - HOUR_S) * 1_000).unwrap();
+    let live: Vec<_> = short.iter().map(|e| (e, r, before)).collect();
+    sightings_given(&db, &live, Method::Live).await;
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    role.stop().await;
+    let gone = transitions(&db, r, "gone").await;
+    assert_eq!((gone, horizons(&db, r).await), (vec![], vec![]));
+}

@@ -2634,7 +2634,8 @@ impl Runner {
         let oldest = audited.oldest.into_iter().chain(came).min();
         let read = tokio::spawn(async move {
             let _read = reads.acquire().await;
-            let proved = removals::gone(&store, relay, window, &audited.have, oldest).await;
+            let (have, kinds) = (&audited.have, &audited.kinds);
+            let proved = removals::gone(&store, relay, window, have, oldest, kinds).await;
             let proved = match proved {
                 Ok(p) => Some(Proved {
                     compared: audited.compared,
