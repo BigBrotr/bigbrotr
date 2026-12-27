@@ -1683,7 +1683,7 @@ x-request-id: 01JEZ7B1Q0D5F8T2W6H4Y9M3KC
 }
 ```
 
-The problem of `invalid-filter` has `errors`, one object per refused field, and no other type has the key: `field` is the name of the parameter (`#t` for a tag, empty when the whole filter is refused), and `reason` says why and which form is right. It begins with the value, as a JSON string, when the value has at most 40 characters and can hold no secret: no `nsec`, no 16 hex digits in a row, no address with a user or a path.
+The problem of `invalid-filter` has `errors`, one object per refused field, and no other type has the key: `field` is the name of the parameter (`#t` for a tag, empty when the whole filter is refused), and `reason` says why and which form is right. For an unknown name with one slip it is the name that was meant (`an unknown field; did you mean kinds?`, `core::near`). It begins with the value, as a JSON string, when the value has at most 40 characters and can hold no secret: no `nsec`, no 16 hex digits in a row, no address with a user or a path.
 
 ```text
 $ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'

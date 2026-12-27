@@ -192,7 +192,8 @@ fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
     }
     // the alert that gives the verdict has no other line
     let alert = doc.alerts.iter().chain(&doc.warnings).flatten();
-    let alert = alert.filter(|a| Some(&a.name) == v.reason.as_ref()).last();
+    let mut alert = alert.filter(|a| Some(&a.name) == v.reason.as_ref());
+    let alert = alert.next_back();
     facts.extend(alert.map(|a| format!("since {}", instant(a.since_ms, doc.as_of_ms))));
     s.row("verdict", &[facts]);
     s.fix(LABEL, &inert_all(&v.fix));
@@ -805,7 +806,7 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     let on = n.relays.map(|of| relays(style, of.into()));
     if doc.imported.is_some() {
         // the first number is what the archive holds, with what was imported
-        let from = on.map_or_else(|| "relays".to_owned(), |on| on);
+        let from = on.unwrap_or_else(|| "relays".to_owned());
         facts.push(format!("{} from {from}", short(n.events)));
     } else if let (Some(of), Some(on)) = (facts.first_mut(), on) {
         of.push_str(&format!(" on {on}"));

@@ -1,0 +1,62 @@
+//! The name that a person meant who wrote another word: the terminal and the API offer it beside their refusal.
+
+/// The one of `names` that is nearest to `word`: at most a third of its characters are added, left out or another one,
+/// and always one may be. `None` for a word that is near to none, or of less than three characters.
+pub fn near<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let length = word.chars().count();
+    // a longer word is no name with a slip, and each step costs its length
+    if !(3..=64).contains(&length) {
+        return None;
+    }
+    let most = (length / 3).max(1);
+    let names = names.into_iter().map(|name| (steps(word, name), name));
+    let near = names.filter(|(steps, _)| *steps <= most);
+    near.min_by_key(|(steps, _)| *steps).map(|(_, name)| name)
+}
+
+/// The characters to add, to leave out or to change that make `b` of `a` (Levenshtein).
+fn steps(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.chars().enumerate() {
+        let mut before = std::mem::replace(&mut row[0], i + 1);
+        for (j, y) in b.iter().enumerate() {
+            let changed = before + usize::from(x != *y);
+            before = row[j + 1];
+            row[j + 1] = changed.min(before + 1).min(row[j] + 1);
+        }
+    }
+    row[b.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: a word with one slip gives the name, the nearest one first, and a word that is no slip of a name gives
+    // none, whatever its length. Source of truth: the pairs, by hand.
+    #[test]
+    fn a_slip_has_its_name() {
+        let names = [
+            "ids", "authors", "kinds", "since", "until", "limit", "relay",
+        ];
+        for (word, name) in [
+            ("kind", Some("kinds")),
+            ("knids", Some("kinds")),
+            ("author", Some("authors")),
+            ("autors", Some("authors")),
+            ("limits", Some("limit")),
+            ("relays", Some("relay")),
+            ("id", None),
+            ("", None),
+            ("tags", None),
+            ("color", None),
+            ("é", None),
+        ] {
+            assert_eq!(near(word, names), name, "{word}");
+        }
+        assert_eq!(near(&"kinds".repeat(10_000), names), None);
+        assert_eq!(near("kinds", []), None);
+        assert_eq!((steps("kitten", "sitting"), steps("", "abc")), (3, 3));
+    }
+}

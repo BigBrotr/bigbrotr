@@ -275,3 +275,70 @@ async fn with_and_compare() {
         );
     }
 }
+
+/// Property (`errors::near_names`): a word in the place of a relay offers the relays whose host has it: on the terminal
+/// at most three whole commands, in the API the list that has them, and with no such relay the list of all. A URL with no
+/// verb after `relay` names the command that shows it. A parameter with a slip names the one that was meant, of a filter
+/// and of a statistic. Source of truth: the registry of `world`, and #2759, rows 11 and 12.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn near_names() {
+    let db = record::database().await;
+    let both = Both::new(&db).await;
+    let env: Vec<(&str, &str)> = both.env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let refused = |args: &[&str]| {
+        let (exit, out, err) = both.folder.run(args, &env);
+        assert_eq!(exit, Some(2), "{args:?}: {out}{err}");
+        (out, err)
+    };
+    let show = |name: &str| format!("bigbrotr relay show wss://{name}.example.com");
+    for (word, fix) in [
+        ("quiet", vec![show("quiet")]),
+        ("Example", vec![show("quiet"), show("relay"), show("third")]),
+        ("zzz", vec!["bigbrotr relay list --scope known".to_owned()]),
+    ] {
+        let doc = parsed(&refused(&["relay", "show", word, "--json"]).0);
+        let name = word.to_lowercase();
+        assert_eq!(doc["title"], format!("no relay has the name {name}"));
+        assert_eq!(doc["fix"], serde_json::json!(fix), "{word}");
+    }
+    let (_, said) = refused(&["relay", "wss://quiet.example.com"]);
+    assert!(said.contains(&show("quiet")), "{said}");
+
+    let (status, _, body) = both.got("/v1/relays/quiet");
+    let doc = parsed(&body);
+    assert_eq!((status, &doc["what"]), (404, &"route".into()), "{body}");
+    let way = doc["fix"][0]
+        .as_str()
+        .unwrap()
+        .strip_prefix("GET ")
+        .unwrap();
+    let list = parsed(&both.got(&format!("{way}&scope=known")).2);
+    assert_eq!(
+        list["items"][0]["relay"], "wss://quiet.example.com",
+        "{list}"
+    );
+    assert_eq!(list["matching"], 1, "{list}");
+
+    for (path, field, meant) in [
+        ("/v1/events?kind=1", "kind", "kinds"),
+        ("/v1/events?author=ab", "author", "authors"),
+        ("/v1/stats/events?kind=1", "kind", "kinds"),
+        ("/v1/relays?limits=1", "limits", "limit"),
+    ] {
+        let (status, _, body) = both.got(path);
+        let doc = parsed(&body);
+        assert_eq!(
+            (status, &doc["errors"][0]["field"]),
+            (400, &field.into()),
+            "{path}: {body}"
+        );
+        let reason = doc["errors"][0]["reason"].as_str().unwrap();
+        assert!(
+            reason.ends_with(&format!("; did you mean {meant}?")),
+            "{path}: {reason}"
+        );
+    }
+    let far = parsed(&both.got("/v1/events?color=red").2);
+    let reason = far["errors"][0]["reason"].as_str().unwrap();
+    assert!(!reason.contains("did you mean"), "{reason}");
+}
