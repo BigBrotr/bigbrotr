@@ -311,6 +311,8 @@ pub(crate) struct Read {
     pub(crate) sql: String,
     /// The rows that the engine read for it.
     pub(crate) rows: u64,
+    /// The rows of its answer.
+    pub(crate) gives: u64,
 }
 
 impl Read {
@@ -380,17 +382,17 @@ impl Reads {
                 1,
             )
             .await;
-        let rows: Vec<(String, String, u64)> = db
+        let rows: Vec<(String, String, u64, u64)> = db
             .query_log(
                 &format!(
-                    "SELECT toString(query_start_time_microseconds), query, read_rows FROM system.query_log WHERE {} ORDER BY query_start_time_microseconds",
+                    "SELECT toString(query_start_time_microseconds), query, read_rows, result_rows FROM system.query_log WHERE {} ORDER BY query_start_time_microseconds",
                     of("QueryFinish")
                 ),
                 usize::try_from(starts[0]).unwrap(),
             )
             .await;
         rows.into_iter()
-            .map(|(at, sql, rows)| (at, Read { sql, rows }))
+            .map(|(at, sql, rows, gives)| (at, Read { sql, rows, gives }))
             .collect()
     }
 

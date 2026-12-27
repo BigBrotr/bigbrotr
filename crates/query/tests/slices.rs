@@ -364,6 +364,11 @@ async fn future_and_crowded_second() {
     }
 }
 
+/// The rows of the answers of `reads` together.
+fn gives(reads: &[Read]) -> u64 {
+    reads.iter().map(|r| r.gives).sum()
+}
+
 /// The ids of every page of `f` from the first, and the number of requests.
 async fn walk(q: &Query, f: &Filter, budget: Budget) -> (Vec<String>, usize) {
     let mut got = Vec::new();
@@ -428,6 +433,64 @@ async fn walk_to_the_end() {
             );
         }
     }
+}
+
+// Property: a walk reads the bodies of the rows that its page lacks and a few more, however many rows a statement of it
+// gives, and of longer and longer parts of them only when rows fall out; a page whose rows fall out late is as full as
+// any, and what the engine read for it stays inside the budget. Source of truth: docs/spec/api.md#read-paths ("More than
+// one statement"), the numbers of the fixture added by hand, a direct query over `events`, and `system.query_log`.
+#[tokio::test]
+async fn a_page_reads_the_bodies_that_it_lacks() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    // an event each 10 s, and the tag on one of 100 of the oldest 5,000 alone
+    let at = format!("{END} - number * 10");
+    let tags = "if(number >= 5000 AND number % 100 = 7, [['t', 'late']], [['t', 'x']])";
+    bodies(&db, "s", 10_000, ["1", &author, &at, tags]).await;
+    rebuild(&db, &ALL).await;
+    merge(&db, &["events", "by_time", "by_author"]).await;
+    let q = query(&db).await;
+
+    // the first slice ends 25 s before the newest event, so it has 3 of the 51 rows; the next statement gives 500
+    let until = END + 3_575;
+    let f = filter(&format!(
+        r#"{{"kinds": [1, 7], "until": {until}, "limit": 50}}"#
+    ));
+    let reads = Reads::from_now(&db).await;
+    let page = q
+        .events(&f, Newest::OfAnyDate, None, budget(60_000))
+        .await
+        .unwrap();
+    assert_eq!(ids_of(&page), direct(&db, "1").await[..50]);
+    let locators = reads.of(&db, "by_time").await;
+    assert_eq!(gives(&locators), 3 + 500, "{locators:?}");
+    let of_bodies = gives(&reads.of(&db, "events").await);
+    assert!((51..=60).contains(&of_bodies), "{of_bodies}");
+
+    // rows that fall out: 5,007 before the first event of the page
+    let f = filter(&format!(
+        r##"{{"authors": ["{A1}"], "#t": ["late"], "until": {END}, "limit": 20}}"##
+    ));
+    let reads = Reads::from_now(&db).await;
+    let rows_of_budget = 2_000_000;
+    let page = q
+        .events_by(
+            &f,
+            Newest::OfAnyDate,
+            None,
+            path_of(&f, Table::ByAuthor),
+            budget(rows_of_budget),
+        )
+        .await
+        .unwrap();
+    let late = direct(&db, "has(tags, ['t', 'late'])").await;
+    assert_eq!(late.len(), 50);
+    assert_eq!(ids_of(&page), late[..20]);
+    let of_bodies = reads.of(&db, "events").await;
+    // 21 events are among 7,008 rows: the parts double up to 500, so about 7 and then 14 of them
+    assert!(of_bodies.len() <= 30, "{}", of_bodies.len());
+    let all = reads.so_far(&db).await;
+    assert!(rows(&all) <= rows_of_budget, "{all:?}");
 }
 
 // Property: the statements of a request are few whatever its range: at most seven slices reach back 8 years, a sparse

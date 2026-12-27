@@ -169,8 +169,8 @@ struct Waiting {
 }
 
 impl Waiting {
-    /// The wait before the next try; `None` once it would go over `patience`.
-    fn next(&mut self, patience: Option<Duration>) -> Option<Duration> {
+    /// The wait before the next try; `None` once it is longer than what is `left`.
+    fn next(&mut self, left: Option<Duration>) -> Option<Duration> {
         self.refusals.0.total.inc();
         let waited = self.since.elapsed();
         if self.refusals.says_now(waited) {
@@ -182,9 +182,7 @@ impl Waiting {
         }
         let wait = self.next;
         self.next = (wait * 2).min(AGAIN.1);
-        patience
-            .is_none_or(|most| waited + wait <= most)
-            .then_some(wait)
+        left.is_none_or(|left| wait <= left).then_some(wait)
     }
 }
 
@@ -319,9 +317,11 @@ impl Client {
         &self,
         mut send: impl FnMut() -> F,
     ) -> Result<(T, OwnedSemaphorePermit)> {
+        let start = Instant::now();
         let place = self.place().await?;
         let mut waiting = None;
         loop {
+            let sent = Instant::now();
             // On the heap: the future of a request is larger than all the others of its caller.
             let e = match Box::pin(send()).await {
                 Ok(done) => return Ok((done, place)),
@@ -329,7 +329,9 @@ impl Client {
                 Err(e) => return Err(e),
             };
             let waiting = waiting.get_or_insert_with(|| self.refusals.wait(self.part));
-            match waiting.next(self.patience) {
+            // the next answer takes as long as this one, and comes before the caller ends the statement
+            let used = start.elapsed() + sent.elapsed();
+            match waiting.next(self.patience.map(|most| most.saturating_sub(used))) {
                 Some(wait) => tokio::time::sleep(wait).await,
                 None => return Err(e),
             }

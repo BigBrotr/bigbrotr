@@ -60,7 +60,7 @@ fn is_not_recorded(body: &Body, seen: &[Seen], off: &[Days]) -> bool {
 impl Reads<'_> {
     /// The relays of each of the first of `rows` that the page has room for (`PAGE_SEEN`), by the first sighting, then by
     /// place (`RelayPlace`); `None` where provenance was off. A page with no sighting yet takes one event with any number.
-    /// `sql` is the `read` of `rows` for `most` sightings, whose estimate is counted.
+    /// `sql` is the `read` of `rows` for `most` sightings, which was let through.
     pub(super) async fn relays_of(
         &mut self,
         f: &Filter,
@@ -69,7 +69,7 @@ impl Reads<'_> {
     ) -> Result<Vec<Option<Vec<SeenOn>>>, ReadError> {
         let off = provenance::days_off(&self.fetch(provenance::STARTS, f).await?);
         let mut of: HashMap<String, Vec<Seen>> = HashMap::new();
-        let found: Vec<Seen> = self.fetch(sql, f).await?;
+        let found: Vec<Seen> = self.read(sql, f).await?;
         // a full read ends at its last event: nothing is known of those after it
         let last = found.last().filter(|_| found.len() >= most);
         let last = last.and_then(|last| rows.iter().position(|b| b.id == last.id));
