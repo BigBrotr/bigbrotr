@@ -323,15 +323,17 @@ fn an_edit_ends_the_reader(release: &Release, made: &mut Made) {
         "{doc}"
     );
 
-    // A target of the alerts, whose content no run reads, counts by its name.
+    // Which container answers is the same for every command that reads. A target of the alerts, whose content no run
+    // reads, counts by its name.
+    let mut version = || made.by(|| release.bigbrotr(&["--version"])).0;
     let url = release.dir.join("secrets/heartbeat_url");
     release.secret("heartbeat_url", "http://127.0.0.1:1/");
-    assert_eq!(made.by(|| status(release)).0, 1);
+    assert_eq!(version(), 1);
     fs::remove_file(url).unwrap();
     text(&release.compose(&["stop", "reader"]), "stop");
-    assert_eq!(made.by(|| status(release)).0, 1, "it does not run");
+    assert_eq!(version(), 1, "it does not run");
     text(&release.compose(&["start", "reader"]), "start");
-    assert_eq!(made.by(|| status(release)).0, 0);
+    assert_eq!(version(), 0);
 }
 
 /// `./bigbrotr ARGS` as the leader of a process group of its own, as a shell starts it.
@@ -464,7 +466,7 @@ fn printed_commands_run_as_printed(release: &Release, made: &mut Made) {
     fs::create_dir_all(&bin).unwrap();
     std::os::unix::fs::symlink(release.dir.join("bigbrotr"), bin.join("bigbrotr")).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    for (name, folder) in [("./bigbrotr", &release.dir), ("bigbrotr", &bin)] {
+    let named = |name: &str, folder: &Path| {
         let sh = |line: &str| {
             let mut sh = release.command("sh", &["-c", line]);
             sh.env("PATH", &path).current_dir(folder).output().unwrap()
@@ -484,7 +486,11 @@ fn printed_commands_run_as_printed(release: &Release, made: &mut Made) {
         assert_eq!(refused.status.code(), Some(2));
         let help = text(&sh(&format!("{name} status --help")), "help");
         assert!(help.contains(&format!("Usage: {name} status")), "{help}");
-    }
+    };
+    std::thread::scope(|threads| {
+        threads.spawn(|| named("./bigbrotr", &release.dir));
+        threads.spawn(|| named("bigbrotr", &bin));
+    });
 }
 
 /// Property: a second folder with the project name of the first is refused before it touches it, and the way forward
@@ -596,9 +602,9 @@ fn a_question_on_a_terminal(release: &Release) {
     assert_eq!(docker(&["ps", "--all", "--quiet", "--filter", &name]), "");
 }
 
-/// All the cases on one stack, whose start alone takes tens of seconds. What does not depend on what came before it runs
-/// at the same time as its like: most of the time of a case is the start of containers and of clients of Docker.
-pub(super) fn cases(release: &Release) -> Cases {
+/// The cases of the service `reader` on one stack. What does not depend on what came before it runs at the same time as
+/// its like: most of the time of a case is the start of clients of Docker and of containers.
+pub(super) fn cases(release: &Release) {
     let mut cases = Cases::default();
     let made = &mut Made::of(release);
     cases.run("reads_at_once", || reads_at_once(release, made));
@@ -609,23 +615,28 @@ pub(super) fn cases(release: &Release) -> Cases {
         a_read_that_does_not_fit(release, made);
     });
     cases.run("the_reader_cannot_write", || {
-        the_reader_cannot_write(release)
+        the_reader_cannot_write(release);
     });
     cases.run("printed_commands_run_as_printed", || {
         printed_commands_run_as_printed(release, made);
     });
     cases.run("a_killed_read_ends", || a_killed_read_ends(release));
+    cases.run("a_project_of_another_folder", || {
+        a_project_of_another_folder(release);
+    });
+}
+
+/// The cases of the commands that get a container of their own.
+pub(super) fn cases_of_own_containers(release: &Release) {
+    let mut cases = Cases::default();
+    let made = &mut Made::of(release);
     cases.run("a_closed_terminal_leaves_no_container", || {
         a_closed_terminal_leaves_no_container(release);
     });
-    cases.run("a_project_of_another_folder", || {
-        a_project_of_another_folder(release)
-    });
     cases.run("a_question_on_a_terminal", || {
-        a_question_on_a_terminal(release)
+        a_question_on_a_terminal(release);
     });
     cases.run("an_edit_ends_the_reader", || {
         an_edit_ends_the_reader(release, made);
     });
-    cases
 }
