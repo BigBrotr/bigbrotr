@@ -124,7 +124,7 @@ pub use relay::{
 };
 pub use relay_facts::{
     ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, ProbeRead, ProbeWrite, RelayAccess, RelayKeeps,
-    RelayWrites, Written,
+    RelayWrites, Written, software_name,
 };
 pub use stats::{
     AUTHOR_SHARE, Against, AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread,

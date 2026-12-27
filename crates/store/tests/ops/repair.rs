@@ -99,8 +99,9 @@ pub(crate) async fn clear_marks(db: &TempDb) {
 
 // Property: a start of the engine or of the host gives the small tables of the views, `collect_span`, `session_span` and
 // `check_day`, the rows that they lost, those of the last 40 days in `check_day`, from those of `sessions` and `checks`,
-// and adds nothing to the rows that are there; a check with no start since the last one does not. Each statement that fills them has the limits of a job
-// (docs/spec/flow.md#jobs-limits) and reads the sessions of one month alone, so its memory does not grow with the record.
+// and adds nothing to the rows that are there; a check with no start since the last one does not. Each statement that
+// fills them has the limits of a job (docs/spec/flow.md#jobs-limits) and reads the sessions of one month alone, or the
+// checks of one day, so its memory does not grow with the record.
 // Source of truth: docs/spec/data.md#collect-span, #session-span and #check-day, and the rows written here.
 #[tokio::test]
 async fn the_tables_of_the_views_are_whole_after_a_restart() {
@@ -186,6 +187,15 @@ async fn the_tables_of_the_views_are_whole_after_a_restart() {
         .await;
     // three repairs, each of three months with one window
     assert_eq!(fills, vec![("jobs".to_owned(), 1); 9]);
+    let fills: Vec<(String, u64, u64)> = db
+        .query_log(
+            "SELECT Settings['workload'] AS w, max(written_rows), sum(written_rows) FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? AND startsWith(query, 'INSERT INTO check_day') GROUP BY w",
+            1,
+        )
+        .await;
+    // three repairs, each with the one row of the relay on two days, and no statement with both
+    assert_eq!(fills, [("jobs".to_owned(), 1, 6)]);
 }
 
 // Property: each month of `check_day` that ended over 40 days ago goes as a whole, the month with the 40th day stays with

@@ -277,6 +277,40 @@ async fn directory_default_view() {
     }
 }
 
+// Property: the command under the list has every filter of the request, so it prints the same relays. Source of truth: the
+// options of `relay list` in docs/spec/cli.md#relay, by hand.
+#[tokio::test]
+async fn the_command_has_each_filter() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let given = [
+        ("scope", "known"),
+        ("state", "active,dormant"),
+        ("health", "up"),
+        ("socket", "connected,probe"),
+        ("network", "clearnet"),
+        ("nip", "77"),
+        ("software", "strfry"),
+        ("requires", "auth"),
+        ("writes", "kept,stored"),
+        ("country", "DE"),
+        ("q", "example"),
+        ("sort", "relay"),
+    ];
+    let query = given
+        .map(|(name, value)| format!("{name}={value}"))
+        .join("&");
+    let found = page(&asked(addr, &format!("/relays?{query}"), OPS).await);
+    let command = found
+        .iter()
+        .find(|t| t.text.starts_with("bigbrotr relay list"))
+        .unwrap();
+    for (name, value) in given {
+        let option = format!("--{name} {value}");
+        assert!(command.text.contains(&option), "{option}: {}", command.text);
+    }
+}
+
 // Property (`web::directory_presets_and_form`): each ready filter is a link that `/v1/relays` accepts, and so is each
 // value of a filter on what a relay declares; the ticked rows go to the comparison as `r=`, each with the whole address of its
 // relay. Source of truth: docs/spec/web.md#relay-list and the status of the document.

@@ -60,6 +60,17 @@ impl RelayAccess {
     }
 }
 
+/// The name of a software that a relay states, as a person reads it: `strfry` of
+/// `git+https://github.com/hoytech/strfry.git`. A text that is no URL is its own name.
+pub fn software_name(stated: &str) -> &str {
+    if !stated.contains("://") {
+        return stated;
+    }
+    let way = stated.trim_end_matches('/');
+    let last = way.rsplit('/').next().unwrap_or(way);
+    last.trim_end_matches(".git")
+}
+
 // docs/spec/census.md#write-probe.
 /// What the relay did with the event of the write probe. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
