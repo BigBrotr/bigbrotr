@@ -19,6 +19,9 @@ const RUN: usize = 50;
 /// An event is new while its epoch began less than this after its time (start value). A large part has the times of hours
 /// in each granule, so the time of an older event picks many.
 const NEW_S: u64 = 3_600;
+/// The same after a refusal (start value): a large part that was merged just now has the times of the last hour too, but
+/// not those of the minutes that its merge took.
+const NEWEST_S: u64 = 300;
 /// The most rows of `events` that a read by the times of new events takes (start value): about where one by the authors
 /// takes as long.
 const BY_TIME: u64 = 4_000_000;
@@ -26,7 +29,7 @@ const BY_TIME: u64 = 4_000_000;
 const BY_AUTHOR: u64 = 100 * 1_024;
 
 /// How the engine finds bodies.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum By {
     /// By the index `created_at_mm`: new events are in the newest parts, and in few granules of the others.
     Time,
@@ -35,17 +38,25 @@ enum By {
     Author,
 }
 
-fn is_new(r: &Arrival) -> bool {
-    r.created_at.saturating_add(NEW_S) > r.epoch / 1_000
+fn is_new(r: &Arrival, new_s: u64) -> bool {
+    r.created_at.saturating_add(new_s) > r.epoch / 1_000
+}
+
+/// The border of the next try, after the engine refused the one at `new_s`: a smaller one when it leaves some events new,
+/// and fewer. Else `None`: a statement with the same new ones would be refused again, so all go by their authors.
+fn smaller(rows: &[Arrival], new_s: u64) -> Option<u64> {
+    let new = |new_s| rows.iter().filter(|r| is_new(r, new_s)).count();
+    (1..new(new_s)).contains(&new(NEWEST_S)).then_some(NEWEST_S)
 }
 
 /// The read of the bodies of `rows` that are stored `full`, in the order of `rows`, up to `room` bytes. Those that share
-/// the first 8 bytes of their ids stay together, for a position is behind such a group. `new`: how the new ones are found;
-/// the others are found by their authors.
-fn full(rows: &[Arrival], new: By, room: u64) -> String {
+/// the first 8 bytes of their ids stay together, for a position is behind such a group. `new_s`: the border of
+/// the new ones, which are found by their times; the others are found by their authors, and with `None` all.
+fn full(rows: &[Arrival], new_s: Option<u64>, room: u64) -> String {
     let ids = join(rows.iter().map(|r| format!("unhex('{}')", r.idp)));
-    let (by_time, mut by_key): (Vec<&Arrival>, Vec<&Arrival>) =
-        rows.iter().partition(|r| new == By::Time && is_new(r));
+    let (by_time, mut by_key): (Vec<&Arrival>, Vec<&Arrival>) = rows
+        .iter()
+        .partition(|r| new_s.is_some_and(|new_s| is_new(r, new_s)));
     // The authors of a run are held against each part that has one of its times, so each run has those of one time.
     by_key.sort_by_key(|r| (r.created_at / DAY_S, r.kind, &r.pk));
     let by_time = by_time.chunks(rows.len()).map(|rows| run(rows, By::Time));
@@ -128,28 +139,30 @@ impl Reads<'_> {
         }
 
         let room = self.room();
-        let (mut n, mut new) = (rows.len(), By::Time);
+        let (mut n, mut new_s) = (rows.len(), Some(NEW_S));
         let budget = self.budget;
         // No estimate: it would plan the read a second time. The engine refuses a statement over its rows before it reads,
         // and ends one over its time or the memory of its user.
         let mut bodies: Vec<Body> = loop {
             self.deadline = Instant::now() + budget.max_time;
-            if new == By::Time {
-                let old = rows[..n].iter().filter(|r| !is_new(r));
+            if let Some(new_s) = new_s {
+                let old = rows[..n].iter().filter(|r| !is_new(r, new_s));
                 let max = BY_TIME + old.map(|_| BY_AUTHOR).sum::<u64>();
                 self.budget.max_rows_to_read = budget.max_rows_to_read.min(max);
             }
-            let read = self.fetch(&full(&rows[..n], new, room), f).await;
+            let read = self.fetch(&full(&rows[..n], new_s, room), f).await;
             self.budget = budget;
             match read {
                 Ok(bodies) => break bodies,
                 Err(ReadError::QueryTooBroad {
                     cause: TooBroad::RowLimit(_),
                     ..
-                }) if new == By::Time => new = By::Author,
+                }) if new_s.is_some() => new_s = new_s.and_then(|new_s| smaller(&rows[..n], new_s)),
                 Err(e) => n = fewer(&rows, n, &e).ok_or(e)?,
             }
         };
+        // After a page that a limit ended, twice its rows would end the next one too.
+        let growth = if n < rows.len() { 1 } else { 2 };
         // Its own time too: a page that the time ends here would be asked again without end.
         self.deadline = Instant::now() + self.budget.max_time;
         let read = u64::try_from(bodies.len()).unwrap_or(u64::MAX);
@@ -165,7 +178,7 @@ impl Reads<'_> {
             // The bodies of the rows that have no room are read for nothing, so the next page does not ask for many more.
             Position {
                 key: rows[n - 1].at().end(),
-                rows: (2 * n).min(ROWS),
+                rows: (growth * n).min(ROWS),
             }
         };
 
@@ -200,7 +213,33 @@ mod tests {
                 created_at,
                 pk: "00".repeat(4),
             };
-            assert_eq!(is_new(&row), new, "{created_at}");
+            assert_eq!(is_new(&row, NEW_S), new, "{created_at}");
+        }
+    }
+
+    // Property: after a refusal the events of the last minutes alone stay new, and none does when this leaves out no event
+    // or each one, so no statement is asked twice. Source of truth: docs/spec/api.md#archive-relay ("The live tail"), and
+    // the ages written here.
+    #[test]
+    fn a_refusal_makes_the_border_smaller() {
+        const HOUR: u64 = 3_600;
+        let row = |age: u64| Arrival {
+            epoch: 1_796_100_000_000,
+            idp: "00".repeat(8),
+            kind: 1,
+            created_at: 1_796_100_000 - age,
+            pk: "00".repeat(4),
+        };
+        for (ages, new_s, next) in [
+            (vec![0, 299, 300], HOUR, Some(300)),
+            (vec![0, 600, 86_400], HOUR, Some(300)),
+            (vec![0, 299], HOUR, None),
+            (vec![0, 86_400], HOUR, None),
+            (vec![300, 600], HOUR, None),
+            (vec![0, 600], 300, None),
+        ] {
+            let rows: Vec<Arrival> = ages.iter().map(|age| row(*age)).collect();
+            assert_eq!(smaller(&rows, new_s), next, "{ages:?} at {new_s}");
         }
     }
 
