@@ -194,6 +194,16 @@ struct Deletes {
     ids: Vec<EventId>,
 }
 
+/// The read of what an audit proves gone waits (`Hub::in_the_record`).
+struct Settling {
+    /// The lane whose acknowledgement it waits for, as in `Deletes`.
+    lane: Lane,
+    relay: RelayId,
+    /// The end of the audit.
+    at_ms: i64,
+    told: oneshot::Sender<()>,
+}
+
 /// Where the stage and the history runner meet. The runner names its history sessions; the stage then gives it their
 /// reports (`Toward`) in place of writing their final row, and sends the ids that the runner attaches to a final row
 /// right after that row (docs/spec/collect.md#nip77). The Tallies of the runner's NEG sessions live here, under one lock, so
@@ -256,6 +266,7 @@ struct HubState {
     audited: HashMap<SessionId, Audited>,
     /// The months of the ids that the relay served to the checks of each session (`Hub::take_holes`).
     holes: HashMap<SessionId, BTreeSet<Partition>>,
+    settling: Vec<Settling>,
 }
 
 impl HubState {
@@ -604,6 +615,19 @@ impl Hub {
         if s.sessions.contains(&session) {
             add(s.proved.entry(session).or_default());
         }
+    }
+
+    /// Resolves once every copy that came from `relay` before `at_ms` is in the record, and with an error when the stage
+    /// ends before.
+    pub(super) fn in_the_record(&self, relay: RelayId, at_ms: i64) -> oneshot::Receiver<()> {
+        let (told, wait) = oneshot::channel();
+        self.state().settling.push(Settling {
+            lane: Lane::Live,
+            relay,
+            at_ms,
+            told,
+        });
+        wait
     }
 
     /// The first sighting up to which the targets of the deletion requests of `relay` were asked, and the newest arrival
@@ -2575,6 +2599,19 @@ impl Stage {
                     s.deletes.append(&mut done);
                 }
                 Lane::Bulk => s.left(done.iter().flat_map(|d| &d.ids)),
+            }
+            let over =
+                |w: &mut Settling| w.lane == lane && w.at_ms < w_ms && out(&w.relay, w.at_ms);
+            let settled: Vec<Settling> = s.settling.extract_if(.., over).collect();
+            for mut wait in settled {
+                match lane {
+                    Lane::Live => {
+                        wait.lane = Lane::Bulk;
+                        s.settling.push(wait);
+                    }
+                    // A runner that has ended waits for nothing.
+                    Lane::Bulk => _ = wait.told.send(()),
+                }
             }
         }
     }

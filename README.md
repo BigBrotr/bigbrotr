@@ -8,8 +8,8 @@ when each one was seen. You run it on your own machine, and you ask it: in a bro
 HTTP, or in files that you export.
 
 - **Every event with its provenance:** which relays had it, first when, and which did not, with the proof.
-- **Every relay with its history:** is it up, how fast is it, what does it serve. What it no longer
-  serves is not built yet: #755.
+- **Every relay with its history:** is it up, how fast is it, what does it serve, and what it no longer
+  serves, with the cause.
 - **Yours:** one folder, one host, no account. You choose what to collect and how much of the machine it takes.
 - **No telemetry.** It talks to relays, to the DNS server of your host, to the backup and message addresses that you
   name, to GitHub when you upgrade, and to a certificate authority when you give its pages a public name.

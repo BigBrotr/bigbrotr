@@ -320,6 +320,56 @@ async fn horizon_hole_return() {
     assert_eq!(compared, [size(known.len()), left, left + 1]);
 }
 
+// audit::replaced_in_the_same_audit. Property: a version of a replaceable event that the relay replaced since the last
+// session gets no `gone` row, though its newer one comes in the audit that misses it; a note that the relay lost gets
+// one. Oracles: the events that the relay holds and lost; docs/spec/data.md#silence; `transitions` read with SQL of
+// these tests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn replaced_in_the_same_audit() {
+    let db = TempDb::new().await;
+    let t = DEC_1 + 2 * DAY_S;
+    let list = |at: u64| {
+        let keys = fixtures::keys();
+        fixtures::signed(&keys[0], at, Kind(10_002), Vec::new(), String::new())
+    };
+    let holds: Vec<Event> = (0..10).map(|i| shown_at(t + 600 * i)).collect();
+    let (old, new, lost) = (list(t + 1_000), list(t + 1_100), shown_at(t + 700));
+    let net = replay(
+        holds.clone(),
+        Vec::new(),
+        ReplayClass::Nip77(Nip77::default()),
+    )
+    .await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let known: Vec<(&Event, RelayId)> = (holds.iter())
+        .chain([&old, &lost])
+        .map(|e| (e, r))
+        .collect();
+    given(&db, &known).await;
+
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    net.publish(0, new.clone());
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    role.stop().await;
+
+    let audit = audits(&db, r).await[0].clone();
+    assert_eq!((audit.status.as_str(), audit.compared), ("ok", 12));
+    let gone = [(hex::encode(lost.id.0), audit.id)];
+    assert_eq!(transitions(&db, r, "gone").await, gone);
+    let came: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM sightings WHERE relay = ? AND id = unhex(?)")
+        .bind(r.0)
+        .bind(hex::encode(new.id.0))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(came > 0, "the audit got the newer version");
+}
+
 // audit::failed_sessions_write_nothing. Property: an audit that does not end `ok` writes no `gone`, `back` or `retention`
 // row and has `compared` 0: `interrupted` (the socket closes at each `NEG-OPEN` for the month, not at one for the recent window: a relay with no
 // NIP-77 at all changes its class), `violation` (12 announced ids of the

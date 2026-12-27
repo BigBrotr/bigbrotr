@@ -801,7 +801,7 @@ impl<'a> EventPage<'a> {
         let signed =
             Some(signed(doc)).filter(|text| !is_cut && (view.is_whole || text.len() <= SIGNED));
         let gone = gone(&context, seen);
-        let counted = doc.presence.as_ref().and_then(|p| p.counts.gone);
+        let counted = doc.presence.as_ref().map_or(0, |p| p.counts.gone);
         let event_tags = doc.event.tags.as_deref().unwrap_or_default();
         let (delay, came) = match first_live {
             Some(FirstLive::After(delay)) => (Some(delay), None),
@@ -852,7 +852,7 @@ impl<'a> EventPage<'a> {
             tag_names: tag_names(event_tags),
             timeline: timeline.map(|timeline| timeline.figure),
             sighted: sighted(&context, seen),
-            gone_count: counted.unwrap_or(u64::try_from(gone.len()).unwrap_or(u64::MAX)),
+            gone_count: counted,
             gone,
             signed: signed.unwrap_or_default(),
             content,
@@ -909,9 +909,8 @@ impl<'a> EventPage<'a> {
 
     /// The causes of `presence.gone`, as `deleted 19`; `None`: no cause in the record.
     fn causes(&self) -> Vec<(Option<&'static str>, u64)> {
-        let causes = self.doc.presence.as_ref();
-        let causes = causes.and_then(|p| p.counts.gone_by_cause.as_ref());
-        causes.map(by_cause).unwrap_or_default()
+        let presence = self.doc.presence.as_ref();
+        presence.map_or_else(Vec::new, |p| by_cause(&p.counts.gone_by_cause))
     }
 
     /// The counts of what cites the event, each with the filter that lists it.
@@ -997,12 +996,7 @@ fn answer(presence: &EventPresence, delay: Option<Html>) -> Html {
 /// What the words of the page mean.
 fn method(doc: &EventDoc) -> Vec<Html> {
     let is_kept = doc.presence.is_some();
-    let has_gone = doc
-        .presence
-        .as_ref()
-        .and_then(|p| p.counts.gone)
-        .unwrap_or(0)
-        > 0;
+    let has_gone = doc.presence.as_ref().is_some_and(|p| p.counts.gone > 0);
     let lines = [
         (
             is_kept,

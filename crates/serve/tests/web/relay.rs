@@ -205,7 +205,38 @@ async fn relay_page_blocks() {
     );
 
     let record = shown(addr, &format!("{ONE}?view=collection")).await;
-    assert!(words(within(&record, "removals")).contains("not audited"));
+    let removed = table(&record, "removals");
+    let items = stats["removals"].as_array().unwrap();
+    assert_eq!((removed.len(), items.len()), (2, 2));
+    for (row, item) in removed.iter().zip(items.iter().rev()) {
+        let n = |field: &str| thousands(item[field].as_u64().unwrap());
+        let of = format!(
+            "{} | {} | {} | {} | {} | {} | {} | {} | {}",
+            item["month"].as_str().unwrap(),
+            n("retention"),
+            n("superseded"),
+            n("deleted"),
+            n("expired"),
+            n("unexplained"),
+            n("back"),
+            n("audited"),
+            percent(item["unexplained_share"].as_f64().unwrap())
+        );
+        assert_eq!(*row, of);
+    }
+    let delays = stats["arrival_delay"].as_array().unwrap();
+    let events: u64 = delays.iter().map(|b| b["events"].as_u64().unwrap()).sum();
+    let under = delays.iter().filter(|b| b["to_ms"] == 1);
+    let under: u64 = under.map(|b| b["events"].as_u64().unwrap()).sum();
+    #[expect(clippy::cast_precision_loss, reason = "a few events")]
+    let first = percent(under as f64 / events as f64);
+    let delay = table(&record, "delay");
+    assert_eq!(delay.len(), 1);
+    assert!(
+        delay[0].starts_with(&format!("2026-11 | {first} | "))
+            && delay[0].ends_with(&events.to_string()),
+        "{delay:?}"
+    );
     let coverage = json(addr, "/v1/coverage?relay=wss://r1.example").await;
     let history = table(&record, "history");
     let items = coverage["items"].as_array().unwrap();

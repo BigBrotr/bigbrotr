@@ -393,8 +393,9 @@ fn event_references() -> Vec<Reference> {
     largest.verified.sig = false;
     // The counts of a presence and of the write relays add up.
     let n = 1_000_000_000_000_u64;
-    let counts = json!({ "relays": 6 * n + 51, "served": 40, "announced": 11, "absent": n, "gone": null,
-        "unknown": 5 * n, "gone_by_cause": null,
+    let counts = json!({ "relays": 6 * n + 51, "served": 40, "announced": 11, "absent": n, "gone": n,
+        "unknown": 5 * n,
+        "gone_by_cause": { "retention": n - 4, "superseded": 1, "deleted": 1, "expired": 1, "unexplained": 1 },
         "unknown_by_reason": { "not_asked": n, "refused": n, "not_provable": n, "restricted_kind": n, "removed": n } });
     let write = json!({ "relay_list": "5c1e88a0…a0b2", "list_created_at": 1_809_252_900_u64, "declared": 120,
         "served": 70, "announced": 30, "absent": 15, "unknown": 5 });
@@ -1264,8 +1265,8 @@ fn deleted_event() -> (EventDoc, EventRelaysDoc) {
 /// five relays that served or announced it. `references` is `null`, as before v0.4.
 fn attic_event() -> (EventDoc, EventRelaysDoc) {
     let at_ms = 1_810_287_672_000_i64;
-    let presence = json!({ "relays": 100, "served": 4, "announced": 1, "absent": 61, "gone": null,
-        "unknown": 34, "gone_by_cause": null,
+    let presence = json!({ "relays": 100, "served": 4, "announced": 1, "absent": 61, "gone": 1, "unknown": 34,
+        "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 1 },
         "unknown_by_reason": { "not_asked": 29, "refused": 3, "not_provable": 2, "restricted_kind": 0, "removed": 0 } });
     let mut event_presence = presence.clone();
     event_presence["at_ms"] = json!(at_ms);
@@ -1327,6 +1328,74 @@ fn versions_of_a_coordinate() {
     };
     assert!(address(1, false).ends_with("         current version, the only one stored\n"));
     assert!(address(3, true).ends_with("         replaced by a newer version\n"));
+}
+
+/// Property: the line `absent` of the text says how many of the relays served the event once and hold it no more, with
+/// the causes that hold a relay in their order, and "gone 0" with none. Source of truth: docs/spec/cli.md#event, and
+/// the order of docs/spec/statistics.md#removal-causes.
+#[test]
+fn event_gone() {
+    let (doc, page) = attic_event();
+    let text = |causes: [u64; 5], style: &Style| {
+        let names = [
+            "retention",
+            "superseded",
+            "deleted",
+            "expired",
+            "unexplained",
+        ];
+        let mut doc = serde_json::to_value(&doc).unwrap();
+        doc["presence"]["gone"] = json!(causes.iter().sum::<u64>());
+        for (name, n) in names.iter().zip(causes) {
+            doc["presence"]["gone_by_cause"][name] = json!(n);
+        }
+        event(&serde_json::from_value(doc).unwrap(), &page.items, style)
+    };
+    let one = "○ absent    61 · at the last check · gone 1: unexplained 1";
+    let spec = include_str!("../../../../docs/spec/cli.md");
+    assert!(spec.contains(one));
+    for (causes, words) in [
+        ([0, 0, 0, 0, 1], "gone 1: unexplained 1"),
+        ([2, 0, 0, 0, 1], "gone 3: retention 2, unexplained 1"),
+        (
+            [1, 2, 3, 4, 5],
+            "gone 15: retention 1, superseded 2, deleted 3, expired 4, unexplained 5",
+        ),
+        ([0; 5], "gone 0"),
+    ] {
+        let screen = content(&text(causes, &TTY)).join(" ");
+        let line = format!(" ○ absent 61 · at the last check · {words} ◌ unknown ");
+        assert!(screen.contains(&line), "{screen}");
+        let piped = text(causes, &PIPE);
+        let line = format!("absent\t61\tat the last check\t{words}\n");
+        assert!(piped.contains(&line), "{piped}");
+    }
+}
+
+/// Property: `event --relays --presence absent` prints for each absent relay its instant and its proof, in the words of
+/// the specification: a removal that an audit found, a session that covered the time without the event, and a horizon
+/// over a relay that served the event and over one that never did. Source of truth: the items of
+/// docs/spec/api.md#res-event-relays, and the texts of docs/spec/cli.md#event.
+#[test]
+fn absence_proofs() {
+    let page: Value = every_relay("wss://www.nos.lol");
+    let mut absent = page.clone();
+    let items = absent["items"].as_array_mut().unwrap();
+    items.retain(|item| item["presence"] == "absent");
+    let text = event_relays(&serde_json::from_value(absent).unwrap(), &TTY);
+    let expected = [
+        "RELAY                     PRESENCE  AS OF (UTC)",
+        "wss://relay.snort.social  ○ absent  2026-12-02 15:10",
+        "  served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)",
+        "wss://atlas.nostr.land    ○ absent  2026-12-03 13:00",
+        "  session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok",
+        "wss://relay.example.org   ○ absent  2026-12-05 14:20",
+        "  served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)",
+        "wss://relay.example.net   ○ absent  2026-12-05 14:20",
+        "  below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)",
+    ];
+    let expected = content(&expected.join("\n")).join(" ");
+    assert_eq!(content(&text).join(" "), expected, "{text}");
 }
 
 /// `event --relays` in a pipe has one row for each relay, with what proves its word as the last field: each sighting of a

@@ -348,6 +348,15 @@ impl<const N: usize> Frame<N> {
             .filter(|day| *day > 0)
     }
 
+    /// Why a part from `table`, one of `Tables::daily`, is not in the answer: the table has no insert day yet.
+    pub(super) fn not_yet(&self, table: &str) -> Option<MissingWord> {
+        match self.done(table) {
+            _ if self.holds_nothing => Some(MissingWord::NotCollected),
+            None => Some(MissingWord::NotYet),
+            Some(_) => None,
+        }
+    }
+
     /// Why a part from `table`, which keeps only its last state, is not in the answer; `None` when it is: at the newest
     /// cut, unless the table is a day ahead of the others.
     pub(super) fn left_out(&self, table: &str) -> Option<MissingWord> {

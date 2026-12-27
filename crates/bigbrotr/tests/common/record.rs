@@ -52,7 +52,7 @@ fn ts(ms: i64) -> String {
     format!("to_timestamp({ms}::float8 / 1000)")
 }
 
-fn ch_ms(ms: i64) -> String {
+pub(crate) fn ch_ms(ms: i64) -> String {
     format!("fromUnixTimestamp64Milli(toInt64({ms}))")
 }
 

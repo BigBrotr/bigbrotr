@@ -1,5 +1,5 @@
 //! `stats replication`: the events of each month and kind by the relays that were seen holding them, from `replication`,
-//! or by their content groups, from `replication_month`.
+//! by those that still had them at the last audit or by their content groups, from `replication_month`.
 
 use std::collections::BTreeMap;
 
@@ -14,7 +14,7 @@ use serde::Deserialize;
 use super::ask::{Filter, Paging, Range, first_day, kinds};
 use super::compare::{Comparison, Value, ends, is_one_of};
 use super::events::{Which, of_kinds};
-use super::frame::{Frame, Origin, Reads, Start, Tables, bad, kept_months, of_months_and_kinds};
+use super::frame::{Frame, Origin, Reads, Start, Tables, kept_months, of_months_and_kinds};
 use crate::cost::costed;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
@@ -27,7 +27,7 @@ pub(super) const SEEN: Tables = Tables {
     by_run: None,
     origin: Origin::Sightings,
 };
-const GROUPS: Tables = Tables {
+const OF_A_RUN: Tables = Tables {
     needed: &["replication_month"],
     daily: &["coverage_month", "relay_day"],
     monthly: &[],
@@ -55,6 +55,15 @@ impl Default for ReplicationAsk {
             compare: None,
             as_of: None,
         }
+    }
+}
+
+/// The count of `replication_month`; `None`: the one of `replication`.
+fn counted(count_by: CountBy) -> Option<&'static str> {
+    match count_by {
+        CountBy::SeenAtAnyTime => None,
+        CountBy::HeldAtLastAudit => Some("held_at_last_audit"),
+        CountBy::ContentGroups => Some("content_groups"),
     }
 }
 
@@ -91,15 +100,12 @@ pub async fn replication(
         let mut filter = Filter::default();
         filter.range(&ask.range);
         filter.kinds(&kinds);
-        let (table, tables) = match ask.count_by {
-            CountBy::SeenAtAnyTime => ("replication", &SEEN),
-            CountBy::HeldAtLastAudit => {
-                return Err(bad("count_by", "held_at_last_audit comes with v0.5"));
-            }
-            CountBy::ContentGroups => {
-                filter.word("count_by content_groups".to_owned());
-                filter.arg("count_by", "content_groups");
-                ("replication_month", &GROUPS)
+        let (table, tables) = match counted(ask.count_by) {
+            None => ("replication", &SEEN),
+            Some(word) => {
+                filter.word(format!("count_by {word}"));
+                filter.arg("count_by", word);
+                ("replication_month", &OF_A_RUN)
             }
         };
         filter.compare(ask.compare);
@@ -210,20 +216,19 @@ async fn histograms(
     };
     let cut = frame.day;
     // the rows of `replication` are changes of a bucket, those of `replication_month` the slices of its month
-    let (events, day, table, rows) = if count_by == CountBy::SeenAtAnyTime {
-        (
+    let (events, day, table, rows) = match counted(count_by) {
+        None => (
             "toUInt64(sum(delta))",
             format!("toUInt16({cut})"),
             "replication FINAL",
             format!("ins <= {cut}"),
-        )
-    } else {
-        (
+        ),
+        Some(word) => (
             "sum(n)",
             "max(as_of)".to_owned(),
             "replication_month",
-            "count_by = 'content_groups'".to_owned(),
-        )
+            format!("count_by = '{word}'"),
+        ),
     };
     let (key, order, limit) = match which {
         Which::Page(Some([month, kind]), limit) => {

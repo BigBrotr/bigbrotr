@@ -4023,7 +4023,8 @@ WITH
   -- no migrate leaves, every kind counts as one: never an absence that is not proven.
   (SELECT count() = 0 OR countIf(kind = k AND has(marks, 'restricted')) > 0 FROM bigbrotr.kinds) AS restricted,
   -- the newest gone row and back, and the horizons above created_at of each relay, up to the instant
-  removals AS (SELECT c, maxIf(at, what = 'back') AS back_at,
+  removals AS (SELECT c, arraySort(groupArrayIf(tuple(at, what, session), what != 'below')) AS moves,
+                      maxIf(at, what = 'back') AS back_at,
                       argMaxIf(tuple(at, session), tuple(at, session), what = 'gone') AS gone_row,
                       arraySort(groupArrayIf(tuple(at, session, access, t_from, t_min), what = 'below')) AS horizons
                FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
@@ -4123,6 +4124,9 @@ WITH
   'Tuple(at_ms Int64, session UInt64, access String, t_from UInt64, t_min UInt64, cause String)' AS retention_json,
   -- the relay has given or announced the event up to the instant, by a row that no prune removes
   g.served + g.announced > 0 AS seen,
+  -- the cause of a gone row of this instant
+  w -> multiIf(replaced, 'superseded', deleted OR hasAny(vanished, [0, u.id]), 'deleted',
+               expires > 0 AND expires <= toUnixTimestamp(w), 'expired', 'unexplained') AS cause_of,
   -- the newest horizon whose own audit proves something of the event: it asked the kind, and did not name the event with
   -- no body; and an anonymous one says nothing of an event that only authenticated sessions got
   arrayLast(h -> NOT has(f.silent, h.2) AND (h.3 = 'auth' OR g.open > 0 OR NOT seen), n.horizons) AS horizon,
@@ -4137,11 +4141,7 @@ SELECT lower({id:String}) AS id, u.url AS relay,
                f.unprovable > 0 OR f.proving > 0, 'not_provable', f.refusals > 0, 'refused', 'not_asked') AS reason,
        multiIf(removed_by = 'below', horizon.1, removed_by = 'gone', n.gone_row.1, presence = 'absent', f.absent_at, NULL)
          AS absent_as_of,
-       multiIf(removed_by = 'below', 'retention', removed_by != 'gone', NULL,
-               replaced, 'superseded',
-               deleted OR hasAny(vanished, [0, u.id]), 'deleted',
-               expires > 0 AND expires <= toUnixTimestamp(n.gone_row.1), 'expired',
-               'unexplained') AS cause,
+       multiIf(removed_by = 'below', 'retention', removed_by = 'gone', cause_of(n.gone_row.1), NULL) AS cause,
        multiIf(presence IN ('served', 'announced'),
                  toJSONString(CAST(tuple(g.first), sighting_json)),
                removed_by != '',
@@ -4161,7 +4161,9 @@ SELECT lower({id:String}) AS id, u.url AS relay,
                reason = 'not_provable',
                  toJSONString(CAST(tuple(if(f.unprovable > 0, f.unprovable_session, f.proving_session)), session_json)),
                reason = 'refused', toJSONString(CAST(tuple(f.refused_session), session_json)),
-               '{}') AS proof
+               '{}') AS proof,
+       -- every gone and back up to the instant, in their order, each gone with its cause
+       arrayMap(m -> tuple(m.2, toUnixTimestamp64Milli(m.1), m.3, if(m.2 = 'gone', cause_of(m.1), '')), n.moves) AS moves
 FROM (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays WHERE id IN (
         SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) FROM (
           SELECT relay FROM bigbrotr.collect_span WHERE {relay:String} = '' AND first_at <= t
@@ -4212,7 +4214,7 @@ CREATE OR REPLACE VIEW bb.presence (
   cause        Nullable(String)        COMMENT 'For absent by a removal: retention, superseded, deleted, expired or unexplained, by the record of now; else NULL.',
   proof        String                  COMMENT 'The evidence as JSON: the first sighting, the proving or refused session, the gone or retention row with the sighting before it, or the prune_log row; {} when there is none.'
 ) AS
-SELECT * FROM bigbrotr.event_presence(relay = {relay:String}, id = {id:String}, at = {at:DateTime64(3)},
+SELECT * EXCEPT (moves) FROM bigbrotr.event_presence(relay = {relay:String}, id = {id:String}, at = {at:DateTime64(3)},
                                       event = (SELECT facts FROM bigbrotr.event_facts(id = {id:String})))
 COMMENT 'Did the relay {relay} have the event {id} at the instant {at}: served, announced, absent (with the end of the proving session) or unknown (with its reason), and the proof. relay = '''' gives every relay that collect read up to {at}: bb.presence_of.';
 
@@ -4225,7 +4227,7 @@ CREATE OR REPLACE VIEW bb.presence_of (
   cause        Nullable(String)        COMMENT 'For absent by a removal: its cause, as in bb.presence; else NULL.',
   proof        String                  COMMENT 'The evidence as JSON, as in bb.presence.'
 ) AS
-SELECT * FROM bigbrotr.event_presence(relay = '', id = {id:String}, at = {at:DateTime64(3)},
+SELECT * EXCEPT (moves) FROM bigbrotr.event_presence(relay = '', id = {id:String}, at = {at:DateTime64(3)},
                                       event = (SELECT facts FROM bigbrotr.event_facts(id = {id:String})))
 COMMENT 'The presence of the event {id} at the instant {at} on every relay that collect read up to then, one row per canonical relay: the summary of an event counts these rows.';
 

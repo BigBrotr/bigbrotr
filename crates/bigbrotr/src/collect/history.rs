@@ -2595,7 +2595,8 @@ impl Runner {
     }
 
     /// The final row of the audit `session` waits for the read of what it proves gone, on a task of its own: the ids of a
-    /// month can be many. `asked`: its window. `came`: the oldest `created_at` of the bodies that came for it.
+    /// month can be many. The read waits until what came before the end is in the record: a version that the relay no
+    /// longer lists has its newer one among the events that this audit got. `asked`: its window. `came`: the oldest `created_at` of the bodies that came for it.
     fn gone(
         &mut self,
         session: SessionId,
@@ -2607,7 +2608,13 @@ impl Runner {
         let (relay, access) = (end.relay, end.access);
         let (window, done) = (end.window, self.gone_tx.clone());
         let oldest = audited.oldest.into_iter().chain(came).min();
+        let lost = !audited.have.is_empty();
+        let settled = lost.then(|| self.parts.hub.in_the_record(relay, end.ended_ms));
         let read = tokio::spawn(async move {
+            if let Some(settled) = settled {
+                // A stage that has ended takes no row of this audit either.
+                let _ = settled.await;
+            }
             let _read = reads.acquire().await;
             let (have, claims) = (&audited.have, (access, &audited.kinds));
             let proved = removals::gone(&store, relay, window, have, oldest, claims).await;

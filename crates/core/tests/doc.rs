@@ -1102,15 +1102,15 @@ fn counts() -> PresenceCounts {
         served: 4,
         announced: 1,
         absent: 3,
-        gone: Some(1),
+        gone: 1,
         unknown: 2,
-        gone_by_cause: Some(GoneByCause {
+        gone_by_cause: GoneByCause {
             retention: 0,
             superseded: 0,
             deleted: 0,
             expired: 0,
             unexplained: 1,
-        }),
+        },
         unknown_by_reason: UnknownByReason {
             not_asked: 1,
             refused: 1,
@@ -1152,7 +1152,7 @@ fn presence_counts_add_up() {
         })
     ));
     let mut causes = counts();
-    causes.gone = Some(2);
+    causes.gone = 2;
     assert!(matches!(
         Presence::try_from(causes),
         Err(CountError::Sum {
@@ -1161,13 +1161,6 @@ fn presence_counts_add_up() {
             ..
         })
     ));
-    let mut one_null = counts();
-    one_null.gone_by_cause = None;
-    assert_eq!(Presence::try_from(one_null), Err(CountError::OneNull));
-    let mut both_null = counts();
-    both_null.gone = None;
-    both_null.gone_by_cause = None;
-    assert!(Presence::try_from(both_null).is_ok());
     // A sum past u64 never equals the total.
     let mut huge = counts();
     huge.served = u64::MAX;
@@ -1207,7 +1200,7 @@ fn presence_counts_add_up() {
 /// `0` and never absent.
 #[test]
 fn value_without_source_is_null() {
-    let cases: [(&str, &[&str]); 9] = [
+    let cases: [(&str, &[&str]); 8] = [
         (
             "status",
             &[
@@ -1247,13 +1240,7 @@ fn value_without_source_is_null() {
                 "/marks/expired",
                 "/marks/vanish_requested",
                 "/references",
-                "/presence/gone",
-                "/presence/gone_by_cause",
             ],
-        ),
-        (
-            "event_relays",
-            &["/presence/gone", "/presence/gone_by_cause"],
         ),
         (
             "relays",
