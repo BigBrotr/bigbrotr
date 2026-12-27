@@ -1452,7 +1452,7 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
         tracing::info!(
             table = t.table,
             day = t.day,
-            "a statistics table is rebuilt"
+            "a statistics table is made again"
         );
     }
     let mut no_room = None;

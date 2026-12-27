@@ -38,21 +38,29 @@ struct Looked {
 
 /// Whether a day waits for its row.
 pub(super) async fn due(session: &Session) -> Result<bool, Error> {
-    let (row, day) = next(session).await?;
-    Ok(day > row.done_ins)
+    Ok(next(session).await?.is_some())
 }
 
-/// The row of the log in `derived`, and the day at which the requests and the current events stand, by their job or by a
-/// rebuild; 0: at none.
-async fn next(session: &Session) -> Result<(Derived, Day), Error> {
-    let mut days = [0; 2];
-    for (day, table) in days.iter_mut().zip([REQUESTS, "current"]) {
+/// The row of the log in `derived` as it is once the row of the day `done_ins` is written: the day at which the requests
+/// and the current events stand, by their job or by a rebuild. Its `epoch` is that of the requests that it counts: a
+/// rebuild of them, after a raise or the removal of an import, counts the same day again. `None`: no day waits.
+async fn next(session: &Session) -> Result<Option<Derived>, Error> {
+    let of = async |table| -> Result<Option<Derived>, Error> {
         let row = derived::get(&session.pg, table).await?;
-        *day = (row.filter(|row| row.state == State::Ok)).map_or(0, |row| row.done_ins);
-    }
+        Ok(row.filter(|row| row.state == State::Ok && row.done_ins > 0))
+    };
+    let (Some(requests), Some(current)) = (of(REQUESTS).await?, of("current").await?) else {
+        return Ok(None);
+    };
     let row = derived::get(&session.pg, TABLE).await?;
     let row = row.unwrap_or_else(|| Derived::first(TABLE, State::Ok, SystemTime::now()));
-    Ok((row, if days[0] == days[1] { days[0] } else { 0 }))
+    let (day, epoch) = (requests.done_ins, requests.epoch);
+    let waits = day > row.done_ins || (day == row.done_ins && epoch != row.epoch);
+    Ok((day == current.done_ins && waits).then_some(Derived {
+        done_ins: day,
+        epoch,
+        ..row
+    }))
 }
 
 /// Writes the row of the day that waits for it.
@@ -64,14 +72,15 @@ pub(super) async fn write(job: Job<'_>, session: &Session) -> Result<(), Failure
             error,
         }
     };
-    let (row, day) = next(session).await.map_err(failed(0))?;
-    if day > row.done_ins {
-        count(job, session, row, day).await.map_err(failed(day))?;
+    if let Some(row) = next(session).await.map_err(failed(0))? {
+        let day = row.done_ins;
+        count(job, session, row).await.map_err(failed(day))?;
     }
     Ok(())
 }
 
-async fn count(job: Job<'_>, session: &Session, mut row: Derived, day: Day) -> Result<(), Error> {
+async fn count(job: Job<'_>, session: &Session, mut row: Derived) -> Result<(), Error> {
+    let day = row.done_ins;
     let d = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
     look_up(job, session, d).await?;
     let (stored, not_stored, coordinates, vanish) = targets(job).await?;
@@ -88,8 +97,8 @@ async fn count(job: Job<'_>, session: &Session, mut row: Derived, day: Day) -> R
     ];
     run::statement(job, session, sql::load(TABLE)?, &params, TABLE).await?;
     // The row names no relay, but an answer gives the oldest map version of its tables.
-    row.canon = loaded(session).await?;
-    (row.done_ins, row.updated) = (day, SystemTime::now());
+    row.canon = loaded(job).await?;
+    row.updated = SystemTime::now();
     session.checkpoint(job, &row).await
 }
 
