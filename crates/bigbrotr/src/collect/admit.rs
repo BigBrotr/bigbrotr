@@ -1852,7 +1852,8 @@ impl Stage {
         }
     }
 
-    /// What `came` of the targets that `session` asked: one row each, and no claim of the session.
+    /// What `came` of the targets that `session` asked: one row each, and no claim of the session. An audit proves nothing
+    /// gone of one that the relay served.
     fn targets(&mut self, session: SessionId, came: &[CheckedId]) {
         let targets = self.hub.as_ref().and_then(|h| h.take_targets(session));
         let (Some(targets), Some(open)) = (targets, self.sessions.get_mut(&session)) else {
@@ -1860,6 +1861,9 @@ impl Stage {
         };
         open.samples
             .extend(targets.sampled.rows(open.relay, session, came));
+        if let Some(audited) = open.claims.as_mut().and_then(|c| c.audited.as_mut()) {
+            audited.targets(&targets.sampled, came);
+        }
         open.weigh();
         if let Some(hub) = &self.hub {
             hub.targeted(open.relay, targets.to_ms);

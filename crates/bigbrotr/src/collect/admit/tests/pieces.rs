@@ -847,3 +847,56 @@ async fn settled_by_the_first_session() {
     let check = checks.try_recv().unwrap();
     assert_eq!(check.stretch.settled().t_to, compared - 3_600 + 1);
 }
+
+// Property: an audit proves nothing gone of a target of a deletion request that its relay served by id in the same session,
+// and holds it as an event that the relay has; one that the relay did not answer for is not proven gone either; one that
+// it did not serve is. Source of truth: docs/spec/data.md#silence, by hand.
+#[tokio::test]
+async fn a_served_target_is_not_gone() {
+    let map: SharedMap = Arc::default();
+    let (mut s, _chain, hub, _toward) = hub_stage(&map);
+    let n = 2;
+    hub.run(SessionId(n));
+    let filter = r#"{"revisit":true,"audit":true}"#;
+    let audit = open(n, A, Method::Neg, filter, now_ms());
+    assert!(s.take(audit).await.is_ok());
+    let have = Report::Have {
+        session: SessionId(n),
+        ids: vec![(made_up(1), 77), (made_up(2), 78), (made_up(3), 79)],
+        room: bigbrotr_net::neg::ListPermit::default(),
+    };
+    assert!(s.take(have).await.is_ok());
+    samples_of(&mut s, n).await;
+    let target = |i: u8| Known {
+        id: made_up(i),
+        kind: Kind(1),
+        created_at: 76 + u64::from(i),
+    };
+    let sampled = Sampled(vec![(
+        SpotKind::DeletedTarget,
+        vec![target(1), target(2), target(3)],
+    )]);
+    hub.targets(
+        SessionId(n),
+        crate::collect::spot::Targets { sampled, to_ms: 1 },
+    );
+    let came = |i: u8, outcome| CheckedId {
+        id: made_up(i),
+        outcome,
+        asked_ms: now_ms(),
+    };
+    let targets = Report::Targets {
+        session: SessionId(n),
+        ids: vec![
+            came(1, IdOutcome::Served),
+            came(2, IdOutcome::NotServed),
+            came(3, IdOutcome::NotCheckable),
+        ],
+    };
+    assert!(s.take(targets).await.is_ok());
+    let end = Report::SessionEnd(neg_end(n, A, Status::Ok));
+    assert!(s.take(end).await.is_ok());
+    let audited = hub.take_audited(SessionId(n)).unwrap();
+    assert_eq!(audited.have, vec![(78, made_up(2))]);
+    assert_eq!(audited.held.oldest, Some(77));
+}

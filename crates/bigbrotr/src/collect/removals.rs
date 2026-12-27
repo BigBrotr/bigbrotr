@@ -3,18 +3,19 @@
 //! known ids that its checks found not served, and every session the ids that it found again. The rows wait in the hub
 //! for the final row of the session, and none goes out beside another end than `ok` (`Stage::release`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::doc::TransitionState;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Access, EventId, Kind, RelayId, Window};
+use bigbrotr_net::actor::{CheckedId, IdOutcome};
 use bigbrotr_store::chain::Item;
 use bigbrotr_store::dedupe::first_held;
 use bigbrotr_store::writer::{Retention, SessionRow, Transition};
 use bigbrotr_store::{Error, Store};
 
 use super::memory::Charge;
-use super::spot::AskedKinds;
+use super::spot::{AskedKinds, Sampled};
 
 /// An id of a have list: `created_at` and the id.
 const HAVE_ID: u64 = 40;
@@ -80,6 +81,23 @@ impl Audited {
         if grows {
             let n = u64::try_from(self.have.capacity()).unwrap_or(u64::MAX);
             self.charge.set(n.saturating_mul(HAVE_ID));
+        }
+    }
+
+    /// What `came` of the targets of deletion requests that it asked by id, which are in no sample of its have ids. The
+    /// relay holds one that it served, whatever its list says, and nothing tells of one that it did not answer for.
+    pub(super) fn targets(&mut self, sampled: &Sampled, came: &[CheckedId]) {
+        let kept = came.iter().filter(|c| c.outcome != IdOutcome::NotServed);
+        let kept: HashMap<EventId, IdOutcome> = kept.map(|c| (c.id, c.outcome)).collect();
+        let mut served = Vec::new();
+        self.have.retain(|(_, id)| {
+            let outcome = kept.get(id);
+            served.extend(outcome.filter(|o| **o == IdOutcome::Served).map(|_| *id));
+            outcome.is_none()
+        });
+        let known = sampled.0.iter().flat_map(|(_, ids)| ids);
+        for k in known.filter(|k| served.contains(&k.id)) {
+            self.needs(k.kind, k.created_at);
         }
     }
 
