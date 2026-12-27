@@ -761,6 +761,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/items/*/as_of",
     ),
     (
+        "bigbrotr.stats.one_group/1",
+        "the citation has the oldest day of the rows",
+        "/items/*/as_of",
+    ),
+    (
         "bigbrotr.stats.overlap/1",
         "the citation has the oldest day of the rows, `/docs/methods#overlap` the rule of a group",
         "/groups/group_containment /groups/group_min_shared /items/*/as_of /items/*/form",

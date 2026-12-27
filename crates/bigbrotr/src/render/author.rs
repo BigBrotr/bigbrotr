@@ -232,6 +232,10 @@ fn deletions(asked: &DeletionRequests, style: &Style) -> Vec<Vec<String>> {
     requests.extend((read < asked.requests).then(|| format!("the newest {read} are read")));
     let targets = |r: &DeletionRequest| -> Vec<Vec<String>> {
         let at = format!("asked {}", day(secs_ms(r.created_at)));
+        if r.named.is_none() {
+            let why = "stored without its tags: what it names is not known";
+            return vec![vec![at, why.to_owned()]];
+        }
         let of = r.targets.iter().map(|t| {
             let id = t.event.as_ref().unwrap_or(&t.target);
             let mut facts = vec![inert_field(style, id), at.clone()];

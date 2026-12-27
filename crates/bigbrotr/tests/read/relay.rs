@@ -4,8 +4,10 @@
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
 use bigbrotr_replay::{Config, Rate, Server};
+use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -309,10 +311,11 @@ async fn header_names_url_and_number() {
         block,
         "ok wss://nos.lol:8080 · relay 18 · blocked (was active)"
     );
+    // no role runs, so nothing checks it now
     let unblock = first(run(&["relay", "unblock", "18"], &env));
-    assert!(
-        unblock.starts_with("ok wss://nos.lol:8080 · relay 18 · active · unblocked, being checked"),
-        "{unblock}"
+    assert_eq!(
+        unblock,
+        "ok wss://nos.lol:8080 · relay 18 · active · unblocked"
     );
     // the relay was active: nothing says that it gave no answer
     let show = run(&["relay", "show", "18"], &env);
@@ -320,6 +323,73 @@ async fn header_names_url_and_number() {
         !show.contains("answer for days") && !show.contains("does not answer"),
         "{show}"
     );
+}
+
+/// Collect ticks now, or gave its last tick two minutes ago.
+async fn collect(db: &TempDb, runs: bool) {
+    let at = record::now_ms() - if runs { 0 } else { 2 * MIN };
+    let row = Governor {
+        at: SystemTime::now(),
+        credit: 1,
+        cap: 1,
+        live: Live::Reading,
+        bulk: Bulk::MayStart,
+        guard: Guard::None,
+        p: None,
+        m: None,
+        l: None,
+        delayed: 0,
+        rejected: 0,
+        disk_free: 1,
+        wanted: 0,
+        reason: "calm".to_owned(),
+        stages: json!({ "collect": { "at_ms": at } }),
+    };
+    governor::upsert(db.postgres(), &row).await.unwrap();
+}
+
+// Property: `relay unblock` says who asks the relay next, and only what is so: collect where it runs and the relay is
+// active, else the census where it runs; with neither, or with the relay out of the list of `[collect] relays`, that
+// nothing asks it. A relay that is not blocked has no next one. Source of truth: docs/spec/census.md#cadence
+// ("Unblocked") and docs/spec/cli.md#relay; the rows written here.
+#[tokio::test]
+async fn unblock_says_who_asks() {
+    let (db, _) = installed().await;
+    let listed = ["wss://nos.lol:8080", "wss://relay.example.com"];
+    let file = config(&db, "relay-unblock", &listed, None);
+    let env = env(&db, &file).await;
+    let unblocked = async |id: u32, was: &str| {
+        let sql = format!(
+            "UPDATE relay SET state = 'blocked' WHERE id = {id}; \
+             INSERT INTO relay_state_log (relay, at, from_state, to_state, reason) \
+             VALUES ({id}, now(), '{was}', 'blocked', 'relay-block')"
+        );
+        db.postgres().batch_execute(&sql).await.unwrap();
+        let doc = document(&["relay", "unblock", &id.to_string()], &env);
+        assert_eq!((&doc["state"], &doc["changed"]), (&json!(was), &json!(true)));
+        doc["next"].clone()
+    };
+    assert_eq!(unblocked(18, "active").await, "not_running");
+    collect(&db, false).await;
+    assert_eq!(unblocked(18, "active").await, "not_running");
+    collect(&db, true).await;
+    assert_eq!(unblocked(18, "active").await, "collect");
+    // collect reads no dormant relay
+    assert_eq!(unblocked(18, "dormant").await, "not_running");
+    db.postgres()
+        .batch_execute("INSERT INTO role_status VALUES ('census', now(), 'running', now(), '{}')")
+        .await
+        .unwrap();
+    assert_eq!(unblocked(18, "dormant").await, "census");
+    assert_eq!(unblocked(20, "active").await, "collect");
+    collect(&db, false).await;
+    assert_eq!(unblocked(20, "active").await, "census");
+    assert_eq!(unblocked(19, "active").await, "not_listed");
+
+    let again = document(&["relay", "unblock", "18"], &env);
+    assert_eq!((&again["changed"], &again["next"]), (&json!(false), &Value::Null));
+    let text = pages::printed(&["relay", "unblock", "18"], &env);
+    assert!(text.contains("dormant, not blocked: nothing changed"), "{text}");
 }
 
 // Property: `relay show` of a relay that collect does not read says why in its first sentence and exits 0; a URL that a

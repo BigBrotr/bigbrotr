@@ -127,6 +127,7 @@ struct Activity {
 }
 
 /// What a deletion request names, and the relays since the request.
+#[derive(Clone)]
 struct Asked {
     /// The request: its day and its page.
     at: String,
@@ -134,7 +135,8 @@ struct Asked {
     /// The event that it names.
     event: Option<String>,
     kind: Option<u16>,
-    target: String,
+    /// `None`: the request is stored without its tags.
+    target: Option<String>,
     not_returned: u64,
     still_served: u64,
     not_known: u64,
@@ -676,19 +678,30 @@ fn relays_per_event(buckets: &[RelaysBucket]) -> Option<Chart> {
 /// The targets of `requests`, those of the newest request first.
 fn asked(requests: &DeletionRequests) -> impl Iterator<Item = Asked> + '_ {
     requests.items.iter().flat_map(|request| {
-        request.targets.iter().map(|target| Asked {
+        let of = Asked {
             at: created_day(request.created_at),
             request: request.id.clone(),
+            event: None,
+            kind: None,
+            target: None,
+            not_returned: 0,
+            still_served: 0,
+            not_known: 0,
+        };
+        let targets = request.targets.iter().map(|target| Asked {
             event: target.event.clone(),
             kind: target.kind,
-            target: match event::cut(&target.target, TARGET) {
+            target: Some(match event::cut(&target.target, TARGET) {
                 Some(head) => format!("{}…", fmt::visible(head)),
                 None => fmt::visible(&target.target),
-            },
+            }),
             not_returned: target.not_returned,
             still_served: target.still_served,
             not_known: target.not_known,
-        })
+            ..of.clone()
+        });
+        let unread = request.named.is_none().then(|| of.clone());
+        targets.chain(unread).collect::<Vec<_>>()
     })
 }
 
@@ -911,6 +924,70 @@ mod tests {
             "{page}"
         );
         assert!(!page.contains("No event of this key is stored"), "{page}");
+    }
+
+    // Property: the events of 90 days stand by the number of relays that held each, beside the two numbers that say which
+    // of them few relays have; a count that has no relay in the record is named, never drawn as a 0; and with no number
+    // the block is not there, and the page says why. Source of truth: the document of the core.
+    #[test]
+    fn relays_of_each_event() {
+        let mut doc = golden();
+        let all = text(&doc, None, Operator::default());
+        for row in ["1 4 2 9 3 21 4 0 5 27", "On one relay only: 4"] {
+            assert!(all.contains(row), "{row}: {all}");
+        }
+        says(
+            &doc,
+            "held",
+            &["on no relay that the author declared: 1 of 61", "to 2026-12-09"],
+        );
+        let held = doc.relays_per_event.as_mut().unwrap();
+        (held.of_events, held.not_recorded, held.declared) = (3_000, 7, 0);
+        says(
+            &doc,
+            "held",
+            &["The newest 61 of 3,000 events.", "Of 7 more the record names no relay."],
+        );
+        assert!(!text(&doc, Some("held"), Operator::default()).contains("declared"));
+
+        doc.relays_per_event = None;
+        let word = ("relays_per_event".to_owned(), MissingWord::OverBudget);
+        doc.missing.0.push(word);
+        let all = text(&doc, None, Operator::default());
+        assert!(!all.contains("Relays per event"), "{all}");
+        assert!(all.contains("Not here: the relays of each of its events ("), "{all}");
+    }
+
+    // Property: each target of a deletion request stands with its three numbers of relays; one that this installation
+    // does not store has its text and no number, and a request without its tags says so; the page has 30 of them.
+    // Source of truth: the document of the core.
+    #[test]
+    fn what_followed_a_deletion_request() {
+        let mut doc = golden();
+        says(
+            &doc,
+            "deletions",
+            &[
+                "the newest first",
+                "2026-12-05 5e1f…1e0f kind 1 3 1 2",
+                "2026-12-05 30023:74b5e5ee60b911b3e7… not stored here",
+                "2026-10-03 its tags are not stored",
+            ],
+        );
+        let asked = doc.deletions.as_mut().unwrap();
+        asked.requests = 31;
+        let one = asked.items[0].targets[0].clone();
+        asked.items[0].targets = vec![one; 40];
+        says(
+            &doc,
+            "deletions",
+            &["the newest 2 of 31 requests", "11 more targets in the JSON."],
+        );
+        let page = html(&doc, Some("deletions"), Operator::default());
+        assert_eq!(page.matches("<tr><td").count(), 30);
+
+        doc.deletions.as_mut().unwrap().items.clear();
+        assert!(!text(&doc, None, Operator::default()).contains("Deletion requests and"));
     }
 
     // Property (`web::author_rank_counts`): the block prints the counts, then the rank, the position and the score with
