@@ -214,7 +214,8 @@ impl Author<'_> {
 
     /// The counts at the end of the insert day `cut`, and the word of each that is not known. `ranked` has them for a
     /// key of the graph, with the start of the run that read them; a key that the run left out can have followers when it
-    /// was a one-time key at the cut. With `has_events` false every event of the key came after the last closed day, so none of its own is counted yet.
+    /// was a one-time key at the cut. With `has_events` false every event of the key came after the last closed day, so
+    /// none of its own is counted yet.
     async fn counts(
         &self,
         cut: u16,

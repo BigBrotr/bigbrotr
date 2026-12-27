@@ -10,7 +10,7 @@ use bigbrotr_core::doc::{
 
 use super::super::form::{Columns, DASH, Listing, count, or_dash, percent, span, thousands, word};
 use super::super::inert::{inert, inert_line};
-use super::{Answer, Fact, Frame, PLAIN, Paged, length, not_recorded, share, some, table};
+use super::{Answer, Fact, Frame, PLAIN, Paged, length, no_rows, not_recorded, share, some, table};
 use crate::cli::Style;
 
 /// The authors that a terminal names under one relay and kind.
@@ -40,8 +40,7 @@ impl Answer for ArrivalSpreadDoc {
                 "not yet: an event has 7 days to arrive, so the first rows are those of insert day {}",
                 inert_line(day)
             ),
-            (Some(word), _) => word.label().to_owned(),
-            (None, _) => "no rows".to_owned(),
+            _ => no_rows(&self.missing),
         }
     }
 

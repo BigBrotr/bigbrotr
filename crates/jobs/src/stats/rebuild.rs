@@ -675,6 +675,8 @@ fn tags_of(name: &str) -> Option<&'static [u16]> {
         "deletion" => Some(&[5, 62]),
         "author_counts" => Some(&[1, 7, 1984]),
         "cited_day" => Some(&[1, 6, 7, 16, 1111, 9735]),
+        // the other zap tables are built with it
+        "zap_signer_month" => Some(&[9735]),
         _ => None,
     }
 }

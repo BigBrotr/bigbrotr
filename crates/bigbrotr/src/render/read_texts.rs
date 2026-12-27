@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::examples::golden;
-use super::form::Listing;
+use super::form::{DASH, Listing};
 use super::screen::{WIDTH, width};
 use super::screens::{DETAIL, PIPE, Reference, TTY};
 use super::stats::Paged;
@@ -1006,13 +1006,47 @@ fn reach_with_no_census() {
         (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_measured" }));
     });
     let shown = page(&doc, &TTY);
-    assert!(
-        shown.contains("items: not measured by this installation"),
-        "{shown}"
-    );
     let rows = shown.split("cite\n").next().unwrap();
     assert!(!rows.contains('%'), "{shown}");
     assert_eq!(page(&doc, &PIPE), "");
+}
+
+// Property: an answer with no row says why in the place of the rows on a terminal, and beside the empty output of a pipe:
+// its word, the day of the first rows, or the set that lacks the pair. It says "no rows" only where it is known that none
+// exists. Source of truth: docs/spec/statistics.md#not-known.
+#[test]
+fn an_answer_with_no_row_says_why() {
+    fn says<D: Paged>(doc: &D, why: &str) {
+        let shown = page(doc, &TTY);
+        // its lines are cut at the width
+        let words = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains(&format!("{DASH} {why}")), "{shown}");
+        assert!(!shown.contains("no rows"), "{shown}");
+        fits(why, &shown);
+        assert_eq!(page(doc, &PIPE), "");
+    }
+    fn beside<D: Paged>(doc: &D, why: &str) {
+        let notes = stats::notes(doc, &PIPE);
+        assert!(notes.contains(&format!("missing\t{why}")), "{notes:?}");
+    }
+    let doc: RelayReachDoc = changed("stats.relay_reach", |doc| {
+        (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_measured" }));
+    });
+    says(&doc, "not measured by this installation");
+    beside(&doc, "items: not measured by this installation");
+    let doc: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
+        (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_yet" }));
+        doc["first_day"] = "2026-12-17".into();
+    });
+    let first = "not yet: an event has 7 days to arrive, so the first rows are those of insert day 2026-12-17";
+    says(&doc, first);
+    beside(&doc, &format!("items: {first}"));
+    let doc: OverlapDoc = changed("stats.overlap", |doc| {
+        doc["items"] = json!([]);
+        doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
+    });
+    says(&doc, "not in the stored set");
+    beside(&doc, "2026-11: not in the stored set (SQL recipe 13)");
 }
 
 /// The columns that a line may take: the citation keeps a longer word whole, and so does the cursor.

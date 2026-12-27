@@ -191,7 +191,8 @@ impl Query {
             as_of_ms: self.as_of().await?,
             links: f.link_of_count(by),
         };
-        if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {
+        let word = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds);
+        if let Some(word) = word.or_else(|| self.no_tag_kept(f)) {
             doc.missing = Missing(vec![("count".to_owned(), word)]);
             return Ok(Number { doc, cited: None });
         }

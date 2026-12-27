@@ -245,6 +245,66 @@ async fn skipped_kinds() {
     }
 }
 
+// Property: a filter by a tag that no kind of it keeps gets no number and no empty list, but the word: such an event cannot
+// be found by it. A tag that `meta` keeps, another kind of the filter that keeps its tags, a filter with no such tag and
+// one by no kind have their answer, and a list that finds events of an earlier level shows them. Source of truth:
+// docs/spec/data.md#levels (`meta` keeps `d` of an addressable kind), docs/spec/api.md#res-events, the rows written here.
+#[tokio::test]
+async fn a_tag_that_no_kind_keeps() {
+    let db = database().await;
+    let at = format!("{T0} + number");
+    let author = format!("unhex('{A1}')");
+    for (salt, kind, tags) in [
+        ("r", "7", "[]"),
+        ("n", "1", "[['p', 'x']]"),
+        ("a", "30023", "[['d', 'x']]"),
+        // stored before the kind went down to `meta`
+        ("s", "6", "[['p', 'x']]"),
+    ] {
+        bodies(&db, salt, 2, [kind, &author, &at, tags]).await;
+    }
+    done(&db, "deletion", INS, "ok").await;
+    rebuild(&db, &ALL).await;
+    arrive(&db, &E0.to_string(), "1").await;
+    let meta = [6, 7, 30023].map(|kind| (Selector::Kind(Kind(kind)), Level::Meta));
+    let kinds = [&meta[..], &[(Selector::Kind(Kind(4)), Level::Skip)]].concat();
+    let q = query_storing(&db, KindPolicy::new(&kinds, Level::Full).unwrap()).await;
+    let word = MissingWord::NotMeasured;
+    for (f, items, count) in [
+        (r##"{"kinds": [7], "#p": ["x"]}"##, None, None),
+        (r##"{"kinds": [4, 7], "#p": ["x"]}"##, None, None),
+        (
+            r##"{"kinds": [30023], "#d": ["x"], "#t": ["x"]}"##,
+            None,
+            None,
+        ),
+        (r##"{"kinds": [6], "#p": ["x"]}"##, Some(2), None),
+        (r##"{"kinds": [30023], "#d": ["x"]}"##, Some(2), Some(2)),
+        (r##"{"kinds": [1, 7], "#p": ["x"]}"##, Some(2), Some(2)),
+        (r##"{"kinds": [1], "#p": ["y"]}"##, Some(0), Some(0)),
+        (r#"{"kinds": [7]}"#, Some(2), Some(2)),
+        (r##"{"#p": ["y"]}"##, Some(0), Some(0)),
+    ] {
+        let found = q.events(&filter(f), Newest::OfAnyDate, None, ANSWER).await;
+        let page = found.unwrap();
+        assert_eq!(page.items.as_ref().map(Vec::len), items, "{f}");
+        assert_eq!(
+            page.missing.of("items"),
+            items.is_none().then_some(word),
+            "{f}"
+        );
+        valid("events", &page);
+        let doc = q.count(&filter(f), None, ANSWER).await.unwrap();
+        assert_eq!(doc.count, count, "{f}");
+        assert_eq!(
+            doc.missing.of("count"),
+            count.is_none().then_some(word),
+            "{f}"
+        );
+        valid("count", &doc);
+    }
+}
+
 // Property: a page of a filter with `ids` or `coordinates` lists in `not_found` those with no stored event, in the order
 // of the request, and no other: not one that a field of the filter drops, that is on another page, or that arrives later
 // in the walk. An id with the locator prefix of a stored one is not stored, and an address whose only version is from the

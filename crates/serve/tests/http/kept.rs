@@ -133,6 +133,32 @@ async fn a_new_state_is_read() {
     assert_eq!(checks().await, 200);
 }
 
+// Property (`http::the_answers_stay_without_the_turns`): while PostgreSQL does not give the turns of the headlines, an
+// answer that needs none of them stands as before, and goes with a new state of the tables. Source of truth: the rows
+// written here, and docs/spec/api.md#kept.
+#[tokio::test]
+async fn the_answers_stay_without_the_turns() {
+    let db = world().await;
+    let addr = keeping(&db).await;
+    let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
+    let gone = "ALTER TABLE job RENAME TO job_gone";
+    db.postgres().batch_execute(gone).await.unwrap();
+    assert_eq!(answer(addr, "/v1/stats/summary").await.status, 503);
+    let target = "/v1/stats/events?month=2026-11&kinds=1&period=month";
+    let events = async || document(addr, target).await["items"][0]["events"].clone();
+    assert_eq!(events().await, json!(10));
+    run(format!(
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) VALUES (20786, 1, {D}, 7, 70, 0)"
+    ))
+    .await;
+    assert_eq!(events().await, json!(10));
+    run("INSERT INTO derived_state SELECT * REPLACE (updated + 1 AS updated) FROM derived_state FINAL \
+         WHERE tbl = 'kind_day'"
+        .to_owned())
+    .await;
+    assert_eq!(events().await, json!(17));
+}
+
 // Property (`http::a_removed_event_is_gone`): no reader gets an event, or the key of an author, from memory after its
 // removal, though no state of a table changes with it. Source of truth: the event 1 and the author of the world, and
 // docs/spec/data.md#prune (its rows are hidden at once).
@@ -171,10 +197,12 @@ async fn a_new_headline_is_read() {
     let summary = async || document(addr, "/v1/stats/summary").await;
     // the job marks a name after its rows
     let turn = async |written: &[&str]| {
-        let mark = json!({ "day": D + 1, "written": written }).to_string();
-        let sql = "INSERT INTO job (name, state, checkpoint) VALUES ('headline', 'running', $1::text::jsonb) \
-                   ON CONFLICT (name) DO UPDATE SET checkpoint = excluded.checkpoint";
-        db.postgres().execute(sql, &[&mark]).await.unwrap();
+        let mark = json!({ "day": D + 1, "written": written });
+        let sql = format!(
+            "DELETE FROM job WHERE name = 'headline'; INSERT INTO job (name, state, checkpoint) \
+             VALUES ('headline', 'running', '{mark}')"
+        );
+        db.postgres().batch_execute(&sql).await.unwrap();
     };
     let headline = async |name: &str| {
         run(format!(

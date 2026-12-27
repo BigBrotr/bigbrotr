@@ -266,6 +266,9 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
                     out.line(&said);
                 }
                 let is_piped = !(out.json() || style.tty || style.quiet);
+                if let Some(why) = render::query::no_list(&page).filter(|_| is_piped) {
+                    out.line(&why);
+                }
                 if is_piped
                     && !args.page.all
                     && let Some(short) = render::query::short(&page, filter.limit)

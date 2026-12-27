@@ -13,7 +13,8 @@ costed!(EventsDoc: page.cost);
 
 /// A page of events. It can have fewer items than `limit`, also none, where the request budget or the most bytes of a
 /// page ended the walk early: only a null `next` is the end. When every kind of the filter is stored at `skip`, `items`
-/// and `next` are null and `missing` is `{"items": "not_collected"}`: an empty list would read as "none exist".
+/// and `next` are null and `missing` is `{"items": "not_collected"}`: an empty list would read as "none exist". So are they
+/// with `not_measured` when nothing is found by a tag that the kinds of the filter, stored at `meta`, do not keep.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EventsDoc {
     pub format: EventsFormat,

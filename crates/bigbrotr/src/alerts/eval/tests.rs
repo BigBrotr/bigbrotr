@@ -417,8 +417,8 @@ fn is_firing(rows: &Rows, keys: &Derived) -> bool {
 }
 
 // alerts::role_down_stopped_and_restarts. Property: a `role_status` row 31 s old fires `RoleDown` and the verdict
-// `fail`; a row that says `stopped` (a clean stop) does not, however old, so a role stopped on purpose is no alert, nor is one that the file does not run; a
-// role with 4 starts after a run with no clean stop in the last 10 min fires it although each row is fresh, and 3 do
+// `fail`; a row that says `stopped` (a clean stop) does not, however old, so a role stopped on purpose is no alert,
+// nor is one that the file does not run; a role with 4 starts after a run with no clean stop in the last 10 min fires it although each row is fresh, and 3 do
 // not; a start more than 10 min ago no longer counts, and the alert ends with it, also for a maintain that started
 // meanwhile. Source of truth: docs/spec/flow.md#alerts (`RoleDown`: older than 3 ticks and not `stopped`, or more than
 // 3 restarts in 10 min) and docs/spec/data.md#postgresql (`stopped` at a clean stop, `role_start`).

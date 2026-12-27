@@ -514,14 +514,20 @@ async fn deletion_follows_a_refetch() {
 }
 
 // Property: the numbers over the tags of a reaction, those of its target and of the author that it names, are 0 in the
-// tables while the reaction is stored at `meta`, and the end of its refetch has both tables built again, once. Source of
-// truth: docs/spec/statistics.md#level-raise, rule 5, and the reaction written here.
+// tables while the reaction is stored at `meta`, and a zap receipt is one of the unknown ones; the end of their refetch has
+// these tables built again, once. Source of truth: docs/spec/statistics.md#level-raise, rule 5, and the reaction and the
+// receipt with no invoice written here.
 #[tokio::test]
 async fn counts_follow_a_refetch() {
     let rig = crate::rebuild::rig().await;
     let (event, author) = (hex32(3, 3), hex32(4, 4));
     let reaction = Ev::new(7, &hex32(1, 1), T, &hex32(2, 1), D);
-    rig.write(&[reaction.clone().level("meta")]).await;
+    let receipt = Ev::new(9735, &hex32(5, 5), T, &hex32(2, 2), D);
+    rig.write(&[
+        reaction.clone().level("meta"),
+        receipt.clone().level("meta"),
+    ])
+    .await;
     rig.run(D).await;
     let trigger = async || rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
     let counts = async || {
@@ -529,20 +535,28 @@ async fn counts_follow_a_refetch() {
             "SELECT concat('counts:', lower(hex(pubkey)), ':', toString(reactions_recd)) AS row FROM author_counts FINAL \
              WHERE reactions_recd > 0 UNION ALL \
              SELECT concat('cited:', lower(hex(target)), ':', toString(reactions)) AS row FROM cited_day FINAL \
-             WHERE ref = 'any' ORDER BY row",
+             WHERE ref = 'any' UNION ALL \
+             SELECT concat('zaps:', toString(sum(unknown)), ' unknown, ', toString(sum(invalid)), ' invalid') AS row \
+             FROM zap_signer_month FINAL ORDER BY row",
         )
         .await
     };
-    assert_eq!(counts().await, Vec::<String>::new());
+    assert_eq!(counts().await, ["zaps:1 unknown, 0 invalid"]);
     let full = reaction.tag(&["e", &event]).tag(&["p", &author]).text("+");
-    rig.write(&[full]).await;
+    let paid = receipt.tag(&["p", &author]).tag(&["bolt11", "none"]);
+    rig.write(&[full, paid]).await;
     assert!(trigger().await.is_none(), "no refetch has ended");
     rig.pg(
-        "INSERT INTO job (name, state, started, ended) VALUES ('refetch:7', 'done', now(), now())",
+        "INSERT INTO job (name, state, started, ended) VALUES ('refetch:7', 'done', now(), now()), \
+         ('refetch:9735', 'done', now(), now())",
     )
     .await;
     assert!(trigger().await.unwrap().failed.is_empty());
-    let want = [format!("cited:{event}:1"), format!("counts:{author}:1")];
+    let want = [
+        format!("cited:{event}:1"),
+        format!("counts:{author}:1"),
+        "zaps:0 unknown, 1 invalid".to_owned(),
+    ];
     assert_eq!(counts().await, want);
     assert!(trigger().await.is_none());
 }

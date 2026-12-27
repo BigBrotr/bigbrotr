@@ -631,8 +631,8 @@ async fn retention_horizon_latest() {
 // Property: a view of a month table gives the newest run of each month and nothing of an earlier one, not even a key
 // that only the earlier run wrote; the slices of a run add up; a month that the job replaces, by the statement of the
 // job, reads as the new one, and the other months stay. `unknown` is told less the three classes, up to 2^64 - 1; a
-// share is NULL when expected is 0, else the missing events over the expected ones; the cells per author are not
-// summed. A row of an address that a later relay map makes an alias keeps its name. Source of truth: the rows written
+// share is NULL when expected is 0, else the missing events over the expected ones; `removed` is NULL when none of them
+// was audited, and the share too when none was refused either; the cells per author are not summed. A row of an address that a later relay map makes an alias keeps its name. Source of truth: the rows written
 // here, summed by hand; docs/spec/statistics.md#month-replace, #deletion-compliance, #no-holder-left and
 // #selective-absence.
 #[tokio::test]
@@ -694,12 +694,13 @@ async fn v08_month_views_latest_state() {
         format!("INSERT INTO no_holder_left VALUES (202610, 1, 5, 0, 5, 0, {D2})"),
         format!(
             "INSERT INTO selective_absence VALUES (202610, 1, 1, 77, 7, 7, 7, {D1}), (202610, 1, 1, 6, 1, 0, 2, {D2}), \
-             (202610, 1, 4, 0, 0, 0, 0, {D2})"
+             (202610, 1, 4, 0, 0, 0, 0, {D2}), (202610, 1, 5, 10, 4, 0, 0, {D2}), (202610, 1, 7, 9, 0, 0, 0, {D2})"
         ),
         format!("INSERT INTO selective_absence VALUES (202610, 1, 1, 2, 0, 1, 1, {D2})"),
         format!(
             "INSERT INTO selective_absence_author VALUES (202610, 1, {a}, 1, 40, 9, 40, 0, 0, {D1}), \
-             (202610, 1, {a}, 1, 20, 5, 15, 3, 4, {D2}), (202610, 1, {b}, 1, 25, 6, 0, 0, 25, {D2})",
+             (202610, 1, {a}, 1, 20, 5, 15, 3, 4, {D2}), (202610, 1, {b}, 1, 25, 6, 0, 0, 25, {D2}), \
+             (202610, 1, {b}, 5, 20, 5, 19, 0, 0, {D2})",
             a = key(0xa1),
             b = key(0xb0)
         ),
@@ -715,6 +716,9 @@ async fn v08_month_views_latest_state() {
         [
             "2026-10-01 wss://a.example 1 8 1 1 3 0.25 2026-11-04",
             "2026-10-01 wss://a.example 4 0 0 0 0 \\N 2026-11-04",
+            // none audited: whether one was removed is not known, and a refusal is the least of what is missing
+            "2026-10-01 wss://a.example 5 10 4 \\N 0 0.4 2026-11-04",
+            "2026-10-01 wss://a.example 7 9 0 \\N 0 \\N 2026-11-04",
         ]
     );
     assert_eq!(
@@ -726,6 +730,10 @@ async fn v08_month_views_latest_state() {
             ),
             format!(
                 "2026-10-01 wss://a.example {} 1 25 6 0 0 25 0 2026-11-04",
+                hex(0xb0)
+            ),
+            format!(
+                "2026-10-01 wss://a.example {} 5 20 5 19 \\N 0 0.95 2026-11-04",
                 hex(0xb0)
             ),
         ]

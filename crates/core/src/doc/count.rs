@@ -16,7 +16,8 @@ costed!(CountDoc: cost);
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CountDoc {
     pub format: CountFormat,
-    /// Null when every kind of the filter is stored at `skip`, with `missing` `{"count": "not_collected"}`.
+    /// Null when every kind of the filter is stored at `skip`, with `missing` `{"count": "not_collected"}`, and when none
+    /// keeps a tag that the filter asks for, as at `meta`, with `not_measured`.
     pub count: Option<u64>,
     pub basis: CountBasis,
     /// What the groups of `items` are; absent for the one number alone.

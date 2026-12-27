@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{CountDoc, CountGroup, EventsDoc, GroupBy, thousands};
+use bigbrotr_core::doc::{CountDoc, CountGroup, EventsDoc, GroupBy, MissingWord, thousands};
 use bigbrotr_core::time::{AFTER_9999, created};
 
 use super::event::{content, npub, short as short_id};
@@ -88,12 +88,8 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     if let Some(end) = end.filter(|end| end != AFTER_9999) {
         let _ = writeln!(s, "newest first, from {end} UTC back");
     }
-    if doc.items.is_none() {
-        let _ = writeln!(
-            s,
-            "{DASH}  no kind of this filter is stored ({})",
-            skipped(&doc.skipped_kinds)
-        );
+    if let Some(why) = no_list(doc) {
+        let _ = writeln!(s, "{DASH}  {why}");
     } else if let Some(short) = short(doc, limit) {
         for line in words(&short, WIDTH) {
             let _ = writeln!(s, "{line}");
@@ -199,8 +195,8 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
         };
     }
     if doc.count.is_none() {
-        let which = skipped(&doc.skipped_kinds);
-        return format!("{n}  no kind of this filter is stored ({which})\n");
+        let why = unknown(doc.missing.of("count"), &doc.skipped_kinds);
+        return format!("{n}  {why}\n");
     }
     for line in words(&format!("{n} {}", inert_line(&doc.said())), WIDTH) {
         let _ = writeln!(s, "{line}");
@@ -219,15 +215,16 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
 
 /// The lines of a pipe for stderr: what stands behind the number, and the citation unchanged.
 pub(crate) fn beside_count(doc: &CountDoc, style: &Style) -> Vec<String> {
-    let said = doc
-        .count
-        .map(|_| format!("count\t{}", inert_line(&doc.said())));
+    let said = match doc.count {
+        Some(_) => inert_line(&doc.said()),
+        None => unknown(doc.missing.of("count"), &doc.skipped_kinds),
+    };
     let cite = doc
         .cite
         .as_ref()
         .filter(|_| style.cites())
         .map(|text| format!("cite\t{}", inert(text)));
-    said.into_iter().chain(cite).collect()
+    [format!("count\t{said}")].into_iter().chain(cite).collect()
 }
 
 /// The first day or the kind of a group, and its events.
@@ -242,6 +239,22 @@ fn group_cells(group: &CountGroup, style: &Style) -> Vec<String> {
     vec![of, number(style, count)]
 }
 
+/// Why there is no list: in a pipe, no row says it.
+pub(crate) fn no_list(doc: &EventsDoc) -> Option<String> {
+    let why = || unknown(doc.missing.of("items"), &doc.skipped_kinds);
+    doc.items.is_none().then(why)
+}
+
+/// Why nothing is known of the filter: the kinds of it that are not stored, or that lost their tags.
+fn unknown(word: Option<MissingWord>, kinds: &[u16]) -> String {
+    match word {
+        Some(MissingWord::NotMeasured) => {
+            "not known: the kinds of this filter are stored without their tags".to_owned()
+        }
+        _ => format!("no kind of this filter is stored ({})", skipped(kinds)),
+    }
+}
+
 /// `kind 4, 1059`: the kinds that `[collect.kinds]` stores at `skip`.
 fn skipped(kinds: &[u16]) -> String {
     let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
@@ -250,10 +263,10 @@ fn skipped(kinds: &[u16]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use bigbrotr_core::doc::{CountDoc, EventsDoc};
+    use bigbrotr_core::doc::{CountDoc, EventsDoc, MissingWord};
     use serde_json::json;
 
-    use super::{Listing, count, events};
+    use super::{Listing, beside_count, count, events};
     use crate::cli::Style;
 
     const TTY: Style = Style {
@@ -371,7 +384,11 @@ mod tests {
         assert!(text.ends_with(end), "{text}");
         assert!(!show(&behind(0), &TTY).contains("behind"));
         let skipped = "—  no kind of this filter is stored (kind 4, 1059)\n";
-        assert_eq!(show(&page(json!(null), &[], None), &TTY), skipped);
+        let mut none = page(json!(null), &[], None);
+        assert_eq!(show(&none, &TTY), skipped);
+        none.missing.0 = vec![("items".to_owned(), MissingWord::NotMeasured)];
+        let bare = "—  not known: the kinds of this filter are stored without their tags\n";
+        assert_eq!(show(&none, &TTY), bare);
     }
 
     // Property: with `--with relays` each row has the number of the relays of its event before the content, a relay with
@@ -406,8 +423,8 @@ mod tests {
         assert!(!show(&page(json!([item("e1", "gm")]), &[], None), &TTY).contains("RELAYS"));
     }
 
-    // Property: `--count` prints the bare number in a pipe; with every kind of the filter at `skip` there is no number,
-    // and never 0. Source of truth: docs/spec/api.md#counts and docs/spec/cli.md#output ("Not measured").
+    // Property: `--count` prints the bare number in a pipe; with every kind of the filter at `skip`, or with none that keeps
+    // the tag of the filter, there is no number, and never 0. Source of truth: docs/spec/api.md#counts and docs/spec/cli.md#output ("Not measured").
     #[test]
     fn a_count_that_cannot_be_said() {
         let doc = |count: Option<u64>, skipped: &[u16]| -> CountDoc {
@@ -425,6 +442,12 @@ mod tests {
         let some = count(&doc(Some(12), &[4]), &TTY);
         assert_eq!(some, "12 stored here so far\nnot stored: kind 4\n");
         assert!(count(&doc(None, &[4]), &TTY).starts_with("—  no kind"));
+        let mut none = doc(None, &[]);
+        none.missing.0 = vec![("count".to_owned(), MissingWord::NotMeasured)];
+        let bare = "—  not known: the kinds of this filter are stored without their tags\n";
+        assert_eq!(count(&none, &TTY), bare);
+        let beside = "count\tnot known: the kinds of this filter are stored without their tags";
+        assert_eq!(beside_count(&none, &pipe), [beside]);
     }
 
     // Property: `--by` prints a row for each group, on a terminal under a header and with the whole number after them, in

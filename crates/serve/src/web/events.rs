@@ -9,8 +9,8 @@ use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    EventItem, EventsDoc, Marks, ProblemDoc, ProblemField, ProblemType, SearchSurface, quoted,
-    thousands,
+    EventItem, EventsDoc, Marks, MissingWord, ProblemDoc, ProblemField, ProblemType, SearchSurface,
+    quoted, thousands,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::{created, created_day};
@@ -698,7 +698,9 @@ impl<'a> EventsPage<'a> {
         let count = own.to("/v1/events/count", &without, &ends.collect::<Vec<_>>());
         EventsPage {
             title: title(Some(filter.sort)),
-            notice: skipped(list).or_else(|| restricted(list)),
+            notice: untagged(list, &filter.kinds)
+                .or_else(|| skipped(list))
+                .or_else(|| restricted(list)),
             rows: items.map(Vec::len),
             limit: usize::from(filter.limit),
             table: Html::of(&Table {
@@ -811,6 +813,26 @@ fn title(sort: Option<EventSort>) -> Html {
         ..Title::default()
     }
     .into()
+}
+
+/// The notice in the place of the list, for a filter by a tag that the events of its `kinds` are stored without.
+fn untagged(list: &EventsDoc, kinds: &[u16]) -> Option<Html> {
+    if list.missing.of("items") != Some(MissingWord::NotMeasured) {
+        return None;
+    }
+    let stored = kinds.iter().filter(|k| !list.skipped_kinds.contains(k));
+    let stored: Vec<String> = stored.map(u16::to_string).collect();
+    let of = if stored.len() == 1 { "kind" } else { "kinds" };
+    let line = "There is no count and no list of the events with this tag: “0 events” would say something else.";
+    let notice = Notice {
+        lead: format!(
+            "Not measured by this installation: events of {of} {} are stored without their tags (level meta)",
+            stored.join(", ")
+        ),
+        lines: vec![Html::text(line)],
+        ..Notice::default()
+    };
+    Some(notice.into())
 }
 
 /// The kinds of the filter that this installation does not store.
@@ -1171,6 +1193,20 @@ mod tests {
             page.contains(lead) && page.contains("id=\"list\""),
             "{page}"
         );
+    }
+
+    // Property: a list that cannot be known because its kind lost the tag of the filter is not drawn, and the page says why
+    // and never "0 events". Source of truth: docs/spec/web.md#events.
+    #[test]
+    fn a_lost_tag_is_no_empty_list() {
+        let none = |doc: &mut EventsDoc| {
+            doc.items = None;
+            doc.missing.0 = vec![("items".to_owned(), MissingWord::NotMeasured)];
+        };
+        let page = page_of("kinds=7", none, None);
+        let lead = "Not measured by this installation: events of kind 7 are stored without their tags (level meta)";
+        assert!(page.contains(lead), "{page}");
+        assert!(!page.contains("id=\"list\""), "{page}");
     }
 
     // Property: a reader without a token is told which kinds the list leaves out, and which of the asked ids need a token; a

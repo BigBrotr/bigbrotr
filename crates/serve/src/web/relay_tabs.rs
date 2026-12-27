@@ -971,8 +971,9 @@ mod tests {
         })
     }
 
-    // Property: each cause has its own column, the share is of the ids that the audit asked for with no cause alone, and
-    // a month with no audit has no share, and one with no known request no number of deletions. Source of truth: by hand, from docs/spec/web.md#relay ("Removals").
+    // Property: each cause has its own column, the share is of the ids that the audit asked for with no cause alone, a
+    // month with no audit has no share, and one with no known request no number of deletions. Source of truth: by hand,
+    // from docs/spec/web.md#relay ("Removals").
     #[test]
     fn removals_stand_by_cause() {
         let gone = GoneByCause {

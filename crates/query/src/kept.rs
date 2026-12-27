@@ -233,9 +233,10 @@ impl Query {
         let read = self.read::<u64>(sql, "state of every table", rest);
         let tables = read.await.ok()?.pop()?;
         let turns = rest.within(async { Ok(self.coordination.lock().await.headlines().await?) });
-        let turns = turns.await.ok()?;
+        // with PostgreSQL down no summary is read, and every other answer stays good
+        let turns = turns.await.ok().map(|turns| (turns.day, turns.written));
         let mut hash = DefaultHasher::new();
-        (tables, turns.day, turns.written).hash(&mut hash);
+        (tables, turns).hash(&mut hash);
         let state = hash.finish();
         *look = Some((at, state));
         Some(state)

@@ -77,9 +77,14 @@ pub(crate) trait Answer {
     }
     /// What stands in place of the rows when there is none: that none exists, or why that is not known.
     fn none(&self) -> String {
-        let why = self.frame().missing.of("items");
-        why.map_or("no rows", MissingWord::label).to_owned()
+        no_rows(self.frame().missing)
     }
+}
+
+/// That no row exists, or the words of `items` in `missing`.
+fn no_rows(missing: &Missing) -> String {
+    let why = missing.of("items");
+    why.map_or("no rows", MissingWord::label).to_owned()
 }
 
 /// An answer of pages.
@@ -146,7 +151,9 @@ pub(crate) fn answer<A: Paged>(doc: &A, style: &Style, listing: &mut Listing) ->
         return s;
     }
     if listing.first() {
-        let _ = writeln!(s, "{DASH}  {}", doc.none());
+        for (i, line) in words(&doc.none(), WIDTH - 3).into_iter().enumerate() {
+            let _ = writeln!(s, "{}  {line}", if i == 0 { DASH } else { " " });
+        }
     }
     end(&mut s, doc, style, &listing.under);
     listing.next(&mut s, style, doc.next());
@@ -188,9 +195,13 @@ fn under<A: Answer>(doc: &A, style: &Style, is_part: bool) -> Vec<Fact> {
     if style.detail {
         facts.insert(0, ("meaning".into(), vec![inert(&frame.meaning)]));
     }
-    // the line in place of the rows says it of them
-    let others = frame.missing.0.iter().filter(|(path, _)| path != "items");
-    facts.extend(missing(&Missing(others.cloned().collect())));
+    let missing = frame.missing.0.iter().cloned();
+    let (items, others): (Vec<_>, Vec<_>) = missing.partition(|(path, _)| path == "items");
+    // on a terminal the line in place of the rows says it of them
+    if !items.is_empty() && !style.tty {
+        facts.push(("missing".into(), vec![format!("items: {}", doc.none())]));
+    }
+    facts.extend(self::missing(&Missing(others)));
     let kept = frame
         .kept
         .iter()
@@ -1016,6 +1027,13 @@ impl Paged for DeletionsDoc {
 impl Answer for OverlapDoc {
     fn frame(&self) -> Frame<'_> {
         frame!(self, &self.kept)
+    }
+
+    fn none(&self) -> String {
+        match self.not_stored.is_empty() {
+            true => no_rows(&self.missing),
+            false => "not in the stored set".to_owned(),
+        }
     }
 
     fn facts(&self, style: &Style) -> Vec<Fact> {
