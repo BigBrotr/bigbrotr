@@ -168,6 +168,9 @@ fn said(rows: &[Row], relay: u32) -> Said {
     let covered = union(asks.iter().chain(&revisits).filter_map(covers).collect());
     let mut refused = BTreeMap::new();
     for r in &asks {
+        if r.filter.contains(r#""retry":true"#) {
+            continue;
+        }
         let status = match r.status {
             "refused_age" => Status::RefusedAge,
             "refused_auth" => Status::RefusedAuth,
@@ -370,17 +373,23 @@ fn cases() -> Vec<Row> {
     ];
     // A refused window asked again after a probe: the same top twice, by start.
     rows.push(req(16, 1, 1_000, 1_000, AT - 30 * H, "refused_auth"));
+    // Refused before a login that asks the same window again: it stops nothing.
+    rows.push(Row {
+        filter: r#"{"since":1400,"until":1499,"retry":true}"#.to_owned(),
+        ..req(17, 1, 1_500, 1_500, AT - 5 * H, "refused_auth")
+    });
     rows
 }
 
 // Property: per relay, the union of the written windows of the closed history sessions, the tops that `refused_age`,
-// `refused_auth` or `refused_size` ended, each with its newest start, the top of the first history session with an
-// answer, and the bytes of the sessions that ended in the 24 h up to the read and to 2 s after it,
-// equal the fold of the same rows: with open, empty-window and replaced rows, a live session that ended and one that
-// runs, a `refused_auth` live recovery, a session that ended 24 h and 1 s before the read, and odd values (two sums
-// past `u64::MAX`, `t_from` above `t_to`, a `t_to` of `u64::MAX`, a start before 1970, an end after the read, relay
-// `u32::MAX`). Read as the user `collect`, with its real grants. Source of truth: the fold above, from
-// docs/spec/collect.md#history-asks, #sessions and rule 3, and docs/spec/data.md#sessions.
+// `refused_auth` or `refused_size` ended, each with its newest start, but for a refusal whose window is asked again
+// with a key (`"retry":true`), the top of the first history session with an answer, and the bytes of the sessions that
+// ended in the 24 h up to the read and to 2 s after it, equal the fold of the same rows: with open, empty-window and
+// replaced rows, a live session that ended and one that runs, a `refused_auth` live recovery, a session that ended 24 h
+// and 1 s before the read, and odd values (two sums past `u64::MAX`, `t_from` above `t_to`, a `t_to` of `u64::MAX`, a
+// start before 1970, an end after the read, relay `u32::MAX`). Read as the user `collect`, with its real grants. Source
+// of truth: the fold above, from docs/spec/collect.md#history-asks, #auth, #sessions and rule 3, and
+// docs/spec/data.md#sessions.
 #[tokio::test]
 async fn reads_sessions() {
     let db = TempDb::new().await;
@@ -1894,6 +1903,15 @@ async fn revisits_apart() {
         row(2, 1, mark, (100, 52), hour(100), "ok"),
         row(3, 1, mark, (53, 28), hour(28), "refused_auth"),
         row(4, 1, mark, (29, 4), hour(20), "interrupted"),
+        // Its last one did not get the answer to its login (docs/spec/collect.md#own-fault): as one never asked.
+        row(
+            12,
+            1,
+            r#","revisit":true,"retry":true"#,
+            (28, 3),
+            hour(3),
+            "refused_auth",
+        ),
         // Relay 2: a refused revisit whose top is inside the recovery window [10 h, 6 h), and a later one still open.
         row(5, 2, mark, (56, 8), hour(8), "refused_size"),
         Row {
@@ -1969,7 +1987,7 @@ async fn revisits_apart() {
         .iter()
         .map(|e| (e.asked.t_to, e.revisit))
         .collect();
-    let marks = [(90, false), (52, true), (28, true), (4, true)];
+    let marks = [(90, false), (52, true), (28, true), (4, true), (3, true)];
     assert_eq!(ends, marks.map(|(h, revisit)| (hour(h), revisit)));
     let last = |status, (from, reached, to)| Revisited {
         status,
@@ -2508,8 +2526,19 @@ async fn read_targets(
     limit: u32,
     seed: u64,
 ) -> Vec<Target> {
+    targets_for(store, relay, (from, to), (limit, seed), Access::Anon).await
+}
+
+/// `read_targets` for a session of `access`.
+async fn targets_for(
+    store: &Store,
+    relay: u32,
+    (from, to): (i64, i64),
+    cut: (u32, u64),
+    access: Access,
+) -> Vec<Target> {
     let got = store
-        .deletion_targets(RelayId(relay), time(from), time(to), limit, seed)
+        .deletion_targets(RelayId(relay), time(from), time(to), cut, access)
         .await
         .unwrap();
     let rows: Vec<Target> = got
@@ -2712,6 +2741,40 @@ async fn deletion_targets_due() {
     // The other relay never gave a request, and a relay that no row names has none.
     for asked in [OTHER_B, OTHER_C] {
         assert_eq!(read_targets(&collect, asked, (FROM, TO), 100, 5).await, []);
+    }
+}
+
+// Property: a session with no key is not asked for a target that the relay gave behind AUTH alone, where "not served"
+// says nothing of the request; an authenticated one is, also under an anonymous horizon, which says nothing of that
+// target but takes one that a session with no key got. Source of truth: docs/spec/data.md#silence ("Absence holds for
+// one access class only"), and the lists by hand.
+#[tokio::test]
+async fn deletion_targets_by_access() {
+    let db = TempDb::new().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    let q = FROM + H / 2;
+    let behind = [Fact::Seen("req_auth", 0), Fact::Seen("live_auth", 0)];
+    // 1 and 4: with no key. 2 and 5: behind the login alone. 3 and 6: both ways. 4 to 6 are under the horizon.
+    for n in 1..=6 {
+        r.event(n, ANN, 1, WROTE + u64::from(n), vec![]);
+        if n % 3 != 2 {
+            r.fact(n, ASKED, FROM - DAY, Fact::Seen("req", 0));
+        }
+        if n % 3 != 1 {
+            behind.iter().for_each(|f| r.fact(n, ASKED, FROM - DAY, *f));
+        }
+    }
+    r.facts
+        .push(([0; 32], ASKED, q - H, Fact::Horizon(WROTE + 4, WROTE + 7)));
+    r.request(100, ANN, 5, q, (1..=6).map(e).collect());
+    r.write(&db).await;
+    let store = db.store_as("collect").await;
+    for (access, by_hand) in [(Access::Anon, &[1, 3][..]), (Access::Auth, &[1, 2, 3, 5])] {
+        let got = targets_for(&store, ASKED, (FROM, TO), (100, 5), access).await;
+        let got: BTreeSet<[u8; 32]> = got.into_iter().map(|t| t.0).collect();
+        let by_hand = by_hand.iter().map(|n| event_id(*n)).collect();
+        assert_eq!(got, by_hand, "{access:?}");
     }
 }
 

@@ -37,6 +37,21 @@ pub fn failure(failures: u32, since_first: Duration, spread: i32) -> Duration {
     self::spread(Duration::from_secs(base_s), spread)
 }
 
+/// The time from the first failure of a run to the end of the wait after its failure number `failures`, by the ladder
+/// with no spread and no time in the connections: where a run stands whose count is all that is known, after a restart
+/// of collect. At most the 24 h from which the wait is the last one.
+pub fn failing_for(failures: u32) -> Duration {
+    let day = Duration::from_secs(DAY_S);
+    let mut since = Duration::ZERO;
+    for n in 1..=failures {
+        since += failure(n, since, 0);
+        if since >= day {
+            return day;
+        }
+    }
+    since
+}
+
 /// The wait after violation number `violations` in a row (1 for the first; 0 counts as 1): 15 min, doubling up to
 /// 24 h. `spread` as in `failure`.
 pub fn violation(violations: u32, spread: i32) -> Duration {

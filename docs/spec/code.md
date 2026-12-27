@@ -301,8 +301,8 @@ pub enum Class { Nip77, Paged, Live }        // how history is asked from a rela
 pub struct RelayUrl(String);                 // canonical form only: built by url::canonical
 pub struct Window { pub t_from: u64, pub t_to: u64 }   // created_at range [t_from, t_to)
 /// One message as a relay sent it, with the permit taken for its bytes (core, so verify needs no net type).
-pub struct Received { pub relay: RelayId, pub session: SessionId, pub method: Method, pub raw: bytes::Bytes,
-                      pub recv_ms: i64, pub permit: permit::Permit }
+pub struct Received { pub relay: RelayId, pub session: SessionId, pub method: Method, pub access: Access,
+                      pub raw: bytes::Bytes, pub recv_ms: i64, pub permit: permit::Permit }
 pub mod permit {
     pub struct Pool;     // live reserve + history credit, in bytes; no history grant while the cold total of history is at its quota
     pub struct Permit;   // held from socket read to acknowledged epoch; Drop returns the bytes
@@ -494,7 +494,7 @@ Release: v0.1 (core, net, store doors); v0.3 (the read doors through `store::loo
 
 ```rust
 // crates/core/src/verify.rs
-pub struct Admitted { event: Event, raw_len: u32, relay: RelayId, session: SessionId, method: Method, recv_ms: i64,
+pub struct Admitted { event: Event, raw_len: u32, relay: RelayId, session: SessionId, method: Method, access: Access, recv_ms: i64,
                        check: Check, fingerprint: [u8; 8], level: Level, extra_keys: u32 }  // private fields
 pub enum Check { Full, Fingerprint }          // full Schnorr check, or the 8-byte fingerprint of a verified signature
 impl Admitted { pub fn event(&self) -> &Event; pub fn relay(&self) -> RelayId; pub fn method(&self) -> Method;
@@ -986,8 +986,9 @@ Relay `relays + j` plays `hostile[j]`, after the normal relays. `Refuse` takes o
 | `CloseAfter` | gives a connection at most N events by `ids`, then closes it in place of the next one, with no `EOSE` | the body fetch asks the ids left on the next connection and counts no attempt for them; a NIP-77 window that needs more bodies than one hour of connections gives still comes to its end (`neg::closed_socket_keeps_the_window`, [collect.md#nip77](collect.md#nip77)) | v0.3 |
 | `RefuseOld` | answers each `REQ` whose filter has no `ids` and an `until` below a given time with `CLOSED restricted:`, and serves every other request as a normal relay | the session of that window ends `refused_auth` and covers nothing; history asks the relay nothing at or below the window until the next probe: one request for it, not one at each step of the plan (`scheduler::refused_window_asked_once`, [collect.md#history-asks](collect.md#history-asks)) | v0.2 |
 | `AuthIds` | answers each `REQ` whose filters all have `ids` with `CLOSED auth-required:`, sends no `AUTH` challenge, and serves every other request as a normal relay of its class; optionally leaves the events of `HideFromSet` out of its NIP-77 set and broad answers | the ids that the spot checks ask count as not checkable, never as served or not served, and a NIP-77 need id so answered is not asked again (`spot::auth_refusal_not_checkable`, [collect.md#spot-checks](collect.md#spot-checks)) | v0.2 |
-| `RefuseOpen` | answers each `REQ` that has a filter with no kind, author, id or tag with `CLOSED blocked:`, and serves every other request as a normal relay | the `read` row is `ok`: the census asks with kinds (`checks::read_asks_with_kinds`, [census.md#checks](census.md#read-filter)) | v0.5 |
+| `RefuseOpen` | answers each `REQ` that has a filter with no kind, author, id or tag with `CLOSED blocked:`, and a `NEG-OPEN` with such a filter with `NEG-ERR blocked:`, and serves every other request as a normal relay | the `read` row is `ok`: the census asks with kinds (`checks::read_asks_with_kinds`, [census.md#checks](census.md#read-filter)); history asks with the known kinds after one refused request of the probe (`history::open_filter_refused_asks_with_kinds`, [collect.md#class](collect.md#class)) | v0.5 |
 | `AuthRead` | sends an `AUTH` challenge on each connection and answers each `REQ` of a connection that did not authenticate with `CLOSED auth-required:`; after AUTH with any key, and for every other request, a normal relay of its class | the `read` row of the census: `fail` `auth-required` with `auth_challenge` 1, and the relay stays `up` ([census.md#checks](census.md#checks)) | v0.3 |
+| `AuthReadOwn` | `AuthRead` for a `NEG-OPEN` too (`NEG-ERR auth-required:`); after AUTH the restricted kinds go to a party of the event alone, as with `AuthorOnly` | no session behind AUTH samples or misses a restricted id (`spot::restricted_never_sampled`, [collect.md#restricted](collect.md#restricted)) | v0.5 |
 | `CatchAll` | answers on any path of one host with the same events; optionally a NIP-11 document only at `/`, whose `created_at_lower_limit` changes on each request | the alias test makes the paths aliases (step 2 decides nothing, `alias::volatile_nip11`); per-host cap on candidates | v0.5 |
 | `TwoPorts` | one relay served on two listeners (two loopback ports) with the same events and access answers; a variant serves two relays with other events, one per listener; a variant sends an `AUTH` challenge on the second listener only | the pair test, with the first socket as the `ws` side and the second as the `wss` side (replay has no TLS): alias for one relay, separate for two relays and for the `AUTH` challenge on one side (`alias::pair_same_server`) | v0.5 |
 | `AuthorOnly` | serves kinds 78 and 30078 only to their authenticated author (NIP-78), and kinds 4 and 1059 only to a party | the write probe reads back on a connection authenticated with the probe key: `stored` and `retained` `ok`, never `missing` (`probe::read_back_authenticated`); collect samples none of these kinds and claims no absence for them ([collect.md#restricted](collect.md#restricted)) | v0.2 (the restricted kinds, `spot::restricted_never_sampled`); v0.5 (the write probe read-back) |

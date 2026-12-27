@@ -521,6 +521,7 @@ fn live(e: &Event, recv_ms: i64, level: Level) -> Admitted {
         relay: RelayId(1),
         session: SessionId(1),
         method: Method::Live,
+        access: bigbrotr_core::Access::Anon,
         raw: raw.into(),
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
