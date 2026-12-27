@@ -56,13 +56,8 @@ async fn relay_choice() {
     };
     let (eight, nine) = (sheet("r8.example").await, sheet("r9.example").await);
     let doc = json(addr, "/v1/relays/wss/r8.example").await;
-    let place = &doc["reach"];
     let audited = second(&doc["keeps"]["audited_ms"])[..10].to_owned();
     for fact in [
-        format!(
-            "Place by that share: {} of {} clearnet relays with a share",
-            place["place"], place["places"]
-        ),
         "Reads: open, as the last check saw".to_owned(),
         "Writes: stored, kept 24 h".to_owned(),
         format!("Goes back: 90 d measured audited {audited}"),
@@ -79,7 +74,17 @@ async fn relay_choice() {
     ] {
         assert!(nine.contains(fact), "{fact}: {nine}");
     }
-    assert!(!nine.contains("Came from it first"), "{nine}");
+    for none in ["Came from it first", "Place by that share"] {
+        assert!(!nine.contains(none), "{none}: {nine}");
+    }
+    let place = &json(addr, "/v1/relays/wss/r1.example").await["reach"];
+    let place = format!(
+        "Place by that share: {} of {} clearnet relays with a share",
+        place["place"].as_u64().unwrap(),
+        place["places"].as_u64().unwrap()
+    );
+    let watched = sheet("r1.example").await;
+    assert!(watched.contains(&place), "{place}: {watched}");
     let one = sheet("r10.example").await;
     for fact in ["Writes: not tested", "Goes back: not audited"] {
         assert!(one.contains(fact), "{fact}: {one}");

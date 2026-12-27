@@ -16,12 +16,13 @@ use crate::watched::{
 
 type Row = Vec<(String, String)>;
 
-/// The rows of the list, by the address of their relay.
+/// The rows of the list, by the address of their relay: the first word of its cell, before what is under it.
 fn list(page: &[Tag]) -> Vec<(String, Row)> {
     let rows = rows(within(page, "list")).into_iter();
     let named = rows.map(|row| {
         let named = |(label, _): &&(String, String)| label.is_empty();
-        (row.iter().find(named).unwrap().1.clone(), row)
+        let cell = &row.iter().find(named).unwrap().1;
+        (cell.split(' ').next().unwrap().to_owned(), row)
     });
     named.collect()
 }
