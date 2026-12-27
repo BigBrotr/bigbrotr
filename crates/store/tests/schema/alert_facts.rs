@@ -60,6 +60,8 @@ async fn backup_facts_read_the_runs() {
     .unwrap();
     let first_sight = BackupFacts {
         target_at: Some(t(DAY_START)),
+        // The run with no end, from its start on.
+        moved_ms: Some(1_796_893_200_000),
         ..BackupFacts::default()
     };
     let later = DAY_START + 400 * 86_400;
@@ -77,7 +79,8 @@ async fn backup_facts_read_the_runs() {
            ('events', '202611', 'b', 'p', 1, now(), 'fail', true, false), \
            ('pg:batch', '', 'b', 'p', 1, now(), 'fail', true, false), \
            ('events', '202612', 'b', 'p', 1, now(), 'fail', false, true), \
-           ('sightings', '202612', 'b', 'p', 1, now(), 'ok', false, false)",
+           ('sightings', '202612', 'b', 'p', 1, now(), 'ok', false, false); \
+         UPDATE job SET checkpoint = '{\"moved_ms\": 1796893260000}' WHERE state = 'running'",
     )
     .await
     .unwrap();
@@ -90,6 +93,7 @@ async fn backup_facts_read_the_runs() {
         let want = BackupFacts {
             done_at: done.map(|s| t(DAY_START + s)),
             target_at: Some(t(DAY_START)),
+            moved_ms: Some(1_796_893_260_000),
             bad_chains: 2,
             record_bad: 1,
             cycle: Some(Cycle {
