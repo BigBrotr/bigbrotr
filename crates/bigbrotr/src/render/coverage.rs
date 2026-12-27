@@ -159,7 +159,8 @@ fn line(
     let more = windows.len().saturating_sub(shown);
     let mut windows: Vec<String> = windows.iter().take(shown).map(window).collect();
     if more > 0 {
-        windows.push(format!("{} more windows", count(style, more)));
+        let things = if more == 1 { "window" } else { "windows" };
+        windows.push(format!("{more} more {things}"));
     }
     if !(style.tty && windows.is_empty()) {
         row.push(windows.join(", "));

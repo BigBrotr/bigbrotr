@@ -50,6 +50,12 @@ pub(super) struct Line {
     pub value: String,
 }
 
+/// Whether each of the `n` periods has a target: a finger can choose it.
+pub(super) fn has_targets(drawing: &Drawing, n: usize) -> bool {
+    let plot_of_phone = drawing.plot() + (PHONE - drawing.smallest).max(0.0);
+    plot_of_phone >= LEAST * index(n)
+}
+
 /// The targets of the `n` periods of `columns`, from `top` to `floor`; `lit` gives the mark of a period.
 pub(super) fn draw_hits(
     drawing: &mut Drawing,
@@ -58,8 +64,7 @@ pub(super) fn draw_hits(
     (top, floor): (f64, f64),
     lit: impl Fn(usize) -> Option<(Across, f64, f64)>,
 ) {
-    let plot_of_phone = drawing.plot() + (PHONE - drawing.smallest).max(0.0);
-    if plot_of_phone < LEAST * index(n) {
+    if !has_targets(drawing, n) {
         return;
     }
     for k in 0..n {

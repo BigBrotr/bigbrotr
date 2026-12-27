@@ -6,11 +6,12 @@ use crate::web::chart::{self, Axis, Chart, Frame, Plot, Value};
 use crate::web::fmt;
 
 /// The periods of a chart at most, by day and by month. An author can write any date, so two events can be a century
-/// apart, and a period with no event takes a place too.
-const MOST_DAYS: i64 = 500;
+/// apart, and a period with no event takes a place too. The days are a year and the month before it, each with up to 155
+/// bytes of the page (docs/spec/web.md#speed).
+pub(super) const MOST_DAYS: u16 = 400;
 const MOST_MONTHS: i64 = 120;
 /// A chart with more periods has one form: the page has no bytes for two (docs/spec/web.md#speed).
-const TWO_FORMS: usize = 100;
+const TWO_FORMS: usize = 60;
 
 /// The numbers of a question by day or by month.
 pub(super) struct OverTime {
@@ -29,7 +30,7 @@ pub(super) struct OverTime {
 
 /// The periods with a value that have no room on the chart.
 pub(super) struct Earlier {
-    /// `500 days`
+    /// `400 days`
     pub most: String,
     /// The first one, in words.
     pub first: String,
@@ -68,7 +69,7 @@ impl OverTime {
         let most = if self.is_by_month {
             MOST_MONTHS
         } else {
-            MOST_DAYS
+            i64::from(MOST_DAYS)
         };
         let least = end + 1 - most;
         let early = self
@@ -196,19 +197,19 @@ mod tests {
         );
     }
 
-    // Property: a chart has 500 days or 120 months, the last ones, and names the first period and the last one that it has
-    // no room for. Source of truth: docs/spec/web.md#stats-page, "500 days or 120 months at most".
+    // Property: a chart has 400 days or 120 months, the last ones, and names the first period and the last one that it has
+    // no room for. Source of truth: docs/spec/web.md#stats-page, "400 days or 120 months at most".
     #[test]
     fn a_chart_has_room_for_so_many() {
         let own = Address(vec![("since".to_owned(), "1970-01".to_owned())]);
-        let room = CUT + 1 - MOST_DAYS;
+        let room = CUT + 1 - i64::from(MOST_DAYS);
         let (chart, earlier) =
             over_time(false, (0, CUT), &[0, 900, room - 1, room, CUT]).draw(CUT, false);
-        assert_eq!(periods(&chart).len(), 500);
+        assert_eq!(periods(&chart).len(), 400);
         let earlier = earlier.unwrap();
         assert_eq!(
             (&*earlier.most, &*earlier.first),
-            ("500 days", "1 January 1970")
+            ("400 days", "1 January 1970")
         );
         let until = fmt::day(room - 1);
         assert_eq!(

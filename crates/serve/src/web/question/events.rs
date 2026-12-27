@@ -13,10 +13,9 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
 use bigbrotr_query::ReadError;
-use bigbrotr_query::filter::MAX_LIMIT;
 use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Paging, Range, Sort, When, insert_day};
 
-use super::over_time::OverTime;
+use super::over_time::{MOST_DAYS, OverTime};
 use super::{Counted, Field, Question, TIMES, silent};
 use crate::http::Problem;
 use crate::http::api::stats::{paging, range};
@@ -81,6 +80,8 @@ struct Point {
     start: i64,
     events: u64,
     is_low: bool,
+    /// How its month was read is known.
+    is_covered: bool,
     is_closed: bool,
 }
 
@@ -112,7 +113,7 @@ pub(in crate::web) async fn events(
     };
     let mut of_page = p.page();
     if !own.has("limit") {
-        of_page.limit = MAX_LIMIT;
+        of_page.limit = MOST_DAYS;
     }
     let asked = Asked {
         own,
@@ -294,12 +295,15 @@ impl Asked {
         (from, month_before(to, -1) - 1)
     }
 
-    /// The last month, `2026-11`, that is closed at the end of the insert day `as_of` and ends in the request.
+    /// The last month, `2026-11`, that is closed at the end of the insert day `as_of` and ends in the request; `None` for a
+    /// request that begins after it.
     fn last_month(&self, as_of: &str) -> Option<String> {
         let closed = last_month(as_of)?;
         let named = self.given("month").or(self.given("until"));
         let named = named.and_then(last_month);
-        Some(named.map_or(closed.clone(), |named| named.min(closed)))
+        let month = named.map_or(closed.clone(), |named| named.min(closed));
+        let since = self.given("since").and_then(fmt::first_of);
+        (since <= fmt::last_day(&month)).then_some(month)
     }
 
     /// `events of kinds 1, 7`, the words after the number `n`.
@@ -463,6 +467,7 @@ impl Asked {
                 start: Date::parse_day(&item.start)?.days(),
                 events: item.numbers.events,
                 is_low: is_low(&doc.coverage, &item.start),
+                is_covered: coverage_of(&doc.coverage, &item.start).is_some(),
                 is_closed: !self.is_by_month()
                     || item.start.get(..7).is_some_and(|month| *month <= *closed),
             })
@@ -545,11 +550,19 @@ impl Asked {
 
     /// In the place of the answer: no event of the request has a date in its time.
     fn nothing(&self, (from, to): (i64, i64), cut: i64) -> Html {
-        let to = to.min(cut);
-        let why = if from > to {
+        // by month the periods start after the request does, when it starts inside a month
+        let since = self.given("since").and_then(fmt::first_of).unwrap_or(from);
+        let until = self.given("until").and_then(fmt::last_day);
+        let last = until.map_or(cut, |until| until.min(cut));
+        let why = if since > cut {
             format!("The numbers end on {}.", fmt::day_said(cut))
+        } else if from > last {
+            let (since, last) = (fmt::day_said(since), fmt::day_said(last));
+            format!(
+                "No month begins from {since} to {last}, and a month is here with its first day."
+            )
         } else {
-            let (from, to) = (fmt::day_said(from), fmt::day_said(to));
+            let (from, to) = (fmt::day_said(from), fmt::day_said(to.min(cut)));
             format!("None has a date from {from} to {to}.")
         };
         Notice {
@@ -579,7 +592,11 @@ impl Asked {
             )),
             change: before.map(|before| {
                 let day = fmt::day_short(before.start);
-                let reading = Reading::of((before.is_low, last.is_low), false);
+                let reading = if last.is_covered {
+                    Reading::of((before.is_low, last.is_low), false)
+                } else {
+                    Reading::Unknown
+                };
                 fmt::against(last.events, before.events, &day, reading)
             }),
             also: Vec::new(),
@@ -676,7 +693,7 @@ impl Asked {
     /// The address of the document of the chart.
     fn document(&self, since: &str) -> String {
         let period = if self.is_by_month() { "month" } else { "day" };
-        let limit = MAX_LIMIT.to_string();
+        let limit = MOST_DAYS.to_string();
         let limit = self.given("limit").unwrap_or(&limit);
         let with = [
             ("by", "all"),
@@ -768,6 +785,7 @@ mod tests {
             start: 20_796,
             events: 7,
             is_low: false,
+            is_covered: true,
             is_closed: true,
         };
         let answer = asked.answer(&[day], Some(&of)).unwrap();

@@ -7,7 +7,7 @@ mod common;
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    CoverageDoc, CoverageItems, MonthRelayCounts, Network, RelayCoverage, RelayState,
+    CoverageDoc, CoverageItems, MonthRelayCounts, Network, RelayCoverage, RelayState, Window,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;

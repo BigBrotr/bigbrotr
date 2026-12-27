@@ -7,8 +7,7 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use bigbrotr_core::doc::{
-    CollectionRole, CoverageDoc, CoverageItems, MethodCoverage, MonthRelays, RelayCoverage,
-    StatusDoc, Window,
+    CollectionRole, CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, StatusDoc, Window,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{self, Axis, End, Time, created_day};
