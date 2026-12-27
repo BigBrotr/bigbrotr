@@ -656,6 +656,13 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         }
         None => None,
     });
+    let waiting = m.waiting.iter().map(|w| {
+        let job = inert_line(&w.job);
+        vec![match w.of.as_str() {
+            "live" => format!("{job} waits for live"),
+            of => format!("{job} waits for the end of {}", inert_line(of)),
+        }]
+    });
     let space = m.waits_for_space.as_ref().map(|w| {
         let table = inert_line(&w.table);
         vec![
@@ -669,6 +676,7 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     std::iter::once(jobs)
         .chain(keep)
         .chain(index)
+        .chain(waiting)
         .chain(space)
         .chain(held_back(doc, m))
         .collect()

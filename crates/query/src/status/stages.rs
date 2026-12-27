@@ -335,8 +335,7 @@ pub const MERGES_HOT: f64 = 0.9;
 pub const MERGES_CALM: f64 = 0.7;
 pub const CHAIN_HOT: f64 = 0.5;
 pub const CHAIN_CALM: f64 = 0.25;
-/// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
-pub const LIVE_LAG_S: f64 = 5.0;
+pub use bigbrotr_store::governor::LIVE_LAG_S;
 
 /// The answer of the rule: a name of the `STAGE` column of `status collect` (`derived` is in the column but never
 /// an answer: it is past the writer), or one of the two answers that are no stage.

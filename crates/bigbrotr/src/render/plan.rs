@@ -25,6 +25,9 @@ pub(crate) fn begin(plan: &Plan, style: &Style) -> String {
             "a backup of this minute exists: the next one starts at {} UTC\n",
             hour_minute(at.saturating_mul(1_000))
         ),
+        Plan::AfterLive => {
+            "waits     live is late: each step of the backup starts when live is in time, or after 10 min\n".to_owned()
+        }
     }
 }
 
