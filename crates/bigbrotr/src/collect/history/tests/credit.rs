@@ -2,6 +2,8 @@
 //! (docs/spec/flow.md#history-start). `every` is an hour here, longer than any wait of a test, so each step after the
 //! first one is a step that the credit or `neg` gave.
 
+use bigbrotr_net::actor::status::ReqFilter;
+
 use super::asks::{covered_from, runner_alone, write_class};
 use super::stages::summary;
 use super::*;
@@ -175,6 +177,7 @@ async fn no_step_with_history_off() {
         .unwrap();
     for n in 1..=20 {
         let probe = bigbrotr_net::probe::Probe {
+            filter: ReqFilter::All,
             class: Class::Paged,
             // The last result is the one that the record is read for.
             auth_required: n == 20,

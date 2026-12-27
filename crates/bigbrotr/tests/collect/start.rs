@@ -1349,6 +1349,7 @@ async fn sigterm_closes_history_at_w() {
             .await
             .unwrap();
         let probe = bigbrotr_store::pg::Probe {
+            history_filter: None,
             class: Some(class),
             probed_at: Some(SystemTime::now()),
             auth_required: Some(false),

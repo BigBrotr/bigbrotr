@@ -54,6 +54,7 @@ fn end_with(
     rejected: BTreeMap<String, u32>,
 ) -> Report {
     Report::SessionEnd(SessionEnd {
+        retry: None,
         session: SessionId(id),
         relay,
         access: Access::Anon,

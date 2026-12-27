@@ -92,7 +92,7 @@ impl HistoryFilter {
     pub(super) fn tries(&self) -> &'static [ReqFilter] {
         if self.lists.is_some() {
             &[ReqFilter::All, ReqFilter::Known, ReqFilter::Public]
-        } else if self.own.asked().is_some() {
+        } else if self.own.asked().is_some_and(|kinds| !kinds.is_empty()) {
             &[ReqFilter::All, ReqFilter::Kept]
         } else {
             &[ReqFilter::All]

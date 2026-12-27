@@ -30,7 +30,8 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{
-    CheckedId, Fingerprints, Judged, Report, Samples, SessionEnd, SessionOpen, Sinks, Skipped, Took,
+    CheckedId, Fingerprints, Judged, Report, Retry, Samples, SessionEnd, SessionOpen, Sinks,
+    Skipped, Took,
 };
 use bigbrotr_net::addr;
 use bigbrotr_net::neg::ListPermit;
@@ -578,13 +579,18 @@ impl Hub {
     }
 
     /// The end that the actor reported: `None` when it went to the runner, else the end to write. It is sent under the
-    /// lock, so every end of a runner that is not closed is in its channel when `close` returns (`Runner::run`).
+    /// lock, so every end of a runner that is not closed is in its channel when `close` returns (`Runner::run`). With
+    /// it the session that asks the window again after an `AUTH` is one of the runner, before its actor opens it.
     fn ended(&self, mut e: SessionEnd) -> Option<SessionEnd> {
         let mut s = self.state();
         if !s.sessions.contains(&e.session) {
             return Some(e);
         }
         if !s.closed {
+            if let Some(Retry::Auth(next)) = e.retry {
+                s.sessions.insert(next);
+                s.queued.insert(next);
+            }
             match self.tx.send(Toward::End(e)) {
                 Ok(()) => return None,
                 Err(back) => {
@@ -2705,20 +2711,29 @@ impl Asked {
         let Ok(serde_json::Value::Object(f)) = serde_json::from_str(filter) else {
             return Asked::default();
         };
-        let asked = f.get("kinds").and_then(|k| k.as_array()).map(|ks| {
-            ks.iter()
-                .filter_map(|k| u16::try_from(k.as_u64()?).ok())
-                .collect()
-        });
+        let runs = |key| -> Option<Vec<(u16, u16)>> {
+            f.get(key)
+                .and_then(|runs| serde_json::from_value(runs.clone()).ok())
+        };
+        // A history session that asks a list of the known kinds names their runs alone (`net::actor::HistoryAsks`).
+        let asked = match f.get("kinds").and_then(|k| k.as_array()) {
+            Some(ks) => Some(
+                ks.iter()
+                    .filter_map(|k| u16::try_from(k.as_u64()?).ok())
+                    .collect(),
+            ),
+            None => runs("kept").map(|runs| {
+                runs.into_iter()
+                    .flat_map(|(first, last)| first..=last)
+                    .collect()
+            }),
+        };
         Asked {
             since: f.get("since").and_then(serde_json::Value::as_u64),
             until: f.get("until").and_then(serde_json::Value::as_u64),
             kinds: AskedKinds {
                 asked,
-                skipped: f
-                    .get("skipped")
-                    .and_then(|runs| serde_json::from_value(runs.clone()).ok())
-                    .unwrap_or_default(),
+                skipped: runs("skipped").unwrap_or_default(),
             },
         }
     }

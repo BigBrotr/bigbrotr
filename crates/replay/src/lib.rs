@@ -1374,6 +1374,9 @@ impl Relay {
                 // A new NEG-OPEN on an open subscription id replaces its session (NIP-77).
                 c.negs.remove(&sub);
                 let answer = match self.class {
+                    Class::Nip77(_) if hostile::refuses_open(mode.as_ref(), &filter) => {
+                        Err(hostile::BLOCKED_OPEN.to_owned())
+                    }
                     Class::Nip77(limits) => {
                         let stored = self
                             .stored

@@ -12,18 +12,21 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Pool, PoolKind};
-use bigbrotr_core::policy::Selector;
+use bigbrotr_core::policy::{KindClass, KindList, Kinds, LiveLists, Selector};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{Class, Event, EventId, Kind, KindPolicy, Level, Method, SessionId, Window};
-use bigbrotr_net::actor::{Report, Stop};
+use bigbrotr_core::{
+    Access, Class, Event, EventId, Kind, KindPolicy, Level, Method, SessionId, Window,
+};
+use bigbrotr_net::actor::status::ReqFilter;
+use bigbrotr_net::actor::{Report, Stop, Stored};
 use bigbrotr_net::addr::REQUESTS_PER_MINUTE;
-use bigbrotr_net::probe::{Answers, End, History, Live, Probe, Probed, Reconciliation, Step};
+use bigbrotr_net::probe::{Answers, End, Form, History, Live, Probe, Probed, Reconciliation, Step};
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_replay::{Class as ReplayClass, Hostile, Nip77, Over, Refusal as Mode};
 use common::actor::{
     BASE_MS, Counter, POOL_BYTES, Run, config, replay, spawn, spawn_admitting, spawn_at,
-    spawn_probe, spawn_with, turn,
+    spawn_probe, spawn_stored, spawn_with, turn,
 };
 use common::tap::{Frame, Play, Tap, Up};
 
@@ -32,6 +35,12 @@ const LOST: Duration = Duration::from_secs(48 * 3_600);
 const HOUR: u64 = 3_600;
 /// The silence limit of a history request (`Limits::start`).
 const SILENT: Duration = Duration::from_secs(30);
+
+/// A step that asks every kind, before any `AUTH`.
+const OPEN: Form = Form {
+    filter: ReqFilter::All,
+    access: Access::Anon,
+};
 
 /// Unix seconds of the paused clock at the start of a test.
 fn now_s() -> u64 {
@@ -65,6 +74,7 @@ fn classify() {
     let probe = |class, auth_required, frame_limit, broad_filters_refused| Probe {
         class,
         auth_required,
+        filter: ReqFilter::All,
         frame_limit,
         broad_filters_refused,
     };
@@ -132,6 +142,7 @@ fn classify() {
     for ((live, nip77, history), want) in cases {
         let answers = Answers {
             live,
+            filter: ReqFilter::All,
             nip77,
             history,
         };
@@ -611,7 +622,11 @@ fn read(step: &Step) -> (usize, A) {
     match *step {
         Step::Live { end: End::Eose, .. } => (1, A::Pass),
         Step::Live {
-            end: End::Closed { access: false },
+            end:
+                End::Closed {
+                    access: false,
+                    blocked: false,
+                },
             ..
         } => (1, A::Fail),
         Step::Live { end: End::Lost, .. } => (1, A::Silent),
@@ -620,7 +635,7 @@ fn read(step: &Step) -> (usize, A) {
             done: Some(Reconciliation { ids: 0, .. }),
             ..
         } => (2, A::Pass),
-        Step::Nip77 { done: None, ms } if ms == silent => (2, A::Silent),
+        Step::Nip77 { done: None, ms, .. } if ms == silent => (2, A::Silent),
         Step::Nip77 { done: None, .. } => (2, A::Fail),
         Step::History {
             end: End::Eose,
@@ -905,7 +920,10 @@ async fn step_one_with_no_eose() {
         (
             "c",
             vec![(secs(5), None)],
-            End::Closed { access: false },
+            End::Closed {
+                access: false,
+                blocked: false,
+            },
             5_000,
             true,
         ),
@@ -936,7 +954,15 @@ async fn step_one_with_no_eose() {
     for (case, answers, end, ms, from_now) in cases {
         *plays.lock().unwrap() = answers;
         let got = probed(&run, Vec::new()).await.unwrap();
-        assert_eq!(got.steps[0], Step::Live { end, ms }, "{case}");
+        assert_eq!(
+            got.steps[0],
+            Step::Live {
+                asks: OPEN,
+                end,
+                ms
+            },
+            "{case}"
+        );
         assert_eq!(numbers(&got.steps), [1, 2, 3], "{case}");
         // The `CLOSE` of step 1 goes out before step 2, on the socket of step 1.
         let log = tap.log();
@@ -1257,7 +1283,8 @@ async fn late_and_partial_answers() {
                     steps[1],
                     Step::Nip77 {
                         done: Some(_),
-                        ms: 0
+                        ms: 0,
+                        ..
                     }
                 ),
                 "{steps:?}"
@@ -1265,6 +1292,7 @@ async fn late_and_partial_answers() {
             assert_eq!(
                 steps[2],
                 Step::History {
+                    asks: OPEN,
                     end: End::Eose,
                     events: 0,
                     below: 0,
@@ -1277,7 +1305,10 @@ async fn late_and_partial_answers() {
                 steps[3],
                 Step::Ids {
                     asked: 20,
-                    end: End::Closed { access: false },
+                    end: End::Closed {
+                        access: false,
+                        blocked: false
+                    },
                     served: 1,
                     ms: 110
                 }
@@ -1291,14 +1322,17 @@ async fn late_and_partial_answers() {
                 steps,
                 [
                     Step::Live {
+                        asks: OPEN,
                         end: End::Eose,
                         ms: 212
                     },
                     Step::Nip77 {
+                        asks: OPEN,
                         done: None,
                         ms: 1_400
                     },
                     Step::History {
+                        asks: OPEN,
                         end: End::Lost,
                         events: 1,
                         below: 1,
@@ -1331,6 +1365,7 @@ async fn dropped_receiver_keeps_the_actor() {
     assert_eq!(
         steps[1],
         Step::Nip77 {
+            asks: OPEN,
             done: None,
             ms: silent
         }
@@ -2048,5 +2083,106 @@ async fn probe_only_beside_a_running_actor() {
         assert_eq!(counters.upgrades.len(), 2, "limited {limited}");
         assert!(probing.reports.try_recv().is_err(), "limited {limited}");
         assert!(actor.reports.try_recv().is_err(), "limited {limited}");
+    }
+}
+
+/// The kinds that live lists with nothing in the record.
+fn lists() -> LiveLists {
+    LiveLists::of(&KindPolicy::new(&[], Level::Full).unwrap(), []).unwrap()
+}
+
+/// The stored kinds of `list`, as the runs of the note `kept`.
+fn kept(list: &KindList) -> String {
+    let stored = list.kinds().iter().copied();
+    let stored = stored.filter(|k| k.class() != Some(KindClass::Ephemeral));
+    Kinds::Kept(stored.collect()).note()
+}
+
+/// Property: a relay that refuses a filter with no kinds (`CLOSED` and `NEG-ERR` with `blocked:`) is asked with the known
+/// kinds for the rest of the probe, so it gets its class by that filter: NIP-77, or `paged`. Then each history session,
+/// a page of a walk or a NIP-77 one, asks these kinds and gets its events; its row names the list and the stored kinds
+/// of it, so its coverage holds for those alone. The relay refuses one request in all, the one of the probe, also after
+/// a restart whose actor starts from the stored filter; and the walk of a relay that takes the open filter asks every kind.
+/// Source of truth: the replay relay and its log; docs/spec/collect.md#class, "The second filter".
+#[tokio::test(start_paused = true)]
+async fn open_filter_refused_asks_with_kinds() {
+    let corpus = old_events(30);
+    let window = Window {
+        t_from: now_s() - 3 * HOUR,
+        t_to: now_s() - HOUR,
+    };
+    let lists = lists();
+    let named = format!(
+        r#""listed":"{}",{}"#,
+        lists.known.name(),
+        kept(&lists.known)
+    );
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    for (serves, class, mode) in [
+        (nip77, Class::Nip77, Some(Hostile::RefuseOpen)),
+        (ReplayClass::Paged, Class::Paged, Some(Hostile::RefuseOpen)),
+        (ReplayClass::Paged, Class::Paged, None),
+    ] {
+        let refuses = mode.is_some();
+        let normal = usize::from(!refuses);
+        let mut cfg = config(corpus.clone(), normal, mode.into_iter().collect());
+        cfg.classes = vec![serves];
+        let net = replay(cfg).await;
+        let tap = Tap::play(net.addr(0), Play::pass()).await;
+        let refused = || {
+            let log = tap.log().into_iter().filter(|f| !f.out);
+            log.filter(|f| f.text.contains("blocked:")).count()
+        };
+        let (_tx, rx) = tokio::sync::watch::channel(Arc::new(lists.clone()));
+        let run = spawn_stored(Some(tap.addr), shut(None), None, Some(rx.clone()));
+        let got = probed(&run, Vec::new()).await.unwrap();
+        let filter = if refuses {
+            ReqFilter::Known
+        } else {
+            ReqFilter::All
+        };
+        assert_eq!((got.probe.class, got.probe.filter), (class, filter));
+        assert!(!got.probe.auth_required && !got.probe.broad_filters_refused);
+        assert_eq!(numbers(&got.steps).len(), 3 + usize::from(refuses));
+        assert_eq!(refused(), usize::from(refuses));
+        run.stop(Stop::Clean).await;
+
+        // After a restart, from the status row.
+        let stored = shut(Some(got.probe.filter));
+        let mut run = spawn_stored(Some(tap.addr), stored, None, Some(rx));
+        let methods: &[Class] = match class {
+            Class::Nip77 => &[Class::Nip77, Class::Paged],
+            _ => &[Class::Paged],
+        };
+        for (n, by) in methods.iter().enumerate() {
+            let session = SessionId(100 + u64::try_from(n).unwrap());
+            run.actor.history(window, *by, session, None);
+            let (mut copies, mut need) = (0, 0);
+            let end = loop {
+                match run.next().await {
+                    Report::Copy { .. } => copies += 1,
+                    Report::Checkpoint { .. } => run.actor.check(session, Vec::new()),
+                    Report::Need { ids, .. } => need += ids.len(),
+                    Report::SessionEnd(e) if e.session == session => break e,
+                    _ => {}
+                }
+            };
+            assert_eq!((end.status, end.window), (Status::Ok, window), "{by:?}");
+            let served = if *by == Class::Nip77 { need } else { copies };
+            assert_eq!(served, 30, "{by:?}");
+            assert!(!end.filter.contains(r#""kinds""#), "{}", end.filter);
+            assert_eq!(end.filter.contains(&named), refuses, "{}", end.filter);
+        }
+        assert_eq!(refused(), usize::from(refuses));
+        run.stop(Stop::Clean).await;
+    }
+}
+
+/// What the status row says of a relay with this `history_filter`, whose live part keeps out of the way of the counts.
+fn shut(history_filter: Option<ReqFilter>) -> Stored {
+    Stored {
+        shut: true,
+        history_filter,
+        ..Stored::default()
     }
 }

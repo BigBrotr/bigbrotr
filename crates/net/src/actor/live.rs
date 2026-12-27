@@ -23,7 +23,7 @@ use futures_util::{FutureExt, StreamExt};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
-use super::status::{Counted, ReqFilter, Rate, Socket as SocketState};
+use super::status::{Counted, Rate, ReqFilter, Socket as SocketState};
 use super::{
     Control, Cost, Ctx, Deliveries, FirstAnswer, Ladder, Report, Running, SlotWait, Stop, spread,
     stop_signal, write,

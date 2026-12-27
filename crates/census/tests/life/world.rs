@@ -521,7 +521,7 @@ impl World {
 pub(crate) struct Collect {
     writer: Writer,
     epochs: u64,
-    guard: Guard,
+    pub(crate) guard: Guard,
     hosts: Hosts,
     table: Table,
     sockets: BTreeMap<u32, Vec<Socket>>,

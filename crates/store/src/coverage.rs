@@ -45,6 +45,10 @@ pub const HISTORY: &str =
 /// recovery that follows.
 pub const REVISIT: &str = "JSONExtractBool(filter, 'revisit')";
 
+/// A session whose window is asked again: its refusal for AUTH stops no history (docs/spec/collect.md#sessions, the key
+/// `retry` of `filter`).
+const RETRY: &str = "JSONExtractBool(filter, 'retry')";
+
 /// The window `[asked.1, asked.2)` of `created_at` that a closed `req` or `neg` row of `sessions` stands for: the
 /// written one; when that covers nothing, the asked one, `[since, until + 1)` of `filter`
 /// (docs/spec/data.md#sessions). JSONExtract alone reads `"123"`, `1.5` and `true` as numbers; collect writes both as

@@ -17,10 +17,10 @@ use super::{
     Actor, After, Cause, Conn, GAP, LIVE_DROPS, LIVE_DROPS_SPAN, RENEW, close_live_sub, pooled,
     req_close, running, stop_reading, unwant_live,
 };
+use crate::actor::status::ReqFilter;
 use crate::actor::{
     Cost, FirstAnswer, GOODBYE_WAIT, Report, Running, Stop, created_at, delivery, unix_s,
 };
-use crate::actor::status::ReqFilter;
 use crate::dial::Resolve;
 use crate::limit::Mark;
 use crate::msg::{Filter, RelayMsg};
@@ -627,7 +627,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// The 1% rule ended the session of `sub`: it ends `violation`, the others on the socket `interrupted`.
     pub(super) async fn violation(&mut self, c: &mut Conn, sub: &str, at: i64) -> After {
         self.settle(c);
-        self.ctx.note(|s| s.last_error = Some(CheckReason::Invalid.into()));
+        self.ctx
+            .note(|s| s.last_error = Some(CheckReason::Invalid.into()));
         let (live, early, gap) = (c.live.session.take(), c.live.early.take(), c.gap.take());
         let status_of = |violating: bool| {
             if violating {

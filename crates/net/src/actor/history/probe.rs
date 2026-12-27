@@ -101,14 +101,18 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let last = steps.last();
         let is_auth = matches!(
             last,
-            Some(Step::Live { end: End::Closed { access: true, .. }, .. })
+            Some(Step::Live {
+                end: End::Closed { access: true, .. },
+                ..
+            })
         );
         if is_auth && self.authenticate().await == Authenticated::Yes {
             // The relay reads the key: it took the filter that the policy has. Steps 2 and 4 are for the anonymous
             // reader: a NIP-77 session answers no challenge (docs/spec/collect.md#auth), so the class is `paged` at most.
             tries = self.ctx.history.tries();
             stored = self.live(&mut tries, Access::Auth, &mut steps).await?;
-            self.history(&mut tries, Access::Auth, now, &mut steps).await?;
+            self.history(&mut tries, Access::Auth, now, &mut steps)
+                .await?;
             self.leave_auth().await;
             return Ok((steps, stored));
         }
@@ -118,7 +122,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             steps.push(step);
         }
 
-        if !self.history(&mut tries, Access::Anon, now, &mut steps).await? {
+        if !self
+            .history(&mut tries, Access::Anon, now, &mut steps)
+            .await?
+        {
             return Ok((steps, stored));
         }
 
@@ -204,7 +211,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         steps: &mut Vec<Step>,
     ) -> Result<bool, NoResult> {
         loop {
-            let Some(step) = self.older(self.kinds(tries), form(tries, access), now).await? else {
+            let Some(step) = self
+                .older(self.kinds(tries), form(tries, access), now)
+                .await?
+            else {
                 return Ok(false);
             };
             steps.push(step);
@@ -350,7 +360,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             count: None,
         };
         let mut s = self.measure(Method::Neg);
-        s.kinds = self.ctx.history.of(form(tries, Access::Anon).filter).kinds;
+        let asks = form(tries, Access::Anon);
+        s.kinds = self.ctx.history.of(asks.filter).kinds;
         let reconciled = self.reconcile(&piece, &Local::default(), &mut s).await;
         let ms = self.took(&s);
         let done = match reconciled {
@@ -372,7 +383,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             | Reconciled::Silent
             | Reconciled::End(_) => None,
         };
-        Ok(ms.map(|ms| Step::Nip77 { done, ms }))
+        Ok(ms.map(|ms| Step::Nip77 { asks, done, ms }))
     }
 
     /// The time from the send of the request of `s` to now, in milliseconds; `None` when it did not go out.

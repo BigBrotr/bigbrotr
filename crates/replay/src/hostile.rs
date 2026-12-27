@@ -124,7 +124,8 @@ pub enum Hostile {
         before: u64,
     },
     /// Answers each `REQ` that has a filter without `ids`, `authors`, `kinds` and tags with `CLOSED` `blocked:`, and no
-    /// `EVENT` or `EOSE`, as haven and wot-relay do; the subscription is not open after it. Every other request is
+    /// `EVENT` or `EOSE`, as haven and wot-relay do; the subscription is not open after it. A `NEG-OPEN` with such a
+    /// filter gets `NEG-ERR` `blocked:`. Every other request is
     /// served as a normal relay serves it.
     RefuseOpen,
     /// Answers each `REQ` whose filters all have `ids` with `CLOSED` `auth-required:`, and no `EVENT` or `EOSE`, as a
@@ -321,7 +322,7 @@ pub(crate) fn refused_req(
         {
             Some(wire::closed_msg(sub, RESTRICTED_OLD))
         }
-        Some(Hostile::RefuseOpen) if filters.iter().any(Filter::is_open) => {
+        _ if filters.iter().any(|f| refuses_open(mode, f)) => {
             Some(wire::closed_msg(sub, BLOCKED_OPEN))
         }
         // The parse refuses a `REQ` without a filter, so `all` never holds for an empty list here.
@@ -335,6 +336,11 @@ pub(crate) fn refused_req(
         }
         _ => None,
     }
+}
+
+/// Whether the relay playing `mode` refuses `filter` for what it does not name.
+pub(crate) fn refuses_open(mode: Option<&Hostile>, filter: &Filter) -> bool {
+    matches!(mode, Some(Hostile::RefuseOpen)) && filter.is_open()
 }
 
 /// The most events the relay playing `mode` sends for filter `f` of a `REQ`.

@@ -10,6 +10,7 @@ use super::*;
 pub(super) async fn write_class(db: &TempDb, relay: RelayId, class: Class) {
     let start = UNIX_EPOCH + Duration::from_secs(START_S);
     let probe = bigbrotr_store::pg::Probe {
+        history_filter: None,
         class: Some(class),
         probed_at: Some(start),
         auth_required: Some(false),
@@ -803,6 +804,7 @@ pub(super) async fn runner_alone(
                 Arc::new(KindPolicy::all(Level::Full)),
             ),
             None,
+            None,
         ),
         admit::fingerprints(&map),
         // No stage reads the reports, so no NIP-77 session waits for samples that nobody gives.
@@ -867,7 +869,7 @@ pub(super) async fn runner_alone(
             sockets: super::SOCKETS,
             since,
             provenance: true,
-            kinds: None,
+            auth: false,
             every: Duration::from_millis(200),
             visit: Duration::MAX,
             slow: Duration::MAX,

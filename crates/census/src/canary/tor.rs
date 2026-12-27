@@ -9,6 +9,8 @@ use super::*;
 pub(crate) struct Tor {
     /// Whether Tor worked at the end of the round, as far as the census knows.
     pub(crate) works: bool,
+    /// Whether Tor worked at the start of the round and reached a relay in it: the silence of another one is its own.
+    pub(crate) proved: bool,
     /// The silent relays of the round when Tor did not work at its start or at its end: their failures say nothing of
     /// them.
     pub(crate) lost: HashSet<RelayId>,
@@ -17,7 +19,7 @@ pub(crate) struct Tor {
 }
 
 /// Whether the dial that ended with `reason` may never have left Tor.
-fn silent(reason: CheckReason) -> bool {
+pub(crate) fn silent(reason: CheckReason) -> bool {
     matches!(reason, CheckReason::Timeout | CheckReason::Unreachable)
 }
 
@@ -75,6 +77,7 @@ impl Tor {
         }
         Ok(Tor {
             works: reached || (worked && lost.is_empty()),
+            proved: worked && reached,
             lost: if worked && reached {
                 HashSet::new()
             } else {

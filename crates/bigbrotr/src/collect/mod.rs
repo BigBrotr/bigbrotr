@@ -22,6 +22,7 @@ pub(crate) mod history;
 mod lists;
 mod memory;
 pub(crate) mod metrics;
+pub(crate) mod reach;
 mod relays;
 mod rows;
 mod scheduler;
@@ -40,12 +41,12 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{ProblemType, Provenance};
-use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::permit::Pool;
-use bigbrotr_core::url::{Network, RelayUrl};
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{KindPolicy, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared, status as net_status};
 use bigbrotr_net::addr::{Clock, Part, Table, TokioClock};
+use bigbrotr_net::auth::Identity;
 use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::metrics::NetMetrics;
@@ -73,11 +74,13 @@ use crate::cli::{Failure, Out};
 use crate::config::kinds;
 use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
 use crate::host::{
-    ENGINES_RETRY, Resolver, Signals, Stopped, engine_addresses, no_address, test_build,
+    ENGINES_RETRY, Resolver, Signals, Stopped, engine_addresses, no_address, test_build, tor_proxy,
 };
+use crate::key::KeyFile;
 use crate::login::User;
 use crate::metrics::Handles;
 
+use reach::Reach;
 pub(crate) use scheduler::samples;
 
 /// The live reports, the history reports and the rows of the chain wait in channels of this many messages; a full
@@ -148,22 +151,24 @@ impl From<Error> for Ended {
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     crate::host::collect_starts();
     let seeds = Seeds::load();
+    let (start, mut keys) = match config::start(path, Service::Collect, seeds.clone(), out) {
+        Ok(started) => started,
+        Err(code) => return code,
+    };
     let Start {
-        mut config,
+        config,
         derived,
         loaded,
         ..
-    } = match config::start(path, Service::Collect, seeds.clone(), out) {
-        // This build answers no AUTH challenge (#756), so the identity key signs nothing here yet.
-        Ok((start, _)) => start,
-        Err(code) => return code,
-    };
+    } = start;
     if !config.collects() {
         tracing::info!("collect does not run: every kind is skip in [collect]");
         return 0;
     }
-    // The guard of this build has no Tor proxy (#756): a Tor relay would only fail at each dial.
-    config.networks.retain(|n| *n == Network::Clearnet);
+    let tor = match tor_proxy(&config) {
+        Ok(tor) => tor,
+        Err(failure) => return failure.print(out),
+    };
     let policy = config.kinds.policy().clone();
     // collect reads `relays` and `memory`, so the `else` never runs.
     let Some(derived) = derived else {
@@ -187,7 +192,6 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    let history_kinds = bigbrotr_core::policy::Kinds::history(&policy).asked();
     let admitting = (limits, policy);
     let since = oldest_asked(derived.since);
     let setup = history::Setup {
@@ -204,7 +208,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         sockets: relays::Sockets::of(&derived.collect),
         since,
         provenance: config.provenance,
-        kinds: history_kinds,
+        auth: config.auth,
         every: history::READ_EVERY,
         visit: bigbrotr_net::addr::VISIT,
         slow: history::REQUEST_SLOW,
@@ -217,10 +221,18 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         (derived.split.collect, derived.collect_gap),
         loaded,
     );
+    let reach = Reach {
+        config: &config,
+        tor,
+        signer: keys
+            .take(KeyFile::Identity)
+            .filter(|_| config.auth)
+            .map(Arc::new),
+    };
     let ended = runtime.block_on(run(
         &ch,
         &pg,
-        (urls, &config.identity, &config.own_hosts),
+        (urls, reach),
         admitting,
         (&derived, config.disk_free_min),
         (setup, tally, logged(&config, since)),
@@ -288,8 +300,7 @@ struct Inputs<'a> {
     ch: &'a str,
     pg: &'a str,
     urls: Vec<RelayUrl>,
-    identity: &'a config::Identity,
-    own_hosts: &'a OwnHosts,
+    reach: Reach<'a>,
     admitting: (Limits, Arc<KindPolicy>),
     pools: Pools,
     setup: history::Setup,
@@ -302,7 +313,7 @@ struct Inputs<'a> {
 async fn run(
     ch: &str,
     pg: &str,
-    (urls, identity, own_hosts): (Vec<RelayUrl>, &config::Identity, &OwnHosts),
+    (urls, reach): (Vec<RelayUrl>, Reach<'_>),
     (limits, policy): (Limits, KindPolicy),
     (derived, disk_free_min): (&config::Derived, config::DiskFreeMin),
     (setup, tally, logged): (history::Setup, stages::Tally, ConfigStart),
@@ -325,8 +336,7 @@ async fn run(
         ch,
         pg,
         urls,
-        identity,
-        own_hosts,
+        reach,
         admitting: (limits, Arc::new(policy)),
         pools,
         setup,
@@ -398,9 +408,11 @@ impl Inputs<'_> {
             let live_lists = lists::read(&started.store, &self.admitting.1).await?;
             // After `start`: the engines answered, so a name of the Compose network has its address now.
             let engines = engines(ch, pg, &self.resolver).await?;
-            Ok::<_, Ended>((started, of_governor, of_stage, engines, live_lists))
+            let identity = self.reach.identity(pg, &tally).await?;
+            let beside = (live_lists, identity);
+            Ok::<_, Ended>((started, of_governor, of_stage, engines, beside))
         };
-        let (started, (of_governor, of_rows, of_budget), of_stage, engines, live_lists) = tokio::select! {
+        let (started, (of_governor, of_rows, of_budget), of_stage, engines, beside) = tokio::select! {
             begun = begun => begun?,
             how = signals.next() => {
                 tracing::info!(reason = how.signal(), "collect stopped before its start ended");
@@ -416,9 +428,17 @@ impl Inputs<'_> {
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(Recent::new(share.map_bytes)));
         let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
-        let guard = self.identity.guard(engines);
+        let guard = self.reach.config.guard(engines, self.reach.tor.clone());
+        let (live_lists, identity) = beside;
         // Ends with this run of the role: a paused role writes no row.
         let mut listing = JoinSet::new();
+        let identity = identity.map(|(identity, keep)| {
+            listing.spawn(keep);
+            identity
+        });
+        if let Some(says) = self.reach.proxy_down(Arc::clone(&store), &self.setup) {
+            listing.spawn(says);
+        }
         let live_lists = live_lists.map(|l| {
             let (lists, now) = watch::channel(Arc::new(l));
             let (store, policy) = (Arc::clone(&store), Arc::clone(&self.admitting.1));
@@ -431,12 +451,12 @@ impl Inputs<'_> {
             Arc::new(StoreIds {
                 block: Mutex::new(writers.live.session_ids()),
             }),
-            (self.admitting.clone(), live_lists),
+            (self.admitting.clone(), live_lists, identity),
             admit::fingerprints(&map),
             (bandwidth, gap, provenance, lists),
             (Arc::new(TokioClock::default()), &handles.net),
         );
-        shared.table.own_hosts(self.own_hosts.clone());
+        shared.table.own_hosts(self.reach.config.own_hosts.clone());
         let verify = shared.verify.clone();
 
         let (sinks, inbox) = admit::Inbox::new(QUEUE);
@@ -894,13 +914,13 @@ fn tick_of(test_build: bool, seconds: Option<&str>) -> Duration {
 /// the role (`config::Derived::collect_gap`; docs/spec/collect.md#limits, "New connections of the host"). With
 /// `samples` each NIP-77 session asks the samples of its spot checks, which provenance `off` has not
 /// (docs/spec/collect.md#nip77); `lists` has the room for the ids of its reconciliations (docs/spec/flow.md#neg-lists).
-/// `live_lists`: the kinds that live lists (docs/spec/collect.md#live-filter).
+/// `live_lists`: the kinds that live lists (docs/spec/collect.md#live-filter); `auth`: who answers a challenge.
 /// The role and the tests build it here.
 pub(super) fn shared<R>(
     resolver: Arc<R>,
     guard: Guard,
     ids: Arc<dyn Ids>,
-    ((limits, policy), live_lists): ((Limits, Arc<KindPolicy>), lists::Now),
+    ((limits, policy), live_lists, auth): ((Limits, Arc<KindPolicy>), lists::Now, Option<Identity>),
     fingerprints: Fingerprints,
     (bandwidth, gap, samples, lists): (Option<u64>, Duration, bool, ListRoom),
     (clock, net): (Arc<dyn Clock>, &NetMetrics),
@@ -929,7 +949,7 @@ pub(super) fn shared<R>(
         samples,
         evidence: true,
         asks: Asks::default(),
-        auth: None,
+        auth,
     }
 }
 
@@ -1668,8 +1688,11 @@ mod tests {
             ch: &ch,
             pg: &pg,
             urls: Vec::new(),
-            identity: &config::Identity::default(),
-            own_hosts: &OwnHosts::default(),
+            reach: Reach {
+                config: &config,
+                tor: None,
+                signer: None,
+            },
             admitting: (Limits::start(512 * 1024), Arc::clone(&kinds)),
             pools: (
                 (
@@ -1687,7 +1710,7 @@ mod tests {
                 sockets: relays::Sockets::of(&derived.collect),
                 since: None,
                 provenance: true,
-                kinds: bigbrotr_core::policy::Kinds::history(&kinds).asked(),
+                auth: false,
                 every: history::READ_EVERY,
                 visit: bigbrotr_net::addr::VISIT,
                 slow: history::REQUEST_SLOW,

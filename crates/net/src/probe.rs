@@ -54,6 +54,7 @@ pub enum Step {
     Live { asks: Form, end: End, ms: u64 },
     /// Step 2, `NEG-OPEN` on the last hour with an empty local set: `Some` when the reconciliation completed.
     Nip77 {
+        asks: Form,
         done: Option<Reconciliation>,
         ms: u64,
     },

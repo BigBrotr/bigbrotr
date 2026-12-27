@@ -77,8 +77,11 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{Class, EventId, Kind, Method, RelayId, SessionId, Window, refusal};
 use bigbrotr_net::actor::status::{Outcome, Socket};
-use bigbrotr_net::actor::{self, Ids, LocalSet, Report, SessionEnd, Stop, Stored};
+use bigbrotr_net::actor::{
+    self, HistoryAsks, Ids, LocalSet, Report, Retry, SessionEnd, Stop, Stored,
+};
 use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
+use bigbrotr_net::dial::DialError;
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_net::walk::PAGE_START;
 use bigbrotr_store::Store;
@@ -190,10 +193,8 @@ pub(super) struct Setup {
     /// `since` as a `created_at`; `None`: `"none"`, history asks nothing.
     pub(super) since: Option<u64>,
     pub(super) provenance: bool,
-    /// The kinds of the history sessions when they are listed (`core::policy::Kinds::history`), `None` for every kind: a
-    /// NIP-77 session asks only them (docs/spec/config.md#filters), so its local set holds only them, else each local
-    /// id of another kind would be a `have` id.
-    pub(super) kinds: Option<Arc<[Kind]>>,
+    /// `[collect] auth` is on: the actors have a key to answer a challenge with.
+    pub(super) auth: bool,
     /// `READ_EVERY` in the role.
     pub(super) every: Duration,
     /// `VISIT` in the role: the most time of a turn of the sweep.
@@ -401,8 +402,9 @@ impl Coming {
 
 /// What a session gets before its start.
 enum Ready {
-    /// The newest part of its window whose ids fit, with the local set of the relay there.
-    Set(Window, Vec<(u64, EventId)>),
+    /// The newest part of its window whose ids fit, with the local set of the relay there, which has the kinds that the
+    /// session asks.
+    Set(Window, Vec<(u64, EventId)>, HistoryAsks),
     /// The `COUNT` of its relay, `None` for no count.
     Count(Option<u64>),
     /// Nothing: the set was not read, or no `COUNT` went out (`net::actor::Handle::count`).
@@ -1079,6 +1081,15 @@ impl Runner {
                 gap_from_ms: None,
                 broad_filters_refused: probed
                     .is_some_and(|p| p.probe.broad_filters_refused == Some(true)),
+                // With a key each start of the actor asks once: the user can have changed what the relay grants it.
+                shut: !self.setup.auth
+                    && probed.is_some_and(|p| p.probe.auth_required == Some(true)),
+                history_filter: probed
+                    .and_then(|p| p.probe.history_filter)
+                    .map(probe::filter_of),
+                ladder: probed
+                    .and_then(|p| p.backoff.as_ref())
+                    .map_or_else(actor::Ladder::default, ladder_of),
                 page: probed.and_then(|p| p.page),
                 stated: stated.get(&relay).copied().unwrap_or_default(),
             };
@@ -1794,11 +1805,11 @@ impl Runner {
         relay: RelayId,
         window: Window,
         (class, of): (Class, Class),
-        local: Option<Vec<(u64, EventId)>>,
+        local: Option<(Vec<(u64, EventId)>, HistoryAsks)>,
         mut charge: Charge,
         revisit: Option<Revisit>,
     ) -> bool {
-        if let Some(set) = &local {
+        if let Some((set, _)) = &local {
             charge.set(memory::of_set(set.len()));
         }
         let above = if local.is_some() {
@@ -1815,12 +1826,13 @@ impl Runner {
         let session = self.parts.ids.next().await;
         let hub = &self.parts.hub;
         hub.run(session, relay, above.map(|(sums, _)| sums));
-        let local = local.map(|ids| {
+        let local = local.map(|(ids, asks)| {
             let board = &self.parts.board;
             let own = board.wanted_rows(relay);
             let cap = share::cap(self.setup.wanted, board.wanted_all().saturating_sub(own));
             LocalSet {
                 ids,
+                asks: Some(asks),
                 room: actor::Room {
                     ids: cap.saturating_sub(own).min(hub.for_wanted(session)),
                     first: above.and_then(|(_, first)| first),
@@ -2014,17 +2026,26 @@ impl Runner {
             return;
         }
         let (store, reads) = (Arc::clone(&self.parts.store), Arc::clone(&self.set_reads));
-        let (provenance, kinds) = (self.setup.provenance, self.setup.kinds.clone());
+        let provenance = self.setup.provenance;
+        let asks = read_actors(&self.parts.actors)
+            .get(&relay)
+            .map(|h| h.asks());
         tokio::spawn(async move {
+            let Some(asks) = asks else {
+                let _ = tx.send((relay, coming, Ready::Nothing, charge));
+                return;
+            };
             let _read = reads.acquire().await;
-            let ready = match newest_set(&store, window, relay, provenance, kinds, most).await {
+            let ready = match newest_set(&store, window, relay, provenance, asks.kinds(), most)
+                .await
+            {
                 Ok(set) => {
                     let from = window.t_from.max(set.from);
                     let part = Window {
                         t_from: from,
                         ..window
                     };
-                    Ready::Set(part, set.ids)
+                    Ready::Set(part, set.ids, asks)
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, relay_id = relay.0, "local set not read; the session waits for the next step");
@@ -2060,9 +2081,9 @@ impl Runner {
         } = coming;
         let of_plan = revisit.is_none();
         let started = match (ready, revisit) {
-            (Ready::Set(part, set), revisit) if may => {
+            (Ready::Set(part, set, asks), revisit) if may => {
                 let class = (Class::Nip77, of);
-                self.launch(relay, part, class, Some(set), charge, revisit)
+                self.launch(relay, part, class, Some((set, asks)), charge, revisit)
                     .await
             }
             (Ready::Count(count), Some(revisit)) if may => {
@@ -2393,6 +2414,7 @@ impl Runner {
                 },
                 status: e.status,
                 revisit: !history,
+                retry: e.retry.is_some(),
                 since: None,
                 window: e.window,
                 started_ms: e.started_ms,
@@ -2419,6 +2441,12 @@ impl Runner {
             missing = e.missing,
             "history session ends"
         );
+        let retry = e.retry;
+        // The clock of the host kept the `AUTH` from going out: the window waits as after a failure, and is asked again.
+        let status = match retry {
+            Some(Retry::Clock) => Status::Interrupted,
+            _ => e.status,
+        };
         if let Some(mut revisit) = run.revisit.clone() {
             if let Some(host) = &revisit.walks {
                 self.walks.takes(host, revisit.at, e.pages);
@@ -2430,9 +2458,11 @@ impl Runner {
                     }
                 }
             }
-            self.revisited(run.relay, &revisit, e.status, e.window);
+            if !matches!(retry, Some(Retry::Auth(_))) {
+                self.revisited(run.relay, &revisit, status, e.window);
+            }
         }
-        let (status, written, asked) = (e.status, e.window, e.asked);
+        let (written, asked, pages) = (e.window, e.asked, e.pages);
         if matches!(status, Status::Violation | Status::Inconsistent) {
             let ended = u64::try_from(e.ended_ms.div_euclid(1_000)).unwrap_or(0);
             self.failed.insert(run.relay, ended);
@@ -2440,6 +2470,15 @@ impl Runner {
         self.parts.hub.end(session);
         if self.parts.stage.send(Report::SessionEnd(e)).await.is_err() {
             tracing::warn!(session = session.0, "the stage has ended: no final row");
+        }
+        if let Some(Retry::Auth(next)) = retry {
+            // The same window with `access = auth`: what it takes and what waits for it goes on.
+            let revisit = run.revisit.map(|r| Revisit {
+                pages: r.pages.saturating_sub(pages),
+                ..r
+            });
+            self.runs.insert(next, Run { revisit, ..run });
+            return;
         }
         if e_is_neg(run.class) {
             let errors = self.neg_errors.entry(run.relay).or_default();
@@ -2455,7 +2494,8 @@ impl Runner {
             } else {
                 ladder::Of::Revisit(written)
             };
-            self.ladder_end(run.relay, status, of, (covered, run.own_close));
+            let own_close = run.own_close || retry == Some(Retry::Clock);
+            self.ladder_end(run.relay, status, of, (covered, own_close));
         }
         if !history {
             return;
@@ -3383,6 +3423,18 @@ fn second(t: u64) -> Window {
     Window {
         t_from: t,
         t_to: t.saturating_add(1),
+    }
+}
+
+/// The failure ladder of a relay as its last actor left it; none after a fault of the proxy, which is no failure of the
+/// relay.
+fn ladder_of(waits: &pg::Backoff) -> actor::Ladder {
+    if waits.error == Some(DialError::ProxyUnreachable.to_string()) {
+        return actor::Ladder::default();
+    }
+    actor::Ladder {
+        failures: waits.attempts,
+        next_attempt_ms: waits.next.map(unix_ms),
     }
 }
 

@@ -538,7 +538,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let msg = ClientMsg::Count {
             sub: sub.clone(),
             filter: Filter {
-                kinds: (s.as_ref()).map_or_else(|| self.ctx.history.now().kinds(), |s| s.kinds.asked()),
+                kinds: (s.as_ref())
+                    .map_or_else(|| self.ctx.history.now().kinds(), |s| s.kinds.asked()),
                 since: Some(p.w.t_from),
                 until: Some(p.w.t_to - 1),
                 limit: None,

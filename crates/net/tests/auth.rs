@@ -21,7 +21,8 @@ mod auth {
     use bigbrotr_core::url::canonical;
     use bigbrotr_core::verify::admit;
     use bigbrotr_core::{Access, Class, Event, Kind, KindPolicy, Level, Method, SessionId, Window};
-    use bigbrotr_net::actor::{LiveSub, Report, SessionEnd, SessionOpen, Stop};
+    use bigbrotr_net::actor::status::Socket;
+    use bigbrotr_net::actor::{LiveSub, Report, Retry, SessionEnd, SessionOpen, Stop, Stored};
     use bigbrotr_net::auth::{CHALLENGE_MAX, OK_WAIT, event};
     use bigbrotr_replay::fixtures::{
         SYNTHETIC_BASE, keys, received, signed, synthetic, synthetic_at,
@@ -32,7 +33,8 @@ mod auth {
     use tokio_tungstenite::tungstenite::Message;
 
     use super::common::actor::{
-        BASE_MS, Run, config, replay, spawn_auth, spawn_history_auth, spawn_listing, turn, unix_s,
+        BASE_MS, Run, config, identity, replay, spawn_auth, spawn_history_auth,
+        spawn_history_identity, spawn_listing, spawn_stored, turn, unix_s,
     };
     use super::common::log::Lines;
     use super::common::raw::{Conn, Raw, frame};
@@ -338,11 +340,9 @@ mod auth {
         let mut run = spawn_auth(tap.addr, None, None);
         let live = run.open().await;
         ended(&run.end().await, &live, Status::RefusedAuth);
-        // The next connection of the ladder is refused the same way.
-        let again = run.open().await;
-        is(&again, Method::Live, Access::Anon);
-        ended(&run.end().await, &again, Status::RefusedAuth);
-        assert_eq!(net.counters(0).upgrades.len(), 2);
+        turn().await;
+        assert_eq!(run.actor.status().socket, Socket::Probe);
+        assert_eq!(net.counters(0).upgrades.len(), 1);
 
         let mut history = spawn_history_auth(tap.addr, None);
         history
@@ -354,7 +354,7 @@ mod auth {
         let auths = |f: &super::common::tap::Frame| f.out && f.head().0 == "AUTH";
         assert_eq!(tap.log().iter().filter(|f| auths(f)).count(), 0);
         let challenged = |f: &super::common::tap::Frame| !f.out && f.head().0 == "AUTH";
-        assert_eq!(tap.log().iter().filter(|f| challenged(f)).count(), 3);
+        assert_eq!(tap.log().iter().filter(|f| challenged(f)).count(), 2);
     }
 
     /// What the relay answers to the `AUTH`.
@@ -362,7 +362,7 @@ mod auth {
 
     /// An `AUTH` that the relay does not accept re-sends nothing, on either socket: `OK false` ends the wait at once;
     /// silence, an `OK true` of another event and one that is not of its shape end it after `OK_WAIT`. The live socket
-    /// closes with the reason of its refusal; the history session stays the only one of its window.
+    /// closes with the reason of its refusal and no other opens; the history session stays the only one of its window.
     #[tokio::test(start_paused = true)]
     async fn refused_auth_sends_nothing_again() {
         let other = |_: &str| vec![format!(r#"["OK","{}",true,""]"#, "0".repeat(64))];
@@ -401,22 +401,19 @@ mod auth {
             let live = run.open().await;
             let end = run.end().await;
             ended(&end, &live, Status::RefusedAuth);
-            // The next session is of the next connection: the socket closed at the end of the wait, then the first
-            // wait of the ladder, 4 to 6 s.
-            let next = run.open().await;
-            is(&next, Method::Live, Access::Anon);
-            let gone =
-                Duration::from_millis(u64::try_from(next.started_ms - end.ended_ms).unwrap());
-            assert!(gone >= wait, "case {case}: {gone:?}");
-            assert!(
-                gone < wait + Duration::from_secs(10),
-                "case {case}: {gone:?}"
-            );
+            // The socket closed at the end of the wait. No other connection follows before a probe
+            // (docs/spec/collect.md#backoff, rule 8).
+            tokio::time::sleep(wait + Duration::from_secs(1)).await;
+            let s = run.actor.status();
+            assert_eq!(s.socket, Socket::Probe, "case {case}");
             assert_eq!(
-                run.actor.status().last_error,
-                Some(CheckReason::AuthRequired),
+                s.last_error,
+                Some(CheckReason::AuthRequired.into()),
                 "case {case}"
             );
+            assert_eq!(s.auth_required, Some(true), "case {case}");
+            tokio::time::sleep(Duration::from_secs(86_400)).await;
+            assert_eq!(run.metrics.connections_opened.get(), 1, "case {case}");
             assert_eq!(sent(&tap, 0, "REQ").len(), 1, "case {case}");
             assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "case {case}");
             drop((run, net));
@@ -434,6 +431,81 @@ mod auth {
             assert_eq!(sent(&tap, 0, "REQ").len(), 1, "case {case}");
             assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "case {case}");
         }
+    }
+
+    /// The next session that opens, past the evidence of the actor.
+    async fn opened(run: &mut Run) -> SessionOpen {
+        loop {
+            if let Report::SessionOpen(open) = run.next().await {
+                return open;
+            }
+        }
+    }
+
+    /// Property: while the clock of the host is off by more than 60 s, a relay that asks for AUTH gets no `AUTH`. Its live
+    /// session ends `refused_auth` and the relay stays on the failure ladder, with no wait for a probe, and its window
+    /// says that it is asked again (`Retry::Clock`, the key `retry`). At 60 s off both are answered. A relay that sent no
+    /// challenge gets no `AUTH` with any clock, so its refusal is the last word. Source of truth: the frames;
+    /// `core::sign::may_sign`; docs/spec/collect.md#auth and #backoff, rule 8.
+    #[tokio::test(start_paused = true)]
+    async fn clock_off_signs_nothing() {
+        for (offset_s, signs) in [(61, false), (-61, false), (60, true), (-60, true)] {
+            let net = replay(config(synthetic(3), 0, vec![Hostile::AuthRead])).await;
+            let tap = Tap::spawn(net.addr(0), None).await;
+            let key = || Some(identity(signer(), Some(offset_s)));
+            let mut run = spawn_stored(Some(tap.addr), Stored::default(), key(), None);
+            let first = opened(&mut run).await;
+            let end = loop {
+                if let Report::SessionEnd(end) = run.next().await {
+                    break end;
+                }
+            };
+            ended(&end, &first, Status::RefusedAuth);
+            let next = opened(&mut run).await;
+            let access = if signs { Access::Auth } else { Access::Anon };
+            is(&next, Method::Live, access);
+            let auths: usize = (0..3).map(|c| sent(&tap, c, "AUTH").len()).sum();
+            assert_eq!(auths, usize::from(signs), "{offset_s}");
+            let s = run.actor.status();
+            // The two connections of the run of failures; none after an `EOSE`.
+            let attempts = if signs { 0 } else { 2 };
+            assert_eq!(
+                (s.attempts, s.auth_required),
+                (attempts, None),
+                "{offset_s}"
+            );
+            run.stop(Stop::Clean).await;
+
+            let tap = Tap::spawn(net.addr(0), None).await;
+            let mut run = spawn_history_identity(tap.addr, key());
+            let asked = SessionId(100);
+            run.actor.history(WINDOW, Class::Paged, asked, None);
+            let window = run.open().await;
+            let (_, end) = walked(&mut run, &window).await;
+            ended(&end, &window, Status::RefusedAuth);
+            assert!(end.filter.contains(r#""retry":true"#), "{}", end.filter);
+            if signs {
+                let next = run.open().await;
+                assert_eq!(end.retry, Some(Retry::Auth(next.session)));
+                assert_eq!(next.retries, Some(asked));
+                let (_, end) = walked(&mut run, &next).await;
+                assert_eq!((end.status, end.retry), (Status::Ok, None));
+            } else {
+                assert_eq!(end.retry, Some(Retry::Clock));
+            }
+            assert_eq!(sent(&tap, 0, "AUTH").len(), usize::from(signs));
+        }
+
+        // It sends no challenge.
+        let hostile = Hostile::RefuseOld { before: u64::MAX };
+        let net = replay(config(synthetic(3), 0, vec![hostile])).await;
+        let mut run = spawn_history_identity(net.addr(0), Some(identity(signer(), Some(61))));
+        run.actor
+            .history(WINDOW, Class::Paged, SessionId(100), None);
+        let window = run.open().await;
+        let (_, end) = walked(&mut run, &window).await;
+        assert_eq!((end.status, end.retry), (Status::RefusedAuth, None));
+        assert!(!end.filter.contains("retry"), "{}", end.filter);
     }
 
     /// With `auth = "on"` a list of kinds that the relay closes with `auth-required:` goes out once more after an

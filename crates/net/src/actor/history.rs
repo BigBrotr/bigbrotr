@@ -31,8 +31,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
-    HistoryAsks, CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, IdOutcome, LocalSet, Report,
-    Retry, Running, delivery, report_ends, stop_signal, write,
+    CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, HistoryAsks, IdOutcome, LocalSet,
+    Report, Retry, Running, delivery, report_ends, stop_signal, write,
 };
 use crate::addr::{Kind, Reach, RequestSlot, Table};
 use crate::auth::{self, Nip42};

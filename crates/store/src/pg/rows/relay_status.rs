@@ -84,7 +84,8 @@ text_enum! {
 }
 
 text_enum! {
-    /// The kinds of the live subscription that the relay took (docs/spec/collect.md#live-filter).
+    /// The kinds that a request asks and that the relay took: of the live subscription
+    /// (docs/spec/collect.md#live-filter), and of history (docs/spec/collect.md#class).
     ReqFilter {
         /// The kinds that the configuration names, or all but those that it skips.
         Kept = "kept",

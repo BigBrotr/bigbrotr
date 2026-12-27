@@ -1388,6 +1388,7 @@ async fn depth_limit_outlives_a_later_failure() {
     let h = relays[0].0;
     let probed = SystemTime::now() - Duration::from_secs(7 * 86_400 - 7_200);
     let probe = bigbrotr_store::pg::Probe {
+        history_filter: None,
         class: Some(Class::Paged),
         probed_at: Some(probed),
         auth_required: Some(false),
@@ -1627,6 +1628,7 @@ async fn pool_read_past_unclaimed_ids() {
 /// The end that the runner writes for the walk of `november`, once `c` checked it.
 fn end_of_november(c: &Checker, relay: RelayId) -> (Status, u64) {
     let mut e = SessionEnd {
+        retry: None,
         session: SessionId(7),
         relay,
         access: Access::Anon,

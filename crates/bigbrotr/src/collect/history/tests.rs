@@ -902,6 +902,7 @@ impl Role {
             (
                 (Limits::start(512 << 10), Arc::new(wiring.policy.clone())),
                 None,
+                None,
             ),
             admit::fingerprints(&map),
             (
@@ -1118,7 +1119,7 @@ impl Role {
                 sockets: wiring.sockets,
                 since: Some(since),
                 provenance: true,
-                kinds: bigbrotr_core::policy::Kinds::history(&wiring.policy).asked(),
+                auth: false,
                 every: wiring.every,
                 visit: wiring.visit,
                 slow: wiring.slow,
@@ -1768,6 +1769,7 @@ async fn probe_writes_class() {
     assert!(newest.created_at + 3_600 <= START_S);
     let start = UNIX_EPOCH + Duration::from_secs(START_S);
     let nip77 = bigbrotr_store::pg::Probe {
+        history_filter: None,
         class: Some(bigbrotr_core::Class::Nip77),
         probed_at: Some(start),
         auth_required: Some(false),
@@ -2459,6 +2461,7 @@ async fn down_relay_waits() {
     let probed = UNIX_EPOCH + Duration::from_secs(START_S);
     for (relay, _) in &relays {
         let probe = pg::Probe {
+            history_filter: None,
             class: Some(Class::Paged),
             probed_at: Some(probed),
             auth_required: Some(false),

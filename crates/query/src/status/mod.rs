@@ -1071,6 +1071,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
                 end: None,
             },
             bottleneck: bottleneck.as_str().to_owned(),
+            auth_clock_off_s: c.auth_clock_off_s,
         }
     });
     let own = |role: Role| rows.roles.iter().find(|r| r.role == role);

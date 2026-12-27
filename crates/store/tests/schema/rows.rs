@@ -13,7 +13,7 @@ use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Send, Try};
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::pg::rows::relay_status::{
-    self, Class, ReqFilter, Outcome, RevisitReason, Socket, Tick,
+    self, Class, Outcome, ReqFilter, RevisitReason, Socket, Tick,
 };
 use bigbrotr_store::pg::rows::wanted::{self, Key, Wanted};
 use bigbrotr_store::testkit::TempDb;

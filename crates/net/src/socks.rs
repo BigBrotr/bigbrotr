@@ -4,8 +4,9 @@
 //! a fault of the proxy is a local fault, never evidence about a relay (docs/spec/census.md#networks).
 
 use std::fmt;
+use std::time::Duration;
 
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::Instant;
 use tokio_socks::Error;
@@ -54,6 +55,22 @@ impl Proxy {
             Some(port) if bare && port != 0 => Ok(Self { host, port }),
             _ => Err(BadProxy::Form),
         }
+    }
+}
+
+impl Proxy {
+    /// Whether the proxy takes a connection and answers the greeting of `connect` as SOCKS5 within `wait`. It says
+    /// nothing of the network behind it (docs/spec/collect.md#tor, "What the proxy answers").
+    pub async fn answers(&self, wait: Duration) -> bool {
+        let greeted = async {
+            let mut stream = open(self).await?;
+            // Version 5, one method: no authentication (RFC 1928, 3).
+            stream.write_all(&[5, 1, 0]).await.ok()?;
+            let mut answer = [0; 2];
+            stream.read_exact(&mut answer).await.ok()?;
+            Some(answer == [5, 0])
+        };
+        matches!(tokio::time::timeout(wait, greeted).await, Ok(Some(true)))
     }
 }
 

@@ -113,3 +113,45 @@ async fn tor_proxy_down_is_monitor() {
         "{rounds:?}"
     );
 }
+
+// Property: the connections of collect to Tor relays that end in silence count only in a round in which Tor worked: over
+// 30 min in which the proxy finds no relay no Tor relay changes health, though collect dials each three times a round. Then
+// Tor is back and one relay is gone: with the connection of collect to another one as the proof, 3 rounds that only
+// collect dials it in make it `down`, not the round in which Tor came back. Source of truth: docs/spec/census.md#canary
+// ("Tor") and #health-evidence (`down` after 3 failed rounds); the replies of RFC 1928.
+#[tokio::test]
+async fn silent_tor_of_collect_is_no_failure() {
+    let net = Server::spawn(replay(1, Vec::new())).await.unwrap();
+    let mut w = World::new().await;
+    let proxy = Proxy::to(net.addr(0)).await;
+    w.guard = Guard::default().with_tor(Tor::parse(&proxy.url()).unwrap());
+    w.collect.guard = w.guard.clone();
+    let lives = w.relay(&onion('a'), 0, T0 - MIN).await;
+    let gone = w.relay(&onion('b'), 0, T0 - MIN).await;
+    proxy.switch(play(Some(UNREACHABLE), Then::Hold));
+    w.start().await;
+    let mut health = Vec::new();
+    for k in 0..10 {
+        let from = T0 + k * SLICE_MS;
+        if k == 6 {
+            proxy.switch(play(Some(CONNECTED), Then::To(net.addr(0))));
+            proxy.name(&onion('b')[5..], play(Some(UNREACHABLE), Then::Hold));
+        }
+        let mut rows = w.collect.connect(&lives, from + MIN).await;
+        for n in 2..5 {
+            // Three failed connections of collect in a row are one failed round.
+            rows.extend(w.collect.connect(&gone, from + n * MIN).await);
+            if k < 6 {
+                rows.extend(w.collect.connect(&lives, from + n * MIN).await);
+            }
+        }
+        w.collect.write(rows, from + 4 * MIN).await;
+        w.judge(from + SLICE_MS).await;
+        health.push([w.health(&lives).await.1, w.health(&gone).await.1]);
+    }
+    w.stop().await;
+    let mut want = vec![["unknown", "unknown"]; 6];
+    want.extend([["up", "unknown"]; 3]);
+    want.push(["up", "down"]);
+    assert_eq!(health, want);
+}
