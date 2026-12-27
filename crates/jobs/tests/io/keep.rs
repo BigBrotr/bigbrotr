@@ -9,12 +9,12 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
-use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
+use bigbrotr_core::{Access, Event, Kind, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Manifest;
 use bigbrotr_jobs::io::keep::{self, Keep, Limit, Plan, Removal, Round, Stays};
 use bigbrotr_jobs::stats::run::Job;
-use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_replay::fixtures::{keys, signed, synthetic_at};
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Recent, Seen};
 use bigbrotr_store::disk::DiskFreeMin;
@@ -944,6 +944,47 @@ async fn few_rows_stay() {
     rig.removes(&four, at + 4 * DAY, "2026-01").await;
     assert_eq!(rig.announced().await, None);
     rig.holds_all_but(&["202601", "202602"]).await;
+}
+
+// Property: a month that a round removes keeps the newest profile of an author, with its sighting and its transition, and
+// loses the one before it. No later round announces that month for what stays, with a duration or with a size under all
+// data, and the plan counts it among the data. Source of truth: docs/spec/data.md#present-state, and the two profiles
+// signed here.
+#[tokio::test]
+async fn a_profile_stays() {
+    let mut rig = Rig::new().await;
+    let author = &keys()[0];
+    let profile = |day: u64| {
+        let at = MONTHS[0].1 + day * DAY;
+        signed(author, at, Kind(0), Vec::new(), format!("profile {day}"))
+    };
+    rig.arrive("once", vec![profile(3)], SEAL_MS).await;
+    rig.arrive("stays", vec![profile(4)], SEAL_MS).await;
+    let keep = months(4);
+    rig.quiet(&keep, JULY).await;
+    rig.removes(&keep, JULY + DAY, "2026-01").await;
+    rig.holds_all_but(&["202601", "once"]).await;
+    rig.removes(&keep, JULY + 2 * DAY, "2026-02").await;
+    let plan = rig.quiet(&keep, JULY + 3 * DAY).await;
+    assert_eq!(plan.next, removal("2026-03", JULY + 32 * DAY));
+    assert_eq!(rig.announced().await, None);
+
+    rig.rebuilt().await;
+    let keep = size(rig.bytes().await - 1);
+    rig.quiet(&keep, JULY + 4 * DAY).await;
+    let row = announced("2026-03", JULY + 5 * DAY, &keep);
+    assert_eq!(rig.announced().await, row);
+    rig.removes(&keep, JULY + 5 * DAY, "2026-03").await;
+    rig.holds_all_but(&["202601", "202602", "202603", "once"])
+        .await;
+    let keep = size(1);
+    let over = rig.bytes().await;
+    let plan = rig.quiet(&keep, JULY + 6 * DAY).await;
+    assert_eq!((plan.asked, plan.next), (false, None));
+    assert!(
+        plan.above
+            .is_some_and(|above| above.abs_diff(over) < over / 10)
+    );
 }
 
 // Property: with a size, a month below a tenth of a month stays and counts as not freed, whether a round removed it before

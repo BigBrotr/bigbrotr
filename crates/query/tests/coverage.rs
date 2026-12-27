@@ -124,12 +124,13 @@ async fn refused(q: &Query, by: By, f: CoverageFilter) -> Vec<String> {
 
 // Property: a month counts each collected relay once, in the first of the five words that holds, and the words add up
 // to `relays_collected`, with the denominators and the stored events of the month beside them; the months that history
-// asks for are there, the newest first, in pages. Source of truth: the count by hand of the relays written here, each
-// with the word that docs/spec/api.md#res-coverage gives it.
+// asks for are there, the newest first, in pages. A session row for which no request went out makes no relay collected.
+// Source of truth: the count by hand of the relays written here, each with the word that docs/spec/api.md#res-coverage
+// gives it.
 #[tokio::test]
 async fn document_words() {
     let db = database().await;
-    relays(&db, 14).await;
+    relays(&db, 16).await;
     run(
         &db,
         "INSERT INTO relay_canon VALUES (11, 1, 1, now64(3), 'alias-test')",
@@ -154,6 +155,18 @@ async fn document_words() {
         session(&db, relay, relay, method, "ok", DECEMBER + 4).await;
     }
     session(&db, 14, 14, "live", "ok", NOVEMBER + 14).await;
+    // no request went to 15 and 16: the row of a month that a restore lost, and a session that asked no kind
+    for (relay, note) in [(15, r#""lost":true"#), (16, r#""until":1,"kept":[]"#)] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+                 VALUES ({relay}, {relay}, 'anon', 'req', '{{\"since\":0,{note}}}', 0, 0, {at}, {at}, 'ok')",
+                at = start(4)
+            ),
+        )
+        .await;
+    }
     for (relay, method) in [(10, 128), (12, 1)] {
         run(
             &db,

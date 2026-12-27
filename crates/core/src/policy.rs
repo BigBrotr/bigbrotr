@@ -287,6 +287,13 @@ impl KindPolicy {
         self.levels[usize::from(kind.0)]
     }
 
+    /// The kinds of `PRESENT` that are stored.
+    pub fn present(&self) -> Vec<Kind> {
+        let mut kinds = PRESENT.to_vec();
+        kinds.retain(|k| self.level(*k) != Level::Skip);
+        kinds
+    }
+
     /// The level that `event` is stored at with `content_len` bytes of content: `skip` for one that a person removed.
     pub fn level_for(&self, event: &Event, content_len: usize) -> Level {
         if self.removed.names(event) {
@@ -330,6 +337,11 @@ impl fmt::Debug for KindPolicy {
     }
 }
 
+/// The kinds whose newest version says how a person stands now: the profile, the contact list and the relay list. History
+/// asks them also below the bottom of the others (docs/spec/collect.md#present-state), and a removal by month leaves the
+/// newest version of each author (docs/spec/data.md#present-state).
+pub const PRESENT: [Kind; 3] = [Kind(0), Kind(3), Kind(10002)];
+
 /// What a `REQ` asks for, by the kind policy (docs/spec/collect.md#live-filter), and the note of the `filter`
 /// column of each session, live, `req` or `neg` (docs/spec/collect.md#sessions): `of` for the requests of the live
 /// socket and the note of the live rows, `history` for the history sessions and the note of every `req` or `neg` row.
@@ -370,6 +382,15 @@ impl Kinds {
             return Self::Kept(listed.into());
         }
         Self::Skipped(at_most(outside(&kept), RUNS_MAX))
+    }
+
+    /// The kinds of `PRESENT` that a request of these asks, by name.
+    pub fn present(&self) -> Self {
+        let asked = PRESENT.into_iter().filter(|k| match self {
+            Self::Kept(kinds) => kinds.contains(k),
+            Self::Skipped(runs) => !runs.iter().any(|run| run.contains(&k.0)),
+        });
+        Self::Kept(asked.collect())
     }
 
     /// The `kinds` of the request: of the live `REQ` and its recovery, or of a REQ walk; `None` asks for all kinds.

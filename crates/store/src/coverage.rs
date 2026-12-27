@@ -49,6 +49,10 @@ pub const HISTORY: &str =
 /// recovery that follows.
 pub const REVISIT: &str = "JSONExtractBool(filter, 'revisit')";
 
+/// A session that asked the present state of people alone, below the bottom of history (docs/spec/collect.md#present-state):
+/// it is no pass over the ids of a month.
+const PRESENT: &str = "JSONExtractBool(filter, 'present')";
+
 /// A session whose window is asked again: its refusal for AUTH stops no history (docs/spec/collect.md#sessions, the key
 /// `retry` of `filter`).
 const RETRY: &str = "JSONExtractBool(filter, 'retry')";
@@ -382,7 +386,7 @@ impl Store {
                    toUnixTimestamp(max(started)) \
                  FROM sessions FINAL \
                  WHERE method = 'neg' AND status = 'ok' AND t_from < t_to \
-                   AND ended >= fromUnixTimestamp64Milli(?) AND ({AUDIT} OR NOT {REVISIT}) \
+                   AND ended >= fromUnixTimestamp64Milli(?) AND ({AUDIT} OR NOT {REVISIT}) AND NOT {PRESENT} \
                  GROUP BY relay, bottom"
             ))
             .bind(bottoms)

@@ -32,6 +32,7 @@ use bigbrotr_store::writer::{
 use bigbrotr_store::{Error, Store};
 
 mod marked;
+mod present;
 mod statistics;
 
 use super::doctor::{DAY_MS, within};

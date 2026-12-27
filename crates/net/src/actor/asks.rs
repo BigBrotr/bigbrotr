@@ -59,6 +59,15 @@ impl HistoryFilter {
         self.of(*self.now.borrow())
     }
 
+    /// What the next session asks below the bottom of history (docs/spec/collect.md#present-state): it names its few kinds,
+    /// so its row needs no list.
+    pub(super) fn present(&self) -> HistoryAsks {
+        HistoryAsks {
+            kinds: Arc::new(self.now().kinds.present()),
+            listed: None,
+        }
+    }
+
     /// What `filter` asks. A list has no ephemeral kind here, as history finds none of those; with a policy that lists
     /// nothing now, it is the filter of the policy.
     pub(super) fn of(&self, filter: ReqFilter) -> HistoryAsks {

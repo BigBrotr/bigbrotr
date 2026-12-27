@@ -1,7 +1,8 @@
 //! `bigbrotr prune` (docs/spec/cli.md#prune, docs/spec/config.md#prune, docs/spec/data.md#prune): each form runs the
 //! steps of docs/spec/data.md#prune-restart under the advisory lock `prune`. `--before YYYY-MM` drops the whole
 //! `created_at` months before a month from `sightings`, `transitions` and `events`, and the `asked_at` months before it
-//! from `samples` (this module); `--provenance --before` drops the months of `sightings` and `transitions` only
+//! from `samples` (this module), but for the newest versions that say how a person stands now (`present`);
+//! `--provenance --before` drops the months of `sightings` and `transitions` only
 //! (`provenance`); `--kinds`, `--author` and `--id` delete the events that they find by their keys, with their
 //! sightings and transitions (`keys`); `--import` deletes the sightings of one import run and the events that only it
 //! brought (`import`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
@@ -20,6 +21,7 @@ mod kinds;
 mod level;
 mod marked;
 mod past;
+mod present;
 mod provenance;
 mod room;
 pub mod statistics;
@@ -436,10 +438,11 @@ pub struct PruneDoc {
     pub samples_months: Vec<u32>,
     /// The events that `import`, `kind`, `author` and `id` remove and `level` rewrites, each id once; `null` for a drop.
     pub events: Option<u64>,
-    /// Rows removed: of the dropped partitions before any merge; of the other forms each key once. `level`: the
+    /// Rows removed: of a drop those of its partitions before any merge, and a plan counts with them the newest profile,
+    /// contact list and relay list of each author, which stay; of the other forms each key once. `level`: the
     /// richer rows deleted, with `--marked` the lowered rows written.
     pub rows: u64,
-    /// A drop: bytes on disk of the dropped partitions. The other forms: the bytes that the compaction of their
+    /// A drop: bytes on disk of its partitions, with what stays of them. The other forms: the bytes that the compaction of their
     /// partitions frees, an estimate.
     pub bytes: u64,
     /// The backup that still holds what goes; `null` with no complete backup: it is gone for good.
@@ -670,9 +673,9 @@ pub struct Kept {
     /// The `prune_log` id of the action; `None` when the record held no event of the month and no row that points to
     /// one.
     pub id: Option<u64>,
-    /// The rows of the dropped partitions, before any merge.
+    /// The rows that went, before any merge.
     pub rows: u64,
-    /// The bytes on disk of the dropped partitions.
+    /// The bytes on disk of the partitions of the month before.
     pub bytes: u64,
     /// The `prune_log` ids of the actions that had stopped in the middle and that this one finished first.
     pub finished: Vec<u64>,
@@ -1263,6 +1266,7 @@ impl Plan {
     async fn keep(store: &Store, month: Month) -> Result<Plan, Error> {
         let mut gone = parts(store, &TABLES).await?;
         gone.retain(|p| p.value == month.value());
+        let gone = present::again(store, gone).await?;
         let (samples, record): (Vec<&Part>, Vec<&Part>) =
             gone.iter().partition(|p| p.table == "samples");
         let months = |of: Vec<&Part>| of.first().map(|p| p.value).into_iter().collect();
@@ -1279,12 +1283,12 @@ impl Plan {
 
     /// What a drop before `month` removes, from the active parts of `system.parts`.
     async fn months(store: &Store, month: Month) -> Result<Plan, Error> {
-        let parts = parts(store, &TABLES).await?;
-        let before = |table: &str, v: u32| match table {
-            "samples" => v < month.value(),
-            _ => v == BEFORE_2020 || (v != FROM_2040 && v < month.value()),
-        };
-        let gone: Vec<&Part> = parts.iter().filter(|p| before(&p.table, p.value)).collect();
+        let mut gone = parts(store, &TABLES).await?;
+        gone.retain(|p| match p.table.as_str() {
+            "samples" => p.value < month.value(),
+            _ => p.value == BEFORE_2020 || (p.value != FROM_2040 && p.value < month.value()),
+        });
+        let gone = present::again(store, gone).await?;
         let mut samples_months: Vec<u32> = gone
             .iter()
             .filter(|p| p.table == "samples")
@@ -1296,7 +1300,7 @@ impl Plan {
         // the first month kept is the one after the last month of the row: a restart reads it from there.
         // A `samples` month needs no marker (docs/spec/data.md#prune): only `events` and `POINTERS` start it, so no
         // event month that held nothing reads `removed`.
-        let record: Vec<&&Part> = gone.iter().filter(|p| p.table != "samples").collect();
+        let record: Vec<&Part> = gone.iter().filter(|p| p.table != "samples").collect();
         let oldest = record.iter().map(|p| p.value.max(FIRST.value())).min();
         let mut months = Vec::new();
         if record.iter().any(|p| p.value == BEFORE_2020) {
@@ -1808,9 +1812,10 @@ impl Form {
         !matches!(self, Form::Provenance(_) | Form::Level(_) | Form::Marked(_))
     }
 
-    /// A form that names its events by key: step 1 writes them into `prune_keys`, and the end deletes them.
+    /// A form that names events by key: step 1 writes them into `prune_keys`, and the end deletes them. Those of a form by
+    /// month are the ones that stay (`present`).
     fn has_keys(&self) -> bool {
-        matches!(self, Form::Keys(_) | Form::Import(_) | Form::Marked(_))
+        !matches!(self, Form::Provenance(_) | Form::Level(_))
     }
 
     /// The run of `--import`.
@@ -2007,7 +2012,7 @@ fn now_ms() -> i64 {
 
 /// The steps after the last one logged, each idempotent: it names its rows by the arguments of the row and by
 /// `prune_keys`, so a step that ran in part runs again whole (docs/spec/data.md#prune-restart). Step 1 writes the keys
-/// of a form by key, and the other forms skip it; step 2 removes the rows that point to an event (`--to`: writes the
+/// of a form that has some, and the other forms skip it; step 2 removes the rows that point to an event (`--to`: writes the
 /// poorer rows); step 3 removes the events (`--to`: the richer rows; `--marked`: nothing, as the lowered row wins). A
 /// form that removes events runs them inside `pause`, which the end proves before the row `done`. `seen`: what the copies
 /// of the statistics rows are of. Returns the rebuild jobs queued; `None` where a `Kill` of `hooks` stopped it.
@@ -2088,6 +2093,10 @@ async fn remove(
 /// Step `step` of `run`: the rows it removed.
 async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, Stop> {
     Ok(match (&run.form, step) {
+        (Form::Months(_) | Form::Keep(_), 1) => {
+            present::write(store, lock, run.id, &run.form).await?;
+            0
+        }
         (Form::Keys(select), 1) => {
             keys::write(store, lock, run.id, *select).await?;
             0
@@ -2102,10 +2111,19 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
         }
         (Form::Months(_) | Form::Keep(_), 2) => {
             let samples = run.form.samples(store).await?;
-            drop_pointers(store, lock, run.form.months()).await?
-                + drop_partitions(store, lock, "samples", &samples).await?
+            let mut rows = drop_partitions(store, lock, "samples", &samples).await?;
+            for (table, _) in POINTERS {
+                rows += present::leave(store, lock, (run.id, &run.form), table.as_str()).await?;
+            }
+            rows
         }
-        (Form::Provenance(months), 2) => drop_pointers(store, lock, months).await?,
+        (Form::Provenance(months), 2) => {
+            let mut rows = 0;
+            for (table, _) in POINTERS {
+                rows += drop_partitions(store, lock, table.as_str(), months).await?;
+            }
+            rows
+        }
         (Form::Keys(_), 2) => keys::pointers(store, lock, run.id).await?,
         (Form::Import(undo), 2) => import::pointers(store, lock, run.id, undo.import).await?,
         (Form::Level(rewrite), 2) => {
@@ -2123,7 +2141,7 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
         // The row says step 3 right after the drop, before the delete of `torn`: a restart from step 3 does not drop
         // the partitions again, so it keeps the rows that collect wrote into them since.
         (Form::Months(_) | Form::Keep(_), _) => {
-            drop_partitions(store, lock, "events", run.form.months()).await?
+            present::leave(store, lock, (run.id, &run.form), "events").await?
         }
         (Form::Provenance(_) | Form::Marked(_), _) => 0,
         (Form::Keys(_), _) => keys::events(store, lock, run.id).await?,
@@ -2161,15 +2179,6 @@ async fn end(store: &Store, lock: &Lock, run: &mut Run) -> Result<Vec<u32>, Stop
             months
         }
     })
-}
-
-/// Drops the partitions `months` of each table of `POINTERS`; returns the rows they held.
-async fn drop_pointers(store: &Store, lock: &Lock, months: &[u32]) -> Result<u64, Error> {
-    let mut rows = 0;
-    for (table, _) in POINTERS {
-        rows += drop_partitions(store, lock, table.as_str(), months).await?;
-    }
-    Ok(rows)
 }
 
 /// Drops the partitions `values` of `table`, under a proof of the lock; returns the rows they held. A partition

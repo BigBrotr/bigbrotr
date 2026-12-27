@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
-use bigbrotr_store::coverage::{Count, Denominators, denominators};
+use bigbrotr_store::coverage::{Count, Denominators, denominators, window};
 
 use crate::rig::{D, DAY, Ev, Numbers, Rig, Seen, T, after, hex32};
 use crate::run::{Sent, limited, memory, sent};
@@ -989,4 +989,96 @@ async fn denominators_at_cut() {
     let refused = denominators(&collect, &[(202_503, None)], cut).await;
     let text = refused.unwrap_err().to_string();
     assert!(text.contains("ACCESS_DENIED"), "{text}");
+}
+
+// Property: a session that asked the present state of people alone changes no coverage: the tables, the windows of the
+// days that no table has closed yet, the windows of the relay and the denominators, at the last cut and at an earlier one,
+// are those of a twin record without such sessions, also in the month that holds `since`, for a count of any kind and of
+// kind 0. Source of truth: the twin.
+#[tokio::test]
+async fn present_state_covers_no_count() {
+    const PRESENT: &str = r#""kept":[[0,0],[3,3],[10002,10002]],"present":true"#;
+    let since = MARCH + 10 * DAY;
+    let mut found = Vec::new();
+    for is_asked in [false, true] {
+        let rig = Rig::new().await;
+        config(&rig, T - DAY, since, LEVELS).await;
+        rig.write(&[on(D, 1, MARCH - 10 * DAY, &[1, 2, 5])]).await;
+        let walk = |relay, method, day| Walk {
+            method,
+            day,
+            ..Walk::ok(relay, (since, APRIL))
+        };
+        let mut all = vec![walk(1, "req", D), walk(2, "neg", D + 1)];
+        if is_asked {
+            let present = |w: Walk| Walk {
+                asked: (0, since),
+                written: (0, since),
+                note: PRESENT,
+                ..w
+            };
+            let refused = Walk::failed(5, "req", (0, since), "refused_age");
+            all.extend([present(all[0]), present(all[1]), present(refused)]);
+            all[4].written = (0, 0);
+        } else {
+            // The same relays are read.
+            all.push(Walk::failed(5, "req", (0, 0), "interrupted"));
+        }
+        walks(&rig, 1, &all).await;
+        rig.run(D).await;
+        let reader = rig.db.store_as(&rig.db.reader().await).await;
+        let mut of = Vec::new();
+        for table in ["coverage_span", "coverage_month"] {
+            let rows = format!("SELECT * FROM {table} FINAL WHERE relay != 5 ORDER BY ALL");
+            of.push(rig.read(&rows).await);
+        }
+        let (from, to) = (MARCH, APRIL - 1);
+        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(T + 2 * DAY);
+        for (kinds, relay) in [(vec![], None), (vec![0], None), (vec![0], Some(2))] {
+            let covered = window(rig.db.store(), (from, to), &kinds, relay, now).await;
+            of.push(vec![format!("{:?}", covered.unwrap())]);
+        }
+        for day in [D, D + 1] {
+            let cut = u16::try_from(day).unwrap();
+            let counts = [(202_503, None), (202_503, Some(0)), (202_503, Some(1))];
+            let relays = denominators(&reader, &counts, cut).await.unwrap();
+            of.push(vec![format!("{relays:?}")]);
+        }
+        found.push(of);
+    }
+    assert_eq!(found[0], found[1]);
+    assert!(found[0].iter().all(|rows| !rows.is_empty()), "{found:?}");
+}
+
+// Property: collect read a relay when it asked it something. A session that asked no kind and the row that a restore
+// writes for a lost month sent no request, so of a relay with these rows alone no month says that it was read: not the
+// denominators, not the table `collect_span`. Failing input: the end of the lost month and the time of the session, which
+// counted. Source of truth: the rows written here, docs/spec/statistics.md#coverage.
+#[tokio::test]
+async fn a_session_that_asked_nothing_is_no_read() {
+    let rig = Rig::new().await;
+    config(&rig, T - DAY, 0, LEVELS).await;
+    rig.write(&[on(D, 1, MARCH - 10 * DAY, &[1, 2, 5])]).await;
+    let march = (MARCH, APRIL);
+    let of = |relay, note| Walk {
+        note,
+        ..Walk::ok(relay, march)
+    };
+    let all = [
+        of(1, EPHEMERAL),
+        of(2, r#""kept":[]"#),
+        of(5, r#""lost":true"#),
+    ];
+    walks(&rig, 1, &all).await;
+    rig.run(D).await;
+    let spans = rig
+        .read("SELECT DISTINCT relay FROM collect_span ORDER BY relay")
+        .await;
+    assert_eq!(spans, ["1"]);
+    let reader = rig.db.store_as(&rig.db.reader().await).await;
+    let cut = u16::try_from(D).unwrap();
+    let count = (202_503, Some(1));
+    let found = denominators(&reader, &[count], cut).await.unwrap();
+    let relays = found[&count];
+    assert_eq!((relays.relays_collected, relays.relays_covered), (1, 1));
 }

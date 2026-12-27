@@ -1301,11 +1301,11 @@ struct Copied {
 }
 
 /// The active parts of the record tables: those on the storage policy record, and the ledger, so a restore brings its
-/// migrations.
+/// migrations. Not the `<table>_next` of a removal of months (`prune::present`), which is no table of the record.
 const RECORD_PARTS: &str = "FROM system.parts \
      WHERE database = currentDatabase() AND active AND table IN ( \
          SELECT name FROM system.tables WHERE database = currentDatabase() \
-         AND (storage_policy = 'record' OR name = 'schema_migrations'))";
+         AND (storage_policy = 'record' AND NOT endsWith(name, '_next') OR name = 'schema_migrations'))";
 
 /// What a removal of months writes before it takes the first row (docs/spec/data.md#prune-stats): copied last, as it is
 /// after the second read of the partitions. So a backup without the month has its row of `prune_log` and the copy of its

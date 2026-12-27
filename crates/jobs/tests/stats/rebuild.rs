@@ -455,8 +455,9 @@ async fn of_month(rig: &Rig, month: u32) -> Vec<String> {
 // Property: a month that `prune --before` removed keeps its rows in a rebuild, unchanged, with the map version that they
 // were built with in `canon_removed`; events of it that came again after the last day of the table count in `readded`
 // alone. The tables with no month in their key count what is in the record now and keep nothing, and the month after it
-// is computed again; `author_cohort` counts the kept days of `author_day`. The next rebuild keeps the oldest version. With
-// `Removed::Drop` the rows of the month go, but for what came again, and `canon_removed` is NULL; `author_cohort` alone
+// is computed again, and `current` has the newest version that the removal left; `author_cohort` counts the kept days of
+// `author_day`. The next rebuild keeps the oldest version. With
+// `Removed::Drop` the rows of the month go, but for what is in the record, and `canon_removed` is NULL; `author_cohort` alone
 // leaves the month out while `author_day` still has it. A table that lost all its rows gets those of the month back, until
 // `Removed::Drop` takes their copy too. Source of truth: the rows of the jobs before the removal, and the events written
 // here.
@@ -500,8 +501,14 @@ async fn removed_months() {
     ];
     let mut kept = [&before[..], &again].concat();
     kept.sort();
-    let mut dropped = again.to_vec();
+    // The relay list of the old author stays in the record, as the newest one: with no copy it counts beside what came.
+    let left = format!("kind_day ('2026-10-27',10002,{D},0,0,1)");
+    let mut dropped = [&again[..], &[left]].concat();
     dropped.sort();
+    let current =
+        "SELECT kind, lower(hex(pubkey)), w.1, lower(hex(bitNot(w.2))) FROM current FINAL";
+    let list = format!("10002 {old} {october_at} {}", hex32(2, 1));
+    assert_eq!(rig.read(current).await, [list.as_str()]);
     // The rows come from their copy in the record, so a table that lost its own gets them back.
     for table in ["kind_day", "seen_day", "overlap"] {
         rig.ch(&format!("TRUNCATE TABLE {table}")).await;
@@ -521,6 +528,7 @@ async fn removed_months() {
             assert!(checkpoint.ends_with(&stands), "{table}: {checkpoint}");
         }
     }
+    assert_eq!(rig.read(current).await, [list.as_str()]);
     let authors = "SELECT lower(hex(pubkey)), sum(n) FROM author_kind GROUP BY pubkey";
     assert_eq!(rig.read(authors).await, [format!("{new} 1")]);
     let spans = "SELECT relay, first_ca, last_ca FROM relay_span FINAL";

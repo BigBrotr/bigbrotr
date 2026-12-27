@@ -466,7 +466,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 -- The first and the last time that collect read each address, by its sessions and by the connections that it tried, and
 -- its newest session on each of its two sockets, which says whether collect reads it now. The row that a restore writes
--- for a lost month is no read. The two views write it at each insert, with the rights of no user, so no writer has INSERT
+-- for a lost month is no read, and neither is a session that asked no kind. The two views write it at each insert, with the rights of no user, so no writer has INSERT
 -- on it; a repair computes it again with their SELECT (docs/spec/data.md#collect-span). No fsync, as the locators.
 CREATE TABLE IF NOT EXISTS collect_span (
   relay    UInt32                                       CODEC(LZ4), -- the address asked, as sessions.relay
@@ -480,7 +480,8 @@ SETTINGS storage_policy = 'derived';
 CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_sessions TO collect_span SQL SECURITY NONE AS
 SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at,
        maxIf((id, status != 'open'), method = 'live') AS live, maxIf((id, status != 'open'), method != 'live') AS history
-FROM sessions WHERE NOT JSONExtractBool(filter, 'lost') GROUP BY relay;
+FROM sessions WHERE NOT JSONExtractBool(filter, 'lost') AND NOT (method != 'live' AND JSONExtractRaw(filter, 'kept') = '[]')
+GROUP BY relay;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_checks TO collect_span SQL SECURITY NONE AS
 SELECT relay, min(at) AS first_at, max(at) AS last_at, (0, 0) AS live, (0, 0) AS history FROM checks
@@ -509,6 +510,7 @@ WITH if(JSONHas(filter, 'kept'),
 SELECT ins AS day, relay, access, method,
        groupUniqArray((t_from, t_to, skipped, found > 0)) AS spans
 FROM sessions WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)
+  AND NOT JSONExtractBool(filter, 'present')
 GROUP BY day, relay, access, method;
 
 -- What the checks of one UTC day say of a relay: the newest one of each kind, and the runs of the day, each once. The
@@ -2156,12 +2158,15 @@ WITH
                                                    arrayPushBack(arrayMap(r -> r.1 - 1, kept), 65535))),
              JSONExtract(note, 'skipped', 'Array(Tuple(Int64, Int64))'))
    FROM (SELECT any(filter) AS note, JSONExtract(note, 'kept', 'Array(Tuple(Int64, Int64))') AS kept
-         FROM (SELECT filter FROM bigbrotr.sessions WHERE method IN ('req', 'neg') AND started < cut
+         FROM (SELECT filter FROM bigbrotr.sessions
+               WHERE method IN ('req', 'neg') AND started < cut AND NOT JSONExtractBool(filter, 'present')
                ORDER BY started DESC, id DESC LIMIT 1))) AS skipped,
   -- the canonical relays that collect read up to the cut, each with the last time
   (SELECT groupArray((r, last)) FROM (
      SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(address), address) AS r, max(at) AS last
-     FROM (SELECT relay AS address, max(started) AS at FROM bigbrotr.sessions WHERE started < cut GROUP BY relay
+     FROM (SELECT relay AS address, max(started) AS at FROM bigbrotr.sessions
+           WHERE started < cut AND NOT JSONExtractBool(filter, 'lost')
+             AND NOT (method != 'live' AND JSONExtractRaw(filter, 'kept') = '[]') GROUP BY relay
            UNION ALL
            SELECT relay, max(at) FROM bigbrotr.checks
            WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at < cut GROUP BY relay)
@@ -3798,7 +3803,7 @@ WITH
    FROM bigbrotr.sessions FINAL
    WHERE relay IN addresses AND toString(method) = {method:String} AND toString(access) = {access:String}
      AND method IN ('req', 'neg') AND status != 'open' AND t_from < t_to AND JSONHas(filter, 'until')
-     AND ins <= last_day) AS own,
+     AND NOT JSONExtractBool(filter, 'present') AND ins <= last_day) AS own,
   -- the removed months as created_at windows, sorted: [0, 2020-01-01) for 0, [2040-01-01, 2^64) for 1. The step cuts
   -- them out of the spans too, on the insert day of the removal.
   (SELECT groupUniqArray(multiIf(m = 0, (toUInt64(0), toUInt64(1577836800)),
