@@ -679,6 +679,7 @@ async fn installation_that_only_imports() {
     for word in ["\ncollect\t", "nothing yet", "first start"] {
         assert!(!text.contains(word), "{word}: {text}");
     }
+    a_day_old(&db).await;
     let doc = document(&one);
     assert_eq!(
         (&doc["verdict"]["state"], &doc["verdict"]["reason"]),

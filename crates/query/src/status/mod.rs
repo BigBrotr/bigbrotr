@@ -1001,13 +1001,15 @@ fn governor_row(g: &Governor, limits: &Limits, now_ms: i64) -> Result<GovernorRo
 /// is one only while that row is on its way.
 pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> {
     let g = rows.governor.as_ref();
-    let comes = g.is_none().then(|| limits.writer());
-    if comes.is_some_and(|writer| !roles::first_row_comes(rows, writer, now_ms)) {
+    let first = Some(limits.writer()).filter(|w| roles::first_row_comes(rows, *w, now_ms));
+    if g.is_none() && first.is_none() {
         return Err(Unread::NoRow);
     }
     // Where collect does not run, a part in the row is of a collect that an earlier file ran.
     let part = g.filter(|_| limits.collects).map(collect_part);
     let mut collect = part.transpose()?.flatten();
+    // A job of maintain writes the row too, with no part of a collect that has not ticked yet.
+    let comes = first.filter(|_| g.is_none() || limits.collects && collect.is_none());
     let wrong_values = collect.as_mut().map(Collect::mend);
     let governor = g.map(|g| governor_row(g, limits, now_ms)).transpose()?;
     let transfer = g

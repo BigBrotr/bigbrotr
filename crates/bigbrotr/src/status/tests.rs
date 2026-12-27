@@ -2871,11 +2871,11 @@ fn maintain_waits_for_the_lock() {
     }
 }
 
-// status::a_role_with_no_row. Property: a census that never gave a tick is no fault for 2 min after the start of collect,
-// and is down after them, with a line of its own on the first screen in both cases; where the file runs no collect, the
-// 2 min are those of maintain. A collect with no row has 2 min from the start of its session, then it is late, after 10 min
-// it is down with a restart as its fix, and with no session it is down with its start. Source of truth:
-// docs/spec/flow.md#alerts (`RoleDown`) and #late-role; the times written here.
+// status::a_role_with_no_row. Property: a census that never gave a tick is no fault for 2 min after the start of
+// collect, and is down after them, with a line of its own on the first screen in both cases; where the file runs no
+// collect, the 2 min are those of maintain. A collect with no row is starting for 2 min from the start of its session,
+// then it is late, after 10 min it is down with a restart as its fix, and with no session it is down with its start.
+// Source of truth: docs/spec/flow.md#alerts (`RoleDown`) and #late-role; the times written here.
 #[test]
 fn a_role_with_no_row() {
     for (age_ms, state, value) in [
@@ -2930,7 +2930,13 @@ fn a_role_with_no_row() {
             VerdictState::Fail,
             Some("census has no status row"),
         ),
-        (&some, day, Some(NOW - 120_000), VerdictState::Ok, None),
+        (
+            &some,
+            day,
+            Some(NOW - 120_000),
+            VerdictState::Starting,
+            Some("the first numbers of collect come in the first 2 min"),
+        ),
         (
             &some,
             day,
@@ -3140,6 +3146,12 @@ fn the_first_row_comes() {
                 }
             }
         }
+
+        // A job of maintain writes the row too: it says nothing of a collect that has not ticked.
+        let mut rows = of(writer, Some(NOW - 10_000));
+        rows.governor = Some(governor(NOW, None));
+        let state = verdict(&rows).unwrap().0;
+        assert_eq!(state == VerdictState::Starting, writer == "collect");
 
         let mut rows = of(writer, Some(NOW - 10_000));
         rows.alerts = vec![alert("EngineDown", Some(NOW - 60_000), None, None)];
