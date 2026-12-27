@@ -2,21 +2,20 @@
 //! of `STEPS` and its SQL files.
 
 use bigbrotr_core::policy::RESTRICTED;
-use bigbrotr_core::url::canonical;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, State};
-use clickhouse::Row;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::lists;
 use super::pass::{BODIES, EVENTS, FACETS, NEW, PAIRS, RECEIPTS, Source, TAGS};
+use super::urls;
 use crate::Error;
 use crate::stats::health;
 use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{Next, Target};
 use crate::stats::run::{
-    self, Cut, FROM_SIGHTINGS, Job, Limits, Params, Session, Slice, Sliced, Statement, count,
+    self, Cut, FROM_SIGHTINGS, Job, Keys, Limits, Params, Session, Slice, Sliced, Statement, count,
     in_parts, place, sliced, slices,
 };
 use crate::stats::sql;
@@ -69,7 +68,7 @@ enum Fill {
     Sessions(&'static str),
     /// One statement on `samples`, for the insert days and the `asked_at` months `{m1}` to `{m2}`.
     Samples(&'static str),
-    /// `deletion`: the kind 5 by one statement, the kind 62 through the URL rules.
+    /// `deletion`: the kind 5 by one statement, cut in two where it does not fit, the kind 62 through the URL rules.
     Deletion,
     /// One statement per day of the census (`census_days`), whatever the insert days of the record.
     Census(&'static str),
@@ -844,8 +843,17 @@ pub(in crate::stats) async fn fill(
             send(job, session, file, &params).await
         }
         Fill::Deletion => {
-            send(job, session, "deletion", &days).await?;
-            vanish(job, session).await
+            // Two parts can have rows of one key: the table keeps the largest of each.
+            let fill = Sliced {
+                target: Target::Next(step.table),
+                sql: sql::load(step.table)?,
+                params: &[],
+                tables: &[BODIES],
+                days: rows.days,
+            };
+            let slice = Slice::new(rows.seconds.0, rows.seconds.1);
+            sliced(job, session, fill, slice).await?;
+            vanish(job, session, fill, slice).await
         }
         Fill::Census(file) => {
             let first = census_days(job).await?.map_or(u16::MAX, |days| days.0);
@@ -868,17 +876,47 @@ pub(in crate::stats) async fn sum(
 ) -> Result<(), Error> {
     let file = format!("{}_sum", step.table);
     let sql = sql::load(&file)?;
-    let restricted = ("restricted", RESTRICTED.map(|kind| kind.0).to_vec().into());
-    let of_table = match step.table {
-        "delay_first" => vec![restricted],
-        "cited_day" => vec![("places", limits.most_cited.into())],
-        _ => return run::statement(job, session, sql, &[], &file).await,
-    };
+    if !["delay_first", "cited_day"].contains(&step.table) {
+        return run::statement(job, session, sql, &[], &file).await;
+    }
     let days = format!("SELECT DISTINCT ins FROM {}_part ORDER BY ins", step.table);
     let days: Vec<u16> = run::rows(job, &days, &[], &format!("{}.days", step.table)).await?;
     for day in days {
-        let params = [&[("d", day.into())], &of_table[..]].concat();
-        run::statement(job, session, sql, &params, &file).await?;
+        let day = ("d", day.into());
+        if step.table == "cited_day" {
+            cited(
+                job,
+                session,
+                sql,
+                &[day, ("places", limits.most_cited.into())],
+            )
+            .await?;
+        } else {
+            let restricted = RESTRICTED.map(|kind| kind.0).to_vec().into();
+            let params = [day, ("restricted", restricted)];
+            run::statement(job, session, sql, &params, &file).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The most cited events of one insert day, by the statement `sql` for all of its targets, or for ranges of them where one
+/// does not fit. Each part gives its own places, among which are those of the day, and the rows beyond these go.
+async fn cited(
+    job: Job<'_>,
+    session: &Session,
+    sql: &str,
+    params: Params<'_>,
+) -> Result<(), Error> {
+    let statement = Statement {
+        target: Target::Next("cited_day"),
+        sql,
+        params,
+    };
+    let cut = |part: Keys| -> Cut<'_, Keys> { Box::pin(async move { Ok(part.halves()) }) };
+    let parts = in_parts(job, session, statement, Keys::ALL, Keys::bounds, cut).await?;
+    if parts > 1 {
+        send(job, session, "cited_day_places", params).await?;
     }
     Ok(())
 }
@@ -958,33 +996,28 @@ async fn send(
     run::statement(job, session, sql::load(file)?, params, file).await
 }
 
-/// One vanish request, as `deletion_vanish.sql` reads it and `deletion_vanish_rows.sql` writes it.
-#[derive(Row, Serialize, Deserialize)]
-struct Vanish {
-    author: String,
-    urls: Vec<String>,
-    /// 1: the request names `ALL_RELAYS`.
-    every: u8,
-    created_at: u64,
-    /// The id of the request, in hex.
-    request: String,
-}
-
-/// The vanish rows of `deletion`: the relays of each request in canonical form, sorted, each once
-/// (docs/spec/statistics.md#deletion).
-async fn vanish(job: Job<'_>, session: &Session) -> Result<(), Error> {
-    const FILE: &str = "deletion_vanish";
-    let mut rows: Vec<Vanish> = run::rows(job, sql::load(FILE)?, &[], FILE).await?;
-    for row in &mut rows {
-        row.urls = row
-            .urls
-            .iter()
-            .filter_map(|url| Some(canonical(url).ok()?.as_str().to_owned()))
-            .collect();
-        row.urls.sort_unstable();
-        row.urls.dedup();
-    }
-    insert(job, session, "deletion_vanish_rows", &rows).await
+/// The vanish rows of `deletion`, which `fill` writes for the events of `slice` too: the relays of each request in
+/// canonical form (docs/spec/statistics.md#deletion).
+async fn vanish(
+    job: Job<'_>,
+    session: &Session,
+    fill: Sliced<'_>,
+    slice: Slice,
+) -> Result<(), Error> {
+    urls::renew(job, session).await?;
+    let found = Sliced {
+        target: urls::URLS,
+        sql: sql::load("deletion_vanish_urls")?,
+        ..fill
+    };
+    sliced(job, session, found, slice).await?;
+    urls::forms(job, session).await?;
+    let fill = Sliced {
+        sql: sql::load("deletion_vanish")?,
+        ..fill
+    };
+    sliced(job, session, fill, slice).await?;
+    urls::drop_urls(job).await
 }
 
 /// Sends `rows` inline to `file`, an `INSERT … SELECT … FROM input(…)`. Such a statement takes no parameter: with one,

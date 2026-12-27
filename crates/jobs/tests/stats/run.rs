@@ -7,6 +7,7 @@ use std::pin::{Pin, pin};
 use std::time::Duration;
 
 use bigbrotr_jobs::stats::day;
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::place::{self, Target};
 use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, sliced};
 use bigbrotr_store::Store;
@@ -14,9 +15,10 @@ use tokio_postgres::Client;
 
 use crate::authors::three_days;
 use crate::day_job::{all_at, bounds, session as pg, working};
+use crate::memory::crowd;
 use crate::monthly::{self as months, TABLE};
 use crate::overlap::{REPLICATION, REPLICATION_DIRECT};
-use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, WORKING, after, hex32};
 
 const LOWEST: [u8; 32] = [0; 32];
 const HIGHEST: [u8; 32] = [0xff; 32];
@@ -138,7 +140,7 @@ async fn heavy(rig: &Rig, n: u64, second: &str, author: &str) {
 async fn pass(rig: &Rig, store: &Store) -> Result<(), bigbrotr_jobs::Error> {
     let session = Session::open(rig.job()).await.unwrap();
     let day = u16::try_from(D).unwrap();
-    day::pass(rig.job_on(store), &session, (day, day), ONE)
+    day::pass(rig.job_on(store), &session, &WORKING, (day, day), ONE)
         .await
         .map(|_| ())
 }
@@ -217,6 +219,82 @@ async fn one_second_is_cut_by_id() {
         below[last + 1..].fill(0xff);
         assert_eq!(pair[0].j, below);
     }
+}
+
+// Property: the events that a day cites, the requests of its events and its relay lists have the same rows when their
+// statements do not fit: each goes in parts of its targets, its events and its authors, and an event that has a place in
+// one part alone is in no row. Source of truth: the rebuild with no limit, and the codes in `system.query_log`.
+#[tokio::test]
+async fn a_statement_that_does_not_fit_is_cut() {
+    let rig = Rig::new().await;
+    crowd(&rig, 200_000, T).await;
+    // The lists of more authors: no part is smaller than one author, and one has half of the relays above.
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
+         SELECT 10002, toFixedString(unhex(hex(sipHash128('more', number))), 32), {T} + number % {DAY}, \
+                toFixedString(unhex(hex(sipHash128('list of more', number))), 32), \
+                arrayMap(i -> ['r', concat('wss://relay', toString((number + i) % 5000), '.example/')], range(4)), \
+                '', 0, 'full', {D} FROM numbers(100000)"
+    ))
+    .await;
+    let made = async |table: &str, store: &Store| {
+        let names = [table];
+        let run = rebuild::run(rig.job_on(store), &names, Removed::Keep, after(D), ONE);
+        let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        let of = format!("SELECT count(), sum(cityHash64(*)) FROM {table} FINAL");
+        rig.read(&of).await
+    };
+    for table in ["cited_day", "deletion", "write_relay_span"] {
+        let whole = made(table, &limited(&rig, "max_memory_usage = 0").await).await;
+        // `cited_day` keeps 1,000 events for each of three kinds of reference.
+        assert!(
+            table != "cited_day" || whole[0].starts_with("3000 "),
+            "{whole:?}"
+        );
+        // With three quarters of what the largest statement took, and no spill.
+        let peak: Vec<u64> = (rig.db)
+            .query_log(
+                &format!(
+                    "SELECT max(memory_usage) AS peak FROM system.query_log WHERE type = 'QueryFinish' \
+                     AND current_database = ? AND match(query_id, '^bulk:[^:]+:{table}[.][0-9a-f]{{16}}$') \
+                     HAVING peak > 0"
+                ),
+                1,
+            )
+            .await;
+        let store = limited(&rig, &format!("max_memory_usage = {}", peak[0] / 4 * 3)).await;
+        assert_eq!(made(table, &store).await, whole, "{table}");
+        let refused = sent(&rig, table, 1).await;
+        assert!(
+            refused.iter().any(|s| matches!(s.code, 241 | 734)),
+            "{table}"
+        );
+    }
+}
+
+// Property: a run of events whose tags are hundreds of times longer than those of the events beside them, in granules
+// that the engine took for small ones, makes no statement of the copy of the bodies that is thrown away: 1,024 of these
+// events have 70 MB of tags. Source of truth: the codes in `system.query_log`, and the events written here.
+#[tokio::test]
+async fn long_tags_in_a_row_fit() {
+    let rig = Rig::new().await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
+         SELECT 1, toFixedString(unhex(leftPad(hex(intDiv(number, 10)), 64, '0')), 32), {T} + number % 1000, \
+                toFixedString(unhex(hex(sipHash128(number))), 32), \
+                arrayMap(i -> ['p', lower(hex(SHA256(toString(i))))], range(if(number BETWEEN 100000 AND 102047, 1000, 2))), \
+                '', 0, 'full', {D} FROM numbers(200000) \
+         SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0"
+    ))
+    .await;
+    let store = limited(&rig, &memory(250_000_000)).await;
+    let run = Box::pin(day::run(rig.job_on(&store), after(D), ONE));
+    let report = rig.beside_collect(run).await.unwrap().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let copies = sent(&rig, "day_bodies", 2).await;
+    assert!(copies.iter().all(|s| s.code == 0), "{copies:?}");
+    assert_eq!(copies.iter().map(|s| s.rows).sum::<u64>(), 200_000);
 }
 
 // Property: one event that no statement can hold makes the pass fail with code 241, and the checkpoint of no table moves.
@@ -323,6 +401,28 @@ const BLOCKS: &str = "INSERT INTO blocks_slice \
             AND id BETWEEN unhex({i:String}) AND unhex({j:String})) AS n \
     SELECT created_at, id, length(range(if(rowNumberInAllBlocks() = n - 1, n * {last:UInt64}, 0))) FROM events \
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})";
+
+/// Runs `run`, a job under the lock `day_pass`, until the query `reached` of PostgreSQL says so, and drops it there, as a
+/// kill of maintain does; then waits until the lock is free.
+pub(crate) async fn killed<T>(rig: &Rig, run: impl Future<Output = T>, reached: &str) {
+    let mut run = Box::pin(rig.beside_collect(run));
+    during(run.as_mut(), async {
+        while !rig
+            .db
+            .postgres()
+            .query_one(reached, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    drop(run);
+    let session = Session::open(rig.job()).await.unwrap();
+    while !session.try_lock("day_pass").await.unwrap() {}
+}
 
 /// Polls `run` until `seen` gives a value.
 async fn during<T, S>(
