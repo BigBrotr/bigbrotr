@@ -12,6 +12,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Class, Event, Kind};
 use bigbrotr_replay::Rate;
 use bigbrotr_replay::fixtures::{keys, signed};
+use bigbrotr_replay::tap::{Play, Tap, Up};
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{SinkExt, StreamExt};
@@ -252,31 +253,47 @@ struct Second {
     db: TempDb,
     urls: [String; 2],
     relays: Vec<u32>,
+    /// The ids that the relay was asked for by id, as a tap in front of it read them.
+    asked: Arc<Mutex<BTreeSet<String>>>,
     _proxy: Proxy,
+}
+
+/// The ids that a text frame of a client asks by id.
+fn by_id(text: &str) -> Vec<String> {
+    let message: Vec<Value> = serde_json::from_str(text).unwrap();
+    let filters = message.iter().skip(2).filter(|_| message[0] == "REQ");
+    let ids = filters.filter_map(|filter| filter["ids"].as_array());
+    ids.flatten()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect()
 }
 
 impl Second {
     async fn of(archive: &Archive) -> Second {
-        let to = Arc::new(Mutex::new(archive.addr.to_string()));
+        let asked = Arc::new(Mutex::new(BTreeSet::new()));
+        let log = Arc::clone(&asked);
+        let play = Play {
+            up: Box::new(move |text| {
+                log.lock().unwrap().extend(by_id(text));
+                Up::Pass(text.to_owned())
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(archive.addr, play).await;
+        let to = Arc::new(Mutex::new(tap.addr.to_string()));
         let proxy = Proxy::on(RELAYS_AT, to).await;
         let port = proxy.addr.port();
-        let db = TempDb::new().await;
-        // a row of `queued` for each id that NIP-77 named and whose body collect has to ask for
-        let queue = "CREATE TABLE queued (n integer); \
-                     CREATE FUNCTION queued() RETURNS trigger LANGUAGE plpgsql AS \
-                     $$ BEGIN INSERT INTO queued VALUES (1); RETURN NULL; END $$; \
-                     CREATE TRIGGER queued AFTER INSERT ON wanted FOR EACH ROW EXECUTE FUNCTION queued()";
-        db.postgres().batch_execute(queue).await.unwrap();
         Second {
-            db,
+            db: TempDb::new().await,
             urls: ["probed", "paged"].map(|name| format!("ws://{name}.test:{port}/relay")),
             relays: Vec::new(),
+            asked,
             _proxy: proxy,
         }
     }
 
-    /// Runs collect with the first `names` names until a session of each that ended well holds the record, and it wants
-    /// no body more.
+    /// Runs collect with the first `names` names until a session of each that ended well holds the record, and the body of
+    /// each id that it asked the relay for is here. Only the first name is asked by id.
     async fn collected(&mut self, archive: &Archive, names: usize) -> Role {
         for url in &self.urls[self.relays.len()..names] {
             let url = canonical(url).unwrap();
@@ -318,21 +335,13 @@ impl Second {
         );
         let names = u64::try_from(names).unwrap();
         wait_until("history holds the record", &role, || async {
-            count(&self.db, &covered).await == names && self.rows_of("wanted").await == 0
+            count(&self.db, &covered).await == names && {
+                let asked = self.asked.lock().unwrap().clone();
+                asked.is_subset(&self.sighted(self.relays[0]).await)
+            }
         })
         .await;
         role
-    }
-
-    /// The rows of a table of PostgreSQL.
-    async fn rows_of(&self, table: &str) -> i64 {
-        let sql = format!("SELECT count(*) FROM {table}");
-        self.db
-            .postgres()
-            .query_one(&sql, &[])
-            .await
-            .unwrap()
-            .get(0)
     }
 
     /// The ids of the record that the relay with this number has a sighting of.
@@ -375,9 +384,11 @@ async fn asked(client: &mut Ws, since: u64, mut until: u64) -> BTreeSet<String> 
 // probe gives the class `nip77` and no flag of refused broad filters, and a page is 500 events; no session ends `violation`
 // or `inconsistent`, and none misses or rejects an event. By NIP-77 alone, by `REQ` and live it gets exactly the events that
 // a `REQ` to the relay serves: a deleted one and one that arrives meanwhile too, and none that is hidden.
-// Property (`relay::second_run_downloads_nothing`): in a second run on the same volumes, with the sessions gone, NIP-77
-// compares every event again and queues no id for a download.
-// Source of truth: the events signed here, the answers to `REQ`, and the rows of the second installation.
+// Property (`relay::second_run_downloads_nothing`): in the first run NIP-77 brings most of the record, by its ids; in a
+// second run on the same volumes, with the sessions gone, NIP-77 compares every event again and the relay is asked for no
+// body of the record.
+// Source of truth: the events signed here, the answers to `REQ`, the requests that a tap in front of the relay read, and
+// the rows of the second installation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn judged_by_collect() {
     let archive = Archive::public().await;
@@ -393,9 +404,9 @@ async fn judged_by_collect() {
     assert_eq!(second.faults().await, 0, "{log}");
     let got = second.sighted(second.relays[0]).await;
     assert!(got == want, "{} of {}: {log}", got.len(), want.len());
-    // the samples of the session bring some bodies before
-    let queued = second.rows_of("queued").await;
-    assert!(queued > i64::try_from(want.len() / 2).unwrap(), "{queued}");
+    // the probe brings some bodies before
+    let bodies = std::mem::take(&mut *second.asked.lock().unwrap());
+    assert!(bodies.len() > want.len() / 2, "{}", bodies.len());
 
     run(&second.db, "TRUNCATE TABLE sessions").await;
     // the collector of the first installation, which brings what is new
@@ -425,7 +436,9 @@ async fn judged_by_collect() {
         let got = second.sighted(*relay).await;
         assert!(got == want, "{} of {}: {log}", got.len(), want.len());
     }
-    assert_eq!(second.rows_of("queued").await, queued, "{log}");
+    let bodies = second.asked.lock().unwrap().clone();
+    let again: Vec<String> = (ids(&archive.served).intersection(&bodies).cloned()).collect();
+    assert_eq!(again, [""; 0], "{log}");
     let compared = format!(
         "SELECT toUInt64(sum(remote_ids)) FROM sessions FINAL WHERE method = 'neg' AND t_from >= {} AND t_to <= {}",
         archive.start,

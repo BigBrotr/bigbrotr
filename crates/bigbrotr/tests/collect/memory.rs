@@ -406,7 +406,7 @@ fn store(dir: &Path, shape: &Shape, base: u64) -> Store {
 // limit (`max` of `memory.events`). Each relay has history in it: a run that leaves some out measures less. The gate
 // runs `SMALL`; with `BB_MEM_RUN=<folder>` the same test runs `STAGING` on the store and into the `memory.csv` of that
 // folder, and `BB_MEM_BIN` names another binary to compare (built with `test-dial`). Hostile: no copy of an id that a
-// NIP-77 relay names is stored, so each is wanted. Race: the live events come beside the history of every relay. Sources of
+// NIP-77 relay names is stored, so each waits for its body. Race: the live events come beside the history of every relay. Sources of
 // truth: the cgroup files, read each second; docs/spec/config.md#shares and flow.md#history-memory; `sightings` read
 // with SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]

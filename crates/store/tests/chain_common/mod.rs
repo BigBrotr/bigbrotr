@@ -5,7 +5,6 @@
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -639,21 +638,6 @@ impl Run {
         self.chain.abort();
         let _ = self.chain.await;
     }
-}
-
-/// The `wanted` keys `(id, relay)` of `db`, the id as upper hex.
-pub(crate) async fn wanted_keys(db: &TempDb) -> BTreeSet<(String, u32)> {
-    db.postgres()
-        .query("SELECT id, relay FROM wanted", &[])
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|r| {
-            let id: Vec<u8> = r.get(0);
-            let relay: i32 = r.get(1);
-            (hex::encode_upper(id), u32::try_from(relay).unwrap())
-        })
-        .collect()
 }
 
 /// The copies of `cold_flush_and_session_order`: each of a new event of its month, received 1 ms after the one

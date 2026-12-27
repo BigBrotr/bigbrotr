@@ -211,7 +211,7 @@ fn drawn(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>], numbers: Optio
     }
 }
 
-/// The form of a result. A `neg` session covers its window when it ends `ok` or when the room of `wanted` cut it: its
+/// The form of a result. A `neg` session covers its window when it ends `ok` or when its visit ended before it: its
 /// row then holds the stretch that it covers (docs/spec/data.md#sessions).
 fn form(method: Option<Method>, status: Status) -> Form {
     match status {

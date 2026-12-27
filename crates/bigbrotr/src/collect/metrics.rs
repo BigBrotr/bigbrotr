@@ -44,6 +44,9 @@ pub(crate) struct AdmitMetrics {
     /// The `missing` of each final `neg` row: ids announced by NIP-77 and not served after 3 attempts
     /// (`scheduler::unserved`).
     pub(crate) unserved_ids: Counter,
+    /// The bytes of the bodies that a NIP-77 session asked and that came from another relay meanwhile
+    /// (docs/spec/collect.md#nip77, "Bodies").
+    pub(crate) repeated_bytes: Counter,
 }
 
 impl AdmitMetrics {
@@ -81,8 +84,13 @@ pub(crate) fn register(r: &mut Registry) -> AdmitMetrics {
     );
     r.register(
         "unserved_ids",
-        "Ids that a relay announced by NIP-77 and did not serve after the 3 attempts of wanted: the sum of missing over the final neg rows",
+        "Ids that a relay announced by NIP-77 and did not serve in 3 attempts: the sum of missing over the final neg rows",
         m.unserved_ids.clone(),
+    );
+    r.register(
+        "repeated_body_bytes",
+        "Bytes of the bodies that a NIP-77 session asked and that came from another relay before the answer",
+        m.repeated_bytes.clone(),
     );
     m
 }

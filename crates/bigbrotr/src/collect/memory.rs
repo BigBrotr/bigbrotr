@@ -8,9 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use bigbrotr_net::walk::{CHECK_EVENTS, PAGE_START};
-
-use super::scheduler::unserved::WANTED_BYTES;
+use bigbrotr_net::walk::CHECK_EVENTS;
 
 /// What the stage keeps of each copy of a walk until the next spot check of the walk, and of each held `neg` sighting.
 pub(super) const WALKED: u64 = 16;
@@ -23,10 +21,17 @@ pub(super) const WALK: u64 = CHECK_EVENTS as u64 * WALKED;
 /// An id of the local set of a NIP-77 session, which its actor holds: `created_at` and the id. The client of each piece
 /// reads the set in place (`net::neg::Local`).
 pub(super) const LOCAL_ID: u64 = 40;
-/// What a NIP-77 session takes from its start to its end beside its local set: the wanted ids of one body request. So
-/// each session can want some ids, however little is left.
-#[allow(clippy::as_conversions)] // from usize, in a const
-pub(super) const FIRST: u64 = PAGE_START as u64 * WANTED_BYTES;
+/// An id of the open piece of a NIP-77 session (`scheduler::piece`), with what the session keeps of it after it asked:
+/// its hash for the spot check, and the id again when the relay does not serve it.
+pub(super) const WAITING: u64 = 64;
+/// That hash alone, once the piece is done, and an unserved id.
+pub(super) const ASKED: u64 = 8;
+pub(super) const UNSERVED: u64 = 32;
+/// What a NIP-77 session takes from its start to its end beside its local set: 4,000 ids of a piece, 8 requests. So each
+/// session has a piece, however little is left.
+pub(super) const FIRST: u64 = 4_000 * WAITING;
+/// What it takes with the fewest ids that a local set may have (`Charge::set_room`).
+pub(super) const LEAST: u64 = 2 * FIRST;
 /// What a NIP-77 session with a local set of `ids` takes at its start.
 pub(super) fn of_set(ids: usize) -> u64 {
     let ids = u64::try_from(ids).unwrap_or(u64::MAX);
@@ -106,16 +111,21 @@ impl Account {
             .clamp(least, least.saturating_add(room / 4))
     }
 
-    /// The part of `of` has room for a session that takes `bytes` at its start; of the part of the NIP-77 sessions a
+    /// What the part of `of` lacks for a session that takes `bytes` at its start; of the part of the NIP-77 sessions a
     /// quarter stays for what the running ones add.
-    fn starts(&self, of: Lists, bytes: u64) -> bool {
+    pub(super) fn lacks(&self, of: Lists, bytes: u64) -> u64 {
         let part = self.part(of);
         let stays = match of {
             Lists::Walks => 0,
             Lists::Neg => part / 4,
         };
         let held = self.lists(of).saturating_add(bytes);
-        held.saturating_add(stays) <= part
+        held.saturating_add(stays).saturating_sub(part)
+    }
+
+    /// The most that the ids of the sessions which a pause stopped take together: half of the part (start value).
+    pub(super) fn most_parked(&self) -> u64 {
+        self.part(Lists::Neg) / 2
     }
 
     /// The most ids of a local set: a quarter of the part, and what `FIRST` takes in any case. A session asks the newest
@@ -125,13 +135,20 @@ impl Account {
         usize::try_from(most / LOCAL_ID).unwrap_or(usize::MAX)
     }
 
-    /// The ids that a NIP-77 session whose wanted ids take `own` bytes may still want: all of them take at most a fifth
-    /// of what the other sessions leave of the part, so a relay that gives no body leaves room to each one after it.
-    /// `FIRST` is its own in any case.
-    pub(super) fn for_wanted(&self, own: u64) -> u64 {
-        let free = self.part(Lists::Neg).saturating_sub(self.lists(Lists::Neg));
-        let most = (free.saturating_add(own) / 5).max(FIRST);
-        most.saturating_sub(own) / WANTED_BYTES
+    /// The most ids of the next piece of a NIP-77 session (docs/spec/collect.md#nip77, "Pieces"): a fifth of what the
+    /// sessions leave of the part, so a relay that gives no body leaves room to each one after it, and `FIRST` in any
+    /// case.
+    pub(super) fn of_piece(&self) -> u64 {
+        (self.free() / 5).max(FIRST) / WAITING
+    }
+
+    fn free(&self) -> u64 {
+        self.part(Lists::Neg).saturating_sub(self.lists(Lists::Neg))
+    }
+
+    /// The ids that all pieces have room for beside those that they hold.
+    pub(super) fn ids_free(&self) -> u64 {
+        self.free().max(FIRST) / WAITING
     }
 
     /// The memory of collect is short: no session of history starts.
@@ -149,13 +166,14 @@ pub(super) struct Charge {
 
 impl Charge {
     /// Takes the `bytes` of a session at its start in place of what it has, when the part of its method has room for them
-    /// (`Account::starts`). `alone`, the only one of its kind at work, it always does, so a room below one session
+    /// (`Account::lacks`). `alone`, the only one of its kind at work, it always does, so a room below one session
     /// stops none. In a hold no session starts.
     pub(super) fn starts(&mut self, bytes: u64, alone: bool) -> bool {
         let more = bytes.saturating_sub(self.bytes);
         let of = self.of.as_ref();
-        let starts =
-            of.is_none_or(|(account, of)| !account.held() && (alone || account.starts(*of, more)));
+        let starts = of.is_none_or(|(account, of)| {
+            !account.held() && (alone || account.lacks(*of, more) == 0)
+        });
         if starts {
             self.set(bytes);
         }
@@ -174,6 +192,10 @@ impl Charge {
             most = (most / 2).max(least);
         }
         Some(most)
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
     }
 
     /// The lists of the holder take `bytes` now.
@@ -319,7 +341,7 @@ pub(super) mod tests {
         }
     }
 
-    // Property: a local set takes a quarter of the part of the NIP-77 sessions at most, and the 250,000 B of `FIRST` in
+    // Property: a local set takes a quarter of the part of the NIP-77 sessions at most, and the 256,000 B of `FIRST` in
     // any case; a charge takes only what it adds, and stops at what a session may start with. A set whose quarter has
     // no room gets a half of it, and again, down to the ids of `FIRST` and no lower; one that is alone gets it whole. In a
     // hold none gets any, also when it is alone. Source of truth: docs/spec/flow.md#history-memory; a part of
@@ -344,12 +366,12 @@ pub(super) mod tests {
         drop(set);
         for (others, alone, most) in [
             (0, false, Some(75_000)),
-            (5_750_000, false, Some(75_000)),
-            (5_750_001, false, Some(37_500)),
-            (8_375_000, false, Some(9_375)),
-            (8_500_000, false, Some(6_250)),
-            (8_500_001, false, None),
-            (8_500_001, true, Some(75_000)),
+            (5_744_000, false, Some(75_000)),
+            (5_744_001, false, Some(37_500)),
+            (8_369_000, false, Some(9_375)),
+            (8_488_000, false, Some(6_400)),
+            (8_488_001, false, None),
+            (8_488_001, true, Some(75_000)),
         ] {
             other.set(others);
             let mut set = account.charge(Lists::Neg);
@@ -363,40 +385,32 @@ pub(super) mod tests {
         assert!(!set.starts(1, true));
     }
 
-    // Property: a NIP-77 session wants ids until they take a fifth of what the others leave of the part, whatever the
-    // number of its need lists, and `FIRST` (500 ids of 500 B) in any case. So eight relays that give no body, one after
-    // the other, never fill the part, and each of them wants some ids. Source of truth: docs/spec/flow.md#history-memory;
-    // the part of 12,000,000 B, by hand.
+    // Property: the next piece of a session has room for a fifth of what the sessions leave of the part, and for 4,000 ids
+    // in any case. So relays that give no body, one after the other, never fill the part, and each of them has a piece.
+    // Source of truth: docs/spec/flow.md#history-memory; the part of 12,000,000 B, by hand.
     #[test]
-    fn wanted_case_table() {
+    fn piece_case_table() {
         let account = Account::new(16_000_000);
-        assert_eq!(FIRST, 250_000);
-        assert_eq!(account.for_wanted(0), 2_400_000 / 500);
+        assert_eq!(FIRST, 256_000);
+        assert_eq!((account.of_piece(), account.ids_free()), (37_500, 187_500));
         let mut slow = Vec::new();
         let mut before = u64::MAX;
-        for n in 0..8 {
+        for n in 0..12 {
+            let piece = account.of_piece();
+            assert!(
+                piece >= 4_000 && piece <= before,
+                "{n}: {piece} after {before}"
+            );
+            before = piece;
             let mut charge = account.charge(Lists::Neg);
-            charge.set(FIRST);
-            let mut own = 0;
-            // Need lists of 300 ids, until the session has no room.
-            loop {
-                let more = account.for_wanted(own).min(300);
-                if more == 0 {
-                    break;
-                }
-                own += more * 500;
-                charge.set(own.max(FIRST));
-            }
-            assert!(own >= FIRST && own <= before, "{n}: {own} after {before}");
-            before = own;
+            charge.set(piece * WAITING);
             slow.push(charge);
         }
         let held = account.lists(Lists::Neg);
-        assert!((9_000_000..10_500_000).contains(&held), "{held}");
+        assert!((10_000_000..12_000_000).contains(&held), "{held}");
         let mut rest = account.charge(Lists::Neg);
-        rest.set(12_000_000 - held);
-        assert_eq!(account.for_wanted(FIRST), 0);
-        assert_eq!(account.for_wanted(FIRST - 500), 1);
+        rest.set(16_000_000);
+        assert_eq!((account.of_piece(), account.ids_free()), (4_000, 4_000));
     }
 
     /// A folder with the files of a cgroup, gone with its value.

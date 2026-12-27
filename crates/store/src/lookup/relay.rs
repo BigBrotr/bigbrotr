@@ -598,11 +598,10 @@ impl Sessions {
                 "SELECT countIf({open} AND method = 'live') AS live, countIf({open} AND method != 'live') AS history, \
                    argMaxIf(id, started, {open} AND method = 'live') AS session, \
                    toUnixTimestamp64Milli(maxIf(started, {open} AND method = 'live')) AS since_ms, \
-                   sumIf(found, {day} AND method != 'neg') AS last_24h, \
-                   sumIf(found, status != 'open' AND method != 'neg') AS total, \
+                   sumIf(found, {day}) AS last_24h, sumIf(found, status != 'open') AS total, \
                    sumIf(arraySum(mapValues(rejected)), status != 'open') AS rejected, \
-                   sumIf(found, {day} AND method = 'neg') AS announced_24h, \
-                   sumIf(found, status != 'open' AND method = 'neg') AS announced_total, \
+                   sumIf(ifNull(remote_ids, 0), {day}) AS announced_24h, \
+                   sumIf(ifNull(remote_ids, 0), status != 'open') AS announced_total, \
                    countIf({week} AND status = 'refused_auth') AS login_7d, \
                    countIf({week} AND status = 'refused') AS rate_7d, \
                    toUnixTimestamp64Milli(maxIf(assumeNotNull(ended), status = 'refused_auth')) AS login_ms, \

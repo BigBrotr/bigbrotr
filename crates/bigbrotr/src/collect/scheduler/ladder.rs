@@ -40,9 +40,9 @@ pub(crate) struct End {
     /// Its written window is not empty: it covered a window, also only a part of the one it asked.
     pub(crate) covered: bool,
     /// A close of the failure class on the relay's own history connection ended it: its dial, its socket, silence,
-    /// another `CLOSED`, or a body request to this relay that did not go out for such a cause. A stop of collect, the
-    /// relay leaving the registry, a body request that credit 0 or a refusal kept from going out, a body request to
-    /// another relay that did not go out, or a fault of this installation (docs/spec/collect.md#own-fault) is none.
+    /// another `CLOSED`, or a body request that did not go out for such a cause. A stop of collect, the relay leaving
+    /// the registry, a body request that credit 0 or a refusal kept from going out, or a fault of this installation
+    /// (docs/spec/collect.md#own-fault) is none.
     pub(crate) own_close: bool,
     /// The random part of the wait it gives, in thousandths of the wait (`retry::spread`).
     pub(crate) spread: i32,
@@ -181,6 +181,12 @@ impl Ladder {
                 return;
             }
         }
+    }
+
+    /// `relay` waits until `until_ms` for a cause that is no failure: its runs stay as they are.
+    pub(crate) fn rest(&mut self, relay: RelayId, until_ms: u64) {
+        let runs = self.relays.entry(relay).or_default();
+        runs.until_ms = runs.until_ms.max(until_ms);
     }
 
     /// Whether a wait of `relay` runs at `now_ms`: then the role leaves it out of the plan's relays. A wait that
@@ -362,7 +368,6 @@ mod tests {
             class: Class::Paged,
             top: Some(to),
             served,
-            room: true,
             depth_limit: Some(from),
             covered: Vec::new(),
             revisited: None,
@@ -434,7 +439,6 @@ mod tests {
                 busy: HashSet::new(),
                 credit: 1 << 30,
                 ways: Ways::open(slots, state.iter().map(|r| r.id)),
-                nip77: true,
             };
             if let Some(l) = ladder.as_deref_mut() {
                 for r in &mut planned {
@@ -594,7 +598,6 @@ mod tests {
                 busy: HashSet::new(),
                 credit: 1,
                 ways: Ways::open(1, [RelayId(1)]),
-                nip77: true,
             };
             plan::left(r, &input)
         };
@@ -693,7 +696,6 @@ mod tests {
                 busy: HashSet::new(),
                 credit: 1,
                 ways: Ways::open(1, [RelayId(1)]),
-                nip77: true,
             };
             let mut relay = month_relay(1, 0, JUL, NOV);
             relay.class = class;
@@ -812,7 +814,6 @@ mod tests {
             busy: HashSet::new(),
             credit: 1,
             ways: Ways::open(1, [RelayId(1)]),
-            nip77: true,
         };
         assert!(plan::next(&input).iter().any(|s| s.relay == a));
 
