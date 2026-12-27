@@ -1,8 +1,8 @@
 //! The ids held elsewhere that a spot check asks (docs/spec/collect.md#held-elsewhere), from pools in RAM that are read
 //! once for every relay: of each month the 50 most replicated ids of each day, and of the last days, which every revisit
 //! asks, the 100 most replicated ids of each hour. So a check reads no more of the record than which of its candidates
-//! the relay gave. A stretch that the pools have no 20 ids for reads its own ones (`Elsewhere::read_on`): a short one, and
-//! one of a relay that has the most replicated ids itself.
+//! the relay gave. A stretch that the pools have no 20 ids for reads its own ones (`Elsewhere::read_on`): a short one, one
+//! of a relay that has the most replicated ids itself, and one of the last days whose ids came after its pools were read.
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -47,7 +47,7 @@ pub(super) struct Elsewhere {
 
 struct Pool {
     ids: Vec<Held>,
-    /// The record holds more ids of its time than these: a day or an hour of it has as many as a pool takes.
+    /// At its read the record held more ids of its time than these: a day of it has as many as a pool takes.
     cut: bool,
     until_ms: i64,
 }
@@ -121,7 +121,7 @@ impl Elsewhere {
         claimed: impl Fn(&EventId) -> bool,
         (seed, now_ms): (u64, i64),
     ) -> Result<Vec<Known>, bigbrotr_store::Error> {
-        /// The candidates of one sample, and those that its relay did not give.
+        /// The candidates of one sample, and those that its relay did not give. `cut`: the record can hold more.
         struct Of {
             window: Window,
             cut: bool,
@@ -144,8 +144,10 @@ impl Elsewhere {
         }
         let mut pools: Vec<(Window, Vec<Held>, bool)> = Vec::new();
         if recent {
-            let (ids, cut) = self.hours(window, now_ms).await?;
-            pools.push((window, ids, cut));
+            // The record can hold more of these hours than at the read of their pools, also when it held little then: at
+            // the first start, or after a stop.
+            let ids = self.hours(window, now_ms).await?;
+            pools.push((window, ids, true));
         } else {
             for month in window.months() {
                 let (ids, cut) = self.month(month, now_ms).await?;
@@ -246,12 +248,12 @@ impl Elsewhere {
 
     /// The ids of the hours of `window`. Those with no pool are read, each run of them with one statement: at the first
     /// check two days, then one hour each hour, whatever the number of relays. A check asks only ids that are 1 h old, so
-    /// each hour that it reads is over. Also whether the record holds more of one of them.
+    /// each hour that it reads is over.
     async fn hours(
         &mut self,
         window: Window,
         now_ms: i64,
-    ) -> Result<(Vec<Held>, bool), bigbrotr_store::Error> {
+    ) -> Result<Vec<Held>, bigbrotr_store::Error> {
         let now = u64::try_from(now_ms / 1_000).unwrap_or(0);
         let bottom = now.saturating_sub(RECENT_S) / HOUR_S;
         self.hours.retain(|h, p| *h >= bottom && !p.old(now_ms));
@@ -279,8 +281,7 @@ impl Elsewhere {
             from = to + 1;
         }
         let of = self.hours.range(window.t_from / HOUR_S..end);
-        let cut = of.clone().any(|(_, p)| p.cut);
-        Ok((of.flat_map(|(_, p)| p.ids.iter().copied()).collect(), cut))
+        Ok(of.flat_map(|(_, p)| p.ids.iter().copied()).collect())
     }
 
     /// The ids of the pool of `month`, read when it is too old, and whether the record holds more of one of its days.

@@ -1806,6 +1806,32 @@ async fn ids_of_the_last_days_from_pools_of_hours() {
     }
 }
 
+// spot::ids_given_after_the_pools_were_read. Property: a stretch of the last days gets the ids held elsewhere that came
+// after the first check read its pools, with no wait for the next read of them. Restricted case: the first start, an empty
+// record at the first check. X gave 30 events since. Source of truth: docs/spec/collect.md#held-elsewhere; the events by
+// hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ids_given_after_the_pools_were_read() {
+    let db = TempDb::new().await;
+    let r = registered(&db, "wss://r.example").await;
+    let x = elsewhere(&db).await;
+    let top = unix_s(SystemTime::now()) - 3_600;
+    let mut check = november(r, HashMap::new(), 0);
+    check.stretch.window = Window {
+        t_from: top - 2 * 86_400,
+        t_to: top,
+    };
+    let mut c = checker(&db).await;
+    assert!(c.ids(&check).await.unwrap().1.is_empty());
+    let given = of_kinds(&[1; 30], top - 86_400);
+    let held: Vec<(&Event, RelayId)> = given.iter().map(|e| (e, x)).collect();
+    sightings_by_writer_as(&db, &held, Method::Live).await;
+    let (_, asked) = c.ids(&check).await.unwrap();
+    assert_eq!(asked.len(), 20);
+    let given = ids(&given.iter().collect::<Vec<_>>());
+    assert!(asked.iter().all(|k| given.contains(&k.id)));
+}
+
 /// The end that the runner writes for the walk of `november`, once `c` checked it.
 fn end_of_november(c: &Checker, relay: RelayId) -> (Status, u64) {
     let mut e = SessionEnd {
