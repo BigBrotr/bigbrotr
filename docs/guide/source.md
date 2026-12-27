@@ -4,7 +4,7 @@ There is no release yet, so no image of BigBrotr is there to download. This page
 it the name of the first release, `ghcr.io/bigbrotr/bigbrotr:0.1.0`. From then on every command of these documents works as
 it is written.
 
-You need `git`, Docker 27 or newer, and about 5 GB of disk for the build. Docker does all of it, with no Rust on your
+You need `git`, Docker 27 or newer, and about 3 GB of disk for the build (estimate). Docker does all of it, with no Rust on your
 machine:
 
 <!-- test: run:source -->
@@ -13,7 +13,8 @@ git clone https://github.com/BigBrotr/bigbrotr source
 source/deploy/build-image
 ```
 
-The build takes some minutes on a fast machine, and up to an hour on a small one. This is the proof that the image is there:
+The build took 24 minutes on a machine with 28 cores that was busy with other work; on a small machine count on an hour
+(estimate). This is the proof that the image is there:
 
 <!-- test: run:source -->
 ```sh
