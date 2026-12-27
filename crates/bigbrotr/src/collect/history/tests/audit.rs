@@ -537,3 +537,88 @@ async fn a_kind_not_asked_is_not_gone() {
     let gone = transitions(&db, r, "gone").await;
     assert_eq!((gone, horizons(&db, r).await), (vec![], vec![]));
 }
+
+// Property: an event that only an authenticated session got is not gone by an anonymous audit. Oracle:
+// docs/spec/collect.md#audit ("with the same access as the sightings they refer to").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_auth_alone_gave_is_not_gone() {
+    let db = TempDb::new().await;
+    let at = |i: u64| DEC_1 + DAY_S + 60 * i;
+    let holds: Vec<Event> = (0..12).map(|i| shown_at(at(i))).collect();
+    let secret = shown_at(at(30));
+    let net = replay(
+        holds.clone(),
+        Vec::new(),
+        ReplayClass::Nip77(Nip77::default()),
+    )
+    .await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let known: Vec<(&Event, RelayId)> = holds.iter().chain([&secret]).map(|e| (e, r)).collect();
+    given(&db, &known).await;
+    let id = hex::encode(secret.id.0);
+    for sql in [
+        format!(
+            "INSERT INTO sightings SELECT created_at, id, relay, 'live_auth', src, first_seen, ins, kind FROM sightings WHERE id = unhex('{id}')"
+        ),
+        format!("DELETE FROM sightings WHERE id = unhex('{id}') AND method = 'neg'"),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    role.stop().await;
+    assert_eq!(transitions(&db, r, "gone").await, vec![]);
+}
+
+// Property: what `prune --author` removed does not come back by an audit. Oracle: `events`, read with SQL of this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pruned_author_stays_removed() {
+    let db = TempDb::new().await;
+    let at = |i: u64| DEC_1 + DAY_S + 60 * i;
+    let author = &fixtures::keys()[1];
+    let of = |i: u64| fixtures::signed(author, at(i), Kind(1), Vec::new(), format!("bad {i}"));
+    let bad: Vec<Event> = (0..5).map(of).collect();
+    let holds: Vec<Event> = (10..22).map(|i| shown_at(at(i))).collect();
+    let corpus: Vec<Event> = holds.iter().chain(&bad).cloned().collect();
+    let net = replay(corpus, Vec::new(), ReplayClass::Nip77(Nip77::default())).await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    let first_step = role.steps();
+    role.stop().await;
+    let pubkey = hex::encode(author.x_only_public_key().0.to_byte_array());
+    let count = async || -> u64 {
+        db.clickhouse()
+            .query(&format!(
+                "SELECT uniqExact(id) FROM events WHERE pubkey = unhex('{pubkey}')"
+            ))
+            .fetch_one()
+            .await
+            .unwrap()
+    };
+    assert_eq!(count().await, 5);
+    for sql in [
+        format!(
+            "INSERT INTO prune_log (id, at, what, arg, state, updated) VALUES (1, now64(3), 'author', '\"{pubkey}\"', 'done', now64(3))"
+        ),
+        format!(
+            "DELETE FROM sightings WHERE id IN (SELECT id FROM events WHERE pubkey = unhex('{pubkey}'))"
+        ),
+        format!("DELETE FROM events WHERE pubkey = unhex('{pubkey}')"),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    assert_eq!(count().await, 0);
+    let wiring = Wiring {
+        first_step: first_step + DAY,
+        ..on_the_plan()
+    };
+    let mut role = Role::start_with(&db, &relays, DEC_1, wiring).await;
+    audited(&mut role, &db, r, 1).await;
+    role.stop().await;
+    assert_eq!(count().await, 0);
+}

@@ -1080,3 +1080,77 @@ async fn replaced_version_is_unknown() {
         assert_eq!(of(cut)[0].1, "absent", "{name}: below a horizon");
     }
 }
+
+// Property: a horizon says nothing of an event of a kind that its audit did not ask for, nor of one that this audit named
+// and did not get, nor of an old version, all of which the relay can hold: as the silence of the same session. Source of
+// truth: docs/spec/data.md#silence and the rows written here.
+#[tokio::test]
+async fn a_horizon_keeps_the_rule() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    reader_with_its_profile(&db).await;
+    let holder = "wss://w.example";
+    let mut said = Vec::new();
+    let relays = [
+        "wss://kept.example",
+        "wss://named.example",
+        "wss://plain.example",
+    ];
+    let all: Vec<(u32, String)> = [holder]
+        .iter()
+        .chain(&relays)
+        .zip(20_u32..)
+        .map(|(u, i)| (i, (*u).to_owned()))
+        .collect();
+    write_relays(&db, &all).await;
+    let id = "a1".repeat(32);
+    let at = C1 + 1;
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+             (7, unhex('{P1}'), {at}, unhex('{id}'), '', [], '', 0, 'full', {INS})"
+        ),
+        format!(
+            "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
+             WHERE id = unhex('{id}')"
+        ),
+        // the holder, and the relay whose audit did not ask kind 7, gave it before
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
+             ({at}, unhex('{id}'), 20, 'req', 0, fromUnixTimestamp64Milli({F1}), {INS}, 7), \
+             ({at}, unhex('{id}'), 21, 'req', 0, fromUnixTimestamp64Milli({F1}), {INS}, 7)"
+        ),
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, missing, unserved, status, compared) VALUES \
+             (96, 21, 'anon', 'neg', '{{\"kinds\":[1],\"kept\":[[1,1]],\"revisit\":true,\"audit\":true}}', {0}, {1}, \
+              fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 0, [], 'ok', 5), \
+             (97, 22, 'anon', 'neg', '{{\"revisit\":true,\"audit\":true}}', {0}, {1}, \
+              fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 1, [unhex('{id}')], 'ok', 5), \
+             (98, 23, 'anon', 'neg', '{{\"revisit\":true,\"audit\":true}}', {0}, {1}, \
+              fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 0, [], 'ok', 5)",
+            WINDOW.0, WINDOW.1
+        ),
+        format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
+             (21, fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 96, 'anon', {0}, {C1} + 100, 5), \
+             (22, fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 97, 'anon', {0}, {C1} + 100, 5), \
+             (23, fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 98, 'anon', {0}, {C1} + 100, 5)",
+            WINDOW.0
+        ),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+    for url in relays {
+        let one = presence(&db, url, &id, AT).await;
+        said.push((one[0].1.clone(), one[0].2.clone()));
+    }
+    let word = |w: &str, r: Option<&str>| (w.to_owned(), r.map(str::to_owned));
+    assert_eq!(
+        said,
+        [
+            word("served", None),
+            word("unknown", Some("not_provable")),
+            word("absent", None)
+        ]
+    );
+}
