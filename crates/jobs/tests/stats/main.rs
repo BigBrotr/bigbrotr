@@ -31,6 +31,7 @@ mod id_checks;
 mod level_raise;
 mod month;
 mod monthly;
+mod moved;
 mod nip85;
 mod overlap;
 mod pass;

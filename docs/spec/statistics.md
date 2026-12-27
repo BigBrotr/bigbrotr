@@ -15,7 +15,7 @@ Every number marked `(measured)` comes from the whole test corpus (167,425,709 e
 5. **A sum is written once.** `author_kind` and `current` hold a `sum`. The job marks such a table before it puts a day in place and clears the mark with the checkpoint; a table found with the mark is rebuilt, never written twice ([#sum-once](#sum-once)). There is no insert token.
 6. **Reads are exact.** Reads use `FINAL` or `GROUP BY` the key, through the `bb.*` views ([#reads](#reads)). Each value is exact as of an insert day.
 7. **Event statistics read `events`; relay statistics read `sightings`.** The relay tables need provenance `all`. A `created_at` month counts as recorded only when provenance was `all` on every insert day that wrote an event of that month: with provenance `off` the events are written and their sightings are not ([data.md#sightings](data.md#sightings)), so a month that history fills on such a day lacks the sightings of those events. The surfaces count "provenance recorded for N of M months" by this rule ([web.md#states](web.md#states)).
-8. **Relays are canonical.** Every table with a relay column holds canonical relays: the day pass and the rebuilds map each address through the loaded relay map ([data.md#canonical](data.md#canonical)). The `derived` row of each table keeps the map version it was built with (`canon`). A map reload rebuilds every such table. One exception: `relay_reach` keeps the address, as `relay_state_log` does, and its read maps it, so the `canon` of its answers is the newest version of the map ([#relay-reach](#relay-reach)).
+8. **Relays are canonical.** Every table with a relay column holds canonical relays: the day pass and the rebuilds map each address through the loaded relay map ([data.md#canonical](data.md#canonical)). The `derived` row of each table keeps the map version it was built with (`canon`). After a map reload each such table is counted again for the addresses that changed ([#moved](#moved)). Two exceptions: `relay_reach` keeps the address, as `relay_state_log` does, and its read maps it, so the `canon` of its answers is the newest version of the map ([#relay-reach](#relay-reach)); and a burst and a session of `delay_first` are of an address ([#delay-first](#delay-first)).
 9. **Imported evidence counts as presence, never as time.** Pairs (event, relay) come from every source: an imported sighting on a real address says that relay had the event. Pseudo relays of imports (network `import`) are no relay evidence and make no pair. Every time statistic (`delay_first`, `relay_lag`, the spread) reads only local live rows (`src = 0`, method `live` or `live_auth`); the first and last times of `relay_span` read only local rows (`src = 0`). They are times of the clock of this host. The rows of a time in which it was wrong are counted as they are, in `delay_first`, `relay_lag` and `arrival_spread` too: `clock_offset_s` of the table `rounds` names these rounds ([census.md#clock](census.md#clock)).
 10. **Statistics count what was observed.** A removal of whole months (`prune --before`, `--provenance`, `keep`) removes rows from the record and the locators, never from the statistics tables, and a rebuild takes those months from the copy that the removal made of them ([#rebuild](#rebuild), [data.md#prune-stats](data.md#prune-stats)). A row that arrives again later in a removed month counts only in `readded` ([#day-job](#day-job)). The partial forms of `prune` (`--kinds`, `--author`, `--id`, `--to`) leave their month in the record: the counts stay until the next rebuild, which computes the month again from the record. An import is not an observation of this installation: `prune --import N` starts a rebuild of every table, and the result has no row of import N. A statistic changes otherwise only by a rebuild, which says so.
 11. **A statistic says what was measured, and its name claims no more** ([README.md#claims](README.md#claims)). Its name survives a reader who knows Nostr: clients send events to relays, some relays copy events from others and none has to, a relay may drop what the NIPs let it drop, and one installation is one point of view. A statement that a relay holds, lacks or is late on an event counts only events that the relay was expected to hold: events whose author declares it ([#write-relay-span](#write-relay-span)), inside covered windows, and with removals classed by cause ([#removal-causes](#removal-causes)). Every number has a named denominator, a count of things, shown with it. An author statistic counts authors only ([README.md#vocabulary](README.md#vocabulary)): no event of a one-time key enters it. Words that assert intent or value ("censorship", "mirror", "quality", "cannot be replaced", "dead", "on purpose", "loses data") name no statistic.
@@ -98,6 +98,7 @@ CREATE TABLE bigbrotr.day_pairs (
   fs DateTime64(3),        -- first_seen of the pair on its first insert day (mi), any method, any source
   fo Nullable(DateTime64(3)),  -- first_seen on the first insert day that has a local row (src 0), any method; NULL: none
   fl Nullable(DateTime64(3)),  -- first_seen on the first insert day that has a local live arrival (src 0, method live, live_auth); NULL: none
+  fl_address UInt32,       -- the address of that arrival; 0: none
   ll UInt16,               -- that insert day of fl; 0: none
   la UInt16,               -- the first insert day with a local row that the relay served with no AUTH (src 0, method live or req); 0: none
   readded UInt8            -- 1: the created_at month of the pair is in {removed_sg}
@@ -113,7 +114,9 @@ CREATE TABLE bigbrotr.day_events (
   fl Nullable(DateTime64(3)),  -- first local live arrival among the pairs with ll <= x; NULL: none
   fl_relay UInt32,         -- the relay of that first local live arrival; 0: none
   pubkey FixedString(32),  -- the author, as in day_pairs
-  lr Array(UInt32)         -- the relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival
+  lr Array(UInt32),        -- the relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival
+  fa Nullable(DateTime64(3)),  -- first local live arrival on the first insert day with one, up to x; NULL: none
+  fa_address UInt32        -- the address of that arrival, the same by every relay map; 0: none
 ) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS storage_policy = 'derived';
 
 -- The events whose first body row has an insert day of d1..d2, with the columns the steps need
@@ -162,13 +165,14 @@ WHERE created_at >= {a} AND created_at <= {b} AND ins < {d1}
     WHERE ins BETWEEN {d1} AND {d2} AND created_at >= {a} AND created_at <= {b});
 
 INSERT INTO bigbrotr.day_pairs
-SELECT p.created_at, p.id, p.canon, p.kind, a.pubkey, p.mi, p.fs, p.fo, p.fl, p.ll, p.la, p.readded
+SELECT p.created_at, p.id, p.canon, p.kind, a.pubkey, p.mi, p.fs, p.fo, p.fl, p.fl_address, p.ll, p.la, p.readded
 FROM (SELECT created_at, id,
              dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canon,
              any(kind) AS kind, min(ins) AS mi,
              argMin(first_seen, (ins, first_seen)) AS fs,     -- each time on the first insert day that has such a row
              argMinIfOrNull(first_seen, (ins, first_seen), src = 0) AS fo,
              argMinIfOrNull(first_seen, (ins, first_seen), method IN ('live', 'live_auth') AND src = 0) AS fl,
+             argMinIf(relay, (ins, first_seen, relay), method IN ('live', 'live_auth') AND src = 0) AS fl_address,
              minIf(ins, method IN ('live', 'live_auth') AND src = 0) AS ll,
              minIf(ins, method IN ('live', 'req') AND src = 0) AS la,          -- served with no AUTH: never neg, never *_auth
              has({removed_sg}, mon(created_at)) AS readded
@@ -190,8 +194,9 @@ SELECT created_at, id, kind, x,
        arrayMin(arrayMap(t -> t.2, arrayFilter(t -> t.1 <= x, ps))),
        if(empty(arraySort(t -> (t.3, t.4), arrayFilter(t -> t.5 BETWEEN 1 AND x, ps)) AS lv), NULL, lv[1].3),
        if(empty(lv), 0, lv[1].4), pubkey,
-       arrayMap(t -> t.4, arraySort(t -> (t.3, t.4), arrayFilter(t -> t.5 = x, ps)))
-FROM (SELECT created_at, id, any(kind) AS kind, any(pubkey) AS pubkey, groupArray((mi, fs, fl, relay, ll)) AS ps
+       arrayMap(t -> t.4, arraySort(t -> (t.3, t.4), arrayFilter(t -> t.5 = x, ps))),
+       if(empty(arraySort(t -> (t.5, t.3, t.6), lv) AS la), NULL, la[1].3), if(empty(la), 0, la[1].6)
+FROM (SELECT created_at, id, any(kind) AS kind, any(pubkey) AS pubkey, groupArray((mi, fs, fl, relay, ll, fl_address)) AS ps
       FROM bigbrotr.day_pairs
       WHERE readded = 0 AND created_at >= {a} AND created_at <= {b} GROUP BY created_at, id)
 ARRAY JOIN arrayDistinct(arrayFilter(m -> m BETWEEN {d1} AND {d2}, arrayMap(t -> t.1, ps))) AS x;
@@ -334,7 +339,7 @@ Release: v0.3 (locators), v0.4 (statistics)
 <a id="rebuild"></a>
 ## Rebuilds
 
-A rebuild writes one table again from the record. It runs the day pass and the step file of the table, the files of the day job, for the insert days 0 to D, one `created_at` month at a time and each month in slices ([#slices](#slices), K rows of the month). So one month never asks for more memory than one slice. It fills only the working tables that the step file reads, which the head of the file names: `day_new` without its `arrival` for `kind_day`, `author_kind`, `author_day`, `deletion` and `facet_month`, which then read `events` only; `day_pairs` and that `day_new` for `seen_day`; all three for `current`, whose future rule reads `arrival`, and for `delay_first`; `day_pairs`, and `day_events` for `replication` and `relay_lag`, for the relay tables; the `facets` of `day_new` and `day_tags` for the tables of the facets (v0.8, [#day-tags](#day-tags)), and those `facets` alone for `author_counts` (v0.10); the `receipt` of `day_new` for the zap tables (v0.10). When every table of a fill reads some kinds alone, the copy of the bodies takes these kinds and no other: `deletion`, `cited_day` and the zap tables. When several tables are due at once (a relay map reload), `maintain` rebuilds them in one run: steps 1 to 7 for each table, one fill of the working tables per month.
+A rebuild writes one table again from the record. It runs the day pass and the step file of the table, the files of the day job, for the insert days 0 to D, one `created_at` month at a time and each month in slices ([#slices](#slices), K rows of the month). So one month never asks for more memory than one slice. It fills only the working tables that the step file reads, which the head of the file names: `day_new` without its `arrival` for `kind_day`, `author_kind`, `author_day`, `deletion` and `facet_month`, which then read `events` only; `day_pairs` and that `day_new` for `seen_day`; all three for `current`, whose future rule reads `arrival`, and for `delay_first`; `day_pairs`, and `day_events` for `replication` and `relay_lag`, for the relay tables; the `facets` of `day_new` and `day_tags` for the tables of the facets (v0.8, [#day-tags](#day-tags)), and those `facets` alone for `author_counts` (v0.10); the `receipt` of `day_new` for the zap tables (v0.10). When every table of a fill reads some kinds alone, the copy of the bodies takes these kinds and no other: `deletion`, `cited_day` and the zap tables. When several tables are due at once (`prune --import`), `maintain` rebuilds them in one run: steps 1 to 7 for each table, one fill of the working tables per month.
 
 Rebuild of one table:
 
@@ -359,7 +364,7 @@ When a table is rebuilt:
 | Trigger | Tables |
 |---|---|
 | a migration adds or changes the table | that table |
-| a relay map reload ([data.md#canonical](data.md#canonical)) | every table with a relay column: `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `seen_only_here`, `replication_month`, `holder_month`, `author_relay`, `relay_declared`, `relay_list_stats`, `delay_first` (its bursts and its sessions of another relay), `relay_lag`, `relay_first`, `restricted_served`, `overlap`, `coverage_span`, `coverage_month`, `relay_removal_month`, `relay_census_day`, `arrival_spread`, `id_checks`, `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`; and `seen_day` (its `events_on_relays`) and the `seen_on_relays` rows of `author_dist` |
+| a relay map reload ([data.md#canonical](data.md#canonical)) | what the changed addresses touch, in `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `author_relay`, `relay_lag`, `relay_first`, `restricted_served`, `arrival_spread` and `seen_day` (its `events_on_relays`); the touched months of `overlap`, `seen_only_here`, `replication_month`, `holder_month`, `deletion_compliance`, `no_holder_left`, `selective_absence` and `selective_absence_author`; whole, when they are touched: `coverage_span`, `coverage_month`, `id_checks`, `relay_removal_month`, `relay_census_day`, `relay_declared`, `relay_list_stats` and `author_dist` (its `seen_on_relays`) ([#moved](#moved)) |
 | a `refetch` of kind 5 or 62 that ended ([A level raise](#level-raise), rule 5) | `deletion` |
 | a `refetch` of kind 3, 10000 or 10002 that ended (rule 5 too), and a prune action that took events or sightings of these kinds, or lowered marked events to `meta` ([#changed-authors](#changed-authors)) | `list_span`, `write_relay_span` |
 | a level raise from `meta` ([A level raise](#level-raise)) | `deletion`, `author_counts`, `cited_day`, `zap_invoice`, `zap_month`, `zap_signer_month`, `facet_month`, `facet_day` |
@@ -372,7 +377,28 @@ When a table is rebuilt:
 | a step of a `sum` table that did not end ([#sum-once](#sum-once)) | `author_kind`, `current` |
 | the user asks: `bigbrotr rebuild <table>` ([cli.md#rebuild](cli.md#rebuild)) | that table; with `--drop-removed` it is the one way to remove pruned rows from the statistics |
 
-No other prune form and no `keep` round is a trigger ([#rules](#rules)). At 10 G events (60 times the test corpus) a rebuild of `relay_day` takes about 60 × 389 s = 6.5 h, and of all relay tables after a map reload, each month read once for all of them, about 10 h (estimate, linear, from the one-pass times). Open: the sliced form and the month-by-month times at 10 G events are not measured; the full-density run of [../EXIT.md#v1.0](../EXIT.md#v1.0) measures one month.
+No other prune form and no `keep` round is a trigger ([#rules](#rules)). At 10 G events (60 times the test corpus) a rebuild of `relay_day` takes about 60 × 389 s = 6.5 h, and of all relay tables, each month read once for all of them, about 10 h (estimate, linear, from the one-pass times). Open: the sliced form and the month-by-month times at 10 G events are not measured; the full-density run of [../EXIT.md#v1.0](../EXIT.md#v1.0) measures one month.
+
+<a id="moved"></a>
+### After another relay map
+
+An alias moves the counts of the events of its address and of no other one. So a loaded map costs `maintain` what the changed addresses touch, never a read of the whole record for each table. `map_part` gets the addresses that count as another relay in the loaded version than in the version of the table (`canon`), and one statement counts what the record has of them: sightings, authors with a relay list that names one, history sessions, samples, and what audits found. Then, for the tables of one `canon` and one `done_ins` together:
+
+| Tables | What `maintain` does |
+|---|---|
+| a table that none of these rows can move (for `relay_day` no sighting, for `coverage_span` no session, for `id_checks` no sample) | writes the loaded version as its `canon`; its rows and its `epoch` stay |
+| the sums over events: `relay_day`, `relay_kind_month`, `seen_day`, `replication`, `author_relay`, `arrival_spread`, `relay_lag`, `relay_first`, `restricted_served` | *rows* − *rows of the moved events by the map before* + *rows of the moved events by the loaded map*, in `<table>_next`, which an exchange puts in place |
+| `relay_span` | takes in the times of the moved events by the loaded map; a relay whose first or last time was that of a moved event is read again from the addresses that it has now |
+| the monthly tables | marks the months with a sighting of a changed address (of a table that says what a relay should have had, every month when one has sessions); each one runs again at once when these sightings are 1% of its pairs, else 30 days after its last run (start values, as [#monthly-hold](#monthly-hold)). `canon` moves when no marked month is left |
+| the others | the rebuild of above: they read the sessions, the samples, the audits, the registry or other tables, never the events |
+
+**The moved events** are those with a sighting on a changed address and, for `relay_lag` and `relay_first`, every event of an author whose list names one, who declared another relay by the map before. Their sightings and the columns of their bodies that count go once into `sightings_part` and `events_part`. The statements of the day job then run on these copies twice, each time from the insert day 0: with the dictionary `canon_was`, the map of the version `canon`, into `<table>_was`, and with `canon` into `<table>_now`. An event outside the two copies has the same relays by both maps, so it gives the same rows, and the difference is exact. The names of the two tables and of the dictionary are parameters of the files (`{sightings}`, `{events}`, `{canon}`), so the repair, the day job and a rebuild cannot differ in a count. One statement adds the three tables up: they have one key and are read side by side in its order, so its memory does not follow the table (24 M rows: 163 MiB with 2 threads, measured, 26.8.73).
+
+**What it leaves to a rebuild.** A table goes to the rebuild of above when the moved events are more than a quarter of the events (start value: each is counted twice), when a statement does not fit the memory, and when `<table>_next` does not add up: a number under zero, or a row of an address that is an alias now, but for the removed months, whose rows stay by the map before (`canon_removed`). This last one happens after a removal: `author_relay` has no month in its key, so it still holds the events of a removed month, which no record gives back.
+
+**No row by two maps.** The dictionary holds its own version beside the map (`version`, the same in each row), so a job reads which map its statements count by from the place that they read it from. The day job leaves out a table whose `canon` is not that version, and puts no row in place when the version changed while it counted; a rebuild whose map changed leaves the table `rebuilding`, and it is due again. The state is `rebuilding` between the exchange and the checkpoint of a repaired table: a run that stops there would take the moved events out twice, so the table is rebuilt.
+
+`delay_first` counts by address, so no map moves it ([#delay-first](#delay-first)). Tests: `moved::equals_a_rebuild`, `rebuild::kept_rows_name_their_relay_map`, `month::another_map_runs_its_months`, `relay_map_undo`.
 
 Release: v0.3 (locators), v0.4 (statistics tables)
 
@@ -433,7 +459,7 @@ Release: v0.3 (the mark and the `config check` text), v0.4 (`deletion`, `facet_m
 These tables need the whole set of relays of each event of a month, so one job builds them per month, not per day: `overlap` (every pair of relays of an event), `seen_only_here` (the events of exactly one relay, [#seen-only-here](#seen-only-here)), `replication_month` (relays per event counted after removals and over content groups, [#replication-month](#replication-month)) and `holder_month` (each event by a property of its set of relays, [#holder-month](#holder-month)). A fifth needs every event of each author of a month: `author_volume_month` ([#author-volume-month](#author-volume-month)), which reads the month in the order of the `events` key and not the working table below. The tables of [#v08](#v08) ask what became of each copy, and are made by the same job.
 
 - It runs for month M on the first closed day after M ends: when `relay_day` holds an insert day after the last day of M. The `as_of` of a run is the last insert day that `relay_day` holds (its `done_ins`), so the run and the count of its pairs read the same days. The time before 2020 is one month (0) that has ended; the time from 2040 (1) has no end, so no run takes it.
-- <a id="monthly-hold"></a>It runs again for M when both hold (start values): the last run of M is at least 30 days old; and `relay_day` shows that M got at least 1% more (event, relay) pairs since that run, those that came again after a removal (`readded`) included, or, for a table that counts the pairs after the removals (`replication_month`), `relay_removal_month` that the relays removed at least 1% of the month's pairs since then, all causes together. So a month runs again only for a change that can move its numbers, and at most 12 times a year, also while history fills it. The job takes one due month at a time, the one with the oldest run of a table first, and every table that is due for it. The last run of each month, its `as_of`, is in the checkpoint of the job row `monthly:<table>`, so a month that wrote no row is not run again for that. For `author_volume_month` the growth is 1% more events of M in `kind_day` ([#author-volume-rerun](#author-volume-rerun)): it reads no pair.
+- <a id="monthly-hold"></a>It runs again for M when both hold (start values): the last run of M is at least 30 days old; and `relay_day` shows that M got at least 1% more (event, relay) pairs since that run, those that came again after a removal (`readded`) included, or, for a table that counts the pairs after the removals (`replication_month`), `relay_removal_month` that the relays removed at least 1% of the month's pairs since then, all causes together. So a month runs again only for a change that can move its numbers, and at most 12 times a year, also while history fills it. Another relay map has a rule of its own ([#moved](#moved)). The job takes one due month at a time, the one with the oldest run of a table first, and every table that is due for it. The last run of each month, its `as_of`, is in the checkpoint of the job row `monthly:<table>`, so a month that wrote no row is not run again for that. For `author_volume_month` the growth is 1% more events of M in `kind_day` ([#author-volume-rerun](#author-volume-rerun)): it reads no pair.
 - `overlap` covers the 1,000 relays with the most events in M (from `relay_day`). For a relay outside them, a read of `overlap` runs the direct pair count of that one relay against all others for M (about 1 s for a large relay on the test corpus, measured), and the answer says which form answered ([#overlap](#overlap)). `seen_only_here` and `replication_month` cover every relay.
 - <a id="month-events"></a>**One read of the month serves every table.** A run takes one month and every table that is due for it, so all of them have one `as_of`. It first copies the body rows of M once, in one streaming statement, into `month_bodies`, whose key is that of a slice, as the pass of a day does ([#one-copy](#one-copy)). From it and `sightings` it fills the working table `month_events`: one row per event of M with a sighting up to *d*, with all that a table asks of an event; an event with no body up to *d* has the zero key as its author, and the tables that ask for an author leave it out: its facts, whether a newer version, a request or its expiration covers it ([#removal-causes](#removal-causes)), the write relays of its author at `created_at` ([#write-relay-span](#write-relay-span)), and an array of its copies, one per canonical relay seen holding it, each with the way it came, its first time, whether an audit of that relay asked for it, and the cause of a removal in force. The fill goes in slices `[{a}, {b}]` of `created_at`, each with at most K ÷ 8 events ([#slices](#slices); start value: a row of the statement is an event with its copies, about 5, and the facts joined to it, about 2.8 KB on a month of the corpus, where K counts 400 B). A slice is exact, because all sightings of an event share its `created_at`. Then each table is one statement over `month_events` with no `GROUP BY` per event, so its memory follows its result cells. Two tables join rows of other tables to the events and go slice by slice, `selective_absence` and `deletion_compliance`; the second also reads the requests that it finds by their keys, which can lie in another month. Both tables are made new at the start of a run and at its end ([#working-new](#working-new)), under the job lock `month_events`. Test `month::one_read_for_all`.
 
@@ -623,7 +649,8 @@ INSERT INTO bigbrotr.replication
 SELECT toYYYYMM(toDateTime(least(created_at, 4294967295))) AS month, kind, b.1 AS k, x, sum(b.2)
 FROM bigbrotr.day_events
 ARRAY JOIN arrayFilter(b -> b.1 > 0, [(k_before, toInt64(-1)), (k_after, toInt64(1))]) AS b
-GROUP BY month, kind, k, x;   -- x: the insert day of the change; every day_events row is a change
+GROUP BY month, kind, k, x   -- x: the insert day of the change; every day_events row is a change
+HAVING sum(b.2) != 0;
 ```
 
 `k` counts canonical relays, from every source ([#rules](#rules)), that were seen holding the event at any time: a relay that served or announced it once counts, also after it removed it. So the statistic is named "relays seen holding at any time". Two counts sit beside it in `replication_month` ([#replication-month](#replication-month)): "held at last audit" (k less the relays with a removal of the event in force, [data.md#presence](data.md#presence)) and the same k counted over distinct content groups ([#overlap](#overlap)), because one operator often runs many relay addresses on one database and an aggregator holds what other relays hold. The view `bb.replication` gives k as `relays` and the sum of `delta` over `ins` as `events` (events seen on exactly that number of relays at any time). Every read names its denominator: `bb.replication` adds, per (month, kind), `relays_collected(M)`, `relays_covered(M, K)` and `weighted_share(M, K)` as [#coverage](#coverage) defines them, and `low_coverage`, true below `low_coverage_ratio`. A histogram compared across months without these numbers would mix network change with collector change.
@@ -1152,7 +1179,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 
 CREATE TABLE bigbrotr.delay_first_part (   -- #parts
   month UInt32, kind UInt16, b Int8, ins UInt16,
-  relay UInt32, minute UInt32, second UInt64,   -- a late one: fl_relay, the UTC minute of the arrival, created_at; else 0
+  relay UInt32, minute UInt32, second UInt64,   -- a late one: fa_address, the UTC minute of the arrival, created_at; else 0
   n UInt64
 ) ENGINE = MergeTree ORDER BY (ins, relay, minute) SETTINGS storage_policy = 'derived';
 
@@ -1160,10 +1187,10 @@ CREATE TABLE bigbrotr.delay_first_part (   -- #parts
 INSERT INTO bigbrotr.delay_first_slice
 SELECT toYYYYMM(toDateTime(least(created_at, 4294967295))) AS month, kind,
        multiIf(delay < 0, toInt8(-1), delay = 0, toInt8(0), toInt8(floor(log2(delay)) + 1)) AS b, fi AS ins,
-       if(delay >= 3600, fl_relay, 0) AS relay, if(delay >= 3600, intDiv(arrived, 60), 0) AS minute,
+       if(delay >= 3600, address, 0) AS relay, if(delay >= 3600, intDiv(arrived, 60), 0) AS minute,
        if(delay >= 3600, created_at, 0) AS second, count()
 FROM (
-  SELECT n.created_at AS created_at, n.kind AS kind, n.fi AS fi, e.fl_relay AS fl_relay, e.arrived AS arrived,
+  SELECT n.created_at AS created_at, n.kind AS kind, n.fi AS fi, e.fa_address AS address, e.arrived AS arrived,
          if(created_at > arrived, -1, toInt64(arrived - created_at)) AS delay
   FROM (
     SELECT created_at, id, kind, fi FROM bigbrotr.day_new
@@ -1171,9 +1198,9 @@ FROM (
       AND readded = 0 AND kind != 1059
   ) AS n
   INNER JOIN (
-    SELECT created_at, id, x, fl_relay, toUInt64(toUnixTimestamp(assumeNotNull(fl))) AS arrived FROM bigbrotr.day_events
+    SELECT created_at, id, x, fa_address, toUInt64(toUnixTimestamp(assumeNotNull(fa))) AS arrived FROM bigbrotr.day_events
     WHERE created_at BETWEEN {a} AND {b}
-      AND fl IS NOT NULL
+      AND fa IS NOT NULL
   ) AS e ON e.created_at = n.created_at AND e.id = n.id AND e.x = n.fi)
 GROUP BY month, kind, b, ins, relay, minute, second;
 
@@ -1189,7 +1216,7 @@ WITH
     WHERE ins = {d} AND minute != 0 AND (relay, minute) NOT IN burst
       AND NOT has({restricted}, kind)),
   walks AS (
-    SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r, t_from, t_to,
+    SELECT relay AS r, t_from, t_to,   -- the address
            JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept,
            -- with a list of kept kinds, the skipped ones are the kinds between its runs
            if(JSONHas(filter, 'kept'),
@@ -1232,11 +1259,11 @@ From `day_new` joined with `day_events`: the first live arrival minus `created_a
 
 **Late first live arrival.** An arrival with a delay of at least 1 h (start value) is a late first live arrival. A late arrival has three common causes that are not backdating: NIP-59 dates, a rebroadcast or relay sync of old events that this installation never stored, and history coverage that is partial. So `late` classes it, in this order:
 
-- `sync`: the relay of the first live arrival (`fl_relay`) delivered at least 20 late first live arrivals of the insert day in the same UTC minute (start values): a burst of old `created_at` values is a sync or a rebroadcast.
-- `backdated`: a history session of another relay covered `created_at(E)` for its kind, outside a saturated second, on an insert day before that of E, so before E arrived anywhere. That relay was asked for E's time and did not have E: the event was signed with a `created_at` before it existed on that relay. E is new on day *d*, so no relay had a sighting of E before that day. A session of day *d* that ended before the arrival is not used. An event of the restricted set ([collect.md#restricted](collect.md#restricted)) is never `backdated`: no session proves that a relay did not have it.
+- `sync`: the address of the first live arrival (`fa_address`) delivered at least 20 late first live arrivals of the insert day in the same UTC minute (start values): a burst of old `created_at` values is a sync or a rebroadcast.
+- `backdated`: a history session of another address covered `created_at(E)` for its kind, outside a saturated second, on an insert day before that of E, so before E arrived anywhere. That relay was asked for E's time and did not have E: the event was signed with a `created_at` before it existed on that relay. E is new on day *d*, so no relay had a sighting of E before that day. A session of day *d* that ended before the arrival is not used. An event of the restricted set ([collect.md#restricted](collect.md#restricted)) is never `backdated`: no session proves that a relay did not have it.
 - `unclassified`: the rest.
 
-**The sessions of a class.** The day job and a rebuild both read `sessions`, which are never pruned, up to the insert day before *d*. `coverage_span` holds the same windows, but only as of its own last day: a second run of day *d*, or one after the coverage step, would find the sessions of day *d* too, give an event another class and add a second row for it, because `late` is in the key ([#replay](#replay)). A session gives the ends of its window, with a gap of 1 s at each saturated second, and a running sum over these ends counts the windows that hold a second, per set of skipped kinds: of every relay, and of the relay of the arrival. The event is covered when the first count is above the second. A plain join of the late arrivals with the sessions compares each pair: 100 arrivals took 4.7 s, so 100,000 more than an hour (estimate).
+**The sessions of a class.** The day job and a rebuild both read `sessions`, which are never pruned, up to the insert day before *d*. `coverage_span` holds the same windows, but only as of its own last day: a second run of day *d*, or one after the coverage step, would find the sessions of day *d* too, give an event another class and add a second row for it, because `late` is in the key ([#replay](#replay)). A session gives the ends of its window, with a gap of 1 s at each saturated second, and a running sum over these ends counts the windows that hold a second, per set of skipped kinds: of every address, and of that of the arrival. The table counts by address and not by canonical relay, so another relay map moves no event from its class ([#moved](#moved)). The event is covered when the first count is above the second. A plain join of the late arrivals with the sessions compares each pair: 100 arrivals took 4.7 s, so 100,000 more than an hour (estimate).
 
 **Limit: a rebuild counts a burst without its removed events.** After a removal of whole months, a rebuild copies the rows of these months, and the late arrivals of the other months get their class from the record as it is. A burst of 20 with 10 events in a removed month then has 10, and these are `backdated` or `unclassified`, no longer `sync`: the record cannot say that there were more. The day job gives a class once, so without a rebuild nothing changes.
 
@@ -1539,7 +1566,7 @@ GROUP BY ins, month;
 
 What each insert day brought, per month of the events. Its sums over `ins` are the totals of the installation on the insert-day axis, the axis that moves forward: events seen in all, their content bytes, events on relays. A total reads one row per insert day and month that the day touched (one or two on a live day), where the same total from `kind_day` and `relay_day` reads every row of them (47.5 M rows of `relay_day` on the test corpus), above the budget of an anonymous request ([api.md#budget](api.md#budget)). The values are "seen by this installation, by the day it stored them": on a new installation the history walk makes old events new to it.
 
-The month is in the key so that the table keeps what was seen (rule 10): a rebuild copies the rows of a month that was removed as a whole unchanged ([#rebuild](#rebuild), step 5), and a relay map reload, which rebuilds the table for `events_on_relays`, cannot lower a total. The totals of authors are not here: to know that a key is new, the step would look up each key of the day in `author_kind`, which read the whole table for one test corpus day (measured, [#rejected](#rejected)). They are in `author_dist` ([#author-dist](#author-dist)), once a month.
+The month is in the key so that the table keeps what was seen (rule 10): a rebuild copies the rows of a month that was removed as a whole unchanged ([#rebuild](#rebuild), step 5), and a relay map reload, which moves `events_on_relays` alone, cannot lower another total. The totals of authors are not here: to know that a key is new, the step would look up each key of the day in `author_kind`, which read the whole table for one test corpus day (measured, [#rejected](#rejected)). They are in `author_dist` ([#author-dist](#author-dist)), once a month.
 
 Questions: q-108 (the totals), q-139 (what each insert day brought). Needs: any level; provenance `all` for `events_on_relays`. Measured: the `day_new` half for one test corpus day in 0.43 s, 6 MiB (own engine).
 

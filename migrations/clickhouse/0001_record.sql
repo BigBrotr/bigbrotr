@@ -252,10 +252,12 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 -- The loaded map: an address without a row is its own canonical relay. The source user canon_loader is defined in
 -- deploy/clickhouse/users.d, never here. OR REPLACE, as for a view: a dictionary holds no row of the record, and a
 -- run again leaves exactly the definition of this file, never an older one.
-CREATE OR REPLACE DICTIONARY canon (relay UInt64, canonical UInt32)   -- a simple dictionary key is UInt64
+-- version: that of the loaded map, the same in each row, so that a job knows by which map its statements count.
+CREATE OR REPLACE DICTIONARY canon (relay UInt64, canonical UInt32, version UInt32)   -- a simple dictionary key is UInt64
 PRIMARY KEY relay
 SOURCE(CLICKHOUSE(USER 'canon_loader'
-                  QUERY 'SELECT toUInt64(relay), argMax(canonical, version) FROM bigbrotr.relay_canon GROUP BY relay'))
+                  QUERY 'SELECT toUInt64(relay), argMax(canonical, version), (SELECT max(version) FROM bigbrotr.relay_canon)
+                         FROM bigbrotr.relay_canon GROUP BY relay'))
 -- LIFETIME(0): the dictionary never reloads by itself.
 LAYOUT(HASHED()) LIFETIME(0);
 
@@ -663,6 +665,7 @@ CREATE TABLE IF NOT EXISTS day_pairs (
   fs         DateTime64(3)           COMMENT 'first_seen of the pair on insert day mi, any method, any source.',
   fo         Nullable(DateTime64(3)) COMMENT 'first_seen on the first insert day with a local row (src 0), any method; NULL: none.',
   fl         Nullable(DateTime64(3)) COMMENT 'first_seen on insert day ll, of the local live arrivals; NULL: none.',
+  fl_address UInt32                  COMMENT 'The address of that arrival; 0: none.',
   ll         UInt16                  COMMENT 'First insert day with a local live arrival (src 0, method live or live_auth); 0: none.',
   la         UInt16                  COMMENT 'First insert day with a local row served with no AUTH (src 0, method live or req); 0: none.',
   readded    UInt8                   COMMENT '1: the created_at month of the pair was removed from sightings as a whole.'
@@ -680,7 +683,9 @@ CREATE TABLE IF NOT EXISTS day_events (
   fl         Nullable(DateTime64(3)) COMMENT 'First local live arrival among the pairs with ll <= x; NULL: none.',
   fl_relay   UInt32                  COMMENT 'The relay of that first local live arrival; 0: none.',
   pubkey     FixedString(32)         COMMENT 'The author, as in day_pairs.',
-  lr         Array(UInt32)           COMMENT 'The relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival.'
+  lr         Array(UInt32)           COMMENT 'The relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival.',
+  fa         Nullable(DateTime64(3)) COMMENT 'First local live arrival on the first insert day with one, up to x; NULL: none.',
+  fa_address UInt32                  COMMENT 'The address of that arrival; 0: none.'
 ) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS storage_policy = 'derived';
 
 -- The events whose first body row has an insert day of the pass

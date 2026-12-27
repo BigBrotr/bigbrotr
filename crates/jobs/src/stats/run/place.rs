@@ -166,6 +166,51 @@ pub(crate) async fn drop_partitions(
     run(store, &sql, table, "drop_partitions").await
 }
 
+/// The dictionary of `canon_was`.
+pub(in crate::stats) const CANON_WAS: &str = "canon_was";
+
+/// Makes the relay map of the version `version` a dictionary beside the loaded one.
+pub(in crate::stats) async fn canon_was(store: &Store, version: i32) -> Result<(), Error> {
+    let database: String = open(store, "SELECT currentDatabase()", &[], CANON_WAS)?
+        .fetch_one()
+        .await
+        .map_err(failed(CANON_WAS))?;
+    // As `canon` in migrations/clickhouse/0001_record.sql.
+    let create = format!(
+        "CREATE OR REPLACE DICTIONARY {CANON_WAS} (relay UInt64, canonical UInt32) PRIMARY KEY relay \
+         SOURCE(CLICKHOUSE(USER 'canon_loader' QUERY 'SELECT toUInt64(relay), argMax(canonical, version) \
+           FROM `{database}`.relay_canon WHERE version <= {version} GROUP BY relay')) \
+         LAYOUT(HASHED()) LIFETIME(0)"
+    );
+    run(store, &create, CANON_WAS, "create").await
+}
+
+pub(in crate::stats) async fn drop_canon_was(store: &Store) -> Result<(), Error> {
+    let drop = format!("DROP DICTIONARY IF EXISTS {CANON_WAS}");
+    run(store, &drop, CANON_WAS, "drop").await
+}
+
+/// Sets `<table>_next` aside as `<table>_<name>`.
+pub(in crate::stats) async fn aside(store: &Store, next: Next, name: &str) -> Result<(), Error> {
+    let table = next.table;
+    drop_aside(store, table, name).await?;
+    let rename = format!("RENAME TABLE {table}_next TO {table}_{name}");
+    run(store, &rename, table, &format!("set_{name}")).await
+}
+
+/// Drops what `aside` left of `table`.
+pub(in crate::stats) async fn drop_asides(store: &Store, table: &str) -> Result<(), Error> {
+    for name in ["was", "now"] {
+        drop_aside(store, table, name).await?;
+    }
+    Ok(())
+}
+
+async fn drop_aside(store: &Store, table: &str, name: &str) -> Result<(), Error> {
+    let drop = format!("DROP TABLE IF EXISTS {table}_{name} {NO_DROP_LIMIT}");
+    run(store, &drop, table, &format!("drop_{name}")).await
+}
+
 /// Makes the working table `table` new, with no row, before its first fill, and never truncates it: a statement whose
 /// client is gone runs on in the engine, and its late blocks follow the old table, which is dropped
 /// (docs/spec/statistics.md#working-new).

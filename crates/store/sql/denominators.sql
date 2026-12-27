@@ -20,8 +20,10 @@ WITH
   arrayFilter(x -> has({weighed:Array(UInt32)}, x.1), months) AS weights,
   addMonths(arrayMin(x -> x.2, weights), -3) AS weights_from,
   arrayMax(x -> x.2, weights) AS weights_to,
-  -- whether relay_span ends at the cut: while the steps of the next day run it has the events of that day
-  (SELECT count() FROM derived_state FINAL WHERE tbl = 'relay_span' AND done_ins = {T:UInt16}) > 0 AS is_at_cut,
+  -- whether relay_span ends at the cut: relay_day gets the next day before it, so with both at the cut none of its rows is
+  -- of that day
+  (SELECT count() FROM derived_state FINAL
+   WHERE tbl IN ('relay_day', 'relay_span') AND done_ins = {T:UInt16}) = 2 AS is_at_cut,
   -- a build of relay_span after a removal of months does not find their events
   (SELECT count() FROM prune_log WHERE what IN ('months', 'keep', 'provenance')) = 0 AS is_span_whole,
   read AS (SELECT arrayJoin(bitmapToArray(CAST(unhex(x.2) AS AggregateFunction(groupBitmap, UInt32)))) AS r, x.1 AS last

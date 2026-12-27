@@ -144,7 +144,6 @@ async fn a_higher_content_max_is_a_raise() {
 async fn facet_month_marked() {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
-    rig.pg("UPDATE derived SET canon = 0").await;
     let note = Ev::new(1, &hex32(1, 1), T, &hex32(1, 1), D);
     let request = Ev::new(5, &hex32(1, 1), T, &hex32(2, 2), D);
     rig.write(&[note.clone().level("lean"), request.clone().level("meta")])
@@ -375,7 +374,6 @@ async fn rebuild_v010_tables() {
 
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
-    rig.pg("UPDATE derived SET canon = 0").await;
     let low = events.clone().map(|ev| Ev {
         tags: Vec::new(),
         level: "meta",

@@ -21,9 +21,10 @@ use serde_json::json;
 use crate::stats::deletion_log;
 use crate::stats::headline::{self, Mark};
 use crate::stats::level_raise;
-use crate::stats::rebuild::is_pruned;
+use crate::stats::rebuild::{is_pruned, loaded};
 use crate::stats::run::{self, Job, Limits, Session, Slice, pg_failed};
 use crate::{Error, NoRoom};
+use pass::{Source, Wanted};
 use step::{Place, STEPS, Step, census_days};
 
 pub use pass::pass;
@@ -234,16 +235,12 @@ pub(super) async fn days(
             slices = if steps {
                 pass(job, session, days, limits.k).await?
             } else {
-                pass::fill(
-                    job,
-                    session,
-                    &[pass::FAULTS],
-                    &[],
-                    days,
-                    0..=u64::MAX,
-                    limits.k,
-                )
-                .await?
+                let wanted = Wanted {
+                    tables: &[pass::FAULTS],
+                    kinds: &[],
+                    source: Source::RECORD,
+                };
+                pass::fill(job, session, wanted, days, 0..=u64::MAX, limits.k).await?
             };
             if checks {
                 let found = pass::faults(job, days, &slices).await?;
@@ -395,8 +392,9 @@ struct Tables {
 
 impl Tables {
     /// Reads the checkpoints. The run leaves out a table in state `rebuilding` until its rebuild ends, a `failed` `sum`
-    /// table, which can hold its next day already: its rebuild is queued, and a table of lists of which a prune took
-    /// some, whose rebuild is due. `closed` is the last closed insert day, and `census` the last day that has ended for
+    /// table, which can hold its next day already: its rebuild is queued, a table of lists of which a prune took
+    /// some, whose rebuild is due, and one that counts by another relay map than the loaded one, until it counts by that
+    /// one (docs/spec/statistics.md#moved). `closed` is the last closed insert day, and `census` the last day that has ended for
     /// the census, which needs no insert day.
     async fn read(
         job: Job<'_>,
@@ -405,6 +403,7 @@ impl Tables {
         census: Option<Day>,
     ) -> Result<Tables, Error> {
         let mut tables = BTreeMap::new();
+        let canon = loaded(job).await?;
         for step in STEPS {
             let Some(row) = derived::get(&session.pg, step.table).await? else {
                 continue;
@@ -425,7 +424,10 @@ impl Tables {
             let at = At {
                 done: row.done_ins,
                 last,
-                runs: !rebuild && row.state != State::Rebuilding && !is_pruned,
+                runs: !rebuild
+                    && row.state != State::Rebuilding
+                    && !is_pruned
+                    && !(step.relays && row.canon != canon),
             };
             tables.insert(step.table, at);
         }

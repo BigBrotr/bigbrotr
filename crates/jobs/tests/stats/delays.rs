@@ -197,11 +197,11 @@ async fn rebuilt(rig: &Rig, tables: &[&str], last: i32) {
 }
 
 // Property: each new event with a live arrival is in the bucket of its first one, in whole seconds, and an arrival of
-// 1 h or more has its class: `sync` with 20 or more of one canonical relay in one UTC minute and one insert day, also
-// when they are of two months, and not with 19; `backdated` when a history session of another relay covered its second
-// for its kind and ended before the insert day; else `unclassified`: after a session that ended at the first instant of
-// that day, of the relay itself by its other address, open, live, that skipped the kind, that was saturated in the
-// second, or outside its window, and for a kind whose absence no session proves. An arrival before `created_at` is -1,
+// 1 h or more has its class: `sync` with 20 or more of one address in one UTC minute and one insert day, also when they
+// are of two months, and not with 19 or by two addresses of a relay; `backdated` when a history session of another address,
+// also one of the same relay, covered its second for its kind and ended before the insert day; else `unclassified`: after
+// a session that ended at the first instant of that day, of the address itself, open, live, that skipped the kind, that
+// was saturated in the second, or outside its window, and for a kind whose absence no session proves. An arrival before `created_at` is -1,
 // also for the last second that a relay can send. A gift wrap, an event with no live row and one stored before are in no
 // row. A second run of the days, when the table of the coverage holds them already, and a rebuild write the same rows.
 // Source of truth: the rows by hand, one kind per case, and the direct query.
@@ -392,7 +392,7 @@ async fn delay_first_late_classes() {
         "4 202611 22 unclassified",
         "1010 202611 22 backdated",
         "1011 202611 22 unclassified",
-        "1012 202605 25 unclassified",
+        "1012 202605 25 backdated",
         "1013 202605 25 unclassified",
         "1014 202605 25 backdated",
         "1015 202605 25 unclassified",
@@ -422,7 +422,7 @@ async fn delay_first_late_classes() {
         many("1002 202605 25 unclassified", 20),
         many("1002 202612 4 no", 5),
         many("1003 202605 25 sync", 21),
-        many("1004 202605 25 sync", 20),
+        many("1004 202605 25 unclassified", 20),
         many("1005 202605 25 unclassified", 20),
         many("1019 202605 25 backdated", 2),
         many("1019 202605 25 unclassified", 2),

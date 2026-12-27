@@ -397,7 +397,7 @@ async fn failed_slice_leaves_no_row() {
     assert_eq!(first.code, 241);
     assert!(first.rows > 0, "no block before the failure");
     let of = |what: &str| format!("blocks[.]{what}_slice");
-    for (what, n) in [("create", 2), ("empty", 1), ("add", 2)] {
+    for (what, n) in [("create", 2), ("empty", 2), ("add", 3)] {
         assert_eq!(sent(&rig, &of(what), n).await.len(), n, "{what}");
     }
 

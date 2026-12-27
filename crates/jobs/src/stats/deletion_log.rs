@@ -97,7 +97,7 @@ async fn count(job: Job<'_>, session: &Session, mut row: Derived) -> Result<(), 
     ];
     run::statement(job, session, sql::load(TABLE)?, &params, TABLE).await?;
     // The row names no relay, but an answer gives the oldest map version of its tables.
-    row.canon = loaded(session).await?;
+    row.canon = loaded(job).await?;
     row.updated = SystemTime::now();
     session.checkpoint(job, &row).await
 }
