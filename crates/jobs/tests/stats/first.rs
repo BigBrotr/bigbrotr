@@ -1,8 +1,11 @@
 //! `relay_first`, the relays from which events first arrive live, and `restricted_served`, the events of restricted kinds
 //! that a relay gave with no AUTH.
 
+use bigbrotr_jobs::stats::day;
+
 use crate::delays::{C, Rows, list, rig, runs_again};
-use crate::rig::{A, B, D, DAY, T};
+use crate::rig::{A, B, D, DAY, ONE, T, after};
+use crate::run::{apart, limited, memory, sent, slice};
 
 /// Noon of the insert day `D`, in milliseconds.
 const X: u64 = (T + DAY / 2) * 1_000;
@@ -107,6 +110,46 @@ async fn relay_first_live_only() {
     assert_eq!(rig.read(FIRST).await, expected);
     assert_eq!(rig.read(FIRST_DIRECT).await, expected);
     runs_again(&rig, "relay_first", FIRST, D + 1, 5).await;
+}
+
+// Property: a day of 30,000 authors with a list each, whose lists do not fit one statement, gives the rows of a run with no
+// limit: the whole slice fails with code 241, and the statements that end well name parts that do not overlap. Source of
+// truth: the run with no limit, the direct query, and `system.query_log`.
+#[tokio::test]
+async fn relay_first_over_the_limit_is_cut() {
+    let rig = rig(&FIRST_STEPS, D).await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+         SELECT if(l, 10002, 1), SHA256(toString(number)), {T} - 40 * (number % 9000) - 9 * l, \
+                SHA256(concat(toString(l), 'of', toString(number))), \
+                if(l, [['r', ['{A}', '{B}', '{C}'][number % 3 + 1]]], []), 1, 'full', {D} \
+         FROM numbers(30000) ARRAY JOIN [false, true] AS l"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, arrayJoin(if(id < unhex('80'), [1, 5], [1])) AS relay, 'live', 0, \
+                fromUnixTimestamp64Milli(toInt64({X} + cityHash64(id, relay) % 40000000)), {D}, kind FROM events"
+    ))
+    .await;
+    rig.run(D).await;
+    let whole = rig.read(FIRST).await;
+    assert_eq!(rig.read(FIRST_DIRECT).await, whole);
+    assert_eq!(sent(&rig, "relay_first", 1).await.len(), 1);
+
+    // Measured: the whole slice fits at 40 MB and not at 30, and the statement takes about 14 MB whatever it reads.
+    rig.checkpoint("relay_first", D - 1, "ok").await;
+    let store = limited(&rig, &memory(25_000_000)).await;
+    let report = day::run(rig.job_on(&store), after(D), ONE).await;
+    let failed = report.unwrap().unwrap().failed;
+    assert!(failed.is_empty(), "{failed:?}");
+    assert_eq!(rig.read(FIRST).await, whole);
+    let sent = sent(&rig, "relay_first", 4).await;
+    assert_eq!(sent[1].code, 241);
+    let done = sent[1..].iter().filter(|s| s.code == 0);
+    let parts: Vec<_> = done.map(|s| slice(&s.query)).collect();
+    assert!(parts.len() > 1);
+    apart(&parts);
 }
 
 const SERVED: &str =
