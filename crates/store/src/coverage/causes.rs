@@ -8,7 +8,8 @@ use bigbrotr_core::{EventId, Kind, RelayId};
 use super::versions::AUTHORS;
 use crate::{Error, Store, ch_error};
 
-/// How many of the ids that the first parameter names, with the seconds of the second one, have no cause of their own.
+/// How many of some ids have no cause of their own on the relay with the URLs of the first parameter: the ids of the third
+/// one, with the seconds of the second one.
 /// `{of}` picks their authors by the key of `events`. `deletion` has the requests up to its last day, and the newer ones
 /// come from the insert days after it, so one that came a minute ago counts. One to vanish that `deletion` does not have
 /// yet counts for every relay: its scope needs the URL rules, and the next audit reads it there.
@@ -16,9 +17,7 @@ fn sql(of: &str) -> String {
     format!(
         "WITH
            (SELECT max(if(state = 'ok', done_ins, 0)) FROM derived_state FINAL WHERE tbl = 'deletion') AS done,
-           (SELECT groupArray(url) FROM relays
-            WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id)
-                = dictGetOrDefault('canon', 'canonical', toUInt64(?), toUInt32(?))) AS urls,
+           ? AS urls,
            (SELECT groupArray((k, author, at, event, expires, coordinate)) FROM (
               SELECT kind AS k, pubkey AS author, created_at AS at, id AS event,
                      argMax(toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', tags)[2]), ver) AS expires,
@@ -67,6 +66,7 @@ impl Store {
         enough: usize,
     ) -> Result<usize, Error> {
         let at = "read the causes of the removals of a relay";
+        let urls = Vec::from_iter(self.addresses(relay).await?.urls);
         let mut found = 0;
         // As many as the authors that a statement names, so each read is by the key.
         for ids in ids.chunks(AUTHORS) {
@@ -81,8 +81,7 @@ impl Store {
             let count: u64 = self
                 .clickhouse()
                 .query(&sql(&of))
-                .bind(relay.0)
-                .bind(relay.0)
+                .bind(&urls)
                 .bind(Vec::from_iter(seconds))
                 .bind(&hex)
                 .bind(at_ms)

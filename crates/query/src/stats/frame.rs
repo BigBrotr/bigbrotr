@@ -358,12 +358,11 @@ impl<const N: usize> Frame<N> {
     /// Why a part from `table`, which keeps only its last state, is not in the answer; `None` when it is: at the newest
     /// cut, unless the table is a day ahead of the others.
     pub(super) fn left_out(&self, table: &str) -> Option<MissingWord> {
-        match self.done(table) {
-            _ if self.holds_nothing => Some(MissingWord::NotCollected),
-            None => Some(MissingWord::NotYet),
-            Some(day) if day <= self.day && self.day == self.newest => None,
-            Some(_) => Some(MissingWord::NotKeptPerInsertDay),
-        }
+        self.not_yet(table).or_else(|| {
+            let is_newest = self.day == self.newest;
+            let ahead = self.done(table).is_some_and(|day| day > self.day);
+            (ahead || !is_newest).then_some(MissingWord::NotKeptPerInsertDay)
+        })
     }
 
     /// `items`, or `None` with its word in `missing` when the empty list would read as "none exist" and that is not

@@ -63,9 +63,9 @@ struct TargetRow {
 }
 
 /// The addresses that the relay map counts as one relay, and their URLs.
-struct Addresses {
+pub(super) struct Addresses {
     ids: Vec<u32>,
-    urls: HashSet<String>,
+    pub(super) urls: HashSet<String>,
 }
 
 /// The events that the requests of the first parameter name and that the relay held at their first sighting there.
@@ -228,7 +228,7 @@ impl Store {
 
     /// The addresses of the relay that the loaded relay map counts `relay` as (docs/spec/data.md#canonical). The map is
     /// read as a table: the user `collect` has no `dictGet`.
-    async fn addresses(&self, relay: RelayId) -> Result<Addresses, Error> {
+    pub(super) async fn addresses(&self, relay: RelayId) -> Result<Addresses, Error> {
         let rows: Vec<(u32, String)> = self
             .clickhouse()
             .query(

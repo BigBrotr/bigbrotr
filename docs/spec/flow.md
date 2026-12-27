@@ -318,7 +318,7 @@ The hold ends when the total is below 3/4 of the quota (start value). `status hi
 | the local set of a NIP-77 session, from before its read until its last reconciliation ends, also while its socket dials again | 40 B an id: the client of each piece reads the set in place |
 | the wanted ids of a NIP-77 session, each while it is open or failed | 500 B an id (start value, from the live bytes of a heap profile, #2270). The session takes its first 500 ids (250 kB) at its start and keeps their bytes to its end, so each one can want some |
 | a held `neg` sighting, until the spot checks pass | 48 B an id |
-| the have ids of an audit, until its final row | 40 B an id, and as much again while what they prove is read; then 40 B for each id that is gone |
+| the have ids of an audit, until its final row | 40 B an id, and as much again while what they prove is read; then 64 B for each `gone` row, until the record has it |
 | the copies of a walk since its last spot check: `created_at` and a hash of the id | 16 B a copy, 0.8 MB taken at its start (the 50,000 events between two checks) |
 | the `samples` rows of the spot checks of a session, until its final row | 64 B a row; for a NIP-77 session at most 20 and 40 for each month of its window, and 5,000 more when its need sample failed; for each check of a walk at most 40 for each month of its stretch |
 

@@ -85,6 +85,9 @@ async fn relay_page_blocks() {
     let alone = &doc["collection"]["seen_on_no_other"];
     let month = alone["month"].as_str().unwrap();
     let alone_share = percent(alone["share"].as_f64().unwrap());
+    let removals = &doc["collection"]["removals"];
+    let gone = percent(removals["unexplained_share"].as_f64().unwrap());
+    let audited = thousands(removals["audited"].as_u64().unwrap());
     for fact in [
         format!("Reachable, 30 d: {share} of {hours} h"),
         format!("Answered, 7 d: {} of {judged} round", o["ok"]),
@@ -93,7 +96,7 @@ async fn relay_page_blocks() {
         "Measured from AS 24940, area u0, IPv4 and IPv6 (About)".to_owned(),
         "Reads: open, as the last check saw".to_owned(),
         "Writes: not tested".to_owned(),
-        format!("Gone with no cause, {month}: not audited"),
+        format!("Gone with no cause, {month}: {gone} of {audited} ids"),
         format!("Events seen, 30 d: {events}"),
         format!("On no other relay, {month}: {alone_share}"),
         "History covered: ".to_owned(),

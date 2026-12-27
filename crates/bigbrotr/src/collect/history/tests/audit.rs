@@ -9,6 +9,7 @@ use bigbrotr_core::{Access, Kind};
 use bigbrotr_replay::fixtures;
 use bigbrotr_store::dedupe::known::known_ids;
 
+use super::neg::canon_loader;
 use super::samples::fronted;
 use super::spot::{elsewhere, hidden_at, of_kinds, shown_at};
 use super::*;
@@ -330,6 +331,7 @@ async fn horizon_hole_return() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn horizon_of_a_kind() {
     let db = TempDb::new().await;
+    canon_loader(&db).await;
     let t = DEC_1 + 3 * DAY_S;
     let list = fixtures::signed(
         &fixtures::keys()[0],
@@ -923,6 +925,7 @@ async fn a_pruned_author_stays_removed() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_horizon_of_a_kind_goes_on() {
     let db = TempDb::new().await;
+    canon_loader(&db).await;
     let t = DEC_1 + 3 * DAY_S;
     let holds: Vec<Event> = (0..12).map(|i| shown_at(DEC_1 + 600 * i)).collect();
     let first = of_kinds(&[16; 12], t);
@@ -954,6 +957,7 @@ async fn a_horizon_of_a_kind_goes_on() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn what_expired_is_no_horizon() {
     let db = TempDb::new().await;
+    canon_loader(&db).await;
     let t = DEC_1 + 3 * DAY_S;
     let holds: Vec<Event> = (0..12).map(|i| shown_at(DEC_1 + 600 * i)).collect();
     let key = &fixtures::keys()[0];

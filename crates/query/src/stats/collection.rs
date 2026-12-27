@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::doc::{
-    ArrivedFirst, Collection, DayEvents, DeclaredBy, DmWithoutAuth, GoneByCause, History, KindKept,
-    MissingWord, RelayKeeps, Removals, SeenOnNoOther, share,
+    ArrivedFirst, Collection, DayEvents, DeclaredBy, DmWithoutAuth, History, KindKept, MissingWord,
+    RelayKeeps, SeenOnNoOther, share,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_store::chain::{Clock, Wall};
@@ -117,7 +117,13 @@ pub(crate) async fn collections(
             )
         }
     };
-    let removals = removals(r, relay, closed.day("relay_removal_month"), &mut all.other).await?;
+    let removals = match closed.day("relay_removal_month") {
+        None => Err(MissingWord::NotYet),
+        Some(day) => {
+            let month = last_month(day);
+            Ok(removed(r, relay, (month, month), (day, "")).await?)
+        }
+    };
     match &days {
         Ok(_) => {
             all.other.events_30d = Some(0);
@@ -262,24 +268,6 @@ async fn without_auth(
         )
     };
     Ok(Ok(rows.into_iter().map(of).collect()))
-}
-
-/// The events that each relay stopped serving in the last complete month at the insert day `day`, by the rule of
-/// `bb.relay_removal_month`; `other` gets the empty month of a relay that no audit compared.
-async fn removals(
-    r: Reads<'_>,
-    relay: Option<u32>,
-    day: Option<u16>,
-    other: &mut Collection,
-) -> Result<Part<Removals>, ReadError> {
-    let Some(day) = day else {
-        return Ok(Err(MissingWord::NotYet));
-    };
-    let month = last_month(day);
-    let none = Removals::new(month_name(month), &GoneByCause::default(), 0, 0);
-    other.removals = Some(none);
-    let found = removed(r, relay, (month, month), (day, "")).await?;
-    Ok(Ok(found.into_iter().collect()))
 }
 
 /// The live events of the last complete month on `relay`, and those that came from it first; no value for a relay that

@@ -60,9 +60,9 @@ async fn the_views_say_the_rows() {
     // The ends of each horizon and the seconds beside them, for each kind at an end of a run, on each relay and on one
     // with no horizon.
     let points = format!(
-        "SELECT r, k, ca FROM (SELECT DISTINCT arrayJoin([t_from, t_min - 1, t_min]) AS ca FROM retention) \
-         CROSS JOIN (SELECT arrayJoin([1, 2, 4, 5, 9]) AS r) \
-         CROSS JOIN (SELECT toUInt16(arrayJoin([0, 1, 2, 3, 4, 5, 7, 8, 65534, 65535])) AS k) \
+        "SELECT r, k, ca FROM (SELECT DISTINCT arrayJoin([t_from, toUInt64(t_min - 1), t_min]) AS ca FROM retention) AS c \
+         CROSS JOIN (SELECT arrayJoin([1, 2, 4, 5, 9]) AS r) AS relays \
+         CROSS JOIN (SELECT toUInt16(arrayJoin([0, 1, 2, 3, 4, 5, 7, 8, 65534, 65535])) AS k) AS kinds \
          WHERE ca BETWEEN {a} AND {b}",
         a = START + 2 * DAY,
         b = START + 12 * DAY

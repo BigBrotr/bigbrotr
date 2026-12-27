@@ -2833,6 +2833,100 @@ async fn deletion_targets_not_lost_before() {
     assert_eq!(got.into_iter().collect::<BTreeSet<_>>(), expected);
 }
 
+// Property: `unexplained` counts the ids that no rule of the NIPs lets the relay drop: not one that a request of its own
+// author names by its id or, up to the time of the request, by its coordinate, nor one of an author that vanished from an
+// address of the relay, nor one whose expiration has passed; a request of another author, one to vanish from another
+// relay and an expiration to come are no cause. A request to vanish never counts, and neither does an id with no body. The
+// requests come from `deletion` up to its last day and from `events` after it: there one to vanish counts for every
+// relay. Source of truth: the lists by hand, from docs/spec/statistics.md#removal-causes.
+#[tokio::test]
+async fn unexplained_removals() {
+    let db = TempDb::new().await;
+    write_relays(&db).await;
+    let mut record = Record::default();
+    let expires = |ms: i64| vec![tag("expiration", &(ms / 1_000).to_string())];
+    let d = || vec![tag("d", "x")];
+    for (n, author, kind, at, tags) in [
+        (1, ANN, 1, WROTE, vec![]),
+        (2, ANN, 1, WROTE, vec![]),
+        (3, ANN, 1, WROTE, vec![]),
+        (4, ANN, 1, WROTE, expires(TO)),
+        (5, ANN, 1, WROTE, expires(TO + 1_000)),
+        (6, BOB, 30_023, WROTE, d()),
+        (7, BOB, 30_023, ASKS + 1, d()),
+        (8, CAT, 1, WROTE, vec![]),
+        (9, DAN, 1, WROTE, vec![]),
+        (10, EVE, 1, WROTE, vec![]),
+        (11, ANN, 5, WROTE, vec![e(77)]),
+        (
+            12,
+            FAY,
+            62,
+            WROTE,
+            vec![tag("relay", "wss://other.example")],
+        ),
+        (20, ANN, 5, ASKS, vec![e(2), e(11)]),
+        (21, BOB, 5, ASKS, vec![e(3), a(30_023, BOB, "x")]),
+        (
+            22,
+            CAT,
+            62,
+            ASKS,
+            vec![tag("relay", "wss://alias.example/path")],
+        ),
+        (23, DAN, 62, ASKS, vec![tag("relay", "wss://other.example")]),
+        (24, EVE, 62, ASKS, vec![tag("relay", "ALL_RELAYS")]),
+    ] {
+        record.event(n, author, kind, at, tags);
+    }
+    record.write(&db).await;
+    let mut ids: Vec<(u64, EventId)> = (record.events.iter().take(12))
+        .map(|e| (e.created_at, EventId(e.id)))
+        .collect();
+    ids.push((WROTE, EventId(event_id(13))));
+    let collect = db.store_as("collect").await;
+    let counted = async || {
+        let mut found = Vec::new();
+        for (id, n) in ids.iter().zip(1..) {
+            let one = std::slice::from_ref(id);
+            let is = collect.unexplained(RelayId(ASKED), one, TO, 10).await;
+            if is.unwrap() == 1 {
+                found.push(n);
+            }
+        }
+        let all = collect.unexplained(RelayId(ASKED), &ids, TO, usize::MAX);
+        assert_eq!(all.await.unwrap(), found.len());
+        found
+    };
+    assert_eq!(counted().await, [1, 3, 5, 7, 11], "from `events`");
+
+    let of = |key: [u8; 32]| format!("unhex('{}')", hex::encode(key));
+    let (id2, id3, id11) = (of(event_id(2)), of(event_id(3)), of(event_id(11)));
+    for sql in [
+        format!(
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES \
+             ('e', {id2}, {ann}, '', {ASKS}), ('e', {id11}, {ann}, '', {ASKS}), ('e', {id3}, {bob}, '', {ASKS}), \
+             ('a', '30023:{b}:x', {bob}, '', {ASKS}), \
+             ('v', {cat}, {cat}, 'wss://alias.example/path wss://z.example', {ASKS}), \
+             ('v', {dan}, {dan}, 'wss://other.example', {ASKS}), ('v', {eve}, {eve}, '', {ASKS})",
+            ann = of(ANN),
+            bob = of(BOB),
+            b = hex::encode(BOB),
+            cat = of(CAT),
+            dan = of(DAN),
+            eve = of(EVE)
+        ),
+        "INSERT INTO derived_state (tbl, done_ins, state, updated) VALUES ('deletion', 20700, 'ok', now64(3))"
+            .to_owned(),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+    let want = [1, 3, 5, 7, 9, 11];
+    assert_eq!(counted().await, want, "from `deletion`");
+    let enough = collect.unexplained(RelayId(ASKED), &[], TO, 10).await;
+    assert_eq!(enough.unwrap(), 0);
+}
+
 // Property: a request counts in the span that holds its first sighting on the relay by any method, `(from, to]`: one
 // first seen at `from` is not in it, one first seen at `to` is, and a later sighting in the span of a request that the
 // relay gave before it, on an earlier insert day too, does not count; so of spans one after the other each request is in
