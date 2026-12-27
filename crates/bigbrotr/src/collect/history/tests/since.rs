@@ -29,8 +29,9 @@ async fn rows(db: &TempDb) -> Vec<(u32, u64, u64, u64, bool, String)> {
 // list that a person wrote two years ago come from each relay: paged, NIP-77, and one that refuses each filter with no
 // kinds. The profile is that of the author document. A note of two years ago is asked of no relay and is not in the
 // record. Below `since` each request names these three kinds alone, and each such row says so and covers every second once:
-// a second run of the role asks nothing again. A policy that skips the three kinds asks nothing there. Source of truth:
-// the events that this test signs, the request logs of the replay relays, `sessions FINAL` and `sightings` by SQL.
+// a second run of the role asks nothing again. A policy that skips the three kinds asks nothing there, and with
+// `since = "none"` no history request leaves. Source of truth: the events that this test signs, the request logs of the
+// replay relays, `sessions FINAL` and `sightings` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn present_state_goes_to_the_bottom() {
     let db = TempDb::new().await;
@@ -168,4 +169,12 @@ async fn present_state_goes_to_the_bottom() {
     steps_on(&mut role, 8).await;
     role.stop().await;
     assert_eq!(below(2), Vec::<Vec<u16>>::new());
+
+    let asked = net.counters(2).reqs.len();
+    let mut role = Role::start_with(&db, skips, NO_HISTORY, wiring()).await;
+    steps_on(&mut role, 8).await;
+    role.stop().await;
+    let reqs = net.counters(2).reqs.split_off(asked);
+    let of_history = reqs.iter().flat_map(|q| &q.filters);
+    assert_eq!(of_history.filter(|f| f.until.is_some()).count(), 0);
 }

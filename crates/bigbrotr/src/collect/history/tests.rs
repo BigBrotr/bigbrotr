@@ -278,6 +278,9 @@ fn acting(
     }
 }
 
+/// `since = "none"`.
+const NO_HISTORY: u64 = u64::MAX;
+
 /// Room for every list that a test does not bound.
 const ROOM: u64 = 1 << 30;
 
@@ -930,7 +933,7 @@ impl Role {
                         .collect(),
                 ),
                 sockets: wiring.sockets,
-                since: Some(since),
+                since: (since != NO_HISTORY).then_some(since),
                 keep: wiring.keep,
                 present: wiring.present,
                 logged: no_file(),

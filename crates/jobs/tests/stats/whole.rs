@@ -71,10 +71,10 @@ async fn equals_a_rebuild(rig: &Rig, day: i32) {
 
 // Property: a day reads the lists of the authors with a new version alone, and after each day the two tables equal a
 // rebuild from every version: with versions in a random order, late ones between two older ones, two of one second, a
-// date in the future, lists at `meta`, and an author whose every version is new. A prune of a month takes the versions
-// of it out of `list_span` by the rebuild that it queues; `write_relay_span` keeps them and needs none; and the days after
-// it go on right. Source of truth: the rebuild, whose rows `graph::follow_span_equals_direct` and
-// `authors::relay_list_equals_direct` compare with the record.
+// date in the future, lists at `meta`, and an author whose every version is new. A prune of a month leaves of it the newest
+// list of an author alone; the rebuild that it queues takes the others out of `list_span`; `write_relay_span` keeps them and
+// needs none; and the days after it go on right. Source of truth: the rebuild, whose rows
+// `graph::follow_span_equals_direct` and `authors::relay_list_equals_direct` compare with the record.
 #[tokio::test]
 async fn changed_authors_equals_rebuild() {
     let rig = Rig::new().await;
@@ -93,7 +93,7 @@ async fn changed_authors_equals_rebuild() {
 
     let before = [rows(&rig, LISTS[0]).await, rows(&rig, LISTS[1]).await];
     prune_before(&rig, "2026-11").await;
-    let left = "SELECT count() FROM events WHERE kind = 10002 AND created_at < 1793491200";
+    let left = "SELECT count() - uniqExact(pubkey) FROM events WHERE kind = 10002 AND created_at < 1793491200";
     assert_eq!(rig.read(left).await, ["0"]);
     let gone =
         "SELECT countIf(t_from < 1793491200) > 0 FROM write_relay_span FINAL WHERE url != ''";
