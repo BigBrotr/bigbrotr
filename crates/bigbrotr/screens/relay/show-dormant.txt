@@ -13,7 +13,7 @@ live        not collected
 received    544,918 in the sessions that ended in the last 24 h · 0 announced
             1,733,207 in all that ended · 9,104,331 announced · 0 rejected
             1 session is open, not counted yet
-history     back to 2021-01, but for 3 d · still asking
+history     back to 2021-01, but for 3 d
             last history session ok
 checks      14:05 UTC · open 187 ms ok · v4
             dns 18 · tcp 61 · tls 72 · upgrade 54

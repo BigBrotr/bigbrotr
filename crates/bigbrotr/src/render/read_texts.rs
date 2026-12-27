@@ -189,8 +189,13 @@ fn reach(state: &str, t_from: u64) -> Value {
 fn by_relay() -> CoverageDoc {
     changed("coverage", |doc| {
         let window = |from: u64, to: u64, status: &str| json!({ "t_from": from, "t_to": to, "status": status });
-        let of = |relay: &str, method: &str, share: Value, refused: u64, windows: Value| {
-            json!({ "relay": relay, "history": reach("asking", 1_688_169_600), "covered_of_asked": share,
+        let of = |relay: &str,
+                  method: &str,
+                  history: Value,
+                  share: Value,
+                  refused: u64,
+                  windows: Value| {
+            json!({ "relay": relay, "history": history, "covered_of_asked": share,
                     "windows": windows, "refused": refused,
                     "methods": [{ "method": method, "covered_of_asked": share, "windows": windows, "refused": refused }] })
         };
@@ -199,9 +204,21 @@ fn by_relay() -> CoverageDoc {
             window(1_688_169_600, 1_704_067_200, "interrupted"),
         ]);
         let long = format!("wss://{}.example", "a".repeat(200));
+        let mut nothing = reach("refused_auth", 0);
+        for key in ["t_from", "uncovered_s", "oldest_event"] {
+            nothing[key] = Value::Null;
+        }
+        let asking = reach("asking", 1_688_169_600);
         doc["items"] = json!([
-            of("wss://relay.nostr.bg", "req", 0.846_581.into(), 0, windows),
-            of(&long, "neg", Value::Null, 3, json!([])),
+            of(
+                "wss://relay.nostr.bg",
+                "req",
+                asking,
+                0.846_581.into(),
+                0,
+                windows
+            ),
+            of(&long, "neg", nothing, Value::Null, 3, json!([])),
         ]);
     })
 }

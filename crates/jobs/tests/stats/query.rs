@@ -180,8 +180,8 @@ pub(crate) async fn query(rig: &Rig) -> Query {
 // Property: with three insert days closed and the job of November run, the `collection` of each collected relay equals
 // the record: the events of the 30 days and of each of them, a pair once whatever the addresses and the days that saw
 // it; those of November on no other relay, by what their author declared, with their share and the denominators of the
-// month; and the history of its sessions, of every address: the oldest hour that one wrote, the part of the hours from
-// `since` to now that at least one wrote, and the status of the last one. A relay with no session has no history, one
+// month; and the history of its sessions, of every address: the oldest hour that one wrote, the hours from there to the last
+// one that neither one of them nor live has, and the status of the last one. A relay with no session has no history, one
 // with no event has 0 and no share, and the pseudo relay of an import is no relay. The list says the same. An alias has
 // no collection. Source of truth: direct queries over `events` and `sightings`, the hours of the sessions as the test
 // wrote them, the denominators by hand, and the wall clock before and after the answer.
@@ -274,10 +274,13 @@ async fn relay_collection() {
         assert_eq!(got.history.is_some(), !of.is_empty(), "{url}");
         for history in [got.history, of_list.history].into_iter().flatten() {
             let written = |w: &&Walk| (w.written.0..w.written.1).step_by(3_600);
-            let hours: BTreeSet<u64> = of.iter().flat_map(written).collect();
+            let mut hours: BTreeSet<u64> = of.iter().flat_map(written).collect();
             assert_eq!(history.reach.t_from, hours.first().copied(), "{url}");
+            // the one session of live that `sessions` writes
+            hours.extend((relay == 2).then_some(T));
             let ends = hours.first().zip(hours.last());
-            let missed = ends.map(|(first, last)| (last - first) / 3_600 + 1 - hours.len() as u64);
+            let read = u64::try_from(hours.len()).unwrap();
+            let missed = ends.map(|(first, last)| (last - first) / 3_600 + 1 - read);
             assert_eq!(
                 history.reach.uncovered_s,
                 missed.map(|n| n * 3_600),

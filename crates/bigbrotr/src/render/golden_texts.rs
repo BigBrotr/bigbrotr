@@ -394,6 +394,9 @@ fn limited_relay() -> RelayShown {
         "interval_s": 27_000, "base_interval_s": 1800, "stretched": true, "host": "relay.example.com",
         "host_active_relays": 40, "host_ceiling_per_h": 10
     });
+    let history = &mut relay["collection"]["history"];
+    history["state"] = "done".into();
+    (history["t_from"], history["uncovered_s"]) = (0.into(), 0.into());
     let mut doc = shown(serde_json::from_value(relay).unwrap());
     let now = doc.now.as_mut().unwrap();
     // It has no live subscription.

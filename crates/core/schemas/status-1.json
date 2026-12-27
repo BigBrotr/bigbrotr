@@ -599,14 +599,21 @@
         },
         "history": {
           "title": "History",
-          "description": "The relays whose history is not done.",
+          "description": "The relays that history asks.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "history_begun": {
+          "title": "History begun",
+          "description": "Those of `history` that are not done and had a session of history.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "history_done": {
           "title": "History done",
-          "description": "The relays whose history is done.",
+          "description": "Those of `history` with no time left to ask.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -651,7 +658,8 @@
         "paused",
         "refusing",
         "history",
-        "history_done"
+        "history_done",
+        "history_begun"
       ]
     },
     "CollectStatus": {

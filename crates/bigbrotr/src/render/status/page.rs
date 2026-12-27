@@ -198,6 +198,7 @@ fn each_number_is_a_field() {
             let age_ms = role["heartbeat_age_s"].as_i64().unwrap() * 1000;
             fields.push(super::super::form::second(doc.as_of_ms - age_ms));
         }
+        // the line of the past says how many of all are done, and at the end how many are not asked
         let relays = &json["roles"]["collect"]["relays"];
         let states = [
             "live",
@@ -209,7 +210,9 @@ fn each_number_is_a_field() {
             "refusing",
         ];
         let collected: u64 = states.iter().filter_map(|s| relays[s].as_u64()).sum();
+        let not_asked = collected.saturating_sub(relays["history"].as_u64().unwrap_or(0));
         forms(&collected.into(), &mut fields);
+        forms(&not_asked.into(), &mut fields);
         // the line of the source has the time of the document, to the minute
         fields.push(super::super::form::second(doc.as_of_ms)[..16].to_owned());
         let page = page(&doc, true);

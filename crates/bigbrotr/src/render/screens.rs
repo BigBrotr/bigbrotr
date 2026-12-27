@@ -1058,7 +1058,13 @@ const SILENT: &[(&str, &str, &str)] = &[
         "`status` and `status history` print it",
         "/collect/history/bytes_per_s_1h /collect/history/days_left /collect/history/end /collect/history/reached \
          /collect/history/received_bytes /collect/history/received_events /collect/history/waits \
-         /collect/relays/history /collect/relays/history_done",
+         /collect/relays/history /collect/relays/history_done \
+         /collect/relays/history_begun",
+    ),
+    (
+        "bigbrotr.coverage/1",
+        "the words have the day of a collect that is stopped",
+        "/items/*/history/state_ms",
     ),
     (
         "bigbrotr.status.collect/1",
@@ -1109,7 +1115,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.relays/1",
         "`status` prints it",
-        "/relays/history /relays/history_done",
+        "/relays/history /relays/history_done /relays/history_begun",
     ),
     (
         "bigbrotr.status/1",

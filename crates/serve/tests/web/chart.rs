@@ -2190,7 +2190,10 @@ fn bands_table_twin() {
     };
     assert_eq!((years("g"), years("use")), (1, drawings.len() - 1));
     let text = words(&found);
-    assert!(text.contains("41.4\u{a0}% covered") && text.contains("0\u{a0}% covered"));
+    assert!(
+        text.contains("41.4\u{a0}% of the asked time covered")
+            && text.contains("0\u{a0}% of the asked time covered")
+    );
     assert_eq!(
         key(&found),
         pairs_of(&[

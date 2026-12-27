@@ -123,7 +123,13 @@ async fn a_history_that_goes_on_is_complete_nowhere() {
 
     let back = format!("back to {}", month(from));
     said(&db, "asking", 0).await;
-    let complete = ["all of it", "all that is asked", "100.0 %", "100 %"];
+    let complete = [
+        "all of it",
+        "all that is asked",
+        "100.0 %",
+        "100 %",
+        "100.0%",
+    ];
     check("asking", &back, &complete);
     for (surface, text) in texts(&surfaces) {
         assert!(text.contains("still asking"), "{surface}: {text}");

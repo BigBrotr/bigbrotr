@@ -726,9 +726,9 @@ fn method(complete_to: Option<&str>, from: Option<u64>) -> Vec<Html> {
     );
     if let Some(from) = from {
         lines.push(format!(
-            "Each band runs from {}, and a thin line marks each new year. Covered: the share of the time asked for so \
-             far with an ok session; 100 % says that no asked part is missing, not that all of the past is asked. All of \
-             it is all that the relay gave: a relay can drop old events and not say so.",
+            "Each band runs from {}, and a thin line marks each new year. A share is of the time asked for so far: \
+             with none, no asked part is missing, which does not say that all of the past is asked. All of it is all that \
+             the relay gave: a relay can drop old events and not say so.",
             created_day(from)
         ));
     }
