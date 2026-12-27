@@ -121,6 +121,7 @@ fn shared(ids: Arc<dyn Ids>, net: &NetMetrics, map: &admit::SharedMap) -> Shared
                 Arc::new(KindPolicy::all(Level::Full)),
             ),
             None,
+            None,
         ),
         admit::fingerprints(map),
         (
@@ -2264,6 +2265,7 @@ async fn status_rows_tick() {
 
     // The runner writes a probe under the lock of the rows; the next tick keeps it.
     let probe = Probe {
+        history_filter: None,
         class: Some(bigbrotr_core::Class::Paged),
         probed_at: Some(at),
         auth_required: Some(false),
@@ -3045,6 +3047,7 @@ async fn bandwidth_caps_history() {
                 Limits::start(512 << 10),
                 Arc::new(KindPolicy::all(Level::Full)),
             ),
+            None,
             None,
         ),
         admit::fingerprints(&map),

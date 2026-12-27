@@ -495,6 +495,7 @@ async fn paged(
     let canonical = canonical(&url).unwrap();
     let relay = db.store().relay_id(&canonical, "operator").await.unwrap();
     let probe = Probe {
+        history_filter: None,
         class: Some(bigbrotr_core::Class::Paged),
         probed_at: Some(SystemTime::now()),
         auth_required: Some(false),

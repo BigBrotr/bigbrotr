@@ -2,7 +2,7 @@
 -- kind-less coverage of the month in which its period starts (docs/spec/statistics.md#headline-log). The last ended day
 -- is {d} itself; the last ended week and month are those before the ones of {d}. A period of which the view has no row,
 -- and a value that is NULL, have no row. {kept_from}: the first day of the oldest month that the totals of authors cover.
--- A day that has its rows gets none.
+-- A name that has its rows of the day gets none.
 INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at)
 WITH
   toDate({d:UInt16}) AS cut,
@@ -76,4 +76,4 @@ FROM (
 LEFT JOIN (SELECT month, covered, collected, low FROM bigbrotr.month_coverage WHERE month >= addMonths(this_month, -2)) AS c
        ON c.month = h.month
 WHERE has({names:Array(String)}, h.name) AND isFinite(h.value)
-  AND (SELECT count() FROM headline_log WHERE insert_day = cut) = 0
+  AND h.name NOT IN (SELECT name FROM headline_log WHERE insert_day = cut)

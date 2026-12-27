@@ -777,6 +777,7 @@ mod tests {
                     relay: RelayId(1),
                     session: SessionId(1),
                     method: Method::Live,
+                    access: bigbrotr_core::Access::Anon,
                     raw: e.to_json().into(),
                     recv_ms: 0,
                     permit: pool.try_take(PoolKind::Live, 1).unwrap(),

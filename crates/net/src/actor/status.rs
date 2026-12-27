@@ -21,7 +21,8 @@ const DAY_MS: i64 = 86_400_000;
 /// The socket state of docs/spec/collect.md#backoff.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Socket {
-    /// No live connection yet: the state of an actor at its start.
+    /// No live connection yet, or none until the next probe: the state of an actor at its start, and of one whose relay
+    /// refuses to be read (docs/spec/collect.md#backoff, rule 8) or was flagged `broad filters refused`.
     Probe,
     /// The live socket is open.
     Connected,
@@ -50,9 +51,10 @@ impl Socket {
     }
 }
 
-/// The filter of a live `REQ` (docs/spec/collect.md#live-filter).
+/// The kinds that a `REQ` asks: of live (docs/spec/collect.md#live-filter), and of history (#class, "The second
+/// filter").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LiveFilter {
+pub enum ReqFilter {
     /// The kept kinds, few enough to list them all (`core::policy::Kinds::Kept`).
     Kept,
     /// The kinds that are known (`core::policy::LiveLists`).
@@ -63,14 +65,14 @@ pub enum LiveFilter {
     All,
 }
 
-impl LiveFilter {
-    /// The value of the `live_filter` column.
+impl ReqFilter {
+    /// The value of the columns `live_filter` and `history_filter`.
     pub fn as_str(self) -> &'static str {
         match self {
-            LiveFilter::Kept => "kept",
-            LiveFilter::Known => "known",
-            LiveFilter::Public => "public",
-            LiveFilter::All => "all",
+            ReqFilter::Kept => "kept",
+            ReqFilter::Known => "known",
+            ReqFilter::Public => "public",
+            ReqFilter::All => "all",
         }
     }
 }
@@ -122,6 +124,20 @@ pub enum Outcome {
     Refused(Refusal),
 }
 
+/// Why the last connection of a relay failed (`relay_status.last_error`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    Check(CheckReason),
+    /// The Tor proxy of this installation (`DialError::ProxyUnreachable`): no failure of the relay.
+    Proxy,
+}
+
+impl From<CheckReason> for Fault {
+    fn from(reason: CheckReason) -> Fault {
+        Fault::Check(reason)
+    }
+}
+
 /// The values of one relay's status row that only its actor knows. Times are Unix milliseconds of the actor's clock.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Status {
@@ -135,8 +151,8 @@ pub struct Status {
     pub attempts: u32,
     /// The time of the next connection attempt of the live part, while it waits (`Backoff`, `Refused`, `Revisit`).
     pub next_attempt_ms: Option<i64>,
-    /// The reason of the last failure: a dial that failed, or a live socket that ended.
-    pub last_error: Option<CheckReason>,
+    /// The last failure: a dial that failed, or a live socket that ended.
+    pub last_error: Option<Fault>,
     /// `EVENT` messages a second on the live socket, over the last `RATE_SPAN` of the actor; 0 without a socket.
     pub live_rate: f64,
     /// The arrival time of the last `EVENT` on the live socket.
@@ -147,18 +163,22 @@ pub struct Status {
     pub credit_bytes: u64,
     /// The last probe flagged the relay `broad filters refused`; `None` before a probe gave a result.
     pub broad_filters_refused: Option<bool>,
+    /// The relay refused to be read without a login: the last live `REQ` of each filter, or step 1 of the last probe.
+    /// `None` before either said something.
+    pub auth_required: Option<bool>,
     /// The count at which the relay cut a page (docs/spec/collect.md#req-walk, rule 4); `None`: it cut none since its
     /// last probe.
     pub page: Option<u32>,
     /// The relay ignores `limit:0` (`Ctx::limit_zero_ignored`): each live `REQ` to it asks from now, so live misses the
     /// events that come late (docs/spec/collect.md#live), and the daily walk brings them (#recent-walk).
     pub limit_zero_ignored: bool,
-    /// Since when live reads the relay with no break: a live subscription with no `since` is open that the relay
-    /// answered with its `EOSE`, and no recovery is left to ask. `None` in every other case. Also a renewal is a break:
-    /// an event that comes late between its `CLOSE` and its `REQ` is in no recovery.
+    /// Since when live reads the relay with no break and no login: a live subscription with no `since` is open that the
+    /// relay answered with its `EOSE`, on a socket that is not authenticated, and no recovery is left to ask. `None` in
+    /// every other case. Also a renewal is a break: an event that comes late between its `CLOSE` and its `REQ` is in no
+    /// recovery.
     pub live_since_ms: Option<i64>,
     /// The filter of the last live subscription that the relay took; `None` before the first.
-    pub live_filter: Option<LiveFilter>,
+    pub live_filter: Option<ReqFilter>,
     /// The UTC day of the three day counters below, in days since 1970-01-01.
     pub day: i64,
     /// The bytes of the messages read on the history socket that day.
@@ -192,6 +212,7 @@ impl Status {
             bucket: 0.0,
             credit_bytes: 0,
             broad_filters_refused: None,
+            auth_required: None,
             page: None,
             limit_zero_ignored: false,
             live_since_ms: None,

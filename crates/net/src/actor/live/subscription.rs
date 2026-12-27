@@ -9,13 +9,13 @@ use std::time::Duration;
 use bigbrotr_core::policy::KindList;
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{Kind, Method, Window};
+use bigbrotr_core::{Access, Kind, Method, Window};
 
 use super::{
     Actor, Cause, Conn, GAP, LIVE, RECOVERY_AHEAD_S, RECOVERY_MARGIN_S, RENEW, THRASH_CLOSE,
     THRASH_PASSES, THRASH_SPAN, close_live_sub, millis, req, req_close, sub_id, unwant_live,
 };
-use crate::actor::status::{LiveFilter, Socket as SocketState};
+use crate::actor::status::{ReqFilter, Socket as SocketState};
 use crate::actor::{Running, unix_s};
 use crate::addr::RequestSlot;
 use crate::dial::Resolve;
@@ -158,7 +158,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let answered = c.live.session.is_some() && c.live.unanswered == 0;
         // With `since` the relay sends no event of an older date, also once a probe cleared the mark of `limit:0`.
         let every_date = c.live.filter.since.is_none();
-        let reads = answered && every_date && self.gap_from_ms.is_none();
+        // What comes behind a login is no read for the hourly NIP-77 revisits, which answer no challenge.
+        let anyone = c.access == Access::Anon;
+        let reads = answered && every_date && anyone && self.gap_from_ms.is_none();
         let now_ms = self.ctx.shared.clock.unix_ms();
         self.ctx.note(|s| {
             s.live_since_ms = reads.then(|| s.live_since_ms.unwrap_or(now_ms));
@@ -254,23 +256,27 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 
     /// The filter of the next live `REQ`, with its list of kinds as it is now (docs/spec/collect.md#live-filter): the
-    /// last one that the relay took, else the next one to try; the known kinds again after a probe.
-    fn filter(&mut self) -> (LiveFilter, Option<KindList>) {
+    /// last one that the relay took, else the next one to try; the known kinds again after a probe and once the key
+    /// can sign again.
+    fn filter(&mut self) -> (ReqFilter, Option<KindList>) {
         let Some(lists) = self.ctx.shared.live_lists.as_ref() else {
             let asks = match self.ctx.kinds.asked() {
-                Some(_) => LiveFilter::Kept,
-                None => LiveFilter::All,
+                Some(_) => ReqFilter::Kept,
+                None => ReqFilter::All,
             };
             return (asks, None);
         };
-        if self.ctx.probed.swap(false, Ordering::Relaxed) {
-            self.step = LiveFilter::Known;
+        // The relay can take now what it refused while the clock kept the `AUTH` from going out.
+        let signs_again = self.unsigned && self.ctx.own.may_sign();
+        if self.ctx.probed.swap(false, Ordering::Relaxed) || signs_again {
+            self.unsigned = false;
+            self.step = ReqFilter::Known;
         }
         let lists = Arc::clone(&lists.borrow());
         let list = match self.step {
-            LiveFilter::Known => Some(lists.known.clone()),
-            LiveFilter::Public => Some(lists.public.clone()),
-            LiveFilter::Kept | LiveFilter::All => None,
+            ReqFilter::Known => Some(lists.known.clone()),
+            ReqFilter::Public => Some(lists.public.clone()),
+            ReqFilter::Kept | ReqFilter::All => None,
         };
         (self.step, list)
     }
@@ -288,9 +294,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// at the known kinds again.
     pub(super) fn next_filter(&mut self, c: &Conn) -> bool {
         self.step = match c.live.asks {
-            LiveFilter::Known => LiveFilter::Public,
-            LiveFilter::Public => LiveFilter::All,
-            LiveFilter::Kept | LiveFilter::All => LiveFilter::Known,
+            ReqFilter::Known => ReqFilter::Public,
+            ReqFilter::Public => ReqFilter::All,
+            ReqFilter::Kept | ReqFilter::All => ReqFilter::Known,
         };
         c.live.listed.is_some()
     }

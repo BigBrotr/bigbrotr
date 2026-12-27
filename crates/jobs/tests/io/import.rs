@@ -698,6 +698,7 @@ async fn a_large_content_as_collect_stores_it() {
             relay: RelayId(1),
             session: SessionId(1),
             method: Method::Live,
+            access: bigbrotr_core::Access::Anon,
             raw: line(e).into_bytes().into(),
             recv_ms: 0,
             permit: pool.try_take(PoolKind::Live, 1).unwrap(),

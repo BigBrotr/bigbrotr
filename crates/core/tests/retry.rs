@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
-use bigbrotr_core::retry::{failure, violation};
+use bigbrotr_core::retry::{failing_for, failure, violation};
 
 const S: u64 = 1;
 const MIN: u64 = 60;
@@ -87,5 +87,28 @@ fn spread_is_twenty_percent() {
     for spread in -200..=200 {
         let w = failure(14, secs(H), spread).as_millis();
         assert!((2_880_000..=4_320_000).contains(&w), "{spread}: {w}");
+    }
+}
+
+/// Property: the length of a run of which only the count of failures is known, as after a restart of collect: the sum
+/// of its waits by the ladder without spread, and 24 h at most, from which every wait is 6 h. Source of truth: the
+/// ladder of docs/spec/collect.md#backoff, summed here by hand: 2, 4, … 512 s, then 15 min up to 1 h, then 1 h.
+#[test]
+fn a_run_known_by_its_count() {
+    let hour = H;
+    for (failures, s) in [
+        (0, 0),
+        (1, 2),
+        (2, 6),
+        (9, 1_022),
+        (10, 1_922),
+        (11, 2_822),
+        (12, 3_722),
+        (13, 3_722 + hour),
+        (34, 3_722 + 22 * hour),
+        (35, 24 * hour),
+        (u32::MAX, 24 * hour),
+    ] {
+        assert_eq!(failing_for(failures), secs(s), "{failures}");
     }
 }

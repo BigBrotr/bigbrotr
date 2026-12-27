@@ -21,7 +21,7 @@ use bigbrotr_census::own::Monitor;
 use bigbrotr_census::places::{Places, Vantage};
 use bigbrotr_census::validate;
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::CheckStatus;
+use bigbrotr_core::doc::{CheckStatus, Refused};
 use bigbrotr_core::pace::OPEN_READ_MS;
 use bigbrotr_core::relay_lines::{self, Form};
 use bigbrotr_core::sign::Signer;
@@ -491,6 +491,11 @@ impl World {
             window: str::to_owned,
             inert: str::to_owned,
         };
+        relay_lines::refused(&self.refused(r).await, &form)
+    }
+
+    /// The refusals of `r` in the document of the relay, now. After `load_map`.
+    pub(crate) async fn refused(&self, r: &Relay) -> Refused {
         let collect = lookup::Collect {
             runs: true,
             own_hosts: Default::default(),
@@ -499,7 +504,7 @@ impl World {
         let url = canonical(&r.url).unwrap();
         let store = self.db.store_as(&self.db.reader().await).await;
         let doc = lookup::relay(&store, &url, &collect, self.clock.now()).await;
-        relay_lines::refused(&doc.unwrap().refused, &form)
+        doc.unwrap().refused
     }
 
     /// The socket state of `r` as the tick of collect writes it.
@@ -521,7 +526,7 @@ impl World {
 pub(crate) struct Collect {
     writer: Writer,
     epochs: u64,
-    guard: Guard,
+    pub(crate) guard: Guard,
     hosts: Hosts,
     table: Table,
     sockets: BTreeMap<u32, Vec<Socket>>,
@@ -529,7 +534,8 @@ pub(crate) struct Collect {
 
 impl Collect {
     /// A new live connection to `r` at `at_ms`: its `open` row, and the `read` row of the first answer to its live
-    /// `REQ` when it opened. The socket stays open.
+    /// `REQ` when it opened: with kinds, the filter that every relay which serves this installation answers. The socket
+    /// stays open.
     pub(crate) async fn connect(&mut self, r: &Relay, at_ms: i64) -> Vec<CheckRow> {
         let url = canonical(&r.url).unwrap();
         let subject = Subject {
@@ -560,7 +566,7 @@ impl Collect {
                 let mut socket = dialed.socket;
                 socket
                     .ws
-                    .send(Message::text(r#"["REQ","live",{"limit":0}]"#))
+                    .send(Message::text(r#"["REQ","live",{"kinds":[1],"limit":0}]"#))
                     .await
                     .unwrap();
                 let answer = tokio::time::timeout(DEADLINE, socket.ws.next()).await;

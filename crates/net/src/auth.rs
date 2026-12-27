@@ -8,11 +8,13 @@
 //! socket. Only `Signer::sign` signs it, inside an event whose id is the hash of the whole event, so the relay chooses
 //! no message that the key signs.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use bigbrotr_core::sign::{Signer, Template};
+use bigbrotr_core::sign::{Signer, Template, may_sign};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Event, EventId, Kind};
+use tokio::sync::watch;
 
 use crate::msg::{ClientMsg, RelayMsg, Reply};
 
@@ -26,6 +28,36 @@ pub const OK_WAIT: Duration = Duration::from_secs(10);
 /// A challenge longer than this many bytes is none (docs/spec/collect.md#auth), start value: each socket keeps its
 /// challenge outside every permit, and the `AUTH` sends it back.
 pub const CHALLENGE_MAX: usize = 1_024;
+
+/// Who answers the challenges of the relays that collect reads (docs/spec/collect.md#auth). `Debug` shows no key.
+#[derive(Clone, Debug)]
+pub struct Identity {
+    signer: Arc<Signer>,
+    /// The offset of the clock of the host in seconds, `None` while it is not known.
+    offset_s: watch::Receiver<Option<i64>>,
+}
+
+impl Identity {
+    /// `offset_s` is read at each answer.
+    pub fn new(signer: Arc<Signer>, offset_s: watch::Receiver<Option<i64>>) -> Self {
+        Self { signer, offset_s }
+    }
+
+    /// The key; `None` while the clock of the host is wrong (`core::sign::may_sign`): a relay would refuse the answer
+    /// for its `created_at`, and that is no fact of the relay.
+    pub(crate) fn signer(&self) -> Option<&Signer> {
+        may_sign(*self.offset_s.borrow()).then_some(&*self.signer)
+    }
+
+    /// Ends once the clock lets the key sign.
+    pub(crate) async fn signs(&self) {
+        let mut offset_s = self.offset_s.clone();
+        if offset_s.wait_for(|s| may_sign(*s)).await.is_err() {
+            // Nobody reads the clock any more: the process ends.
+            std::future::pending::<()>().await;
+        }
+    }
+}
 
 /// The answer to `challenge` of the relay at `relay`, signed by `signer` (NIP-42): kind 22242, the tags `relay` (the
 /// canonical URL that this installation dialled, never a URL of the relay's choice) and `challenge`, an empty
@@ -92,6 +124,11 @@ impl Nip42 {
         }
     }
 
+    /// A refused request can have the one `AUTH` of the socket: it holds a challenge, and sent none yet.
+    pub(crate) fn can_answer(&self) -> bool {
+        !self.sent() && self.challenge.is_some()
+    }
+
     /// The `AUTH` frame that answers the challenge held, signed by `signer` for `relay` at the Unix milliseconds
     /// `now_ms`, when the socket sent none yet: its `OK` waits from here. `None` with no challenge, or after the one
     /// `AUTH` of the socket. Only a refused request asks for it.
@@ -124,6 +161,11 @@ impl Nip42 {
     /// The relay accepted the `AUTH` of the socket.
     pub(crate) fn accepted(&self) -> bool {
         self.sent == Sent::Accepted
+    }
+
+    /// The socket is authenticated, or can be from one moment to the next: not one that the relay answered `OK false`.
+    pub(crate) fn may_be_in(&self) -> bool {
+        self.waits() || self.accepted()
     }
 
     /// An `AUTH` went out on the socket, whatever its answer.
