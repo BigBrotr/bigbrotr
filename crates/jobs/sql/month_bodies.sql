@@ -8,3 +8,4 @@ SELECT kind, pubkey, created_at, id, content_len,
 FROM events
 WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
   AND events.ins <= {d:UInt16}
+SETTINGS max_block_size = 128, use_query_condition_cache = 0  -- as in day_bodies.sql
