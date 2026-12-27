@@ -29,11 +29,16 @@ fn form(target: &str) -> String {
     names.dedup();
     let mut parts = path.trim_start_matches('/').split('/');
     let first = parts.next().unwrap_or_default();
-    // each of the nine filters of the list of relays joins every other one: each pair of them is asked
-    if first == "relays" {
+    // each filter of the list of relays and each parameter of a question joins every other one: each pair of them is asked
+    if ["relays", "stats"].contains(&first) {
         names.truncate(2);
     }
-    format!("/{first}{}?{}", "/…".repeat(parts.count()), names.join("&"))
+    // a question is a page of its own, and no id
+    let page = match first {
+        "stats" => path.to_owned(),
+        _ => format!("/{first}{}", "/…".repeat(parts.count())),
+    };
+    format!("{page}?{}", names.join("&"))
 }
 
 /// Follows every link of this site from the home on, as an operator or as a visitor, and gives the forms of the addresses.

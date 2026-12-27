@@ -27,18 +27,19 @@ struct Spark<'a> {
     what: &'a str,
     name: &'a str,
     paths: Vec<String>,
+    /// Periods with no value, over the whole height.
     hatches: Vec<Hatch>,
-    /// The last value, where it is the last period.
-    last: Option<(Px, Px)>,
+    /// Periods with low coverage, as high as their value.
+    lows: Vec<Hatch>,
+    /// The last value, where it is the last period; true for one of a part of it, which no line reaches.
+    last: Option<(Px, Px, bool)>,
 }
 
-/// Periods with no value, over the whole height; or one with low coverage, as high as its value.
 struct Hatch {
     x: Px,
     width: Px,
     y: Px,
     height: Px,
-    class: &'static str,
     title: String,
 }
 
@@ -110,7 +111,6 @@ fn spark<'a>(
             width,
             y: Px(1.0),
             height: Px(FLOOR - 1.0),
-            class: "hatchbox",
             title: format!("{words} · {}", run(plot, first, last)),
         }
     });
@@ -122,24 +122,25 @@ fn spark<'a>(
                 width,
                 y: Px(y(*v)),
                 height: Px(FLOOR - y(*v)),
-                class: "hatchbox lowbar",
                 title: format!("{} · {} · {LOW}", plot.x.key(k), number(*v)),
             })
         }
         _ => None,
     });
-    let hatches = empty.chain(low).collect();
-    let last = points
-        .last()
-        .filter(|(k, _)| k + 1 == n)
-        .map(|(k, v)| (Px(x(index(*k))), Px(y(*v))));
+    let last = values.last().filter(|_| values.len() == n);
+    let last = last.and_then(|value| {
+        let is_part = value.of_part().is_some();
+        let v = value.point().or(value.number().filter(|_| is_part))?;
+        Some((Px(x(index(n - 1))), Px(y(v)), is_part))
+    });
     Spark {
         id: frame.id,
         row,
         what: frame.what,
         name,
         paths,
-        hatches,
+        hatches: empty.collect(),
+        lows: low.collect(),
         last,
     }
 }

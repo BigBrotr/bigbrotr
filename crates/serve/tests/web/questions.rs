@@ -761,7 +761,7 @@ async fn the_catalogue_says_why_there_is_no_number() {
 }
 
 // Property (`web::summary_rows_equal_log`): each month of each headline has the value that was shown last and the one that
-// was shown first, with their days, the words of low coverage beside both, and the page of its number of today. Source of
+// was shown first, with their days, the words of low coverage where the month has it, and the page of its number of today. Source of
 // truth: the document that the page names, over the same socket.
 #[tokio::test]
 async fn the_summary_is_the_log() {
@@ -791,7 +791,7 @@ async fn the_summary_is_the_log() {
         );
         let is_low = item["coverage"]["low_coverage"] == true;
         let words = cell.matches("low coverage").count();
-        assert_eq!(words, if is_low { 2 } else { 0 }, "{cell}: {item}");
+        assert_eq!(words, usize::from(is_low), "{cell}: {item}");
     }
     let page_of = |item: &Value| item["links"]["now"].as_str().unwrap().replace("/v1", "");
     let named = links(within(&summary, "months"));
@@ -974,7 +974,7 @@ async fn a_comparison_is_that_of_the_document() {
 }
 
 /// The months of ten years up to the one of `D`, each with six kinds of numbers of seven digits, and the days of a year.
-async fn ten_years() -> TempDb {
+pub(crate) async fn ten_years() -> TempDb {
     let db = world_with(&[]).await;
     let first = "addMonths(toDate('2016-12-01'), number)";
     let month = format!("toYYYYMM({first})");
@@ -1035,6 +1035,8 @@ async fn ten_years() -> TempDb {
               'relays_month', 'relays_half', 'relays_90', 'one_relay_share', 'relays_p50'] AS name"
         ),
     ] {
+        // an insert takes 100 partitions at most, and a partition is a month
+        let sql = format!("{sql} SETTINGS max_partitions_per_insert_block = 0");
         ch(&db, &sql).await;
     }
     db
@@ -1106,6 +1108,20 @@ async fn the_largest_address_has_its_budget() {
     }
     assert!(over.is_empty(), "{over:#?}");
 
+    // the headline numbers: each row has the newest 24 months whole, and the months before them are one link away
+    let summary = page(addr, "/stats/summary?since=all").await;
+    let table = rows(&summary, "months");
+    assert_eq!(table.len(), 10);
+    for row in &table {
+        // the month that runs is not in the log
+        assert_eq!(row.len(), 1 + 23, "{row:?}");
+        assert!(!row.iter().any(|cell| cell.contains("log")), "{row:?}");
+    }
+    let before = links(&summary);
+    let before = before.iter().find(|href| href.ends_with("until=2024-12"));
+    let before = page(addr, before.unwrap()).await;
+    assert_eq!(rows(&before, "months")[0].len(), 1 + 24);
+
     // the document of the chart ends years before the month of the answer
     let delay = page(addr, &format!("/stats/delay?since=all&{six}")).await;
     let doc = document(addr, &delay, 0).await;
@@ -1133,6 +1149,15 @@ async fn the_largest_address_has_its_budget() {
 #[tokio::test]
 async fn the_first_month_has_its_answer() {
     let db = world_with(&[]).await;
+    for table in [
+        "kind_day",
+        "active_authors",
+        "author_volume_month",
+        "replication",
+        "delay_first",
+    ] {
+        ch(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
     for sql in [
         format!(
             "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
@@ -1185,7 +1210,7 @@ async fn the_first_month_has_its_answer() {
         ),
         (
             "/stats/author-volume",
-            "No keys that published a note seen December 2026 is counted after its end.",
+            "None has a date from 1 January 2026 to 30 November 2026. December 2026 is counted after its end.",
         ),
         (
             "/stats/delay?kinds=7",
@@ -1262,7 +1287,7 @@ async fn a_period_says_its_state() {
     let (rows, text) = cells("/stats/events?period=month&kinds=9").await;
     assert!(rows.iter().all(|row| row[1] == "no event seen"), "{rows:?}");
     assert!(
-        text.contains("No events of kind 9 seen None has a date from"),
+        text.contains("No events of kind 9 seenNone has a date from"),
         "{text}"
     );
 

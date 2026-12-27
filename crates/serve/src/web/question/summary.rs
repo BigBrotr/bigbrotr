@@ -10,6 +10,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, SummaryAsk, insert_day};
 
 use super::index::{number, with_unit};
+use super::over_time::{Earlier, NEWEST};
 use super::own::Own;
 use super::{Asks, Block, Body, Counted, Question, Words};
 use crate::http::api::stats::range;
@@ -84,7 +85,7 @@ struct Shown {
 <td class="w" colspan="{{ row.cells.len() }}">{{ silent }}</td>
 {%- else -%}
 {%- for cell in row.cells -%}
-<td class="num">{% if let Some(m) = cell %}{% if let Some(href) = m.href %}<a href="{{ href }}">{{ m.last.value }}</a>{% else %}{{ m.last.value }}{% endif %}<span class="under">{% if m.first.is_none() %}first and last, {% endif %}{{ m.last.day }}</span>{% if m.is_low %}<span class="under">low coverage</span>{% endif %}{% if let Some(first) = m.first %}<span class="under">first {{ first.value }}, {{ first.day }}</span>{% if m.is_low %}<span class="under">low coverage</span>{% endif %}{% endif %}{% else %}{{ silent }}{% endif %}</td>
+<td class="num">{% if let Some(m) = cell %}{% if let Some(href) = m.href %}<a href="{{ href }}">{{ m.last.value }}</a>{% else %}{{ m.last.value }}{% endif %}<span class="under">{% if m.first.is_none() %}first and last, {% endif %}{{ m.last.day }}</span>{% if let Some(first) = m.first %}<span class="under">first {{ first.value }}, {{ first.day }}</span>{% endif %}{% if m.is_low %}<span class="under">low coverage</span>{% endif %}{% else %}{{ silent }}{% endif %}</td>
 {%- endfor -%}
 {%- endif -%}
 </tr>
@@ -94,7 +95,7 @@ struct Shown {
 )]
 struct Numbers {
     months: Vec<Html>,
-    /// In place of a month that the log does not have.
+    /// In place of a month that the log, or this page of it, does not have.
     silent: Html,
     rows: Vec<Row>,
 }
@@ -140,8 +141,11 @@ impl Asks for Summary {
     }
 
     async fn read(&self, visit: &Visit) -> Result<StatsSummaryDoc, ReadError> {
+        let range = &self.ask.range;
+        let newest = self.own.newest_months(range, NEWEST);
         let ask = SummaryAsk {
             names: self.names(),
+            range: newest.map_or_else(|| range.clone(), |(_, range)| range),
             ..self.ask.clone()
         };
         let paging = self.own.paging(all().limit);
@@ -166,12 +170,24 @@ impl Asks for Summary {
             complete: &doc.complete,
             citation: &doc.citation,
         };
-        let (table, numbers) = self.table(context, doc);
         let limit = self.own.limit(all().limit).to_string();
         let names: Vec<&str> = self.names().iter().map(|name| name.as_str()).collect();
-        let document = self
-            .own
-            .document(&[], &[("name", &*names.join(",")), ("limit", &*limit)]);
+        let names = names.join(",");
+        let newest = self.own.newest_months(&self.ask.range, NEWEST);
+        let first = newest.as_ref().map(|(first, _)| ("since", &**first));
+        let with = [("name", &*names), ("limit", &*limit)];
+        let with: Vec<(&str, &str)> = with.into_iter().chain(first).collect();
+        let document = self.own.document(&[], &with);
+        let (table, numbers) = self.table(context, doc);
+        // with a value in the first month that has room there can be others before it
+        let earlier = newest
+            .and_then(|(first, _)| fmt::first_of(&first))
+            .filter(|first| doc.items.iter().filter_map(month_of).any(|of| of == *first));
+        let earlier = earlier.map(|first| Earlier {
+            most: format!("{NEWEST} months"),
+            first: None,
+            until: super::own::month_of(first - 1),
+        });
         let word = doc.missing.0.first().map(|(_, word)| *word);
         let question = Question {
             silent: word.filter(|_| doc.items.is_empty()),
@@ -188,6 +204,7 @@ impl Asks for Summary {
                 body: Body::Html(table),
                 is_wide: true,
             }],
+            earlier,
             sources: vec![
                 Source::new(&["bb.headline_log"], counted.as_of_ms())
                     .of_list(context.json(document)),
@@ -282,7 +299,10 @@ impl Summary {
                     fmt::said(&fmt::month_said(year, month))
                 })
                 .collect(),
-            silent: state::unknown("not in the log"),
+            silent: match doc.page.next {
+                Some(_) => Html::text("on a later page"),
+                None => state::unknown("not in the log"),
+            },
             rows: rows.collect(),
         };
         (Html::of(&table), Some(lines.numbers))

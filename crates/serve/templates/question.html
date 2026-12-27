@@ -11,10 +11,10 @@
 <details class="filters"{% if is_open %} open{% endif %}><summary>Other dates and filters</summary><form class="form" action="{{ path }}" method="get">{% for field in fields %}{{ field }}{% endfor %}{% for (name, value) in others %}<input type="hidden" name="{{ fmt::field(name) }}" value="{{ fmt::field(value) }}">{% endfor %}<div class="f go"><button class="btn primary">Show</button></div></form></details>
 {{ chart }}
 {%- if let Some((earlier, href)) = earlier %}
-<p class="more">The chart goes back {{ earlier.most }} at most. <a href="{{ href }}">Earlier ones, from {{ earlier.first }} on</a></p>
+<p class="more">The {{ what }} goes back {{ earlier.most }} at most. <a href="{{ href }}">Earlier ones{% if let Some(first) = earlier.first %}, from {{ first }} on{% endif %}</a></p>
 {%- endif %}
 {%- if let Some(next) = next %}
-<p class="more">The chart ends where its page does. <a href="{{ next }}">The periods after it</a></p>
+<p class="more">The {{ what }} ends where its page does. <a href="{{ next }}">{% if what == "chart" %}The periods after it{% else %}The rest of it{% endif %}</a></p>
 {%- endif %}
 {%- for line in under %}
 <p class="denom">{{ line }}</p>

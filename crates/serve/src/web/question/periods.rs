@@ -154,10 +154,24 @@ impl Periods<'_> {
                     "No month begins from {since} to {last}, and a month is here with its first day."
                 )
             }
-            (_, AFTER_END) => format!("{} is counted after its end.", month_said(&month_of(from))),
             _ => {
-                let (from, to) = (fmt::day_said(from), fmt::day_said(to.min(cut)));
-                format!("None has a date from {from} to {to}.")
+                let to = to.min(cut);
+                // the last month where the table does not have it yet
+                let month = month_of(to);
+                let uncounted = self.is_after_end && !self.is_closed(&month);
+                let start = fmt::first_of(&month).filter(|_| uncounted);
+                let to = start.map_or(to, |start| start - 1);
+                let none = (from <= to).then(|| {
+                    let (from, to) = (fmt::day_said(from), fmt::day_said(to));
+                    format!("None has a date from {from} to {to}.")
+                });
+                let later =
+                    uncounted.then(|| format!("{} is counted after its end.", month_said(&month)));
+                [none, later]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" ")
             }
         }
     }

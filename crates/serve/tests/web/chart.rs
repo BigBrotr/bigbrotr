@@ -128,7 +128,8 @@ fn pieces(d: &str) -> Vec<Vec<(f64, f64)>> {
                 let [from, floor, top, to, end] = at[..] else {
                     panic!("no box: {piece}")
                 };
-                assert!(floor == end && top < floor && from < to, "{piece}");
+                // a counted 0 has no height
+                assert!(floor == end && top <= floor && from < to, "{piece}");
                 return vec![(from, top), (to, floor)];
             }
             piece
@@ -504,9 +505,11 @@ fn table_twin_equals_marks() {
     assert_eq!(rows[9], ["2026-12-07", "3,712,408", "until 09:14 UTC"]);
     for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
         let marks = marks(&found, form, width);
-        let (gaps, bars): (Vec<_>, Vec<_>) =
+        let (gaps, mut bars): (Vec<_>, Vec<_>) =
             marks.iter().partition(|m| m.title.contains("not recorded"));
         assert_eq!((gaps.len(), bars.len()), (1, 9), "{form}");
+        // the whole ones are one path, after the others
+        bars.sort_by(|a, b| a.at[0].0.total_cmp(&b.at[0].0));
         let floor = bars[0].at[1].1;
         let unit = (floor - bars.iter().map(|b| b.at[0].1).fold(f64::MAX, f64::min)) / 10_425_010.0;
         for (bar, row) in bars.iter().zip(rows.iter().filter(|r| r.len() == 3)) {
@@ -551,16 +554,19 @@ fn table_twin_equals_marks() {
             .iter()
             .find(|m| m.title.contains("low coverage"))
             .unwrap();
+        let ring = marks.iter().find(|m| m.class.contains("band-out"));
+        let ring = ring.unwrap();
         let unit = (floor - line.iter().map(|p| p.1).fold(f64::MAX, f64::min)) / 10_425_010.0;
         let plot = 2.0 * line[0].0 * n;
         let mut points = line.iter();
         for (k, row) in rows.iter().enumerate().filter(|(_, r)| r.len() == 3) {
             let k = f64::from(u32::try_from(k).unwrap());
             let value = number(&row[1]);
-            let (x, y) = if row[2] == "low coverage" {
-                (f64::midpoint(low.at[0].0, low.at[1].0), low.at[0].1)
-            } else {
-                *points.next().unwrap()
+            let (x, y) = match row[2].as_str() {
+                "low coverage" => (f64::midpoint(low.at[0].0, low.at[1].0), low.at[0].1),
+                "" => *points.next().unwrap(),
+                // the day that runs is a ring beside the line
+                _ => ring.at[0],
             };
             if (k - 4.0).abs() < 0.5 {
                 points.next(); // a day alone between two gaps goes to itself
@@ -1410,6 +1416,13 @@ fn labels_stay_whole() {
                 ),
             ] {
                 let found = tags(html.as_str());
+                if what == "two lines" {
+                    let key = words(&found);
+                    assert!(
+                        key.contains("signed an event") && key.contains("wrote a note"),
+                        "{key}"
+                    );
+                }
                 for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
                     tips_stay_inside(of_form(&found, form), width);
                     let texts = texts(&at_rest(found.clone()), form, width);
@@ -1421,6 +1434,8 @@ fn labels_stay_whole() {
                     }
                     for (name, v) in &ends {
                         let whole = fmt::count(format!("{v}").parse().unwrap());
+                        // the narrow one has no room for a name: the key has them whole
+                        let name = if form == "chart-n" { "" } else { *name };
                         assert!(
                             texts
                                 .iter()
@@ -3429,14 +3444,17 @@ fn multiples_of_many() {
     let found = tags(multiples(&frame("m"), &months(), &series).as_str());
     let charts = small_charts(&found);
     assert_eq!((charts.len(), table(&found)[0].len()), (80, 82));
+    let zeros = marks(charts[0].1, "", 240.0);
     assert!(
-        said(charts[0].1, 240.0)
-            .iter()
-            .all(|m| near(m.at[0].1, m.at[1].1, 0.01))
+        zeros.len() == 3 && zeros.iter().all(|m| near(m.at[0].1, m.at[1].1, 0.01)),
+        "{zeros:?}"
     );
     assert!(charts[0].2.contains("largest 0,"));
-    let hatch = said(charts[1].1, 240.0);
-    assert!(!hatch.is_empty() && hatch.iter().all(|m| m.class == "hatchbox"));
+    let hatch = marks(charts[1].1, "", 240.0);
+    assert!(
+        !hatch.is_empty() && hatch.iter().all(|m| m.class == "hatchbox"),
+        "{hatch:?}"
+    );
     assert!(charts[1].0.ends_with("not recorded") && !charts[1].2.contains("largest"));
     let short = marks(charts[2].1, "", 240.0);
     let (gap, bars): (Vec<&Mark>, Vec<&Mark>) = short.iter().partition(|m| m.class == "hatchbox");
@@ -3444,7 +3462,7 @@ fn multiples_of_many() {
     assert!(charts[2].0.ends_with("no value"));
     assert!(charts[3].2.contains("largest 9, low coverage, Feb 2027"));
     assert!(
-        said(charts[3].1, 240.0)
+        marks(charts[3].1, "", 240.0)
             .iter()
             .any(|m| m.class == "hatchbox lowbar")
     );

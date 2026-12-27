@@ -4,13 +4,14 @@ use bigbrotr_core::doc::{
     Compare, CountBy, MonthKindCoverage, Period, RelaysBucket, Replication, ReplicationDoc,
     ReplicationThen,
 };
+use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, ReplicationAsk, insert_day};
 
 use super::author_volume::rest;
 use super::count::{Denominator, against, heads, kind_said, then_said};
-use super::kinds::{Kinds, NOTE};
+use super::kinds::{Kinds, NOTE, listed};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State};
@@ -37,8 +38,7 @@ const HOW: [&str; 5] = [
     "Each event of the month counts once, by the number of collected relays that were seen holding it at any time: a relay \
      that gave it, or that listed its id. A relay that removed it later still counts.",
     "The month is the one that the author wrote in the event (created_at). It can still grow, because history is still read.",
-    "Left out: the kinds that a relay gives to a party of the event alone (4, 78, 1059, 30078), and every kind at the level \
-     skip.",
+    "Left out: the kinds that a relay gives to a party of the event alone ({restricted}), and every kind at the level skip.",
     "Distinct contents: relays that hold the same events count as one.",
     "An event on one relay here can be on relays that this installation does not collect. Low coverage: fewer than 0.8 of \
      the collected relays gave the month for that kind.",
@@ -182,7 +182,9 @@ impl Asks for OnRelays {
                 self.periods(doc).why_none(&self.own, Some(kind), span),
             )),
             silent: state::word("items", &doc.missing),
-            how: HOW.map(fmt::said).into(),
+            how: HOW
+                .map(|line| fmt::said(&line.replace("{restricted}", &listed(&RESTRICTED))))
+                .into(),
             sources: self.sources(context, read, counted.as_of_ms()),
             ..self.question()
         };

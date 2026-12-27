@@ -2992,7 +2992,7 @@ A table with no `ins` that a day step adds to (`relay_span`, `author_kind`, `aut
 | Document | `meaning` |
 |---|---|
 | `stats.events` | Published events by kind, NIP or family, or all together, and by the day or month that their author wrote in them, among the events that this installation stored. |
-| `stats.replication` | Published events by kind and by the month that their author wrote in them, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays. |
+| `stats.replication` | Published events by kind and by the month that their author wrote in them, by the number of relays on which this installation saw each one at any time; counted by content group, by the number of distinct content groups of these relays. |
 | `stats.authors` | Authors with a published event in a day, week or month, by the date that they wrote in it, among the authors that this installation stored; a key with only events of the kinds that one-time keys sign is no author. |
 | `stats.author_volume` | Authors with a published event of a kind, a NIP or a family in a month, by the date that they wrote in it, and how those events are spread over them, among the events that this installation stored; an author counts once in each group, and the kinds that one-time keys sign are left out. |
 | `stats.cited` | The most cited events of one insert day: how many different authors, the author of the event left out, referred to each one in the published events that reached this installation on that day. An author is a key, and one person can hold many. |

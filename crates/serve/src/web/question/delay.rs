@@ -10,6 +10,7 @@ use bigbrotr_query::stats::{self, DelayAsk, insert_day};
 use super::author_volume::rest;
 use super::count::kind_said;
 use super::kinds::{Kinds, NOTE};
+use super::over_time::{NEWEST, csv_of, newest};
 use super::own::Own;
 use super::periods::Periods;
 use super::table::{Cell, Head, Table};
@@ -164,7 +165,10 @@ impl Asks for Delays {
             ))
         }));
         if question.silent.is_none() {
-            question.parts.extend(self.months(&periods, doc));
+            let csv = csv_of(&question.sources).map(str::to_owned);
+            question
+                .parts
+                .extend(self.months(&periods, doc, csv.as_deref()));
         }
         if let Some((month, kinds)) = &read.month {
             question.parts.extend(self.each_kind(context, month, kinds));
@@ -351,8 +355,13 @@ impl Delays {
         Some(answer.into())
     }
 
-    /// Each month of the request, the oldest first, and the way to its histogram.
-    fn months(&self, periods: &Periods<'_>, doc: &StatsDelayDoc) -> Option<Block> {
+    /// Each month of the request, the oldest first, and the way to its histogram; of many the newest ones.
+    fn months(
+        &self,
+        periods: &Periods<'_>,
+        doc: &StatsDelayDoc,
+        csv: Option<&str>,
+    ) -> Option<Block> {
         // one kind stands in the row over the chart
         let is_one = self.ask.kinds.len() == 1;
         let kind = |kind: u16| (!is_one).then(|| Cell::name(&kind_said(kind), None));
@@ -396,6 +405,11 @@ impl Delays {
             return None;
         }
         rows.sort_by_key(|(month, kind, _)| (*month, *kind));
+        let mut months: Vec<&str> = rows.iter().map(|(month, ..)| *month).collect();
+        months.dedup();
+        let all = months.len();
+        let first = months[all.saturating_sub(NEWEST)];
+        rows.retain(|(month, ..)| *month >= first);
         let table = Table {
             what: "The delay of each month",
             heads: &heads,
@@ -404,7 +418,10 @@ impl Delays {
         Some(Block {
             id: "months",
             head: "Month by month".to_owned(),
-            body: Body::Html(table.into()),
+            body: Body::Html(match all > NEWEST {
+                true => newest(table.into(), (all, "months", " of this page"), csv),
+                false => table.into(),
+            }),
             is_wide: true,
         })
     }

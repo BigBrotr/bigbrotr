@@ -2,6 +2,7 @@
 //! the keys of each kind, NIP or family (`bigbrotr.stats.author_volume/1`).
 
 use bigbrotr_core::doc::{AuthorVolume, AuthorVolumeDoc, AuthorVolumeThen, By, Compare, Period};
+use bigbrotr_core::kinds::ONE_TIME_KEY;
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, AuthorVolumeAsk, GroupsAsk, Sort, insert_day};
@@ -9,7 +10,7 @@ use bigbrotr_query::stats::{self, AuthorVolumeAsk, GroupsAsk, Sort, insert_day};
 use super::count::{
     AnswerMonth, Denominator, Said, Then, against, heads, kind_said, reading, then_said,
 };
-use super::kinds::{Kinds, NOTE};
+use super::kinds::{Kinds, NOTE, listed};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, Point, State};
@@ -33,7 +34,7 @@ const HOW: [&str; 4] = [
     "In no other: the keys whose every event of the month is of that kind, NIP or family.",
     "The 10, 100 and 1,000 most active: the share of the events that these keys signed. Where a kind has no more keys than \
      that, it is 100 %.",
-    "The kinds that one-time keys sign (445 and 1059) are left out: each of their events has a key of its own.",
+    "The kinds that one-time keys sign ({one_time}) are left out: each of their events has a key of its own.",
 ];
 
 pub(super) struct Volume {
@@ -172,7 +173,9 @@ impl Asks for Volume {
                 Self::periods(doc).why_none(&self.own, Some(kind), span),
             )),
             silent: state::word("items", &doc.missing),
-            how: HOW.map(fmt::said).into(),
+            how: HOW
+                .map(|line| fmt::said(&line.replace("{one_time}", &listed(&ONE_TIME_KEY))))
+                .into(),
             sources: self.sources(context, read, counted.as_of_ms()),
             ..self.question()
         };

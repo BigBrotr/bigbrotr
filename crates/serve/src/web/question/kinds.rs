@@ -1,6 +1,8 @@
 //! The kinds of a question that has an item for each month and kind: with none asked for the page is of the notes, and its
 //! list of the last month leads to every other kind.
 
+use bigbrotr_core::Kind;
+
 use super::own::Own;
 use crate::http::params::{self, Params};
 use crate::web::blocks::Choice;
@@ -9,6 +11,12 @@ use crate::web::blocks::Choice;
 pub(super) const NOTE: u16 = 1;
 /// The kinds that have a chart each.
 const MOST: usize = 6;
+
+/// A set of kinds in a sentence: `445, 1059`.
+pub(super) fn listed(kinds: &[Kind]) -> String {
+    let kinds: Vec<String> = kinds.iter().map(|kind| kind.0.to_string()).collect();
+    kinds.join(", ")
+}
 
 pub(super) struct Kinds(Vec<u16>);
 

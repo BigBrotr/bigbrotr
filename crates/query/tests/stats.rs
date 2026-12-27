@@ -3690,3 +3690,57 @@ async fn cut_after_an_import_went() {
         .unwrap();
     assert_eq!(named().await, (json!([3]), "3".to_owned()));
 }
+
+// Property: a kind of the request that has no numbers here is named, so that nobody reads its silence as "none seen": in
+// `skipped_kinds` when it is stored at `skip`, in `left_out_kinds` when the question never counts it, and in neither when
+// it is counted and has no event. Source of truth: the policy written here, docs/spec/api.md#res-stats and the marks of
+// config/kinds.tsv.
+#[tokio::test]
+async fn a_kind_with_no_numbers_is_named() {
+    let db = world().await;
+    let none = json!([]);
+    let q = query(&db).await;
+    for (command, left_out) in [
+        ("replication --kinds 1,4,9", json!([4])),
+        ("author-volume --kinds 1,445", json!([445])),
+        ("author-volume --kinds 1", json!([])),
+    ] {
+        let doc = whole(&db, &q, command).await;
+        assert_eq!(doc["left_out_kinds"], left_out, "{command}");
+        assert_eq!(doc["skipped_kinds"], none, "{command}");
+    }
+    let skip = |kind| (Selector::Kind(Kind(kind)), Level::Skip);
+    let kinds = KindPolicy::new(&[skip(5), skip(6)], Level::Full).unwrap();
+    let q = query_storing(&db, kinds).await;
+    for command in ["events", "replication", "author-volume", "delay"] {
+        let doc = whole(&db, &q, &format!("{command} --kinds 1,6,9")).await;
+        assert_eq!(doc["skipped_kinds"], json!([6]), "{command}");
+        assert!(doc.get("left_out_kinds").is_none_or(|of| *of == none));
+        let doc = whole(&db, &q, command).await;
+        assert_eq!(doc["skipped_kinds"], none, "{command}");
+    }
+    // of the two kinds that ask for a removal
+    let doc = whole(&db, &q, "deletions").await;
+    assert_eq!(doc["skipped_kinds"], json!([5]));
+}
+
+// Property: the requests of a month stand on the relays that gave it: the coverage of the document is that of the events of
+// the same months, with and without `compare`, and the line that cites it has it. Source of truth: the same statement of
+// `events`, whose coverage the tests of the months hold.
+#[tokio::test]
+async fn deletions_have_the_coverage_of_their_months() {
+    let db = world().await;
+    let q = query(&db).await;
+    let months = "--since 2026-10 --until 2026-11";
+    let events = whole(&db, &q, &format!("events --period month {months}")).await;
+    assert_eq!(events["coverage"].as_array().unwrap().len(), 2);
+    let requests = whole(&db, &q, &format!("deletions {months}")).await;
+    assert_eq!(requests["coverage"], events["coverage"]);
+    let one = whole(&db, &q, "deletions --month 2026-11").await;
+    let of = &one["coverage"][0];
+    let line = format!(
+        " · relays covered {} of {} · ",
+        of["relays_covered"], of["relays_collected"]
+    );
+    assert!(one["cite"].as_str().unwrap().contains(&line), "{one}");
+}

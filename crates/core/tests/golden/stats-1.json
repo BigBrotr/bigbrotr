@@ -83,7 +83,7 @@
       "question": "replication",
       "theme": "spread",
       "asks": "How many notes are on one relay?",
-      "meaning": "Published events by kind and by the month that their author wrote in them, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays.",
+      "meaning": "Published events by kind and by the month that their author wrote in them, by the number of relays on which this installation saw each one at any time; counted by content group, by the number of distinct content groups of these relays.",
       "counts": "published",
       "axis": "created_at",
       "periods": [

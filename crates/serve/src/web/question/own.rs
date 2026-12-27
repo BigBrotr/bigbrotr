@@ -189,6 +189,22 @@ impl Own {
         of_one(&month)
     }
 
+    /// The newest `most` months of a request that begins before them: the first one, `2025-01`, and `range` from it on.
+    pub(super) fn newest_months(&self, range: &Range, most: usize) -> Option<(String, Range)> {
+        let since = self.given("since")?;
+        // `all` is no day
+        let since = fmt::first_of(since).unwrap_or(i64::MIN);
+        let until = self.given("until").and_then(fmt::last_day);
+        let end = until.map_or(self.newest(), |until| until.min(self.newest()));
+        let first = month_before(end, i64::try_from(most).ok()? - 1);
+        let month = month_of(first);
+        let range = Range {
+            since: Since::At(When::parse(&month).ok()?),
+            ..range.clone()
+        };
+        (since < first).then_some((month, range))
+    }
+
     /// The month of the answer (docs/spec/web.md#stats-page, part 2): the last closed one of the request, and while that has
     /// no number the last one that has one. `counted`: the months of the chart that have one, the oldest first. `goes_on`:
     /// the document has a next page, so there can be later ones.

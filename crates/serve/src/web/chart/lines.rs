@@ -273,7 +273,9 @@ fn extremes(
     let Some(points) = lines.get(i) else { return };
     let by_value = |a: &&Point, b: &&Point| a.v.total_cmp(&b.v);
     let largest = points.iter().max_by(by_value);
+    // of equal values one label
     let smallest = points.iter().min_by(by_value);
+    let smallest = smallest.filter(|s| largest.is_some_and(|l| l.v > s.v));
     // the baseline over the point, and under it
     for (point, first, second) in [(largest, -9.0, 18.0), (smallest, 18.0, -9.0)] {
         let Some(point) = point.filter(|p| Some(p.v) != said) else {

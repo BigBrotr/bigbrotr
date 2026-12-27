@@ -914,6 +914,7 @@ The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz
 | `relay_msg` | net | no panic; no allocation over the message limit | v0.1 |
 | `url_canonical` | core | `canonical(canonical(u)) == canonical(u)`, also for an address typed without its scheme; no userinfo accepted; no special address accepted; `hide_path` leaves no byte of the path | v0.1 |
 | `neg_msg` | net | a malformed NIP-77 message closes the session with an error, never a loop | v0.2 |
+| `site_docs` | net | no panic; the address of a page of the documentation is that of the site with the start of the version up to its second dot | v0.10 |
 | `nip19` | core | no panic; decode then encode gives the input; a coordinate with any `d` value round-trips | v0.3 |
 | `time_value` | core | no panic at any request time; the first instant of a value is never after its last one; a span keeps its number and its unit, a day and a month their text | v0.3 |
 | `link_text` | core | no panic; the path of a document (`links.self`) is no longer than a request may be, has only the characters of a URL, and reads back as the names and the values that it was written with | v0.10 |

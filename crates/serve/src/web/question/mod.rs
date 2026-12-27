@@ -152,10 +152,11 @@ struct Question {
 impl Question {
     /// `over_time` as the chart. `counted`: its numbers end there.
     fn draw(&mut self, over_time: OverTime<'_>, counted: &Counted<'_>, next: Option<String>) {
-        let csv = self.sources.first().and_then(|of| of.csv.as_deref());
-        // the address of a long request stands under "Cite, download, query" alone
-        let csv = csv.filter(|csv| csv.len() <= over_time::LONG);
-        let (chart, earlier) = over_time.draw(counted.last_day(), next.is_some(), csv);
+        let (chart, earlier) = over_time.draw(
+            counted.last_day(),
+            next.is_some(),
+            over_time::csv_of(&self.sources),
+        );
         self.chart = Some(chart);
         self.earlier = earlier;
         self.next = next;
@@ -360,7 +361,9 @@ struct QuestionPage<'a> {
     /// The request has a value that no choice has.
     is_open: bool,
     chart: Html,
-    /// What the chart has no room for, and the page that shows it.
+    /// What has the numbers of the page: a chart, or a table.
+    what: &'static str,
+    /// What it has no room for, and the page that shows it.
     earlier: Option<(Earlier, String)>,
     next: Option<String>,
     under: Vec<Html>,
@@ -511,6 +514,7 @@ fn page<Q: Asks>(
         fields: question.fields.iter().map(Html::of).collect(),
         is_open: !is_chosen || asked_at.is_some() || !errors.is_empty(),
         choices: question.choices.into(),
+        what: question.chart.as_ref().map_or("table", |_| "chart"),
         chart: question.chart.map(|chart| chart.figure).unwrap_or_default(),
         earlier: question.earlier.map(|earlier| {
             let href = earlier.to(own);

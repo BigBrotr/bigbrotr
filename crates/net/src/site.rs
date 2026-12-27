@@ -33,6 +33,7 @@ pub fn docs(version: &str, page: &str) -> String {
 }
 
 /// `docs` of this release.
+// Not a parser: the page is one of `PAGES`, a word of the caller.
 pub fn here(page: &str) -> String {
     docs(env!("CARGO_PKG_VERSION"), page)
 }

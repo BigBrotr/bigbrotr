@@ -8,6 +8,7 @@ use askama::Template;
 use super::own::{self, Own, week_of};
 use super::periods::Periods;
 use crate::web::address::Address;
+use crate::web::blocks::Source;
 use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
 use crate::web::html::Html;
@@ -25,11 +26,11 @@ const TWO_FORMS: usize = 60;
 /// The numbers of many columns, of several kinds side by side or with `compare`, are those of the newest periods where the
 /// chart has more than a month of days: a cell takes 30 bytes, and there are up to 36 in a row.
 const MANY_ROWS: usize = 31;
-const NEWEST: i64 = 24;
+pub(super) const NEWEST: usize = 24;
 
 /// The parameters over so many bytes are long: a filter of hundreds of kinds. Then no link of the row over the chart has
 /// them, and "Cite, download, query" has them for the document of the chart alone.
-pub(super) const LONG: usize = 600;
+const LONG: usize = 600;
 /// The bytes that the page of a long request takes for each one of its parameters, which it writes nine times at most,
 /// some with a space after each comma, and the bytes that it has for them beside `MOST_DAYS`: the rest is taken from the days.
 const COPIES: usize = 12;
@@ -83,27 +84,52 @@ pub(super) struct OverTime<'a> {
     pub heads: Vec<String>,
 }
 
-/// Under the numbers that are of a part of the chart.
+/// Under a table that has the newest of its periods alone.
 #[derive(Template)]
 #[template(
-    source = r#"<p class="denom">The newest <span class="d">{{ newest }}</span> of the <span class="d">{{ all }}</span> {{ periods }} of the chart: {% if let Some(csv) = csv %}<a href="{{ csv }}">the CSV has them all</a>{% else %}the CSV has them all{% endif %}.</p>"#,
+    source = r#"<p class="denom">The newest <span class="d">{{ newest }}</span> of the <span class="d">{{ all }}</span> {{ periods }}{{ of }}: {% if let Some(csv) = csv %}<a href="{{ csv }}">the CSV has them all</a>{% else %}the CSV has them all{% endif %}.</p>"#,
     ext = "html"
 )]
 struct Newest<'a> {
-    newest: i64,
+    newest: usize,
     all: usize,
-    periods: String,
+    periods: &'a str,
+    of: &'a str,
     csv: Option<&'a str>,
 }
 
-/// The periods with a value that have no room on the chart.
+/// `table` with the newest of the `all` periods, and under it where the others are: in the file `csv`.
+pub(super) fn newest(
+    table: Html,
+    (all, periods, of): (usize, &str, &str),
+    csv: Option<&str>,
+) -> Html {
+    let under = Html::of(&Newest {
+        newest: NEWEST,
+        all,
+        periods,
+        of,
+        csv,
+    });
+    Html::of(&super::Lines {
+        lines: vec![table, under],
+    })
+}
+
+/// The file of the document of a page. The address of a long request stands under "Cite, download, query" alone.
+pub(super) fn csv_of(sources: &[Source]) -> Option<&str> {
+    let csv = sources.first()?.csv.as_deref();
+    csv.filter(|csv| csv.len() <= LONG)
+}
+
+/// The periods that have no room on the page.
 pub(super) struct Earlier {
     /// `400 days`
     pub most: String,
-    /// The first one, in words.
-    pub first: String,
+    /// The first one with a value, in words, where the document has it.
+    pub first: Option<String>,
     /// The last one, as `until` takes it.
-    until: String,
+    pub until: String,
 }
 
 impl Earlier {
@@ -228,7 +254,8 @@ impl OverTime<'_> {
         };
         if n > 0 && (is_apart || !self.heads.is_empty()) {
             let is_cut = n > MANY_ROWS && (is_apart || self.is_compared);
-            let from = if is_cut { end + 1 - NEWEST } else { first };
+            let newest_ones = (first..=end).rev().nth(NEWEST - 1);
+            let from = newest_ones.filter(|_| is_cut).unwrap_or(first);
             let cells: Vec<Vec<Vec<String>>> = lines
                 .iter()
                 .map(|line| self.beside(line, from..=end))
@@ -237,15 +264,8 @@ impl OverTime<'_> {
             chart.numbers =
                 chart::numbers_beside(&frame, &self.plot(from), &series, (&self.heads, &cells));
             if is_cut {
-                let under = Html::of(&Newest {
-                    newest: NEWEST,
-                    all: n,
-                    periods: format!("{}s", own::word(self.periods.period)),
-                    csv,
-                });
-                chart.numbers = Html::of(&super::Lines {
-                    lines: vec![chart.numbers, under],
-                });
+                let periods = format!("{}s", own::word(self.periods.period));
+                chart.numbers = newest(chart.numbers, (n, &periods, " of the chart"), csv);
             }
         }
         (chart, self.earlier(&early, most))
@@ -273,12 +293,12 @@ impl OverTime<'_> {
         Some(match self.periods.period {
             Period::Month => Earlier {
                 most: format!("{most} months"),
-                first: fmt::month_said(year, month),
+                first: Some(fmt::month_said(year, month)),
                 until: last.get(..7).unwrap_or(&last).to_owned(),
             },
             Period::Week | Period::Day => Earlier {
                 most: format!("{most} {}s", own::word(self.periods.period)),
-                first: fmt::day_said(first),
+                first: Some(fmt::day_said(first)),
                 until: last,
             },
         })
@@ -393,7 +413,7 @@ mod tests {
         assert_eq!(periods(&chart).len(), 400);
         let earlier = earlier.unwrap();
         assert_eq!(
-            (&*earlier.most, &*earlier.first),
+            (&*earlier.most, earlier.first.as_deref().unwrap()),
             ("400 days", "1 January 1970")
         );
         let until = fmt::day(room - 1);
@@ -414,7 +434,7 @@ mod tests {
         );
         let earlier = earlier.unwrap();
         assert_eq!(
-            (&*earlier.most, &*earlier.first),
+            (&*earlier.most, earlier.first.as_deref().unwrap()),
             ("120 months", "February 1970")
         );
         assert!(earlier.to(&own).ends_with("until=2016-12"));
