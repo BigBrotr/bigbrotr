@@ -62,8 +62,11 @@ From now on there is a backup every day ([Backup](backup.md)).
 
 ## Messages when something is wrong { #notify }
 
-BigBrotr sends a message when an alert starts and when it ends. The address is a secret, so it is a file. Paste the URL,
-press Enter, then Ctrl-D:
+BigBrotr sends a message when something is wrong and you must act: the disk gets full, a service is down, a backup is
+late. A second one says that it is over. What ends by itself is on `./bigbrotr status` alone; to get a message of it too,
+write `notify = "all"` under `[alerts]` in `bigbrotr.toml`.
+
+The address is a secret, so it is a file. Paste the URL, press Enter, then Ctrl-D:
 
 <!-- test: run:install -->
 ```sh

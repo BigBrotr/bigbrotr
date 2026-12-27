@@ -68,6 +68,13 @@ pub(crate) struct Change {
 }
 
 impl Change {
+    /// Whether a person must act on it (`Rule::sends`). A `critical` rule whose row is `warn` asks for nothing: the one
+    /// relay of an installation is down, and comes back or not without its operator.
+    pub(crate) fn asks_to_act(&self) -> bool {
+        let is_critical = self.row.severity == alert_state::Severity::Critical;
+        self.rule.sends && (is_critical || self.rule.severity != Severity::Critical)
+    }
+
     /// When the change happened, Unix ms: the end of a resolved row, else its `since`.
     pub(crate) fn at_ms(&self) -> i64 {
         change_ms(&self.row)

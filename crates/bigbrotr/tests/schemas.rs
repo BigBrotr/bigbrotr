@@ -515,9 +515,9 @@ mod schema {
     }
 
     /// Property: `schema alerts` has one row for each alert and each warning of the specification that this build
-    /// evaluates, with the severity, what it says and the fix of the row, a condition, and the page of the rule; a
-    /// warning posts nothing; the text has the rows of the document. Source of truth: the two tables of
-    /// docs/spec/flow.md#alerts, read from the text.
+    /// evaluates, with the severity, what it says and the fix of the row, a condition, and the page of the rule; those
+    /// that are messages stand first; the text has the rows of the document. Source of truth: the two tables of
+    /// docs/spec/flow.md#alerts, and its sentence on the messages, read from the text.
     #[test]
     fn alerts_lists_every_rule() {
         let doc = json(&["--json", "schema", "alerts"]);
@@ -529,6 +529,11 @@ mod schema {
             .map(|row| (row[0].trim_matches('`').to_owned(), row))
             .collect();
         let text = |rule: &Value, key: &str| rule[key].as_str().unwrap().to_owned();
+        let (_, sent) = flow.split_once("until somebody does something: ").unwrap();
+        let sent = sent.split('.').next().unwrap();
+        let sent: BTreeSet<&str> = sent.split('`').skip(1).step_by(2).collect();
+        let first = rules.iter().take_while(|r| r["notifies"] == true).count();
+        assert!(rules[first..].iter().all(|r| r["notifies"] == false));
         let names: BTreeSet<String> = rules.iter().map(|r| text(r, "name")).collect();
         assert_eq!(names.len(), rules.len(), "a rule twice");
         assert_eq!(names, want.keys().cloned().collect());
@@ -541,7 +546,8 @@ mod schema {
                 "warn"
             };
             assert_eq!(text(rule, "severity"), severity, "{row:?}");
-            assert_eq!(rule["notifies"], alert, "{row:?}");
+            let notifies = severity == "critical" || sent.contains(&*text(rule, "name"));
+            assert_eq!(rule["notifies"], notifies, "{row:?}");
             assert_eq!(text(rule, "says"), row[row.len() - 2]);
             assert_eq!(text(rule, "fix"), row[row.len() - 1]);
             assert!(!text(rule, "condition").is_empty(), "{row:?}");

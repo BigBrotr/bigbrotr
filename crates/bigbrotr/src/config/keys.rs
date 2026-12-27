@@ -807,6 +807,20 @@ pub(crate) const KEYS: &[Key] = &[
         },
         write: |c| Some(c.search.kinds.to_string()),
     },
+    Key {
+        table: super::ALERTS,
+        name: "notify",
+        release: "v0.6",
+        takes: r#"`"action"` or `"all"`"#,
+        unit: None,
+        readers: &[Maintain],
+        read: |file, item, config| {
+            if let Some(notify) = file.notify(item) {
+                config.notify = notify;
+            }
+        },
+        write: |c| Some(string(c.notify.word())),
+    },
 ];
 
 /// The tables that hold a key of this build, each once, in the order of `KEYS`.

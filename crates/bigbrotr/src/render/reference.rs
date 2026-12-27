@@ -55,7 +55,7 @@ fn cells(key: &ConfigKey) -> Vec<String> {
     ]
 }
 
-/// A table of the alerts, then one of the warnings, which wake nobody.
+/// A table of the alerts that go to `notify_url`, then one of the others.
 pub(crate) fn alert_rules(doc: &AlertRulesDoc) -> String {
     let head = [
         "Name",
@@ -69,7 +69,12 @@ pub(crate) fn alert_rules(doc: &AlertRulesDoc) -> String {
         let rules = doc.rules.iter().filter(|r| r.notifies == notifies);
         format!("## {title}\n\n{}", table(&head, rules.map(rule_cells)))
     };
-    format!("{}\n{}", part("Alerts", true), part("Warnings", false))
+    let others = "Shown in status alone, posted with [alerts] notify = \"all\"";
+    format!(
+        "{}\n{}",
+        part("Posted to notify_url", true),
+        part(others, false)
+    )
 }
 
 fn rule_cells(rule: &AlertRule) -> Vec<String> {

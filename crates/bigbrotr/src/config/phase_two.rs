@@ -545,6 +545,7 @@ impl File {
                 "resources.backups",
                 json!(format!("{} days", config.backups)),
             ),
+            plain("alerts.notify", json!(config.notify.word())),
         ]);
         for part in Part::ALL {
             if let Some(bytes) = config.memory_parts[part.at()] {

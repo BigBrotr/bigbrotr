@@ -753,6 +753,13 @@ fn one_refusal_one_message() {
 pub(super) fn asked(relays: &[Listed]) -> Beside {
     Beside {
         collected: relays.iter().map(|l| l.row.tick.relay).collect(),
+        hosts: relays
+            .iter()
+            .filter_map(|l| {
+                let url = canonical(&l.url).ok()?;
+                Some((u32::try_from(l.row.tick.relay).ok()?, url.host().to_owned()))
+            })
+            .collect(),
         ..Beside::default()
     }
 }
@@ -922,10 +929,11 @@ async fn inputs_hostile_and_race() {
         }
         assert_eq!(holding(&i), ["SeenOnNoOtherHigh"], "part at {part_ms}");
         let value = value.unwrap();
-        assert_eq!(value, format!("relay {flood}: seen on no other 61.0%"));
-        for url in [hostile.as_str(), "wss://flood.example.net"] {
-            assert!(!value.contains(canonical(url).unwrap().host()), "{value}");
-        }
+        assert_eq!(
+            value,
+            format!("flood.example.net (relay {flood}): seen on no other 61.0%")
+        );
+        assert!(!value.contains(hostile.host()), "{value}");
     }
 }
 
@@ -1322,36 +1330,79 @@ fn rules_file_matches_code() {
     assert!(file.contains("(`timedatectl status`)"));
 }
 
-// Property: `ListedRelayDown` names each listed relay with no answer by its id and its word, and no input of the
-// rule carries a host or a URL, so its value, which maintain writes into its log, holds no relay byte.
-// Source of truth: docs/spec/security.md#logs (a relay is its id in a log line),
-// docs/spec/flow.md#alerts (`ListedRelayDown`).
+// alerts::names_the_relay. Property: `ListedRelayDown` and `RelayMapCycle` name a relay by its host and its id, three of
+// them and then the count of the others; the id alone tells two relays of one host apart, and stands alone for a relay
+// whose host is not known. The line of the log has the ids alone. Source of truth: docs/spec/flow.md#alerts, and
+// docs/spec/security.md#outbound and #logs (id and host in a message, the id in a log line).
 #[test]
-fn listed_relay_down_names_the_id() {
-    let beside = Beside {
-        listed: vec![
-            RelayDown {
-                relay: 912,
-                word: "failing",
-            },
-            RelayDown {
-                relay: 13,
+fn names_the_relay() {
+    let listed = |ids: std::ops::Range<u32>| {
+        let mut i = calm();
+        i.hosts = ids
+            .clone()
+            .map(|n| (n, "relay.example.com".into()))
+            .collect();
+        i.hosts.remove(&3);
+        i.listed_down = ids
+            .clone()
+            .map(|relay| RelayDown {
+                relay,
                 word: "down",
-            },
-        ],
-        ..Beside::default()
+            })
+            .collect();
+        i.map_broken = ids.collect();
+        ["ListedRelayDown", "RelayMapCycle"].map(|name| (rule(name).condition)(&i))
     };
-    let i = inputs(
-        &rows(governor(NOW, Some(part(NOW)))),
-        &[],
-        &derived(),
-        &beside,
-        NOW,
-    )
-    .unwrap();
+    assert_eq!(listed(1..1), [None, None]);
+    let [down, broken] = listed(1..4).map(Option::unwrap);
     assert_eq!(
-        (rule("ListedRelayDown").condition)(&i).as_deref(),
-        Some("relay 912 failing, relay 13 down")
+        down,
+        "relay.example.com (relay 1) down, relay.example.com (relay 2) down, relay 3 down"
+    );
+    assert_eq!(
+        broken,
+        "relay.example.com (relay 1), relay.example.com (relay 2), relay 3"
+    );
+    let [down, _] = listed(4..304).map(Option::unwrap);
+    assert!(
+        down.ends_with("relay.example.com (relay 6) down and 297 more"),
+        "{down}"
+    );
+    assert_eq!(
+        by_id(&down),
+        "relay 4 down, relay 5 down, relay 6 down and 297 more"
+    );
+    assert_eq!(by_id(&broken), "relay 1, relay 2, relay 3");
+    for same in [
+        "",
+        "relay 7: seen on no other 90.0%",
+        "free 20.00 GB below 20.00 GB",
+        "a (relay 7",
+    ] {
+        assert_eq!(by_id(same), same);
+    }
+}
+
+// Property: every `critical` rule is a message, no warning is one, and of the `warn` rules those that the specification
+// names. Source of truth: docs/spec/flow.md#sent, read from the file.
+#[test]
+fn the_messages_of_the_spec() {
+    let flow = flow_md();
+    let (_, after) = flow.split_once("until somebody does something: ").unwrap();
+    let named = after.split_once('.').unwrap().0;
+    let named: BTreeSet<&str> = named.split('`').skip(1).step_by(2).collect();
+    for r in RULES {
+        let sends = match r.severity {
+            Severity::Critical => true,
+            Severity::Warn => named.contains(r.name),
+            Severity::Warning => false,
+        };
+        assert_eq!(r.sends, sends, "{}", r.name);
+    }
+    assert!(
+        named
+            .iter()
+            .all(|name| rule(name).severity == Severity::Warn)
     );
 }
 
@@ -1372,24 +1423,5 @@ fn derived_lag_names_three() {
     assert_eq!(
         (rule("DerivedLag").condition)(&i).as_deref(),
         Some("by_time, tags, id_index and 2 more not whole for 2 d 2 h")
-    );
-}
-
-// Property: `RelayMapCycle` names the addresses by their ids, 20 of them at most and the count of the others: an import
-// can bring any number. Source of truth: docs/spec/flow.md#alerts (`RelayMapCycle`), docs/spec/security.md#logs (a relay
-// is its id).
-#[test]
-fn a_map_cycle_names_twenty() {
-    let shown = |n: u32| {
-        let mut i = calm();
-        i.map_broken = (1..=n).collect();
-        (rule("RelayMapCycle").condition)(&i)
-    };
-    assert_eq!(shown(2).as_deref(), Some("relay 1, relay 2"));
-    assert!(shown(20).unwrap().ends_with("relay 19, relay 20"));
-    assert!(
-        shown(25)
-            .unwrap()
-            .ends_with("relay 19, relay 20 and 5 more")
     );
 }

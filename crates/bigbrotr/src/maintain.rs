@@ -84,7 +84,13 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     };
     crate::metrics::serving(Served::Maintain, out, |handles| {
         let instance = instance(&config, crate::env(config::INSTANCE));
-        let courier = match Courier::new(targets, instance, notify::ANSWER_WITHIN, handles.alerts) {
+        let courier = match Courier::new(
+            targets,
+            instance,
+            config.notify,
+            notify::ANSWER_WITHIN,
+            handles.alerts,
+        ) {
             Ok(c) => c,
             Err(why) => {
                 return Failure::internal(

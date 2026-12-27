@@ -84,6 +84,7 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
 
 /// The keys that a person rarely sets: comments at the end of the file, below the name of their table.
 pub(super) const ADVANCED: &[(&str, &[&str])] = &[
+    ("alerts", &["notify"]),
     ("census", &["canary", "directories"]),
     (
         "resources",
@@ -473,6 +474,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         ),
         "resources.quiet_hour" => of_default(
             "start of the heavy daily jobs; + the offset of this machine from UTC; the statistics at 00:15 UTC",
+        ),
+        "alerts.notify" => of_default(
+            "the alerts that notify_url gets: those on which you must act; \"all\": every one",
         ),
         "serve.access" => of_default(
             "every request needs a token (bigbrotr open); \"public\": anyone reads the pages, /v1 and the relay",

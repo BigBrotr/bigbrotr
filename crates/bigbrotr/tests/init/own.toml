@@ -66,6 +66,8 @@ memory = "3GB"                       # the whole installation; computed need for
 # url = ""                           # the address of the relay for Nostr clients, as "wss://…/relay"; empty: none can log in with its key, and nobody gets direct messages and private app data (kinds 4, 78, 1059, 30078) from it
 
 # advanced: rarely set; to set one, write its line under the name of its table
+# [alerts]
+# notify = "action"                  # the alerts that notify_url gets: those on which you must act; "all": every one
 # [census]
 # canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 # directories = []                   # external relay lists as a discovery source

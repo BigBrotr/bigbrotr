@@ -30,7 +30,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-pub(super) const SET: [(&str, &str); 53] = [
+pub(super) const SET: [(&str, &str); 54] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -96,6 +96,7 @@ pub(super) const SET: [(&str, &str); 53] = [
     ("serve.url", "\"wss://own.example.org/relay\""),
     ("search.enabled", "false"),
     ("search.kinds", "[1, \"30000-30009\"]"),
+    ("alerts.notify", "\"all\""),
 ];
 
 /// Each field of `Config` with its value. The pattern names every field, so a new field does not compile until it is
@@ -166,6 +167,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         },
         cores,
         quiet_hour,
+        notify,
         arrivals,
         backups,
     } = config;
@@ -230,6 +232,7 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("search_kinds", format!("{search_kinds:?}")),
         ("cores", format!("{cores:?}")),
         ("quiet_hour", format!("{quiet_hour:?}")),
+        ("notify", format!("{notify:?}")),
     ])
 }
 
