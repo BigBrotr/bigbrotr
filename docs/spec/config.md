@@ -1314,7 +1314,7 @@ Release: v0.3 (`prune --before`), v0.4 (`keep`), v0.5 (the other forms of `prune
 <a id="errors"></a>
 ## Errors and warnings
 
-An error stops: `config check` and `config env` exit 2, so nothing of the file is applied, and the roles run on, and start again, on the files last applied ([How a change is applied](#reload)); a role that is given a file with an error by hand does not start. A warning flags a valid but costly combination: it does not block, `status` repeats it while it applies, and `config check --strict` turns it into exit 3. A note gives a fact (encrypted content not stored); it never changes the exit code. A setup gap (no backup target, notify or heartbeat off) is printed on the one `setup` line, as in `status`, and is neither a note nor a warning.
+An error stops: `config check` and `config env` exit 2, so nothing of the file is applied, and the roles run on, and start again, on the files last applied ([How a change is applied](#reload)); a role that is given a file with an error by hand does not start. A warning flags a valid but costly combination: it does not block, `status` repeats it while it applies, and `config check --strict` turns it into exit 3. A note gives a fact (encrypted content not stored); it never changes the exit code. A setup gap (no backup target, notify or heartbeat off) is printed on the one `setup` line, as in `status`, and is neither a note nor a warning. A message shows the value as written, but of a URL no more than its host, in whatever key it stands: its path and its query can hold a token. Only the path of a relay URL is shown, unless it is a secret one ([census.md#url-rules](census.md#url-rules)). Test `outward::no_message_shows_the_token_of_a_url`.
 
 | Errors (exit 2) | Warnings |
 |---|---|
