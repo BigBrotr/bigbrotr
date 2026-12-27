@@ -369,9 +369,9 @@ impl Delays {
     ) -> Option<Block> {
         const HEADS: [Head; 4] = [
             Head::Words("Kind"),
-            Head::Number("Arrived live"),
-            Head::Number("Half of them"),
-            Head::Number("95 % of them"),
+            Head::Number("Live"),
+            Head::Number("Half"),
+            Head::Number("95 %"),
         ];
         let block = |html| Block {
             id: "kinds",

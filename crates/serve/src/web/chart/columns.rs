@@ -2,7 +2,7 @@
 
 use super::axis::{centre, index};
 use super::draw::{
-    Across, Anchor, Drawing, Hatch, Mark, Part, Path, Pc, Px, Scale, Text, block, width,
+    Across, Anchor, Drawing, Hatch, Mark, OVER, Part, Path, Pc, Px, Scale, Text, block, width,
 };
 use super::hit::{draw_hits, has_targets};
 use super::{
@@ -29,7 +29,7 @@ pub fn columns(frame: &Frame<'_>, plot: &Plot<'_>, values: &[Value]) -> Chart {
 fn draw(plot: &Plot<'_>, column: &[Column; 1], n: usize, narrow: bool) -> Drawing {
     let [(_, values)] = column;
     let known = known(values);
-    let top = top(column, n, narrow);
+    let top = top(column, n, narrow || !plot.x.marks().is_empty());
     let scale = Scale::over(
         known.iter().map(|(_, v)| *v),
         3.0,
@@ -108,13 +108,31 @@ pub(super) fn label_last(
     }
 }
 
-/// The words of the marked buckets, over their columns.
+/// The words of the marked buckets over the plot, each with a line down to its column: beside a column they would cover the
+/// next one. Two buckets near each other have their words in two rows.
 pub(super) fn label_marks(drawing: &mut Drawing, scale: &Scale, plot: &Plot<'_>, values: &[Value]) {
+    const ROW: f64 = 15.0;
+    let top = scale.floor() - scale.height;
     for (k, words) in plot.x.marks() {
-        let value = values.get(*k).and_then(Value::number).unwrap_or(0.0);
-        let label = [("word", (*words).to_owned())];
         let x = Pc(centre(*k, values.len()));
-        drawing.beside(x, scale.y(value) - 4.0, "halo", &label);
+        let label = [("", (*words).to_owned())];
+        let rows = [top - OVER, top - OVER + ROW];
+        let Some(y) = rows
+            .into_iter()
+            .find(|y| drawing.beside(x, *y, "note", &label))
+        else {
+            continue;
+        };
+        let value = values.get(*k).and_then(Value::number).unwrap_or(0.0);
+        let column = scale.y(value) - 2.0;
+        if y + 4.0 < column {
+            drawing.marks.push(Mark::Vertical {
+                x,
+                y0: Px(y + 4.0),
+                y1: Px(column),
+                class: "axis",
+            });
+        }
     }
 }
 

@@ -79,7 +79,7 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
     let (_, wholes) = all;
     let whole = std::slice::from_ref(all);
     let known = known(wholes);
-    let top = top(whole, n, narrow);
+    let top = top(whole, n, narrow || !plot.x.marks().is_empty());
     let scale = Scale::over(
         known.iter().map(|(_, v)| *v),
         3.0,

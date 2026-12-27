@@ -77,13 +77,12 @@ struct Shown {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="scroll-x" tabindex="0" role="region" aria-label="The headline numbers of each month"><table class="tbl dense hl"><thead><tr><th>Number</th><th>By month</th>{% for month in months %}<th class="num">{{ month }}</th>{% endfor %}</tr></thead><tbody>
+    source = r#"<div class="scroll-x" tabindex="0" role="region" aria-label="The headline numbers of each month"><table class="tbl dense hl"><thead><tr><th>Number</th>{% for month in months %}<th class="num">{{ month }}</th>{% endfor %}</tr></thead><tbody>
 {%- for row in rows -%}
-<tr><td class="w">{{ row.words }}</td>
+<tr><td class="w">{{ row.words }}{% if !row.cells.iter().all(Option::is_none) %}<br>{{ row.line }}{% endif %}</td>
 {%- if row.cells.iter().all(Option::is_none) -%}
-<td class="w" colspan="{{ row.cells.len() + 1 }}">{{ silent }}</td>
+<td class="w" colspan="{{ row.cells.len() }}">{{ silent }}</td>
 {%- else -%}
-<td class="spark">{{ row.line }}</td>
 {%- for cell in row.cells -%}
 <td class="num">{% if let Some(m) = cell %}{% if let Some(href) = m.href %}<a href="{{ href }}">{{ m.last.value }}</a>{% else %}{{ m.last.value }}{% endif %}<span class="under">{% if m.first.is_none() %}first and last, {% endif %}{{ m.last.day }}</span>{% if m.is_low %}<span class="under">low coverage</span>{% endif %}{% if let Some(first) = m.first %}<span class="under">first {{ first.value }}, {{ first.day }}</span>{% if m.is_low %}<span class="under">low coverage</span>{% endif %}{% endif %}{% else %}{{ silent }}{% endif %}</td>
 {%- endfor -%}

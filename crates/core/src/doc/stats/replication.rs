@@ -86,6 +86,7 @@ pub struct ReplicationNumbers {
     /// The events seen on one relay.
     pub one_relay: u64,
     /// `one_relay / events`.
+    #[schemars(title = "Seen on one relay only")]
     pub one_relay_share: f64,
     /// By the number of relays, the fewest first.
     pub buckets: Vec<RelaysBucket>,

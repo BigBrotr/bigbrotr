@@ -34,7 +34,7 @@ impl Cell {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="scroll-x" tabindex="0" role="region" aria-label="{{ what }}"><table class="tbl dense"><thead><tr>{% for head in heads %}{% match head %}{% when Head::Words(words) %}<th>{{ words }}</th>{% when Head::Number(words) %}<th class="num">{{ words }}</th>{% endmatch %}{% endfor %}</tr></thead><tbody>{% for row in rows %}<tr>{% for cell in row %}<td{% if self.is_number(loop.index0) %} class="num"{% else %} class="w"{% endif %}>{% if let Some(href) = cell.href %}<a href="{{ href }}">{{ cell.of }}</a>{% else %}{{ cell.of }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>"#,
+    source = r#"<div class="scroll-x" tabindex="0" role="region" aria-label="{{ what }}"><table class="tbl dense"><thead><tr>{% for head in heads %}{% match head %}{% when Head::Words(words) %}<th>{{ words }}</th>{% when Head::Number(words) %}<th class="num">{{ words }}</th>{% endmatch %}{% endfor %}</tr></thead><tbody>{% for row in rows %}<tr>{% for cell in row %}<td{% if self.is_number(loop.index0) %} class="num"{% else %} class="w wrap"{% endif %}>{% if let Some(href) = cell.href %}<a href="{{ href }}">{{ cell.of }}</a>{% else %}{{ cell.of }}{% endif %}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div>"#,
     ext = "html"
 )]
 pub(super) struct Table<'a> {

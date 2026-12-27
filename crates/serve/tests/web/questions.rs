@@ -647,7 +647,7 @@ async fn the_catalogue_is_the_list() {
     for wanted in [
         "52,000 events, November 2026",
         "42,000 authors, November 2026",
-        "31.2 % one relay share, November 2026",
+        "31.2 % seen on one relay only, November 2026",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }
@@ -731,10 +731,10 @@ async fn the_summary_is_the_log() {
         .filter(|item| item["name"] == "events_month")
         .collect();
     let row = table.iter().find(|row| row[0] == "Events seen").unwrap();
-    assert_eq!(row.len(), 2 + events.len());
+    assert_eq!(row.len(), 1 + events.len());
     // 2026-01 to 2026-12, whose last month has not ended
     assert_eq!(events.len(), 11);
-    for (cell, item) in row[2..].iter().zip(&events) {
+    for (cell, item) in row[1..].iter().zip(&events) {
         let [last, first] = ["last", "first"].map(|of| count(&item[of]["value"]));
         assert!(cell.starts_with(&last), "{cell}: {item}");
         assert!(
