@@ -293,6 +293,18 @@ class Build(unittest.TestCase):
         for page in ("index.html", "operators/index.html", "docs/dev/index.html", "design/study/index.html"):
             self.assertTrue((self.site / page).is_file(), page)
 
+    def test_the_eight_posts_answer_and_are_in_the_feed(self):
+        # The source of truth: https://bigbrotr.com/sitemap-0.xml and /blog/rss.xml, read on 27 December 2026.
+        articles = {"welcome": "2026-01-15", "inside-bigbrotr": "2026-02-28", "building-a-nostr-relay-monitor": "2026-03-13",
+                    "streaming-events-from-nostr-relays": "2026-03-13", "bigbrotr-vs-pensieve": "2026-03-15",
+                    "exposed-nsec-analysis": "2026-03-17", "self-hosting-bigbrotr": "2026-03-18", "dead-keys": "2026-03-20"}
+        for name, day in articles.items():
+            page = (self.site / "blog" / name / "index.html").read_text()
+            self.assertIn("<time>%s</time>" % day, page)
+            self.assertIn("This article is about the earlier version of BigBrotr", page)
+        ids = [e.text for e in xml.etree.ElementTree.parse(self.site / "blog/atom.xml").iter("{http://www.w3.org/2005/Atom}id")]
+        self.assertLessEqual({"https://bigbrotr.com/blog/%s/" % name for name in articles}, set(ids))
+
     def test_the_command_reference_has_a_section_per_command_of_help(self):
         top = subprocess.run([str(BIN), "--help"], capture_output=True, text=True, check=True).stdout
         names = set(re.findall(r"^  ([a-z][a-z0-9-]*) ", top.split("Global options:")[0], re.M))
@@ -602,8 +614,7 @@ class Build(unittest.TestCase):
 
 
 class Front(unittest.TestCase):
-    """The pages of no version (docs/guide/front.py, docs/spec/product.md#site): the landing page, the blog, the addresses
-    of the earlier site, the links."""
+    """The pages of no version (docs/guide/front.py, docs/spec/product.md#site): the landing page, the blog, the links."""
 
     @classmethod
     def setUpClass(cls):
@@ -612,19 +623,31 @@ class Front(unittest.TestCase):
         (cls.tmp / "bigbrotr").write_text(plain % (guide.workspace_version(ROOT), BIN))
         (cls.tmp / "bigbrotr").chmod(0o755)
         cls.bin = cls.tmp / "bigbrotr"
-        # A tree of its own with one post more, dated after every real one, at the domain of the project, with a demo.
+        # A tree of its own with no folder docs/blog/, then with one post, then with more, at the domain of the project and
+        # with a demo.
         cls.repo = cls.tmp / "repo"
+        blog = cls.repo / "docs/blog"
         shutil.copytree(ROOT, cls.repo, ignore=shutil.ignore_patterns(".git", "target", "node_modules", "__pycache__"))
-        (cls.repo / "docs/blog/2999-01-02-a-new-post.md").write_text(
-            "# A new `post` & more\n\n<!-- summary: What it & we found. -->\n\nText.\n")
+        shutil.rmtree(blog, ignore_errors=True)
         cls.git = ["git", "-C", str(cls.repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
         subprocess.run(["git", "init", "-q", str(cls.repo)], check=True)
+        cls.commit("no post")
+        cls.no_post = guide.build(cls.tmp / "no-post", cls.bin, [], MDBOOK, root=cls.repo)
+        blog.mkdir()
+        (blog / "2999-01-02-a-new-post.md").write_text(
+            "# A new `post` & more\n\n<!-- summary: What it & we found. -->\n\nText.\n")
         cls.commit("a post")
+        cls.site = guide.build(cls.tmp / "today", cls.bin, [], MDBOOK, root=cls.repo)
+        for n in (1, 2, 3):
+            (blog / ("2998-0%d-01-older-%d.md" % (n, n))).write_text(
+                "# Older %d\n\n<!-- summary: What it says. -->\n\n%s\n" % (n, "![What we saw](seen.webp)" if n == 1 else "Text."))
+        (blog / "older-1").mkdir()
+        (blog / "older-1/seen.webp").write_bytes(b"a picture")
+        cls.commit("older posts")
         demo = cls.tmp / "pages of the demo"
         demo.mkdir()
         (demo / "index.html").write_text('<a href="nowhere">its own checkers judge it</a>')
         cls.moved = guide.build(cls.tmp / "moved", cls.bin, [], MDBOOK, root=cls.repo, url="https://bigbrotr.com/", demo=demo)
-        cls.site = guide.build(cls.tmp / "today", cls.bin, [], MDBOOK, root=cls.repo)
 
     @classmethod
     def tearDownClass(cls):
@@ -648,6 +671,38 @@ class Front(unittest.TestCase):
                           (self.site / page).read_text().replace("\n", ""))
         self.assertIn("<time>2999-01-02</time>", (self.site / "blog/a-new-post/index.html").read_text())
 
+    def test_the_posts_stand_with_the_newest_first(self):
+        days = [("2999-01-02", "a-new-post"), ("2998-03-01", "older-3"), ("2998-02-01", "older-2"), ("2998-01-01", "older-1")]
+        ns = "{http://www.w3.org/2005/Atom}"
+        feed = xml.etree.ElementTree.parse(self.moved / "blog/atom.xml").getroot()
+        self.assertEqual(feed.findtext(ns + "updated"), "2999-01-02T00:00:00Z")
+        self.assertEqual([(e.findtext(ns + "published"), e.findtext(ns + "id")) for e in feed.iter(ns + "entry")],
+                         [(day + "T00:00:00Z", "https://bigbrotr.com/blog/%s/" % name) for day, name in days])
+        for page, up, shown in (("index.html", "blog/", days[:3]), ("blog/index.html", "", days)):
+            self.assertEqual(re.findall(r'<li><time>([\d-]+)</time><a href="%s([a-z0-9-]+)/index\.html">' % up,
+                                        (self.moved / page).read_text()), shown)
+        self.assertEqual((self.moved / "blog/older-1/seen.webp").read_bytes(), b"a picture")
+
+    def test_the_blog_comes_with_its_first_post(self):
+        # One file is all that the trees of these two sites differ in.
+        def files(site):
+            return {f.relative_to(site).as_posix() for f in site.rglob("*") if f.is_file()}
+
+        self.assertEqual(files(self.site) ^ files(self.no_post), {"blog/index.html", "blog/atom.xml", "blog/a-new-post/index.html"})
+        for site, there in ((self.no_post, False), (self.site, True)):
+            self.assertEqual(front.dead_links(site, guide.URL), [])
+            for page in html_files(site):
+                name = page.relative_to(site).as_posix()
+                with self.subTest(name, there=there):
+                    found = front.Links(page.read_text())
+                    said = {link[link.index("blog/"):] for link in found.links if "blog/" in link}
+                    self.assertEqual("blog/index.html" in said, there)
+                    # The documents of a version have the menu, and the pages of no version name the feed too.
+                    self.assertEqual("blog/atom.xml" in said, there and not re.match(r"docs/.+/", name))
+                    self.assertEqual("blog" in found.places, there and name in ("index.html", "blog/index.html"))
+                    self.assertTrue(there or not said, said)
+            self.assertEqual("Blog</a></li>" in (site / "404.html").read_text(), there)
+
     def test_the_design_and_the_demo_follow_the_domain_and_the_release(self):
         self.assertTrue((self.site / "design/study/index.html").is_file())
         self.assertFalse((self.moved / "design").exists())
@@ -656,27 +711,13 @@ class Front(unittest.TestCase):
         self.assertNotIn("demo/index.html", (self.site / "index.html").read_text())
         self.assertIn('href="https://bigbrotr.com/blog/index.html"', (self.moved / "404.html").read_text())
 
-    def test_what_the_earlier_site_had_still_answers(self):
-        # The source of truth: https://bigbrotr.com/sitemap-0.xml, /blog/rss.xml, /.well-known/nostr.json and the profile
-        # of the project (its kind 0), read on 27 December 2026.
-        articles = {"welcome": "2026-01-15", "inside-bigbrotr": "2026-02-28", "building-a-nostr-relay-monitor": "2026-03-13",
-                    "streaming-events-from-nostr-relays": "2026-03-13", "bigbrotr-vs-pensieve": "2026-03-15",
-                    "exposed-nsec-analysis": "2026-03-17", "self-hosting-bigbrotr": "2026-03-18", "dead-keys": "2026-03-20"}
-        for name, day in articles.items():
-            page = (self.site / "blog" / name / "index.html").read_text()
-            self.assertIn("<time>%s</time>" % day, page)
-            self.assertIn("This article is about the earlier version of BigBrotr", page)
-        ids = [e.text for e in xml.etree.ElementTree.parse(self.site / "blog/rss.xml").iter("{http://www.w3.org/2005/Atom}id")]
-        self.assertLessEqual({"https://bigbrotr.com/blog/%s/" % name for name in articles}, set(ids))
+    def test_the_nostr_identity_of_the_project_answers(self):
+        # The source of truth: https://bigbrotr.com/.well-known/nostr.json and the profile of the project (its kind 0),
+        # read on 27 December 2026.
         self.assertEqual(json.loads((self.site / ".well-known/nostr.json").read_text())["names"]["hello"],
                          "0000000097b5123976b4e25ba77d0cff4fd15201febead98ca48632f315dede9")
         for picture in ("avatar.webp", "banner.webp"):
             self.assertTrue((self.site / picture).is_file(), picture)
-        old = front.old_addresses(ROOT)
-        self.assertEqual(len(old), 46)  # the 57 of the sitemap less /, /blog/, /docs/ and the articles
-        for address in old:
-            page = (self.site / address / "index.html").read_text()
-            self.assertIn("url=../" if address.startswith("blog/") else "was a page about the earlier version", page)
 
     def test_the_documents_of_the_coming_version_answer_where_the_binary_names_them(self):
         # The source of truth: the address that the binary prints at the end of its help.
