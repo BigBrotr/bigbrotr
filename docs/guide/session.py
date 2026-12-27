@@ -155,12 +155,12 @@ def guarded(line, own):
 
 def swapped(command, values):
     """The command with the values of this run in the place of those that stand on a page for the reader's own."""
+    command = guide.IMAGE.sub(values["image"], command)
     # The build of the image from the source: the tree of this run in the place of a download, and in the place of the
     # compilation the image of the run, which the same `docker build` made.
     command = command.replace("https://github.com/BigBrotr/bigbrotr", values["tree"])
     if command.endswith("/deploy/build-image"):
         command += " %s %s" % (values["runtime"], values["image"])
-    command = guide.IMAGE.sub(values["image"], command)
     return command.replace("/mnt/big", values["big"]).replace("/mnt/usb", values["usb"]).replace("/mnt/stick", values["usb"])
 
 
