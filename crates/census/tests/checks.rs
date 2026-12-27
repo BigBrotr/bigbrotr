@@ -2117,7 +2117,7 @@ mod line {
             w.db.postgres().execute(sql, &[&full]).await.unwrap();
             let reached = || w.net.counters(0).http.len();
             let before = reached();
-            let found = census.by_hand(&w.store, &mut canary, &of, &w.sim);
+            let found = Box::pin(census.by_hand(&w.store, &mut canary, &of, &w.sim));
             let found = found.await.unwrap();
             let open = &found.rows[0];
             assert_eq!(

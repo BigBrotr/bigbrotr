@@ -681,7 +681,7 @@ async fn checks(
     let of = Installation::read(store).await.map_err(Fail::Store)?;
     let mut checks = Checks::new(&net, of, None).with_places(census::places(config));
     let mut canary = Canary::new(&config.census.canary, &named.seeds, Box::new(Resolver::new));
-    let found = checks.by_hand(store, &mut canary, named, &Wall).await;
+    let found = Box::pin(checks.by_hand(store, &mut canary, named, &Wall)).await;
     net.write_asks().await;
     let found = found.map_err(Fail::Census)?;
     let stored = (&found.docs[..], &found.certs[..], &found.infos[..]);
