@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{Document, every_key_required, schema_of};
+use bigbrotr_core::doc::{Document, Link, Links, every_key_required, schema_of};
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::applied;
 use bigbrotr_store::coordination::Coordination;
@@ -29,6 +29,7 @@ pub struct ConfigDoc {
     pub config_loaded: RoleHashes,
     /// The time of the answer, Unix ms.
     pub as_of_ms: i64,
+    pub links: Links,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -240,6 +241,7 @@ impl ConfigDoc {
                 maintain: hash(runs.maintain),
             },
             as_of_ms,
+            links: Link::to("/v1/config").into(),
         }
     }
 }
