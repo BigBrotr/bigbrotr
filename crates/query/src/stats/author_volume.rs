@@ -5,8 +5,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
     AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, AuthorVolumeMeaning, AuthorVolumeNumbers,
-    AuthorVolumeThen, By, ByParams, Compare, Cost, Missing, Period, Question, StatsPage,
-    VolumeBucket, top_shares,
+    AuthorVolumeThen, By, ByParams, Compare, Missing, Period, Question, VolumeBucket, top_shares,
 };
 use bigbrotr_core::num::float;
 use clickhouse::Row;
@@ -163,6 +162,7 @@ pub async fn author_volume(
         let items = items.collect();
         let mut missing = Missing::default();
         missing.0.extend(coverage.missing("coverage"));
+        let page = frame.page(next);
         Ok(AuthorVolumeDoc {
             format: AuthorVolumeFormat::V1,
             meaning: AuthorVolumeMeaning::Sentence,
@@ -176,11 +176,7 @@ pub async fn author_volume(
             complete: frame.complete(),
             kept: kept_months(frame.kept("author_volume_month", &runs)),
             citation: frame.citation(coverage.slot),
-            page: StatsPage {
-                next,
-                plan: "stats.author_volume".to_owned(),
-                cost: Cost::default(),
-            },
+            page,
         })
     })
     .await

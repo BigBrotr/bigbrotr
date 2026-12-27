@@ -1,7 +1,9 @@
 //! The kind registry with what this installation keeps of each kind (docs/spec/api.md#res-kinds). It reads the build and
 //! the configuration and no engine, so it is whole and has no pages.
 
-use bigbrotr_core::doc::{KindsDoc, KindsFormat, ProblemField, kinds_named, kinds_of_registry};
+use bigbrotr_core::doc::{
+    KindsDoc, KindsFormat, Link, ProblemField, kinds_named, kinds_of_registry,
+};
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::policy::KindPolicy;
 
@@ -32,6 +34,13 @@ pub fn kinds(ask: &KindsAsk, policy: &KindPolicy, now_ms: i64) -> Result<KindsDo
     if kinds.len() > MAX_VALUES {
         return refused("kinds", format!("more than {MAX_VALUES} values"));
     }
+    let mut link = Link::to("/v1/kinds");
+    if !kinds.is_empty() {
+        link = link.word("kinds", &kinds);
+    }
+    if !ask.families.is_empty() {
+        link = link.word("family", &ask.families);
+    }
     let items = if kinds.is_empty() {
         kinds_of_registry(&ask.families, policy)
     } else {
@@ -41,6 +50,7 @@ pub fn kinds(ask: &KindsAsk, policy: &KindPolicy, now_ms: i64) -> Result<KindsDo
         format: KindsFormat::V1,
         items,
         as_of_ms: now_ms,
+        links: link.into(),
     })
 }
 

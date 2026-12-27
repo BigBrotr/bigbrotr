@@ -208,6 +208,7 @@ mod tests {
 
     use bigbrotr_store::coverage::Refused;
 
+    use super::super::range::Range;
     use super::*;
 
     /// 2026-12-15 12:00 UTC.
@@ -380,6 +381,7 @@ mod tests {
             probed_at: None,
             refused: Vec::new(),
             recovered: Vec::new(),
+            range: Range::default(),
             walks_history: true,
         }
     }

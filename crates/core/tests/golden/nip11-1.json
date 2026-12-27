@@ -19,5 +19,8 @@
     "rows": 24125,
     "ms": 37
   },
-  "as_of_ms": 1796825200000
+  "as_of_ms": 1796825200000,
+  "links": {
+    "self": "/v1/relays/wss/relay.example.com/-/nip11"
+  }
 }

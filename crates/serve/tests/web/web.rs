@@ -251,6 +251,7 @@ async fn pages(written: &Written) -> Vec<(String, Answer)> {
         format!("/{}", "a".repeat(9000)),
         "/docs".to_owned(),
         "/docs/problems".to_owned(),
+        "/docs/methods".to_owned(),
         "/probe/problem/token".to_owned(),
         "/probe/problem/busy".to_owned(),
         "/probe/problem/store".to_owned(),

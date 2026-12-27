@@ -122,5 +122,9 @@
   "cost": {
     "rows": 75851,
     "ms": 35
+  },
+  "links": {
+    "self": "/v1/stats/author-volume?month=2026-11&kinds=1",
+    "methods": "/docs/methods#author-volume"
   }
 }

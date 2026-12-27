@@ -496,6 +496,22 @@ pub async fn position(
     row.map_or(Ok(None), |r| json(&r, 0, &at))
 }
 
+/// The checkpoint of the newest row of `name` that runs, or that ran when its process ended; `None` as for `position`.
+pub async fn running_position(
+    c: &impl GenericClient,
+    name: &str,
+) -> Result<Option<serde_json::Value>, Error> {
+    let at = format!("read the checkpoint of the running job {name}");
+    let row = c
+        .query_opt(
+            "SELECT checkpoint FROM job WHERE name = $1 AND state = 'running' ORDER BY id DESC LIMIT 1",
+            &[&name],
+        )
+        .await
+        .map_err(pg_error(at.clone()))?;
+    row.map_or(Ok(None), |r| json(&r, 0, &at))
+}
+
 /// Writes `checkpoint` into the newest row of `name`, `done` at `at`, or into a first one.
 pub async fn set_position(
     c: &impl GenericClient,
