@@ -688,9 +688,9 @@ fn refetches(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
         let mut facts = vec![match open.events {
             None => format!("refetch of kind {} waits", open.kind),
             Some(events) => format!(
-                "refetch of kind {}: {} of {} events asked",
+                "refetch of kind {}: {} of {} events done",
                 open.kind,
-                thousands(open.asked),
+                thousands(open.done),
                 thousands(events)
             ),
         }];
@@ -712,7 +712,7 @@ fn refetches(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
                 age_between(e.ended_ms, doc.as_of_ms),
                 thousands(e.raised)
             ),
-            format!("{} not served", thousands(e.not_served)),
+            format!("{} that no relay gave", thousands(e.not_served)),
             holder(e.no_holder),
         ]);
     }

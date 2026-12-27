@@ -14,6 +14,8 @@ use crate::render::mark::Mark;
 const NAMED: usize = 16;
 /// The start of the code of a field that takes too many bytes to be a fact.
 const LONG: &str = "long:";
+/// The start of the code of a field of another type than that of NIP-11.
+const TYPE: &str = "type:";
 
 /// The name of the check in the first column.
 pub(crate) fn name(kind: CheckType) -> String {
@@ -38,7 +40,13 @@ pub(crate) fn facts(style: &Style, c: &CheckItem) -> Vec<String> {
         // the text of a check that is turned off names the key that does it
         let token = c.reason.as_deref();
         let token = token.filter(|r| *r != "disabled" || c.reason_text.is_none());
-        let why = [token.map(reason), c.reason_text.clone()];
+        // no failure: a pause, or the pace of this installation
+        let is_held = c.status == CheckStatus::Skip && token == Some("monitor");
+        let why = match is_held {
+            true => Some("this installation held it back".to_owned()),
+            false => token.map(reason),
+        };
+        let why = [why, c.reason_text.clone()];
         let why = why.into_iter().flatten().map(|t| inert_field(style, &t));
         let status = match c.status {
             CheckStatus::Skip => "not run",
@@ -75,7 +83,7 @@ pub(crate) fn reason(token: &str) -> String {
         "disabled" => "turned off",
         "no-database" => "no address database is set",
         "not-applicable" => "it means nothing for this relay",
-        "dependency" => "a check before it failed",
+        "dependency" => "a check before it gave nothing",
         "monitor" => "this side can be at fault",
         _ => return token.replace('-', " "),
     }
@@ -109,10 +117,7 @@ fn open(style: &Style, c: &CheckItem) -> Vec<String> {
 
 fn read(style: &Style, c: &CheckItem) -> Vec<String> {
     let events = |n: u32| match (n, c.status) {
-        (n, CheckStatus::Ok) => format!(
-            "{} before EOSE",
-            counted(style, n.into(), "event", "events")
-        ),
+        (0, CheckStatus::Ok) => "EOSE with no event".to_owned(),
         (n, _) => counted(style, n.into(), "event", "events"),
     };
     c.events.map(events).into_iter().collect()
@@ -135,12 +140,16 @@ fn nip11(style: &Style, c: &CheckItem) -> Vec<String> {
     facts
 }
 
-/// Why no value of the field `field` is shown: the document states none, `none`, or one of more bytes than a fact keeps
-/// (docs/spec/census.md#nip11-rules).
+/// Why no value of the field `field` is shown: the document states none, `none`, or one of more bytes than a fact keeps,
+/// or of a type that NIP-11 does not give it (docs/spec/census.md#nip11-rules).
 fn absent(errors: &[String], field: &str, named: &str, none: &str) -> String {
-    match errors.iter().any(|e| e.strip_prefix(LONG) == Some(field)) {
-        true => format!("{named} over 4,096 bytes: not kept"),
-        false => none.to_owned(),
+    let has = |start| errors.iter().any(|e| e.strip_prefix(start) == Some(field));
+    if has(LONG) {
+        format!("{named} over 4,096 bytes: not kept")
+    } else if has(TYPE) {
+        format!("{named} not readable")
+    } else {
+        none.to_owned()
     }
 }
 
@@ -269,7 +278,11 @@ pub(crate) fn answered(style: &Style, status: Option<u16>, server: Option<&Strin
 }
 
 fn dns(style: &Style, c: &CheckItem) -> Vec<String> {
-    records(style, (c.a.as_ref(), c.aaaa.as_ref()))
+    // the text of a failure names each question with no answer: it is not known whether the name has such a record
+    let failed = c.reason_text.as_deref().unwrap_or_default();
+    let known = |name: &str| !failed.split(' ').any(|record| record == name);
+    let a = c.a.as_ref().filter(|_| known("A"));
+    records(style, (a, c.aaaa.as_ref().filter(|_| known("AAAA"))))
 }
 
 /// The addresses of the host name, `no AAAA` for a kind with none.
@@ -383,5 +396,39 @@ mod tests {
             of(&version)[..2],
             ["software not stated", "declares no NIP"]
         );
+        // a list of another type is there, and nobody can read it
+        let types = codes(&["type:supported_nips", "type:retention"]);
+        assert_eq!(
+            of(&types),
+            [
+                "software not stated",
+                "declared NIPs not readable",
+                "retention not readable",
+            ]
+        );
+    }
+
+    // Property: a question of DNS with no answer says nothing of the records of the name, and a check that a pause held
+    // back is no failure of any side. Source of truth: the rows written here, as the census writes them
+    // (docs/spec/census.md#check-result).
+    #[test]
+    fn what_was_not_answered_is_not_said() {
+        let of = |fields: serde_json::Value| {
+            let mut item = serde_json::json!({ "round": 0, "at_ms": 0 });
+            item.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            facts(&TTY, &serde_json::from_value(item).unwrap()).join(" · ")
+        };
+        let dns = of(
+            serde_json::json!({ "type": "dns", "status": "fail", "reason": "timeout", "reason_text": "AAAA NS",
+            "a": ["203.0.113.45"], "aaaa": [] }),
+        );
+        assert_eq!(dns, "✗ failed: timeout: AAAA NS · A 203.0.113.45");
+        let held = of(serde_json::json!({ "type": "open", "status": "skip", "reason": "monitor" }));
+        assert_eq!(held, "not run: this installation held it back");
+        let silent =
+            of(serde_json::json!({ "type": "read", "status": "ok", "ms": 7, "events": 0 }));
+        assert_eq!(silent, "✓ 7 ms · EOSE with no event");
     }
 }

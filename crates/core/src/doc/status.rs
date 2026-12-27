@@ -496,8 +496,9 @@ pub struct RefetchOpen {
     pub started_ms: Option<i64>,
     /// The events below the level at its start; null while it waits.
     pub events: Option<u64>,
-    /// Those of them that a relay was asked for, or will be from what is written so far.
-    pub asked: u64,
+    /// Those of them that are done: a relay gave the event, those that hold it were asked for it in vain, or none of them
+    /// could be asked for an hour.
+    pub done: u64,
     /// Those with no known relay to ask, so far.
     pub no_holder: u64,
 }
@@ -512,7 +513,7 @@ pub struct RefetchEnded {
     pub events: u64,
     /// The rows that got richer.
     pub raised: u64,
-    /// The events that no relay asked for them gave.
+    /// The events that no relay gave: those that hold them were asked in vain, or none could be asked for an hour.
     pub not_served: u64,
     /// Those with no known relay to ask.
     pub no_holder: u64,

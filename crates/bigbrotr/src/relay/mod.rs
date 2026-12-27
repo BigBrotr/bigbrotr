@@ -642,8 +642,10 @@ fn unblocked_text(doc: &UnblockDoc, style: &Style) -> String {
     if doc.changed {
         let state = render::form::word(&doc.state);
         let of = |state| match state {
-            RelayState::Active => "collect connects to it at its next registry read",
-            _ => "the census checks it in its next round",
+            RelayState::Active => {
+                "a collect that reads it connects to it at its next registry read"
+            }
+            _ => "a census that measures it checks it in its next round",
         };
         format!(
             "{} {relay} · {state} · unblocked, being checked\n  {}\n",

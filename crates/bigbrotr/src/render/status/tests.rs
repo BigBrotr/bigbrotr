@@ -103,7 +103,7 @@ fn refetching() -> StatusDoc {
             kind: 30_023,
             started_ms: Some(doc.as_of_ms - 86_400_000),
             events: Some(481_220),
-            asked: 120_000,
+            done: 120_000,
             no_holder: 2_317,
         }),
         behind: vec![1, 0],
@@ -1500,8 +1500,8 @@ fn text_index_on_the_maintain_line() {
 }
 
 // render::refetch_on_the_maintain_line. Property: a refetch that waits or runs is on the line of maintain with its kind,
-// the events below the level at its start, those asked, those with no known holder and the kinds behind it; one that ended
-// is there for a week with the rows made richer, those not served and those with no holder. Source of truth: the line
+// the events below the level at its start, those done, those with no known holder and the kinds behind it; one that ended
+// is there for a week with the rows made richer, those that no relay gave and those with no holder. Source of truth: the line
 // `maintain` of the table of docs/spec/cli.md#status.
 #[test]
 fn refetch_on_the_maintain_line() {
@@ -1515,20 +1515,19 @@ fn refetch_on_the_maintain_line() {
     let day = 86_400_000;
     let ended = |ago: i64| json!({ "kind": 1, "ended_ms": as_of - ago, "events": 9_003, "raised": 9_000, "not_served": 2, "no_holder": 1 });
     let runs = with(json!({
-        "open": { "kind": 30023, "started_ms": as_of - day, "events": 481_220, "asked": 120_000, "no_holder": 2_317 },
+        "open": { "kind": 30023, "started_ms": as_of - day, "events": 481_220, "done": 120_000, "no_holder": 2_317 },
         "behind": [1, 0], "ended": ended(2 * day),
     }));
     for fact in [
-        "refetch of kind 30023: 120,000 of 481,220 events asked",
+        "refetch of kind 30023: 120,000 of 481,220 events done",
         "started 24 h ago · 2,317 with no known holder",
         "behind it: kind 1, 0",
         "refetch of kind 1 ended 2 d ago: 9,000 richer",
-        "2 not served · 1 with no known holder",
+        "2 that no relay gave · 1 with no known holder",
     ] {
         assert!(runs.contains(fact), "{runs}");
     }
-    let waits =
-        json!({ "kind": 7, "started_ms": null, "events": null, "asked": 0, "no_holder": 0 });
+    let waits = json!({ "kind": 7, "started_ms": null, "events": null, "done": 0, "no_holder": 0 });
     let waits = with(json!({ "open": waits, "behind": [], "ended": null }));
     assert!(waits.contains("refetch of kind 7 waits"), "{waits}");
     assert!(

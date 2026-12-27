@@ -519,6 +519,7 @@ fn dormant_relay() -> RelayShown {
     doc.refused.words = Some(Words::Refuses);
     doc.state_reason = "refused-30d".to_owned();
     doc.refused.since_ms = Some(1_790_899_200_000);
+    doc.refused.answer = Some(serde_json::from_value(json!({ "blocked": false })).unwrap());
     doc.live = None;
     shown(doc)
 }

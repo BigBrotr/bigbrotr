@@ -34,6 +34,30 @@ async fn relay(
     Server::spawn_on(RELAYS_AT, config).await.unwrap()
 }
 
+/// One replay relay that serves, the only well-known one of the file of `env`, on a host of its own.
+async fn well_known(env: &mut [(&'static str, String)]) -> (String, Handle) {
+    let net = relay(old(5), Class::Paged, None).await;
+    let url = urls(&net)[0].replace("r0.", "known.");
+    let url = canonical(&url).unwrap().to_string();
+    let (_, names) = env.iter_mut().find(|(k, _)| *k == "BB_TEST_HOSTS").unwrap();
+    names.push_str(&format!(",{}", hosts(std::slice::from_ref(&url))));
+    let file = &env.iter().find(|(k, _)| *k == "BIGBROTR_CONFIG").unwrap().1;
+    let mut text = std::fs::read_to_string(file).unwrap();
+    text.push_str(&format!("[census]\ncanary = [\"{url}\"]\n"));
+    std::fs::write(file, text).unwrap();
+    (url, net)
+}
+
+/// `n` of the 12 connections that an hour gives relay `relay` are used now, and none comes back in the next 4 min.
+async fn used(db: &TempDb, relay: u32, n: u32) {
+    let sql = format!(
+        "INSERT INTO relay_status (relay, at, socket, attempts, conns_full) \
+         VALUES ({relay}, now(), 'connected', 0, now() + {n} * interval '5 minutes' - interval '30 seconds') \
+         ON CONFLICT (relay) DO UPDATE SET conns_full = excluded.conns_full"
+    );
+    record::pg(db, &sql).await;
+}
+
 /// Events two hours old: below the `until` of step 3 and outside the last hour of step 2.
 fn old(n: usize) -> Vec<bigbrotr_core::Event> {
     synthetic_at(n, seconds(record::now_ms() - 2 * HOUR))
@@ -249,7 +273,8 @@ async fn check_prints_not_stores() {
     assert_eq!(code, Some(1), "{text}");
     let lines = [&types[..], &["host", "class"]].concat();
     assert_eq!(printed(&text), lines, "{text}");
-    assert!(text.contains("gave no answer to measure"), "{text}");
+    assert!(text.contains("is not reached"), "{text}");
+    assert!(text.contains("the fault can be one of this host"), "{text}");
     assert_eq!(stored().await, before);
 }
 
@@ -315,8 +340,137 @@ async fn broad_filters_flag() {
     assert_eq!(asked(), [ids[2].clone()]);
 }
 
+// Property: a check by hand of any relay, one that the registry does not hold, a `dormant`, a `blocked` and an `active`
+// one, opens no connection to a well-known relay that has only the last 5 for its live socket, nor to one with one more,
+// which is for the next probe of the census; with two more it opens one. What it did not ask it does not judge: the
+// document says that no relay was asked. Source of truth: the upgrades that the well-known relay counted, and
+// docs/spec/collect.md#live-only and docs/spec/census.md#canary.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_well_known_relays_keep_their_connections() {
+    let db = record::database().await;
+    let net = relay(old(5), Class::Paged, None).await;
+    let (url, mut env) = command_env(&db, &net, "keep", &[OTHER]).await;
+    let (known, asked) = well_known(&mut env).await;
+    let state = |id, state| R {
+        state,
+        health: "unknown",
+        ..R::active(id, &url.replace("r0.", &format!("s{id}.")), id, "up")
+    };
+    let relays = [
+        R::active(1, &known, 1, "up"),
+        state(2, "dormant"),
+        state(3, "blocked"),
+        state(4, "active"),
+    ];
+    let (_, names) = env.iter_mut().find(|(k, _)| *k == "BB_TEST_HOSTS").unwrap();
+    names.push_str(&format!(",{}", hosts(&relays.clone().map(|r| r.url))));
+    record::registry(&db, &relays, record::now_ms()).await;
+    for (of, spent, goes) in [
+        (url.as_str(), 7, 0),
+        ("2", 7, 0),
+        ("3", 7, 0),
+        ("4", 7, 0),
+        ("2", 6, 0),
+        ("2", 5, 1),
+    ] {
+        used(&db, 1, spent).await;
+        record::pg(
+            &db,
+            "UPDATE relay_status SET conns_full = NULL WHERE relay > 1",
+        )
+        .await;
+        let before = asked.counters(0).upgrades.len();
+        let doc = check(of, &env, 0).await;
+        let went = asked.counters(0).upgrades.len() - before;
+        assert_eq!(went, goes, "{of} with {spent} used: {doc}");
+        assert_eq!(doc["canary"]["asked"], goes, "{doc}");
+        assert_eq!(doc["checks"][0]["status"], "ok", "{doc}");
+    }
+}
+
+// Property: with `relays = []` the command asks the relay that it names and no other one, and says that it does not know
+// whose fault a failure is. Source of truth: the requests that a well-known relay of the file counted, and
+// docs/spec/census.md#scope (no probe of the canary, which is a connection to a relay too).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_other_relay_is_asked_with_no_relays() {
+    let db = record::database().await;
+    let net = relay(old(5), Class::Paged, None).await;
+    let (url, mut env) = command_env(&db, &net, "import-only", &[]).await;
+    let (_, asked) = well_known(&mut env).await;
+    let doc = check(&url, &env, 0).await;
+    assert_eq!(doc["class"], "paged", "{doc}");
+    let canary = &doc["canary"];
+    assert_eq!(
+        (&canary["ok"], &canary["asked"], &canary["dns"]),
+        (&json!(false), &json!(0), &Value::Null)
+    );
+    drop(net);
+    let doc = check(&url, &env, 1).await;
+    assert_eq!(doc["checks"][0]["status"], "unknown", "{doc}");
+    let why = doc["no_class"]["detail"].as_str().unwrap();
+    assert!(why.contains("the fault can be one of this host"), "{why}");
+    assert!(asked.counters(0).http.is_empty());
+}
+
+// Property: a relay that refuses the `read` of the checks gets no second connection and no second `REQ`, also when the
+// registry holds no relay of its host, so no row has its pause; the problem says that it refused. Source of truth: the
+// requests that the replay relay counted, and docs/spec/collect.md#limits (a refused answer pauses the host).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relay_that_refused_is_not_asked_again() {
+    let db = record::database().await;
+    let limited = Hostile::Refuse(Refusal::RateLimited { per_minute: 0 });
+    let net = relay(old(5), Class::Paged, Some(limited)).await;
+    let (url, env) = command_env(&db, &net, "no-row", &[OTHER]).await;
+    let doc = check(&url, &env, 1).await;
+    let counted = net.counters(0);
+    assert_eq!(
+        (counted.http.len(), counted.requests.len()),
+        (1, 1),
+        "{doc}"
+    );
+    let why = &doc["no_class"];
+    assert_eq!(why["type"], "/docs/problems#relay-refused", "{doc}");
+    let detail = why["detail"].as_str().unwrap();
+    assert!(detail.contains("CLOSED rate-limited"), "{detail}");
+}
+
+// Property: Ctrl-C in the middle of the checks ends the command with exit 130, and the `REQ` that went out is counted,
+// also one that has no answer yet. Source of truth: the requests of the replay relay, `requests_day` of its row, and
+// docs/spec/collect.md#limits, the refusal measure.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_interrupted_check_counts_its_requests() {
+    let db = record::database().await;
+    // it sends no event and no end, so its `read` stays open
+    let net = relay(Vec::new(), Class::Paged, Some(Hostile::NoEose)).await;
+    let (url, env) = command_env(&db, &net, "stop", &[OTHER]).await;
+    record::registry(&db, &[R::active(7, &url, 1, "up")], record::now_ms()).await;
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["relay", "check", "7"])
+        .envs(env)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    while net.counters(0).requests.is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let sent = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status();
+    assert!(sent.unwrap().success());
+    let out = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap());
+    let out = out.await.unwrap();
+    assert_eq!(out.status.code(), Some(130), "{}", text(&out.stderr));
+    let row = row(&db, 7).await;
+    let requests = net.counters(0).requests.len();
+    assert_eq!(row["requests_day"], json!(requests));
+    assert_eq!(row["conns_day"], json!(net.counters(0).http.len()));
+}
+
 // Property: with connections left for the checks and none for the probe, the document has the checks, no class, and the
-// problem that says when the next connection is there and that none was opened for the class. Source of truth: the 12
+// problem that says when the next connection is there and that none was opened for the class. A pipe has that problem in
+// the record `class`, and `-q` has it on stderr. Source of truth: the 12
 // new connections of a relay in an hour, the last 5 for its live socket (docs/spec/collect.md#limits), and the sockets
 // that the relay counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -350,6 +504,26 @@ async fn checks_without_room_for_the_class() {
         detail.contains("no socket was opened for the class"),
         "{detail}"
     );
+    for (args, on_stderr) in [
+        (&["relay", "check", "7"][..], false),
+        (&["relay", "check", "7", "-q"], true),
+    ] {
+        record::pg(&db, spent).await;
+        let (args, set) = (args.to_vec(), env.clone());
+        let out = tokio::task::spawn_blocking(move || bigbrotr(&args, &set, ""));
+        let out = out.await.unwrap();
+        let (said, errors) = (text(&out.stdout), text(&out.stderr));
+        assert_eq!(out.status.code(), Some(1), "{said}{errors}");
+        let why = "has none of its 12 new connections left";
+        if on_stderr {
+            assert_eq!(said, "-\n");
+            assert!(errors.contains(why), "{errors}");
+        } else {
+            let last = said.lines().last().unwrap();
+            assert!(last.starts_with("class\t") && last.contains(why), "{said}");
+            assert_eq!(errors, "");
+        }
+    }
 }
 
 // Property: with no collect the row of the relay gets the class that the document prints, the time of the probe, the
@@ -432,7 +606,8 @@ async fn writes_without_collect() {
 
 // Property: while another session holds the collect lock, a relay that the file lists keeps its row but for the counts,
 // and the text says so, and so does each relay with "discovered", and with no file; a file with an error ends the
-// command before it dials; a relay outside the list is written. Source of truth: the lock taken here by its key, the
+// command before it dials; a relay outside the list is written, and so is a blocked one of the list, which no collect
+// reads. Source of truth: the lock taken here by its key, the
 // row as PostgreSQL gives it, the upgrades that the relay counts, and docs/spec/collect.md#class.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_write_while_collect_uses() {
@@ -485,7 +660,7 @@ async fn no_write_while_collect_uses() {
     .unwrap();
     assert_eq!(code, Some(0), "{shown}");
     assert!(
-        shown.contains("not written: a collect runs and uses this relay"),
+        shown.contains("not written: a collect runs, and it probes this relay itself"),
         "{shown}"
     );
     assert_eq!(class().await, Value::Null);
@@ -498,6 +673,16 @@ async fn no_write_while_collect_uses() {
         (&json!("paged"), &json!(true))
     );
     assert_eq!(class().await, "paged");
+    record::pg(&db, "UPDATE relay_status SET class = NULL; UPDATE relay SET state = 'blocked', health = 'unknown'").await;
+    for env in [&listed, &discovered] {
+        rested().await;
+        let doc = check("7", env, 0).await;
+        assert_eq!(
+            (&doc["class"], &doc["stored"]),
+            (&json!("paged"), &json!(true))
+        );
+        assert_eq!(class().await, "paged");
+    }
     drop(lock);
 }
 
@@ -659,7 +844,8 @@ async fn refused_steps_are_asked_again() {
 
 // Property: a Tor relay is checked over the proxy when `networks` has `"tor"`. Without it the command dials nothing,
 // ends with exit 2 and says which line turns it on; with a proxy that is down it ends with exit 1 and names the proxy,
-// not the relay, as the cause. Source of truth: the port that nothing listens on, then the SOCKS5 server of the tests;
+// not the relay, as the cause. When the relay is silent and there is no other one to ask, the document does not say that
+// Tor fails. Source of truth: the port that nothing listens on, then the SOCKS5 server of the tests;
 // docs/spec/collect.md#tor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tor_relay_goes_through_the_proxy() {
@@ -699,17 +885,35 @@ async fn a_tor_relay_goes_through_the_proxy() {
         (&json!("open"), &json!("unknown"), &json!("monitor")),
         "{doc}"
     );
-    assert_eq!(doc["canary"]["tor"], false, "{doc}");
+    let tor = |doc: &Value| {
+        (
+            doc["canary"]["tor"].clone(),
+            doc["canary"]["tor_asked"].clone(),
+        )
+    };
+    assert_eq!(tor(&doc), (json!(false), Value::Null), "{doc}");
 
     let proxy = super::socks::Proxy::to(net.addr(0)).await;
     env.push(("BIGBROTR_TOR_PROXY", proxy.url()));
     let doc = check(&onion, &env, 0).await;
     assert_eq!(doc["class"], "paged", "{doc}");
-    assert_eq!(doc["canary"]["tor"], true, "{doc}");
+    assert_eq!(tor(&doc), (json!(true), Value::Null), "{doc}");
     assert!(
         proxy
             .requests()
             .iter()
             .all(|r| format!("ws://{}", r.name) == onion)
     );
+
+    // the relay is gone, and there is no other one on Tor to ask
+    drop(net);
+    let doc = check(&onion, &env, 1).await;
+    assert_eq!(tor(&doc), (Value::Null, json!(0)), "{doc}");
+    let why = &doc["no_class"];
+    let detail = why["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("it is not known whether Tor works"),
+        "{detail}"
+    );
+    assert!(!why["fix"].to_string().contains("docker"), "{why}");
 }

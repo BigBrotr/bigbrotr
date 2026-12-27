@@ -167,7 +167,7 @@ struct Progress {
     parts: Vec<String>,
     /// The key of the last event read in the first of `parts`: `pubkey`, `created_at`, `id`.
     after: Option<(String, u64, String)>,
-    /// The events with a relay to ask, so far.
+    /// The events with a relay to ask in the pages written so far: collect asks them.
     asked: u64,
     no_holder: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -180,7 +180,7 @@ pub struct End {
     /// The asked events that are not below the level any more: their rows are richer, but for a few that a prune or a
     /// mark took meanwhile.
     pub raised: u64,
-    /// The asked events that are still below it: no relay served them.
+    /// The events with a relay to ask that are still below it: those asked did not give them, or none could be asked.
     pub not_served: u64,
     /// Every event of the kind that is still below the level, by its stored level, those before `since` too, but none
     /// that a mark lowered. With no `meta` here, every other stored event of the kind has its tags.
@@ -542,11 +542,14 @@ pub async fn standing(store: &Store) -> Result<Option<Refetches>, crate::Error> 
             all.behind.push(kind);
         } else {
             let of = |n: fn(&Progress) -> u64| progress.as_ref().map(n);
+            // Those of a page wait for collect as long as they have a row.
+            let written = of(|p| p.asked).unwrap_or(0);
+            let left = refetch::left(store, row.id).await?;
             all.open = Some(RefetchOpen {
                 kind,
                 started_ms: row.started.map(unix_ms),
                 events: of(|p| p.events),
-                asked: of(|p| p.asked).unwrap_or(0),
+                done: written.saturating_sub(left),
                 no_holder: of(|p| p.no_holder).unwrap_or(0),
             });
         }

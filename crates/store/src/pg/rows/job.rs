@@ -148,6 +148,7 @@ pub async fn stored_args(store: &Store, name: &str) -> Result<Option<serde_json:
 /// One row of `standing`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Standing {
+    pub id: i64,
     pub name: String,
     pub state: State,
     pub started: Option<SystemTime>,
@@ -159,7 +160,7 @@ pub struct Standing {
 /// they were queued, then the last one that is `done`.
 pub async fn standing(store: &Store, prefix: &str) -> Result<Vec<Standing>, Error> {
     let at = "read where jobs stand";
-    let sql = "SELECT name, state, started, ended, checkpoint \
+    let sql = "SELECT id, name, state, started, ended, checkpoint \
                FROM (SELECT *, row_number() OVER (PARTITION BY state = 'done' ORDER BY id DESC) AS newest \
                      FROM job WHERE name LIKE $1 AND state IN ('queued', 'running', 'done')) j \
                WHERE state <> 'done' OR newest = 1 ORDER BY state = 'done', id";
@@ -168,11 +169,12 @@ pub async fn standing(store: &Store, prefix: &str) -> Result<Vec<Standing>, Erro
         let rows = pg.query(sql, &[&like]).await.map_err(pg_error(at))?;
         let standing = rows.iter().map(|r| {
             Ok(Standing {
-                name: get(r, 0, at)?,
-                state: get(r, 1, at)?,
-                started: get(r, 2, at)?,
-                ended: get(r, 3, at)?,
-                checkpoint: json(r, 4, at)?,
+                id: get(r, 0, at)?,
+                name: get(r, 1, at)?,
+                state: get(r, 2, at)?,
+                started: get(r, 3, at)?,
+                ended: get(r, 4, at)?,
+                checkpoint: json(r, 5, at)?,
             })
         });
         standing.collect()

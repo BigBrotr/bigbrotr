@@ -327,11 +327,11 @@ async fn pages_go_out_in_the_room_of_the_job() {
     let standing = async || refetch::standing(rig.db.store()).await.unwrap();
     assert_eq!(standing().await, None);
     let doc = run(&rig, "--kinds 30023,1").await.unwrap();
-    let open = |kind, events, asked| RefetchOpen {
+    let open = |kind, events, done| RefetchOpen {
         kind,
         started_ms: (events > 0).then(|| unix_ms(now())),
         events: Some(events).filter(|n| *n > 0),
-        asked,
+        done,
         no_holder: 0,
     };
     let waits = Refetches {
@@ -363,11 +363,12 @@ async fn pages_go_out_in_the_room_of_the_job() {
             }
             Step::Idle => panic!("the job is gone"),
         }
-        let runs = Refetches {
+        // An event is done once its row is gone, not when its page is written.
+        let done = |steps: u64| Refetches {
             open: Some(open(30_023, 34_000, 17_000 * steps)),
             ..waits.clone()
         };
-        assert_eq!(standing().await, Some(runs));
+        assert_eq!(standing().await, Some(done(steps - 1)));
         let rows = pg(&rig, ROWS).await;
         // The month whole: 16,000 rows are the room, and the page that goes over it goes whole.
         assert_eq!(rows.len(), 17_000);
@@ -380,6 +381,7 @@ async fn pages_go_out_in_the_room_of_the_job() {
             );
         }
         rig.pg("DELETE FROM refetch").await;
+        assert_eq!(standing().await, Some(done(steps)));
         if steps == 1 {
             // Those of the first month, richer.
             let (id, _) = asked.first_key_value().unwrap();

@@ -398,14 +398,19 @@ async fn relay_page_of_each_state() {
 }
 
 // Property (`web::relay_unblocked`): a relay that a user blocked and unblocked is "unblocked, being checked" on its page
-// and in the list until a check, with the state that it had, and no page says that it is down or checked once a day.
-// Source of truth: docs/spec/census.md#sentence; 10 was active and 19 dormant.
+// and in the list until a check, with the state that it had, also when its checks failed before the block, and no page
+// says that it is down or checked once a day. One in a run of refusals still refuses, as `relay show` says, in both.
+// Source of truth: docs/spec/census.md#sentence; 10 was active and 19 dormant, and 4 refuses since 10 days.
 #[tokio::test]
 async fn relay_unblocked() {
     let db = watched().await;
     let user = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let failed = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+                  SELECT id, now() - interval '1 day', state, state, 'unknown', 'failed', 'round', 1 \
+                  FROM relay WHERE id IN (10, 19)";
+    crate::world::pg(&db, failed).await;
     let urls = ["wss://r10.example", "wss://r19.example"];
-    for url in urls {
+    for url in urls.into_iter().chain(["wss://r4.example"]) {
         let url = canonical(url).unwrap();
         user.relay_block(&url, &Wall).await.unwrap();
         user.relay_unblock(&url, &Wall).await.unwrap();
@@ -422,6 +427,11 @@ async fn relay_unblocked() {
         let row = list.rsplit(host).next().unwrap();
         assert!(row.starts_with(&said), "{host}: {row}");
     }
+    let refuses = "activerefuses this installation since 20";
+    let page = of("/relays/wss/r4.example").await;
+    assert!(page.contains(refuses), "{page}");
+    let row = list.rsplit("r4.example").next().unwrap();
+    assert!(row.starts_with(refuses), "{row}");
 }
 
 // Property (`web::relay_summary_reads`): the summary names the document of the relay and that of its statistics, and no

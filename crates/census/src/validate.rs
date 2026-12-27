@@ -130,8 +130,8 @@ pub(crate) async fn budget<R>(
     budget_beside(net, url, at, share, (net.for_live(), 0)).await
 }
 
-/// `budget`, for a dial that leaves the live sockets `kept` (`room`).
-async fn budget_beside<R>(
+/// `budget`, for a dial that leaves `kept` new connections, of the relay and of its host (`room`).
+pub(crate) async fn budget_beside<R>(
     net: &Net<R>,
     url: &RelayUrl,
     at: SystemTime,

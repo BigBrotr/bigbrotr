@@ -1894,7 +1894,7 @@ mod line {
     use std::collections::HashSet;
     use std::sync::atomic::{AtomicI64, Ordering};
 
-    use bigbrotr_census::by_hand::Named;
+    use bigbrotr_census::by_hand::{Counts, Named};
     use bigbrotr_census::canary::Canary;
     use bigbrotr_census::validate;
     use bigbrotr_core::url::canonical;
@@ -2102,9 +2102,14 @@ mod line {
             write_probe: false,
             seeds: Vec::new(),
         };
-        let relay = named(&w.url("0"), Some((id, u32::try_from(host).unwrap())));
+        let counts = Counts {
+            relay: id,
+            host: u32::try_from(host).unwrap(),
+            live: false,
+        };
+        let relay = named(&w.url("0"), Some(counts));
         let onion = "ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion";
-        let dialer = w.dialer.by_hand(Some(id));
+        let dialer = w.dialer.by_hand(Some(counts));
         let mut census = Checks::new(&dialer, STILL, None);
         let mut canary = Canary::new(&[], &[], Box::new(|| Ok(Fixed::default())));
         for (of, used, status, reaches) in [

@@ -617,7 +617,8 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
     let doc = &shown.relay;
     let refusing = doc.refused.words.is_some_and(Words::refuses);
     let asks_login = doc.refused.login_ms.is_some() && doc.health != Some(Health::Down);
-    let unchecked = unchecked(doc) && !refusing && !asks_login;
+    let in_run = doc.refused.words.is_some();
+    let unchecked = unchecked(doc) && !in_run && !asks_login;
     let is = match doc.state {
         RelayState::Alias => {
             let is = "This URL is another address of a relay.";
@@ -628,12 +629,14 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
             return (is.to_owned(), Vec::new());
         }
         _ if unchecked => "was unblocked and is being checked",
-        RelayState::Dormant if doc.state_reason.starts_with("refused") => {
+        RelayState::Dormant if in_run || doc.state_reason.starts_with("refused") => {
             "refuses this installation"
         }
-        RelayState::Dormant => "gave no answer for days",
+        RelayState::Dormant if doc.state_reason.starts_with("down") => "gave no answer for days",
+        RelayState::Dormant if doc.down_since_ms.is_some() => "does not answer",
+        RelayState::Dormant => "was not checked yet",
         RelayState::Active if refusing => "refuses this installation",
-        RelayState::Active if doc.refused.words.is_some() => "refuses this installation for now",
+        RelayState::Active if in_run => "refuses this installation for now",
         RelayState::Active if asks_login => {
             "asks for a login (NIP-42): nothing can be read without it"
         }
@@ -670,6 +673,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
     }
     let read = match doc.live.as_ref().map(|l| l.socket.as_str()) {
         _ if unchecked => "",
+        _ if doc.state == RelayState::Dormant && doc.health.is_none() => "",
         _ if doc.state == RelayState::Dormant => ": it is checked once a day",
         None => ", and collect does not read it",
         Some("connected") => ", and is read live",
@@ -716,7 +720,7 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
     let mut beside = vec![says];
     if doc.state == RelayState::Dormant && !unchecked(doc) {
         beside.push(inert_line(&doc.state_reason));
-        beside.push("re-checked daily".to_owned());
+        beside.extend(doc.health.map(|_| "re-checked daily".to_owned()));
     }
     let seen = doc.seen_up_by.map(|n| {
         let monitors = if n == 1 { "monitor" } else { "monitors" };
@@ -880,7 +884,7 @@ fn sockets_now(s: &mut Screen<'_>, now: &RelayNow, style: &Style) {
             }
             .to_owned(),
             now.depth_limit.map_or_else(
-                || "no depth limit".to_owned(),
+                || "no depth limit found".to_owned(),
                 // `created_at` is in seconds.
                 |limit| {
                     format!(

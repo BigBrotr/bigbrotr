@@ -849,6 +849,11 @@ fn three_words() {
     let (unknown, waits) = (Some(Health::Unknown), "unblocked, being checked");
     assert_eq!(unblocked(RelayState::Active, unknown, None), waits);
     assert_eq!(unblocked(RelayState::Dormant, unknown, None), waits);
+    // No check comes for a relay that nothing measures.
+    for state in [RelayState::Active, RelayState::Dormant] {
+        let none = "its health is not measured by this installation";
+        assert_eq!(unblocked(state, None, None), none);
+    }
     for (state, health, since, said) in [
         (RelayState::Active, Some(Health::Up), None, "it answers"),
         (

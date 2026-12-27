@@ -1786,7 +1786,7 @@
         },
         "not_served": {
           "title": "Not served",
-          "description": "The events that no relay asked for them gave.",
+          "description": "The events that no relay gave: those that hold them were asked in vain, or none could be asked for an hour.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -1812,9 +1812,9 @@
       "description": "A refetch that waits or runs.",
       "type": "object",
       "properties": {
-        "asked": {
-          "title": "Asked",
-          "description": "Those of them that a relay was asked for, or will be from what is written so far.",
+        "done": {
+          "title": "Done",
+          "description": "Those of them that are done: a relay gave the event, those that hold it were asked for it in vain, or none of them could be asked for an hour.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -1858,7 +1858,7 @@
         "kind",
         "started_ms",
         "events",
-        "asked",
+        "done",
         "no_holder"
       ]
     },
