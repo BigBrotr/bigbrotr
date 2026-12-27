@@ -64,6 +64,9 @@ const STARTS_MS: i64 = 10 * 60_000;
 const GROWTH: &str = "history guard in";
 /// `BackupLate`: the last good backup is older than this (start value).
 pub(crate) const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
+/// `BackupLate`: a run that gave no sign for longer than this stands, or its process is dead (start value). Above the
+/// 10 min that a run waits for a late live, and the minute between two signs.
+pub(crate) const BACKUP_STANDS_MS: i64 = 30 * 60_000;
 /// `DerivedLag`: longer than any rebuild or day job takes on a machine that keeps up (start value).
 const DERIVED_MS: i64 = DAY_MS;
 /// `DerivedLag`: maintain was killed so many times in a row in one job (start value). Each new run goes on from the last
@@ -127,6 +130,8 @@ pub(crate) struct Backup {
     pub(crate) age_ms: Option<i64>,
     /// No backup is done yet: `age_ms` counts from the first sight of the target.
     pub(crate) none_done: bool,
+    /// A `backup run` that began before the last good backup was `BACKUP_LATE_MS` old goes on and moves.
+    pub(crate) moves: bool,
     /// The partitions whose backup chain a failed verify marked bad; `None` while not read.
     pub(crate) chain_bad: Option<u64>,
     /// The partitions of the record that a verify found damaged on the data disk of this host.
@@ -704,11 +709,13 @@ pub(crate) const RULES: &[Rule] = &[
         name: "BackupLate",
         severity: Severity::Warn,
         sends: true,
-        when: "a backup target is set, and the last good backup is more than 26 h old; with no backup yet, the \
-              target was set more than 26 h ago; or a partition of the newest backup has had no passed proof for 33 days",
+        when: "a backup target is set, the last good backup is more than 26 h old (with no backup yet, the target was set \
+              more than 26 h ago), and no run that began before that goes on and gave a sign in the last 30 min; or a \
+              partition of the newest backup has had no passed proof for 33 days",
         condition: |i| {
             let b = i.backup.as_ref()?;
-            let Some(age_ms) = b.age_ms.filter(|a| *a > BACKUP_LATE_MS) else {
+            let late = b.age_ms.filter(|a| *a > BACKUP_LATE_MS && !b.moves);
+            let Some(age_ms) = late else {
                 return b.late_proof.clone();
             };
             let hours = age_ms / 3_600_000;

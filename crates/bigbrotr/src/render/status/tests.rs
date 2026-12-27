@@ -1474,6 +1474,32 @@ fn a_wait_for_space_on_the_maintain_line() {
     );
 }
 
+// Property: each job that gives way is a fact of the line of maintain, with what it waits for; with none the line is as it
+// was. A name with control characters prints inert. Source of truth: the line `maintain` of the table of
+// docs/spec/cli.md#status.
+#[test]
+fn a_job_that_gives_way_on_the_maintain_line() {
+    let with = |waiting: Value| {
+        let mut doc = cli_status();
+        doc["roles"]["maintain"]["waiting"] = waiting;
+        let text = status(&serde_json::from_value(doc).unwrap(), &TTY);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let text = with(json!([
+        { "job": "statistics", "for": "live" },
+        { "job": "backup", "for": "statistics" },
+    ]));
+    for fact in [
+        "statistics waits for live",
+        "backup waits for the end of statistics",
+    ] {
+        assert!(text.contains(fact), "{text}");
+    }
+    let hostile = with(json!([{ "job": "a\u{1b}[31m", "for": "b\u{1b}[31m" }]));
+    assert!(!hostile.contains("\u{1b}[31m"), "{hostile}");
+    assert!(!with(json!([])).contains("waits for"));
+}
+
 // Property: below a disk guard the lines of maintain name the jobs that wait and the free space that they wait for: past
 // the history guard every one but the daily statistics, past the collection guard these too; at a guard, and above it, no
 // line. The space is that at which the guard ends, 1/15 of the engine refusal above it. The ranking is named only where
