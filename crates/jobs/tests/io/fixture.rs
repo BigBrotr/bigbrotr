@@ -432,6 +432,7 @@ pub(crate) async fn close_day(db: &TempDb, day: u16) {
             canon: 1,
             canon_removed: None,
             kept_months: Vec::new(),
+            moved_months: Vec::new(),
             rolled: 0,
             state: State::Ok,
             updated: SystemTime::now(),

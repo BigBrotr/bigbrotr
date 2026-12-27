@@ -359,7 +359,8 @@ async fn relay_declared_by_the_authors_of_a_day() {
     small_relays(&rig).await;
     let mut drawn = Drawn::new(3);
     let rebuilt = async |table: &'static str, day: i32| {
-        let run = rebuild::run(rig.job(), &[table], Removed::Keep, after(day), ONE);
+        let tables = [table];
+        let run = rebuild::run(rig.job(), &tables, Removed::Keep, after(day), ONE);
         let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
     };
