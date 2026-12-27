@@ -918,8 +918,8 @@ async fn cited(
         params,
     };
     let cut = |part: Keys| -> Cut<'_, Keys> { Box::pin(async move { Ok(part.halves()) }) };
-    let parts = in_parts(job, session, statement, Keys::ALL, Keys::bounds, cut).await?;
-    if parts > 1 {
+    let cuts = in_parts(job, session, statement, Keys::ALL, Keys::bounds, cut).await?;
+    if cuts > 0 {
         send(job, session, "cited_day_places", params).await?;
     }
     Ok(())
