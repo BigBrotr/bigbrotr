@@ -2425,30 +2425,47 @@ def palette_ramp(m):
 # =====================================================================================
 # forms of the event, events and author pages
 # =====================================================================================
+MONTH_SHORT = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+
+
 def months(d, uid, narrow):
-    """Columns per month (the activity of an author): a tick at each January, and the last month always."""
-    ms, vals = d["months"], d["values"]
+    """Columns per month (the activity of an author, a statistics question). Up to 14 months have a tick each, more of
+    them one at each January; the last month always has one. "low": the months with low coverage, hatched with their
+    height; a month with no value (None) is hatched over the whole height, with the words of "missing"."""
+    ms, vals, low = d["months"], d["values"], d.get("low", ())
     nm = len(ms)
     PL = 44 if not narrow else 40
-    PR = 0 if narrow else 96
+    PR = 0 if narrow else (112 if d.get("partial_last") and nm <= 14 else 96)
     pmin = plot(narrow, PL, PR)
-    TOP, PH = (24, 110) if narrow else (12, d.get("height", 120))
-    top, step = nice_max(max(vals) * 1.04, 3)
+    TOP, PH = (24, 110) if narrow else (24 if None in vals else 12, d.get("height", 120))
+    top, step = nice_max(max(v for v in vals if v is not None) * 1.04, 3)
+    scale, unit = (1e6, "M") if top >= 3e6 else ((1e3, "k") if top >= 3e4 else (1, ""))
     sy = lambda v: TOP + PH - v / top * PH
     out = []
     for i in range(int(round(top / step)) + 1):
         v = i * step
         yy = math.floor(sy(v)) + .5
+        lab = qsvg(f"{v / scale:,.1f}".removesuffix(".0"), unit, None) if v and unit else f"{v:,.0f}"
         out.append(hline(yy, "0", "100%", "axis" if v == 0 else "grid"))
-        out.append(T("text", f"{v:,.0f}", x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
+        out.append(T("text", lab, x=num(-8), y=num(yy + 4), cls="tick", text_anchor="end"))
+    gap = [i for i, v in enumerate(vals) if v is None]
+    if gap:
+        words = d.get("missing", "not recorded")
+        a, b = gap[0] / nm, (gap[-1] + 1) / nm
+        out.append(span_rect(a, b, TOP, PH, "hatchbox", (0, 0), hatch(uid), f"{ms[gap[0]]} to {ms[gap[-1]]} · {words}", minw=HATCH_MIN))
+        if not narrow:
+            out.append(plated(pc(a), TOP + 16, words, "note", "start", dx=6))
     for i, (m, v) in enumerate(zip(ms, vals)):
         c = (i + .5) / nm
-        bx, bw = pc(c - .31 / nm), pc(.62 / nm)
+        wide = .74 if low else .62                        # a hatched column holds two strokes at the smallest box
+        bx, bw = pc(c - wide / 2 / nm), pc(wide / nm)
         part = i == nm - 1 and d.get("partial_last")      # the month so far: outlined, with its words
         if v:
-            tip = f"{m} · {v:,} {d.get('tip', 'events')}" + (f" · {part}" if part else "")
+            words = part or ("low coverage" if m in low else "")
+            tip = f"{m} · {v:,} {d.get('tip', 'events')}" + (f" · {words}" if words else "")
+            shape = dict(cls="hatchbox", fill=hatch(uid)) if m in low else dict(cls="bar-part" if part else "bar")
             out.append(T("rect", title(tip), x=bx, y=num(sy(v) + (.5 if part else 0)), width=bw,
-                         height=num(v / top * PH - (.5 if part else 0)), cls="bar-part" if part else "bar"))
+                         height=num(v / top * PH - (.5 if part else 0)), **shape))
     last = vals[-1]
     lab = span(f"{last:,}", "val") + (span(" so far", "word") if d.get("partial_last") else "")
     if narrow:
@@ -2457,22 +2474,35 @@ def months(d, uid, narrow):
         out.append(T("text", lab, x="100%", dx="10", y=num(sy(last) + 4)))
     base = TOP + PH + .5
     ticks = []
-    for i, m in enumerate(ms[:-1]):
-        if m.endswith("-01") and (nm - 1 - i) * pmin / nm >= 56:
-            ticks.append(((i + .5) / nm, m[:4], "middle"))
-    # wide: the right gutter holds the last label, so the tick stands under its own bar
-    ticks.append(((nm - .5) / nm, ms[-1], "middle" if not narrow else tick_anchor((nm - .5) / nm, ms[-1], pmin), True))
+    if nm <= 14:                                          # a name for each month, the year with the first and each January
+        each = 1 if not narrow else 3
+        for i, m in enumerate(ms):
+            name, f = MONTH_SHORT[int(m[5:]) - 1], (i + .5) / nm
+            year = f"\n{m[:4]}" if (i == 0 or m.endswith("-01")) and not narrow else ""
+            if (nm - 1 - i) % each == 0:
+                ticks.append((f, name + year, tick_anchor(f, name, pmin, PL, PR), i == nm - 1))
+    else:
+        for i, m in enumerate(ms[:-1]):
+            if m.endswith("-01") and (nm - 1 - i) * pmin / nm >= 56:
+                ticks.append(((i + .5) / nm, m[:4], "middle"))
+        # wide: the right gutter holds the last label, so the tick stands under its own bar
+        ticks.append(((nm - .5) / nm, ms[-1], "middle" if not narrow else tick_anchor((nm - .5) / nm, ms[-1], pmin), True))
     out.append(axis_time(ticks, base))
-    return svg("".join(out), base + 22, (PL, PR), "ch-cols" + (" n" if narrow else ""), d.get("what", "Events per month"), uid,
+    return svg("".join(out), base + (36 if any("\n" in t[1] for t in ticks) else 22), (PL, PR), "ch-cols" + (" n" if narrow else ""), d.get("what", "Events per month"), uid,
                above=d.get("above", "events"), below=rich_html(d.get("below", "created_at month (UTC)")))
 
 
 def months_parts(d):
-    last = len(d["months"]) - 1
-    rows = [[m, n(v), (rich_html(d.get("partial_last", "")) if i == last else "", "w muted")]
-            for i, (m, v) in enumerate(zip(d["months"], d["values"]))]
-    return {"table": table([d.get("col_month", "Month"), d.get("col_value", "Events"), "Note"], rows, num_cols=(1,))}
-
+    rows = []
+    more = d.get("more", [])
+    for i, (m, v) in enumerate(zip(d["months"], d["values"])):
+        if v is None:
+            rows.append({"key": m, "words": rich_html(d.get("missing", "not recorded"))})
+            continue
+        note = d.get("partial_last", "") if i == len(d["months"]) - 1 else "low coverage" if m in d.get("low", ()) else ""
+        rows.append([m, n(v), *(n(values[i]) for _, values in more), (rich_html(note or ""), "w muted")])
+    heads = [d.get("col_month", "Month"), d.get("col_value", "Events"), *(name for name, _ in more), "Note"]
+    return {"table": table(heads, rows, num_cols=tuple(range(1, 2 + len(more))))}
 
 
 # =====================================================================================

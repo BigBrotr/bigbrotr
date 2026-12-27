@@ -131,6 +131,27 @@ fn keys(ranks: &[(u8, u8)]) -> Vec<Key> {
     ranks.iter().map(key).collect()
 }
 
+// Property: while the keys of the newest run are gone, the run before it is in force and is not signed over it: each event
+// keeps its bytes. The run that replaces the lost one is signed. Source of truth: docs/spec/nip85.md#signing, the runs
+// written here.
+#[tokio::test]
+async fn no_older_run_is_signed() {
+    let rig = Rig::new().await;
+    let view = view(&[1, 2], 9, &RELAYS);
+    let me = service(&view);
+    write(&rig, &view, 1, D, &keys(&[(0xa0, 100), (0x0b, 50)])).await;
+    assert_eq!(sign(&rig, &view, D).await.unwrap().run, 1);
+    let newer = keys(&[(0xa0, 90), (0xc0, 60)]);
+    write(&rig, &view, 2, D + 1, &newer).await;
+    assert_eq!(sign(&rig, &view, D + 1).await.unwrap().run, 2);
+    let signed = events(&rig, me).await;
+    rig.ch("ALTER TABLE rank DROP PARTITION 2").await;
+    assert_eq!(sign(&rig, &view, D + 1).await, None);
+    assert_eq!(events(&rig, me).await, signed);
+    write(&rig, &view, 3, D + 2, &newer).await;
+    assert_eq!(sign(&rig, &view, D + 2).await.unwrap().run, 3);
+}
+
 // nip85::changed_only, nip85::leave_floor_deletes. Property: the first run of a view signs every key of its floor set
 // and nothing below it; the next one only the keys whose tags changed or that came in, and every other event keeps its
 // bytes; a key that left has a kind 5 with its `a` and `k` tags at the same address, which a later run leaves alone; a

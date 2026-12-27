@@ -16,7 +16,7 @@ use super::compare::{Comparison, Value, covered, ends, is_one_of};
 use super::events::{Which, one_period};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, kept_months, of_months};
 use super::groups::{Groups, GroupsAsk, Sort, families, nips, place_of};
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -32,7 +32,7 @@ pub(super) const TABLES: Tables = Tables {
 #[derive(Clone, Debug, Default)]
 pub struct AuthorVolumeAsk {
     pub range: Range,
-    /// With `kinds` only `by=kind`: the table has no count of the authors of a chosen set of kinds.
+    /// With `kinds` or `family` only `by=kind`: the table has no count of the authors of a chosen set of kinds.
     pub groups: GroupsAsk,
     pub sort: Sort,
     pub compare: Option<Compare>,
@@ -78,12 +78,16 @@ pub async fn author_volume(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<AuthorVolumeDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let groups = Groups::read(&ask.groups)?;
-        if groups.by != By::Kind && !groups.kinds.is_empty() {
+        let some = [
+            ("kinds", !groups.kinds.is_empty()),
+            ("family", !groups.families.is_empty()),
+        ];
+        if let Some((field, _)) = some.iter().find(|(_, some)| *some && groups.by != By::Kind) {
             let reason = "needs by=kind: the authors of a set of kinds are not counted together";
-            return Err(bad("kinds", reason));
+            return Err(bad(field, reason));
         }
         if ask.sort == Sort::Events {
             one_period(&ask.range, Period::Month)?;

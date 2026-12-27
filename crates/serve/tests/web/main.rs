@@ -21,6 +21,7 @@ mod links;
 mod map;
 mod markup;
 mod public;
+mod question;
 mod reads;
 #[allow(dead_code)]
 #[path = "../http/recorded.rs"]

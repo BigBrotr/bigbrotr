@@ -13,7 +13,7 @@ use super::ask::{Filter, Paging, Range, unrestricted};
 use super::events::of_kinds;
 use super::frame::{Frame, Origin, Reads, Start, Tables, kept_months};
 use super::months::{Row, broken, list, not_recorded};
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::month_name;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -56,7 +56,7 @@ pub async fn no_holder_left(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<NoHolderLeftDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
     ask.range.check()?;
     let kinds = unrestricted(&ask.kinds)?;
     let mut filter = Filter::default();

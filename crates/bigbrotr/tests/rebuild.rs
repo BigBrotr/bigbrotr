@@ -18,8 +18,8 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::Kind;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_core::url::canonical;
-use bigbrotr_jobs::stats::rebuild as statistics;
-use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_jobs::stats::run::{Job, Session};
+use bigbrotr_jobs::stats::{monthly, rebuild as statistics};
 use bigbrotr_store::canon;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
@@ -1757,6 +1757,13 @@ async fn maintained(db: &TempDb, now: SystemTime) {
     };
     while let Some(report) = statistics::trigger(job, now, 1_000_000).await.unwrap() {
         assert!(report.failed.is_empty(), "{:?}", report.failed);
+    }
+    // The months that another relay map moves.
+    let session = Session::open(job).await.unwrap();
+    for (month, tables) in monthly::waiting(job, &session).await.unwrap() {
+        let ran = monthly::run(job, &session, &tables, month, 1_000_000).await;
+        let failed = ran.unwrap().failed;
+        assert!(failed.is_empty(), "{failed:?}");
     }
 }
 

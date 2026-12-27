@@ -43,7 +43,7 @@ use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::job::{BackupEnd, BackupError, TargetRoom};
 use crate::pg::rows::{backup_proof, job, repeats};
-use crate::{Error, Store, ch_error, interrupt, pg_error};
+use crate::{Error, Store, ch_error, disk, interrupt, pg_error};
 
 /// A command waits this long for the job lock `backup`, then exits 1 and names the holder (start value).
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
@@ -1081,6 +1081,7 @@ async fn backup(
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
         database: record,
         bytes_written: written + postgres.bytes + config_bytes,
+        rebuilt_bytes: disk::rebuilt_bytes(store).await?,
         schema: manifest::SchemaVersions {
             clickhouse: ch_schema,
             postgres: pg_schema,
@@ -1300,11 +1301,11 @@ struct Copied {
 }
 
 /// The active parts of the record tables: those on the storage policy record, and the ledger, so a restore brings its
-/// migrations. The slices of a ranking that runs now are no table of the record, and go while a backup copies.
+/// migrations.
 const RECORD_PARTS: &str = "FROM system.parts \
      WHERE database = currentDatabase() AND active AND table IN ( \
          SELECT name FROM system.tables WHERE database = currentDatabase() \
-         AND (storage_policy = 'record' OR name = 'schema_migrations') AND NOT endsWith(name, '_slice'))";
+         AND (storage_policy = 'record' OR name = 'schema_migrations'))";
 
 /// What a removal of months writes before it takes the first row (docs/spec/data.md#prune-stats): copied last, as it is
 /// after the second read of the partitions. So a backup without the month has its row of `prune_log` and the copy of its

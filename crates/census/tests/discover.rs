@@ -27,7 +27,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::{Config, Handle, Rate, Server, fixtures};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::discover::{Arrived, Entered, Events, candidate};
+use bigbrotr_store::discover::{Arrived, Cut, Entered, Events, Mentions, candidate};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use clock::{STILL, Virtual};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -656,7 +656,7 @@ async fn a_body_of_an_older_day_is_read() {
 
 // Property: the read of every insert day comes only when an event that arrived is missing. A body whose level holds no URL
 // is there, so it asks for none; its richer copy beside it gives its URLs. Source of truth: the levels of
-// docs/spec/data.md#levels; the statements in `system.query_log`: a read and a count, and one read more for an older day.
+// docs/spec/data.md#levels; the statements in `system.query_log`: a count and a read, and one read more for an older day.
 #[tokio::test]
 async fn a_body_with_no_url_is_not_missing() {
     let db = TempDb::new().await;
@@ -675,7 +675,15 @@ async fn a_body_with_no_url_is_not_missing() {
             days: (day, day),
             epochs: Some((epoch - 1, epoch)),
         };
-        let found = store.mentions(Events::Contacts, arrived).await.unwrap();
+        let of = [Events::RelayLists, Events::Contacts, Events::Monitors];
+        let cuts = store.arrived_of(&of, arrived, 9).await.unwrap();
+        let every = Cut {
+            source: Events::Contacts,
+            authors: (0, 255),
+            events: 1,
+        };
+        assert_eq!(cuts, [every], "{epoch}");
+        let found = store.mentions(arrived, &every).await.unwrap();
         assert_eq!((found.events, found.urls), want, "{epoch}");
     }
     let statements: Vec<String> = db
@@ -686,6 +694,170 @@ async fn a_body_with_no_url_is_not_missing() {
         )
         .await;
     assert_eq!(statements.len(), 7, "{statements:?}");
+}
+
+// Property: a pass reads `by_arrival` once to count what arrived for the lists, the contacts and the monitors together,
+// and once more for each of them that got an event; with nothing new it does not read it. Source of truth: the events
+// written here, and the statements in `system.query_log`.
+#[tokio::test]
+async fn one_count_for_every_source() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let list = |name: &str| format!("[['r', 'wss://{name}.example.com']]");
+    let monitor = |name: &str| format!("[['d', 'wss://{name}.example.com']]");
+    let of = |names: &str| urls(names.chars().map(|c| format!("wss://{c}.example.com")));
+    // With no position yet the first pass reads whole days.
+    event(&db, 1, 10_002, TODAY, &list("a"), "").await;
+    let mut passes = vec![(written(&store, T0).await, [1, 0, 0])];
+    event(&db, 2, 10_002, TODAY, &list("b"), "").await;
+    event(&db, 3, 3, TODAY, "[]", r#"{"wss://c.example.com": {}}"#).await;
+    event(&db, 4, 30_166, TODAY, &monitor("d"), "").await;
+    passes.push((written(&store, T0 + 10 * MIN).await, [1, 1, 1]));
+    event(&db, 5, 30_166, TODAY, &monitor("e"), "").await;
+    passes.push((written(&store, T0 + 20 * MIN).await, [0, 0, 1]));
+    event(&db, 6, 1, TODAY, "[]", "a note").await;
+    passes.push((written(&store, T0 + 30 * MIN).await, [0; 3]));
+    passes.push((written(&store, T0 + 40 * MIN).await, [0; 3]));
+    for (report, want) in passes {
+        assert_eq!(read(&report), want);
+    }
+    assert_eq!(candidates(&db, "%").await, of("abcde"));
+    // The three kinds: a count and three reads; one kind: a count and a read; a note alone: a count; nothing: none.
+    let statements: Vec<String> = db
+        .query_log(
+            "SELECT query_id FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+               AND startsWith(query_id, concat('bulk:', current_database, ':discover.')) \
+               AND position(query, 'by_arrival') > 0",
+            7,
+        )
+        .await;
+    assert_eq!(statements.len(), 7, "{statements:?}");
+}
+
+// Property: what arrived gives the same events and texts in one read and in reads of about two events, by arrival and by
+// whole day; each read has the events of its authors alone, those of one first byte are never apart, and a body of an
+// older day is found by the read of its author. Source of truth: docs/spec/census.md#sources (cap per read), and the eight
+// events written here, each with a URL of its own and one that all name.
+#[tokio::test]
+async fn a_large_arrival_is_read_in_parts() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let day = i32::try_from(TODAY).unwrap();
+    let from = format!(
+        "FROM (SELECT arrayJoin(range(1, 9)) AS n, ['00', '2a', '2a', '2a', '7f', '80', 'fe', 'ff'][n] AS a, \
+         SHA256(toString(n)) AS event, if(n = 3, {}, {TODAY}) AS day)",
+        TODAY - 9
+    );
+    for sql in [
+        format!(
+            "INSERT INTO by_arrival SELECT 1, substring(event, 1, 8), 10002, 1600000000, unhex(concat(a, '000000')) {from}"
+        ),
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 10002, unhex(concat(a, repeat('00', 31))), 1600000000, event, unhex(repeat('00', 64)), \
+               [['r', 'wss://all.example.com'], ['r', concat('wss://r', toString(n), '.example.com')]], '', 0, 'full', day \
+             {from}"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let texts = |found: &Mentions| urls(found.texts.iter().map(|m| m.text.clone()));
+    for arrived in [
+        Arrived {
+            days: (day, day),
+            epochs: Some((0, 1)),
+        },
+        Arrived {
+            days: (day - 9, day),
+            epochs: None,
+        },
+    ] {
+        let sources = [Events::Contacts, Events::RelayLists];
+        let one = store.arrived_of(&sources, arrived, 8).await.unwrap();
+        let whole = store.mentions(arrived, &one[0]).await.unwrap();
+        assert_eq!((one.len(), whole.events, whole.urls), (1, 8, 16));
+        assert_eq!(whole.texts[0].text, "wss://all.example.com");
+
+        let cuts = store.arrived_of(&sources, arrived, 2).await.unwrap();
+        let of: Vec<_> = cuts.iter().map(|c| (c.authors, c.events)).collect();
+        let want = [
+            ((0, 41), 1),
+            ((42, 126), 3),
+            ((127, 253), 2),
+            ((254, 255), 2),
+        ];
+        assert_eq!(of, want, "{arrived:?}");
+        let mut together = BTreeSet::new();
+        for cut in &cuts {
+            let part = store.mentions(arrived, cut).await.unwrap();
+            assert_eq!((part.events, part.urls), (cut.events, 2 * cut.events));
+            assert_eq!(u64::try_from(texts(&part).len()).unwrap(), 1 + cut.events);
+            together.append(&mut texts(&part));
+        }
+        assert_eq!(together, texts(&whole), "{arrived:?}");
+    }
+}
+
+// Property: no read of a pass is open while the pass writes, however long a write takes: a write that waits holds no
+// statement of ClickHouse, which ends one whose client reads nothing for 30 s, and then the pass would never move its
+// position. Source of truth: `system.processes` while the first write waits for a lock of the test, the position after
+// it, and the texts written here: 12 MB as they are sent, more than the sockets between the two hold.
+#[tokio::test]
+async fn a_slow_write_holds_no_read() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let many = "arrayMap(i -> ['r', concat('wss://one.example.com/', arrayStringConcat(arrayMap(j -> \
+                base58Encode(SHA256(concat(toString(number), '.', toString(i), '.', toString(j)))), range(7))))], range(100))";
+    let events = 450;
+    event(&db, 1, 10_002, TODAY, "[]", "").await;
+    written(&store, T0 - MIN).await;
+    let last = event(&db, 2, 10_002, TODAY, "[]", "").await;
+    for sql in [
+        format!(
+            "INSERT INTO by_arrival SELECT {last}, substring(SHA256(toString(number)), 1, 8), 10002, 1600000000, \
+             unhex('eeeeeeee') FROM numbers({events})"
+        ),
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 10002, unhex(repeat('ee', 32)), 1600000000, SHA256(toString(number)), unhex(repeat('00', 64)), \
+               {many}, '', 0, 'full', {TODAY} FROM numbers({events})"
+        ),
+    ] {
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    db.postgres()
+        .batch_execute(
+            "CREATE FUNCTION hold() RETURNS trigger LANGUAGE plpgsql AS \
+               'BEGIN PERFORM pg_advisory_xact_lock(2794); RETURN NEW; END'; \
+             CREATE TRIGGER hold BEFORE INSERT ON candidate FOR EACH STATEMENT EXECUTE FUNCTION hold(); \
+             SELECT pg_advisory_lock(2794)",
+        )
+        .await
+        .unwrap();
+    let release = async {
+        until("the first write waits", async || {
+            let waits = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND objid = 2794 \
+                         AND NOT granted AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+            db.postgres().query_one(waits, &[]).await.unwrap().get(0)
+        })
+        .await;
+        until("no read is open", async || {
+            let open = "SELECT count() FROM system.processes \
+                        WHERE startsWith(query_id, concat('bulk:', currentDatabase(), ':discover.'))";
+            let open: u64 = db.clickhouse().query(open).fetch_one().await.unwrap();
+            open == 0
+        })
+        .await;
+        let free = "SELECT pg_advisory_unlock(2794)";
+        db.postgres().batch_execute(free).await.unwrap();
+    };
+    let (report, ()) = tokio::join!(written(&store, T0), release);
+    let lists = report.read[0];
+    assert_eq!((lists.events, lists.urls), (events + 1, 100 * events));
+    assert_eq!(lists.distinct, 100 * events);
+    assert_eq!(candidates(&db, "%").await.len(), 50);
+    let (read_to, at) = position(&db, "discover:event").await.unwrap();
+    assert_eq!((read_to, at), (format!("{{\"epoch\": {last}}}"), T0));
 }
 
 // Property: a rebuild of `by_arrival` that begins while a pass reads moves no position, since the read can lack the rows

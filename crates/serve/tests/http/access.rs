@@ -15,7 +15,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, PubKey};
 use bigbrotr_query::stats::{self, OverlapAsk, Paging, Range, RelayAsk};
 use bigbrotr_query::{
-    Budget, By, CheckFilter, CoverageFilter, Cursor, EventRelayFilter, Filter, Newest, Query,
+    Budget, By, CheckFilter, CoverageFilter, Cursor, EventRelayFilter, Filter, LOOK, Newest, Query,
     ReadError, RelayFilter, Scope, SessionFilter, Sort,
 };
 use bigbrotr_serve::access::Access;
@@ -456,9 +456,10 @@ async fn paid_relays() -> TempDb {
 /// Serves `api` over `db` in `public` mode: `reader` for a token, `reader_public` for a request without one.
 async fn public(db: &TempDb, api: Routes) -> SocketAddr {
     let visitor = visitor(db).await;
+    // with the memory of serve, so that no class of callers gets the answer of another
     let (operator, anonymous) = (
-        query(db, &db.reader().await).await,
-        query(db, &visitor).await,
+        query(db, &db.reader().await).await.keeping(LOOK),
+        query(db, &visitor).await.keeping(LOOK),
     );
     let installation = installation(&db.postgres_url()).await;
     let app = Arc::new(App::public(access(), operator, anonymous, installation));

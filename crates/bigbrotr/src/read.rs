@@ -660,6 +660,7 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                     period,
                     compare,
                     as_of,
+                    without_disk: false,
                 },
                 page,
             )

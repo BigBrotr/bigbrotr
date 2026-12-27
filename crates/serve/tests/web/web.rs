@@ -218,6 +218,10 @@ async fn recorded(written: &Written) -> Vec<(String, Answer)> {
         (format!("/events?search={encoded}"), 422),
         (format!("/events?relay={encoded}"), 400),
         (format!("/events/{encoded}"), 400),
+        (
+            format!("/stats/events?since={encoded}&kinds={encoded}&{encoded}=1"),
+            400,
+        ),
         ("/relays?view=collection".to_owned(), 200),
         ("/relays?view=directory".to_owned(), 200),
         (format!("/relays?q={encoded}&network=tor"), 200),

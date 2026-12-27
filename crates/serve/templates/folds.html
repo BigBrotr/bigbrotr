@@ -1,6 +1,7 @@
 {#- What a reader may want and nobody needs to read a page: closed, once, at its end (docs/spec/web.md#text). -#}
-<div class="folds">
 {%- let numbers = page.number_tables() %}
+{%- if !numbers.is_empty() || !page.method.is_empty() || page.is_cited() %}
+<div class="folds">
 {%- if !numbers.is_empty() %}
 <details id="numbers"{% if page.has_open_tables() %} open{% endif %}><summary><h2>The numbers</h2></summary>{% for table in numbers %}{{ table }}{% endfor %}</details>
 {%- endif %}
@@ -8,7 +9,14 @@
 <details id="method"><summary><h2>How it is counted</h2></summary><div class="prose">{% for line in page.method %}<p>{{ line }}</p>{% endfor %}</div></details>
 {%- endif %}
 {%- if page.is_cited() %}
-<details id="cite"><summary><h2>Cite, download, query</h2></summary>{% for source in page.source_lines() %}{{ source }}{% endfor %}
+<details id="cite"><summary><h2>Cite, download, query</h2></summary>
+{%- if let Some(cited) = page.cited %}<p class="cite-s"><code>{{ cited.line }}</code></p>
+{%- if let Some(link) = cited.link %}
+  <p class="twin">these numbers at any later time: <a href="{{ link }}"><code>{{ link }}</code></a></p>
+{%- else %}
+  <p class="say">This table keeps only its last state. A link shows the numbers of the day it is opened.</p>
+{%- endif %}
+{%- endif %}{% for source in page.source_lines() %}{{ source }}{% endfor %}
 {%- for json in page.other_json() %}
   <p class="twin">as JSON: <a href="{{ json }}"><code>{{ json }}</code></a></p>
 {%- endfor %}
@@ -20,3 +28,4 @@
 {%- endif %}</details>
 {%- endif %}
 </div>
+{%- endif %}

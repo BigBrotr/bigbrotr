@@ -15,7 +15,7 @@ use super::frame::{
 };
 use super::overlap::{End, of_not_stored, pairs};
 use super::relay_reach;
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -39,7 +39,7 @@ pub struct RelayAsk {
 
 /// The statistics of one relay.
 pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRelayDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, ask, budget, async {
     ask.range.check()?;
     let r = Reads::new(q, budget);
     let relay = canonical(r, &ask.url).await?;

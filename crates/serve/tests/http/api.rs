@@ -292,8 +292,7 @@ async fn stats_routes_equal_query() {
         },
         sort: stats::Sort::Events,
         period: Some(Period::Month),
-        compare: None,
-        as_of: None,
+        ..EventsAsk::default()
     };
     let doc = stats::events(q, &ask, page, ANSWER).await;
     let target = "/v1/stats/events?month=2026-11&by=family&sort=events&period=month";

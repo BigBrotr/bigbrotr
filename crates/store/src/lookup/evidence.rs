@@ -152,7 +152,7 @@ pub(super) enum Rows {
 }
 
 impl Rows {
-    /// The condition on the rows, on the key of `checks` (type, host, relay, at).
+    /// The condition on the rows, on the key of `checks` (type, method, host, relay, at).
     fn sql(&self, now_ms: i64) -> String {
         match self {
             Rows::Relay(relay, host) => {
@@ -268,6 +268,37 @@ pub(super) async fn facts(
         .fetch_all()
         .await
         .map_err(ch_error("read the census facts of the relays"))
+}
+
+/// The newest census `open` of a relay that ran, as `Facts` has it.
+#[derive(clickhouse::Row, Deserialize)]
+struct Opened {
+    relay: u32,
+    open_ms: i64,
+    address: (Option<[u8; 16]>, String),
+}
+
+/// `facts` of every relay with its newest address alone, the one fact that a count of the relays needs: from the `open`
+/// rows, and of these from the columns of the address.
+pub(super) async fn addresses(reads: &Reads<'_>, now_ms: i64) -> Result<Vec<Facts>, Error> {
+    let rows: Vec<Opened> = reads
+        .query(&format!(
+            "SELECT relay, toUnixTimestamp64Milli(max(at)) AS open_ms, \
+               argMax(tuple(ip, CAST(cdn AS String)), at) AS address \
+             FROM checks WHERE type = 'open' AND status IN ('ok', 'fail') AND method < {COLLECT_METHOD} AND {} \
+             GROUP BY relay ORDER BY relay",
+            Rows::List.sql(now_ms)
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the addresses of the relays"))?;
+    let facts = rows.into_iter().map(|row| Facts {
+        relay: row.relay,
+        open_ms: Some(row.open_ms),
+        address: row.address,
+        ..Facts::default()
+    });
+    Ok(facts.collect())
 }
 
 /// An address, and the country where the census placed it.

@@ -57,6 +57,7 @@ pub async fn cited(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<CitedDoc, ReadError> {
+    // an item holds its event and the marks of now, and a prune takes them away: no later reader gets this answer
     costed(q, budget, async {
     let word = ask.reference.word();
     let mut filter = Filter::default();

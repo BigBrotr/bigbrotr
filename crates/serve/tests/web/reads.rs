@@ -19,7 +19,7 @@ const RAW: [&str; 7] = [
 ];
 
 // Property (`web::no_chart_reads_raw_events`): on a record with complete days, the pages of the network read no table with
-// a row for each event; the page of an author reads them as often as the documents of the author and of its latest events do
+// a row for each event, nor its marks; the page of an author reads them as often as the documents of the author and of its latest events do
 // (docs/spec/web.md#author), so no part of it has a read of its own; and no page sends more statements than its number
 // here. Source of truth: the statements that ClickHouse logged for each page and for the two documents, with the tables
 // that each of them read.
@@ -34,9 +34,9 @@ async fn no_chart_reads_raw_events() {
     let document = format!("/v1/authors/{AUTHOR}");
     let latest = format!("/v1/events?authors={AUTHOR}&limit=10");
     let doors = [
-        ("/", 18),
+        ("/", 17),
         ("/coverage", 13),
-        ("/map", 4),
+        ("/map", 3),
         ("/relays?view=collection", 10),
         ("/relays?view=directory", 10),
         ("/relays/wss/r1.example", 28),
@@ -49,6 +49,9 @@ async fn no_chart_reads_raw_events() {
         ("/status", 1),
         ("/status?last=month", 1),
         ("/status?last=all", 1),
+        ("/stats/events", 22),
+        ("/stats/events?period=month", 22),
+        ("/stats/events?kinds=1", 22),
         (author.as_str(), 11),
         (document.as_str(), 7),
         (latest.as_str(), 4),
@@ -70,9 +73,10 @@ async fn no_chart_reads_raw_events() {
     let of_doors = sent.split(|(sql, _)| sql.starts_with(mark)).skip(1);
     let raw_of = |sent: &[(String, String)]| -> Vec<String> {
         let is_raw = |table: &str| RAW.iter().any(|raw| table.ends_with(&format!(".{raw}")));
-        let raw = sent
-            .iter()
-            .filter(|(_, tables)| tables.split(' ').any(is_raw));
+        // the log names no table for a table function, and the marks of a table grow with its rows
+        let raw = sent.iter().filter(|(sql, tables)| {
+            sql.contains("mergeTreeIndex(") || tables.split(' ').any(is_raw)
+        });
         raw.map(|(sql, _)| sql.clone()).collect()
     };
     let read: Vec<(usize, Vec<String>)> = of_doors.map(|sent| (sent.len(), raw_of(sent))).collect();

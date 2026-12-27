@@ -1,12 +1,11 @@
 """Statistics (`/stats`, `/stats/{question}`): the catalogue of the questions by theme, and one page per question
 on one template (web.md#stats-index, #stats-page).
 
-A question page has the same parts in the same order (qpage()): the breadcrumb `Statistics › <theme>`; the title, the
-question in words; the answer, up to four figures with their period and their change; one sentence of meaning, the
-field `meaning` of the document; the chart with "The numbers" and one line of denominator; "Change the question", a
-form whose fields are the parameters of the API, with period links over it; the detail tables; "How it is counted",
-closed; "Use these numbers" (the cite line, the permalink with the cut, JSON, CSV, SQL, the command); three related
-questions.
+A question page has the same parts in the same order (qpage()): the breadcrumb `Statistics › <theme>`; the question in
+words, with the field `meaning` of the document behind its "i"; the answer, one large number with its period and its
+change, and two smaller ones at most; the row of choices, with the form of the other dates and filters closed under it;
+the chart with one line of denominator; the detail tables and three related questions; then the closed parts of every
+page, where "Cite, download, query" has the cite line, the permalink with the cut, JSON, CSV, SQL and the command.
 
 Files: stats.html (the index), stats-events.html, stats-replication.html, stats-authors.html, stats-deletions.html,
 stats-overlap.html, stats-delay.html; the states (web.md#states): stats-events-as-of.html (an earlier insert day),
@@ -16,9 +15,11 @@ place of the registry), stats-replication-rebuilding.html (a table that is being
 (one pair), stats-monitor-only.html (monitor only), stats-first-start.html (no complete insert day yet).
 """
 import random
+import re
 from datetime import date, datetime, timezone
 
 import sample as S
+import signs
 import web as W
 from routes import home as H
 from web import C, SEP, a, d, esc, n, q
@@ -52,21 +53,21 @@ def crumb(theme):
             + f'<a href="{W.href("/stats")}#{theme}">{THEME[theme]}</a></nav>')
 
 
-def title(question, facts=(), csv=None, complete=S.COMPLETE_TO, complete_words=None):
-    """The title line: the question in words; under it the short facts and "complete to"."""
-    out = W.title(question, sub=[*facts, complete_words or f"complete to {W.day(complete)}"])
-    return out + (W.csv(csv) if csv else "")
+def said(text):
+    """The months of a text of a page in words: November 2026, never 2026-11."""
+    return re.sub(r'<span class="d">(\d{4}-\d\d)</span>', lambda m: W.month(m.group(1)), text)
+
+
+def lower(label):
+    """A label as it goes on after its number: "58.2 M events seen, November 2026"."""
+    return label[0].lower() + label[1:] if label[1:2].islower() else label
 
 
 def answer(items, source=None):
-    """The answer: up to four figures in the form of the tiles of the home, each with its period in its label and
-    its change under it; then the source line of the summary that they read."""
-    return W.tiles(items, "The answer") + (source or "")
-
-
-def meaning(text):
-    """One sentence of meaning: the field `meaning` of the document, printed unchanged."""
-    return f'<p class="lede meaning">{text}</p>'
+    """The answer: the first of the items in large, with its change; the next two smaller, on one line."""
+    first, others = items[0], items[1:3]
+    return (W.headline(first["num"], said(lower(first["label"])), said((first.get("lines") or [""])[0]) or None,
+                       also=[(i["num"], said(lower(i["label"]))) for i in others]) + (source or ""))
 
 
 def before(value, period=PREV):
@@ -75,19 +76,25 @@ def before(value, period=PREV):
     return f"{value} in {d(period)}"
 
 
-def periods(route, items, label="period"):
-    """The period links over the form: each a URL of the same question. items: (words, query, current)."""
-    return W.filters([(label, [(w, f"{route}?{qs}", cur, None) for w, qs, cur in items])], label="Periods").replace(
-        '<dl class="filters"', '<dl class="filters periods"')
+def periods(route, items, label="Period", by=()):
+    """The links over a chart, each a URL of the same question: its period, and what one column is. items, by:
+    (words, query, current)."""
+    group = lambda items: [(said(d(w)) if re.fullmatch(r"\d{4}-\d\d", w) else w, f"{route}?{qs}", cur) for w, qs, cur in items]
+    return W.choices((label, group(items)), *([("One column", group(by))] if by else []))
 
 
-def change_block(action, fields, links="", note="", span=4):
-    """"Change the question": the period links, then the form. Its fields are the parameters of the question, with
-    the names of the API. It stands beside the chart on a wide screen and after it on a phone."""
-    return W.block("change", "Change the question", links + qform(action, fields, note), span=span)
+class Change(str):
+    """What changes the question: it stands over the chart, whatever its place among the blocks of a page."""
 
 
-def chart_block(bid, head_, chart, denom=None, aside=None, span=8, pre="", post="", when=None, charts=None, api=None):
+def change_block(action, fields, links="", note="", span=None):
+    """The choices of the question, and closed under them the form of the values that no choice has. Its fields are the
+    parameters of the question, with the names of the API."""
+    return Change(links + '<details class="filters"><summary>Other dates and filters</summary>'
+                  + qform(action, fields, note) + "</details>")
+
+
+def chart_block(bid, head_, chart, denom=None, aside=None, span=12, pre="", post="", when=None, charts=None, api=None):
     """The chart of a question with "The numbers", one line of denominator under it, and its source line. The chart
     entry has "src_line": False: the block carries the source, so that the denominator stands over it. charts, api:
     the CHARTS and API dicts of the module that draws the chart (default: this one)."""
@@ -113,8 +120,8 @@ def wide_only(block):
 
 def related(items):
     """Related questions, three links: (words, path)."""
-    links = "".join(a(path, words) for words, path in items)
-    return f'<nav class="partnav" aria-label="Related questions"><span class="lab">Related</span>{links}</nav>'
+    links = "".join(f'<a href="{esc(W.href(path))}">{words} {signs.use("arrow-right")}</a>' for words, path in items)
+    return W.block("related", "Go on", f'<nav class="related" aria-label="Related questions">{links}</nav>', span=5)
 
 
 def use(question, filt, denom_, cmd, json, as_of=True, link=None, sql=None, sql_doc=None, config=None, cut_to=None,
@@ -128,24 +135,31 @@ def use(question, filt, denom_, cmd, json, as_of=True, link=None, sql=None, sql_
     text = (f"bigbrotr {W.VERSION_MARK} · {question} {filt} · {cut} · {denom_} · bigbrotr stats {cmd}"
             + (f" --as-of {to}" if as_of else ""))
     last_state = "This table keeps only its last state. A link shows the numbers of the day it is opened."
-    return W.use_numbers(text, link=link if as_of else None,
-                         link_note="the same numbers at any later time: the cut is in the address" if as_of else last_state,
-                         json=json, csv=(json + ("&" if "?" in json else "?") + "format=csv") if csv else None,
-                         sql=sql, sql_doc=sql_doc, cli=f"bigbrotr stats {cmd}" + (f" --as-of {to}" if as_of else ""))
+    return W.use_numbers(text, link=link if as_of else None, link_note=None if as_of else last_state,
+                         csv=(json + ("&" if "?" in json else "?") + "format=csv") if csv else None, sql_doc=sql_doc)
+
+
+# the head of the block of a chart: the choices over it say what it shows
+OVER = re.compile(r'<section class="block[^"]*" id="([\w-]+)"[^>]*>\s*<div class="head">.*?</div>', re.S)
 
 
 def qpage(file, route, question, theme, *, json, cli, facts=(), note="", answer_="", meaning_=None, main=(), details=(),
           how=(), use_="", related_=(), public=True, description=None, complete=S.COMPLETE_TO, complete_words=None,
           how_more=None, csv=True, extra="", **kw):
-    """One question page, the ten parts in their order. public: an anonymous reader in public mode (the default);
+    """One question page, its parts in their order. public: an anonymous reader in public mode (the default);
     a state whose notice holds commands for the operator is drawn for a token holder."""
-    csv_ = (json + ("&" if "?" in json else "?") + "format=csv") if csv else None
-    body = (ASKED + crumb(theme) + title(question, facts, csv_, complete, complete_words) + note + answer_
-            + (meaning(meaning_) if meaning_ else "")
-            + (W.grid(*main, cls="qmain") if main else "")
-            + (W.grid(*details) if details else "") + extra
-            + (W.how(list(how), more=how_more or HOW_MORE) if how else "")
-            + use_ + (related(related_) if related_ else ""))
+    info = W.info("question", question, meaning_) if meaning_ else None
+    over = "".join(b for b in main if isinstance(b, Change))
+    blocks = [b for b in main if not isinstance(b, Change)]
+    if blocks and over:                       # the first block is the chart: it stands under what changes it
+        blocks[0] = OVER.sub(lambda m: f'<section class="block over" id="{m.group(1)}" aria-label="Over time">{over}',
+                             said(blocks[0]), count=1)
+        over = ""
+    after = [said(b) for b in details] + ([related(related_)] if related_ else [])
+    body = (ASKED + crumb(theme) + W.title(question, sub=[complete_words] if complete_words else None, info=info)
+            + note + answer_ + (f'<section class="block over" aria-label="Other dates and filters">{over}</section>' if over else "")
+            + (W.grid(*blocks) if blocks else "") + (W.grid(*after) if after else "") + extra
+            + (W.how(list(how), more=how_more or HOW_MORE) if how else "") + use_)
     if public:
         kw.update(operator=False, public=True, description=description)
     return W.Page(file, route, question, body, place="Statistics", json=json, cli=cli, **kw)
@@ -266,10 +280,11 @@ def events_form(period="month", since="2025-12", until="2026-12", complete=None,
             as_of_field(as_of, complete=complete or S.COMPLETE_TO)]
 
 
-def events_periods(current="12 months"):
-    items = [("last month", "period=day&month=2026-11"), ("3 months", "period=month&since=2026-09&until=2026-11"),
-             ("12 months", "period=month&since=2025-12&until=2026-12"), ("all", "period=month")]
-    return periods("/stats/events", [(w, qs, w == current) for w, qs in items])
+def events_periods(current="12 months", month=True):
+    items = ([("3 months", "period=month&since=2026-09"), ("12 months", "period=month"), ("all", "period=month&since=1970-01")] if month
+             else [("30 days", ""), ("3 months", "since=2026-09"), ("12 months", "since=2025-12")])
+    return periods("/stats/events", [(w, qs, w == current) for w, qs in items],
+                   by=[("by day", "", not month), ("by month", "period=month", month)])
 
 
 def replication_form():
@@ -312,7 +327,7 @@ EVENTS_HOW = [
     "The month so far is outlined. It is not complete, so no change is printed against it.",
     OTHER_HERE,
 ]
-EVENTS_RELATED = [("How many keys signed an event?", "/stats/authors"), ("The headline numbers over time", "/stats/summary"),
+EVENTS_RELATED = [("How many keys published?", "/stats/authors"), ("The headline numbers over time", "/stats/summary"),
                   ("Which kinds are in use?", "/kinds")]
 TOTAL_BYTES = sum(k[3] for k in KINDS) + OTHER_BYTES
 DAY_BEFORE = "2026-12-07"
@@ -342,35 +357,28 @@ def events_answer(then=None):
                  "FROM bb.kind_day\nWHERE day >= '2026-10-01'\nGROUP BY month\nORDER BY month;"))
 
 
-def events_kinds(span=6):
-    rows = [[a(f"/kinds/{k}", d(k)), nm,
-             a(f"/events?kinds={k}&since=2026-11-01&until=2026-11-30", n(v)),
-             W.pct(v / CM["events"]), gb(b)] for k, nm, v, b in KINDS]
-    rows.append(['<span class="words">other</span>', f"{n(OTHER_KINDS)} other kinds", n(OTHER), W.pct(OTHER / CM["events"]), gb(OTHER_BYTES)])
+def events_kinds():
+    """What the events of the month were: the families of the home, each a page of the same question."""
     return W.block(
-        "by-kind", f"By kind, {d(S.MONTH)}",
-        tbl([C("Kind", "key"), C("Name", "words", k="name"), C("Events", "num"), C("Share", "num"),
-             C("Content", "num")], rows, dense=True,
-            cap=f"{n(CM['events'])} events of {d(S.MONTH)}, {gb(TOTAL_BYTES)} of content. A kind leads to its page, a "
-                "count to its events."),
-        span=span,
-        source=W.src(["bb.kind_day"], json="/v1/stats/events?period=month&month=2026-11",
-                     sql="SELECT kind, sum(events) AS events, sum(received_bytes) AS received_bytes\nFROM bb.kind_day\n"
-                         "WHERE day >= '2026-11-01' AND day < '2026-12-01'\nGROUP BY kind\nORDER BY events DESC;"))
+        "parts", f"What they were, {W.month(S.MONTH)}",
+        W.ranked(("Family of kinds", "Events", ""),
+                 [(a(f"/stats/events?period=month&kinds={k}", nm), n(v), v / CM["events"], "") for nm, k, v in H.FAMILIES],
+                 rest=("others", n(H.OTHERS), H.OTHERS / CM["events"], "")),
+        span=7,
+        source=W.src(["bb.kind_day"], json=f"/v1/stats/events?by=family&period=month&month={S.MONTH}&sort=events",
+                     sql="SELECT family, sum(events) AS events\nFROM bb.kind_day\n"
+                         "WHERE day >= '2026-11-01' AND day < '2026-12-01'\nGROUP BY family\nORDER BY events DESC;"))
 
 
 def events_page():
     months = chart_block("per-month", "Events per month", "stats-events-month", denom=denom(S.MONTH),
                          aside=f"by <code>created_at</code> month{SEP}{d('2025-12')} to {d('2026-12')}")
-    days = chart_block("per-day", "Events per day, last 30 days", "stats-events-day", span=12,
-                       aside=f"by <code>created_at</code> day{SEP}{W.day('2026-11-09')} to {W.day(S.DAY)}")
-    cover = coverage_block(S.EVENTS_MONTH, "Events", EVENTS_JSON, so_far=DEC_SO_FAR)
-    return qpage("stats-events.html", "/stats/events", "How many events were seen?", "size",
+    return qpage("stats-events.html", "/stats/events", "How many events were published?", "size",
                  json=EVENTS_JSON, cli=f"bigbrotr stats {EVENTS_CLI}",
                  facts=["by <code>created_at</code>", f"{d('2025-12')} to {d('2026-12')}"],
                  answer_=events_answer(), meaning_=EVENTS_MEANING,
                  main=[months, change_block("/stats/events", events_form(), events_periods())],
-                 details=[days, events_kinds(), cover], how=EVENTS_HOW,
+                 details=[events_kinds()], how=EVENTS_HOW,
                  use_=use("events", "2025-12..2026-12, period month", covered_slot(S.MONTH_OPEN), EVENTS_CLI, EVENTS_JSON,
                           link=f"/stats/events?period=month&since=2025-12&until=2026-12&as_of={S.COMPLETE_TO}",
                           sql=API["stats-events-month"][1]),
@@ -438,11 +446,9 @@ KIND1_PREV = 14_386_725                                   # kind 1 events create
 def repl_answer():
     one, six = REPL[0][3], sum(r[3] for r in REPL[3:])
     return answer([
-        dict(label=f"Notes, {d(S.MONTH)}", num=n(KIND1),
-             lines=[W.change(KIND1 / KIND1_PREV - 1, d(PREV), n(KIND1_PREV)), f"kind {d(1)}, by <code>created_at</code>"]),
-        dict(label="On one relay only", num=W.pct(one / KIND1), lines=[f"{n(one)} notes", before(W.pct(0.314))]),
-        dict(label="The median note", num=rng("3 to 5"), lines=["seen holding it at any time", before(rng("3 to 5"))]),
-        dict(label="On 6 relays or more", num=W.pct(six / KIND1), lines=[f"{n(six)} notes", before(W.pct(0.339))]),
+        dict(label=f"Of the notes of {W.month(S.MONTH)} seen on one relay only", num=W.pct(one / KIND1), lines=[before(W.pct(0.314))]),
+        dict(label="Seen holding the median note", num=rng("3 to 5"), lines=[]),
+        dict(label="On 6 relays or more", num=W.pct(six / KIND1), lines=[]),
     ], W.src(["bb.replication_summary"], json=REPL_JSON,
              sql="SELECT events, relays_p50, one_relay, one_relay_share\nFROM bb.replication_summary\n"
                  "WHERE month = '2026-11-01' AND kind = 1;"))
@@ -467,14 +473,14 @@ def repl_kinds():
 
 REPL_RELATED = [("How many relays hold most of the events?", "/stats/relay-cover"),
                 ("Which relays hold the same events?", "/stats/overlap"),
-                ("How fast does an event arrive?", "/stats/delay")]
+                ("How late does an event arrive here?", "/stats/delay")]
 
 
 def replication_page():
     chart = chart_block("hist", "Notes by the number of relays seen holding them", "stats-replication",
                         denom=denom(S.MONTH, 1, COV_KIND[1]),
                         aside=f"kind {d(1)}{SEP}by <code>created_at</code>, {d(S.MONTH)}")
-    return qpage("stats-replication.html", "/stats/replication", "On how many relays was each event seen?", "spread",
+    return qpage("stats-replication.html", "/stats/replication", "What share is on one relay only?", "spread",
                  json=REPL_JSON, cli=f"bigbrotr stats {REPL_CLI}",
                  facts=[f"kind {d(1)}", d(S.MONTH), "count by <code>seen_at_any_time</code>"],
                  answer_=W.provisional("I1") + repl_answer(), meaning_=REPL_MEANING,
@@ -525,7 +531,7 @@ AUTHORS_HOW = [
     "These counts keep only their last state: a month read today holds the keys of the events that arrived since.",
     OTHER_HERE,
 ]
-AUTHORS_RELATED = [("How many events were seen?", "/stats/events"), ("How many keys use each kind?", "/stats/authors-per-kind"),
+AUTHORS_RELATED = [("How many events were published?", "/stats/events"), ("How many keys use each kind?", "/stats/authors-per-kind"),
                    ("Do keys come back?", "/stats/cohorts")]
 
 
@@ -555,21 +561,17 @@ def authors_page():
     months = chart_block("per-month", "Keys per month", "stats-authors-month", denom=denom(S.MONTH),
                          aside=f"by <code>created_at</code> month{SEP}{d('2025-12')} to {d('2026-12')}",
                          post=f'<p class="denom">{n(S.ONE_TIME_KEYS)} one-time keys are counted apart.</p>')
-    weeks = chart_block("per-week", "Keys per week, the last five weeks", "stats-authors-week", span=6,
-                        aside="ISO weeks, Monday first, UTC")
-    days = chart_block("per-day", "Keys per day, last 30 days", "stats-authors-day", span=12,
-                       aside=f"by <code>created_at</code> day{SEP}{W.day('2026-11-09')} to {W.day(S.DAY)}")
     form = change_block("/stats/authors", authors_form(),
                         periods("/stats/authors", [("day", "period=day&since=2026-11-09&until=2026-12-08", False),
                                                    ("week", "period=week&since=2026-11-02&until=2026-12-06", False),
                                                    ("month", "period=month&since=2025-12&until=2026-12", True)], "one row per"),
                         note="No <code>as_of</code>: these counts keep only their last state.")
-    return qpage("stats-authors.html", "/stats/authors", "How many keys signed an event?", "keys",
+    return qpage("stats-authors.html", "/stats/authors", "How many keys published?", "keys",
                  json=AUTHORS_JSON, cli=f"bigbrotr stats {AUTHORS_CLI}",
                  facts=["by <code>created_at</code>", "exact counts", "one-time keys apart"],
                  answer_=authors_answer(), meaning_=AUTHORS_MEANING,
                  main=[months, form],
-                 details=[days, weeks, coverage_block(AUTHORS, "Keys", AUTHORS_JSON, so_far=AUTHORS_DEC)], how=AUTHORS_HOW,
+                 how=AUTHORS_HOW,
                  use_=use("authors", "2025-12..2026-12, period month", covered_slot(S.MONTH_OPEN), AUTHORS_CLI, AUTHORS_JSON,
                           as_of=False, sql_doc="api#sql-recipes"),
                  related_=AUTHORS_RELATED,
@@ -602,7 +604,7 @@ DEL_HOW = [
     "<code>as_of</code> they are not shown.",
     OTHER_HERE,
 ]
-DEL_RELATED = [("Why did events go from relays?", "/stats/gone"), ("How many events were seen?", "/stats/events"),
+DEL_RELATED = [("Why did events go from relays?", "/stats/gone"), ("How many events were published?", "/stats/events"),
                ("Which kinds are in use?", "/kinds")]
 
 
@@ -669,7 +671,7 @@ def deletions_page():
     chart = chart_block("requests", f"Deletion requests per month", "stats-deletions-month",
                         aside=f"kind {d(5)}{SEP}by <code>created_at</code> month{SEP}{d('2025-12')} to {d(S.MONTH)}",
                         post=W.cap(f"The vanish requests (kind {d(62)}) are a column of the numbers."))
-    return qpage("stats-deletions.html", "/stats/deletions", "How many deletion requests are there?", "removal",
+    return qpage("stats-deletions.html", "/stats/deletions", "How many deletions do authors ask for?", "removal",
                  json=DEL_JSON, cli=f"bigbrotr stats {DEL_CLI}",
                  facts=[f"NIP-09 kind {d(5)}", f"NIP-62 kind {d(62)}", "by <code>created_at</code>"],
                  answer_=deletions_answer(), meaning_=DEL_MEANING,
@@ -707,7 +709,7 @@ def deletions_as_of_page():
         + W.more(a("/stats/deletions", "The same page without <code>as_of</code>: the targets and the marked events of today")),
         span=12, source=W.src([], json=json, words="<code>missing</code> names <code>targets</code> and <code>marked</code>"))
     return qpage("stats-deletions-as-of.html", f"/stats/deletions?since=2025-12&until=2026-11&as_of={DEL_AS_OF}",
-                 "How many deletion requests are there?", "removal", json=json,
+                 "How many deletions do authors ask for?", "removal", json=json,
                  cli=f"bigbrotr stats {DEL_CLI} --as-of {DEL_AS_OF}",
                  facts=[f"NIP-09 kind {d(5)}", f"NIP-62 kind {d(62)}"], complete_words=f"as of insert day {W.day(DEL_AS_OF)}",
                  note=note, answer_=deletions_answer(DEL_AS_OF), meaning_=DEL_MEANING,
@@ -814,7 +816,7 @@ OVERLAP_HOW = [
     "Left out: the restricted kinds. Overlap keeps only its last state.",
     OTHER_HERE,
 ]
-OVERLAP_RELATED = [("On how many relays was each event seen?", "/stats/replication"),
+OVERLAP_RELATED = [("What share is on one relay only?", "/stats/replication"),
                    ("How many relays hold most of the events?", "/stats/relay-cover"),
                    ("Which events are in one group only?", "/stats/on-no-other-group")]
 MONTH_LINKS = [(S.MONTH, "month=2026-11", True), ("2026-10", "month=2026-10", False), ("2026-09", "month=2026-09", False)]
@@ -1005,16 +1007,16 @@ DELAY_HOW = [
     f"<code>created_at</code> has whole seconds and client clocks differ by seconds, so every delay under {q(2, 's')} "
     f"is one bucket, “{q('< 2', 's')}”. An event that arrived before its <code>created_at</code> is dated in the future "
     "of its arrival.",
-    f"Late is a first live arrival {q(1, 'h')} or more after <code>created_at</code>. Its classes: <code>sync</code>, the "
-    f"relay sent at least {n(20)} late events in the same minute; <code>backdated</code>, a history session of another "
-    "relay covered its time before it arrived anywhere, without it; <code>unclassified</code>, the rest. A class is "
+    f"Late is a first live arrival {q(1, 'h')} or more after <code>created_at</code>. Its classes: <code>sync</code>, one "
+    f"address sent at least {n(20)} late events in the same minute; <code>backdated</code>, a history session of another "
+    "address covered its time before it arrived anywhere, without it; <code>unclassified</code>, the rest. A class is "
     "not a judgement of the author.",
     f"Left out: kind {d(1059)}. NIP-59 sets the <code>created_at</code> of a gift wrap up to two days in the past, so "
     "its delay says nothing.",
     "The times are measured at this host, on the relays it holds live sockets to: another host sees other delays.",
 ]
-DELAY_RELATED = [("Which relays deliver first?", "/stats/first-arrival"), ("On how many relays was each event seen?", "/stats/replication"),
-                 ("How many events were seen?", "/stats/events")]
+DELAY_RELATED = [("Which relays deliver first?", "/stats/first-arrival"), ("What share is on one relay only?", "/stats/replication"),
+                 ("How many events were published?", "/stats/events")]
 
 
 def delay_answer(month=S.MONTH):
@@ -1063,7 +1065,7 @@ def delay_page():
                         denom=f"{n(LIVE1)} of the {n(KIND1)} notes of {d(S.MONTH)} had a live arrival at this host",
                         aside=f"kind {d(1)}{SEP}by <code>created_at</code>, {d(S.MONTH)}")
     form = change_block("/stats/delay", delay_form(), periods("/stats/delay", [(w, qs + "&kinds=1", c) for w, qs, c in MONTH_LINKS], "month"))
-    return qpage("stats-delay.html", "/stats/delay", "How fast does an event arrive?", "speed",
+    return qpage("stats-delay.html", "/stats/delay", "How late does an event arrive here?", "speed",
                  json=DELAY_JSON, cli=f"bigbrotr stats {DELAY_CLI}",
                  facts=[f"kind {d(1)}", d(S.MONTH), "live arrivals at this host only"],
                  answer_=delay_answer(), meaning_=DELAY_MEANING, main=[chart, form],
@@ -1098,12 +1100,12 @@ def catalogue():
     us, de = S.COUNTRIES[0], S.COUNTRIES[1]
     tor = dict((x[0], x[1]) for x in S.NETWORKS)["tor"]
     return [
-        ("size", "/stats/events", "How many events were seen?", f"{n(ev[S.MONTH])} in {m}; {n(LAST_DAY)} on {day}",
+        ("size", "/stats/events", "How many events were published?", f"{n(ev[S.MONTH])} in {m}; {n(LAST_DAY)} on {day}",
          "stats-spark-events", W.change(ev[S.MONTH] / ev[PREV] - 1), None),
         ("size", "/stats/summary", "The headline numbers over time", f"{n(6)} numbers, each month since {d('2026-01')}", None, "", "q-108"),
         ("size", "/stats/events?group=family", "Which kinds of event, by NIP and family?",
          f"reactions {W.pct(H.FAMILIES[0][2] / CM['events'])}{SEP}notes {W.pct(H.FAMILIES[1][2] / CM['events'])} ({m})", None, "", "q-109"),
-        ("keys", "/stats/authors", "How many keys signed an event?",
+        ("keys", "/stats/authors", "How many keys published?",
          f"{n(keys[S.MONTH])} in {m}; {n(S.ACTIVE_DAY)} on {day}; one-time keys apart", "stats-spark-keys",
          W.change(keys[S.MONTH] / keys[PREV] - 1), None),
         ("keys", "/stats/authors-per-kind", "How many keys use each kind?",
@@ -1116,7 +1118,7 @@ def catalogue():
          f"of {n(1_204)} relays audited, {n(212)} return nothing older than {q(90, 'd')}", None, "", "q-119"),
         ("relays", "/map", "Where do the relays answer from?",
          f"{n(us[2])} in {d(us[0])}{SEP}{n(de[2])} in {d(de[0])}{SEP}{n(tor)} on Tor", None, "", None),
-        ("spread", "/stats/replication", "On how many relays was each event seen?",
+        ("spread", "/stats/replication", "What share is on one relay only?",
          f"kind {d(1)}, {m}: the median note on {rng('3 to 5')}; {W.pct(REPL[0][3] / KIND1)} on one relay only",
          "stats-spark-one", points(REPL[0][3] / KIND1, 0.314), None),
         ("spread", "/stats/relay-cover", "How many relays hold most of the events?",
@@ -1129,11 +1131,11 @@ def catalogue():
          f"the median author on {n(4)} relays; {W.pct(0.182)} of the authors on one relay", None, "", "q-113"),
         ("spread", "/stats/concentration", "How concentrated are the relays?",
          f"the {n(10)} largest relays hold {W.pct(0.614)} of the sightings of {m}", None, "", "q-115"),
-        ("speed", "/stats/delay", "How fast does an event arrive?",
+        ("speed", "/stats/delay", "How late does an event arrive here?",
          f"kind {d(1)}, {m}: under {q(2, 's')} for half of the notes; {W.pct(0.95, 0)} within {q(64, 's')}", None, "", None),
         ("speed", "/stats/first-arrival", "Which relays deliver first?",
          f"{W.relay(S.RELAY)} first for {W.pct(0.121)} of the new events ({m})", None, "", "q-117"),
-        ("removal", "/stats/deletions", "How many deletion requests are there?",
+        ("removal", "/stats/deletions", "How many deletions do authors ask for?",
          f"{n(DEL5[S.MONTH])} deletion and {n(DEL62[S.MONTH])} vanish requests in {m}", "stats-spark-deletions",
          W.change(DEL5[S.MONTH] / DEL5[PREV] - 1), None),
         ("removal", "/stats/gone", "Why did events go from relays?",
@@ -1227,11 +1229,11 @@ def behind_page():
                               f"{a('/coverage', 'covered')} {d(S.MONTH)} at this cut; {d(S.MONTH_OPEN)} so far: "
                               f"{n(BEHIND_COV[S.MONTH_OPEN][1])} of {n(BEHIND_COV[S.MONTH_OPEN][0])}"),
                        aside=f"by <code>created_at</code> day{SEP}complete to {d(BEHIND_TO)}{SEP}{lag} behind")
-    return qpage("stats-events-behind.html", "/stats/events", "How many events were seen?", "size", json=json,
+    return qpage("stats-events-behind.html", "/stats/events", "How many events were published?", "size", json=json,
                  cli=f"bigbrotr stats {cli}", facts=["by <code>created_at</code>", f"{lag} behind"], complete=BEHIND_TO,
                  note=note, answer_=tiles, meaning_=EVENTS_MEANING,
                  main=[days, change_block("/stats/events", events_form("day", "2026-11-09", "2026-12-08", complete=BEHIND_TO),
-                                          events_periods("last month"))],
+                                          events_periods("30 days", month=False))],
                  how=EVENTS_HOW,
                  use_=use("events", "2026-11-09..2026-12-08, period day", covered_slot(S.MONTH_OPEN, BEHIND_COV), cli, json,
                           cut_to=BEHIND_TO, link=f"{json.replace('/v1', '')}&as_of={BEHIND_TO}", sql=API["stats-behind-day"][1]),
@@ -1257,7 +1259,7 @@ def provenance_page():
                         denom=(f"{n(sum(PROV_LIVE.values()))} first live arrivals of kind {d(1)} in the months with "
                                f"provenance: recorded for {d(9)} of {d(11)} months"),
                         aside=f"kind {d(1)}{SEP}by <code>created_at</code> month{SEP}{d('2026-01')} to {d(S.MONTH)}")
-    return qpage("stats-delay-provenance.html", "/stats/delay", "How fast does an event arrive?", "speed", json=json,
+    return qpage("stats-delay-provenance.html", "/stats/delay", "How late does an event arrive here?", "speed", json=json,
                  cli=f"bigbrotr stats {cli}", facts=[f"kind {d(1)}", f"{d('2026-01')} to {d(S.MONTH)}", "live arrivals at this host only"],
                  note=note, answer_=delay_answer(), meaning_=DELAY_MEANING,
                  main=[chart, change_block("/stats/delay", delay_form("", "2026-01", "2026-11"))], how=DELAY_HOW,
@@ -1289,7 +1291,7 @@ def list_page():
                         denom=(f"{n(11)} of the {n(LIST_N)} collected relays {a('/coverage', 'covered')} {d(S.MONTH)} for "
                                f"<span class=\"nowrap\">kind {d(1)}</span>. A relay outside the list: not collected"),
                         aside=f"kind {d(1)}{SEP}by <code>created_at</code>, {d(S.MONTH)}")
-    return qpage("stats-replication-list.html", "/stats/replication", "On how many relays was each event seen?", "spread",
+    return qpage("stats-replication-list.html", "/stats/replication", "What share is on one relay only?", "spread",
                  json=REPL_JSON, cli=f"bigbrotr stats {REPL_CLI}",
                  facts=[f"kind {d(1)}", d(S.MONTH), "count by <code>seen_at_any_time</code>"],
                  note=note, answer_=W.provisional("I1") + tiles, meaning_=REPL_MEANING,
@@ -1313,7 +1315,7 @@ def rebuilding_page():
     chart = chart_block("hist", "Notes by the number of relays seen holding them", "stats-replication-rebuilding",
                         denom=denom(S.MONTH, 1, COV_KIND[1]) + f". Relays are counted with map {d(14)}",
                         aside=f"kind {d(1)}{SEP}by <code>created_at</code>, {d(S.MONTH)}", when=W.at(GOOD_AT))
-    page = qpage("stats-replication-rebuilding.html", "/stats/replication", "On how many relays was each event seen?", "spread",
+    page = qpage("stats-replication-rebuilding.html", "/stats/replication", "What share is on one relay only?", "spread",
                  json=REPL_JSON, cli=f"bigbrotr stats {REPL_CLI}",      # the header keeps as_of_ms; no alert fires
                  facts=[f"kind {d(1)}", d(S.MONTH), "count by <code>seen_at_any_time</code>", "rebuilding"],
                  note=note, answer_=W.provisional("I1") + repl_answer(), meaning_=REPL_MEANING,
@@ -1374,7 +1376,7 @@ def as_of_page():
                                 f"{d(S.MONTH)} at that cut"),
                          aside=f"by <code>created_at</code> month{SEP}cut ins ≤ {d(AS_OF_DAY)}", when=f"insert day {W.day(AS_OF_DAY)}")
     cover = coverage_block(EVENTS_THEN, "Events", json, cov=COV_AT_CUT, when=f"insert day {W.day(AS_OF_DAY)}", span=12)
-    return qpage("stats-events-as-of.html", "/stats/events", "How many events were seen?", "size", json=json,
+    return qpage("stats-events-as-of.html", "/stats/events", "How many events were published?", "size", json=json,
                  cli=f"bigbrotr stats {cli} --as-of {AS_OF_DAY}",
                  facts=["by <code>created_at</code>", f"{d('2025-12')} to {d(S.MONTH)}"],
                  complete_words=f"as of insert day {W.day(AS_OF_DAY)}",
@@ -1390,9 +1392,13 @@ def as_of_page():
 
 
 # ---------------------------------------------------------------- the charts of these pages
-def _months_chart(values, open_value, what, above, col_value, tip):
-    return {"rows": month_rows(values, open_value), "what": what, "above": above, "tip": tip,
-            "col_label": "Month", "col_value": col_value}
+def _months_chart(values, open_value, what, unit, col_value, tip, months=FULL, low=None, **more):
+    """The months of a question from the left to the right: those with low coverage hatched, the month so far outlined."""
+    vals = [values.get(m) for m in months] + ([open_value] if open_value is not None else [])
+    low = [m for m in months if S.low_coverage(m)] if low is None else low
+    return {"months": list(months) + ([S.MONTH_OPEN] if open_value is not None else []), "values": vals, "low": low,
+            "partial_last": "so far" if open_value is not None else "", "what": what, "above": unit, "below": "",
+            "tip": tip, "col_value": col_value, "height": 220, **more}
 
 
 BEHIND_DAYS = {"days": H.DAYS["days"],             # the last 30 days; those after BEHIND_TO have no count yet
@@ -1402,49 +1408,26 @@ BEHIND_DAYS = {"days": H.DAYS["days"],             # the last 30 days; those aft
                "missing": "not counted yet"}
 
 CHARTS = {
-    "stats-events-month": {"form": "hbars", "src": ["bb.kind_day", "bb.coverage_month"], "asof": S.AS_OF, "src_line": False,
-                           "data": _months_chart(S.EVENTS_MONTH, DEC_SO_FAR, "Events per created_at month",
-                                                 "events per `created_at` month; hatched: low coverage; "
-                                                 + OPEN, "Events", "events")},
-    "stats-events-as-of": {"form": "hbars", "src": ["bb.kind_day", "bb.session"], "asof": S.AS_OF,
+    "stats-events-month": {"form": "months", "src": ["bb.kind_day", "bb.coverage_month"], "asof": S.AS_OF, "src_line": False,
+                           "data": _months_chart(S.EVENTS_MONTH, DEC_SO_FAR, "Events seen by month", "events", "Events", "events")},
+    "stats-events-as-of": {"form": "months", "src": ["bb.kind_day", "bb.session"], "asof": S.AS_OF,
                            "asof_words": f'as of insert day <span class="nowrap">{AS_OF_DAY}</span>',
-                           "data": _months_chart(EVENTS_THEN, None, "Events per created_at month, as of insert day 2026-12-01",
-                                                 "events per `created_at` month, rows inserted up to 2026-12-01; hatched: "
-                                                 "low coverage", "Events", "events")},
-    "stats-events-day": {"form": "columns", "src": ["bb.kind_day"], "api": "stats-events-day", "asof": S.AS_OF, "src_line": False,
-                         "data": dict(H.DAYS, what="Events per created_at day, last 30 days", above="events per day",
-                                      below="`created_at` day (UTC), 2026", tip="events", col_day="Day",
-                                      col_value="Events")},
+                           "data": _months_chart(EVENTS_THEN, None, "Events seen by month, as counted on 1 December 2026", "events",
+                                                 "Events", "events")},
     "stats-replication": {"form": "hbars", "src": ["bb.replication"], "asof": S.AS_OF, "src_line": False,
                           "data": {"rows": repl_rows(REPL), "what": "Notes by the number of relays seen holding them",
                                    "above": "relays seen holding the note at any time",
                                    "tip": "notes", "col_label": "Relays", "col_value": "Notes",
                                    "more": repl_shares(REPL)}},
-    "stats-authors-month": {"form": "hbars", "src": ["bb.active_authors", "bb.coverage_month"], "asof": S.AS_OF, "src_line": False,
-                            "data": _months_chart(AUTHORS, AUTHORS_DEC, "Keys that signed an event per created_at month",
-                                                  "keys with an event in the month; hatched: low coverage; " + OPEN,
-                                                  "Keys", "keys")},
-    "stats-authors-week": {"form": "hbars", "src": ["bb.active_authors"], "asof": S.AS_OF, "src_line": False,
-                           "data": {"rows": [(w, v, None, None) for w, _, v in WEEKS],
-                                    "what": "Keys that signed an event per ISO week", "above": "keys with an event in the week",
-                                    "tip": "keys", "col_label": "Week", "col_value": "Keys"}},
-    "stats-authors-day": {"form": "columns", "src": ["bb.active_authors"], "asof": S.AS_OF, "src_line": False,
-                          "data": {"days": H.DAYS["days"], "values": AUTHOR_DAYS,
-                                   "what": "Keys that signed an event per created_at day, last 30 days",
-                                   "above": "keys per day", "below": "`created_at` day (UTC), 2026", "tip": "keys",
-                                   "col_day": "Day", "col_value": "Keys"}},
-    "stats-deletions-month": {"form": "hbars", "src": ["bb.kind_day"], "asof": S.AS_OF, "src_line": False,
-                              "data": {"rows": [(m, DEL5[m], None, None) for m in FULL],
-                                       "what": "Deletion requests per created_at month",
-                                       "above": "kind 5 events per `created_at` month", "tip": "requests",
-                                       "col_label": "Month", "col_value": "Kind 5",
-                                       "more": [("Kind 62", [DEL62[m] for m in FULL])]}},
-    "stats-deletions-as-of": {"form": "hbars", "src": ["bb.kind_day"], "asof": S.AS_OF, "src_line": False,
-                              "data": {"rows": [(m, DEL5_THEN[m], None, None) for m in FULL],
-                                       "what": "Deletion requests per created_at month, as of insert day 2026-12-01",
-                                       "above": "kind 5 events per `created_at` month, rows inserted up to 2026-12-01",
-                                       "tip": "requests", "col_label": "Month", "col_value": "Kind 5",
-                                       "more": [("Kind 62", [DEL62_THEN[m] for m in FULL])]}},
+    "stats-authors-month": {"form": "months", "src": ["bb.active_authors", "bb.coverage_month"], "asof": S.AS_OF, "src_line": False,
+                            "data": _months_chart(AUTHORS, AUTHORS_DEC, "Keys that signed an event by month", "keys", "Keys", "keys")},
+    "stats-deletions-month": {"form": "months", "src": ["bb.kind_day"], "asof": S.AS_OF, "src_line": False,
+                              "data": _months_chart(DEL5, None, "Deletion requests by month", "requests", "Kind 5", "requests", low=(),
+                                                    more=[("Kind 62", [DEL62[m] for m in FULL])])},
+    "stats-deletions-as-of": {"form": "months", "src": ["bb.kind_day"], "asof": S.AS_OF, "src_line": False,
+                              "data": _months_chart(DEL5_THEN, None, "Deletion requests by month, as counted on 1 December 2026",
+                                                    "requests", "Kind 5", "requests", low=(),
+                                                    more=[("Kind 62", [DEL62_THEN[m] for m in FULL])])},
     "stats-overlap": {"form": "overlap", "src": ["bb.overlap"], "asof": S.AS_OF, "data": OVERLAP},
     "stats-delay": {"form": "doubling", "src": ["bb.delay_first"], "asof": S.AS_OF, "src_line": False,
                     "data": {"buckets": DELAY_BUCKETS, "classes": ["under 1 h", "late: `sync`", "late: `backdated`", "late: `unclassified`"],
@@ -1459,13 +1442,9 @@ CHARTS = {
                                       above="events per day", below="`created_at` day (UTC), 2026; hatched: not counted "
                                                                       "yet, complete to 2026-12-04",
                                       tip="events", col_day="Day", col_value="Events")},
-    "stats-delay-provenance": {"form": "hbars", "src": ["bb.delay_first"], "asof": S.AS_OF,
-                               "data": {"rows": [(m, PROV_LIVE.get(m), None if m in PROV_LIVE else "nr", None)
-                                                 for m in PROV_MONTHS],
-                                        "what": "First live arrivals per month",
-                                        "above": "first live arrivals of kind 1 per `created_at` month; "
-                                                 "hatched: not recorded, provenance was off",
-                                        "tip": "events", "col_label": "Month", "col_value": "Events"}},
+    "stats-delay-provenance": {"form": "months", "src": ["bb.delay_first"], "asof": S.AS_OF,
+                               "data": _months_chart(PROV_LIVE, None, "First live arrivals by month", "events", "Events", "events",
+                                                     months=PROV_MONTHS, low=(), missing="not recorded")},
     "stats-replication-list": {"form": "hbars", "src": ["bb.replication"], "asof": S.AS_OF,
                                "data": {"rows": [(lab, v, None, None) for lab, v in LIST],
                                         "what": "Events by the number of listed relays seen holding them",
@@ -1490,21 +1469,12 @@ API = {
     "stats-events-month": ("/v1/stats/events?period=month&since=2025-12&until=2026-12",
                            "SELECT toStartOfMonth(day) AS month, sum(events) AS events\nFROM bb.kind_day\n"
                            "WHERE day >= '2025-12-01' AND day <= '2026-12-08'\nGROUP BY month\nORDER BY month;\n" + DENOM_NOTE),
-    "stats-events-day": ("/v1/stats/events?period=day&since=2026-11-09&until=2026-12-08",
-                         "SELECT day, sum(events) AS events\nFROM bb.kind_day\nWHERE day >= '2026-11-09' AND day <= '2026-12-08'\n"
-                         "GROUP BY day\nORDER BY day;"),
     "stats-replication": ("/v1/stats/replication?month=2026-11&kinds=1",
                           "SELECT relays_min, relays_max, events\nFROM bb.replication\n"
                           "WHERE month = '2026-11-01' AND kind = 1\nORDER BY relays_min;"),
     "stats-authors-month": (AUTHORS_JSON,
                             "SELECT start, authors\nFROM bb.active_authors\nWHERE period = 'month' AND start >= '2025-12-01'\n"
                             "ORDER BY start;\n" + DENOM_NOTE),
-    "stats-authors-week": ("/v1/stats/authors?period=week&since=2026-11-02&until=2026-12-06",
-                           "SELECT start, authors\nFROM bb.active_authors\nWHERE period = 'week' AND start >= '2026-11-02'\n"
-                           "ORDER BY start;"),
-    "stats-authors-day": ("/v1/stats/authors?period=day&since=2026-11-09&until=2026-12-08",
-                          "SELECT start, authors\nFROM bb.active_authors\nWHERE period = 'day' AND start >= '2026-11-09'\n"
-                          "ORDER BY start;"),
     "stats-deletions-month": ("/v1/stats/deletions?since=2025-12&until=2026-11",
                               "SELECT toStartOfMonth(day) AS month, kind, sum(events) AS requests\nFROM bb.kind_day\n"
                               "WHERE kind IN (5, 62) AND day >= '2025-12-01' AND day < '2026-12-01'\nGROUP BY month, kind\nORDER BY month, kind;"),

@@ -480,7 +480,7 @@ client accepts a value that it does not know.
 | setup id · state | `setup[].id`, `.state` | `backup`, `notify`, `heartbeat` · `none`, `off` | yes |
 | access mode | `access_mode` | `private`, `public` | no |
 | token scope | the fourth field of a line of the tokens file | `read`, `ops` | yes |
-| rank state | `rank_state`, `surfaces.rank` | `ready`, `no_seeds`, `no_converged_run`, `over_memory_bound`, `not_in_graph` | yes |
+| rank state | `rank_state`, `surfaces.rank` | `ready`, `no_seeds`, `no_converged_run`, `over_memory_bound`, `computed_anew`, `not_in_graph` | yes |
 | export format | `--format` | `parquet`, `jsonl`; `csv` for one list or one statistic | yes |
 | view family | `bb.help.family` | `lookup`, `statistics`, `scan` | no |
 | problem type | `type` | the list of `api.md#errors`, kebab-case, after `/docs/problems#` | yes |

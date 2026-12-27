@@ -878,6 +878,9 @@ async fn v010_graph_views() {
             shown(9, 14, false, &hex(0x5e)),
         ]
     );
+    run(&db, "ALTER TABLE rank DROP PARTITION 8").await;
+    let before = keys(40, &shown(7, 11, true, "\\N"));
+    assert_eq!(read(&db, "rank").await, before, "the newest has no key");
 }
 
 // Property: bb.zap_month gives the receipts and the msat of the insert days up to as_of, a key written twice once, and

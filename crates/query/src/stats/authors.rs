@@ -12,7 +12,7 @@ use bigbrotr_core::num::float;
 use super::ask::{Filter, Paging, Range};
 use super::compare::{Comparison, Value, covered, ends, is_one_of};
 use super::frame::{Frame, Origin, Reads, Start, Tables, of_months};
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::month_of;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -42,7 +42,7 @@ pub async fn authors(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<AuthorsDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
     ask.range.check()?;
     let period = ask.period.unwrap_or(Period::Day);
     let word = match period {
