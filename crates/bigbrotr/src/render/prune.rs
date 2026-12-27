@@ -120,7 +120,8 @@ fn result(doc: &PruneDoc, style: &Style) -> String {
         "months" | "provenance" => dropped(&mut s, doc, free, style),
         "import" => undone(&mut s, doc, style),
         "author" if keeps_out(doc) => {
-            let out = moved(doc).unwrap_or_else(|| "the author stays out from now on".to_owned());
+            let first = "what the author dated up to this removal stays away";
+            let out = moved(doc).unwrap_or_else(|| first.to_owned());
             s.done(true, &format!("no event was stored; {out}"));
         }
         _ => rewritten(&mut s, doc, style),
@@ -444,7 +445,8 @@ fn keep_out_plan(s: &mut Screen<'_>, doc: &PruneDoc) {
     lines.extend(moved(doc).map(|out| out + ";"));
     lines.extend(
         [
-            "from now on no relay and no import brings one in, and",
+            "what the author dated up to now stays away for good:",
+            "no relay and no import brings it in, and",
             "stats selective-absence does not name the author;",
             "what the author dates later is collected as before",
         ]
