@@ -606,13 +606,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if self.refuses_reader(c, closed) {
             return After::Refused;
         }
-        // A `blocked:` here refuses the open filter, the only one that the policy has.
-        if !login && closed != Closed::Blocked || c.live.taken && !self.refused_late(c) {
-            return After::Failure;
-        }
+        // Also of a filter that the relay had taken: the clock is no refusal of it.
         if login && c.unsigned {
             self.ctx.own.unsigned();
             return After::Own(OwnFault::Clock);
+        }
+        // A `blocked:` here refuses the open filter, the only one that the policy has.
+        if !login && closed != Closed::Blocked || c.live.taken && !self.refused_late(c) {
+            return After::Failure;
         }
         if login {
             self.ctx.note(|s| s.auth_required = Some(true));

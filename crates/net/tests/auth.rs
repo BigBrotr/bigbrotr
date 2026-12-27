@@ -525,6 +525,32 @@ mod auth {
         assert!(!end.filter.contains("retry"), "{}", end.filter);
     }
 
+    /// Property: a live `REQ` that the relay took and closes later for AUTH waits for the clock too, and not on the failure
+    /// ladder: no connection for a day while the clock is wrong, and one at once when it is right. Source of truth: the
+    /// connections that the relay got; docs/spec/collect.md#own-fault.
+    #[tokio::test(start_paused = true)]
+    async fn a_taken_read_closed_for_auth_waits_for_the_clock() {
+        let relay = Raw::bind().await;
+        let (clock, offset) = tokio::sync::watch::channel(Some(61));
+        let key = Some(Identity::new(Arc::new(signer()), offset));
+        let run = spawn_stored(Some(relay.addr), Stored::default(), key, None);
+        let mut conn = challenged(&relay, "c").await;
+        let req = hear(&mut conn).await;
+        let sub = req.split('"').nth(3).unwrap();
+        say(&mut conn, &format!(r#"["EOSE","{sub}"]"#)).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let closed = format!(r#"["CLOSED","{sub}","auth-required: members"]"#);
+        say(&mut conn, &closed).await;
+        let next = tokio::time::timeout(Duration::from_secs(86_400), relay.accept()).await;
+        assert!(next.is_err(), "a connection while the clock is wrong");
+        assert_eq!(run.actor.own_fault(), Some(OwnFault::Clock));
+        let s = run.actor.status();
+        assert_eq!((s.socket, s.attempts), (Socket::Backoff, 0));
+        clock.send_replace(Some(0));
+        let next = tokio::time::timeout(Duration::from_secs(1), relay.accept()).await;
+        assert!(next.is_ok(), "no connection once the clock is right");
+    }
+
     /// Property: an `OK` that nobody reads, as the credit fell to 0, is no refusal of the key: the probe gives no
     /// result, and the row of the window says that it is asked again. Source of truth: the frames of a relay that takes
     /// the key; docs/spec/collect.md#own-fault.
