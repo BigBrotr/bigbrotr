@@ -356,7 +356,7 @@ fn free_around(m: Window, second: u64, open: &[Window], since: u64, clock: u64) 
 
 /// The month that holds `t`: `[0, 2020-01-01)` before 2020, as partition 0 holds every second there, else its UTC
 /// month. One window per relay down to 1970 rather than 600 that add no part (docs/spec/collect.md#scheduler, rule 2).
-fn month(t: u64) -> Window {
+pub(crate) fn month(t: u64) -> Window {
     if t < PARTITION_0_END {
         return Window {
             t_from: 0,

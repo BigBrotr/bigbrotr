@@ -618,6 +618,8 @@ fn piece(
         session: SessionId(n),
         window,
         remote_ids,
+        local: 0,
+        shared: None,
         ids: ids.to_vec(),
         room: bigbrotr_net::neg::ListPermit::default(),
         reply,

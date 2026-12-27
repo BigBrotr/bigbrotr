@@ -20,6 +20,7 @@
 //! - `ways`: which relays can get work now, and what each new work takes of the history pool and of the connections of
 //!   the hour (docs/spec/collect.md#limits, "History sockets").
 
+pub(crate) mod audit;
 pub(crate) mod fetch;
 pub(crate) mod ladder;
 pub(crate) mod plan;

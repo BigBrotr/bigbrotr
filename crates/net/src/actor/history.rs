@@ -31,7 +31,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
-    CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, IdOutcome, LocalSet, Report, Running,
+    CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, IdOutcome, LocalSet, Note, Report, Running,
     delivery, report_ends, stop_signal, write,
 };
 use crate::addr::{Kind, Reach, RequestSlot, Table};
@@ -66,8 +66,7 @@ pub(super) enum Work {
         w: Window,
         session: SessionId,
         local: LocalSet,
-        /// `Handle::recent`.
-        revisit: bool,
+        note: Option<Note>,
     },
     Fetch {
         ids: Vec<EventId>,
@@ -314,8 +313,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     w,
                     session,
                     local,
-                    revisit,
-                } => self.sync(w, session, local, revisit).await,
+                    note,
+                } => self.sync(w, session, local, note).await,
                 Work::Fetch { ids, session } => self.fetch(&ids, session).await,
                 Work::Probe { ids, reply } => self.probe(&ids, reply).await,
             }
@@ -499,7 +498,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 (session, retries),
                 Method::Req,
                 kinds.clone(),
-                revisit.is_some(),
+                revisit.map(|_| Note::Revisit),
             )
             .await;
         let mut walk = Walk::new(
@@ -633,7 +632,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The session of the history window `w` opens (docs/spec/collect.md#sessions), with `access = auth` when it
-    /// `retries` a refused one, and the note of a `revisit`. The asked window is in its filter, where `since` and `until`
+    /// `retries` a refused one, and its `note`. The asked window is in its filter, where `since` and `until`
     /// are both included: `[t_from, t_to)` ends at `t_to` − 1, with the `kinds` asked, `None` for every kind; its row
     /// notes the history kinds (`Kinds::history`). Its own window covers nothing until its end writes one.
     pub(super) async fn open_window(
@@ -642,7 +641,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         (session, retries): (SessionId, Option<SessionId>),
         method: Method,
         kinds: Option<Arc<[bigbrotr_core::Kind]>>,
-        revisit: bool,
+        note: Option<Note>,
     ) -> Running {
         let asked = Filter {
             kinds,
@@ -657,7 +656,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let mut s = self.ctx.running(session, access, method, asked, at);
         s.retries = retries;
-        s.revisit = revisit;
+        s.note = note;
         s.asked = Some(false);
         s.cost = std::mem::take(&mut self.held);
         s.window = Window {

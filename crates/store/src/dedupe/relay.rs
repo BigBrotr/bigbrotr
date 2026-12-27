@@ -1,9 +1,10 @@
 //! The local set of a history session (docs/spec/collect.md#nip77): the ids that a relay gave this installation, without
-//! those that an `ok` session recorded as removed there (docs/spec/collect.md#audit, "Returns"). Whether an id is removed
+//! those that an `ok` session recorded as removed there (docs/spec/collect.md#audit, "Returns"); and the ones of a session
+//! that such a set left out (`lost_ids`). Whether an id is removed
 //! is the rule of docs/spec/data.md#presence: a removal of it, a `gone` row or a horizon above its `created_at`, has no
 //! `back` after it and is newer than the first time of the id with each method.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::{EventId, Kind, RelayId};
 use serde::Deserialize;
@@ -133,14 +134,62 @@ async fn relay_rows(
         got.count(s.created_at);
         let id = (s.created_at, EventId(s.id));
         if open.id != Some(id) {
-            got.ids.extend(open.settle());
+            got.ids.extend(open.settle(false));
             open.id = Some(id);
             open.gone = removals.removal(&s);
         }
         open.first(s.method, s.first_seen);
     }
-    got.ids.extend(open.settle());
+    got.ids.extend(open.settle(false));
     Ok(got)
+}
+
+/// The seconds of one statement of `lost_ids`, under the 262,144 bytes of a statement (`max_query_size`).
+const SECONDS: usize = 10_000;
+
+/// Those of the asked ids that `relay` lost, by the record: `relay_ids` leaves them out, so a session that finds one of
+/// them on the relay is the proof of its return. The asked ids have a `created_at` among `seconds`, and `is_asked` says
+/// which they are.
+pub async fn lost_ids(
+    store: &Store,
+    relay: RelayId,
+    seconds: &BTreeSet<u64>,
+    is_asked: impl Fn(&EventId) -> bool,
+) -> Result<Vec<(u64, EventId)>, Error> {
+    let (Some(first), Some(last)) = (seconds.first(), seconds.last()) else {
+        return Ok(Vec::new());
+    };
+    let removals = Removals::of(store, (*first, last.saturating_add(1)), relay).await?;
+    let marked: HashSet<u64> = removals.marks.values().map(|m| m.created_at).collect();
+    let seconds: Vec<u64> = (seconds.iter().copied())
+        .filter(|at| marked.contains(at) || removals.below(*at).is_some())
+        .collect();
+    let at = "read the ids that a relay lost";
+    let mut lost = Vec::new();
+    for seconds in seconds.chunks(SECONDS) {
+        let mut rows = store
+            .clickhouse()
+            .query(
+                "SELECT created_at, id, kind, method, first_seen FROM sightings \
+                 WHERE created_at IN ? AND relay = ? AND src = 0 ORDER BY created_at, id",
+            )
+            .bind(seconds)
+            .bind(relay.0)
+            .fetch::<Sighting>();
+        let mut open = Open::default();
+        while let Some(s) = rows.next().await.map_err(ch_error(at))? {
+            let id = (s.created_at, EventId(s.id));
+            if open.id != Some(id) {
+                lost.extend(open.settle(true));
+                open.id = Some(id);
+                open.gone = removals.removal(&s);
+            }
+            open.first(s.method, s.first_seen);
+        }
+        lost.extend(open.settle(true));
+    }
+    lost.retain(|(_, id)| is_asked(id));
+    Ok(lost)
 }
 
 /// The ids of `events` of the kinds `kinds`, of the newest part of `[from, to)` that takes at most `most` rows: the local
@@ -215,13 +264,13 @@ impl Open {
         }
     }
 
-    /// Every row of the id came: the id, when the relay has it. A removal that is not newer than the first time of some
-    /// method is older than what the relay gave then.
-    fn settle(&mut self) -> Option<(u64, EventId)> {
+    /// Every row of the id came: the id, when the relay has it, or, with `lost`, when it lost it. A removal that is not
+    /// newer than the first time of some method is older than what the relay gave then.
+    fn settle(&mut self, lost: bool) -> Option<(u64, EventId)> {
         let newest = self.firsts.drain(..).map(|(_, first)| first).max();
         let gone = self.gone.take();
         let removed = gone.is_some_and(|at| newest.is_some_and(|seen| at > seen));
-        self.id.take().filter(|_| !removed)
+        self.id.take().filter(|_| removed == lost)
     }
 }
 
@@ -229,8 +278,7 @@ impl Open {
 struct Removals {
     /// The horizons that meet the range, each cut to it, so all those that cover the whole range are one.
     horizons: Vec<Horizon>,
-    /// The last `gone` and the last `back` of each id that has one, in milliseconds; 0 for none.
-    marks: HashMap<[u8; 32], (i64, i64)>,
+    marks: HashMap<[u8; 32], Mark>,
 }
 
 #[derive(clickhouse::Row, Deserialize)]
@@ -240,8 +288,10 @@ struct Horizon {
     last: i64,
 }
 
+/// The last `gone` and the last `back` of an id that has one, in milliseconds; 0 for none.
 #[derive(clickhouse::Row, Deserialize)]
 struct Mark {
+    created_at: u64,
     id: [u8; 32],
     gone: i64,
     back: i64,
@@ -264,8 +314,8 @@ impl Removals {
             .fetch_all::<Horizon>();
         let marks = ch
             .query(
-                "SELECT id, maxIf(at, state = 'gone') AS gone, maxIf(at, state = 'back') AS back FROM transitions \
-                 WHERE created_at >= ? AND created_at < ? AND relay = ? GROUP BY id",
+                "SELECT created_at, id, maxIf(at, state = 'gone') AS gone, maxIf(at, state = 'back') AS back \
+                 FROM transitions WHERE created_at >= ? AND created_at < ? AND relay = ? GROUP BY created_at, id",
             )
             .bind(from)
             .bind(to)
@@ -275,10 +325,7 @@ impl Removals {
         let marks = marks.map_err(ch_error("read the transitions of the relay"))?;
         Ok(Removals {
             horizons: horizons.map_err(ch_error("read the horizons of the relay"))?,
-            marks: marks
-                .into_iter()
-                .map(|m| (m.id, (m.gone, m.back)))
-                .collect(),
+            marks: marks.into_iter().map(|m| (m.id, m)).collect(),
         })
     }
 
@@ -293,15 +340,16 @@ impl Removals {
         if Kind(s.kind).is_restricted() {
             return None;
         }
-        let (gone, back) = self.marks.get(&s.id).copied().unwrap_or_default();
-        let horizon = self
-            .horizons
-            .iter()
-            .filter(|h| h.lo <= s.created_at && s.created_at < h.hi)
-            .map(|h| h.last)
-            .max()
-            .unwrap_or_default();
-        let at = gone.max(horizon);
+        let mark = self.marks.get(&s.id);
+        let (gone, back) = mark.map_or((0, 0), |m| (m.gone, m.back));
+        let at = gone.max(self.below(s.created_at).unwrap_or(0));
         (at > 0 && at >= back).then_some(at)
+    }
+
+    /// The time of the last horizon above `created_at`.
+    fn below(&self, created_at: u64) -> Option<i64> {
+        let above = self.horizons.iter();
+        let above = above.filter(|h| h.lo <= created_at && created_at < h.hi);
+        above.map(|h| h.last).max()
     }
 }

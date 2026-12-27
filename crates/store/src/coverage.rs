@@ -6,13 +6,15 @@
 //! the ids held elsewhere, which the spot check "absence of ids held elsewhere" and probe step 4 ask, and the kinds of
 //! the ids that a relay gave and a session claims absent (docs/spec/collect.md#spot-checks). Each read here is one statement, but that of the
 //! kinds, one for each 10,000 ids, with the ClickHouse user of the store: `collect` in the role. The targets of the
-//! deletion requests that a relay gave, which the spot check "deletion" asks, are in `deletion`; the denominators of a
+//! deletion requests that a relay gave, which the spot check "deletion" asks, are in `deletion`; the versions that no
+//! newer one replaced, in `versions`; the denominators of a
 //! count, for the readers of the statistics, in `denominators`; those of a count of any time now in `window`. And from
 //! `relay_day`, what each relay gave on the last closed day, for the order in which collect connects.
 
 mod deletion;
 mod denominators;
 mod history;
+mod versions;
 mod window;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
