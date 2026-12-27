@@ -67,8 +67,8 @@ pub struct DeletionComplianceFields {
     /// Null with `not_measured` in `missing` when neither gave one and no spot check had asked the relay for a deleted
     /// target by `as_of`.
     pub still_served: Option<u64>,
-    /// An `ok` audit of the relay held the target in its NIP-77 set (no loss, or a `back` row), and no answer of the
-    /// relay had given the target after the request.
+    /// An `ok` audit of the relay held the target in its NIP-77 set (no loss, or a `back` row), and neither a spot check
+    /// nor the `back` row of a walk had given the target before it.
     pub still_announced: u64,
     /// Not served to the check, or a `gone` row or a horizon of the relay covers the target.
     pub removed: u64,
