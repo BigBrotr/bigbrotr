@@ -1590,7 +1590,7 @@ fn removed(r: &Removals, style: &Style) -> Vec<String> {
         inert_line(&r.month),
         n(r.retention),
         n(r.superseded),
-        n(r.deleted),
+        or_dash(r.deleted, n),
         n(r.expired),
         n(r.unexplained),
         n(r.back),

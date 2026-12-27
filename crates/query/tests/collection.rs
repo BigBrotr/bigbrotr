@@ -1065,6 +1065,29 @@ async fn facts_of_a_choice() {
         }
     }
 
+    // A relay deletes on requests that this installation did not take: then no cause is `deleted`, and the events with no
+    // cause stay. A relay that no audit compared says it too.
+    for (kind, level, word) in [
+        (5, Level::Skip, "not_collected"),
+        (62, Level::Meta, "not_measured"),
+    ] {
+        let requests = [(Selector::Kind(Kind(kind)), level)];
+        let q = query_storing(&db, KindPolicy::new(&requests, Level::Full).unwrap()).await;
+        let items = list(&q).await;
+        for of in [A, C] {
+            let item = value(items.iter().find(|i| i.url == of).unwrap());
+            let doc = value(&relay(&q, of).await);
+            let removals = &item["removals"];
+            assert_eq!(*removals, doc["collection"]["removals"], "{of}");
+            assert_eq!(removals["deleted"], Value::Null, "{of}");
+            assert_eq!(removals["unexplained"], if of == C { 3 } else { 0 }, "{of}");
+            assert_eq!(item["missing"]["removals.deleted"], word, "{of}");
+            assert_eq!(doc["missing"]["collection.removals.deleted"], word, "{of}");
+        }
+        let far = value(items.iter().find(|i| i.url == DORMANT).unwrap());
+        assert_eq!(far["missing"]["removals.deleted"], Value::Null);
+    }
+
     // before the first run of the statistics, and with no collect, each says which
     run(&db, "TRUNCATE TABLE derived_state").await;
     let missing = |doc: RelayDoc| {

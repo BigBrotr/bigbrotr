@@ -11,7 +11,9 @@ use crate::alerts::tests::{calm, whole_but};
 use crate::alerts::{Backup, Beside, inputs};
 use crate::config::Derived;
 use crate::date::unix_ms;
-use crate::status::tests::{NOW, at, auto_180, derived, governor, part, rows, stopped, ticked};
+use crate::status::tests::{
+    NOW, at, auto_180, derived, governor, only_imports, part, rows, stopped, ticked,
+};
 use crate::status::{Rows, read};
 
 const MIN: i64 = 60_000;
@@ -441,8 +443,7 @@ fn role_down_stopped_and_restarts() {
     );
 
     // The file names no relay to check and nothing to send, so no census is to run: the row of the last one is no alert.
-    let mut keys = derived();
-    keys.runs_census = false;
+    let keys = only_imports();
     let mut left = rows(governor(NOW, Some(part(NOW))));
     left.roles.retain(|r| r.role != Role::Census);
     assert!(!is_firing(&left, &keys));

@@ -16,6 +16,7 @@ use clickhouse::Row;
 use serde::Deserialize;
 
 use super::ask::{first_day, next_month};
+use super::deletion_compliance::unknown;
 use super::frame::{Closed, Reads};
 use super::place::of_relays;
 use super::relay::{NoOther, and_relay, no_other};
@@ -79,13 +80,13 @@ pub(crate) async fn collections(
     let Some(closed) = closed else {
         return Ok(all);
     };
+    let periods = r.periods().await?;
     let (history, audited) = history(r, relay).await?;
     all.keeps = keeps(r, relay, &audited).await?;
     all.declared_by = match closed.day("relay_list_stats") {
         _ if q.never_collects(&[RELAY_LIST]) => Err(MissingWord::NotCollected),
         None => Err(MissingWord::NotYet),
         Some(day) => {
-            let periods = r.periods().await?;
             // the job of a day counts the lists as they stand after its end
             let counted = (i64::from(day) + 1) * DAY_MS;
             match periods.known(&q.kinds, RELAY_LIST, Of::EventsAt(counted)) {
@@ -139,9 +140,23 @@ pub(crate) async fn collections(
     if let Err(word) = &no_other {
         all.missing.push(("seen_on_no_other", *word));
     }
-    if let Err(word) = &removals {
-        all.missing.push(("removals", *word));
-    }
+    let removals = match (removals, unknown(q, &periods)) {
+        (Err(word), _) => {
+            all.missing.push(("removals", word));
+            HashMap::new()
+        }
+        (Ok(known), None) => known,
+        // the job classed a removal by the requests that it knew
+        (Ok(known), Some(word)) => {
+            all.missing.push(("removals.deleted", word));
+            let other = &mut all.other.removals;
+            *other = other.take().map(Removals::without_requests);
+            let known = known.into_iter();
+            known
+                .map(|(relay, r)| (relay, r.without_requests()))
+                .collect()
+        }
+    };
     let other = all.other.clone();
     let of = &mut all.of;
     for (relay, days) in days.unwrap_or_default() {
@@ -152,7 +167,7 @@ pub(crate) async fn collections(
     for (relay, no_other) in no_other.unwrap_or_default() {
         entry(of, relay, &other).seen_on_no_other = Some(no_other);
     }
-    for (relay, removals) in removals.unwrap_or_default() {
+    for (relay, removals) in removals {
         entry(of, relay, &other).removals = Some(removals);
     }
     for (relay, history) in history {
