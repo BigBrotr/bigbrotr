@@ -255,7 +255,7 @@ Release: v0.1; the column heads from the schema titles v0.6
 <a id="init"></a>
 ## init
 
-`init` makes an install folder in an empty folder. It asks four questions, shows an estimate after each answer and a summary at the end, then writes the files. Enter at every question gives exactly the key defaults, and every answer has a flag. [config.md#questions](config.md#questions) owns what each answer and flag writes into the file; this section shows the sessions.
+`init` makes an install folder in an empty folder. It asks four questions, shows an estimate after each answer and a summary at the end, then writes the files. After its questions the summary has what the answers cost together and what was not asked; with `--yes` it has the answers too. The written files are one line, with `-v` and in a pipe a row for each with what is in it, and the last line before `next:` says to keep a copy of `secrets/identity_key`. Enter at every question gives exactly the key defaults, and every answer has a flag. [config.md#questions](config.md#questions) owns what each answer and flag writes into the file; this section shows the sessions.
 
 **The four questions.** A question is asked only when the program cannot know the answer, the answer changes the installation by a factor or changes its purpose, and a newcomer can answer it from their aim in one line. Everything else is a key in the file with a good default, written as a commented line.
 

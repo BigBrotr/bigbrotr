@@ -75,10 +75,6 @@ const SENTENCES: [(&str, &str); 15] = [
     ),
     ("bigbrotr {command} does not run yet", "bigbrotr {command}"),
     (
-        "bigbrotr config check -v has them all",
-        "bigbrotr config check -v",
-    ),
-    (
         "bigbrotr prune [OPTIONS] --before",
         "bigbrotr prune --before <YYYY-MM>",
     ),

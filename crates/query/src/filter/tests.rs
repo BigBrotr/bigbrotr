@@ -168,7 +168,7 @@ fn every_field_named() {
             r#"{"limit":3,"since":1,"limit":3,"limit":501,"since":-1}"#,
             vec![("limit", "given twice"), ("since", "given twice")],
         ),
-        (r#"{"tags":1,"tags":2}"#, vec![("tags", UNKNOWN)]),
+        (r#"{"tags":1,"tags":2}"#, vec![("tags", &unknown("tags"))]),
     ] {
         match Filter::parse(body.as_bytes(), NOW_MS) {
             Err(ReadError::InvalidFilter { errors }) => {
