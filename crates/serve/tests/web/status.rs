@@ -102,8 +102,11 @@ async fn status_clickhouse_down() {
         let at = web::fmt::instant(ms, web::fmt::To::Second);
         page.text().contains(at.as_str())
     };
-    let of_collect = page.text().split("<code>collect</code></dt>").nth(1);
-    let of_collect = of_collect.unwrap().split("</dd>").next().unwrap();
+    // The row of its memory has the name too.
+    let of_collect = (page.text().split("<code>collect</code></dt>").skip(1))
+        .filter_map(|after| after.split("</dd>").next())
+        .find(|row| row.contains("last sign of life"))
+        .unwrap();
     let aged = (0..600).find(|age| {
         let age = web::fmt::quantity(&age.to_string(), "s");
         of_collect.contains(&format!("last sign of life {} ago", age.as_str()))
