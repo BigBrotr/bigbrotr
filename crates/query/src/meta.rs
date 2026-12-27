@@ -171,6 +171,7 @@ impl Query {
                 .as_ref()
                 .filter(|i| i.state == SearchSurface::Building)
                 .map(|i| i.progress),
+            search_from: index.as_ref().and_then(|i| i.from),
             search_kinds: index.map(|i| i.kinds),
             as_of_ms: Wall.now_ms(),
             links: Link::to("/v1/meta").into(),

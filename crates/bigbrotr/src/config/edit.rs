@@ -15,7 +15,7 @@ use serde_json::Value;
 use super::keys::{KEYS, Key};
 use super::kinds::{Kinds, Left, class_name, level_name, rank, runs};
 use super::{Checked, Config, Directory, Split, size};
-use crate::render::form::{about_bytes, first_items, thousands};
+use crate::render::form::{about, about_bytes, first_items, span, thousands};
 
 /// One key whose value changes.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
@@ -70,6 +70,39 @@ pub(crate) struct Probe {
 pub(crate) struct Lowered<'a> {
     pub(crate) kinds: &'a str,
     pub(crate) to: Level,
+}
+
+/// The events that the build of the text index takes in a second, of the whole build of 21 M events in 16 min on a machine
+/// with 4 cores (docs/spec/config.md#search-cost).
+const BUILT_PER_S: u64 = 21_000;
+
+/// What a change of `[search]` does to the text index of an archive with `events`; `None`: they are not read.
+pub(crate) fn indexed(enabled: bool, events: Option<u64>) -> Effect {
+    let text = match events {
+        _ if !enabled => {
+            "maintain clears the text index, which frees its disk; a search answers that it is off"
+                .to_owned()
+        }
+        Some(0) => "the archive has no event yet, so its text index is ready at once".to_owned(),
+        events => {
+            let time = events.map_or_else(
+                || "a time that is not known here".to_owned(),
+                |n| {
+                    let minutes = (n / BUILT_PER_S / 60).max(1);
+                    format!(
+                        "about {} for {} events (estimate)",
+                        span(minutes * 60_000),
+                        about(n)
+                    )
+                },
+            );
+            format!(
+                "maintain builds the text index of the stored events, the newest months first: {time}. Until the end a \
+                 search reads the months that are ready, and says from which one"
+            )
+        }
+    };
+    Effect { text, run: None }
 }
 
 /// Each key whose value in `new` is another than in `old`; none when one of the two has an error. The levels come first:
