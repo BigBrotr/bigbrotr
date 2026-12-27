@@ -466,8 +466,9 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 -- The first and the last time that collect read each address, by its sessions and by the connections that it tried, and
 -- its newest session on each of its two sockets, which says whether collect reads it now. The row that a restore writes
--- for a lost month is no read, and neither is a session that asked no kind. The two views write it at each insert, with the rights of no user, so no writer has INSERT
--- on it; a repair computes it again with their SELECT (docs/spec/data.md#collect-span). No fsync, as the locators.
+-- for a lost month is no read, and neither is a session that asked no kind. The two views write it at each insert, with
+-- the rights of no user, so no writer has INSERT on it; a repair computes it again with their SELECT
+-- (docs/spec/data.md#collect-span). No fsync, as the locators.
 CREATE TABLE IF NOT EXISTS collect_span (
   relay    UInt32                                       CODEC(LZ4), -- the address asked, as sessions.relay
   first_at SimpleAggregateFunction(min, DateTime64(3))  CODEC(LZ4),
@@ -2509,7 +2510,7 @@ SELECT c.kind AS kind, lower(hex(c.pubkey)) AS pubkey, c.d AS d, c.w.1 AS create
        toUInt64(c.versions) AS versions,
        (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current') AS as_of
 FROM bigbrotr.current AS c FINAL
-COMMENT 'The current version of each replaceable and addressable event: the newest created_at, then the lowest id; a version dated over a day after its arrival does not compete. Give a kind: the table is sorted by it. A removed month leaves it at the next rebuild.';
+COMMENT 'The current version of each replaceable and addressable event: the newest created_at, then the lowest id; a version dated over a day after its arrival does not compete. Give a kind: the table is sorted by it. A removed month leaves it at the next rebuild. The newest profile, contact list and relay list of each author stay.';
 
 -- The rows of the current versions of one replaceable kind, for the three views below. Not a view of bb.
 CREATE OR REPLACE VIEW current_rows AS

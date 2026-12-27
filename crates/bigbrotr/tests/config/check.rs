@@ -2764,7 +2764,8 @@ fn keep_lines() {
                 "keep        4 months → {} is the first month kept",
                 name(month(4))
             ),
-            "            history asks no month before it, whatever since says".to_owned(),
+            "            history asks no month before it, whatever since says,".to_owned(),
+            "            but for the newest profiles, contact and relay lists".to_owned(),
             format!("            {} goes on {day}", name(month(5))),
             "            after a rebuild relay_span, author_kind and".to_owned(),
             "            author_relay cover only the months still in the record".to_owned(),

@@ -453,6 +453,9 @@ pub(crate) struct EstimateDoc {
     pub(crate) history_bytes: Option<u64>,
     /// The same without the large contents that people do not read: the low end of the estimate.
     pub(crate) history_bytes_low: Option<u64>,
+    /// The bytes of `history_bytes` that `since` does not cut: the newest profile, contact list and relay list of each
+    /// author from before it. 0 where `since` leaves none out; null when it is not known.
+    pub(crate) history_present_bytes: Option<u64>,
     // docs/spec/deploy.md#target-room.
     /// What a backup target needs once history ended, by the high end of the estimate: the events of history and 1.3
     /// times those of a month, for the versions of the month in hand. `month_bytes` more each month. Null when it is not
@@ -634,6 +637,15 @@ impl EstimateDoc {
         Some(self.on_disk(self.history_bytes_low, self.history_bytes?))
     }
 
+    /// What history takes beside the time from `since` on.
+    pub(crate) fn present(&self) -> Option<String> {
+        let bytes = self.history_present_bytes.filter(|bytes| *bytes > 0)?;
+        Some(format!(
+            "of it {} are profiles, contact and relay lists of any age",
+            disk_size(bytes)
+        ))
+    }
+
     /// What a month of new events takes on the disk.
     pub(crate) fn monthly(&self) -> Option<String> {
         Some(self.on_disk(self.month_bytes_low, self.month_bytes?))
@@ -677,6 +689,7 @@ impl EstimateDoc {
             history_events: disk.map(|d| d.history_events),
             history_bytes: disk.map(|d| d.history),
             history_bytes_low: disk.map(|d| d.history - d.large_history),
+            history_present_bytes: disk.map(|d| d.present),
             disk_free_min_bytes: guarded.map(|d| d.refuse),
             history_guard_bytes: guarded.map(|d| d.guard),
             months_to_history_guard: guarded

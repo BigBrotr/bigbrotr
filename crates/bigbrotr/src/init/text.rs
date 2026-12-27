@@ -281,7 +281,9 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         }
         _ => vec![answers.since.clone(), unknown(estimate)],
     };
-    row("history", &[history]);
+    let present = estimate.present().filter(|_| collects);
+    let history: Vec<_> = [history].into_iter().chain(present.map(one)).collect();
+    row("history", &history);
     let disk = match (estimate.months_to_history_guard, doc.data.free_bytes) {
         _ if !collects => "the checks of the relays only".to_owned(),
         (Some(months), _) => format!("history guard {} (estimate)", runway(months)),

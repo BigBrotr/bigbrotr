@@ -133,7 +133,8 @@ async fn present_state_goes_to_the_bottom() {
         .map(|(i, at, kind)| (relays[i].0.0, at, kind));
     assert_eq!(given, want.collect::<Vec<_>>());
 
-    let (config, _) = crate::collect::tests::checked_of("since", "[collect]\nsince = \"30d\"\n");
+    let file = "[collect]\nrelays = [\"wss://relay.damus.io\"]\nsince = \"30d\"\n\n[resources]\nmemory = \"8GB\"\n";
+    let (config, _) = crate::collect::tests::checked_of("since", file);
     let url = db.postgres_url();
     let core = crate::read::on(db.store_as("reader").await, &url, &config);
     let document = core

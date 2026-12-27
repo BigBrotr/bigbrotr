@@ -1022,7 +1022,7 @@ async fn present_state_covers_no_count() {
             all[4].written = (0, 0);
         } else {
             // The same relays are read.
-            all.push(Walk::failed(5, "req", (0, 0), "interrupted"));
+            all.push(Walk::failed(5, "req", (0, 1), "interrupted"));
         }
         walks(&rig, 1, &all).await;
         rig.run(D).await;

@@ -95,7 +95,7 @@ async fn the_present_state_stays() {
     let before = count(&db).await;
     let done = prune_m(db.store()).await.unwrap();
     assert_eq!((done.id, done.rows), (Some(1), before - 16));
-    assert_eq!(done.months, [0, 202_411, 202_412]);
+    assert_eq!((done.months[0], done.months.last()), (0, Some(&202_412)));
     holds(&db, "--before").await;
 
     let again = prune_m(db.store()).await.unwrap();

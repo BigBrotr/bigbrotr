@@ -198,17 +198,18 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
         &[vec![format!("{} at once", disk_size(doc.bytes))]],
     );
     if !doc.months.is_empty() {
-        let mut keeps = vec![
+        let mut keeps = Vec::new();
+        if doc.what == "months" {
+            keeps.push(vec![
+                "the newest profile, contact list and relay list of each author;".to_owned(),
+            ]);
+        }
+        keeps.extend([
             vec![
                 "the statistics, which count what was observed; to remove it there too:".to_owned(),
             ],
             vec!["bigbrotr rebuild <table> --drop-removed".to_owned()],
-        ];
-        if doc.what == "months" {
-            keeps.push(vec![
-                "the newest profile, contact list and relay list of each author".to_owned(),
-            ]);
-        }
+        ]);
         s.row("keeps", &keeps);
     }
     if !doc.not_counted_by.is_empty() {

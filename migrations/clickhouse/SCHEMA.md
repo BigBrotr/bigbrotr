@@ -294,7 +294,7 @@ SELECT month, method, covered_s / nullIf(window_s, 0) AS covered, statuses FROM 
 
 Statistics view.
 
-The current version of each replaceable and addressable event: the newest created_at, then the lowest id; a version dated over a day after its arrival does not compete. Give a kind: the table is sorted by it. A removed month leaves it at the next rebuild.
+The current version of each replaceable and addressable event: the newest created_at, then the lowest id; a version dated over a day after its arrival does not compete. Give a kind: the table is sorted by it. A removed month leaves it at the next rebuild. The newest profile, contact list and relay list of each author stay.
 
 Answers: Which version of each replaceable event is the current one?
 

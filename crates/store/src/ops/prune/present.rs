@@ -33,8 +33,9 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, form: &Form) -> R
         .query(&format!(
             "INSERT INTO prune_keys (run, kind, pubkey, created_at, id) \
              SELECT {id}, kind, pubkey, toUInt64(-version.1) AS created_at, version.2 FROM ( \
-               SELECT kind, pubkey, (-toInt64(created_at), id) AS v, created_at <= (toUInt64(ins) + 1) * 86400 AS is_sure, \
-                 countIf(is_sure) AS n, minIf(v, is_sure) AS sure, groupArraySorted({NEWEST})(v) AS newest \
+               WITH (-toInt64(created_at), id) AS v, created_at <= (toUInt64(ins) + 1) * 86400 AS is_sure \
+               SELECT kind, pubkey, countIf(is_sure) AS n, minIf(v, is_sure) AS sure, \
+                 groupArraySorted({NEWEST})(v) AS newest \
                FROM events WHERE kind IN ({}) AND created_at <= (toUInt64(ins) + 2) * 86400 GROUP BY kind, pubkey) \
              ARRAY JOIN if(n = 0, newest, arrayPushBack(arrayFilter(x -> x < sure, newest), sure)) AS version WHERE {} \
              SETTINGS optimize_aggregation_in_order = 1",

@@ -731,12 +731,14 @@ The coverage that every count rests on: which windows of `created_at` each canon
 
 **The denominators.** This section owns them; every other file links here.
 
-- `relays_collected(M)`: the canonical relays that collect read at any time from the start of month M to the cut: a relay with a `sessions` row whose `started` is at or after the start of M, or an `open` or `read` row of collect in `checks` (`method` = 128, `collect-v1`) with `at` at or after it ([data.md#census-tables](data.md#census-tables)). The `live` rows of collect, the most of the table, are not read: a live session is renewed each day ([collect.md#live](collect.md#live)), so a relay that delivers has a session of the day. A relay read today counts for an old month, because a history session can still cover it; a relay that refuses every connection counts too (its `checks` rows).
+- `relays_collected(M)`: the canonical relays that collect read at any time from the start of month M to the cut: a relay with a `sessions` row whose `started` is at or after the start of M, or an `open` or `read` row of collect in `checks` (`method` = 128, `collect-v1`) with `at` at or after it ([data.md#census-tables](data.md#census-tables)). The `live` rows of collect, the most of the table, are not read: a live session is renewed each day ([collect.md#live](collect.md#live)), so a relay that delivers has a session of the day. Two session rows are no read, as no request went out for them: that of a month that a restore lost (`"lost":true`), and one of a window with no kind left to ask (`"kept":[]`) ([data.md#collect-span](data.md#collect-span)). A relay read today counts for an old month, because a history session can still cover it; a relay that refuses every connection counts too (its `checks` rows).
 - `relays_covered(M, K)`: the relays of `relays_collected(M)` that could have held events of M and whose sessions covered M: their `coverage_month` row for M (the best of its access and method rows) has `covered_s ≥ 0.9 × window_s` (start value) and K in no run of `kinds_skipped`; they have a pair in `relay_day` with a `created_at` day at or before the end of M, as of the cut (a relay whose oldest event is younger than M held nothing of M; at the current cut this is `relay_span.first_ca`); and the horizons of the relay as of the cut, the ranges `[t_from, t_min)` of its `retention` rows, hold together at most 0.1 × `window_s` of M (start value): of that part the relay keeps nothing. Why a share: a relay that deleted the oldest event of a month has a horizon too, up to its next event, of some seconds or minutes, and it still gave the month. No relay is covered for a kind K of the `restricted` set. What the silence of a relay proves is the one rule of [data.md#silence](data.md#silence): its lines of one id, one second and one version say nothing of a whole month. The kind-less form, for counts with no kind (`seen_only_here`, events per day, active authors, new authors): no kind that history asks for under the configuration is in a run of `kinds_skipped`. A month with `window_s = 0` is outside the configured time window and has no denominator.
 - `weighted_share(M, K)`: the same ratio weighted by events. The weight of a relay is its events in `relay_day` over the 3 `created_at` months before M (start value); `weighted_share` is the weight of the covered relays over the weight of the collected relays. It is `null` when the collected relays have no events in those 3 months. Why: a month whose three largest relays are not covered has a fine relay ratio and has lost most of its events; the count of relays cannot show it.
 - `low_coverage_ratio = 0.8` (start value): a month is "low coverage" when `relays_covered / relays_collected` or `weighted_share` is below it, month-wide, for every count of that month.
 
 So `relays_covered ≤ relays_collected` always holds. The test `coverage_tables_equal_sessions` holds a relay whose first event is younger than M, a relay with a horizon over more than 10% of M, both collected and not covered for M, and one with a horizon of a minute, which is covered.
+
+**The present state of people is in no coverage.** Below `since` history asks the kinds 0, 3 and 10002 alone, with `"present":true` in the `filter` ([collect.md#present-state](collect.md#present-state)). These sessions are in neither of the two tables, in no window of [data.md#session-span](data.md#session-span) and in no denominator. So a month below `since` has none, and a count of these kinds, as of any, says that it knows the time from `since` on. Test: `coverage::present_state_covers_no_count`.
 
 <a id="kind-runs"></a>**The skipped kinds are runs.** Both tables hold them in one form: closed runs `(first, last)`, sorted, each at least two kinds after the one before it, so two equal sets of kinds are two equal arrays. A session whose note is `kept` ([collect.md#sessions](collect.md#sessions)) skips the complement of its list: with n runs, at most n + 1. So no flag says which form a row has. Why runs: history skips the 10,000 ephemeral kinds in each session, 20 KB as single kinds in each row of `coverage_month`. Measured on 168,000 synthetic rows (ClickHouse 26.8.59.11): 62.9 MiB on disk and 3.14 GiB uncompressed as `Array(UInt16)`, a month read in 0.21 to 0.32 s; 30.6 KiB, 7.2 MiB and 0.006 to 0.013 s as runs. The note of a session is runs already, so `sessions` does not change.
 
@@ -791,7 +793,8 @@ WITH
   collected AS (   -- relays_collected(M): a session started, or a collect check, from the start of M to the cut
     SELECT DISTINCT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(addr), addr) AS relay
     FROM (SELECT relay AS addr FROM bigbrotr.sessions
-          WHERE started >= toDateTime64(m_day, 3, 'UTC') AND started < cut
+          WHERE started >= toDateTime64(m_day, 3, 'UTC') AND started < cut AND NOT JSONExtractBool(filter, 'lost')
+            AND NOT (method != 'live' AND JSONExtractRaw(filter, 'kept') = '[]')
           UNION ALL
           SELECT relay AS addr FROM bigbrotr.checks
           WHERE type IN ('open', 'read') AND method = 128 AND relay != 0
@@ -845,7 +848,7 @@ HAVING window_s > 0;    -- no row: M is outside the configured time window, so i
                               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS prev_b
           FROM bigbrotr.sessions FINAL
           WHERE method IN ('req', 'neg') AND status != 'open' AND ins <= {T}
-            AND t_from < m_to AND t_to > m_from)
+            AND NOT JSONExtractBool(filter, 'present') AND t_from < m_to AND t_to > m_from)
     GROUP BY r, access, method),
 ```
 
@@ -933,16 +936,15 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 
 INSERT INTO bigbrotr.current          -- a sum: written once (#sum-once)
 SELECT kind, pubkey,
-       d, max((created_at, bitNot(id))), count()
+       d, max((created_at, bitNot(id))), countIf(readded = 0)
 FROM bigbrotr.day_new
 WHERE (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999
        OR kind BETWEEN 30000 AND 39999)
   AND created_at <= toUInt64(toUnixTimestamp(arrival)) + 86400     -- the future rule
-  AND readded = 0
 GROUP BY kind, pubkey, d;
 ```
 
-The rules (winner, future rule, marks) are in [data.md#current-state](data.md#current-state). Questions: q-23, q-24, q-25 (also direct), q-26, q-29 (with `deletion`). Needs: any level. Measured: 20,993,745 winners (kind 0: 6,778,477; kind 3: 6,410,641; kind 10002: 1,879,050; addressable: 5,683,855) of 25,652,715 versions; 1.46 GB; 1.31 s per day; rebuild 70.1 s, 38.6 GB; kind 3 equal to the record over all time; latest kind 0 of 10,000 pubkeys 22–26 ms (direct 33–36 ms). Exit test: the latest kind 0 of one author reads in less than 20 ms (start value).
+The rules (winner, future rule, marks) are in [data.md#current-state](data.md#current-state). A version of a removed month can win, as the newest profile, contact list and relay list of an author outlive their month ([data.md#present-state](data.md#present-state)); `versions` counts it as `readded` does, not a second time. Questions: q-23, q-24, q-25 (also direct), q-26, q-29 (with `deletion`). Needs: any level. Measured: 20,993,745 winners (kind 0: 6,778,477; kind 3: 6,410,641; kind 10002: 1,879,050; addressable: 5,683,855) of 25,652,715 versions; 1.46 GB; 1.31 s per day; rebuild 70.1 s, 38.6 GB; kind 3 equal to the record over all time; latest kind 0 of 10,000 pubkeys 22–26 ms (direct 33–36 ms). Exit test: the latest kind 0 of one author reads in less than 20 ms (start value).
 
 Release: v0.4
 
