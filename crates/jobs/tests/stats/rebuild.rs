@@ -85,9 +85,15 @@ pub(crate) async fn rig() -> Rig {
 /// Runs every month, and every whole table of the month end, that is due, as `maintain` does: one run of a month for
 /// all of its tables. Returns the name of the table of each run.
 pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
+    months_of(rig, |_| true).await
+}
+
+/// `months` for the tables that are `wanted`: the others stay due.
+pub(crate) async fn months_of(rig: &Rig, wanted: impl Fn(&str) -> bool) -> Vec<&'static str> {
     let session = Session::open(rig.job()).await.unwrap();
     let mut ran = Vec::new();
-    for (month, tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
+    for (month, mut tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
+        tables.retain(|table| wanted(table.name));
         let run = Box::pin(monthly::run(rig.job(), &session, &tables, month, ONE));
         let run = rig.beside_collect(run).await.unwrap();
         assert!(run.failed.is_empty(), "{:?}", run.failed);
@@ -96,7 +102,7 @@ pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
         ran.extend(names.filter(|table| *table != "selective_absence_author"));
     }
     for table in whole::TABLES {
-        if whole::due(&session, table).await.unwrap() {
+        if wanted(table.name) && whole::due(&session, table).await.unwrap() {
             let run = Box::pin(whole::run(rig.job(), &session, table, &[], ONE));
             rig.beside_collect(run).await.unwrap().unwrap();
             ran.push(table.name);
@@ -1042,8 +1048,8 @@ async fn kept_rows_name_their_relay_map() {
             let stands = match table.as_str() {
                 table if MONTHS_OF_RELAYS.contains(&table) => format!(" {version} 0 ok"),
                 table if OF_RELAYS.contains(&table) => format!(" {version} none ok"),
-                // The prune took lists, so these two are built again, with the loaded map.
-                "list_span" | "write_relay_span" => format!(" {version} none ok"),
+                // The prune took lists, so this one is built again, with the loaded map.
+                "list_span" => format!(" {version} none ok"),
                 _ => " 0 none ok".to_owned(),
             };
             assert!(checkpoint.ends_with(&stands), "{table}: {checkpoint}");
@@ -1273,20 +1279,20 @@ async fn triggers() {
     let again = rebuilt(&rig).await;
     assert!(again.iter().all(|table| OF_RELAYS.contains(&&table[..])));
     for (table, checkpoint) in checkpoints(&rig).await {
-        // These tables read the lists or the sessions of a relay too, and a month without its sightings waits for 30
-        // days.
-        let waits = [
-            "deletion_compliance",
-            "no_holder_left",
-            "seen_only_here",
-            "selective_absence",
-            "selective_absence_author",
-        ];
-        let is_moved = OF_RELAYS.contains(&table.as_str()) && !waits.contains(&table.as_str());
-        let canon = u8::from(is_moved);
+        let canon = u8::from(OF_RELAYS.contains(&table.as_str()));
         let stands = format!(" {} {canon} none ok", D + 1);
         assert!(checkpoint.ends_with(&stands), "{table}: {checkpoint}");
     }
+    // These tables read the lists or the sessions of a relay too, and a month without its sightings waits for 30 days.
+    let waits = [
+        "deletion_compliance",
+        "no_holder_left",
+        "seen_only_here",
+        "selective_absence",
+        "selective_absence_author",
+    ];
+    let wait = "SELECT tbl FROM derived_state FINAL WHERE moved_months != [] ORDER BY tbl";
+    assert_eq!(rig.read(wait).await, waits);
     pairs("1").await;
     assert_eq!(
         rig.read("SELECT DISTINCT r1, r2 FROM overlap").await,

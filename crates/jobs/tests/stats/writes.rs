@@ -3,7 +3,7 @@
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::sql;
 
-use crate::moved::{Drawn, small_relays};
+use crate::moved::{Drawn, registry};
 use crate::rebuild::{prune_before, rig as whole_rig, trigger};
 use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, after, hex32};
 use crate::run::sent;
@@ -355,8 +355,8 @@ FROM pairs GROUP BY relay ORDER BY relay"
 async fn relay_declared_by_the_authors_of_a_day() {
     const ROWS: &str = "SELECT relay, events, declared, authors_seen, declared_authors FROM relay_declared ORDER BY relay";
     let rig = whole_rig().await;
-    small_relays(&rig).await;
-    let mut drawn = Drawn::new(3);
+    registry(&rig).await;
+    let mut drawn = Drawn::new(3, 100);
     let rebuilt = async |table: &'static str, day: i32| {
         let tables = [table];
         let run = rebuild::run(rig.job(), &tables, Removed::Keep, after(day), ONE);

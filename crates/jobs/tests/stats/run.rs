@@ -251,7 +251,7 @@ async fn a_statement_that_does_not_fit_is_cut() {
         let run = rebuild::run(rig.job_on(store), &names, Removed::Keep, after(D), ONE);
         let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        let of = format!("SELECT count(), sum(cityHash64(*)) FROM {table} FINAL");
+        let of = format!("SELECT count(), sum(cityHash64(*)) FROM {table} SETTINGS final = 1");
         rig.read(&of).await
     };
     // `relay_declared` reads this table and the last one before it.
