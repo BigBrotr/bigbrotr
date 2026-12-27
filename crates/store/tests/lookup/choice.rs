@@ -239,6 +239,41 @@ async fn relay_list_nip11() {
     );
 }
 
+// Property: a filter on the software finds the relays that state it as its whole text, and as the name that the pages
+// print for it, in any case, and no other. Source of truth: docs/spec/api.md#res-relays, on texts that relays state.
+#[tokio::test]
+async fn software_by_its_name() {
+    let db = fixture::database().await;
+    registry(&db, &(1..=6).map(relay).collect::<Vec<_>>()).await;
+    for (id, software) in [
+        (1, "git+https://github.com/hoytech/strfry.git"),
+        (2, "strfry"),
+        (3, "https://github.com/fiatjaf/khatru/"),
+        (4, "https://strfry.example/other"),
+        (5, "https://git.sr.ht/~gheartsfield/nostr-rs-relay"),
+        (6, ""),
+    ] {
+        document(&db, id, &json!({ "software": software }).to_string(), 1).await;
+        fetch(&db, u32::from(id), NOW - HOUR, "ok", Some(id)).await;
+    }
+    let store = db.store_as(&db.reader().await).await;
+    for (software, want) in [
+        ("strfry", vec![1, 2]),
+        ("Khatru", vec![3]),
+        ("nostr-rs-relay", vec![5]),
+        ("git+https://github.com/hoytech/strfry.git", vec![1]),
+        ("github.com", vec![]),
+    ] {
+        let filter = RelayFilter {
+            software: Some(software.to_owned()),
+            ..known()
+        };
+        let found = items(&store, filter).await;
+        let found: Vec<u32> = found.into_iter().map(|(id, _)| id).collect();
+        assert_eq!(found, want, "{software}");
+    }
+}
+
 // Property: a stored value of another shape is the problem of the lookup, for the relay and for its checks page, and no
 // field of it is given. Source of truth: docs/spec/census.md#check-result (`facts` is a JSON object, a limit a number).
 #[tokio::test]

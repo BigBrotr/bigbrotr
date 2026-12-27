@@ -113,7 +113,7 @@ sets! {
         query("network", "Network", "The networks.", list(one_of(words::<Network>()))),
         query("nip", "NIP", "A NIP that the relay has: as the census tested it where it tests the NIP, else as the relay \
             says.", whole(0, 65_535)),
-        query("software", "Software", "The software that the relay names, in full.", text()),
+        query("software", "Software", "The software that the relay names, in full or by its name: `strfry`.", text()),
         query("requires", "Requires", "What the relay asks for before it serves.", one_of(words::<Asks>())),
         query("writes", "Writes", "What the relay did with the event of the write probe.", list(one_of(words::<Written>()))),
         query("country", "Country", "The countries of the addresses: two letters of ISO 3166.", list(text())),

@@ -9,7 +9,7 @@ use std::time::SystemTime;
 use bigbrotr_core::doc::{
     AddressCounts, Asks, Cost, Health, Link, Links, LiveSocket, Missing, MissingWord, Network,
     RegistryCounts, RelayCount, RelayCountsDoc, RelayCountsFormat, RelayItem, RelayScope as Scope,
-    RelayState, RelaysBy, RelaysDoc, RelaysFormat, ScopeCounts, SelfLink, Written,
+    RelayState, RelaysBy, RelaysDoc, RelaysFormat, ScopeCounts, SelfLink, Written, software_name,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -60,6 +60,7 @@ pub struct RelayFilter {
     pub network: Vec<Network>,
     /// A NIP of `TESTED` by `tested_nips`, any other by `declared_nips`.
     pub nip: Option<u16>,
+    /// The software that a relay states, or its name (`software_name`), in any case.
     pub software: Option<String>,
     /// The relays whose `access.asks` holds it.
     pub requires: Option<Asks>,
@@ -173,9 +174,11 @@ impl RelayFilter {
                 }
             })
             && self.software.as_ref().is_none_or(|s| {
-                i.software
-                    .as_ref()
-                    .is_some_and(|x| x.eq_ignore_ascii_case(s))
+                i.software.as_ref().is_some_and(|x| {
+                    [x, software_name(x)]
+                        .iter()
+                        .any(|x| x.eq_ignore_ascii_case(s))
+                })
             })
             && self
                 .url

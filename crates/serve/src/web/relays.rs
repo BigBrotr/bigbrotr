@@ -177,7 +177,8 @@ impl Asked {
             format!("--scope {}", self.scope()),
         ];
         for name in [
-            "state", "health", "network", "nip", "software", "requires", "country", "q",
+            "state", "health", "socket", "network", "nip", "software", "requires", "writes",
+            "country", "q",
         ] {
             let given: Vec<&str> = self.address.values(name).collect();
             if !given.is_empty() {
