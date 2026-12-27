@@ -97,12 +97,18 @@ async fn v010_exit_codes() {
         let said = text(&out.stderr);
         assert!(said.starts_with("The first ranking"), "{said}");
     }
-    // every read of a pipe says when; with `-q` nothing could say it, so a question without its answer is no success
-    for args in [
-        &["stats"][..],
-        &["stats", "events"],
+    // every read of a pipe says when, and no word that there is none: nothing was counted; with `-q` nothing could say
+    // it, so a question without its answer is no success
+    let lists = [
+        &["stats", "events"][..],
+        &["stats", "overlap"],
+        &["stats", "summary"],
+        &["stats", "deletions", "--all"],
+        &["coverage"],
         &["coverage", "--by", "month"],
-    ] {
+        &["coverage", "--all"],
+    ];
+    for args in [&["stats"][..]].into_iter().chain(lists) {
         let out = bigbrotr(args, &env, "");
         let said = text(&out.stderr);
         assert_eq!(out.status.code(), Some(0), "{args:?}: {said}");
@@ -111,29 +117,16 @@ async fn v010_exit_codes() {
             1,
             "{args:?}: {said}"
         );
+        assert!(
+            !said.lines().any(|line| line.starts_with("no ")),
+            "{args:?}: {said}"
+        );
     }
-    // nothing was counted, so no word says that nothing matches
-    let mut wrong = Vec::new();
-    for args in [&["coverage"][..], &["coverage", "--by", "month"]] {
-        let out = bigbrotr(args, &env, "");
-        let said = text(&out.stderr);
-        if said.contains("no relay and no month matches") {
-            wrong.push(format!("{args:?}: {said}"));
-        }
-    }
-    let out = bigbrotr(&["-q", "coverage"], &env, "");
-    if out.status.code() == Some(0) {
-        wrong.push(format!("-q coverage: exit 0, {:?}", text(&out.stderr)));
-    }
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // the command that they name runs, also on a record with no event
     let out = bigbrotr(&["query", "{}", "--count", "--by", "kind"], &env, "");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    for args in [
-        &["-q", "stats", "events"][..],
-        &["-q", "coverage", "--by", "month"],
-    ] {
-        let out = bigbrotr(args, &env, "");
+    for args in lists.map(|args| [&["-q"], args].concat()) {
+        let out = bigbrotr(&args, &env, "");
         assert_eq!((out.status.code(), &*text(&out.stdout)), (Some(1), ""));
         let said = text(&out.stderr);
         assert!(
@@ -143,11 +136,8 @@ async fn v010_exit_codes() {
         );
     }
     // a terminal has the text that says it
-    for args in [
-        &["-q", "stats", "events"][..],
-        &["-q", "coverage", "--by", "month"],
-    ] {
-        let said = on_terminal(args, &env);
+    for args in lists.map(|args| [&["-q"], args].concat()) {
+        let said = on_terminal(&args, &env);
         assert!(
             said.contains("query '{}' --count --by kind"),
             "{args:?}: {said}"

@@ -3415,8 +3415,17 @@ async fn the_first_month() {
     // 2039-01-20
     pairs(203_901).await;
     events(25_221).await;
+    // also where collect does not run and an import brought the events
+    let collect = Collect {
+        runs: false,
+        own_hosts: Default::default(),
+        relays: Relays::Discovered,
+    };
+    let imports = query_of(&db, collect).await;
     for command in monthly.into_iter().chain(["author-volume"]) {
         assert_eq!(first(command).await, due, "{command}");
+        let problem = refused(ask(&db, &imports, command, WHOLE).await).1;
+        assert_eq!(problem["first_count"]["period"], "month", "{command}");
     }
 
     let relay = "relay wss://b.example.com";

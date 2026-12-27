@@ -1263,12 +1263,12 @@ async fn csv_file_names_differ() {
         (
             "/v1/stats/zaps?target_type=p",
             "/v1/stats/zaps?target_type=P",
-            "zaps-target-type-p",
+            "zaps-since-2026-01-target-type-p",
         ),
         (
             &format!("/v1/stats/zaps?target={}b", "a".repeat(63)),
             &format!("/v1/stats/zaps?target={}c", "a".repeat(63)),
-            "zaps-target-aaaaaaaa",
+            "zaps-since-2026-01-target-aaaaaaaa",
         ),
     ] {
         let [one, other] = [named(path).await, named(alike).await];

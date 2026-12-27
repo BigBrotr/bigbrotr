@@ -684,7 +684,6 @@ fn no_backup() -> BackupDoc {
     doc
 }
 
-/// The first hour of the census, and a census that its operator stopped, which is no fault of the installation.
 /// Publication is on, and one of its relays takes next to nothing.
 fn census_refused() -> CensusStatusDoc {
     let mut doc = census_doc();
@@ -710,6 +709,7 @@ fn census_refused() -> CensusStatusDoc {
     doc
 }
 
+/// The first hour of the census, and a census that its operator stopped, which is no fault of the installation.
 fn census_now(running: bool) -> CensusStatusDoc {
     let mut doc = census_doc();
     if running {

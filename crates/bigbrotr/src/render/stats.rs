@@ -272,6 +272,16 @@ pub(crate) fn notes<A: Answer>(doc: &A, style: &Style) -> Vec<String> {
         .collect()
 }
 
+/// What stands on stderr where an answer has no row in a pipe. Nothing where nobody knows whether there is one: `notes`
+/// says why.
+pub(crate) fn none<A: Answer>(doc: &A) -> String {
+    let mut missing = doc.frame().missing.0.iter();
+    match missing.any(|(path, _)| path == "items") {
+        true => String::new(),
+        false => "no row".to_owned(),
+    }
+}
+
 /// Adds the lines of the next page of a walk to those of the pages before it: from the line that says how far the answer is
 /// complete on, those of the last page stand for all.
 pub(crate) fn notes_of_walk(said: &mut Vec<String>, notes: Vec<String>) {

@@ -1,3 +1,5 @@
+use clap::CommandFactory;
+
 use super::*;
 use crate::date::Date;
 
@@ -30,8 +32,9 @@ fn planned(keys: &str, machine: u64) -> Result<Vec<Planned>, Refusal> {
 }
 
 /// Property: the wrapper gives each command of `OWN` a container of its own, and a read and a word that is no command the
-/// service `reader`, wherever a global option stands, also one with its value in a word of its own. Source of truth: the
-/// global options of docs/spec/cli.md#rules, and docs/spec/deploy.md#wrapper.
+/// service `reader`, wherever a global option stands, in each of its forms, also one with its value in a word of its own;
+/// with a file of the caller each one has a container of its own. No group of commands has an option with a value. Source
+/// of truth: the options that the program reads, docs/spec/cli.md#rules, and docs/spec/deploy.md#wrapper.
 #[test]
 fn a_global_option_moves_no_command() {
     let files = planned("memory = \"11GB\"", 4).ok().unwrap();
@@ -47,13 +50,46 @@ fn a_global_option_moves_no_command() {
     let own = OWN.iter().flat_map(|(_, commands)| *commands);
     let own = own.map(|command| (*command, "\n"));
     let reads = ["status", "relay show", "statz", "config chek"].map(|command| (command, "yes\n"));
+
+    let cli = crate::cli::Cli::command();
+    for group in cli.get_subcommands().filter(|c| c.has_subcommands()) {
+        let mut options = group.get_arguments();
+        let with_value = options.find(|option| option.get_action().takes_values());
+        assert!(with_value.is_none(), "{} {with_value:?}", group.get_name());
+    }
+    // each form of each option, and whether it names a file
+    let mut forms: Vec<(Vec<String>, bool)> = Vec::new();
+    for option in cli.get_arguments().filter(|option| option.is_global_set()) {
+        let is_file = option.get_id() == "config";
+        let long = format!("--{}", option.get_long().unwrap());
+        let short = option.get_short().map(|short| format!("-{short}"));
+        if option.get_action().takes_values() {
+            let value = if is_file { "own.toml" } else { "never" };
+            forms.push((vec![format!("{long}={value}")], is_file));
+            forms.push((vec![long, value.to_owned()], is_file));
+            if let Some(short) = short {
+                forms.push((vec![format!("{short}{value}")], is_file));
+                forms.push((
+                    vec![format!("-q{}", &short[1..]), value.to_owned()],
+                    is_file,
+                ));
+                forms.push((vec![short, value.to_owned()], is_file));
+            }
+        } else {
+            forms.push((vec![long], is_file));
+            forms.extend(short.map(|short| (vec![short], is_file)));
+        }
+    }
+    assert_eq!(forms.len(), 12, "{forms:?}");
     for (command, want) in own.chain(reads) {
         let words: Vec<&str> = command.split(' ').collect();
-        for option in [&["--json"][..], &["--color", "never"], &["--color=never"]] {
-            let before = [option, &words].concat();
-            let between = [&words[..1], option, &words[1..]].concat();
-            let after = [&words, option].concat();
+        for (option, is_file) in &forms {
+            let option: Vec<&str> = option.iter().map(String::as_str).collect();
+            let before = [&option[..], &words].concat();
+            let between = [&words[..1], &option, &words[1..]].concat();
+            let after = [&words[..], &option].concat();
             for args in [before, between, after] {
+                let want = if *is_file { "no\n" } else { want };
                 assert_eq!(runs_in(&args), want, "{args:?}");
             }
         }

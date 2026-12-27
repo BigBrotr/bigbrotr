@@ -1,15 +1,18 @@
 //! The name that a person meant who wrote another word: the terminal and the API offer it beside their refusal.
 
 /// The one of `names` that is nearest to `word`: at most a third of its characters are added, left out, another one or in
-/// the place of its neighbour, and always one may be. `None` for a word that is near to none, or of less than three characters.
+/// the place of its neighbour, and always one may be. Of two characters it is only the start of a name. `None` for a word
+/// that is near to none, or of one character.
 pub fn near<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let length = word.chars().count();
     // a longer word is no name with a slip, and each step costs its length
-    if !(3..=64).contains(&length) {
+    if !(2..=64).contains(&length) {
         return None;
     }
+    let names = names.into_iter();
+    let names = names.filter(|name| length > 2 || name.starts_with(word));
     let most = (length / 3).max(1);
-    let names = names.into_iter().map(|name| (steps(word, name), name));
+    let names = names.map(|name| (steps(word, name), name));
     let near = names.filter(|(steps, _)| *steps <= most);
     near.min_by_key(|(steps, _)| *steps).map(|(_, name)| name)
 }
@@ -53,7 +56,10 @@ mod tests {
             ("autors", Some("authors")),
             ("limits", Some("limit")),
             ("relays", Some("relay")),
-            ("id", None),
+            ("id", Some("ids")),
+            ("ds", None),
+            ("un", None),
+            ("i", None),
             ("", None),
             ("tags", None),
             ("color", None),

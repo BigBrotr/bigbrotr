@@ -669,7 +669,7 @@ async fn answer<D: render::stats::Paged + JsonSchema>(
         }
         Ok(doc)
     };
-    let none = |_: &D| "no row".to_owned();
+    let none = render::stats::none::<D>;
     let code = match is_csv {
         true => out.csv(page, read, |doc| doc.next()).await,
         false => {

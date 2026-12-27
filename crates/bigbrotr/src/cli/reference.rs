@@ -1,6 +1,8 @@
 //! The relay that an argument names (docs/spec/cli.md#grammar): `relay_reference` is the one reader of the argument
 //! of every command that looks a relay up. `relay add` and `relay normalize` judge a URL, so they take no number.
 
+use std::time::Duration;
+
 use bigbrotr_core::doc::{ProblemType, Sought};
 use bigbrotr_core::url::{RelayUrl, reference};
 use bigbrotr_core::{RelayId, shell_word};
@@ -20,6 +22,8 @@ enum Named {
 
 /// The relays that a word offers.
 const OFFERED: i64 = 3;
+/// The longest look into the registry for a word (start value): its answer is a help beside the error.
+const LOOK: Duration = Duration::from_secs(3);
 /// The longest word: a key has more characters, and no text repeats one.
 const WORD: usize = 32;
 /// The forms of a reference.
@@ -83,16 +87,25 @@ fn named(input: &str) -> Result<Named, Failure> {
         .map_err(|e| fail::bad_url(&format!("{e}; {FORMS}"), LIST))
 }
 
-/// `word` in the place of a relay: the relays of the registry whose host has it, as commands. With no answer of the
-/// registry the forms alone: then nobody knows whether one has it.
+/// `word` in the place of a relay: the relays of the registry whose host has it, as commands. When the
+/// registry cannot be read, nobody knows whether one has it, and it says so.
 fn no_name(word: &str) -> Failure {
     let known = async {
         let pg = crate::postgres_url().ok()?;
         let registry = Coordination::connect_now(&pg).await.ok()?;
         registry.relays_named(word, OFFERED).await.ok()
     };
+    let known = async { tokio::time::timeout(LOOK, known).await.ok().flatten() };
     let Some(known) = crate::started().ok().and_then(|r| r.block_on(known)) else {
-        return fail::bad_url(FORMS, LIST);
+        return Failure::new(
+            Class::Usage,
+            ProblemType::RelayUrl,
+            format!("{word} is no URL of a relay"),
+            format!(
+                "the registry could not be read, so nobody could look for a relay with this name; {FORMS}"
+            ),
+            vec![LIST.to_owned()],
+        );
     };
     let mut fix: Vec<String> = known
         .iter()

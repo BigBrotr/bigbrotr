@@ -322,6 +322,7 @@ async fn near_names() {
     for (path, field, meant) in [
         ("/v1/events?kind=1", "kind", "kinds"),
         ("/v1/events?author=ab", "author", "authors"),
+        ("/v1/events?id=ab", "id", "ids"),
         ("/v1/stats/events?kind=1", "kind", "kinds"),
         ("/v1/relays?limits=1", "limits", "limit"),
     ] {

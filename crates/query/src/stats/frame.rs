@@ -428,7 +428,9 @@ impl<const N: usize> Frame<N> {
             self.is_off.then_some(MissingWord::NotMeasured)
         } else if !items.is_empty() {
             None
-        } else if q.never_collects(kinds) || !self.is_collected {
+        } else if q.skips(kinds) || !self.is_collected || !q.collect.runs && self.no_month.is_none()
+        {
+            // where collect does not run, an import can have brought events of the months
             Some(MissingWord::NotCollected)
         } else {
             let mut months = self.not_recorded.iter();

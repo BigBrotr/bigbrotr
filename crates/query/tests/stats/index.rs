@@ -312,6 +312,28 @@ async fn available_as_the_documents() {
     let empty = index(&q).await;
     assert_eq!(as_the_documents(&db, &q, &empty).await, json!({}));
 
+    let no_deletions = query_storing(&db, skips(&[5, 62])).await;
+    let empty = index(&no_deletions).await;
+    let missing = as_the_documents(&db, &no_deletions, &empty).await;
+    let requests = json!({"deletions": never, "deletion-compliance": never});
+    assert_eq!(missing, requests);
+    let census = Collect {
+        runs: false,
+        own_hosts: Default::default(),
+        relays: Relays::Discovered,
+    };
+    let census = query_of(&db, census).await;
+    let empty = index(&census).await;
+    let missing = as_the_documents(&db, &census, &empty).await;
+    // every question but the reach, which the census measures
+    assert_eq!(missing.as_object().unwrap().len(), 15, "{missing}");
+    assert_eq!(
+        (&missing["relay"], &missing["relay-reach"]),
+        (&json!(never), &Value::Null)
+    );
+    // the word of a question says it for its number too
+    assert_eq!(empty["missing"], missing);
+
     // events of a month that has not ended: the first rebuild gives the tables of the months their day with no month
     insert(
         &db,
@@ -336,31 +358,15 @@ async fn available_as_the_documents() {
     close(&db, &MONTHLY, D).await;
     let first_days = index(&q).await;
     assert_eq!(as_the_documents(&db, &q, &first_days).await, waits);
+    // where collect does not run, an import has brought them
+    let imports = index(&census).await;
+    let missing = as_the_documents(&db, &census, &imports).await;
+    for question in of_months {
+        assert_eq!(missing[question], not, "{question}: {missing}");
+    }
     for table in ["kind_day", "replication"] {
         run(&db, &format!("TRUNCATE TABLE {table}")).await;
     }
-
-    let no_deletions = query_storing(&db, skips(&[5, 62])).await;
-    let empty = index(&no_deletions).await;
-    let missing = as_the_documents(&db, &no_deletions, &empty).await;
-    let requests = json!({"deletions": never, "deletion-compliance": never});
-    assert_eq!(missing, requests);
-    let census = Collect {
-        runs: false,
-        own_hosts: Default::default(),
-        relays: Relays::Discovered,
-    };
-    let census = query_of(&db, census).await;
-    let empty = index(&census).await;
-    let missing = as_the_documents(&db, &census, &empty).await;
-    // every question but the reach, which the census measures
-    assert_eq!(missing.as_object().unwrap().len(), 15, "{missing}");
-    assert_eq!(
-        (&missing["relay"], &missing["relay-reach"]),
-        (&json!(never), &Value::Null)
-    );
-    // the word of a question says it for its number too
-    assert_eq!(empty["missing"], missing);
 
     run(&db, "TRUNCATE TABLE derived_state").await;
     let before = index(&q).await;

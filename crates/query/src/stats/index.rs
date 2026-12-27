@@ -8,7 +8,6 @@ use bigbrotr_core::doc::{
     Question, QuestionLinks, Reference, StatsIndexDoc, StatsIndexFormat, StatsQuestion,
     questions_of_the_build,
 };
-use bigbrotr_core::{Kind, Level};
 
 use super::ask::Range;
 use super::frame::{ByRun, Origin, Reads, Tables, first_off, runs, states, written};
@@ -62,19 +61,21 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         states.extend(self::states(r, &[&tables], is_off).await?.0);
     }
     let done = |table: &str| states.get(table).map_or(0, |state| state.done_ins);
-    // why there is no number of `kinds` from `source`, as `Frame::known` says it; `None`: it is known that none exists
-    let cause = |source: &Source, kinds: &[u16]| {
-        let is_skipped = |k: &u16| q.kinds.level(Kind(*k)) == Level::Skip;
+    // why there is no number of `kinds` from `source`, as `Frame::known` says it, with the word of its wait; `None`: it is
+    // known that none exists
+    let cause = |source: &Source, kinds: &[u16], wait: Option<MissingWord>| {
         if source.tables.origin == Origin::Census {
             (!has_census).then_some(MissingWord::NotMeasured)
-        } else if !q.collect.runs || !kinds.is_empty() && kinds.iter().all(is_skipped) {
+        } else if q.skips(kinds) || !q.collect.runs && wait.is_none() {
             Some(MissingWord::NotCollected)
         } else {
             let can_lack = source.tables.origin == Origin::Sightings && !source.names_the_month;
-            (can_lack && !written.is_empty()).then_some(MissingWord::NotRecorded)
+            let lacks = can_lack && !written.is_empty();
+            lacks.then_some(MissingWord::NotRecorded).or(wait)
         }
     };
-    let can_be_empty = |(_, _, source): &&(_, _, Source)| cause(source, source.kinds).is_some();
+    let can_be_empty =
+        |(_, _, source): &&(_, _, Source)| cause(source, source.kinds, None).is_some();
     let mut can_have = Vec::new();
     for (_, built, source) in of.iter().filter(can_be_empty) {
         let newest = source.tables.newest(built.question, written, done);
@@ -125,13 +126,13 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         } else if with_items.contains(word) && !of_census {
             None
         } else {
-            cause(source, source.kinds).or(uncounted.get(word).copied())
+            cause(source, source.kinds, uncounted.get(word).copied())
         };
         let now = now(&log, built);
         // The number of a question that cannot be answered is missing with it.
         let no_now = built.headline.filter(|_| now.is_none() && why.is_none());
         let no_now = no_now.and_then(|(name, args)| {
-            let word = cause(source, &kinds_of(args)).or(not_yet.get(&name).copied())?;
+            let word = cause(source, &kinds_of(args), None).or(not_yet.get(&name).copied())?;
             Some((format!("{}.now", built.question.word()), word))
         });
         let links = QuestionLinks {

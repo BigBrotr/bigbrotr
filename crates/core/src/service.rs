@@ -64,6 +64,7 @@ impl Service {
 
 /// `command` changes nothing: a screen says it after `more:`, and after `fix:` only one that mends something
 /// (docs/spec/cli.md#first-screen). A step that is no command is one of a person, who changes something.
+// Not a parser: the command is one that this program wrote.
 pub fn only_reads(command: &str) -> bool {
     command.split("&&").all(|one| {
         let words: Vec<&str> = one.split_whitespace().collect();
@@ -78,6 +79,7 @@ pub fn only_reads(command: &str) -> bool {
 }
 
 /// The word before a way forward: `fix` for a command that changes something, `more` for one that only reads.
+// Not a parser: the command is one that this program wrote.
 pub fn way(command: &str) -> &'static str {
     if only_reads(command) { "more" } else { "fix" }
 }
