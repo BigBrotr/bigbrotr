@@ -71,14 +71,26 @@ impl Asks for Authors {
         let (q, budget) = (visit.query(), visit.budget());
         let over_time = stats::authors(q, &self.ask, self.own.paging(MOST_DAYS), budget).await?;
         let as_of = &over_time.citation.cut.as_of;
+        let months = if over_time.page.next.is_some() {
+            let ask = AuthorsAsk {
+                period: Some(Period::Month),
+                compare: None,
+                ..self.ask.clone()
+            };
+            Some(stats::authors(q, &ask, all(), budget).await?)
+        } else {
+            None
+        };
         let counted: Vec<String> = over_time
             .items
             .iter()
             .flatten()
             .filter_map(|item| self.month(&item.start, as_of))
             .collect();
-        let goes_on = over_time.page.next.is_some();
-        let counted = counted.iter().map(String::as_str);
+        let of_months = months.iter().flat_map(|doc| doc.items.iter().flatten());
+        let of_months = of_months.filter_map(|item| item.start.get(..7));
+        let counted = counted.iter().map(String::as_str).chain(of_months);
+        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
         let month = match self.own.month_of_answer(as_of, counted, goes_on) {
             Some((month, range)) => {
                 let ask = AuthorsAsk {

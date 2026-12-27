@@ -3,7 +3,7 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Grain, Headline, Period, Question as Of, StatsSummaryDoc, SummaryItem, Theme,
+    Grain, Headline, MissingWord, Period, Question as Of, StatsSummaryDoc, SummaryItem, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
@@ -189,8 +189,15 @@ impl Asks for Summary {
             until: super::own::month_of(first - 1),
         });
         let word = doc.missing.0.first().map(|(_, word)| *word);
+        let word = word.filter(|_| doc.items.is_empty());
+        let is_not_yet = word == Some(MissingWord::NotYet);
         let question = Question {
-            silent: word.filter(|_| doc.items.is_empty()),
+            silent: word.filter(|_| !is_not_yet),
+            // the word is of a month that will come, and of one before the first count, which will not
+            nothing: is_not_yet.then(|| {
+                let why = "The log has a month from its end on, and none of a time before this installation began to count.";
+                ("No headline number of this time".to_owned(), why.to_owned())
+            }),
             how: HOW.map(fmt::said).into(),
             next: doc
                 .page

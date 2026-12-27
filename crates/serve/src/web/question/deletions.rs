@@ -70,10 +70,20 @@ impl Asks for Requests {
         let (q, budget) = (visit.query(), visit.budget());
         let over_time =
             stats::deletions(q, &self.ask, self.own.paging(all().limit), budget).await?;
-        let counted = over_time.items.iter().flatten();
+        let months = if over_time.page.next.is_some() {
+            let ask = DeletionsAsk {
+                compare: None,
+                ..self.ask.clone()
+            };
+            Some(stats::deletions(q, &ask, all(), budget).await?)
+        } else {
+            None
+        };
+        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
+        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
         let counted = counted.filter(|item| item.kind == DELETION);
         let counted = counted.map(|item| &*item.month);
-        let goes_on = over_time.page.next.is_some();
+        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
         let as_of = &over_time.citation.cut.as_of;
         let month = match self.own.month_of_answer(as_of, counted, goes_on) {
             Some((month, range)) => {

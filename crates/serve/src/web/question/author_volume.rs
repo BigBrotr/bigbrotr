@@ -106,11 +106,25 @@ impl Asks for Volume {
         };
         let paging = self.own.paging(all().limit);
         let over_time = stats::author_volume(q, &of_kinds, paging, budget).await?;
+        let months = if over_time.page.next.is_some() {
+            let ask = AuthorVolumeAsk {
+                groups: GroupsAsk {
+                    kinds: vec![self.kinds.first()],
+                    ..of_kinds.groups.clone()
+                },
+                compare: None,
+                ..of_kinds.clone()
+            };
+            Some(stats::author_volume(q, &ask, all(), budget).await?)
+        } else {
+            None
+        };
         let kind = Some(self.kinds.first());
-        let counted = over_time.items.iter().flatten();
+        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
+        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
         let counted = counted.filter(|item| item.group.kind == kind);
         let counted = counted.map(|item| &*item.month);
-        let goes_on = over_time.page.next.is_some();
+        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
         let as_of = &over_time.complete.complete_to;
         let Some((month, range)) = self.own.month_of_answer(as_of, counted, goes_on) else {
             return Ok(Read {

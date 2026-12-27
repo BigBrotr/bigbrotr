@@ -96,10 +96,21 @@ impl Asks for OnRelays {
         let (q, budget) = (visit.query(), visit.budget());
         let paging = self.own.paging(all().limit);
         let over_time = stats::replication(q, &self.ask, paging, budget).await?;
-        let counted = over_time.items.iter().flatten();
+        let months = if over_time.page.next.is_some() {
+            let ask = ReplicationAsk {
+                kinds: vec![self.kinds.first()],
+                compare: None,
+                ..self.ask.clone()
+            };
+            Some(stats::replication(q, &ask, all(), budget).await?)
+        } else {
+            None
+        };
+        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
+        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
         let counted = counted.filter(|item| item.kind == self.kinds.first());
         let counted = counted.map(|item| &*item.month);
-        let goes_on = over_time.page.next.is_some();
+        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
         let as_of = &over_time.citation.cut.as_of;
         let Some((month, range)) = self.own.month_of_answer(as_of, counted, goes_on) else {
             return Ok(Read {

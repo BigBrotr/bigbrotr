@@ -1068,6 +1068,8 @@ async fn the_largest_address_has_its_budget() {
         format!("/stats/replication?since=all&{six}"),
         "/stats/replication?since=all&compare=year".to_owned(),
         format!("/stats/delay?since=all&{six}"),
+        // five kinds have the most small charts that a pointer can still ask
+        "/stats/delay?since=all&kinds=1,3,6,7,10002".to_owned(),
         "/stats/deletions?since=all&compare=year".to_owned(),
         "/stats/summary?since=all".to_owned(),
         "/stats/summary".to_owned(),
@@ -1338,4 +1340,61 @@ async fn a_period_says_its_state() {
             "{target}: {rows:?}"
         );
     }
+}
+
+// Property (`web::the_answer_goes_past_the_page`): where the document of a chart ends before the last closed month, and that
+// month has no number, the answer is still that of the last month that has one, and no sentence says that nothing has a
+// date; and a month that the log of the headlines will never have is not promised for the next day. Source of truth: the
+// rows written here, docs/spec/web.md#stats-page, part 2.
+#[tokio::test]
+async fn the_answer_goes_past_the_page() {
+    let db = a_year().await;
+    for sql in [
+        // an archive of 2024-01-01 to 2025-05-14, more days than a chart has
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+         SELECT toDate('2024-01-01') + number, 9, 20796, 1000, 100, 0 FROM numbers(500) \
+         SETTINGS max_partitions_per_insert_block = 0",
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+         SELECT toDate('2025-09-01'), 8, 20796, 70, 100, 0",
+        "INSERT INTO replication (month, kind, k, ins, delta) VALUES (202508, 6, 1, 20796, 5), (202509, 6, 1, 20796, 5)",
+        "INSERT INTO delay_first (month, kind, b, late, ins, n) VALUES (202509, 8, 3, 'no', 20796, 60)",
+        "INSERT INTO author_volume_month (month, scope, kind, label, b, authors, events, in_no_other, top, as_of) \
+         VALUES ('2025-08-01', 'kind', 6, '', 0, 11, 40, 1, [9], 20796), \
+                ('2025-09-01', 'kind', 6, '', 0, 12, 40, 1, [9], 20796)",
+    ] {
+        ch(&db, sql).await;
+    }
+    let addr = open(&db).await;
+    for (target, answer) in [
+        (
+            "/stats/events?kinds=9&since=2024-01",
+            "events of kind 9 seen in May 2025",
+        ),
+        (
+            "/stats/replication?kinds=6,7&since=2025-01&limit=1",
+            "of the events of kind 6 repost of September 2025",
+        ),
+        (
+            "/stats/author-volume?kinds=6,7&since=2025-01&limit=1",
+            "in September 2025",
+        ),
+        (
+            "/stats/delay?kinds=8,9&since=2024-01&limit=1",
+            "of September 2025 that came live",
+        ),
+    ] {
+        let page = page(addr, target).await;
+        let doc = document(addr, &page, 0).await;
+        assert!(doc["next"].is_string(), "{target}");
+        let text = words(&page);
+        assert!(
+            text.contains(answer) && !text.contains("None has a date"),
+            "{target}: {text}"
+        );
+    }
+    let text = words(&page(addr, "/stats/summary?month=2024-01").await);
+    assert!(
+        text.contains("No headline number of this time") && !text.contains("not yet"),
+        "{text}"
+    );
 }

@@ -87,11 +87,21 @@ impl Asks for Delays {
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let months = stats::delay(q, &self.ask, self.own.paging(all().limit), budget).await?;
-        let counted = months.items.iter().flatten();
+        let alone = if months.page.next.is_some() {
+            let ask = DelayAsk {
+                kinds: vec![self.kinds.first()],
+                ..self.ask.clone()
+            };
+            Some(stats::delay(q, &ask, all(), budget).await?)
+        } else {
+            None
+        };
+        let counted = [Some(&months), alone.as_ref()].into_iter().flatten();
+        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
         let counted =
             counted.filter(|item| item.kind == self.kinds.first() && item.events_live > 0);
         let counted = counted.map(|item| &*item.month);
-        let goes_on = months.page.next.is_some();
+        let goes_on = alone.as_ref().is_some_and(|doc| doc.page.next.is_some());
         let as_of = &months.citation.cut.as_of;
         let month = match self.own.month_of_answer(as_of, counted, goes_on) {
             Some((month, range)) => {
@@ -151,6 +161,7 @@ impl Asks for Delays {
                 .next
                 .as_deref()
                 .map(|next| self.own.to(&[], &[("cursor", next)])),
+            what: Some("list of the months"),
             ..self.question()
         };
         question.chart = histogram(&items);

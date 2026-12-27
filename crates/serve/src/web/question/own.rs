@@ -207,8 +207,9 @@ impl Own {
     }
 
     /// The month of the answer (docs/spec/web.md#stats-page, part 2): the last closed one of the request, and while that has
-    /// no number the last one that has one. `counted`: the months of the chart that have one, the oldest first. `goes_on`:
-    /// the document has a next page, so there can be later ones.
+    /// no number the last one that has one. `counted`: the months of the chart that have one, the oldest first, and after
+    /// them those of the whole request where the document of the chart goes on. `goes_on`: these have a next page too, so
+    /// there can be later ones.
     pub(super) fn month_of_answer<'a>(
         &self,
         as_of: &str,

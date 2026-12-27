@@ -127,9 +127,20 @@ impl Asks for Events {
         let paging = self.own.paging(self.rows());
         let ask = self.with(self.split());
         let over_time = stats::events(q, &ask, paging, budget).await?;
-        let counted = over_time.items.iter().flatten();
+        let months = if over_time.page.next.is_some() {
+            let ask = EventsAsk {
+                period: Some(Period::Month),
+                compare: None,
+                ..self.ask.clone()
+            };
+            Some(stats::events(q, &ask, all(), budget).await?)
+        } else {
+            None
+        };
+        let counted = [Some(&over_time), months.as_ref()].into_iter().flatten();
+        let counted = counted.flat_map(|doc| doc.items.iter().flatten());
         let counted = counted.map(|item| item.start.get(..7).unwrap_or(&item.start));
-        let goes_on = over_time.page.next.is_some();
+        let goes_on = months.as_ref().is_some_and(|doc| doc.page.next.is_some());
         let as_of = &over_time.citation.cut.as_of;
         let Some((month, range)) = self.own.month_of_answer(as_of, counted, goes_on) else {
             return Ok(Read {

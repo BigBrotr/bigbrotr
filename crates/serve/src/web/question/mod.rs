@@ -139,6 +139,8 @@ struct Question {
     earlier: Option<Earlier>,
     /// The page of the periods after those of the chart.
     next: Option<String>,
+    /// What ends where that page begins, where it is not the chart.
+    what: Option<&'static str>,
     /// Under the chart: of how many relays the numbers are.
     under: Vec<Html>,
     /// What the answer is made of.
@@ -514,7 +516,9 @@ fn page<Q: Asks>(
         fields: question.fields.iter().map(Html::of).collect(),
         is_open: !is_chosen || asked_at.is_some() || !errors.is_empty(),
         choices: question.choices.into(),
-        what: question.chart.as_ref().map_or("table", |_| "chart"),
+        what: question
+            .what
+            .unwrap_or(question.chart.as_ref().map_or("table", |_| "chart")),
         chart: question.chart.map(|chart| chart.figure).unwrap_or_default(),
         earlier: question.earlier.map(|earlier| {
             let href = earlier.to(own);

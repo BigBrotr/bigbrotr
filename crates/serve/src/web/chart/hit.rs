@@ -18,7 +18,7 @@ const NAME: usize = 28;
 /// chart, and its page keeps its bytes.
 pub(super) const LEAST: f64 = 4.0;
 /// The targets of the small charts of one figure at most (start value): more of them take the bytes of the page.
-const MOST: usize = 120;
+const MOST: usize = 100;
 /// The box of a chart on a phone of 390 px, where a finger chooses.
 const PHONE: f64 = 358.0;
 
