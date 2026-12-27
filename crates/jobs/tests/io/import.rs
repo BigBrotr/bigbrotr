@@ -732,6 +732,45 @@ async fn a_large_content_as_collect_stores_it() {
     }
 }
 
+// Property: an import does not bring back what a prune by author or by id removed (docs/spec/data.md#stays-removed), from
+// a dump and from a folder: the event counts as skipped and has no body and no sighting; what the author dated after the
+// removal comes in. Source of truth: the lines written here and SQL on the tables.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_person_removed_stays_away() {
+    let here = Here::new().await;
+    let of = |key, at, text: &str| stored(key, at, 1, &[], text, CUT);
+    let (gone, named, later, other) = (
+        of(1, NOV, "of a pruned author"),
+        of(2, NOV + 1, "pruned by id"),
+        of(1, NOV + 100, "after the prune of its author"),
+        of(2, NOV + 2, "of nobody that was pruned"),
+    );
+    let author = hex::encode(gone.event.pubkey.0);
+    for (id, what, arg) in [
+        (1, "author", format!("\"{author}\"")),
+        (2, "id", format!("[\"{}\"]", hex::encode(named.event.id.0))),
+    ] {
+        exec(
+            &here.db,
+            &format!(
+                "INSERT INTO prune_log (id, at, what, arg, state, updated) VALUES \
+                 ({id}, toDateTime64({NOV} + 50, 3, 'UTC'), '{what}', '{arg}', 'done', now64(3))"
+            ),
+        )
+        .await;
+    }
+    let dump = here.file("dump.jsonl");
+    write_dump(&dump, &[&gone, &named, &later, &other].map(line));
+    let (report, _) = here.import(&dump, Some("archive")).await.unwrap();
+    assert_eq!((report.events.new, report.events.skipped), (2, 2));
+    let mut want = [&later, &other].map(|e| hex::encode(e.event.id.0));
+    want.sort();
+    for table in ["events", "sightings"] {
+        let sql = format!("SELECT lower(hex(id)) FROM {table}");
+        assert_eq!(here.ch(&sql).await, want, "{table}");
+    }
+}
+
 // Property: each line of a dump ends in one counter: new at the level of its kind here, known (in the record before, or
 // earlier in the file), of a skip kind, or rejected with its reason; exit 3. The rejected lines are in `rejects/<N>.jsonl`
 // with their number and as they were, a line over the limit or that is no UTF-8 without its text; one at the limit is

@@ -11,21 +11,39 @@ const NOVEMBER: Window = Window {
     t_to: DEC_1,
 };
 
-/// How a session of history ends that gets nothing of `relay`, and whether the relay waits after it and after a probe
-/// with no result.
-async fn fails(
+/// Runs a session of `relay` over `NOVEMBER` that gets nothing, an `audit` by NIP-77 or a walk of history, to its end.
+async fn ends(
     runner: &mut Runner,
     reports: &mut mpsc::Receiver<Report>,
     relay: RelayId,
-) -> (Status, bool) {
+    audit: bool,
+) -> Status {
     runner.now = UNIX_EPOCH + Duration::from_secs(START_S);
     runner.parts.credit.set(64 << 20);
-    let (range, class) = ((NOVEMBER, NOVEMBER), (Class::Paged, Class::Paged));
+    let (class, method) = if audit {
+        (Class::Nip77, Method::Neg)
+    } else {
+        (Class::Paged, Method::Req)
+    };
+    let asks = read_actors(&runner.parts.actors)[&relay].asks();
+    let local = audit.then(|| (Vec::new(), asks));
+    let revisit = audit.then_some(Revisit {
+        audit,
+        window: NOVEMBER,
+        at: START_S,
+        walks: None,
+        pages: 0,
+    });
+    let (range, class) = ((NOVEMBER, NOVEMBER), (class, class));
     let charge = Charge::default();
-    assert!(runner.launch(relay, range, class, None, charge, None).await);
+    assert!(
+        runner
+            .launch(relay, range, class, local, charge, revisit)
+            .await
+    );
     let end = loop {
         if let Report::SessionEnd(e) = next_report(reports).await
-            && (e.relay, e.method) == (relay, Method::Req)
+            && (e.relay, e.method) == (relay, method)
         {
             break e;
         }
@@ -33,6 +51,17 @@ async fn fails(
     assert!(end.window.is_empty(), "{end:?}");
     let status = end.status;
     runner.ended(end).await;
+    status
+}
+
+/// How a session of history ends that gets nothing of `relay`, and whether the relay waits after it and after a probe
+/// with no result.
+async fn fails(
+    runner: &mut Runner,
+    reports: &mut mpsc::Receiver<Report>,
+    relay: RelayId,
+) -> (Status, bool) {
+    let status = ends(runner, reports, relay, false).await;
     runner.probed(relay, None).await;
     let soon = START_S * 1_000 + 1;
     let [sessions, probes] = [&runner.ladder, &runner.unreached].map(|l| l.waits(relay, soon));
@@ -41,7 +70,9 @@ async fn fails(
 }
 
 // Property: a relay behind a proxy that is down waits for nothing of its own, while one that refuses the connection
-// itself waits after a session and after a probe. Source of truth: the port that nothing listens on, for both.
+// itself waits after a session and after a probe. The audit of a month that the proxy cut says nothing of the month,
+// which is due as before it, while the one that the relay cut is asked again in an hour; neither proves anything.
+// Source of truth: the port that nothing listens on, for both; docs/spec/collect.md#own-fault, #audit-schedule.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_proxy_that_is_down_moves_no_ladder() {
     let db = TempDb::new().await;
@@ -63,6 +94,16 @@ async fn a_proxy_that_is_down_moves_no_ladder() {
     for (relay, waits) in [(relays[0].0, false), (relays[1].0, true)] {
         let got = fails(&mut runner, &mut reports, relay).await;
         assert_eq!(got, (Status::Interrupted, waits), "{relay:?}");
+        runner.audits = Some(AuditPlan {
+            of_relay: HashMap::new(),
+            pruned: HashSet::new(),
+            read: START_S,
+        });
+        let got = ends(&mut runner, &mut reports, relay, true).await;
+        assert_eq!(got, Status::Interrupted, "{relay:?}");
+        let plan = runner.audits.take().unwrap();
+        assert_eq!(plan.of_relay.contains_key(&relay), waits, "{relay:?}");
+        assert!(runner.closing.is_empty());
     }
     for a in read_actors(&runner.parts.actors).values() {
         a.stop(Stop::Removed);

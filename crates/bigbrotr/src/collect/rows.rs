@@ -354,12 +354,15 @@ impl Board {
         }
     }
 
-    /// One spot check of a claim of `relay` ended with `result` at `at_ms`: it counts in the UTC day of its end, and in
-    /// the metric (docs/spec/collect.md#spot-checks).
+    /// One spot check of `relay` ended with `result` at `at_ms`: it counts in the UTC day of its end, and in the metric
+    /// (docs/spec/collect.md#spot-checks). One of a deleted target tests no claim of the relay, so its day does not count it.
     pub(super) fn spot(&self, relay: RelayId, at_ms: i64, kind: SpotKind, result: SpotResult) {
         self.spot_checks
             .get_or_create(&SpotLabel { kind, result })
             .inc();
+        if kind == SpotKind::DeletedTarget {
+            return;
+        }
         let key = format!("{}/{}", kind.word(), result.word());
         self.spots()
             .add(relay, at_ms.div_euclid(DAY_MS), [(key, 1)]);
@@ -1559,7 +1562,8 @@ pub(super) mod tests {
     // Property: each spot check counts once, by its claim and its result, in the row of its relay for the UTC day of
     // its end and in the metric for all relays and days; a check of the day before that ends late counts in no row; a
     // new process goes on from the counts that the row of the same day has, once, and never from those of an earlier
-    // day; a relay with no check today has no value. Source of truth: docs/spec/collect.md#spot-checks ("Each result
+    // day; a relay with no check today has no value; the check of a deleted target counts in the metric alone. Source of
+    // truth: docs/spec/collect.md#spot-checks ("Each result
     // counts"), docs/spec/data.md#postgresql (`spot_checks_day`), the sums by hand. Race: a check that ends before the
     // first read of the rows, and one of the day before that ends after midnight. Hostile: a row whose object has a
     // level that is no object and a count that is no integer.
@@ -1591,6 +1595,12 @@ pub(super) mod tests {
         board.seed(&rows, at(day_ms(d, 200)));
         board.spot(a, day_ms(d, 300), SpotKind::Elsewhere, SpotResult::Failed);
         board.spot(
+            b,
+            day_ms(d, 300),
+            SpotKind::DeletedTarget,
+            SpotResult::Failed,
+        );
+        board.spot(
             c,
             day_ms(d, DAY_MS - 1),
             SpotKind::Probe,
@@ -1621,6 +1631,7 @@ pub(super) mod tests {
         assert_eq!(of(SpotKind::Need, SpotResult::Failed), 1);
         assert_eq!(of(SpotKind::Elsewhere, SpotResult::Failed), 1);
         assert_eq!(of(SpotKind::Probe, SpotResult::NotCheckable), 1);
+        assert_eq!(of(SpotKind::DeletedTarget, SpotResult::Failed), 1);
     }
 
     // Property: the row of a relay with no live place says why, live budget or address cap, as the runner placed it, and

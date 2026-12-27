@@ -270,6 +270,7 @@ async fn ok_revisit_ends_no_wait() {
         t_to: START_S,
     };
     let revisit = Revisit {
+        audit: false,
         window: recent,
         at: START_S,
         walks: None,

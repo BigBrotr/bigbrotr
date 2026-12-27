@@ -1352,7 +1352,7 @@ mod writer {
         ] {
             let (mut a, mut b) = (epoch(last), epoch(last));
             a.push_transition(gone);
-            b.push_retention(horizon);
+            b.push_retention(horizon.clone());
             for (mut e, refused) in [(a, "transitions"), (b, "retention")] {
                 testkit::seal(&mut e, SEAL_MS, W_MS);
                 for _ in 0..2 {
@@ -1403,6 +1403,14 @@ mod writer {
                 1_600_000_500,
                 3
             )]
+        );
+        assert_eq!(
+            ch_count(
+                &db,
+                "SELECT count() FROM retention WHERE skipped = [(20000, 29999)]"
+            )
+            .await,
+            1
         );
         assert_eq!(
             ch_count(

@@ -31,8 +31,8 @@ use bigbrotr_core::time::Partition;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{
-    CheckedId, Fingerprints, Judged, Report, Retry, Samples, SessionEnd, SessionOpen, Sinks,
-    Skipped, Took,
+    CheckedId, Fingerprints, IdOutcome, Judged, Report, Retry, Samples, SessionEnd, SessionOpen,
+    Sinks, Skipped, Took,
 };
 use bigbrotr_net::addr;
 use bigbrotr_net::neg::ListPermit;
@@ -43,7 +43,8 @@ use bigbrotr_store::dedupe::known;
 use bigbrotr_store::dedupe::{KnownId, Recent, Seen};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::writer::{
-    Ack, Change, CheckRow, ColdBytes, Lane, Lanes, SampleRow, SessionMethod, SessionRow, Stream,
+    Ack, Change, CheckRow, Claim, ColdBytes, Lane, Lanes, SampleOutcome, SampleRow, SessionMethod,
+    SessionRow, Stream,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
@@ -52,10 +53,11 @@ use super::evidence::Evidence;
 use super::flow::{New, Shares, changed};
 use super::memory::{self, Account, Charge, Lists};
 use super::metrics::AdmitMetrics;
+use super::removals::{Audited, Proved};
 use super::rows::Board;
 use super::scheduler::unserved::{Sums, Tallies, Tally, WANTED_BYTES};
 use super::scheduler::{fetch, share};
-use super::spot::{self, AskedKinds, Claims, Named, Sampled, Stretch, Verdict};
+use super::spot::{self, AskedKinds, Claims, Named, Sampled, Stretch, Targets, Verdict};
 use super::stages::{self, Decided};
 use crate::config::WantedRows;
 use crate::metrics::{SpotKind, SpotResult};
@@ -81,6 +83,9 @@ const READ_REST: u32 = 9;
 /// The key of the copies that the filter of their session did not ask for: a count of the session rows and a result
 /// of `bb_collect_admitted_total` (docs/spec/collect.md#verification).
 pub(super) const OUT_OF_FILTER: &str = "out_of_filter";
+
+/// The kinds of the requests to delete: a deletion (NIP-09) and a request to vanish (NIP-62).
+const REQUESTS: [u16; 2] = [5, 62];
 
 /// One known read (docs/spec/collect.md#dedupe-map): the ids of the first list whose body is stored, and what `events`
 /// holds of the second, the keys of the bodies that a refetch asked. It answers once the engine answered; the role's read
@@ -147,6 +152,7 @@ pub(super) enum Toward {
 pub(super) struct SpotCheck {
     pub(super) session: SessionId,
     pub(super) relay: RelayId,
+    pub(super) access: Access,
     pub(super) stretch: Stretch,
     /// `None` for a walk (`Handle::check`).
     pub(super) of_neg: Option<NegCheck>,
@@ -237,6 +243,17 @@ struct HubState {
     missing_known: HashMap<SessionId, u64>,
     /// The ids of the last spot check of each session that waits for its result (`Hub::sampled`).
     sampled: HashMap<SessionId, Sampled>,
+    /// The targets of each session that its actor has, until they are answered or the session ends.
+    targets: HashMap<SessionId, Targets>,
+    /// Of each relay, the first sighting of a deletion request, Unix milliseconds, up to which a session asked the targets
+    /// (`Hub::targets_since`).
+    targeted: HashMap<RelayId, i64>,
+    /// The newest arrival of a deletion request from each relay in this process.
+    requested: HashMap<RelayId, i64>,
+    /// What each session proves of the ids that its relay gave before (`Hub::proves`), until its final row takes it.
+    proved: HashMap<SessionId, Proved>,
+    /// The reconciliation of each audit whose samples passed, until the runner ends it (`Hub::take_audited`).
+    audited: HashMap<SessionId, Audited>,
     /// The months of the ids that the relay served to the checks of each session (`Hub::take_holes`).
     holes: HashMap<SessionId, BTreeSet<Partition>>,
 }
@@ -579,6 +596,52 @@ impl Hub {
     /// The missing known ids of all stretches of the walk `session`, for its final row, which takes them.
     pub(super) fn take_missing(&self, session: SessionId) -> u64 {
         self.state().missing_known.remove(&session).unwrap_or(0)
+    }
+
+    /// Adds to what `session` proves of the ids that its relay gave before. Said before its final row.
+    pub(super) fn proves(&self, session: SessionId, add: impl FnOnce(&mut Proved)) {
+        let mut s = self.state();
+        if s.sessions.contains(&session) {
+            add(s.proved.entry(session).or_default());
+        }
+    }
+
+    /// The first sighting up to which the targets of the deletion requests of `relay` were asked, and the newest arrival
+    /// of such a request in this process.
+    pub(super) fn targets_since(&self, relay: RelayId) -> (Option<i64>, Option<i64>) {
+        let s = self.state();
+        (
+            s.targeted.get(&relay).copied(),
+            s.requested.get(&relay).copied(),
+        )
+    }
+
+    /// The targets of the deletion requests of `relay` up to `to_ms` were asked, or there are none.
+    pub(super) fn targeted(&self, relay: RelayId, to_ms: i64) {
+        let mut s = self.state();
+        let to = s.targeted.entry(relay).or_insert(to_ms);
+        *to = to_ms.max(*to);
+    }
+
+    /// The targets that `session` asks after its checks, said before its actor gets them.
+    pub(super) fn targets(&self, session: SessionId, targets: Targets) {
+        let mut s = self.state();
+        if s.sessions.contains(&session) {
+            s.targets.insert(session, targets);
+        }
+    }
+
+    fn take_targets(&self, session: SessionId) -> Option<Targets> {
+        self.state().targets.remove(&session)
+    }
+
+    fn take_proved(&self, session: SessionId) -> Option<Proved> {
+        self.state().proved.remove(&session)
+    }
+
+    /// The reconciliation of the audit `session`, once.
+    pub(super) fn take_audited(&self, session: SessionId) -> Option<Audited> {
+        self.state().audited.remove(&session)
     }
 
     /// Takes out of the end `e` of a session what `unproved` said of it: the session covers only what lies above that
@@ -999,6 +1062,8 @@ struct NeedList {
     session: SessionId,
     window: bigbrotr_core::Window,
     remote_ids: u64,
+    local: u64,
+    shared: Option<u64>,
     ids: Vec<EventId>,
     /// The room of the ids in the share of the lists, until the stage has taken them.
     _room: ListPermit,
@@ -1108,6 +1173,7 @@ struct Open {
     /// Its row is open. Else a body made this entry: of the sweep, which has no row, or of a NIP-77 session whose final
     /// row went before it came (docs/spec/flow.md#history-memory, "The hold"), as one whose relay has no connection left.
     opened: bool,
+    access: Access,
     asked: Asked,
     /// The row at open of a history session that asked its relay nothing yet (`Report::Asked`).
     row: Option<SessionRow>,
@@ -1132,6 +1198,8 @@ struct Open {
     lined: u64,
     /// The rows of its spot checks, which go out with its final row (docs/spec/data.md#samples).
     samples: Vec<SampleRow>,
+    /// What it proves of the ids that its relay gave before, which goes out with its final row too.
+    proved: Option<Proved>,
 }
 
 impl Open {
@@ -1145,6 +1213,7 @@ impl Open {
             relay,
             stream,
             opened: false,
+            access: Access::Anon,
             asked: Asked::default(),
             row: None,
             started_ms: 0,
@@ -1156,6 +1225,7 @@ impl Open {
             charge: Charge::default(),
             lined: 0,
             samples: Vec::new(),
+            proved: None,
         }
     }
 
@@ -1304,6 +1374,8 @@ impl Stage {
                 session,
                 window,
                 remote_ids,
+                local,
+                shared,
                 ids,
                 room,
                 reply,
@@ -1312,6 +1384,8 @@ impl Stage {
                     session,
                     window,
                     remote_ids,
+                    local,
+                    shared,
                     ids,
                     _room: room,
                     reply,
@@ -1366,16 +1440,15 @@ impl Stage {
                 }
                 Ok(())
             }
-            // The have list is sampled here; the gone records of v0.5 come from it too.
+            // The have list is sampled here; the gone rows of an audit come from it too.
             Report::Have { session, ids, .. } => {
                 let claims = self
                     .sessions
                     .get_mut(&session)
                     .and_then(|o| o.claims.as_mut());
                 if let Some(claims) = claims {
-                    for (id, created_at) in ids {
-                        claims.have(created_at, id);
-                    }
+                    ids.into_iter()
+                        .for_each(|(id, created_at)| claims.have(created_at, id));
                 }
                 Ok(())
             }
@@ -1395,6 +1468,7 @@ impl Stage {
                     let check = SpotCheck {
                         session,
                         relay: open.relay,
+                        access: open.access,
                         stretch: open.stretch(window, Vec::new(), named),
                         of_neg: Some(NegCheck {
                             sampled,
@@ -1421,6 +1495,10 @@ impl Stage {
                 reply,
             } => {
                 self.checked(session, &ids, reply);
+                Ok(())
+            }
+            Report::Targets { session, ids } => {
+                self.targets(session, &ids);
                 Ok(())
             }
             Report::Dial(d) => {
@@ -1462,6 +1540,7 @@ impl Stage {
                     .or_insert_with(|| Open::new(o.relay, runner));
                 open.opened = true;
                 open.asked = Asked::parse(&o.filter);
+                open.access = o.access;
                 open.started_ms = o.started_ms;
                 if let Some(hub) = &self.hub {
                     let of = match o.method {
@@ -1475,7 +1554,12 @@ impl Stage {
                     open.walked = Some(Vec::new());
                 }
                 if o.method == Method::Neg {
-                    open.claims = Some(Claims::new(seed, open.asked.kinds.clone()));
+                    let mut claims = Claims::new(seed, open.asked.kinds.clone());
+                    if let Some(hub) = self.hub.as_ref().filter(|_| open.asked.audit) {
+                        let charge = hub.account().charge(Lists::Neg);
+                        claims.audited = Some(Audited::new(charge, open.asked.kinds.clone()));
+                    }
+                    open.claims = Some(claims);
                 }
                 let (session, asked) = (o.session, o.asked);
                 let row = self.open_row(o);
@@ -1642,7 +1726,7 @@ impl Stage {
         &mut self,
         session: SessionId,
         window: bigbrotr_core::Window,
-        remote_ids: u64,
+        (remote_ids, local, shared): (u64, u64, Option<u64>),
         (mut ids, found): (Vec<EventId>, Vec<KnownId>),
     ) -> Option<Took> {
         let room = self.room(session)?;
@@ -1688,6 +1772,10 @@ impl Stage {
         }
         if let Some(claims) = open.claims.as_mut() {
             claims.need(known, outside > 0);
+            if let Some(audited) = &mut claims.audited {
+                audited.compared = audited.compared.saturating_add(local);
+                shared.into_iter().for_each(|at| audited.holds(at));
+            }
         }
         open.weigh();
         // The Tally first: a third failure that deletes the new rows finds the ids in it
@@ -1821,12 +1909,16 @@ impl Stage {
                     session,
                     window,
                     remote_ids,
+                    local,
+                    shared,
                     ids,
                     reply,
                     ..
                 } = list;
                 // A dropped reply ends the session `interrupted`: one that the stage does not know.
-                if let Some(took) = self.need(session, window, remote_ids, (ids, found)) {
+                if let Some(took) =
+                    self.need(session, window, (remote_ids, local, shared), (ids, found))
+                {
                     let _ = reply.send(took);
                 }
                 Ok(())
@@ -1869,6 +1961,7 @@ impl Stage {
         Some(SpotCheck {
             session,
             relay: open.relay,
+            access: open.access,
             stretch: open.stretch(window, saturated, named),
             of_neg: None,
         })
@@ -1904,13 +1997,33 @@ impl Stage {
         let Some(sampled) = sampled.or_else(more) else {
             return;
         };
-        open.samples.extend(sampled.rows(open.relay, session, came));
+        let rows = sampled.rows(open.relay, session, came);
+        // A walk missed a known id, and the relay does not serve it by id either: it is gone when the walk ends `ok`.
+        if open.walked.is_some()
+            && let Some(hub) = &self.hub
+        {
+            let gone = rows
+                .iter()
+                .filter(|r| (r.claim, r.outcome) == (Claim::Known, SampleOutcome::NotServed));
+            hub.proves(session, |p| {
+                p.gone.extend(gone.map(|r| (r.created_at, r.id)));
+            });
+        }
+        let is_unchecked =
+            |r: &SampleRow| (r.claim, r.outcome) == (Claim::Known, SampleOutcome::NotCheckable);
+        let is_unchecked = rows.iter().any(is_unchecked);
+        open.samples.extend(rows);
         if let Some(hub) = &self.hub {
             hub.holes(session, sampled.holes(came));
         }
         let mut results = sampled.results(came);
         let mut judged = Judged::Passed;
         if let Some(claims) = open.claims.as_mut() {
+            // No answer about the have ids: nothing tells a lost one from one that the relay hides, so the audit proves
+            // none gone (docs/spec/collect.md#spot-checks, "Not checkable").
+            if is_unchecked {
+                claims.audited = None;
+            }
             let failed = results.iter().any(|(_, r)| *r == SpotResult::Failed);
             match claims.answered_needs(&sampled, came, reply.is_some() && !failed) {
                 spot::Asked::More(ids) => judged = Judged::Ask(ids),
@@ -1947,6 +2060,30 @@ impl Stage {
         }
     }
 
+    /// What `came` of the targets that `session` asked: one row each, and no claim of the session.
+    fn targets(&mut self, session: SessionId, came: &[CheckedId]) {
+        let targets = self.hub.as_ref().and_then(|h| h.take_targets(session));
+        let (Some(targets), Some(open)) = (targets, self.sessions.get_mut(&session)) else {
+            return;
+        };
+        open.samples
+            .extend(targets.sampled.rows(open.relay, session, came));
+        open.weigh();
+        if let Some(hub) = &self.hub {
+            hub.targeted(open.relay, targets.to_ms);
+        }
+        for c in came {
+            let result = match c.outcome {
+                IdOutcome::NotServed => SpotResult::Passed,
+                IdOutcome::Served => SpotResult::Failed,
+                IdOutcome::NotCheckable => SpotResult::NotCheckable,
+            };
+            let at_ms = self.clock.now_ms();
+            self.board
+                .spot(open.relay, at_ms, SpotKind::DeletedTarget, result);
+        }
+    }
+
     /// The end of a NIP-77 session as its actor reported it (`spot::Verdict`). Its `neg` sightings go to the writer
     /// before its final row, so in the epoch of that row or an earlier one; then the rows of the bodies that came while
     /// it waited go, after the sightings of those bodies. A session that failed its checks voids its `wanted` rows
@@ -1961,10 +2098,18 @@ impl Stage {
             return Ok(());
         };
         open.weigh();
-        if verdict == Verdict::Failed
-            && let Some(hub) = &self.hub
-        {
-            hub.void(e.relay, e.session);
+        if let Some(hub) = &self.hub {
+            if verdict == Verdict::Failed {
+                hub.void(e.relay, e.session);
+            }
+            // An id that the relay names and does not serve has not come back. No entry is made here: a session that asked
+            // nothing has no final row to take it.
+            if let Some(p) = hub.state().proved.get_mut(&e.session) {
+                p.back.retain(|(_, id)| !ended.unserved.contains(id));
+            }
+            if let Some(audited) = ended.audited {
+                hub.state().audited.insert(e.session, audited);
+            }
         }
         let arrived: Vec<EventId> = ended.arrived.iter().map(KnownId::id).collect();
         let void = self.voided(&arrived);
@@ -2491,9 +2636,15 @@ impl Stage {
             let open = self.sessions.remove(&row.id);
             // One that no actor opened is of the runner.
             let stream = open.as_ref().map_or(Stream::History, |o| o.stream);
-            // The samples go first: the chain holds them for the final row, so both are in one epoch.
-            for sample in open.map(|o| o.samples).unwrap_or_default() {
-                self.send(Item::Sample(sample)).await?;
+            // The samples and what the session proves of the ids that its relay gave before go first: the chain holds them
+            // for the final row, so all are in one epoch.
+            if let Some(open) = open {
+                for sample in open.samples {
+                    self.send(Item::Sample(sample)).await?;
+                }
+                for item in open.proved.map(|p| p.rows(&row)).unwrap_or_default() {
+                    self.send(item).await?;
+                }
             }
             self.send(Item::Session(row, stream, pos)).await?;
         }
@@ -2602,16 +2753,29 @@ impl Stage {
     /// id and its body came, so the id is served all the same (docs/spec/collect.md#nip77, "Unserved ids").
     async fn send(&self, item: Item) -> Result<(), Closed> {
         let sighting = match &item {
-            Item::Copy(a, ..) | Item::Raised(a, ..) => Some((a.relay(), a.event().id)),
-            Item::Announced { id, relay, .. } => Some((*relay, id.id())),
+            Item::Copy(a, ..) | Item::Raised(a, ..) => {
+                let e = a.event();
+                Some((a.relay(), e.id, e.created_at, e.kind, a.recv_ms()))
+            }
+            Item::Announced {
+                id, relay, recv_ms, ..
+            } => Some((*relay, id.id(), id.created_at(), id.kind(), *recv_ms)),
             _ => None,
         };
-        let linked = matches!(item, Item::Announced { .. } | Item::Sample(_));
+        let linked = matches!(
+            item,
+            Item::Announced { .. } | Item::Sample(_) | Item::Transition(_) | Item::Retention(_)
+        );
         if self.provenance || !linked {
             self.chains.send(item).map_err(|_| Closed)?;
         }
-        if let (Some((relay, id)), Some(hub)) = (sighting, &self.hub) {
-            hub.state().tallies.sighted(relay, &id);
+        if let (Some((relay, id, at, kind, recv_ms)), Some(hub)) = (sighting, &self.hub) {
+            let mut s = hub.state();
+            s.tallies.sighted(relay, &id, at);
+            if REQUESTS.contains(&kind.0) {
+                let newest = s.requested.entry(relay).or_insert(recv_ms);
+                *newest = recv_ms.max(*newest);
+            }
         }
         Ok(())
     }
@@ -2646,7 +2810,17 @@ impl Stage {
     /// The final row: the actor's counts, less the copies that the stage found outside the filter, which count as
     /// `out_of_filter` beside the actor's own, and with the rejects of its body fetches. The stage counted both in the
     /// metric already.
-    fn final_row(&self, e: SessionEnd) -> Option<SessionRow> {
+    fn final_row(&mut self, e: SessionEnd) -> Option<SessionRow> {
+        // Targets whose request did not go out.
+        let _ = self.hub.as_ref().and_then(|h| h.take_targets(e.session));
+        let proved = self.hub.as_ref().and_then(|h| h.take_proved(e.session));
+        let compared = match (&proved, e.status) {
+            (Some(p), Status::Ok) => p.compared,
+            _ => 0,
+        };
+        if let Some(open) = self.sessions.get_mut(&e.session) {
+            open.proved = proved;
+        }
         let open = self.sessions.get(&e.session);
         let dropped = open.map_or(0, |o| o.out_of_filter);
         let mut rejected: BTreeMap<String, u32> = e.rejected;
@@ -2678,7 +2852,7 @@ impl Stage {
             unserved: e.unserved,
             tls: self.tls(e.relay),
             status: e.status,
-            compared: 0,
+            compared,
             missing_known: missing_known.unwrap_or(0),
         })
     }
@@ -2725,6 +2899,8 @@ struct Asked {
     since: Option<u64>,
     until: Option<u64>,
     kinds: AskedKinds,
+    /// The session is an audit (docs/spec/collect.md#audit).
+    audit: bool,
 }
 
 impl Asked {
@@ -2756,6 +2932,7 @@ impl Asked {
                 asked,
                 skipped: runs("skipped").unwrap_or_default(),
             },
+            audit: f.get("audit").and_then(serde_json::Value::as_bool) == Some(true),
         }
     }
 

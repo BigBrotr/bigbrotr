@@ -1,15 +1,17 @@
-//! The local set of a history session (docs/spec/collect.md#nip77): the ids that a relay gave this installation with no
-//! AUTH, without those that an `ok` session recorded as removed there (docs/spec/collect.md#audit, "Returns"). Whether
-//! an id is removed is the rule of docs/spec/data.md#presence: a removal of it, a `gone` row or a horizon above its
-//! `created_at`, has no `back` after it and is newer than the first time of the id with each method.
+//! The local set of a history session (docs/spec/collect.md#nip77): the ids that a relay gave this installation, to a
+//! session with no key those that it gave with no AUTH, without those that an `ok` session recorded as removed there
+//! (docs/spec/collect.md#audit, "Returns"); and the ones of a session that such a set left out (`lost_ids`). Whether an
+//! id is removed is the rule of docs/spec/data.md#presence: a removal of it, a `gone` row or a horizon above its
+//! `created_at` whose audit asked its kind, has no `back` after it and is newer than the first time of the id with each
+//! method. An anonymous horizon takes no id that only authenticated sessions got.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use bigbrotr_core::{EventId, Kind, RelayId};
+use bigbrotr_core::{Access, EventId, Kind, RelayId};
 use serde::Deserialize;
 
 use crate::client::RowStream;
-use crate::coverage::ANONYMOUS;
+use crate::writer::{AUTHENTICATED, unseen};
 use crate::{Error, Store, ch_error};
 
 /// The ids of the newest part of a range of `created_at`, down to `from`, a whole number of seconds: each once, sorted by
@@ -71,12 +73,13 @@ fn of_kinds(kinds: Option<&[Kind]>) -> String {
 }
 
 /// The ids that `relay` gave this installation (`src = 0`) and still has, as far as the record knows, of the kinds
-/// `kinds`: those of the newest part of `[from, to)` that takes at most `most` rows. ClickHouse drops the rows of the
-/// other relays, so they cost no transfer and no memory here, and it stops where the list ends.
+/// `kinds`, that a session of `access` has to find (`unseen`): those of the newest part of `[from, to)` that takes at
+/// most `most` rows. ClickHouse drops the rows of the other relays, so they cost no transfer and no memory here, and it
+/// stops where the list ends.
 pub async fn relay_ids(
     store: &Store,
     (from, to): (u64, u64),
-    relay: RelayId,
+    (relay, access): (RelayId, Access),
     kinds: Option<&[Kind]>,
     most: usize,
 ) -> Result<NewestIds, Error> {
@@ -84,7 +87,7 @@ pub async fn relay_ids(
     let first = relay_rows(
         store,
         (from, to),
-        relay,
+        (relay, access),
         kinds,
         most.saturating_add(1),
         &removals,
@@ -93,7 +96,8 @@ pub async fn relay_ids(
         Ok(part) => Ok(part),
         Err(second) => {
             let range = (second, second + 1);
-            let rows = relay_rows(store, range, relay, kinds, usize::MAX, &removals);
+            let of = (relay, access);
+            let rows = relay_rows(store, range, of, kinds, usize::MAX, &removals);
             Ok(rows.await?.whole(second))
         }
     }
@@ -103,7 +107,7 @@ pub async fn relay_ids(
 async fn relay_rows(
     store: &Store,
     (from, to): (u64, u64),
-    relay: RelayId,
+    (relay, access): (RelayId, Access),
     kinds: Option<&[Kind]>,
     limit: usize,
     removals: &Removals,
@@ -115,13 +119,15 @@ async fn relay_rows(
             .clickhouse()
             .query(&format!(
                 "SELECT {columns} FROM sightings \
-                 WHERE created_at >= ? AND created_at < ? AND relay = ? AND src = 0 AND {ANONYMOUS}{} \
+                 WHERE created_at >= ? AND created_at < ? AND relay = ? AND src = 0 \
+                   AND NOT has(?, toInt8(method)){} \
                  ORDER BY created_at DESC, id DESC LIMIT ?",
                 of_kinds(kinds)
             ))
             .bind(from)
             .bind(to)
             .bind(relay.0)
+            .bind(unseen(access))
             .bind(limit)
     };
     // Most relays lost nothing in the range: then the read takes no column of the removals.
@@ -132,16 +138,51 @@ async fn relay_rows(
     let (mut got, mut open) = (Rows::default(), Open::default());
     while let Some(s) = rows.next().await.map_err(ch_error(at))? {
         got.count(s.created_at);
-        let id = (s.created_at, EventId(s.id));
-        if open.id != Some(id) {
-            got.ids.extend(open.settle());
-            open.id = Some(id);
-            open.gone = removals.removal(&s);
-        }
-        open.first(s.method, s.first_seen);
+        got.ids.extend(open.take(&s, removals, false));
     }
-    got.ids.extend(open.settle());
+    got.ids.extend(open.settle(removals, false));
     Ok(got)
+}
+
+/// The seconds of one statement of `lost_ids`, under the 262,144 bytes of a statement (`max_query_size`).
+const SECONDS: usize = 10_000;
+
+/// The ids that `relay` lost, by the record, with a `created_at` among `seconds` of `[from, to)`: `relay_ids` leaves them
+/// out, so a session that finds one of them on the relay is the proof of its return. `seconds` is not made for a relay
+/// that lost nothing there.
+pub async fn lost_ids(
+    store: &Store,
+    relay: RelayId,
+    (from, to): (u64, u64),
+    seconds: impl FnOnce() -> BTreeSet<u64>,
+) -> Result<Vec<(u64, EventId)>, Error> {
+    let removals = Removals::of(store, (from, to), relay).await?;
+    if removals.lost_none() {
+        return Ok(Vec::new());
+    }
+    let marked: HashSet<u64> = removals.marks.values().map(|m| m.created_at).collect();
+    let seconds: Vec<u64> = (seconds().into_iter())
+        .filter(|at| marked.contains(at) || removals.horizons.iter().any(|h| h.holds(*at)))
+        .collect();
+    let at = "read the ids that a relay lost";
+    let mut lost = Vec::new();
+    for seconds in seconds.chunks(SECONDS) {
+        let mut rows = store
+            .clickhouse()
+            .query(
+                "SELECT created_at, id, kind, method, first_seen FROM sightings \
+                 WHERE created_at IN ? AND relay = ? AND src = 0 ORDER BY created_at, id",
+            )
+            .bind(seconds)
+            .bind(relay.0)
+            .fetch::<Sighting>();
+        let mut open = Open::default();
+        while let Some(s) = rows.next().await.map_err(ch_error(at))? {
+            lost.extend(open.take(&s, &removals, true));
+        }
+        lost.extend(open.settle(&removals, true));
+    }
+    Ok(lost)
 }
 
 /// The ids of `events` of the kinds `kinds`, of the newest part of `[from, to)` that takes at most `most` rows: the local
@@ -201,28 +242,38 @@ struct Sighting {
 /// The id whose rows come, one after the other.
 #[derive(Default)]
 struct Open {
-    id: Option<(u64, EventId)>,
-    /// The time of its removal.
-    gone: Option<i64>,
+    id: Option<((u64, EventId), Kind)>,
     /// Its first time with each method: rows of one method that are not merged yet have more than one.
     firsts: Vec<(i8, i64)>,
 }
 
 impl Open {
-    fn first(&mut self, method: i8, seen: i64) {
-        match self.firsts.iter_mut().find(|(m, _)| *m == method) {
-            Some((_, first)) => *first = seen.min(*first),
-            None => self.firsts.push((method, seen)),
+    /// The row `s` comes: `settle` of the id before it, when `s` is the first row of another one.
+    fn take(&mut self, s: &Sighting, removals: &Removals, lost: bool) -> Option<(u64, EventId)> {
+        let id = (s.created_at, EventId(s.id));
+        let before = if self.id.is_some_and(|(open, _)| open == id) {
+            None
+        } else {
+            let before = self.settle(removals, lost);
+            self.id = Some((id, Kind(s.kind)));
+            before
+        };
+        match self.firsts.iter_mut().find(|(m, _)| *m == s.method) {
+            Some((_, first)) => *first = s.first_seen.min(*first),
+            None => self.firsts.push((s.method, s.first_seen)),
         }
+        before
     }
 
-    /// Every row of the id came: the id, when the relay has it. A removal that is not newer than the first time of some
-    /// method is older than what the relay gave then.
-    fn settle(&mut self) -> Option<(u64, EventId)> {
+    /// Every row of the id came: the id, when the relay has it, or, with `lost`, when it lost it. A removal that is not
+    /// newer than the first time of some method is older than what the relay gave then.
+    fn settle(&mut self, removals: &Removals, lost: bool) -> Option<(u64, EventId)> {
+        let (id, kind) = self.id.take()?;
+        let anonymous = self.firsts.iter().any(|(m, _)| !AUTHENTICATED.contains(m));
+        let gone = removals.removal(id, kind, anonymous);
         let newest = self.firsts.drain(..).map(|(_, first)| first).max();
-        let gone = self.gone.take();
         let removed = gone.is_some_and(|at| newest.is_some_and(|seen| at > seen));
-        self.id.take().filter(|_| !removed)
+        (removed == lost).then_some(id)
     }
 }
 
@@ -230,19 +281,30 @@ impl Open {
 struct Removals {
     /// The horizons that meet the range, each cut to it, so all those that cover the whole range are one.
     horizons: Vec<Horizon>,
-    /// The last `gone` and the last `back` of each id that has one, in milliseconds; 0 for none.
-    marks: HashMap<[u8; 32], (i64, i64)>,
+    marks: HashMap<[u8; 32], Mark>,
 }
 
 #[derive(clickhouse::Row, Deserialize)]
 struct Horizon {
     lo: u64,
     hi: u64,
+    /// The access of its audit is `auth`.
+    auth: bool,
+    /// The kinds that its audit did not ask, as runs.
+    skipped: Vec<(u16, u16)>,
     last: i64,
 }
 
+impl Horizon {
+    fn holds(&self, created_at: u64) -> bool {
+        self.lo <= created_at && created_at < self.hi
+    }
+}
+
+/// The last `gone` and the last `back` of an id that has one, in milliseconds; 0 for none.
 #[derive(clickhouse::Row, Deserialize)]
 struct Mark {
+    created_at: u64,
     id: [u8; 32],
     gone: i64,
     back: i64,
@@ -254,8 +316,9 @@ impl Removals {
         let ch = store.clickhouse();
         let horizons = ch
             .query(
-                "SELECT greatest(t_from, ?) AS lo, least(t_min, ?) AS hi, max(at) AS last FROM retention \
-                 WHERE relay = ? AND t_from < ? AND t_min > ? GROUP BY lo, hi",
+                "SELECT greatest(t_from, ?) AS lo, least(t_min, ?) AS hi, access = 'auth' AS auth, skipped, \
+                   max(at) AS last FROM retention \
+                 WHERE relay = ? AND t_from < ? AND t_min > ? GROUP BY lo, hi, auth, skipped",
             )
             .bind(from)
             .bind(to)
@@ -265,8 +328,8 @@ impl Removals {
             .fetch_all::<Horizon>();
         let marks = ch
             .query(
-                "SELECT id, maxIf(at, state = 'gone') AS gone, maxIf(at, state = 'back') AS back FROM transitions \
-                 WHERE created_at >= ? AND created_at < ? AND relay = ? GROUP BY id",
+                "SELECT created_at, id, maxIf(at, state = 'gone') AS gone, maxIf(at, state = 'back') AS back \
+                 FROM transitions WHERE created_at >= ? AND created_at < ? AND relay = ? GROUP BY created_at, id",
             )
             .bind(from)
             .bind(to)
@@ -276,10 +339,7 @@ impl Removals {
         let marks = marks.map_err(ch_error("read the transitions of the relay"))?;
         Ok(Removals {
             horizons: horizons.map_err(ch_error("read the horizons of the relay"))?,
-            marks: marks
-                .into_iter()
-                .map(|m| (m.id, (m.gone, m.back)))
-                .collect(),
+            marks: marks.into_iter().map(|m| (m.id, m)).collect(),
         })
     }
 
@@ -288,21 +348,27 @@ impl Removals {
         self.horizons.is_empty() && self.marks.is_empty()
     }
 
-    /// The time of the last removal of the id of `s` with no `back` after it. None for a kind of the restricted set: no
-    /// session proves its absence, so no horizon counts for it (docs/spec/collect.md#restricted, rule 3).
-    fn removal(&self, s: &Sighting) -> Option<i64> {
-        if Kind(s.kind).is_restricted() {
+    /// The time of the last removal of an id of `kind` with no `back` after it; `anonymous`: some anonymous session got the
+    /// id. None for a kind of the restricted set: no session proves its absence, so no horizon counts for it
+    /// (docs/spec/collect.md#restricted, rule 3).
+    fn removal(
+        &self,
+        (created_at, id): (u64, EventId),
+        kind: Kind,
+        anonymous: bool,
+    ) -> Option<i64> {
+        if kind.is_restricted() {
             return None;
         }
-        let (gone, back) = self.marks.get(&s.id).copied().unwrap_or_default();
-        let horizon = self
-            .horizons
-            .iter()
-            .filter(|h| h.lo <= s.created_at && s.created_at < h.hi)
-            .map(|h| h.last)
-            .max()
-            .unwrap_or_default();
-        let at = gone.max(horizon);
+        let mark = self.marks.get(&id.0);
+        let (gone, back) = mark.map_or((0, 0), |m| (m.gone, m.back));
+        let asked = |h: &&Horizon| {
+            let mut skipped = h.skipped.iter();
+            !skipped.any(|&(first, last)| (first..=last).contains(&kind.0))
+        };
+        let above = self.horizons.iter().filter(|h| h.holds(created_at));
+        let proving = above.filter(|h| h.auth || anonymous).filter(asked);
+        let at = gone.max(proving.map(|h| h.last).max().unwrap_or(0));
         (at > 0 && at >= back).then_some(at)
     }
 }
