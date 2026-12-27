@@ -5,6 +5,11 @@
     "by": "kind",
     "period": "day"
   },
+  "range": {
+    "since": "2026-11-28",
+    "until": "2026-11-30",
+    "wider": null
+  },
   "items": [
     {
       "start": "2026-11-28",

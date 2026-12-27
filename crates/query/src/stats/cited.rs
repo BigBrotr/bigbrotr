@@ -5,14 +5,14 @@ use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
     AuthorRankRun, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Denominator,
-    EventItem, Missing, MissingWord, Only, Question, Reference,
+    EventItem, Missing, MissingWord, Only, Period, Question, Reference,
 };
 use bigbrotr_core::{EventId, Kind, Level};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use clickhouse::Row;
 use serde::Deserialize;
 
-use super::ask::{Filter, Paging, Range};
+use super::ask::{Filter, Paging};
 use super::frame::{Frame, Origin, Reads, Start, Tables};
 use crate::cost::costed;
 use crate::cursor::hex32;
@@ -68,7 +68,7 @@ pub async fn cited(
     // an item holds its event and the marks of now, and a prune takes them away: no later reader gets this answer
     costed(q, budget, async {
     let word = ask.reference.word();
-    let mut filter = Filter::default();
+    let mut filter = Filter::new(Period::Month);
     filter.arg("reference", word);
     filter.word(format!("reference {word}"));
     if let Some(only) = ask.only {
@@ -78,8 +78,7 @@ pub async fn cited(
 
     let r = Reads::new(q, budget);
     let start = Start::Page(ask.as_of, page);
-    let asked = (filter, &Range::default());
-    let frame: Frame<1> = Frame::open(r, Question::Cited, asked, &TABLES, start).await?;
+    let frame: Frame<1> = Frame::open(r, Question::Cited, filter, &TABLES, start).await?;
     // The key of an item is its place on the day.
     let [before] = frame.key.unwrap_or_default();
     let of_day = format!("FROM bigbrotr.cited_day FINAL WHERE ins = {} AND ref = '{word}'", frame.day);

@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::overlap::{Form, NotStored};
 use super::relay_reach::RelayReach;
 use super::{NoParams, RelayMeaning};
-use crate::doc::{Citation, Complete, DayEvents, KeptMonth, Missing, Removals, SeenOnNoOther};
+use crate::doc::{
+    AnswerRange, Citation, Complete, DayEvents, KeptMonth, Missing, Removals, SeenOnNoOther,
+};
 
 use crate::doc::page::costed;
 use crate::doc::{Cost, StatsLinks};
@@ -22,6 +24,7 @@ pub struct StatsRelayDoc {
     pub meaning: RelayMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
+    pub range: AnswerRange,
     pub relay: String,
     /// The month, `YYYY-MM`, of the oldest event that the entity table `relay_span` has of the relay; after a rebuild
     /// with removed months the table covers only the months still in the record. The other parts follow the filter. Null

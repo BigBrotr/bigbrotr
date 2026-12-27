@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{AnalyticsError, Items, PageItem, SpotChecksMeaning, same_share, share};
 use crate::doc::page::costed;
-use crate::doc::{Citation, Complete, Missing, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, Missing, StatsPage};
 
 format_word!(SpotChecksFormat, "bigbrotr.stats.spot_checks/1");
 costed!(SpotChecksDoc: 0.page.cost);
@@ -21,6 +21,7 @@ pub struct SpotChecksDocFields {
     pub format: SpotChecksFormat,
     pub meaning: SpotChecksMeaning,
     pub params: SpotChecksParams,
+    pub range: AnswerRange,
     /// Ordered by the parameter `sort`: `not_served_share` (the default) or `served_share`, highest first, a `null`
     /// rate last, then `relay` and `month`; or `relay`, then `month`. Null with its word in `missing` when none is known.
     pub items: Option<Items<SpotChecks>>,

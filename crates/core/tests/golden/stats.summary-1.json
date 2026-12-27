@@ -7,10 +7,13 @@
       "events_month",
       "one_relay_share"
     ],
-    "since": null,
-    "until": null,
     "revised_share": 0.01,
     "coverage_fell_share": 0.05
+  },
+  "range": {
+    "since": "2026-01",
+    "until": "2026-12",
+    "wider": "bigbrotr stats summary --name events_total,events_month,one_relay_share --since all --as-of 2026-12-09"
   },
   "changes": [
     {

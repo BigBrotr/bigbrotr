@@ -412,6 +412,7 @@ fn rank_has_its_own_repair() {
     let no_run = ReadError::RankUnavailable {
         last: None,
         over: None,
+        first: None,
     };
     for problem in [none.problem(), no_run.problem()] {
         assert!(!problem.fix.is_empty());

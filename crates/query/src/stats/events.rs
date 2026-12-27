@@ -51,7 +51,7 @@ pub async fn events(
         ask.range.check()?;
         let groups = Groups::read(&ask.groups)?;
         let period = ask.period.unwrap_or(Period::Day);
-        let mut filter = Filter::default();
+        let mut filter = Filter::new(period);
         let start = match period {
             Period::Day => {
                 filter.arg("period", "day");
@@ -75,9 +75,8 @@ pub async fn events(
 
         let r = Reads::new(q, budget);
         let start_of = Start::Page(ask.as_of, page);
-        let asked = (filter, &ask.range);
-        let frame: Frame<2> = Frame::open(r, Question::Events, asked, &TABLES, start_of).await?;
-        let days = ask.range.days(frame.day);
+        let frame: Frame<2> = Frame::open(r, Question::Events, filter, &TABLES, start_of).await?;
+        let days = frame.days;
         let which = Which::Page(frame.key, frame.limit + 1);
         let of = (&*groups.of_kind(), &*groups.condition());
         let read = |which| per_group(r, (start, days), of, frame.day, (which, ask.sort));
@@ -161,6 +160,7 @@ pub async fn events(
                 period,
                 compare: ask.compare,
             },
+            range: frame.range(),
             items: frame.known(q, items.collect(), ("items", &groups.asked()), &mut missing),
             coverage: coverage.months,
             missing,
@@ -268,7 +268,7 @@ async fn on_disk(
 /// Refuses an order by the number of events over more than one period: the largest of each would stand between those of
 /// the others.
 pub(super) fn one_period(range: &Range, period: Period) -> Result<(), ReadError> {
-    let is_one = range.since.is_some() && range.until.is_some() && {
+    let is_one = range.since.is_named() && range.until.is_some() && {
         let (first, last) = range.days(0);
         let (from, to) = range.months(0);
         if period == Period::Month {
@@ -404,10 +404,10 @@ pub(crate) async fn whole_days(
         origin: Origin::Record,
     };
     let r = Reads::new(q, budget);
-    let asked = (Filter::default(), &Range::default());
+    let asked = Filter::new(Period::Day);
     let frame = Frame::<2>::open(r, Question::Events, asked, &TABLES, Start::Object(None)).await;
     let frame = match frame {
-        Err(ReadError::NoStatistics { .. }) => return Ok(None),
+        Err(ReadError::NoStatistics(_)) => return Ok(None),
         frame => frame?,
     };
     let to = whole.to.map(|to| format!(" AND day <= toDate({to})"));

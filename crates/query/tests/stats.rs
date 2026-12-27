@@ -24,9 +24,10 @@ use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
-    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Sort, SpotChecksAsk, SummaryAsk, When,
+    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, Sort, SpotChecksAsk, SummaryAsk,
+    When,
 };
-use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
+use bigbrotr_query::{Budget, By as CoverageBy, Collect, CoverageFilter, Query, ReadError, Relays};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::pg::rows::marked_day::Locator;
@@ -571,6 +572,10 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
         .map(|pair| (pair[0].as_str(), pair[1].as_str()))
         .collect();
 
+    let is_all = flags.get("--since") == Some(&"all");
+    if is_all {
+        flags.remove("--since");
+    }
     let mut ends = [None, None];
     for (end, flag) in ends.iter_mut().zip(["--since", "--until"]) {
         if let Some(text) = flags.remove(flag) {
@@ -582,6 +587,11 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
         }
     }
     let [since, until] = ends;
+    let since = match since {
+        Some(since) => Since::At(since),
+        None if is_all => Since::All,
+        None => Since::Recent,
+    };
     let range = match flags.remove("--month") {
         Some(month) => Range::month(month.replace('-', "").parse().unwrap()),
         None => Range { since, until },
@@ -807,7 +817,7 @@ async fn whole(db: &TempDb, q: &Query, command: &str) -> Value {
 }
 
 /// A command of each question, and of its filters.
-const COMMANDS: [&str; 45] = [
+const COMMANDS: [&str; 46] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11",
     "events --period day",
@@ -835,6 +845,7 @@ const COMMANDS: [&str; 45] = [
     "overlap --month 2026-11",
     "overlap --relay wss://old.example.com --group-containment 0.5 --group-min-shared 30",
     "overlap --month 2026-11 --relay-a wss://a.example.com --relay-b wss://b.example.com",
+    "overlap --relay-a wss://a.example.com --relay-b wss://b.example.com",
     "overlap --since 2026-10 --relay wss://outside.example.com",
     "relay wss://b.example.com --since 2026-10 --until 2026-11",
     "relay wss://old.example.com",
@@ -919,7 +930,11 @@ async fn cites(commands: &[&str]) {
         assert!(answer["params"].is_object());
         assert_eq!(answer.get("as_of_ms"), None);
         let again = repeat(&db, &q, cite, WHOLE).await.unwrap();
-        assert_eq!(again, answer, "{command}");
+        assert_eq!(
+            narrow(&again, &answer),
+            narrow(&answer, &answer),
+            "{command}"
+        );
         let kept = is_kept(command);
         assert_eq!(cite.ends_with(" --as-of 2026-12-09"), kept, "{cite}");
         answers.push((command, kept, answer));
@@ -951,8 +966,19 @@ async fn cites(commands: &[&str]) {
                 doc.as_object_mut().unwrap().remove("cite");
             }
         }
-        assert_eq!(again, first, "{command}");
+        assert_eq!(narrow(&again, &first), narrow(&first, &first), "{command}");
     }
+}
+
+/// `doc`, which is `answer` or repeats it. The line to cite names the start of the periods where the request named none:
+/// what it gives has no wider answer, and its link that start.
+fn narrow(doc: &Value, answer: &Value) -> Value {
+    let mut doc = doc.clone();
+    if answer["range"]["wider"].is_string() {
+        doc["range"]["wider"] = Value::Null;
+        doc["links"]["self"] = Value::Null;
+    }
+    doc
 }
 
 /// The insert day 2026-12-10 closes, with more events of the days before it.
@@ -1045,7 +1071,7 @@ async fn walk(db: &TempDb, q: &Query, command: &str, limit: u16) -> Vec<Value> {
 #[tokio::test]
 async fn pages_have_one_cut() {
     let refusals = one_cut(&[
-        "events --period day --until 2030-01-31",
+        "events --period day --since 2026-10 --until 2030-01-31",
         "events --period month --kinds 1,5",
         "replication",
         "replication --count-by content_groups",
@@ -1235,8 +1261,9 @@ async fn months_not_recorded() {
         october.retain(|item| item["month"] == "2026-10");
         assert_eq!(october.len(), 1, "{command}");
         assert_eq!(doc["items"], json!(october), "{command}");
-        if doc.get("not_stored").is_some() {
-            assert_eq!(doc["not_stored"], json!([]), "{command}");
+        // of the last 12 months those before the first run have no pair, and no lost one is among them
+        for month in doc["not_stored"].as_array().into_iter().flatten() {
+            assert!(month["month"].as_str() < Some("2026-10"), "{command}");
         }
         for month in ["2026-11", "2026-12"] {
             let doc = whole(&db, &q, &format!("{command} --month {month}")).await;
@@ -1245,7 +1272,7 @@ async fn months_not_recorded() {
             assert_eq!(doc["not_recorded"], json!([month]));
         }
     }
-    let relay = whole(&db, &q, "relay wss://b.example.com").await;
+    let relay = whole(&db, &q, "relay wss://b.example.com --since all").await;
     assert_eq!(relay["not_recorded"], lost);
     assert_eq!(relay["days"], json!([{"day": "2026-10-01", "events": 2}]));
     for part in ["kinds", "seen_on_no_other", "overlap"] {
@@ -1255,7 +1282,7 @@ async fn months_not_recorded() {
             "{part}"
         );
     }
-    let events = whole(&db, &q, "events").await;
+    let events = whole(&db, &q, "events --since all").await;
     assert_eq!(events.get("not_recorded"), None);
     assert_eq!(events["items"].as_array().unwrap().len(), 8);
 
@@ -1278,10 +1305,11 @@ async fn months_not_recorded() {
     let old = ["18000, 1, 20793, 1", "18040, 1, 20793, 1"];
     insert(&db, "kind_day", "day, kind, ins, n", &old).await;
     insert(&db, "seen_day", "ins, month, events", &["20793, 0, 2"]).await;
-    assert_eq!(whole(&db, &q, "replication").await["not_recorded"], lost);
+    let of_all = "replication --since all";
+    assert_eq!(whole(&db, &q, of_all).await["not_recorded"], lost);
     insert(&db, "seen_day", "ins, month, events", &["20796, 0, 1"]).await;
     let pooled = json!(["2019-04", "2019-05", "2026-11", "2026-12"]);
-    assert_eq!(whole(&db, &q, "replication").await["not_recorded"], pooled);
+    assert_eq!(whole(&db, &q, of_all).await["not_recorded"], pooled);
 
     done(&db, "seen_day", 0, "rebuilding").await;
     for command in ["replication", "overlap", "relay wss://b.example.com"] {
@@ -1291,8 +1319,48 @@ async fn months_not_recorded() {
     whole(&db, &q, "events").await;
 }
 
+// recent_by_default. Property: on a record of three years an answer with no start has the last 30 days, or the last 12
+// months, in the order of time; it names them, and the command that it gives for all of them gives every period. Source of
+// truth: docs/spec/api.md#res-stats, "Which periods an answer holds"; the periods by the calendar.
+#[tokio::test]
+async fn recent_by_default() {
+    let db = world().await;
+    let q = query(&db).await;
+    run(&db, "TRUNCATE TABLE kind_day").await;
+    // one event of kind 1 on each day of the three years up to the cut, 2026-12-09
+    let days = "INSERT INTO kind_day (day, kind, ins, n, bytes) \
+                SELECT toDate('2026-12-09') - number, 1, toUInt16(toDate('2026-12-09')), 1, 10 FROM numbers(1096)";
+    run(&db, days).await;
+    let starts = |doc: &Value| -> Vec<String> {
+        let items = doc["items"].as_array().unwrap().iter();
+        let start = |i: &Value| i["start"].as_str().unwrap().to_owned();
+        items.map(start).collect()
+    };
+    for (command, count, ends, every) in [
+        ("events", 30, ["2026-11-10", "2026-12-09"], 1_096),
+        ("events --period month", 12, ["2026-01", "2026-12"], 37),
+    ] {
+        let doc = whole(&db, &q, command).await;
+        let of = starts(&doc);
+        assert_eq!(of.len(), count, "{command}");
+        assert!(of.is_sorted() && of[0].starts_with(ends[0]), "{of:?}");
+        assert_eq!(doc["range"]["since"], ends[0]);
+        assert_eq!(doc["range"]["until"], ends[1]);
+        let wider = doc["range"]["wider"].as_str().unwrap();
+        let wider = wider.strip_prefix("bigbrotr stats ").unwrap();
+        let mut all = Vec::new();
+        for page in walk(&db, &q, wider, 500).await {
+            let range = json!({"since": null, "until": ends[1], "wider": null});
+            assert_eq!(page["range"], range);
+            all.extend(starts(&page));
+        }
+        assert_eq!(all.len(), every, "{command}");
+        assert!(all.ends_with(&of), "{command}");
+    }
+}
+
 // Property: a page of `overlap` ends after 12 months, as it computes the content groups of each, and `next` goes on: the
-// walk of the default range has every month once, for two relays, for one and for all. Source of truth: 14 months with
+// walk of every period has every month once, for two relays, for one and for all. Source of truth: 14 months with
 // the same three rows, beside those of `world`.
 #[tokio::test]
 async fn overlap_page_holds_a_year() {
@@ -1307,11 +1375,11 @@ async fn overlap_page_holds_a_year() {
     insert(&db, "overlap", "month, r1, r2, n, as_of", &rows).await;
     for (command, items) in [
         (
-            "overlap --relay-a wss://a.example.com --relay-b wss://b.example.com",
+            "overlap --since all --relay-a wss://a.example.com --relay-b wss://b.example.com",
             16,
         ),
-        ("overlap --relay wss://a.example.com", 16),
-        ("overlap", 17),
+        ("overlap --since all --relay wss://a.example.com", 16),
+        ("overlap --since all", 17),
     ] {
         let pages = walk(&db, &q, command, 500).await;
         assert_eq!(pages.len(), 2, "{command}");
@@ -1347,7 +1415,7 @@ async fn sums_by_hand() {
     let db = world().await;
     let q = query(&db).await;
     let of = ["start", "kind", "events", "received_bytes"];
-    let doc = whole(&db, &q, "events").await;
+    let doc = whole(&db, &q, "events --since all").await;
     assert_eq!(doc["params"], json!({"by": "kind", "period": "day"}));
     let days = json!([
         ["2026-10-01", 1, 2, 20],
@@ -1378,7 +1446,7 @@ async fn sums_by_hand() {
     let doc = whole(
         &db,
         &q,
-        "events --period month --as-of 2026-12-07 --until 2030-01",
+        "events --period month --as-of 2026-12-07 --since all --until 2030-01",
     )
     .await;
     let months = json!([
@@ -1409,6 +1477,9 @@ async fn sums_by_hand() {
     );
 
     let doc = whole(&db, &q, "relay wss://old.example.com").await;
+    let days = json!([["2026-11-28", 15], ["2026-12-03", 8]]);
+    assert_eq!(rows(&doc["days"], &["day", "events"]), days, "the last 30");
+    let doc = whole(&db, &q, "relay wss://old.example.com --since all").await;
     assert_eq!(
         (&doc["relay"], &doc["since"]),
         (&json!(B), &json!("2023-11"))
@@ -2319,7 +2390,12 @@ async fn pairs_and_groups() {
         assert_eq!(groups(&doc), json!([joined]), "{thresholds}");
     }
 
-    let doc = whole(&db, &q, &format!("overlap --relay-a {B} --relay-b {A}")).await;
+    let doc = whole(
+        &db,
+        &q,
+        &format!("overlap --since all --relay-a {B} --relay-b {A}"),
+    )
+    .await;
     let turned = json!([
         ["2026-10", B, A, 5, 0.5, 0.5, 1.0, "table"],
         ["2026-11", B, A, 60, 0.5, 0.6, 0.75, "table"]
@@ -2339,7 +2415,7 @@ async fn pairs_and_groups() {
     let doc = whole(
         &db,
         &q,
-        &format!("overlap --relay-a {A} --relay-b {OUTSIDE}"),
+        &format!("overlap --since all --relay-a {A} --relay-b {OUTSIDE}"),
     )
     .await;
     assert_eq!((&doc["items"], &doc["missing"]), (&json!([]), &json!({})));
@@ -2354,7 +2430,7 @@ async fn pairs_and_groups() {
         "2, 202608, 1, 4, 20793",
     ];
     insert(&db, "overlap", "r1, month, r2, n, as_of", &august).await;
-    let command = format!("overlap --relay-a {A} --relay-b {B}");
+    let command = format!("overlap --since all --relay-a {A} --relay-b {B}");
     let all = whole(&db, &q, &command).await;
     assert_eq!(
         items(&all, &["month"]),
@@ -3121,6 +3197,54 @@ async fn empty_says_why() {
     empty(&q, "replication --kinds 4 --as-of 2026-12-08", None).await;
 }
 
+// the_first_day. Property: a record that began today has its first numbers at 00:30 UTC of the next day; the index, each
+// question and the coverage say so, with the command that answers now; a core that keeps its answers says at each
+// question when that is now. Source of truth: docs/spec/api.md#first-count and #kept; the midnights by hand.
+#[tokio::test]
+async fn the_first_day() {
+    let db = world().await;
+    run(&db, "TRUNCATE TABLE derived_state").await;
+    let q = query(&db).await.keeping(Duration::ZERO);
+    run(&db, "TRUNCATE TABLE imports").await;
+    // the second record tells what the first answer would, had it been kept
+    for (at, ends) in [
+        ("now64(3)", None),
+        (
+            "toDateTime64('2099-02-28 13:00:00', 3)",
+            Some(4_076_008_200_000),
+        ),
+    ] {
+        run(&db, "TRUNCATE TABLE config_log").await;
+        insert(
+            &db,
+            "config_log",
+            "at, config_hash, provenance, levels",
+            &[&format!("{at}, unhex(repeat('ab', 32)), 'all', '{{}}'")],
+        )
+        .await;
+        let began = "SELECT toUnixTimestamp64Milli(max(at)) FROM config_log";
+        let began: i64 = db.clickhouse().query(began).fetch_one().await.unwrap();
+        let counted = (began.div_euclid(86_400_000) + 1) * 86_400_000 + 1_800_000;
+        assert_eq!(ends.unwrap_or(counted), counted);
+        let index = doc_of(stats::index(&q, ANSWER).await);
+        let every = CoverageFilter::default();
+        let coverage = q.coverage(CoverageBy::Month, &every, 10, None, ANSWER);
+        let coverage = doc_of(coverage.await);
+        let problem = refused(ask(&db, &q, "overlap", WHOLE).await).1;
+        for doc in [&index, &coverage, &problem] {
+            let first = &doc["first_count"];
+            assert_eq!(first["at_ms"], json!(counted), "{first}");
+            assert!(first["in_s"].as_i64().unwrap() > 0, "{first}");
+            if ends.is_none() {
+                let wait = first["in_s"].as_i64().unwrap();
+                assert!(wait <= (counted - began) / 1_000, "{first}");
+            }
+            assert_eq!(first["meanwhile"], "bigbrotr query '{}' --count --by kind");
+        }
+        assert_eq!(problem["retry_after_s"], problem["first_count"]["in_s"]);
+    }
+}
+
 // Property: before the first closed day of the tables that serve it a question has no answer: `statistics-unavailable`,
 // exit 1, never an empty list. With them and no day of the others the answer has its numbers, a null part with its word
 // for each table that has not run, and no denominator. A table that is being rebuilt answers its last good state and
@@ -3149,7 +3273,7 @@ async fn before_the_first_day() {
     assert_eq!(problem, documented);
 
     close(&db, &["kind_day", "active_authors"], D).await;
-    let events = whole(&db, &q, "events").await;
+    let events = whole(&db, &q, "events --since all").await;
     assert_eq!(
         (
             &events["coverage"],
@@ -3217,7 +3341,11 @@ async fn before_the_first_day() {
                     command.starts_with("overlap") || command.starts_with("relay"),
                     "{command}"
                 );
-                undated(&serde_json::to_value(e.problem()).unwrap());
+                let problem = serde_json::to_value(e.problem()).unwrap();
+                undated(&problem);
+                // the other questions answer: a day is counted here
+                assert_eq!(problem["title"], "This statistic is not counted yet");
+                assert!(!problem["detail"].as_str().unwrap().contains("first"));
                 assert_eq!(
                     refused(Err::<(), _>(e)).0,
                     "statistics-unavailable",
@@ -3366,7 +3494,7 @@ async fn hostile_requests() {
         answer["cite"]
             .as_str()
             .unwrap()
-            .contains("events kinds 1, 7 ")
+            .contains("events 2026-11-10..2026-12-09, kinds 1, 7 ")
     );
 
     for command in [
@@ -3457,7 +3585,7 @@ async fn hostile_requests() {
     let again = repeat(&db, &q, answer["cite"].as_str().unwrap(), WHOLE)
         .await
         .unwrap();
-    assert_eq!(again, answer);
+    assert_eq!(narrow(&again, &answer), narrow(&answer, &answer));
 }
 
 // Property: from `prune --import 4` on, the cut of an answer lists the runs that are left, in its field and in `cite`;
