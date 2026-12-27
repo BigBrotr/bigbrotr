@@ -5,6 +5,7 @@
 # Start
 
 - [What it needs and what it costs](requirements.md)
+- [Build it from the source](source.md)
 - [Try it small](try.md)
 - [Install](install.md)
 - [First answers](answers.md)
