@@ -28,6 +28,10 @@ ASOF INNER JOIN (
       AND mi BETWEEN {d1:UInt16} AND {d2:UInt16} AND ll = mi
   ) AS d ON d.pubkey = l.pubkey
   WHERE l.url = '' AND l.ins <= d.day AND l.t_from <= {b:UInt64}
+    AND l.pubkey IN (  -- by the key of the table: the join alone reads every author
+      SELECT pubkey FROM day_pairs
+      WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+        AND mi BETWEEN {d1:UInt16} AND {d2:UInt16} AND ll = mi)
   GROUP BY pubkey, day, t_from
 ) AS l ON l.pubkey = p.pubkey AND l.day = p.mi AND l.t_from <= p.created_at
 WHERE p.created_at < 18446744073709551615  -- the end of the newest list

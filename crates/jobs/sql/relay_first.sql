@@ -35,6 +35,11 @@ FROM (
         AND x BETWEEN {d1:UInt16} AND {d2:UInt16} AND k_before = 0 AND kind NOT IN one_time_kinds AND fl IS NOT NULL
     ) AS d ON d.pubkey = l.pubkey
     WHERE l.url = '' AND l.ins <= d.day AND l.t_from <= {b:UInt64}
+      AND l.pubkey IN (  -- as in relay_lag.sql
+        SELECT pubkey FROM day_events
+        WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+          AND x BETWEEN {d1:UInt16} AND {d2:UInt16} AND k_before = 0 AND kind NOT IN one_time_kinds
+          AND fl IS NOT NULL)
     GROUP BY pubkey, day, t_from
   ) AS l ON l.pubkey = e.pubkey AND l.day = e.x AND l.t_from <= e.created_at)
 ARRAY JOIN lr AS relay

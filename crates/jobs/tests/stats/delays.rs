@@ -51,13 +51,13 @@ SELECT kind, toYYYYMM(toDateTime(least(at, 4294967295))) AS month,
        day, count()
 FROM first GROUP BY kind, month, b, l, day ORDER BY ALL";
 
-const LAGS: &str = "SELECT relay, month, b, ins, n FROM relay_lag FINAL ORDER BY ALL";
+pub(crate) const LAGS: &str = "SELECT relay, month, b, ins, n FROM relay_lag FINAL ORDER BY ALL";
 
 /// The definition over the record, where relay 3 is an alias of 1, and 4 a pseudo relay: of each pair that arrived live
 /// on its first insert day, the milliseconds after the first live arrival of the event up to that day, when the
 /// author's last list up to `created_at` among those stored up to that day names an address of the relay with no marker
 /// or `write`.
-const LAGS_DIRECT: &str = "\
+pub(crate) const LAGS_DIRECT: &str = "\
 WITH
 seen AS (SELECT created_at AS at, id, if(relay = 3, 1, relay) AS relay, ins, toUnixTimestamp64Milli(first_seen) AS ms,
                 src = 0 AND method IN ('live', 'live_auth') AS live
@@ -783,6 +783,35 @@ async fn a_list_holds_after_its_month_is_removed() {
     assert_eq!(ends, spans.map(|(from, to)| format!("{from} {to}")));
     rebuilt(&rig, &["write_relay_span", "relay_lag"], D + 1).await;
     assert_eq!(rig.read(LAGS).await, lags);
+}
+
+// Property: a day with one note reads the lists of its author and not those of 15,000 others, whose 90,000 rows are in
+// `write_relay_span`: the statements of the two tables that say what an author declared read under half of these rows
+// each. Source of truth: `system.query_log`, and the one row of each table by hand.
+#[tokio::test]
+async fn a_day_reads_the_lists_of_its_authors() {
+    let rig = rig(&["write_relay_span", "relay_lag", "relay_first"], D).await;
+    rig.ch(&format!(
+        "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known, ins) \
+         SELECT SHA256(toString(number)) AS author, if(r = 0, '', concat('wss://r', toString(r), '.example')), '', {OLD}, \
+                author, {}, 1, {D} - 1 FROM numbers(15000) ARRAY JOIN range(6) AS r",
+        u64::MAX
+    ))
+    .await;
+    let mut rows = Rows::default();
+    list(&mut rows, 1, T - DAY, D, &[(A, "")]);
+    rows.event(1, 1, T, D, &[(1, "live", NOON * 1_000)]);
+    rows.write(&rig).await;
+    rig.run(D).await;
+    assert_eq!(rig.read(LAGS).await, [format!("1 202612 0 {D} 1")]);
+    let first = "SELECT relay, declared, arrived_first, arrived_live FROM relay_first FINAL";
+    assert_eq!(rig.read(first).await, ["1 yes 1 1"]);
+    let read = "SELECT extract(query_id, '^bulk:[^:]+:([a-z_]+)[.]') AS kind, sum(read_rows) FROM system.query_log \
+                WHERE type = 'QueryFinish' AND current_database = ? AND kind IN ('relay_first', 'relay_lag') \
+                GROUP BY kind ORDER BY kind";
+    let read: Vec<(String, u64)> = rig.db.query_log(read, 2).await;
+    assert_eq!(read.len(), 2, "{read:?}");
+    assert!(read.iter().all(|(_, rows)| *rows < 45_000), "{read:?}");
 }
 
 // Property: a day of 60,000 events, whose join of the working tables does not fit one statement, gives both tables the
