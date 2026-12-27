@@ -265,10 +265,18 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
                 {
                     out.line(&said);
                 }
-                if !(out.json() || style.tty || style.quiet || args.page.all)
+                let is_piped = !(out.json() || style.tty || style.quiet);
+                if is_piped
+                    && !args.page.all
                     && let Some(short) = render::query::short(&page, filter.limit)
                 {
                     out.line(&short);
+                }
+                if is_piped
+                    && (!args.page.all || page.page.next.is_none())
+                    && let Some(searched) = render::query::searched(&page)
+                {
+                    out.line(&searched);
                 }
                 Ok(page)
             },

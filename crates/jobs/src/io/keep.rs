@@ -18,6 +18,7 @@ use bigbrotr_store::ops::prune::{self, History, Kept, Month, statistics};
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::{Store, disk};
+use clickhouse::{RowOwned, RowRead};
 
 use crate::Error;
 use crate::stats::run::{self, FROM_EVENTS, Job, Session, pg_failed};
@@ -117,6 +118,91 @@ pub async fn plan(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Plan, Er
     read(job, &Session::open(job).await?, keep, now).await
 }
 
+/// The months that stay at a time, for the bottom of history (`Keep::bottom`).
+#[derive(Clone, Copy, Debug)]
+pub struct Stays {
+    /// `Record::end` and `Record::newest`.
+    end: u32,
+    newest: u32,
+    /// The month after the newest one that a round removed or announced; 0 with none.
+    after: u32,
+}
+
+impl Stays {
+    /// By the calendar alone, for a file with no record beside it: that of a record that grows, with no removal.
+    pub fn by_calendar(now: SystemTime) -> Stays {
+        let end = running(now);
+        let newest = end.saturating_sub(NEWEST - 1);
+        Stays {
+            end,
+            newest,
+            after: 0,
+        }
+    }
+
+    /// By the rows of the record, so a removal that brought the data below a size changes nothing. With `off` the
+    /// removals still count: no removed month comes back.
+    async fn read(
+        store: &Store,
+        keep: &Keep,
+        now: SystemTime,
+    ) -> Result<Stays, bigbrotr_store::Error> {
+        const SQL: &str = "SELECT max(arrayMax(JSONExtract(arg, 'Array(UInt32)'))) FROM prune_log WHERE what = 'keep'";
+        let stays = match keep.limit {
+            Limit::Months(_) => {
+                let Record { end, newest, .. } = Record::read(store, now).await?;
+                Stays {
+                    end,
+                    newest,
+                    after: 0,
+                }
+            }
+            Limit::Off | Limit::Size(_) => Stays::by_calendar(now),
+        };
+        let removed: Vec<u32> = select(store, SQL, &[]).await?;
+        let removed = removed.into_iter().filter(|&m| m > 0).map(number);
+        let announced = if keep.limit == Limit::Off {
+            None
+        } else {
+            let args = job::stored_args(store, JOB).await?;
+            near(announcement_of(args), now).map(|(m, _)| m)
+        };
+        let after = removed.chain(announced).map(|m| m + 1).max().unwrap_or(0);
+        Ok(Stays { after, ..stays })
+    }
+}
+
+impl Keep {
+    /// The first second that history asks with a `since` at the second `since` (docs/spec/collect.md#history-asks): the
+    /// later of that and the start of the first month that stays. The plan of collect, the row of `config_log` that every
+    /// coverage reads, and `config check` take it from here.
+    pub fn bottom(&self, since: u64, stays: Stays) -> u64 {
+        let kept = match self.limit {
+            Limit::Months(n) => first_kept(stays.end, stays.newest, n),
+            Limit::Off | Limit::Size(_) => 0,
+        };
+        match kept.max(stays.after) {
+            0 => since,
+            first => start_s(first.max(EPOCH)).max(since),
+        }
+    }
+}
+
+/// `Keep::bottom` for the record of `store` at `now`.
+pub async fn bottom(
+    store: &Store,
+    since: u64,
+    keep: &Keep,
+    now: SystemTime,
+) -> Result<u64, bigbrotr_store::Error> {
+    Ok(keep.bottom(since, Stays::read(store, keep, now).await?))
+}
+
+/// The first month that a duration of `n` months keeps.
+fn first_kept(end: u32, newest: u32, n: u32) -> u32 {
+    end.saturating_sub(n).min(newest)
+}
+
 /// The round of a day. `now` is the time at which it was due, so the round of the next day finds the 24 h of its
 /// announcement over. It finishes a prune that stopped in the middle, removes the announced month when its time has
 /// come and `keep` still asks for it, and announces the next one, or takes the announcement back. `None`: another
@@ -206,13 +292,13 @@ async fn read(
                 fix: format!("keep = \"{NEWEST} months\" or longer"),
             }));
         }
-        Limit::Months(n) => by_duration(job, &Record::read(job, now).await?, n, now).await?,
-        Limit::Size(size) => by_size(job, &Record::read(job, now).await?, size).await?,
+        Limit::Months(n) => by_duration(job, &Record::read(job.store, now).await?, n, now).await?,
+        Limit::Size(size) => by_size(job, &Record::read(job.store, now).await?, size).await?,
     };
     let Some(&first) = go.first() else {
         return Ok(plan);
     };
-    let announced = announced(session, now).await?;
+    let announced = near(announcement(session).await?, now);
     let next = match announced.filter(|(m, _)| go.contains(m)) {
         Some((m, at_ms)) => Removal {
             month: month(m)?,
@@ -245,8 +331,8 @@ struct Record {
 }
 
 impl Record {
-    async fn read(job: Job<'_>, now: SystemTime) -> Result<Record, Error> {
-        let partitions = disk::partitions(job.store).await?;
+    async fn read(store: &Store, now: SystemTime) -> Result<Record, bigbrotr_store::Error> {
+        let partitions = disk::partitions(store).await?;
         let mut held: Vec<u32> = partitions
             .iter()
             .filter(|p| p.table == "events")
@@ -255,7 +341,7 @@ impl Record {
             .filter(|m| (FIRST..END).contains(m))
             .collect();
         held.sort_unstable();
-        let reached = reached(job, &held).await?;
+        let reached = reached(store, &held).await?;
         let running = running(now);
         let calendar = running.saturating_sub(NEWEST - 1);
         // With no month that the record reached, none goes.
@@ -289,7 +375,7 @@ async fn by_duration(
     n: u32,
     now: SystemTime,
 ) -> Result<(Vec<u32>, Plan), Error> {
-    let first_kept = record.end.saturating_sub(n).min(record.newest);
+    let first_kept = first_kept(record.end, record.newest, n);
     let (old, kept): (Vec<u32>, Vec<u32>) = record.held.iter().partition(|&&m| m < first_kept);
     let mut plan = Plan {
         first_kept: Some(month(first_kept.max(EPOCH))?),
@@ -432,18 +518,18 @@ async fn large(store: &Store, months: &[u32], newest: u64) -> Result<Vec<(u32, u
 
 /// The newest months of the record, newest first, at most 3, by what arrived: a month counts when an event of it came in
 /// that month or later. Anyone can write an event with a date in the future; alone in its month it moves nothing.
-async fn reached(job: Job<'_>, held: &[u32]) -> Result<Vec<u32>, Error> {
+async fn reached(store: &Store, held: &[u32]) -> Result<Vec<u32>, bigbrotr_store::Error> {
     const SQL: &str = "SELECT ins FROM events \
                        WHERE created_at >= {from:UInt64} AND created_at < {to:UInt64} AND ins >= {day:UInt16} LIMIT 1";
     let mut reached = Vec::new();
     for &m in held.iter().rev() {
-        let (from, to) = (month(m)?.start_s(), month(m + 1)?.start_s());
+        let (from, to) = (start_s(m), start_s(m + 1));
         let params = [
             ("from", from.into()),
             ("to", to.into()),
             ("day", (from / 86_400).into()),
         ];
-        let arrived: Vec<u16> = run::read(job, SQL, &params, "keep").await?;
+        let arrived: Vec<u16> = select(store, SQL, &params).await?;
         if !arrived.is_empty() {
             reached.push(m);
         }
@@ -477,6 +563,11 @@ fn number(value: u32) -> u32 {
     (value / 100 * 12 + value % 100).saturating_sub(1)
 }
 
+/// The first second of a month; one after the year 9999 has none that comes.
+fn start_s(number: u32) -> u64 {
+    month(number).map_or(u64::MAX, |m| m.start_s())
+}
+
 fn month(number: u32) -> Result<Month, Error> {
     let (year, month) = (number / 12, number % 12 + 1);
     Month::parse(&format!("{year:04}-{month:02}")).map_err(|_| Error::NoMonth {
@@ -499,19 +590,35 @@ pub async fn announcement(session: &Session) -> Result<Option<KeepNext>, Error> 
     let args = job::queued_args(&session.pg, JOB)
         .await
         .map_err(Error::Store)?;
-    Ok(args.and_then(|args| serde_json::from_value(args).ok()))
+    Ok(announcement_of(args))
+}
+
+fn announcement_of(args: Option<serde_json::Value>) -> Option<KeepNext> {
+    args.and_then(|args| serde_json::from_value(args).ok())
 }
 
 /// The announced month and its time. `None` with no announcement, and with one whose time is not near `now`: more than
 /// 24 h ahead (the clock was set back) or long past (`LATE_MS`).
-async fn announced(session: &Session, now: SystemTime) -> Result<Option<(u32, i64)>, Error> {
-    let args = announcement(session).await?;
+fn near(announced: Option<KeepNext>, now: SystemTime) -> Option<(u32, i64)> {
     let now = unix_ms(now);
     let near = now.saturating_sub(LATE_MS)..=now.saturating_add(DAY_MS);
-    Ok(args.filter(|a| near.contains(&a.at_ms)).and_then(|a| {
-        let month = Month::parse(&a.month).ok()?;
-        Some((number(month.value()), a.at_ms))
-    }))
+    let next = announced.filter(|a| near.contains(&a.at_ms))?;
+    let month = Month::parse(&next.month).ok()?;
+    Some((number(month.value()), next.at_ms))
+}
+
+/// The rows of `sql`, which waits for no go-ahead.
+async fn select<T: RowOwned + RowRead>(
+    store: &Store,
+    sql: &str,
+    params: run::Params<'_>,
+) -> Result<Vec<T>, bigbrotr_store::Error> {
+    let query = run::open(store, sql, params, "keep")?;
+    let rows = query.fetch_all().await;
+    rows.map_err(|source| bigbrotr_store::Error::ClickHouse {
+        at: "read the months of keep".to_owned(),
+        source,
+    })
 }
 
 /// Writes the announcement that `plan` asks for in place of the one before, or takes that one back.

@@ -3548,7 +3548,7 @@ async fn text_index_follows_the_key() {
     };
     let state = |state: &str, progress: u8| {
         let kinds = KindRuns::readable();
-        json!({ "state": state, "progress": progress, "kinds": kinds, "stop": null })
+        json!({ "state": state, "progress": progress, "from": null, "kinds": kinds, "stop": null })
     };
     let _lock = db.store().collect_lock().await.unwrap();
     let mut m = working(&db, no_target()).await;
@@ -3575,6 +3575,16 @@ async fn text_index_follows_the_key() {
     assert!(started.contains(&"text_index"), "{started:?}");
     assert_eq!(shown().await, state("building", 0), "the governor pauses");
     assert_eq!(bytes().await, 0);
+    // A maintain that starts again goes on after the months that the last one had built.
+    let mut half = state("building", 50);
+    half["from"] = json!(JUNE / 1_000);
+    let sql = format!(
+        "UPDATE role_status SET fields = jsonb_set(fields, '{{text_index}}', '{half}') WHERE role = 'maintain'"
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+    with_key(&mut m, Some(KindRuns::readable())).await;
+    let (_, now) = until_idle(&mut m, now).await;
+    assert_eq!(shown().await, half);
     let (_, now) = with_go_ahead(&db, until_idle(&mut m, now + MINUTE_MS)).await;
     assert_eq!(shown().await, state("ready", 100));
     assert!(bytes().await > 0);
@@ -3589,6 +3599,61 @@ async fn text_index_follows_the_key() {
         }
     })
     .await;
+}
+
+// Property: the time of a build in the last status row holds only for an index that the engine still has: after a restore
+// of a backup that was written during a build, and after a switch of the search that wrote no row, the build starts at the
+// newest month again, and the row names no month before it. Source of truth: docs/spec/config.md#search ("On"), the state
+// of the engine after the schema file, and the granules that the index leaves for a word of no event.
+#[tokio::test]
+async fn a_build_of_an_index_that_is_gone_starts_again() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = working(&db, no_target()).await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    let (_, now) = until_idle(&mut m, NOW).await;
+    with_go_ahead(&db, async {
+        events(&db, JANUARY, 20).await;
+        events(&db, u64::try_from(JUNE / 1000).unwrap(), 20).await;
+    })
+    .await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    let kinds = KindRuns::readable();
+    let row = json!({
+        "state": "building", "progress": 50, "from": JUNE / 1_000, "kinds": kinds, "stop": null
+    });
+    let sql = format!(
+        "UPDATE role_status SET fields = jsonb_set(fields, '{{text_index}}', '{row}') WHERE role = 'maintain'"
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+    let settings = Settings {
+        search: Some(kinds.clone()),
+        ..Settings::default()
+    };
+    let store = db.store_as(&name(&db)).await;
+    let url = db.postgres_url();
+    m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), settings);
+    let (_, now) = until_idle(&mut m, now).await;
+    let shown = status(&db).await.fields["text_index"].clone();
+    let begins =
+        json!({ "state": "building", "progress": 0, "from": null, "kinds": kinds, "stop": null });
+    assert_eq!(shown, begins);
+    with_go_ahead(&db, until_idle(&mut m, now + MINUTE_MS)).await;
+    assert_eq!(status(&db).await.fields["text_index"]["state"], "ready");
+    let plan: Vec<String> = db
+        .clickhouse()
+        .query(
+            "EXPLAIN indexes = 1 SELECT id FROM events WHERE hasAllTokens(search_text, ['nobody'])",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    let index = plan.iter().skip_while(|l| l.trim() != "Name: search_text");
+    let granules = index
+        .map(|l| l.trim())
+        .find(|l| l.starts_with("Granules: "));
+    assert_eq!(granules, Some("Granules: 0/2"), "{plan:?}");
 }
 
 // maintain::search_memory_stop. Property: an insert of collect or a merge of `events` that fails on memory while the

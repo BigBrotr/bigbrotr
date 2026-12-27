@@ -402,7 +402,9 @@ impl Drop for Release {
                 eprintln!("{}", String::from_utf8_lossy(&out.stdout));
             }
         }
-        let _ = self.compose(&["--profile", "*", "down", "-v", "--remove-orphans"]);
+        // The data goes with the stack, so nothing waits for a clean stop.
+        let down = ["down", "-v", "--remove-orphans", "--timeout", "0"];
+        let _ = self.compose(&[&["--profile", "*"], &down[..]].concat());
     }
 }
 
