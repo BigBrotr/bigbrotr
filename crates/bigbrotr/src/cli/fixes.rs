@@ -67,7 +67,7 @@ const SERVICES: [&str; 11] = [
 
 /// Literals that start with the name of this program or of Compose and go on as a sentence or a title, with the command
 /// that each names.
-const SENTENCES: [(&str, &str); 15] = [
+const SENTENCES: [(&str, &str); 14] = [
     ("bigbrotr has another version", "bigbrotr"),
     (
         "bigbrotr init {}{DOT}this folder becomes an installation",
