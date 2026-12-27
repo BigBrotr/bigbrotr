@@ -157,11 +157,11 @@ async fn a_day_reads_no_sighting_for_its_lists() {
     rig.write(&next).await;
     rig.run(D + 1).await;
     assert_eq!(versions().await, expected);
-    let read = "SELECT toString(arrayFilter(t -> match(t, '[.](events|sightings)$'), tables)) FROM system.query_log \
+    let read = "SELECT toString(arrayFilter(p -> match(p, '[.](events|sightings)[.]'), partitions)) FROM system.query_log \
                 WHERE type = 'QueryFinish' AND current_database = ? \
                   AND match(query_id, '^bulk:[^:]+:list_versions[.][0-9a-f]{16}$')";
     let read: Vec<String> = rig.db.query_log(read, 4).await;
-    assert!(read.iter().all(|tables| tables == "[]"), "{read:?}");
+    assert!(read.iter().all(|partitions| partitions == "[]"), "{read:?}");
     equals_a_rebuild(&rig, D + 1).await;
     assert_eq!(versions().await, expected);
 }

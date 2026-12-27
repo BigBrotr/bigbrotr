@@ -34,6 +34,16 @@ pub struct Sliced<'a> {
     pub days: (u16, u16),
 }
 
+impl<'a> Sliced<'a> {
+    fn statement(self) -> Statement<'a> {
+        Statement {
+            target: self.target,
+            sql: self.sql,
+            params: self.params,
+        }
+    }
+}
+
 /// The lowest and the highest of the keys of a part: the row of `id_ends.sql` and of `author_ends.sql`.
 #[derive(Row, Deserialize)]
 struct Ends {
@@ -50,14 +60,14 @@ pub async fn sliced(
     fill: Sliced<'_>,
     slice: Slice,
 ) -> Result<(), Error> {
-    let statement = Statement {
-        target: fill.target,
-        sql: fill.sql,
-        params: fill.params,
-    };
-    in_parts(job, session, statement, slice, Slice::bounds, |part| {
-        Box::pin(cut(job, fill, part))
-    })
+    in_parts(
+        job,
+        session,
+        fill.statement(),
+        slice,
+        Slice::bounds,
+        |part| Box::pin(cut(job, fill, part)),
+    )
     .await?;
     Ok(())
 }
@@ -66,28 +76,32 @@ pub async fn sliced(
 /// (docs/spec/statistics.md#tag-blocks, start values).
 const EVENTS_AT_A_TIME: [u32; 3] = [512, 64, 8];
 
-/// Copies the body rows of `slice` into `target`, a working table, in one send. The copy holds no key: a run of events
-/// with long tags fills its memory, whatever the slice. So one that finds too little is sent again with fewer events at
-/// a time, and not for a part of the slice.
+/// Puts the body rows of `slice` in the target of `fill`, as `sliced` does. The copy holds no key: a run of events with
+/// long tags fills its memory, whatever the slice. So one that finds too little is sent again with fewer events at a
+/// time, and only with the fewest for a part of the slice.
 pub(in crate::stats) async fn copied(
     job: Job<'_>,
     session: &Session,
-    target: Target,
-    sql: &str,
-    params: Params<'_>,
+    fill: Sliced<'_>,
     slice: Slice,
 ) -> Result<(), Error> {
-    let statement = Statement {
-        target,
-        sql,
-        params: &[params, &slice.bounds()].concat(),
+    let bounds = |(events, part): (u32, Slice)| {
+        let mut bounds = part.bounds();
+        bounds.push(("block", events.into()));
+        bounds
     };
-    let block = |events: u32| vec![("block", events.into())];
-    let fewer = |events| -> Cut<'_, u32> {
-        let next = EVENTS_AT_A_TIME.into_iter().find(|next| *next < events);
-        Box::pin(async move { Ok(next.into_iter().collect()) })
+    let smaller = |(events, part): (u32, Slice)| -> Cut<'_, (u32, Slice)> {
+        Box::pin(async move {
+            let fewer = EVENTS_AT_A_TIME.into_iter().find(|n| *n < events);
+            if let Some(fewer) = fewer {
+                return Ok(vec![(fewer, part)]);
+            }
+            let parts = cut(job, fill, part).await?;
+            Ok(parts.into_iter().map(|part| (events, part)).collect())
+        })
     };
-    in_parts(job, session, statement, EVENTS_AT_A_TIME[0], block, fewer).await?;
+    let whole = (EVENTS_AT_A_TIME[0], slice);
+    in_parts(job, session, fill.statement(), whole, bounds, smaller).await?;
     Ok(())
 }
 

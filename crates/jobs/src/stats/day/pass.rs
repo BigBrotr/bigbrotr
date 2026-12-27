@@ -104,8 +104,14 @@ pub(in crate::stats) async fn fill(
     let whole = Slice::new(*range.start(), *range.end());
     let copy = |content: bool| [&params[..], &[("content", content.into())]].concat();
     for params in facets.then(|| copy(true)).into_iter().chain([copy(false)]) {
-        let (target, file) = (Target::Working(BODIES), sql::load(BODIES)?);
-        copied(job, session, target, file, &params, whole).await?;
+        let fill = Sliced {
+            target: Target::Working(BODIES),
+            sql: sql::load(BODIES)?,
+            params: &params,
+            tables: &["events"],
+            days,
+        };
+        copied(job, session, fill, whole).await?;
     }
     let tables = if pairs { COUNTED } else { &COUNTED[1..] };
     let counts = count(job, tables, days, range, k).await?;

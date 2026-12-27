@@ -491,10 +491,16 @@ async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pas
     for table in [BODIES, EVENTS] {
         place::renew(job.store, table).await?;
     }
+    let copy = Sliced {
+        target: Target::Working(BODIES),
+        sql: sql::load(BODIES)?,
+        params: &[("d", d.into())],
+        tables: &["events"],
+        days: (0, d),
+    };
     let of_month = seconds(month)?;
     let whole = Slice::new(*of_month.start(), *of_month.end());
-    let (target, file) = (Target::Working(BODIES), sql::load(BODIES)?);
-    copied(job, session, target, file, &[("d", d.into())], whole).await?;
+    copied(job, session, copy, whole).await?;
     let k = (k / ROWS_OF_AN_EVENT).max(1);
     let counts = count(job, SLICED_BY, (0, d), of_month, k).await?;
     let pass = Pass {
