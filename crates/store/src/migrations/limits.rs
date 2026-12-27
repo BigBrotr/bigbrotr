@@ -1,16 +1,15 @@
 //! The limits of the reads (docs/spec/flow.md#reader-limits) and of the jobs (docs/spec/flow.md#jobs-limits): the
 //! memory of one query, the memory of all queries of one reader user, the reader concurrency, the spill of a job and
 //! the CPU shares follow the ClickHouse share of `memory` and the cores. The user step of `migrate` writes them into
-//! the profiles `bb_reader`, `bb_public` and `bb_jobs` and the workloads `reads`, `reads_public` and `jobs` at each
-//! start, after it made the users again (`users::set_users`), so a resize or a restore takes the new values at the next
-//! start.
+//! the profiles `bb_reader`, `bb_public` and `bb_jobs` at each start, after it made the users again
+//! (`users::set_users`), and gives the statements of the workloads `reads`, `reads_public` and `jobs` the threads of
+//! this machine. So a resize or a restore takes the new values at the next start.
 //!
 //! The profiles and the workloads are global on the engine. A start with no share from the binary writes no limit: they
 //! are those of the schema file again. `TempDb` runs no user step, so
 //! the test databases that migrate at once on the shared engine never write other values
 //! (docs/spec/code.md#isolation).
 
-use super::quarter_threads;
 use crate::client::{Client, Places};
 use crate::{Error, ch_error};
 
@@ -65,8 +64,9 @@ pub(super) struct Limits {
     result_bytes: u64,
     /// `max_concurrent_queries_for_user` of `bb_reader`.
     queries: u64,
-    /// `max_concurrent_threads` of the workload `reads`.
-    threads: u64,
+    /// `max_concurrent_threads` of the workload `reads`; the statements of `reads_public` and `jobs` follow it
+    /// (`Target::statement`).
+    pub(super) threads: u64,
     /// `max_memory_usage` of `bb_public`: one anonymous query.
     public_query_bytes: u64,
     /// `max_memory_usage_for_user` of `bb_public`: all anonymous queries at once.
@@ -123,29 +123,12 @@ impl Limits {
         )
     }
 
-    /// The statement of the schema file that makes the workload `reads`, with this CPU share: it replaces the
-    /// workload.
-    fn workload(&self) -> String {
-        format!(
-            "CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = {}",
-            self.threads
-        )
-    }
-
     /// The limits of `bb_public` that follow the share; every other setting stays as the file has just set it.
     fn public_profile(&self) -> String {
         format!(
             "ALTER SETTINGS PROFILE bb_public MODIFY SETTINGS max_memory_usage = {} CONST, \
              max_memory_usage_for_user = {} CONST, max_concurrent_queries_for_user = {}",
             self.public_query_bytes, self.public_bytes, self.public_queries
-        )
-    }
-
-    /// The statement of the schema file that makes the workload `reads_public`, with half of this CPU share.
-    fn public_workload(&self) -> String {
-        format!(
-            "CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS weight = 0.5, max_concurrent_threads = {}",
-            quarter_threads(self.threads)
         )
     }
 
@@ -159,14 +142,6 @@ impl Limits {
             self.job_bytes
         )
     }
-
-    /// The statement of the schema file that makes the workload `jobs`, with a quarter of the cores.
-    fn job_workload(&self) -> String {
-        format!(
-            "CREATE OR REPLACE WORKLOAD jobs IN all SETTINGS priority = 2, max_concurrent_threads = {}",
-            quarter_threads(self.threads)
-        )
-    }
 }
 
 /// The most statements that ClickHouse runs at one time on the machine `m`: those of every part of the program
@@ -177,17 +152,12 @@ pub fn most_statements(m: Machine) -> u64 {
     limits.queries + limits.public_queries + u64::try_from(fixed).unwrap_or(u64::MAX)
 }
 
-/// Writes `limits` into the profiles and the workloads, at each start: the user step has just set those of the file
-/// again. A workload is replaced, not dropped: a query that runs in it or in a child meanwhile ends as it would
-/// (measured on 26.8.59).
+/// Writes `limits` into the profiles, at each start: the user step has just set those of the file again.
 pub(super) async fn set(ch: &Client, limits: &Limits) -> Result<(), Error> {
     for statement in [
         limits.profile(),
-        limits.workload(),
         limits.public_profile(),
-        limits.public_workload(),
         limits.job_profile(),
-        limits.job_workload(),
     ] {
         ch.query(&statement)
             .execute()
@@ -314,9 +284,8 @@ mod tests {
 
     // Property: the profile that the user step writes at each start is the statement of the schema file that sets
     // `bb_reader` whole, with the derived values in place of its memory, threads, result and concurrency and the
-    // memory of all queries after the memory of one, so a start sets no setting of the file to another value and drops none; each workload
-    // is the statement of the file that makes it, with the CPU share in place of its parameter; and the memory of one
-    // anonymous query at the start share is the one of the file.
+    // memory of all queries after the memory of one, so a start sets no setting of the file to another value and drops none; and the
+    // memory of one anonymous query at the start share is the one of the file.
     // Source of truth: the text of the file.
     #[test]
     fn statements_are_the_file_with_the_derived_values() {
@@ -345,26 +314,8 @@ mod tests {
             );
         assert_eq!(written, file);
         assert_eq!(
-            words(&start.workload()).join(" "),
-            words(find("CREATE OR REPLACE WORKLOAD reads IN"))
-                .join(" ")
-                .replace("{reads_threads:UInt64}", "1")
-        );
-        assert_eq!(
-            words(&start.public_workload()).join(" "),
-            words(find("CREATE OR REPLACE WORKLOAD reads_public IN"))
-                .join(" ")
-                .replace("{quarter_threads:UInt64}", "1")
-        );
-        assert_eq!(
             words(&start.job_profile()).join(" "),
             words(find("ALTER SETTINGS PROFILE bb_jobs SETTINGS")).join(" ")
-        );
-        assert_eq!(
-            words(&start.job_workload()).join(" "),
-            words(find("CREATE OR REPLACE WORKLOAD jobs IN"))
-                .join(" ")
-                .replace("{quarter_threads:UInt64}", "1")
         );
         assert!(
             find("ALTER SETTINGS PROFILE bb_public SETTINGS").contains(&format!(
