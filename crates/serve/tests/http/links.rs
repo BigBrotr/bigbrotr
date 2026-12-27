@@ -36,6 +36,9 @@ async fn self_repeats() {
     let db = world().await;
     let sha256 = crate::world::fetched(&db, 1, b"{}", &[1_796_774_400_000]).await;
     governor::upsert(db.postgres(), &tick()).await.unwrap();
+    // `/v1/status` has the age of a heartbeat in seconds, which moves between two requests: one later than now is 0 s old
+    let beat = "UPDATE role_status SET at = to_timestamp(4102444800)";
+    assert!(db.postgres().execute(beat, &[]).await.unwrap() > 0);
     crate::rank_from::wheel(41, 3).write(&db).await;
     let app = crate::common::seeded(&db).await;
     let addr = start(app, http::api(), web::with_api(web::base())).await;
