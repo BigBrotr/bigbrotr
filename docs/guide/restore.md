@@ -41,7 +41,7 @@ The list marks the one to take: the last one made. When it says that backups are
 `date -u` first: a clock that is behind also gives a wrong date to what this host collects.
 
 Then restore, by the id of the list or by a tag. The dry run shows the plan, with each month that lacks a file and the room
-on the disk: a backup that does not fit is refused before anything is written. The real one asks for the id, or takes it from
+on the disk: a backup needs 1.1 times its largest month beside it to end, and one that does not fit is refused before anything is written. The real one asks for the id, or takes it from
 `--confirm`:
 
 <!-- test: run:restore -->

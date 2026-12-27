@@ -220,8 +220,9 @@ pub struct Room {
 
 impl Room {
     /// The room on a disk with `volume` for the tables of a backup and for `rebuilt` bytes that are built again; `None`
-    /// when the backup alone does not fit.
+    /// when a restore would not come to its end there (`needs`).
     fn of(tables: &[TableEntry], rebuilt: u64, volume: Volume) -> Option<Room> {
+        volume.free.checked_sub(needs(tables))?;
         let parts: Vec<PartitionSize> = tables
             .iter()
             .map(|e| PartitionSize {
@@ -233,7 +234,7 @@ impl Room {
             })
             .collect();
         let history = disk::thresholds(DiskFreeMin::Auto.value(volume, &parts)).history;
-        let left = volume.free.checked_sub(bytes(tables))?;
+        let left = volume.free - bytes(tables);
         Some(Room {
             free_bytes: volume.free,
             rebuilt_bytes: rebuilt,
@@ -249,15 +250,27 @@ fn bytes(tables: &[TableEntry]) -> u64 {
     each.fold(0, u64::saturating_add)
 }
 
-/// The refusal of a disk that the backup `m` alone would fill: its restore would stop after hours and start again at
-/// zero.
+/// What a restore of `tables` needs on the disk of ClickHouse: their bytes, and 1.1 times the largest month. It ends with a
+/// `DELETE` of the events that the backup has with no sighting (`orphans`), and ClickHouse starts one only with that much
+/// free for a part: with less it waits, with no error (measured on 26.8.73: a part of 143 MB, 146 MB free).
+fn needs(tables: &[TableEntry]) -> u64 {
+    let months = tables.iter().filter(|e| e.partition != WHOLE);
+    let largest = months.map(|e| e.bytes).max().unwrap_or(0);
+    [largest, largest.div_ceil(10)]
+        .into_iter()
+        .fold(bytes(tables), u64::saturating_add)
+}
+
+/// The refusal of a disk that the restore of the backup `m` would fill: it would stop after hours and start again at zero,
+/// or never end.
 fn too_small(m: &Manifest, volume: Volume, from: Option<&str>) -> Error {
-    let needs = bytes(&m.tables);
+    let (takes, needs) = (bytes(&m.tables), needs(&m.tables));
     Error::RestoreRefused {
         reason: format!(
-            "backup {} takes {} on the disk, and the disk of ClickHouse has {} free",
+            "backup {} takes {} on the disk and its restore needs {} more to end, and the disk of ClickHouse has {} free",
             m.id,
-            gigabytes(needs),
+            gigabytes(takes),
+            gigabytes(needs.saturating_sub(takes)),
             gigabytes(volume.free)
         ),
         fix: format!(
@@ -1309,8 +1322,8 @@ mod tests {
 
     const GB: u64 = 1_000_000_000;
 
-    // Property (docs/spec/deploy.md#restore-room): a backup that takes the free space to the last byte has a plan, and one
-    // byte more has none; what is missing is the free space at which history stops, 5/3 of 10 GB or of 1.2 times the
+    // Property (docs/spec/deploy.md#restore-room): a backup that leaves 1.1 times its largest month free has a plan, and with
+    // one byte less it has none; what is missing is the free space at which history stops, 5/3 of 10 GB or of 1.2 times the
     // largest month, with the tables that are built again, down to 0. A table with no month is no month. Source of truth:
     // the sums done here by hand.
     #[test]
@@ -1335,8 +1348,8 @@ mod tests {
         // 1.2 x 100 GB x 5/3.
         let guard = 200 * GB;
         for (free, want) in [
-            (460 * GB - 1, None),
-            (460 * GB, Some((guard, 350 * GB))),
+            (570 * GB - 1, None),
+            (570 * GB, Some((guard, 240 * GB))),
             (810 * GB - 1, Some((guard, 1))),
             (810 * GB, Some((guard, 0))),
             (4_000 * GB, Some((guard, 0))),

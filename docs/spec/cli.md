@@ -99,7 +99,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `rank [<pubkey>] [--min-rank N]` · `rank --from <key>` | the newest converged ranking run and its keys; the ranking from one key ([rank](#rank)) | v0.10 |
 | **Data in and out** | | |
 | `import <path> [--source <name>] [--again]` | import a folder written by `export`, or a JSONL file of signed events with `--source` ([import](#import)) | v0.4 |
-| `export --out <dir> [--kinds] [--since] [--until] [--month] [--relay] [--format parquet\|jsonl] [--after <manifest>] [--public] [--dry-run]` | write Parquet or JSONL into a folder with a manifest ([export](#export)) | v0.4 |
+| `export --out <dir> [--kinds] [--since] [--until] [--month] [--relay] [--format parquet\|jsonl] [--after <manifest>] [--graph] [--public] [--dry-run]` | write Parquet or JSONL into a folder with a manifest ([export](#export)) | v0.4 |
 | **Maintenance** | | |
 | `backup run [--tag T] [--take-over]` · `backup list [--from URL]` · `backup verify [<id>] [--all]` | backup to `BIGBROTR_BACKUP_URL`; list the backups at a target; prove one ([backup and restore](#backup)) | v0.3 |
 | `restore <id> [--from URL] [--dry-run]` | restore into empty engines | v0.3 |

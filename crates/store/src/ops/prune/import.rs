@@ -383,12 +383,20 @@ pub(super) async fn pointers(
     Ok(removed)
 }
 
-/// Step 3: the events of the keys. Returns the events removed, each id once.
+/// Step 3: the events of the keys. The number of the stored events is less by those that went, whatever the run counted
+/// as new (docs/spec/data.md#recount): of each partition at once, inside the pause, as collect can get one again after it.
+/// Returns the events removed, each id once.
 pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
     let months = keys::months(store, id).await?;
-    gone(id, &months, Table::Events, "id")
-        .delete(store, lock)
-        .await
+    let mut removed = 0;
+    for p in room::smallest_first(store, "events", months).await? {
+        let of_month = gone(id, &[p], Table::Events, "id");
+        removed += of_month.delete(store, lock).await?;
+        let went = went(store, id, p).await?;
+        lock.prove().await?;
+        job::uncount(store.postgres(), id, p, went).await?;
+    }
+    Ok(removed)
 }
 
 /// The end: each event of the keys that is still here with no sighting became `local` since step 1, and `prune_kept` names
@@ -485,36 +493,28 @@ pub(super) async fn name_left(store: &Store, id: u64, undo: &mut Undo) -> Result
     Ok(())
 }
 
-/// The events of the keys that are not here any more.
-async fn went(store: &Store, id: u64) -> Result<u64, Error> {
-    let mut went = 0;
-    for p in keys::months(store, id).await? {
-        let (window, keys) = (window(p), keys::keys(id, p));
-        went += bulk::limited(store.clickhouse())
-            .query(&format!(
-                "SELECT uniqExact(created_at, id) FROM prune_keys WHERE run = {id} AND {window} \
-                 AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {keys})"
-            ))
-            .fetch_one::<u64>()
-            .await
-            .map_err(ch_error("count the events that went with the import"))?;
-    }
-    Ok(went)
+/// The events of the keys of the partition `p` that are not here any more.
+async fn went(store: &Store, id: u64, p: u32) -> Result<u64, Error> {
+    let (window, keys) = (window(p), keys::keys(id, p));
+    bulk::limited(store.clickhouse())
+        .query(&format!(
+            "SELECT uniqExact(created_at, id) FROM prune_keys WHERE run = {id} AND {window} \
+             AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {keys})"
+        ))
+        .fetch_one()
+        .await
+        .map_err(ch_error("count the events that went with the import"))
 }
 
-/// The end: the number of the stored events is less by those that went, whatever the run counted as new
-/// (docs/spec/data.md#recount); then the rebuild jobs of the statistics tables, and the `imports` row, by which the cut of
-/// an answer names the run; its part leaves the part snapshot, as with every delete (`delete_marked`). Returns the names
-/// of the jobs.
+/// The end: the rebuild jobs of the statistics tables, and then the `imports` row, by which the cut of an answer names
+/// the run; its part leaves the part snapshot, as with every delete (`delete_marked`). Returns the names of the jobs.
 pub(super) async fn forget(
     store: &Store,
     lock: &Lock,
     id: u64,
     run: NonZeroU16,
 ) -> Result<Vec<String>, Error> {
-    let went = went(store, id).await?;
-    lock.prove().await?;
-    job::uncount(store.postgres(), id, went).await?;
+    job::no_difference(store.postgres(), id).await?;
     let cause = serde_json::json!({ "prune": id });
     let statistics = rebuild::queue_statistics(store, store.postgres(), &cause).await?;
     lock.prove().await?;

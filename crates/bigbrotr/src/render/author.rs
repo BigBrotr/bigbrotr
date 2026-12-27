@@ -4,7 +4,7 @@
 use bigbrotr_core::doc::{AuthorCounts, AuthorDoc, AuthorMarked, DeclaredRelay, Marker, Stored};
 use serde_json::Value;
 
-use super::form::{count, counted, day, or_dash, percent_whole, secs_ms, window, word};
+use super::form::{count, counted, day, or_dash, percent, percent_whole, secs_ms, window, word};
 use super::inert::{inert, inert_field, inert_line};
 use super::rank::{graph, score as of_score};
 use super::screen::Screen;
@@ -88,12 +88,12 @@ pub(crate) fn author(doc: &AuthorDoc, npub: &str, style: &Style) -> String {
             .take(shown)
             .map(|f| {
                 let share = f.declared_share.map(|share| {
-                    let of = "of the authors with events there declare it";
-                    format!("{} {of}", percent_whole(share))
+                    let of = "of its events are of authors who declare it";
+                    format!("{} {of}", percent(share))
                 });
                 let mut facts = vec![inert(&f.relay), counted(style, f.events, "event", "events")];
                 facts.extend((!f.declared).then(|| "not declared".to_owned()));
-                facts.extend(share.filter(|_| !f.declared));
+                facts.extend(share);
                 facts
             })
             .collect();
