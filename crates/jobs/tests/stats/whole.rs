@@ -145,8 +145,10 @@ async fn a_day_reads_no_sighting_for_its_lists() {
         let sql = "SELECT lower(hex(author)), lower(hex(list)) FROM list_span FINAL \
                    WHERE target = toFixedString('', 32) AND ins = {day} UNION ALL \
                    SELECT lower(hex(pubkey)), lower(hex(list)) FROM write_relay_span FINAL \
-                   WHERE url = '' AND ins = {day} ORDER BY ALL";
-        rig.read(&sql.replace("{day}", &D.to_string())).await
+                   WHERE url = '' AND ins = {day}";
+        let mut rows = rig.read(&sql.replace("{day}", &D.to_string())).await;
+        rows.sort();
+        rows
     };
     expected.sort();
     rig.write(&lists).await;

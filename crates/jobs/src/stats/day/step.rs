@@ -1070,7 +1070,7 @@ mod tests {
 
     // Property: a step names in `pass` each working table that a file of it reads, so a rebuild never runs a file on a
     // working table that it left empty, and it fills no table for nothing; a file that reads `day_events` also needs the
-    // table that it is made from, `current` those that give an event its arrival, and the tables of the facets what
+    // table that it is made from, `current` and the lists those that give an event its arrival, and the tables of the facets what
     // `day_tags` is made from. Source of truth: the files of `sql/`, and docs/spec/statistics.md#rebuild.
     #[test]
     fn a_step_names_the_working_tables_of_its_files() {
@@ -1093,7 +1093,7 @@ mod tests {
             };
             let read: Vec<&str> = TABLES.into_iter().filter(reads).collect();
             let expected: &[&str] = match step.table {
-                "current" => &[PAIRS, EVENTS, NEW],
+                "current" | "list_span" | "write_relay_span" => &[PAIRS, EVENTS, NEW],
                 "replication" | "relay_first" => &[PAIRS, EVENTS],
                 "facet_month" | "facet_day" => &[NEW, FACETS, TAGS],
                 "author_counts" | "cited_day" => &[NEW, FACETS],
