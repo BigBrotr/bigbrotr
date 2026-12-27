@@ -580,16 +580,22 @@ mod status {
     // Property: `status census --json` is `bigbrotr.status.census/1`, valid under the schema that `schema json
     // status.census` prints, with the counts of the registry by state, each with no health because no census measures
     // them, the relays without the aliases, the aliases and the candidates; it answers though no collect has written a
-    // row, with no verdict; `ok` is false with no census and true with the start of the holding session while one
-    // holds the lock; the same counts read as the user `census`; the text has the v0.3 lines of status census, one per
-    // label, in their order. Source of truth: `SELECT state, count(*) FROM relay GROUP BY 1` and
-    // `backend_start` of `pg_stat_activity`, run here; the labels of the example of docs/spec/census.md#reading.
+    // row, with the verdict `starting` in the first moments of an installation and with none after them; `ok` is false
+    // with no census and true with the start of the holding session while one holds the lock; the same counts read as
+    // the user `census`; the text has the v0.3 lines of status census, one per label, in their order. Source of truth:
+    // `SELECT state, count(*) FROM relay GROUP BY 1` and `backend_start` of `pg_stat_activity`, run here; the labels of
+    // the example of docs/spec/census.md#reading; docs/spec/flow.md#who-watches.
     #[tokio::test]
     async fn census_part_document() {
         let db = TempDb::new().await;
         let counts = seed(&db).await;
         let admin = admin_env(&db);
         let read = |env: &[(&str, String)]| document(&["status", "census"], env);
+        let new = read(&admin);
+        assert_eq!(new["verdict"]["state"], "starting", "{new}");
+        assert_eq!(new["ok"], false);
+        let old = "UPDATE schema_migrations SET applied = now() - interval '1 day'";
+        db.postgres().batch_execute(old).await.unwrap();
         let doc = read(&admin);
         assert_eq!(doc["format"], "bigbrotr.status.census/1");
         let schema = bigbrotr(&["schema", "json", "status.census"], &[]);

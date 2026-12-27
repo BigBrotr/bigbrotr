@@ -85,7 +85,7 @@ pub enum Life {
 pub struct RoleRow {
     pub role: &'static str,
     /// The age of its last sign of life, ms: its heartbeat, or the start of its session when that is newer. Without a
-    /// row, the time since the start of collect.
+    /// row, the time since the start of collect, and for collect since the tables of a new installation.
     pub age_ms: i64,
     /// A session of the role holds the schema lock, as each role does while it runs: its process lives.
     pub alive: bool,
@@ -211,18 +211,32 @@ fn starts(sessions: &Sessions, role: &str, at_ms: Option<i64>, now_ms: i64) -> b
     session.is_some_and(recent) && !at_ms.is_some_and(recent)
 }
 
-/// The first `governor` row is on its way: the process of its `writer` lives, and started in the last `FIRST_TICK_MS`. A
-/// collect that waits for a prune has a new session at each look, so its session is no start.
-pub(super) fn first_row_comes(sessions: &Sessions, writer: Service, now_ms: i64) -> bool {
-    let started = sessions.live.get(writer.name()).copied().flatten();
-    let waits = writer == Service::Collect && sessions.live.contains_key(PRUNE_PAUSE);
-    // A start further ahead is of a clock that was set back since.
-    let first = -STALE_MS..=FIRST_TICK_MS;
-    !waits && started.is_some_and(|at| first.contains(&now_ms.saturating_sub(unix_ms(at))))
+/// `at_ms` is a start of the last `FIRST_TICK_MS`. One further ahead is of a clock that was set back since.
+fn first_moments(at_ms: i64, now_ms: i64) -> bool {
+    (-STALE_MS..=FIRST_TICK_MS).contains(&now_ms.saturating_sub(at_ms))
+}
+
+/// When the tables of a new installation were made, in their first moments: its roles start after them, and have no
+/// session yet.
+fn made_now(rows: &Rows, now_ms: i64) -> Option<i64> {
+    let made = rows.ledger.made.map(unix_ms);
+    made.filter(|at_ms| first_moments(*at_ms, now_ms))
+}
+
+/// The first `governor` row is on its way: the process of its `writer` lives, and started in the last `FIRST_TICK_MS`; or
+/// the installation is that new. A collect that waits for a prune has a new session at each look, so its session is no
+/// start.
+pub(super) fn first_row_comes(rows: &Rows, writer: Service, now_ms: i64) -> bool {
+    let live = &rows.sessions.live;
+    let started = live.get(writer.name()).copied().flatten().map(unix_ms);
+    let starts = started.is_some_and(|at_ms| first_moments(at_ms, now_ms));
+    let waits = writer == Service::Collect && live.contains_key(PRUNE_PAUSE);
+    !waits && (starts || made_now(rows, now_ms).is_some())
 }
 
 /// Every role as the rules and `status` judge it at `now_ms`: collect, where the file runs it (`collects`), from its
-/// part of the `governor` row, the others from `role_status`. A collect with no part and no session never started.
+/// part of the `governor` row, the others from `role_status`. A collect with no part and no session never started, but on
+/// tables that are new it is on its way.
 /// `measures`: the file gives the census a relay to check.
 pub fn roles(
     rows: &Rows,
@@ -233,7 +247,10 @@ pub fn roles(
     // The number of an epoch is the ms of its seal.
     let old = |e: &Option<i64>| e.is_some_and(|e| now_ms.saturating_sub(e) > STALE_MS);
     let held = rows.open_epoch.both().into_iter().any(old);
-    let at_ms = collect.map_or(0, |c| c.started_ms.map_or(c.at_ms, |s| s.max(c.at_ms)));
+    let made_ms = made_now(rows, now_ms).unwrap_or(0);
+    let at_ms = collect.map_or(made_ms, |c| {
+        c.started_ms.map_or(c.at_ms, |s| s.max(c.at_ms))
+    });
     let age_ms = last_sign(&rows.sessions, COLLECT, at_ms, now_ms);
     // A collect that waits holds a session of its own, a new one at each look, and one that died in the wait has none
     // (docs/spec/collect.md#prune-pause). With an old one it hangs, and the prune is no excuse for it.
