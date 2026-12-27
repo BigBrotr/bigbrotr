@@ -119,6 +119,7 @@ pub async fn selective_absence(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<SelectiveAbsenceDoc, ReadError> {
+    // `authors` holds the public keys of persons, and a removal takes them away: no later reader gets this answer
     costed(q, budget, async {
         ask.range.check()?;
         let kinds = unrestricted(&ask.kinds)?;

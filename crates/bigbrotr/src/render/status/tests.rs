@@ -154,6 +154,16 @@ fn warned() -> StatusDoc {
     doc
 }
 
+/// After a restore, which brings no key of the ranking: the new run is due since a minute before.
+fn restored() -> StatusDoc {
+    let mut doc = first_screen();
+    let due = doc.as_of_ms - 60_000;
+    let last = json!({ "run": 412, "as_of": "2027-05-16", "passes": 84, "converged": true });
+    let rank = json!({ "state": "computed_anew", "in_force": null, "last": last, "over": null, "due_ms": due });
+    doc.roles.maintain.as_mut().unwrap().rank = serde_json::from_value(rank).unwrap();
+    doc
+}
+
 /// Collect lives and gives no tick, because PostgreSQL holds a write; what it wrote before holds a value that it never
 /// writes. No rule reads a value of a collect that is late, so none waits to fire.
 fn late_collect() -> StatusDoc {
@@ -743,6 +753,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/wrong-file", &wrong_file()),
         first("status/unknown", &nobody_looks()),
         first("status/warning", &warned()),
+        first("status/restored", &restored()),
         first("status/first-minute", &no_answer_yet()),
         first("status/largest", &largest_first_screen()),
     ];
