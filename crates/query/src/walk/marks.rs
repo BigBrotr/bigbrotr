@@ -4,7 +4,7 @@
 //! for them (`Reads::kept`).
 
 use std::cmp::Reverse;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::Marks;
@@ -22,6 +22,9 @@ const KEPT_TIME: u32 = 8;
 const WHOLE_D: usize = 128;
 /// The most bytes of keys in one statement, under the 256 KiB of `max_query_size`.
 const KEYS: usize = 200_000;
+/// Over this many versions `not_replaced` reads all of their keys: one by one they are a statement for each 900 (start
+/// value).
+const MANY: usize = 2_000;
 
 /// The time of the newest request, by the kind and the hash of its target.
 type Requests = HashMap<(String, String), u64>;
@@ -275,13 +278,26 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
 /// The reads of the winners of `versions` from `current`.
 pub(super) fn winners<'b>(versions: impl Iterator<Item = Versioned<'b>>) -> Vec<String> {
     let terms = versions.map(|v| v.winner()).collect();
-    let reads = conditions("kind, pubkey, d", terms).into_iter().map(|c| {
-        format!(
-            "SELECT kind, lower(hex(pubkey)), lower(hex(BLAKE3(d))), max(w).1, lower(hex(bitNot(max(w).2))) \
-             FROM bigbrotr.current WHERE {c} GROUP BY kind, pubkey, d"
-        )
-    });
-    reads.collect()
+    let reads = conditions("kind, pubkey, d", terms);
+    reads.into_iter().map(|c| of_current(&c)).collect()
+}
+
+fn of_current(condition: &str) -> String {
+    format!(
+        "SELECT kind, lower(hex(pubkey)), lower(hex(BLAKE3(d))), max(w).1, lower(hex(bitNot(max(w).2))) \
+         FROM bigbrotr.current WHERE {condition} GROUP BY kind, pubkey, d"
+    )
+}
+
+/// The same for many versions of few keys: all that `current` has of each kind and key of them, in one read.
+fn all_winners<'b>(versions: impl Iterator<Item = Versioned<'b>>) -> Vec<String> {
+    let of = versions.map(|v| (v.kind, v.pubkey));
+    let of: BTreeSet<(u16, &str)> = of.collect();
+    let of = of
+        .into_iter()
+        .map(|(kind, pubkey)| Term::Tuple(format!("({kind}, unhex('{pubkey}'))")));
+    let reads = conditions("kind, pubkey", of.collect());
+    reads.into_iter().map(|c| of_current(&c)).collect()
 }
 
 impl Reads<'_> {
@@ -342,7 +358,10 @@ impl Reads<'_> {
         mut rows: Vec<T>,
         version: impl for<'b> Fn(&'b T) -> Option<Versioned<'b>>,
     ) -> Result<Vec<T>, ReadError> {
-        let reads = winners(rows.iter().filter_map(&version));
+        let reads = match rows.len() {
+            n if n > MANY => all_winners(rows.iter().filter_map(&version)),
+            _ => winners(rows.iter().filter_map(&version)),
+        };
         for sql in &reads {
             self.estimate(sql, f).await?;
         }

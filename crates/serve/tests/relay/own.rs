@@ -98,10 +98,10 @@ pub(crate) async fn relay_with(
     let core = async |user: String| {
         let store = db.store_as(&user).await;
         let core = common::query_storing(db, store, kinds.clone()).await;
-        match signs {
-            true => core.with_own_events(),
-            false => core,
-        }
+        core.with_own_events(match signs {
+            true => &[Publication::Nip66, Publication::Nip85],
+            false => &[],
+        })
     };
     let operator = Box::pin(core(db.reader().await)).await;
     let visitor = Box::pin(core(common::visitor(db).await)).await;

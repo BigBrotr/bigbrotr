@@ -53,6 +53,7 @@ use bigbrotr_store::locator::Look;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::marked_day::Locator;
+pub use bigbrotr_store::pg::rows::own_events::Publication;
 use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
@@ -134,6 +135,16 @@ pub struct ServedCount {
     pub is_about: bool,
 }
 
+/// What a filter reads of a floor set: the assertions of a service key and its deletions, which are as many as the ranking
+/// says (docs/spec/nip85.md#serve).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloorSet {
+    /// All of the filter is of service keys.
+    Alone,
+    /// It names other authors too.
+    WithOthers,
+}
+
 /// The reads of one installation as one ClickHouse user, `reader` for the operator.
 pub struct Query {
     store: Arc<Store>,
@@ -152,8 +163,8 @@ pub struct Query {
     limits_in_profile: bool,
     /// Whether the callers see no secret path of a relay (docs/spec/api.md#access).
     hides_paths: bool,
-    /// The events that the installation signs are among those that a relay serves.
-    serves_own: bool,
+    /// The publications whose events, which the installation signs, are among those that a relay serves.
+    own: Arc<[Publication]>,
     /// The same reads as `reader`, for a core of `reader_public`, from whom the engine hides the events of the restricted
     /// kinds (docs/spec/security.md#public-mode).
     whole: Option<Arc<Query>>,
@@ -181,7 +192,7 @@ impl Query {
             coordination: Arc::new(Mutex::new(coordination)),
             limits_in_profile: false,
             hides_paths: false,
-            serves_own: false,
+            own: Arc::default(),
             whole: None,
         })
     }
@@ -208,7 +219,7 @@ impl Query {
             coordination: Arc::clone(&self.coordination),
             limits_in_profile: self.limits_in_profile,
             hides_paths: true,
-            serves_own: self.serves_own,
+            own: Arc::clone(&self.own),
             whole: self.whole.clone(),
         }
     }
@@ -233,11 +244,11 @@ impl Query {
         self.whole.as_deref().unwrap_or(self)
     }
 
-    /// This core, for an installation that signs events for the network: a relay serves them too.
+    /// This core, for an installation that signs events for the network: a relay serves those of `publications` too.
     #[must_use]
-    pub fn with_own_events(self) -> Query {
+    pub fn with_own_events(self, publications: &[Publication]) -> Query {
         Query {
-            serves_own: true,
+            own: publications.into(),
             ..self
         }
     }
@@ -471,13 +482,19 @@ impl Query {
         !f.kinds.is_empty() && !f.kinds.iter().any(is_full)
     }
 
-    /// The key that signs the own events; `None` while there are none to serve.
+    /// The key that signs the events of the monitor; `None` while there are none to serve.
     pub async fn own_key(&self) -> Result<Option<PubKey>, ReadError> {
-        if !self.serves_own {
+        if !self.own.contains(&Publication::Nip66) {
             return Ok(None);
         }
         let signer = self.coordination.lock().await.own_signer().await?;
         Ok(signer.map(PubKey))
+    }
+
+    /// Whether there are NIP-85 events of this installation to serve.
+    pub async fn serves_ranks(&self) -> Result<bool, ReadError> {
+        let ranks = Publication::Nip85;
+        Ok(self.own.contains(&ranks) && self.coordination.lock().await.has_own(ranks).await?)
     }
 
     /// The one plan of `f` when it has one, the position of `after`, and `f` with the window of its page 1: the checks

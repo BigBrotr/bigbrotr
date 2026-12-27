@@ -5,7 +5,9 @@ use std::cmp::Reverse;
 use std::collections::VecDeque;
 
 use bigbrotr_core::EventId;
-use bigbrotr_query::{Cursor, Filter, ServedEvent};
+use bigbrotr_query::filter::MAX_LIMIT;
+use bigbrotr_query::{Cursor, Filter, FloorSet, ServedEvent};
+use tokio::sync::OwnedSemaphorePermit;
 
 use super::Reader;
 use super::frame::{Hint, Reason, reason};
@@ -19,6 +21,8 @@ pub(super) struct History {
     /// Every filter has `limit` 0.
     asks_none: bool,
     is_admitted: bool,
+    /// While a filter gets a whole floor set.
+    floor_set: Option<OwnedSemaphorePermit>,
 }
 
 /// One filter on its way down.
@@ -66,7 +70,7 @@ impl Source {
             // each read is a request of its address, and one `REQ` is no more than one of those at once
             drop(place.take());
             let filter = Filter {
-                limit: u16::try_from(self.left).unwrap_or(u16::MAX),
+                limit: u16::try_from(self.left).unwrap_or(u16::MAX).min(MAX_LIMIT),
                 ..self.filter.clone()
             };
             let after = self.after.take();
@@ -91,6 +95,7 @@ impl History {
         History {
             asks_none: filters.iter().all(|f| f.limit == 0),
             is_admitted: false,
+            floor_set: None,
             sources: filters.into_iter().map(Source::new).collect(),
         }
     }
@@ -99,6 +104,7 @@ impl History {
     pub(super) async fn step(&mut self, reader: &Reader) -> Result<Events, Reason> {
         if !self.is_admitted {
             reader.admit(self.sources.iter().map(|s| &s.filter)).await?;
+            self.floor_set = self.whole_sets(reader).await?;
             // an event that is stored behind this read comes with the tail
             reader.app.relay().tail.started().await?;
             self.is_admitted = true;
@@ -137,6 +143,32 @@ impl History {
             open,
             end: None,
         })
+    }
+
+    /// A filter of service keys alone gets their whole floor set when it has no `limit`: many of its events have one time,
+    /// so no client can page them with `until` (docs/spec/nip85.md#serve).
+    async fn whole_sets(
+        &mut self,
+        reader: &Reader,
+    ) -> Result<Option<OwnedSemaphorePermit>, Reason> {
+        let mut is_whole = false;
+        for source in &mut self.sources {
+            if source.filter.is_unlimited {
+                let reads = reader.app.floor_set(&source.filter).await;
+                if reads.map_err(|e| reason(&e))? == Some(FloorSet::Alone) {
+                    (source.left, is_whole) = (usize::MAX, true);
+                }
+            }
+        }
+        match is_whole {
+            true => reader.floor_set().await.map(Some),
+            false => Ok(None),
+        }
+    }
+
+    /// Whether the answer holds one of the places of the floor sets.
+    pub(super) fn is_of_floor_set(&self) -> bool {
+        self.floor_set.is_some()
     }
 
     fn hint(&self) -> Hint {

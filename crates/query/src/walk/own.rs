@@ -7,8 +7,8 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::doc::EventBody;
-use bigbrotr_core::{Event, EventId, PubKey};
-use bigbrotr_store::pg::rows::own_events::Wanted;
+use bigbrotr_core::{EventId, PubKey};
+use bigbrotr_store::pg::rows::own_events::{Stored, Wanted};
 
 use super::marks::Versioned;
 use super::{Item, Reads};
@@ -16,7 +16,10 @@ use crate::cursor::Key;
 use crate::filter::{Filter, MAX_LIMIT, MAX_VALUES};
 use crate::live::signed;
 use crate::party::Share;
-use crate::{Query, ReadError};
+use crate::{FloorSet, Publication, Query, ReadError, RowCount};
+
+/// The rows of `own_events` in one read of a set, whose bytes stay for as long as they are read (start value).
+const SET_PART: u16 = 5_000;
 
 /// Whose own events a filter reads.
 pub(super) enum Owned {
@@ -28,10 +31,12 @@ pub(super) enum Owned {
 
 /// One own event.
 pub(super) struct Own {
-    body: EventBody,
-    event: Event,
+    pub(super) key: Key,
+    pubkey: String,
+    pub(super) id: String,
+    kind: u16,
     d: String,
-    /// The bytes that were signed and pushed.
+    /// The bytes that were signed and pushed; empty in a set, which has the keys alone.
     pub(super) json: String,
 }
 
@@ -54,29 +59,39 @@ pub(super) fn bytes(hex: &str) -> Option<[u8; 32]> {
 }
 
 impl Own {
-    pub(super) fn key(&self) -> Key {
-        Key {
-            at: self.event.created_at,
-            id: self.event.id,
-        }
+    /// The event of a row that meets `f`; its `Key` alone when it does not.
+    fn read(row: Stored, f: &Filter) -> Result<(Key, Option<Own>), ReadError> {
+        let wrong = || ReadError::Row {
+            view: "own_events",
+            detail: "a row whose bytes are no event".to_owned(),
+        };
+        let json = String::from_utf8(row.event).map_err(|_| wrong())?;
+        let body: EventBody = serde_json::from_str(&json).map_err(|_| wrong())?;
+        let event = signed(&body).ok_or_else(wrong)?;
+        let key = Key {
+            at: event.created_at,
+            id: event.id,
+        };
+        let own = f.matches(&event).then(|| Own {
+            key,
+            pubkey: body.pubkey,
+            id: body.id,
+            kind: body.kind,
+            d: row.addr.split_once(':').map_or("", |(_, d)| d).to_owned(),
+            json,
+        });
+        Ok((key, own))
     }
 
     pub(super) fn version(&self) -> Option<Versioned<'_>> {
-        let EventBody {
-            id,
-            pubkey,
-            created_at,
-            kind,
-            ..
-        } = &self.body;
-        Versioned::new(*kind, pubkey, || &self.d, *created_at, id)
+        Versioned::new(self.kind, &self.pubkey, || &self.d, self.key.at, &self.id)
     }
 }
 
 impl Query {
     /// Whose own events `f` reads; `None` where it reads none.
     async fn owned(&self, f: &Filter) -> Result<Option<Owned>, ReadError> {
-        if !self.serves_own || f.search.is_some() {
+        if self.own.is_empty() || f.search.is_some() {
             return Ok(None);
         }
         if f.authors.is_empty() {
@@ -84,8 +99,28 @@ impl Query {
         }
         let authors: Vec<[u8; 32]> = f.authors.iter().map(|key| key.0).collect();
         let pg = self.coordination.lock().await;
-        let signers = pg.own_signers(&authors).await?;
+        let signers = pg.own_signers(&self.own, &authors).await?;
+        let signers: Vec<[u8; 32]> = signers.into_iter().map(|(key, _)| key).collect();
         Ok((!signers.is_empty()).then_some(Owned::By(signers)))
+    }
+
+    /// What `f` reads of a floor set; `None`: it names no service key, or the events of one by their subjects or ids, which
+    /// are few.
+    pub async fn floor_set(&self, f: &Filter) -> Result<Option<FloorSet>, ReadError> {
+        const SETS: [u16; 2] = [5, 30_382];
+        let is_few = !f.ids.is_empty() || f.tags.contains_key(&'d') || f.search.is_some();
+        let has_set = f.kinds.is_empty() || f.kinds.iter().any(|kind| SETS.contains(kind));
+        if !self.own.contains(&Publication::Nip85) || f.authors.is_empty() || is_few || !has_set {
+            return Ok(None);
+        }
+        let authors: Vec<[u8; 32]> = f.authors.iter().map(|key| key.0).collect();
+        let pg = self.coordination.lock().await;
+        let signers = pg.own_signers(&[Publication::Nip85], &authors).await?;
+        Ok(match signers.len() {
+            0 => None,
+            n if n == authors.len() => Some(FloorSet::Alone),
+            _ => Some(FloorSet::WithOthers),
+        })
     }
 
     /// Whether no own event can meet `f`.
@@ -95,6 +130,7 @@ impl Query {
             Some(Owned::By(_)) => Ok(false),
             Some(Owned::Named) => {
                 let wanted = Wanted {
+                    publications: self.own.to_vec(),
                     ids: f.ids.iter().map(|id| id.0).collect(),
                     limit: 1,
                     ..Wanted::default()
@@ -115,17 +151,20 @@ impl Reads<'_> {
         }
     }
 
-    /// The own events of `f` after `page` that stand, newest first; more than `most` when there are more.
-    pub(super) async fn own(
-        &mut self,
+    /// The next `n` rows of `own_events` for `f` after `page`: those that meet it, newest first, and the position after
+    /// them; `None` at the end.
+    async fn own_part(
+        &self,
         f: &Filter,
         owned: &Owned,
         page: Option<Key>,
-        most: usize,
-    ) -> Result<Vec<Own>, ReadError> {
-        let limit = usize::from(MAX_LIMIT);
+        n: u16,
+    ) -> Result<(Vec<Own>, Option<Key>), ReadError> {
+        // the time of the request ends these reads too
+        self.remaining(f)?;
         let seconds = |at: u64| i64::try_from(at).unwrap_or(i64::MAX);
-        let mut wanted = Wanted {
+        let wanted = Wanted {
+            publications: self.q.own.to_vec(),
             pubkeys: match owned {
                 Owned::By(signers) => signers.clone(),
                 Owned::Named => Vec::new(),
@@ -136,36 +175,53 @@ impl Reads<'_> {
             since: f.since.map(seconds),
             until: f.until.map(seconds),
             after: page.map(|key| (seconds(key.at), key.id.0)),
-            limit: i64::from(MAX_LIMIT),
+            limit: i64::from(n),
         };
+        let rows = self.q.coordination.lock().await.own_events(&wanted).await?;
+        RowCount::add_here(u64::try_from(rows.len()).unwrap_or(u64::MAX));
+        let is_last = rows.len() < usize::from(n);
+        let mut events = Vec::with_capacity(rows.len());
+        let mut end = None;
+        for row in rows {
+            let (key, own) = Own::read(row, f)?;
+            end = Some(key);
+            events.extend(own);
+        }
+        Ok((events, end.filter(|_| !is_last)))
+    }
+
+    /// The own events of `f` after `page` that stand, newest first; more than `most` when there are more.
+    pub(super) async fn own(
+        &mut self,
+        f: &Filter,
+        owned: &Owned,
+        mut page: Option<Key>,
+        most: usize,
+    ) -> Result<Vec<Own>, ReadError> {
         let mut found = Vec::new();
         loop {
-            let rows = self.q.coordination.lock().await.own_events(&wanted).await?;
-            let is_last = rows.len() < limit;
-            let mut read = Vec::new();
-            for row in rows {
-                let d = row.addr.split_once(':').map_or("", |(_, d)| d).to_owned();
-                let own = String::from_utf8(row.event).ok().and_then(|json| {
-                    let body = serde_json::from_str(&json).ok()?;
-                    let event = signed(&body)?;
-                    Some(Own {
-                        body,
-                        event,
-                        d,
-                        json,
-                    })
-                });
-                read.push(own.ok_or_else(wrong)?);
-            }
-            if let Some(last) = read.last() {
-                let last = last.key();
-                wanted.after = Some((seconds(last.at), last.id.0));
-            }
-            read.retain(|own| f.matches(&own.event));
+            let (read, end) = self.own_part(f, owned, page, MAX_LIMIT).await?;
             found.extend(self.not_replaced(f, read, Own::version).await?);
-            if is_last || found.len() > most {
+            if end.is_none() || found.len() > most {
                 return Ok(found);
             }
+            page = end;
+        }
+    }
+
+    /// All of them, without their bytes.
+    async fn own_keys(&mut self, f: &Filter, owned: &Owned) -> Result<Vec<Own>, ReadError> {
+        let (mut all, mut page) = (Vec::new(), None);
+        loop {
+            let (read, end) = self.own_part(f, owned, page, SET_PART).await?;
+            all.extend(read.into_iter().map(|own| Own {
+                json: String::new(),
+                ..own
+            }));
+            if end.is_none() {
+                return self.not_replaced(f, all, Own::version).await;
+            }
+            page = end;
         }
     }
 
@@ -190,7 +246,9 @@ impl Reads<'_> {
         let is_few = copies.len() <= MAX_VALUES;
         let addrs = is_few.then(|| copies.iter().map(Versioned::address).collect::<Vec<_>>());
         let pg = self.q.coordination.lock().await;
-        let rows = pg.own_versions(&pubkeys, addrs.as_deref()).await?;
+        let rows = pg
+            .own_versions(&self.q.own, &pubkeys, addrs.as_deref())
+            .await?;
         let rows = rows.into_iter().map(|row| {
             let at = u64::try_from(row.created_at).unwrap_or(0);
             ((row.pubkey, row.addr), (at, Reverse(EventId(row.id))))
@@ -221,7 +279,7 @@ impl Reads<'_> {
                 (of(true), (!rest.authors.is_empty()).then_some(rest))
             }
         };
-        let own = self.own(f, owned, None, usize::MAX).await?;
+        let own = self.own_keys(f, owned).await?;
         let mut copies = self.versions(&mine).await?;
         let held = self.held(owned, &copies).await?;
         copies.retain(|copy| copy.version().is_none_or(|copy| !held.has_for(&copy)));
@@ -234,19 +292,14 @@ impl Reads<'_> {
             own.version()
                 .is_none_or(|v| !taken.contains(&(v.pubkey, v.address())))
         };
-        let own = own.iter().filter(stands).map(Own::key);
+        let own = own.iter().filter(stands).map(|own| own.key);
         let keys = own.map(Ok).chain(copies.iter().map(Item::key));
-        let set = keys
-            .map(|key| key.map(|key| (key.at, key.id)))
-            .collect::<Result<_, _>>()?;
+        let set = keys.map(|key| key.map(|key| (key.at, key.id)));
+        let mut set = set.collect::<Result<Vec<_>, _>>()?;
+        // a copy of an event with no versions, such as a deletion
+        set.sort_unstable();
+        set.dedup();
         Ok((set, rest))
-    }
-}
-
-fn wrong() -> ReadError {
-    ReadError::Row {
-        view: "own_events",
-        detail: "a row whose bytes are no event".to_owned(),
     }
 }
 

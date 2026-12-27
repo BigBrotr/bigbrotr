@@ -145,6 +145,7 @@ async fn records(
     seat: &mut Seat,
 ) -> Result<Vec<(u64, bigbrotr_core::EventId)>, Ended> {
     reader.admit(std::iter::once(filter)).await?;
+    let _floor_set = reader.floor_set_of(std::slice::from_ref(filter)).await?;
     let cap = reader.app.relay().limits.sessions.of_one();
     let mut room = 0;
     let read = reader.ask(async |core, budget| {

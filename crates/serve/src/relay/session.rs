@@ -272,6 +272,7 @@ async fn counted(
     filters: &[Filter],
 ) -> Result<(ServedCount, Option<Open>), Reason> {
     reader.admit(filters.iter()).await?;
+    let _floor_set = reader.floor_set_of(filters).await?;
     let of_all = filters.iter().find(|filter| filter.is_of_all());
     if let ([one], _) | (_, Some(one)) = (filters, of_all) {
         let read =
@@ -418,6 +419,8 @@ struct Session {
     jobs: VecDeque<Job>,
     running: Option<Running>,
     of_running: Option<u64>,
+    /// The request whose client holds one of the places of the floor sets, and when it must have taken this page.
+    page_by: Option<(u64, Instant)>,
     asked: u64,
 }
 
@@ -459,6 +462,10 @@ where
                     Some(batch) => session.arrive(batch),
                     None => session.end_subs(SLOW),
                 }
+                continue;
+            }
+            () = until(session.page_by), if session.page_by.is_some() => {
+                session.end_floor_set();
                 continue;
             }
             () = sleep_until(auth_by), if session.waits_for_auth() => {
@@ -550,6 +557,13 @@ async fn step(running: &mut Option<Running>) -> (Job, Said) {
     }
 }
 
+async fn until(by: Option<(u64, Instant)>) {
+    match by {
+        Some((_, by)) => sleep_until(by).await,
+        None => pending().await,
+    }
+}
+
 /// The next batch of the tail; `None`: the connection is too far behind it.
 async fn arrived(tail: &mut Option<Batches>) -> Option<Weak<Batch>> {
     let Some(batches) = tail else {
@@ -581,6 +595,7 @@ impl Session {
             jobs: VecDeque::new(),
             running: None,
             of_running: None,
+            page_by: None,
             asked: 0,
         }
     }
@@ -590,6 +605,7 @@ impl Session {
         if self.running.is_some() || self.out.is_open {
             return;
         }
+        self.page_by = None;
         if let Some(job) = self.jobs.pop_front() {
             self.of_running = Some(job.of);
             let reader = Reader {
@@ -623,7 +639,22 @@ impl Session {
             sync.at_rest = said.rest;
         }
         if said.goes_on {
+            if matches!(&job.ask, Ask::Req(history) if history.is_of_floor_set()) {
+                let time = self.reader.app.relay().limits.floor_set_page;
+                self.page_by = Some((job.of, Instant::now() + time));
+            }
             self.jobs.push_front(job);
+        }
+    }
+
+    /// Ends the answer of a floor set whose client takes too long for a page: others wait for its place.
+    fn end_floor_set(&mut self) {
+        let of = self.page_by.take().map(|(of, _)| of);
+        if let Some(i) = self.subs.iter().position(|sub| Some(sub.of) == of) {
+            let sub = self.subs.swap_remove(i);
+            self.stop(sub.of);
+            self.out.push(0, closed(&sub.name, SLOW, None));
+            self.leave_tail();
         }
     }
 

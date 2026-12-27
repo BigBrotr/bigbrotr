@@ -444,10 +444,16 @@ pub async fn delete_keys(c: &impl GenericClient, pubkeys: &[[u8; 32]]) -> Result
     .map_err(pg_error("remove the own events of keys"))
 }
 
-/// The condition that the event `o` is of the publication that runs: its key signed the announcement of the monitor,
-/// which every monitor has (docs/spec/nip66.md#announcement). The kind 0 of the probe key is so none.
-const OF_THE_MONITOR: &str = "o.publication = 'nip66' AND EXISTS (SELECT FROM own_events s \
-                              WHERE s.pubkey = o.pubkey AND s.addr = '10166:' AND s.publication = 'nip66')";
+/// The condition that the event `o` is of a publication of `$1`, the names of those that run. Of the monitor only what
+/// the key of its announcement signed, which every monitor has (docs/spec/nip66.md#announcement): the kind 0 of the
+/// probe key is so none.
+const RUNS: &str = "o.publication = ANY($1::text[]) AND (o.publication <> 'nip66' OR EXISTS (SELECT FROM own_events s \
+                    WHERE s.pubkey = o.pubkey AND s.addr = '10166:' AND s.publication = 'nip66'))";
+
+/// The names of `publications`.
+fn names(publications: &[Publication]) -> Vec<&'static str> {
+    publications.iter().map(|p| p.as_str()).collect()
+}
 
 /// The key that signs the events of the monitor; `None`: it has announced nothing.
 pub async fn signer(c: &impl GenericClient) -> Result<Option<[u8; 32]>, Error> {
@@ -463,28 +469,47 @@ pub async fn signer(c: &impl GenericClient) -> Result<Option<[u8; 32]>, Error> {
     .transpose()
 }
 
-/// Those of `pubkeys` that sign the events of the monitor.
-pub async fn monitor_signers(
+/// Whether the table holds an event of `publication`.
+pub async fn has(c: &impl GenericClient, publication: Publication) -> Result<bool, Error> {
+    let at = "look for the events of a publication";
+    let row = c
+        .query_one(
+            "SELECT EXISTS (SELECT FROM own_events WHERE publication = $1)",
+            &[&publication.as_str()],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    get(&row, 0, at)
+}
+
+/// Those of `pubkeys` that sign for one of `publications`, each with its publication: a key signs for one alone
+/// (docs/spec/security.md#secrets).
+pub async fn signers_of(
     c: &impl GenericClient,
+    publications: &[Publication],
     pubkeys: &[[u8; 32]],
-) -> Result<Vec<[u8; 32]>, Error> {
+) -> Result<Vec<([u8; 32], Publication)>, Error> {
     let at = "read the keys of the own events";
     let pubkeys: Vec<&[u8]> = pubkeys.iter().map(|k| &k[..]).collect();
     c.query(
-        "SELECT pubkey FROM own_events \
-         WHERE publication = 'nip66' AND addr = '10166:' AND pubkey = ANY($1::bytea[])",
-        &[&pubkeys],
+        &format!(
+            "SELECT o.pubkey, o.publication FROM unnest($2::bytea[]) AS k(key) CROSS JOIN LATERAL \
+               (SELECT pubkey, publication FROM own_events WHERE pubkey = k.key LIMIT 1) AS o WHERE {RUNS}"
+        ),
+        &[&names(publications), &pubkeys],
     )
     .await
     .map_err(pg_error(at))?
     .iter()
-    .map(|r| Ok(get::<Id>(r, 0, at)?.0))
+    .map(|r| Ok((get::<Id>(r, 0, at)?.0, get(r, 1, at)?)))
     .collect()
 }
 
-/// Which events of the monitor a read wants; an empty list and `None` leave their field open.
+/// Which own events a read wants; an empty list and `None` leave their field open.
 #[derive(Clone, Debug, Default)]
 pub struct Wanted {
+    /// Those of these publications alone.
+    pub publications: Vec<Publication>,
     pub pubkeys: Vec<[u8; 32]>,
     pub ids: Vec<[u8; 32]>,
     pub kinds: Vec<i32>,
@@ -504,23 +529,35 @@ pub struct Stored {
     pub event: Vec<u8>,
 }
 
-/// The events of the monitor that `w` names, newest first, the lower id first in one second.
+/// The own events that `w` names, newest first, the lower id first in one second. With `pubkeys` each key is one range
+/// of the index `own_events_newest`, whose order is this one: a page costs its rows, however many the key has signed.
 pub async fn wanted(c: &impl GenericClient, w: &Wanted) -> Result<Vec<Stored>, Error> {
+    const NEWEST: &str = "ORDER BY -o.created_at, o.id LIMIT $10";
     let at = "read the own events";
     let keys = |of: &[[u8; 32]]| -> Vec<Vec<u8>> { of.iter().map(|k| k.to_vec()).collect() };
     let (after_at, after_id) = w.after.map(|(at, id)| (at, id.to_vec())).unzip();
-    c.query(
-        &format!(
-            "SELECT o.addr, o.event FROM own_events o WHERE {OF_THE_MONITOR} \
-               AND (cardinality($1::bytea[]) = 0 OR o.pubkey = ANY($1)) \
-               AND (cardinality($2::bytea[]) = 0 OR o.id = ANY($2)) \
-               AND (cardinality($3::int[]) = 0 OR o.kind = ANY($3)) \
-               AND (cardinality($4::text[]) = 0 OR o.addr = ANY($4)) \
-               AND ($5::bigint IS NULL OR o.created_at >= $5) AND ($6::bigint IS NULL OR o.created_at <= $6) \
-               AND ($7::bigint IS NULL OR o.created_at < $7 OR (o.created_at = $7 AND o.id > $8::bytea)) \
-             ORDER BY o.created_at DESC, o.id LIMIT $9"
+    let of = format!(
+        "own_events o WHERE {RUNS} \
+           AND (cardinality($3::bytea[]) = 0 OR o.id = ANY($3)) \
+           AND (cardinality($4::int[]) = 0 OR o.kind = ANY($4)) \
+           AND (cardinality($5::text[]) = 0 OR o.addr = ANY($5)) \
+           AND ($6::bigint IS NULL OR -o.created_at <= -$6) AND ($7::bigint IS NULL OR -o.created_at >= -$7) \
+           AND ($8::bigint IS NULL OR (-o.created_at, o.id) > (-$8, $9::bytea))"
+    );
+    let sql = match w.pubkeys.is_empty() {
+        // `$2` has a place in each form
+        true => {
+            format!("SELECT o.addr, o.event FROM {of} AND cardinality($2::bytea[]) = 0 {NEWEST}")
+        }
+        false => format!(
+            "SELECT o.addr, o.event FROM unnest($2::bytea[]) AS k(key) CROSS JOIN LATERAL \
+               (SELECT o.addr, o.event, o.created_at, o.id FROM {of} AND o.pubkey = k.key {NEWEST}) AS o {NEWEST}"
         ),
+    };
+    c.query(
+        &sql,
         &[
+            &names(&w.publications),
             &keys(&w.pubkeys),
             &keys(&w.ids),
             &w.kinds,
@@ -553,9 +590,10 @@ pub struct Version {
     pub id: [u8; 32],
 }
 
-/// The versions of the monitor at `addrs` of `pubkeys`; with no `addrs`, at every address.
+/// The versions of `publications` at `addrs` of `pubkeys`; with no `addrs`, at every address.
 pub async fn versions(
     c: &impl GenericClient,
+    publications: &[Publication],
     pubkeys: &[[u8; 32]],
     addrs: Option<&[String]>,
 ) -> Result<Vec<Version>, Error> {
@@ -564,9 +602,9 @@ pub async fn versions(
     c.query(
         &format!(
             "SELECT o.pubkey, o.addr, o.created_at, o.id FROM own_events o \
-             WHERE o.pubkey = ANY($1::bytea[]) AND ($2::text[] IS NULL OR o.addr = ANY($2)) AND {OF_THE_MONITOR}"
+             WHERE o.pubkey = ANY($2::bytea[]) AND ($3::text[] IS NULL OR o.addr = ANY($3)) AND {RUNS}"
         ),
-        &[&pubkeys, &addrs],
+        &[&names(publications), &pubkeys, &addrs],
     )
     .await
     .map_err(pg_error(at))?

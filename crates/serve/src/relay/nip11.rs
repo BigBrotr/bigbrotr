@@ -109,6 +109,7 @@ async fn write(app: &App) -> Result<String, Problem> {
         (66, signs.is_some()),
         (67, true),
         (77, true),
+        (85, app.serves_ranks().await?),
     ];
     let document = Document {
         name: app.installation.name().unwrap_or("a BigBrotr installation"),

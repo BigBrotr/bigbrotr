@@ -25,7 +25,8 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::neg::{Caps, RECORD, ServerSet};
 use bigbrotr_query::{Budget, Filter, Party, Query, ReadError};
 use hyper_util::rt::TokioIo;
-use tokio::sync::watch;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 use crate::access::Ticket;
@@ -55,6 +56,11 @@ pub struct Limits {
     pub sessions: Caps,
     /// The sessions of one client address.
     pub sessions_per_address: usize,
+    /// The reads at once that take a whole floor set (docs/spec/nip85.md#serve), and how long one waits for its place.
+    pub floor_sets: usize,
+    pub floor_set_wait: Duration,
+    /// Such an answer ends when its client has not taken a page of it in this time: it holds one of few places.
+    pub floor_set_page: Duration,
     /// A connection to a `private` installation that has proven nothing ends after this: a person may have to allow it.
     pub auth_time: Duration,
 }
@@ -79,6 +85,9 @@ impl Limits {
         subscriptions: 20,
         sessions: Caps::START,
         sessions_per_address: 4,
+        floor_sets: 2,
+        floor_set_wait: Duration::from_secs(10),
+        floor_set_page: Duration::from_secs(30),
         auth_time: Duration::from_secs(120),
     };
 }
@@ -97,6 +106,7 @@ pub(crate) struct Relay {
     places: Places,
     syncs: ServerSet,
     sync_places: Places,
+    floor_sets: Arc<Semaphore>,
     /// The connections so far, for the number of each.
     conns: AtomicU64,
     document: nip11::Kept,
@@ -118,6 +128,7 @@ impl Relay {
             places: Places::default(),
             syncs: ServerSet::new(limits.sessions),
             sync_places: Places::default(),
+            floor_sets: Arc::new(Semaphore::new(limits.floor_sets)),
             conns: AtomicU64::new(0),
             limits,
             document: nip11::Kept::default(),
@@ -234,6 +245,33 @@ impl Reader {
             }
         }
         Ok(())
+    }
+
+    /// A place among the reads of a whole floor set, until it drops.
+    async fn floor_set(&self) -> Result<OwnedSemaphorePermit, Reason> {
+        let relay = self.app.relay();
+        let wait = relay.limits.floor_set_wait;
+        let place = Arc::clone(&relay.floor_sets).acquire_owned();
+        // the semaphore is never closed, so the one failure is the time
+        let place = timeout(wait, place).await.ok().and_then(Result::ok);
+        place.ok_or_else(|| Reason {
+            wait_ms: Some(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)),
+            ..Reason::new("rate-limited: floor set busy")
+        })
+    }
+
+    /// The place of a read that has every event of `filters`, whatever their `limit`: a `COUNT` or a set of NIP-77.
+    async fn floor_set_of(
+        &self,
+        filters: &[Filter],
+    ) -> Result<Option<OwnedSemaphorePermit>, Reason> {
+        for filter in filters {
+            let reads = self.app.floor_set(filter).await.map_err(|e| reason(&e))?;
+            if reads.is_some() {
+                return self.floor_set().await.map(Some);
+            }
+        }
+        Ok(None)
     }
 
     /// One read as one request of HTTP: with the token as it stands now, in the queue of its class, under its quotas and

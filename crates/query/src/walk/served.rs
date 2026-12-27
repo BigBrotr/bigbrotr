@@ -4,6 +4,7 @@
 //! its events are few; where they are many it is one scan of `events`, because each event of a walk costs a granule.
 
 use std::cmp::Reverse;
+use std::collections::HashSet;
 
 use bigbrotr_core::doc::EventBody;
 use bigbrotr_core::policy::KindClass;
@@ -174,16 +175,21 @@ impl Reads<'_> {
             }
             let held = self.held(owned, &rows).await?;
             rows.retain(|row| row.version().is_none_or(|copy| !held.has_for(&copy)));
+            // the copies of events with no versions, such as a deletion
+            let ids: HashSet<&str> = own.iter().map(|own| own.id.as_str()).collect();
+            rows.retain(|row| !ids.contains(row.id.as_str()));
         }
         let mut events = Vec::with_capacity(own.len() + rows.len());
         for own in own {
             // the copy of a newer version comes first, and `held` has dropped the older ones
             let taken = |row: &Body| {
-                let of = |v: Versioned<'_>| (v.pubkey.to_owned(), v.address());
-                row.version().map(of) == own.version().map(of)
+                let same = |(a, b): (Versioned<'_>, Versioned<'_>)| {
+                    a.pubkey == b.pubkey && a.address() == b.address()
+                };
+                row.version().zip(own.version()).is_some_and(same)
             };
             if !rows.iter().any(taken) {
-                events.push((own.key(), own.json));
+                events.push((own.key, own.json));
             }
         }
         for row in rows {
