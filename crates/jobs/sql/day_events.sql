@@ -21,4 +21,5 @@ FROM (
   GROUP BY created_at, id
 )
 ARRAY JOIN arrayDistinct(arrayFilter(m -> m BETWEEN {d1:UInt16} AND {d2:UInt16}, mis)) AS x
-SETTINGS optimize_aggregation_in_order = 1
+-- each part of day_pairs has a block of arrays of its own, and the table can have many small parts
+SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 250000
