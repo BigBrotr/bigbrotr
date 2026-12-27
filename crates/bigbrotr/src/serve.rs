@@ -192,11 +192,17 @@ async fn run(
         operator_slots,
         ..http::Limits::START
     };
+    let operator = operator.keeping(bigbrotr_query::LOOK);
     let app = match visitors {
         None => App::private(access, operator, installation),
         Some((anonymous, slots)) => {
             limits.anonymous_slots = slots;
-            App::public(access, operator, anonymous, installation)
+            App::public(
+                access,
+                operator,
+                anonymous.keeping(bigbrotr_query::LOOK),
+                installation,
+            )
         }
     };
     let app = app.limited(limits);
