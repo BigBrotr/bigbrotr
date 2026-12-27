@@ -1,6 +1,6 @@
 -- What the current relay lists declare, one {class} per send (docs/spec/statistics.md#relay-list-stats), at the end of the
--- insert day {d2}: the engine reads nothing for the other classes. A list is a current kind 10002 of `current`, and its
--- URLs are those of relay_list, where one URL can stand with two markers.
+-- insert day {d2}: the engine reads nothing for the other classes. The URLs of a list are those of relay_list, where one
+-- URL can stand with two markers; a list with none, the age of a list and the authors with one are from `current`.
 INSERT INTO relay_list_stats_next
 SELECT {class:String}, key, authors, declarations, write_authors, read_authors, {d2:UInt16}
 FROM (

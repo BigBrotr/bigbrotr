@@ -1746,11 +1746,11 @@ fn drop_plans() -> [(&'static str, &'static str, Dropped); 4] {
         ..dropped(&[], 0)
     };
     let others = Dropped {
-        depends_on: Some("the relay list of its author".to_owned()),
+        depends_on: Some("the other events of its burst".to_owned()),
         ..dropped(&GONE, 12_004)
     };
     [
-        ("rebuild/drop-removed-others", "relay_lag", others),
+        ("rebuild/drop-removed-others", "delay_first", others),
         ("rebuild/drop-removed", "relay_day", dropped(&GONE, 184_201)),
         ("rebuild/drop-removed-source", "author_day", source),
         ("rebuild/drop-removed-none", "author_kind", no_month),

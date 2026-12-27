@@ -186,7 +186,7 @@ fn path_that_ends_with_the_container() {
         "relay_health_day",
     ] {
         stack.admin(&format!(
-            "INSERT INTO bigbrotr.derived_state SELECT '{table}', toUInt16(toDate(now(), 'UTC')) + 1, 1, 1, NULL, [], 'ok', now64(3)"
+            "INSERT INTO bigbrotr.derived_state SELECT '{table}', toUInt16(toDate(now(), 'UTC')) + 1, 1, 1, NULL, [], [], 'ok', now64(3)"
         ));
         let done = stack.compose(&[
             "exec",
