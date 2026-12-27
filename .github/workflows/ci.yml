@@ -341,7 +341,7 @@ jobs:
           mkdir deploy-tests
           cp "$(jq -r 'select(.reason == "compiler-artifact" and (.target.src_path | endswith("/crates/bigbrotr/tests/deploy/main.rs"))) | .executable // empty' "$RUNNER_TEMP/built.json")" deploy-tests/deploy
           wait "$engines" || { cat "$RUNNER_TEMP/engines.log"; exit 1; }
-      # 657 to 877 s in five green runs of dev on 2026-12-27; a limit of 15 min cut two healthy builds that day (#2884).
+      # 657 to 877 s in five green runs of dev on 2026-12-27; a limit of 15 min cut three healthy builds that day (#2884).
       - name: The release image and its binary; the binary is the artefact
         timeout-minutes: 30
         run: |
