@@ -4,8 +4,8 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NextJob,
-    Pending, RoleState, Sightings, StatusDoc,
+    Alert, AlertSeverity, CollectStatus, Delivery, HistoryWaits, Imported, Missing, MissingWord,
+    NextJob, Pending, RoleState, Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -58,7 +58,9 @@ fn first_start() -> StatusDoc {
         "history": 1812, "history_done": 0
     });
     collect["ingest"]["events_per_s"] = json!(61.2);
-    collect["history"] = json!({ "days_left": null, "end": null });
+    for key in ["days_left", "end"] {
+        collect["history"][key] = Value::Null;
+    }
     roles["census"]["last_check_ms"] = Value::Null;
     roles["maintain"]["next"] = json!([{ "job": "compaction", "at_ms": now + 58 * 60_000 }]);
     doc["stored"] = json!(7_204);
@@ -341,7 +343,9 @@ fn no_stages() -> CollectDoc {
 fn behind() -> CollectDoc {
     let mut doc = stages();
     doc.lag.live_p95_s = Some(31.2);
-    doc.collect.as_mut().unwrap().bottleneck = "engine".to_owned();
+    let c = doc.collect.as_mut().unwrap();
+    c.bottleneck = "engine".to_owned();
+    c.history.held_by = Some("database".to_owned());
     doc
 }
 
@@ -403,6 +407,7 @@ fn full_memory(is_late: bool) -> HistoryDoc {
     let mut doc = history_with_credit();
     doc.memory_bytes = doc.memory_limit_bytes.map(|limit| limit / 100 * 93);
     doc.held_by = vec![Input::Memory];
+    doc.collect.as_mut().unwrap().history.held_by = Some("memory".to_owned());
     if is_late {
         late(&mut doc.collect);
         doc.verdict = late_verdict();
@@ -415,8 +420,43 @@ fn first_history() -> HistoryDoc {
     let mut doc = history_with_credit();
     doc.credit_bytes = doc.credit_cap_bytes;
     let c = doc.collect.as_mut().unwrap();
-    (c.relays.history_done, c.history.days_left) = (0, None);
+    c.relays.history_done = 0;
+    let h = &mut c.history;
+    (h.days_left, h.end, h.received_events) = (None, None, Some(1_204_113));
+    h.reached = Some("2027-05-18".to_owned());
+    (h.waits.relay_wait, h.waits.sockets) = (0, 1_490);
+    h.held_by = Some("sockets".to_owned());
     doc
+}
+
+/// History at its full speed with `change` of the part of collect, as `status` reads it.
+fn full_speed(change: impl FnOnce(&mut Value)) -> HistoryDoc {
+    let mut p = part(NOW);
+    change(&mut p);
+    let mut doc = build(&rows(governor(NOW, Some(p))), &derived().limits(), NOW)
+        .unwrap()
+        .history_part()
+        .unwrap();
+    doc.cold_quota_bytes = 512_000_000;
+    doc
+}
+
+/// History takes all of `bandwidth`.
+fn history_at_bandwidth() -> HistoryDoc {
+    full_speed(|p| {
+        p["stages"]["sockets"]["history_bytes_60s"] = json!(294_000_000);
+        p["history"]["bytes_per_s_1h"] = json!(4.8e6);
+    })
+}
+
+/// Most of the relays that are left wait for hosts that take more than `requests_per_minute`.
+fn history_at_the_pace() -> HistoryDoc {
+    full_speed(|p| {
+        p["history"]["waits"] = json!({
+            "asked": 38, "host_pace": 412, "host_pace_at_key": 390, "hourly_connections": 12,
+            "relay_wait": 138, "memory": 0, "sockets": 1, "own_fault": 0
+        });
+    })
 }
 
 /// History under way: the credit is half its cap and no input holds it.
@@ -802,6 +842,8 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     for (name, typed, doc) in [
         ("status/history", "", slow_history()),
         ("status/history-first", "", first_history()),
+        ("status/history-bandwidth", "", history_at_bandwidth()),
+        ("status/history-pace", "", history_at_the_pace()),
         ("status/history-with-credit", "", history_with_credit()),
         ("status/history-memory", "", full_memory(false)),
         ("status/history-late", "", full_memory(true)),
@@ -1141,10 +1183,83 @@ fn a_late_collect_can_hang() {
     assert_eq!(super::late(RoleState::Running, 601, None), None);
 }
 
+// Property: each word for what holds history has one sentence, and the sentence names the key that makes history faster,
+// or says that no setting does: `requests_per_minute` only while most of the hosts that hold are at it. A full disk has a
+// command. Source of truth: the table and the rule of docs/spec/flow.md#history-limit.
+#[test]
+fn what_holds_history_and_the_key() {
+    let of = |word: Option<&str>, at_key: u32| {
+        let mut doc = stages();
+        let h = &mut doc.collect.as_mut().unwrap().history;
+        h.held_by = word.map(str::to_owned);
+        h.waits.host_pace_at_key = at_key;
+        collect(&doc, &PIPE).lines().next().unwrap().to_owned()
+    };
+    let keys = [
+        "bandwidth",
+        "memory",
+        "requests_per_minute",
+        "transfer_per_month",
+    ];
+    for (word, at_key, want) in [
+        ("disk", 0, &[][..]),
+        ("transfer", 0, &["transfer_per_month"]),
+        ("memory", 0, &["memory"]),
+        ("bandwidth", 0, &["bandwidth"]),
+        ("database", 0, &["memory"]),
+        ("processor", 0, &[]),
+        ("answers", 0, &[]),
+        // 96 relays wait for the pace of their host.
+        ("host_pace", 48, &[]),
+        ("host_pace", 49, &["requests_per_minute"]),
+        ("hourly_connections", 0, &[]),
+        ("relay_wait", 0, &[]),
+        ("sockets", 0, &["bandwidth", "memory"]),
+        ("own_fault", 0, &[]),
+    ] {
+        let said = of(Some(word), at_key);
+        let named: Vec<&str> = keys.into_iter().filter(|key| said.contains(key)).collect();
+        assert_eq!(named, want, "{word}: {said}");
+        let none = ["answers", "hourly_connections", "relay_wait"].contains(&word) || at_key == 48;
+        assert_eq!(said.contains("No setting makes it faster."), none, "{said}");
+    }
+    assert!(of(None, 0).contains("No history is left to fetch."));
+    let held = |word: &str, clock_off_s: Option<i64>| {
+        let mut doc = stages();
+        let c = doc.collect.as_mut().unwrap();
+        c.history.held_by = Some(word.to_owned());
+        c.auth_clock_off_s = clock_off_s;
+        collect(&doc, &PIPE)
+    };
+    let disk = held("disk", None);
+    assert!(disk.contains("\nfix\tbigbrotr status disk\n"), "{disk}");
+    let proxy = held("own_fault", None);
+    assert!(proxy.contains("Its Tor proxy does not answer."), "{proxy}");
+    assert!(proxy.contains("\nfix\tdocker compose up -d\n"), "{proxy}");
+    let clock = held("own_fault", Some(-61));
+    assert!(clock.contains("Its clock is off by -61 s"), "{clock}");
+    assert!(!clock.contains("\nfix\t") && !clock.contains("Nothing to do."));
+}
+
 fn largest_history() -> HistoryDoc {
     let mut held = slow_history();
     (held.wanted, held.wanted_max) = (LARGEST, LARGEST);
     held.held_by = vec![Input::Transfer];
+    let h = &mut held.collect.as_mut().unwrap().history;
+    h.held_by = Some("transfer".to_owned());
+    h.received_events = Some(LARGEST);
+    h.bytes_per_s_1h = 1e13;
+    (h.days_left, h.end) = (Some(u32::MAX), Some("relay.example.com.".repeat(14)));
+    h.waits = HistoryWaits {
+        asked: u32::MAX,
+        host_pace: u32::MAX,
+        host_pace_at_key: u32::MAX,
+        hourly_connections: u32::MAX,
+        relay_wait: u32::MAX,
+        memory: u32::MAX,
+        sockets: u32::MAX,
+        own_fault: u32::MAX,
+    };
     // Live alone uses the rest of the month: the longest sentence.
     held.transfer = Some(DayTransfer {
         today_bytes: LARGEST,

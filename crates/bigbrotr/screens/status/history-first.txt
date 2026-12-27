@@ -1,7 +1,13 @@
 $ bigbrotr status history
-History goes on at full speed. Nothing to do.
+History is as fast as its places allow: 1,490 relays wait for one. More
+bandwidth or memory in bigbrotr.toml gives it more places. Nothing to do.
 history   0 of 1,812 relays done
           since all · 98,204 of 152,208 months done
+          half of the relays are done down to 2027-05-18
+end       not known yet
+received  1.2 M events · 2.1 MB/s in the last hour
+relays    214 asked now · 96 held by the pace of the host
+          12 without a new connection · 1,490 without a free place
 speed     100 %
   parts       87 (half speed above 300, none above 600) ✓
   merges      31 % of their threads busy (half speed above 90 %) ✓

@@ -6,6 +6,12 @@ Collect runs, and its last tick was 47 s ago: a write takes long. The numbers
 below are of its last tick.
 history   1,211 of 1,812 relays done
           since all · 98,204 of 152,208 months done
+          half of the relays are done down to 2024-03-01
+end       about 19 days left · relay.example.com sets the end
+received  8.60 billion events · 2.1 MB/s in the last hour
+relays    214 asked now · 96 held by the pace of the host
+          12 without a new connection · 138 failed, asked again later
+          141 without a free place
 speed     50 %
   parts       87 (half speed above 300, none above 600) ✓
   merges      31 % of their threads busy (half speed above 90 %) ✓

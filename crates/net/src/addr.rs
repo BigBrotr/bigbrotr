@@ -1379,6 +1379,12 @@ impl Table {
         })
     }
 
+    /// Whether the pace of the host of `relay` is the most that the configuration allows: it showed no limit below.
+    pub fn at_most_pace(&self, relay: &RelayUrl) -> bool {
+        let most = self.inner.state().part.requests_per_minute_max;
+        self.pace_of(relay) >= most
+    }
+
     /// The paces that changed since the last call, by the name of the host, for the role to keep.
     pub fn paces(&self) -> Vec<(String, Pace)> {
         let mut state = self.inner.state();

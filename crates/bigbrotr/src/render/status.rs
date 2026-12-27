@@ -867,10 +867,20 @@ pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) ->
             style.attention()
         )];
     }
-    history_done(style, c)
+    let mut facts = history_done(style, c);
+    facts.extend(days_left(c));
+    facts
 }
 
-/// The relays whose history is done, those that history does not ask, and the days left while they are known.
+/// `about 9 days left`, while it is known.
+pub(super) fn days_left(c: &CollectStatus) -> Option<String> {
+    c.history.days_left.map(|days| match days {
+        0 => "less than a day left".to_owned(),
+        days => format!("about {} left", days_words(days)),
+    })
+}
+
+/// The relays whose history is done, and those that history does not ask.
 pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
     let r = &c.relays;
     if r.history == 0 {
@@ -885,10 +895,6 @@ pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
     if other > 0 {
         facts.push(format!("{} not asked", count(style, other)));
     }
-    facts.extend(c.history.days_left.map(|days| match days {
-        0 => "less than a day left".to_owned(),
-        days => format!("about {} left", days_words(days)),
-    }));
     facts
 }
 

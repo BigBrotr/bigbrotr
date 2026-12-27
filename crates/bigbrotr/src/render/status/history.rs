@@ -1,14 +1,18 @@
 //! `bigbrotr status history` (docs/spec/cli.md#status, docs/spec/flow.md#governor): what history does now, how far it
 //! is, and each limit of its speed beside the value of the last tick.
 
+use bigbrotr_core::doc::CollectStatus;
 use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
 
-use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio};
+use super::super::form::{
+    age_between, bytes, count, disk_size, minute, percent_whole, ratio, rounded,
+};
 use super::super::inert::inert;
 use super::super::screen::Screen;
-use super::{LABEL, NO_COLLECT, Next, history_done, late, runs};
+use super::{LABEL, NO_COLLECT, Next, days_left, history_done, late, relays, runs};
 use crate::cli::Style;
+use crate::config::size;
 use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{
@@ -30,7 +34,13 @@ pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
     }
     let (sentence, next) = answer(doc, style);
     super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
-    s.row("history", &[done(doc, style), months(doc, style)]);
+    s.row(
+        "history",
+        &[done(doc, style), months(doc, style), reached(doc)],
+    );
+    if let Some(c) = &doc.collect {
+        progress(&mut s, c, style);
+    }
     let mut speed = vec![if doc.credit_cap_bytes == 0 {
         "not known: the last tick is of a job, not of collect".to_owned()
     } else {
@@ -66,6 +76,143 @@ pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
         }
     }
     s.end()
+}
+
+/// The end, what came, and what the relays with work left wait for.
+fn progress(s: &mut Screen<'_>, c: &CollectStatus, style: &Style) {
+    let h = &c.history;
+    if c.relays.history_done < c.relays.history {
+        let set_by = h.end.as_deref().map(|end| match end {
+            "bandwidth" => "bandwidth sets the end".to_owned(),
+            host => format!("{} sets the end", inert(host)),
+        });
+        let days = days_left(c).unwrap_or_else(|| "not known yet".to_owned());
+        s.row("end", &[std::iter::once(days).chain(set_by).collect()]);
+    }
+    let mut came: Vec<String> = Vec::new();
+    if let Some(n) = h.received_events {
+        let short = rounded(style, n).filter(|_| !style.detail);
+        came.push(format!(
+            "{} events",
+            short.unwrap_or_else(|| count(style, n))
+        ));
+    }
+    if let Some(n) = h.received_bytes.filter(|_| style.detail) {
+        came.push(format!("{} without the events asked by id", disk_size(n)));
+    }
+    came.push(format!(
+        "{:.1} MB/s in the last hour",
+        h.bytes_per_s_1h.max(0.0) / 1e6
+    ));
+    s.row("received", &[came]);
+    let w = &h.waits;
+    let waits: Vec<String> = [
+        (w.asked, "asked now"),
+        (w.host_pace, "held by the pace of the host"),
+        (w.hourly_connections, "without a new connection"),
+        (w.relay_wait, "failed, asked again later"),
+        (w.memory, "without memory"),
+        (w.sockets, "without a free place"),
+        (w.own_fault, "held by a fault of this host"),
+    ]
+    .into_iter()
+    .filter(|(relays, _)| *relays > 0)
+    .map(|(relays, what)| format!("{} {what}", count(style, relays.into())))
+    .collect();
+    if !waits.is_empty() {
+        s.row("relays", &[waits]);
+    }
+}
+
+/// How fast history is and why no faster, by the limit that holds it, with the key that changes it or that none does
+/// (docs/spec/flow.md#history-limit). `bandwidth`: the limit of the configuration, bytes a second.
+pub(super) fn why_no_faster(c: &CollectStatus, bandwidth: Option<u64>, style: &Style) -> String {
+    const NO_KEY: &str = "No setting makes it faster.";
+    const MEMORY: &str = "A higher memory in bigbrotr.toml makes it faster.";
+    let w = &c.history.waits;
+    let wait = |n: u32| {
+        let wait = if n == 1 { "waits" } else { "wait" };
+        format!("{} {wait}", relays(style, n.into()))
+    };
+    match c.history.held_by.as_deref() {
+        None => "No history is left to fetch.".to_owned(),
+        Some("disk") => "History waits: the disk is almost full.".to_owned(),
+        Some("transfer") => {
+            "History waits: it has used the traffic that transfer_per_month gives it.".to_owned()
+        }
+        Some("memory") => format!("History is as fast as the memory allows. {MEMORY}"),
+        Some("database") => {
+            format!("History is as fast as the database writes. A faster disk helps. {MEMORY}")
+        }
+        Some("processor") => {
+            "History is as fast as the processor checks signatures. More cores make it faster."
+                .to_owned()
+        }
+        Some("bandwidth") => {
+            let limit = bandwidth.map_or_else(String::new, |b| format!(", {}/s", size::text(b)));
+            format!("History is as fast as your limit allows: bandwidth{limit}.")
+        }
+        Some("sockets") => format!(
+            "History is as fast as its places allow: {} for one. More bandwidth or memory in bigbrotr.toml gives it \
+             more places.",
+            wait(w.sockets)
+        ),
+        Some("host_pace") => {
+            let key = if w.host_pace_at_key > w.host_pace / 2 {
+                "A higher requests_per_minute in bigbrotr.toml can make it faster."
+            } else {
+                NO_KEY
+            };
+            format!(
+                "History is as fast as the hosts let it ask: {} for the pace of a host. {key}",
+                wait(w.host_pace)
+            )
+        }
+        Some("hourly_connections") => format!(
+            "History is as fast as the relays let it connect: {} for a new connection. {NO_KEY}",
+            wait(w.hourly_connections)
+        ),
+        Some("relay_wait") => {
+            let failed = relays(style, w.relay_wait.into());
+            format!(
+                "Most of the history that is left is of relays that failed: collect asks {failed} again later. {NO_KEY}"
+            )
+        }
+        Some("own_fault") => {
+            let why = c.auth_clock_off_s.map_or_else(
+                || "Its Tor proxy does not answer.".to_owned(),
+                |s| {
+                    format!(
+                        "Its clock is off by {s} s, so it answers no login. Set the clock right."
+                    )
+                },
+            );
+            let left = relays(style, w.own_fault.into());
+            format!("Most of the history that is left waits for this host: {left}. {why}")
+        }
+        Some(_) => format!("History is as fast as the relays answer. {NO_KEY}"),
+    }
+}
+
+/// What to do beside `why_no_faster`.
+pub(super) fn way_on(c: &CollectStatus) -> Next {
+    match c.history.held_by.as_deref() {
+        Some("disk") => Next::Run(vec!["bigbrotr status disk".to_owned()]),
+        Some("own_fault") if c.auth_clock_off_s.is_some() => Next::Said,
+        Some("own_fault") => Next::Run(vec!["docker compose up -d".to_owned()]),
+        _ => Next::Nothing,
+    }
+}
+
+/// `half of the relays are done down to 2024-03-01`.
+fn reached(doc: &HistoryDoc) -> Vec<String> {
+    let day = doc
+        .collect
+        .as_ref()
+        .and_then(|c| c.history.reached.as_deref());
+    day.map(|day| format!("half of the relays are done down to {}", inert(day)))
+        .into_iter()
+        .collect()
 }
 
 /// The credit as a share of the most that it can be.
@@ -304,11 +451,11 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
     } else {
         ""
     };
-    let why = if doc.credit_bytes < doc.credit_cap_bytes {
+    if doc.credit_bytes < doc.credit_cap_bytes {
         let speed = percent_whole(speed(doc));
-        format!("History goes on at {speed} of its full speed and gets faster.{wanted}")
-    } else {
-        format!("History goes on at full speed.{wanted}")
-    };
-    (why, Next::Nothing)
+        let why = format!("History goes on at {speed} of its full speed and gets faster.{wanted}");
+        return (why, Next::Nothing);
+    }
+    let speed = why_no_faster(c, doc.bandwidth_bytes_per_s, style);
+    (format!("{speed}{wanted}"), way_on(c))
 }

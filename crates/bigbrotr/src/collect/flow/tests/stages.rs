@@ -10,6 +10,7 @@ use bigbrotr_replay::ServedLog;
 use bigbrotr_store::pg::rows::relay_status::Tick;
 
 use super::*;
+use crate::collect::stages::{Progress, Wait};
 use crate::status::stages::Collect;
 
 /// The `collect` part of the `governor` row, parsed as `status` parses it; no value contradicts another.
@@ -525,7 +526,8 @@ impl Clock for Standing {
     }
 }
 
-/// `roles.collect.bottleneck` of `status --json` from the rows of the tick at `at`, and the hosts that hold work.
+/// `roles.collect.bottleneck` of `status --json` from the rows of the tick at `at`, and the relays that wait for the pace of
+/// their host.
 /// `None` for a tick that another test on the shared engine moved: the engine or the chain was hot, or the credit is
 /// under that of one calm tick.
 async fn bottleneck(db: &TempDb, at: SystemTime, calm: u64) -> Option<(String, u32)> {
@@ -536,12 +538,12 @@ async fn bottleneck(db: &TempDb, at: SystemTime, calm: u64) -> Option<(String, u
     let i = v.inputs().unwrap();
     let alone = !i.engine_hot() && !i.chain_hot() && i.credit.is_some_and(|c| c >= calm);
     let collect = v.doc.roles.collect.unwrap();
-    alone.then_some((collect.bottleneck, i.hosts_holding))
+    alone.then_some((collect.bottleneck, i.waits.host_pace))
 }
 
 // stages::rule_values_from_state (#1874). Property: `status` answers from the state of collect, with history work left:
 // `sockets` while nothing keeps a request from going out; `hosts` while the walk of a due window waits for the request
-// ceiling of its host, with that one host in `holding`; and `admission`, which is further down the path, while the
+// ceiling of its host, with that one relay in `waits.host_pace`; and `admission`, which is further down the path, while the
 // threads of the verify pool have checks without a pause, then `hosts` again. Source of truth: docs/spec/flow.md#status
 // (the bottleneck rule, steps 2 and 3); the requests that the replay relay counts; the slots of the minute, which does
 // not end, and the checks that this test takes. Race: the ticks come while the actor waits. The two answers by a host
@@ -580,10 +582,11 @@ async fn rule_values_from_state() {
     let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
     role.spawn(relay, &url);
     role.live(relay, Status::Open).await;
-    let paged = BTreeSet::from([relay]);
-    let months = crate::collect::scheduler::plan::Months::default();
-    role.tally
-        .history(paged.clone(), paged, BTreeSet::new(), months);
+    role.tally.history(Progress {
+        relays: BTreeSet::from([relay]),
+        left: BTreeMap::from([(relay, Wait::Asked)]),
+        ..Progress::default()
+    });
     let mut at = SystemTime::now();
     let mut tick = async |role: &mut Role| {
         let first = tokio::time::Instant::now();

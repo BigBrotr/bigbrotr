@@ -254,15 +254,53 @@ pub struct CollectStatus {
     pub auth_clock_off_s: Option<i64>,
 }
 
-// docs/spec/deploy.md#history-days.
-/// When history ends.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+// docs/spec/flow.md#history-progress.
+/// What history received, what holds it now, and when it ends.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct HistoryLeft {
-    /// Null while collect has run for less than an hour, or no history is left.
+    /// The events that history received since the first start; an event counts once for each relay that sent it. Null
+    /// before collect has read its sessions.
+    pub received_events: Option<u64>,
+    /// The bytes of its answers, without the events that a NIP-77 session asks by id; null with `received_events`.
+    pub received_bytes: Option<u64>,
+    /// The bytes that collect received in a second for anything but live, in the last hour.
+    pub bytes_per_s_1h: f64,
+    /// Half of the relays have given their history from now down to this day; null when half of them are done.
+    pub reached: Option<String>,
+    /// What holds history now: `disk`, `transfer`, `memory`, `database`, `processor` or `bandwidth`, which hold all of
+    /// it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`, `memory`,
+    /// `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.
+    pub held_by: Option<String>,
+    pub waits: HistoryWaits,
+    /// At the pace of the last 24 h; null while collect has run for less than an hour, while the disk stops history, and
+    /// when no history is left.
     pub days_left: Option<u32>,
     /// The host that sets the end, or `bandwidth`; null with `days_left`.
     pub end: Option<String>,
+}
+
+// docs/spec/flow.md#history-limit.
+/// The relays with history left, by what each of them waits for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct HistoryWaits {
+    /// It is asked now.
+    pub asked: u32,
+    /// Its host had its requests of this minute, or asked for a pause.
+    pub host_pace: u32,
+    /// Of `host_pace`, the relays whose host showed no limit below `requests_per_minute`.
+    pub host_pace_at_key: u32,
+    /// It, or its host, had its new connections of this time.
+    pub hourly_connections: u32,
+    /// Its last session or connection failed, and it is asked again later.
+    pub relay_wait: u32,
+    /// The memory of history has no room for its session.
+    pub memory: u32,
+    /// No connection of history is free for it.
+    pub sockets: u32,
+    /// The Tor proxy of this installation does not answer, or the clock of its host is off while the relay asks for AUTH.
+    pub own_fault: u32,
 }
 
 /// The counts that the writer keeps at each acknowledged epoch; an import is not in them.

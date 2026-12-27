@@ -35,6 +35,8 @@ pub struct Closed {
     pub window: Window,
     pub started_ms: i64,
     pub ended_ms: i64,
+    /// The events that it received.
+    pub found: u64,
     pub bytes: u64,
     /// The ids that the relay listed by NIP-77 and did not serve.
     pub missing: u64,
@@ -50,6 +52,11 @@ impl Closed {
     /// A session of history or a revisit. One that a crash cut has no window at all, and says nothing.
     fn history(&self) -> bool {
         self.method != SessionMethod::Live && self.window.t_to > 0 && !self.past_its_start()
+    }
+
+    /// A session of history alone, by the rule `HISTORY` of the statements.
+    fn receives(&self) -> bool {
+        self.method != SessionMethod::Live && !self.revisit && !self.past_its_start()
     }
 
     /// The relay answered: the session covers a window, or its end says something of the relay. One that lost its
@@ -232,8 +239,29 @@ fn cover(covered: &mut Vec<Window>, mut w: Window) {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Coverage {
     relays: HashMap<RelayId, History>,
-    /// The bytes of the sessions of every method that ended in the last 24 h, by their end (`served`).
-    ended: BTreeMap<(i64, SessionId), (RelayId, u64)>,
+    /// The sessions of every method that ended in the last 24 h, by their end (`served`, `events_since`).
+    ended: BTreeMap<(i64, SessionId), Ended>,
+    /// Per relay, the events that its history sessions received, and the bytes of all of them together.
+    events: HashMap<RelayId, u64>,
+    bytes: u64,
+}
+
+/// What a session of the last 24 h gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Ended {
+    relay: RelayId,
+    bytes: u64,
+    /// The events of a history session; 0 of another one.
+    events: u64,
+}
+
+/// What history has received since the first start: the sums of its closed sessions. An event counts once for each relay
+/// that sent it. No revisit counts: it asks again what live or history brought.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Received {
+    pub events: u64,
+    /// Without the bodies that a NIP-77 session asks by id (docs/spec/data.md#fetch-bytes).
+    pub bytes: u64,
 }
 
 impl Coverage {
@@ -241,14 +269,51 @@ impl Coverage {
         self.add_since(s, i64::MIN);
     }
 
-    /// `add`, with the bytes of a session that ended at `oldest_ms` or later alone.
+    /// `add`, with what a session that ended at `oldest_ms` or later gave in the last 24 h alone.
     fn add_since(&mut self, s: &Closed, oldest_ms: i64) {
         if s.method != SessionMethod::Live {
             self.relays.entry(s.relay).or_default().add(s);
         }
-        if s.ended_ms >= oldest_ms {
-            self.ended.insert((s.ended_ms, s.id), (s.relay, s.bytes));
+        let events = if s.receives() { s.found } else { 0 };
+        let ended = Ended {
+            relay: s.relay,
+            bytes: s.bytes,
+            events,
+        };
+        // A session that comes twice is one of the last 24 h.
+        let twice =
+            s.ended_ms >= oldest_ms && self.ended.insert((s.ended_ms, s.id), ended).is_some();
+        if s.receives() && !twice {
+            let sum = self.events.entry(s.relay).or_default();
+            *sum = sum.saturating_add(events);
+            self.bytes = self.bytes.saturating_add(s.bytes);
         }
+    }
+
+    pub fn received(&self) -> Received {
+        let events = self.events.values();
+        Received {
+            events: events.fold(0, |sum, n| sum.saturating_add(*n)),
+            bytes: self.bytes,
+        }
+    }
+
+    /// The events that the history sessions of `relay` received.
+    pub fn events(&self, relay: RelayId) -> u64 {
+        self.events.get(&relay).copied().unwrap_or(0)
+    }
+
+    /// The events that history received from each relay since `from_ms`, an instant of the last 24 h, by the end of each
+    /// session; a relay that gave none is not in it.
+    pub fn events_since(&self, from_ms: i64) -> HashMap<RelayId, u64> {
+        let mut since = HashMap::new();
+        for e in self.ended.range((from_ms, SessionId(0))..).map(|e| e.1) {
+            if e.events > 0 {
+                let sum: &mut u64 = since.entry(e.relay).or_default();
+                *sum = sum.saturating_add(e.events);
+            }
+        }
+        since
     }
 
     /// What the sessions of `relay` say, with those of `more`: the ones whose epoch is not acknowledged yet.
@@ -267,13 +332,13 @@ impl Coverage {
         let oldest = (to_ms.saturating_sub(SERVED_MS), SessionId(0));
         self.ended = self.ended.split_off(&oldest);
         let mut served: BTreeMap<RelayId, u64> = BTreeMap::new();
-        for (relay, bytes) in self
+        for e in self
             .ended
             .range(..=(to_ms, SessionId(u64::MAX)))
             .map(|e| e.1)
         {
-            let sum = served.entry(*relay).or_default();
-            *sum = sum.saturating_add(*bytes);
+            let sum = served.entry(e.relay).or_default();
+            *sum = sum.saturating_add(e.bytes);
         }
         served
     }
@@ -293,6 +358,7 @@ pub(crate) struct Row {
     pub(crate) t_to: u64,
     pub(crate) started_ms: i64,
     pub(crate) ended_ms: i64,
+    pub(crate) found: u64,
     pub(crate) bytes: u64,
     pub(crate) missing: u64,
 }
@@ -331,6 +397,7 @@ impl Row {
             },
             started_ms: self.started_ms,
             ended_ms: self.ended_ms,
+            found: self.found,
             bytes: self.bytes,
             missing: self.missing,
         })
@@ -350,7 +417,7 @@ impl Store {
                    if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
                      JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL) AS since, \
                    t_from, t_to, toUnixTimestamp64Milli(started) AS started_ms, \
-                   toUnixTimestamp64Milli(ended) AS ended_ms, bytes, missing \
+                   toUnixTimestamp64Milli(ended) AS ended_ms, found, bytes, missing \
                  FROM sessions FINAL WHERE status != 'open' AND (method != 'live' OR ended_ms >= ?)"
             ))
             .bind(oldest_ms)
