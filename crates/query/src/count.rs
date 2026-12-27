@@ -2,12 +2,13 @@
 //! second slot runs side by side.
 
 use bigbrotr_core::doc::{
-    Behind, Cost, CountBasis, CountCoverage, CountDoc, CountFormat, Cut, Denominator, GroupBy,
-    Missing, ProblemField,
+    Cost, CountBasis, CountCoverage, CountDoc, CountFormat, Cut, Denominator, GroupBy, Missing,
+    MissingWord, ProblemField,
 };
 use bigbrotr_core::time::at_second;
 use tokio::sync::oneshot;
 
+use crate::complete::Beside;
 use crate::cost::costed;
 use crate::doors::Rest;
 use crate::filter::invalid;
@@ -25,33 +26,46 @@ pub struct Number {
 
 /// What the line to cite a number says, but how many relays it covers.
 struct Cited {
-    cut: Cut,
+    /// Of a number from a statistics table; any other rests on what stands beside it.
+    cut: Option<Cut>,
     words: String,
     at: String,
     command: String,
 }
 
 impl Number {
-    fn with(self, behind: Behind) -> CountDoc {
+    fn with(self, q: &Query, beside: Beside) -> CountDoc {
         let Number { mut doc, cited } = self;
         let Some(cited) = cited else {
             return doc;
         };
-        doc.coverage = behind.0.ok();
-        if let Err(Some(word)) = behind.0 {
-            doc.missing.0.push(("coverage".to_owned(), word));
-        }
-        let covered = |c: CountCoverage| Denominator::Covered {
-            covered: c.relays_covered,
-            collected: c.relays_collected,
+        let mut lacks = |field: &str, word| doc.missing.0.push((field.to_owned(), word));
+        let coverage = match beside.behind.0 {
+            Ok(coverage) => Some(coverage),
+            Err(word) => {
+                if let Some(word) = word {
+                    lacks("coverage", word);
+                }
+                None
+            }
         };
-        let denominator = doc.coverage.map_or(Denominator::None, covered);
+        let now = beside.ground.map(|ground| q.cut_of(ground, doc.as_of_ms));
         let Cited {
             cut,
             words,
             at,
             command,
         } = cited;
+        let Some(cut) = cut.or(now) else {
+            lacks("cite", MissingWord::OverBudget);
+            return doc;
+        };
+        let covered = |c: CountCoverage| Denominator::Covered {
+            covered: c.relays_covered,
+            collected: c.relays_collected,
+        };
+        let denominator = coverage.map_or(Denominator::None, covered);
+        doc.coverage = coverage;
         doc.cite = Some(cut.cite_count(&words, &at, denominator, &command));
         doc
     }
@@ -67,8 +81,8 @@ impl Query {
         by: Option<GroupBy>,
         budget: Budget,
     ) -> Result<CountDoc, ReadError> {
-        let (number, behind) = self.count_parts(f, by, budget);
-        self.counted(budget, async { (number.await, behind.await) })
+        let (number, beside) = self.count_parts(f, by, budget);
+        self.counted(budget, async { (number.await, beside.await) })
             .await
     }
 
@@ -76,17 +90,17 @@ impl Query {
     pub async fn counted(
         &self,
         budget: Budget,
-        parts: impl Future<Output = (Result<Number, ReadError>, Result<Behind, ReadError>)>,
+        parts: impl Future<Output = (Result<Number, ReadError>, Result<Beside, ReadError>)>,
     ) -> Result<CountDoc, ReadError> {
         costed(self, budget, async {
-            let (number, behind) = parts.await;
-            Ok(number?.with(behind?))
+            let (number, beside) = parts.await;
+            Ok(number?.with(self, beside?))
         })
         .await
     }
 
     /// The two reads of a count, each for a slot of its own (`in_a_slot`), or the first before the second in one: the
-    /// number, and how complete it is. They share the time of the request. A number that is refused ends the second one.
+    /// number, and what it rests on and how complete it is. They share the time of the request. A number that is refused ends the second one.
     /// In turn the second has the time that the number leaves, so no number is refused for what stands beside it.
     pub fn count_parts<'q>(
         &'q self,
@@ -95,7 +109,7 @@ impl Query {
         budget: Budget,
     ) -> (
         impl Future<Output = Result<Number, ReadError>> + 'q,
-        impl Future<Output = Result<Behind, ReadError>> + 'q,
+        impl Future<Output = Result<Beside, ReadError>> + 'q,
     ) {
         let rest = Rest::of(budget);
         let (alone, is_alone) = oneshot::channel();
@@ -107,14 +121,14 @@ impl Query {
             }
             number
         });
-        let behind = Box::pin(async move {
+        let beside = Box::pin(async move {
             tokio::select! {
                 biased;
-                Ok(()) = is_alone => Ok(Behind(Err(None))),
-                behind = self.behind_in(f, rest) => behind,
+                Ok(()) = is_alone => Ok(Beside::NOTHING),
+                beside = self.beside(f, rest) => beside,
             }
         });
-        (number, behind)
+        (number, beside)
     }
 
     /// The number of `count` by one of `plan::paths`, or by the cheapest: it is the same on each.
@@ -199,7 +213,6 @@ impl Query {
         // the number and all that is said of it are of the kinds that this caller gets
         let f = &self.open_part(f);
         let reads = walk::Reads::new(self, plan, rest.budget, question);
-        let now = self.cut_of_now(doc.as_of_ms, rest).await?;
         let stored = match is_of_all {
             true => self.stored(f.without_restricted, rest).await?,
             false => None,
@@ -213,10 +226,10 @@ impl Query {
         doc.items = counted.items;
         doc.plan = counted.plan.as_str().to_owned();
         let (at, cut) = match &counted.cut {
-            Some((day, cut)) => (format!("insert day {day}"), cut.clone()),
+            Some((day, cut)) => (format!("insert day {day}"), Some(cut.clone())),
             // no epoch is acknowledged
-            None if doc.as_of_ms == 0 => ("the start of this record".to_owned(), now),
-            None => (at_second(doc.as_of_ms), now),
+            None if doc.as_of_ms == 0 => ("the start of this record".to_owned(), None),
+            None => (at_second(doc.as_of_ms), None),
         };
         let cited = Cited {
             cut,
