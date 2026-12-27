@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Origin, Reads, Start, Tables};
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::cursor::hex32;
 use crate::{Budget, Newest, Query, ReadError};
 
@@ -57,7 +57,7 @@ pub async fn cited(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<CitedDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
     let word = ask.reference.word();
     let mut filter = Filter::default();
     filter.arg("--reference", word);

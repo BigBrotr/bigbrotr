@@ -12,7 +12,7 @@ use super::ask::{Filter, Paging, Range, first_day, kinds};
 use super::events::{PerGroup, Which, of_kinds, per_group};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad};
 use super::groups::Sort;
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::{Budget, Query, ReadError};
 
@@ -43,7 +43,7 @@ pub async fn delay(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<StatsDelayDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let kinds = kinds(&ask.kinds)?;
         if kinds.contains(&GIFT_WRAP) {

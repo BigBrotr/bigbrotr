@@ -16,7 +16,7 @@ use super::frame::{Frame, Origin, Reads, Start, Tables, canonical};
 use super::months::{broken, list};
 use super::place::{ADDRESSES, Place, of_relays, place_of, urls};
 use super::relay::is_collected;
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::month_name;
 use crate::{Budget, Query, ReadError};
 
@@ -86,7 +86,7 @@ pub async fn spot_checks(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<SpotChecksDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let mut filter = Filter::default();
         filter.range(&ask.range);

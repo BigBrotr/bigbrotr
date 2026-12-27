@@ -17,7 +17,7 @@ use super::compare::{Comparison, Value, covered, ends, is_one_of};
 use super::events::{Which, one_period};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, kept_months, of_months};
 use super::groups::{Groups, GroupsAsk, Sort, families, nips, place_of};
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -79,7 +79,7 @@ pub async fn author_volume(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<AuthorVolumeDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let groups = Groups::read(&ask.groups)?;
         if groups.by != By::Kind && !groups.kinds.is_empty() {

@@ -16,7 +16,7 @@ use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, canonical};
 use super::months::broken;
 use super::place::{ADDRESSES, Place, of_relays, place_of, urls};
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::doors::USE_SQL;
 use crate::error::date;
 use crate::{Budget, Query, ReadError, Rest};
@@ -131,7 +131,7 @@ pub async fn relay_reach(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<RelayReachDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         if !(1..=MAX_REACH_DAYS.into()).contains(&ask.days) {
             return Err(bad("days", "not a number of days from 1 to 366"));
         }
