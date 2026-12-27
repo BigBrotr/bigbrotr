@@ -230,7 +230,11 @@ mod tests {
             if let Some(w) = due(class, live, last, now) {
                 asked.push(w);
                 last.top = Some(w.t_to);
-                last.whole = whole(&ended(Status::Ok, w, 0)).or(last.whole);
+                let covered = Revisited {
+                    written: w,
+                    ..ended(Status::Ok, w, 0)
+                };
+                last.whole = whole(&covered).or(last.whole);
                 free = now + lasts;
             }
         }

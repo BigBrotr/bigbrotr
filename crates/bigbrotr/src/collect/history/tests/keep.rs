@@ -3,6 +3,7 @@
 use bigbrotr_jobs::io::keep::{self, Keep, Limit};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::ops::prune::statistics;
 
 use super::asks::{steps_on, walk_reqs, write_class};
 use super::*;
@@ -68,6 +69,15 @@ async fn keep_bounds_history() {
     role.stop().await;
     assert_eq!(below(0, AUG_1), []);
 
+    // A removal waits until every statistics table is built.
+    for table in statistics::TABLES {
+        let sql = format!(
+            "INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) \
+             VALUES ('{}', 20795, 1, 0, 0, 'ok', now())",
+            table.table
+        );
+        db.postgres().batch_execute(&sql).await.unwrap();
+    }
     let url = db.postgres_url();
     let job = Job {
         store: db.store(),
