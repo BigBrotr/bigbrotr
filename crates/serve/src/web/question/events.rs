@@ -343,7 +343,7 @@ impl Asked {
     fn choices(&self) -> Choices {
         let own = &self.own;
         // so many months, the one that still runs with them: the same start by day and by month
-        let back = |months| Some(month_of(month_before(self.newest(), months - 1)));
+        let back = |months: i64| Some(month_of(month_before(self.newest(), months - 1)));
         // the one with no start is what a request with none has
         let spans = if self.is_by_month() {
             let every = Some(EVERY.to_owned());
