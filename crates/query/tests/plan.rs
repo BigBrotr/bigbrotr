@@ -811,43 +811,37 @@ async fn limits_run() {
     }
 
     // The address reads ran under the budget, on the path of `coordinates` and on the path of `ids` with `coordinates`:
-    // each read comes after its own estimate, each statement has the time left of the budget as its time limit (over
-    // the 600 s that the profile of the reader sets by itself), and each read the row limit of the budget. Their number
-    // does not follow the number of coordinates: a request of the 1,000 addresses is 8 estimates and 8 reads (the
-    // versions of the one (kind, pubkey), the arrivals of the 2,010 versions in 5 chunks, the bodies of the 1,000
-    // winners in 2), and there were 10 (for each of the two filters page 1, page 2 three times in `walk`, and the
-    // count); each of the 8 pages has 2 more of both for the marks of its 500 items.
+    // each statement has the time left of the budget as its time limit (over the 600 s that the profile of the reader sets
+    // by itself), and each read the row limit of the budget. Their number does not follow the number of coordinates: a
+    // request of the 1,000 addresses is 8 reads (the versions of the one (kind, pubkey), the arrivals of the 2,010 versions
+    // in 5 chunks, the bodies of the 1,000 winners in 2) and one estimate, that of the versions, as the others read by few
+    // keys. There were 10 (for each of the two filters page 1, page 2 three times in `walk`, and the count); each of the 8
+    // pages has 2 more of both for the marks of its 500 items.
     let reader = db.reader().await;
-    for (plan, n) in [("address", 192), ("id_index", 2)] {
+    let (reads, estimates) = (10 * 8 + 16, 10 + 16);
+    for (plan, n) in [("address", reads + estimates), ("id_index", 2)] {
         let log: Vec<(String, String, String)> = db
             .query_log(
                 &format!(
                     "SELECT log_comment, Settings['max_execution_time'], Settings['max_rows_to_read'] \
                      FROM system.query_log WHERE current_database = ? AND user = '{reader}' \
-                     AND type = 'QueryFinish' AND startsWith(log_comment, 'query {plan} ') \
-                     ORDER BY event_time_microseconds"
+                     AND type = 'QueryFinish' AND startsWith(log_comment, 'query {plan} ')"
                 ),
                 n,
             )
             .await;
         if plan == "address" {
+            let of = |step: &str| log.iter().filter(|(of, ..)| of.ends_with(step)).count();
+            assert_eq!((of(" read"), of(" estimate")), (reads, estimates));
             assert_eq!(log.len(), n);
         }
-        // the estimates whose read did not come yet
-        let mut ahead = 0;
         for (step, seconds, max_rows) in &log {
             let seconds: u64 = seconds.parse().unwrap_or(0);
             assert!((601..=3_600).contains(&seconds), "{step}: {seconds} s");
-            if *step == format!("query {plan} estimate") {
-                ahead += 1;
-            } else {
-                assert_eq!(*step, format!("query {plan} read"));
+            if step.ends_with(" read") {
                 assert_eq!(*max_rows, ANSWER.max_rows_to_read.to_string());
-                assert!(ahead > 0, "a read with no estimate");
-                ahead -= 1;
             }
         }
-        assert_eq!(ahead, 0);
     }
 }
 
@@ -1018,7 +1012,7 @@ async fn budget_refuses_before_running() {
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
-            137,
+            135,
         )
         .await;
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
@@ -1029,7 +1023,7 @@ async fn budget_refuses_before_running() {
     // then by the best one, with its halves for the `since` that fits: 31 down to one second of `by_time`, whose granule
     // never does, and 21 to the last granule of `events`, of 904 rows. `address`: one. The page of `ids` with `coordinates` read the `id_index` rows
     // and the body of its id, and ended at the estimate of the versions; then the page inside the budget: the estimate of
-    // the range of `by_time`, its batch, then the bodies and their marks, each estimated and read
+    // the range of `by_time`, its batch, then the bodies and their marks. A read by a few keys has no estimate
     let ground = "query ground of a count";
     let mut expected = vec!["query by_time estimate"; 1 + 13];
     expected.push(ground);
@@ -1055,20 +1049,18 @@ async fn budget_refuses_before_running() {
         "query id_index estimate",
         "query by_time estimate",
         "query by_time read",
-        "query by_time estimate",
         "query by_time read",
-        "query by_time estimate",
         "query by_time read",
     ]);
     assert_eq!(comments, expected, "{log:?}");
-    let page = &log[log.len() - 6..];
+    let page = &log[log.len() - 4..];
     // `SelectedRows`: the rows that a statement read. An estimate reads the row of its own answer and none of a table
     // (its bytes are no measure: the planner reads the statistics of the columns for it)
     for (comment, kind, rows, ..) in log.iter().filter(|r| r.0.ends_with(" estimate")) {
         assert_eq!(kind, "Explain", "{comment}");
         assert!(*rows <= 1, "{comment}: {rows}");
     }
-    assert!(page[1].2 > 100 && page[3].2 > 100, "{log:?}");
+    assert!(page[1].2 > 100 && page[2].2 > 100, "{log:?}");
     // the page of the operator: each statement has the time left of its 10 s, each read its row limit
     for (comment, _, _, seconds, rows) in page {
         let seconds: u64 = seconds.parse().unwrap_or(0);

@@ -386,6 +386,7 @@ async fn relay_list_v04_fields() {
         events,
     });
     assert_eq!((c.events_30d, c.days), (Some(9), Some(days.to_vec())));
+    assert_eq!(c.complete_to.as_deref(), Some("2026-12-09"));
     let history = c.history.unwrap();
     assert_eq!(history.t_from, Some(SINCE));
     assert_eq!(history.last_status, Status::Interrupted);

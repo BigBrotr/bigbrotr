@@ -1009,7 +1009,7 @@ def monitor_only():
 def alias():
     url = "wss://relay.damus.io/nostr"
     body = (W.crumb([("Relays", "/relays"), ("List", "/relays")]) + W.title("Relay", ent=W.esc(url))
-            + W.lede(f'Alias of {W.relay(S.RELAY)}, tested on {W.day("2026-11-19")}.')
+            + W.lede(f'Alias of {W.relay(S.RELAY)}, decided on {W.day("2026-11-19")}.')
             + W.src(["bb.relay"], json="/v1/relays/wss/relay.damus.io/nostr",
                     sql="SELECT url, alias_of_url\nFROM bb.relay\nWHERE url = 'wss://relay.damus.io/nostr';"))
     return W.Page("relay-alias.html", "/relays/wss/relay.damus.io/nostr", "Relay relay.damus.io/nostr", body, place="Relays",

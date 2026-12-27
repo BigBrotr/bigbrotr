@@ -120,9 +120,9 @@ impl Sent {
         }
     }
 
-    fn answered<T>(&mut self, cursor: &RowStream<T>) {
+    fn answered<T>(&mut self, cursor: &RowStream<T>) -> u64 {
         let read = cursor.summary().and_then(|s| s.read_rows());
-        self.answered = Some(read.unwrap_or(0));
+        *self.answered.insert(read.unwrap_or(0))
     }
 }
 
@@ -157,7 +157,7 @@ impl Reading {
     /// long as the request may, then the request ends as busy.
     #[must_use]
     pub fn within(self, left: Duration) -> Reading {
-        Reading(self.0.with_patience(left))
+        Reading(self.0.for_reads(left))
     }
 
     /// The client for a statement of `reader` with the limits of its request (docs/spec/api.md#budget): the time `left`,
@@ -191,6 +191,10 @@ impl Reading {
         }
     }
 }
+
+/// The head of an answer holds the rows read so far. With this parameter, which is no setting, the answer waits for the
+/// end of the statement, and they are all of them.
+const WHOLE: (&str, &str) = ("wait_end_of_query", "1");
 
 /// One statement, with the methods of `Query` that a read uses.
 #[must_use]
@@ -227,14 +231,22 @@ impl Read {
     }
 
     pub async fn fetch_all<T: RowOwned + RowRead>(self) -> Result<Vec<T>> {
+        Ok(self.rows().await?.0)
+    }
+
+    /// `fetch_all`, and the rows that the engine read for it.
+    pub async fn fetch_counted<T: RowOwned + RowRead>(self) -> Result<(Vec<T>, u64)> {
+        self.with_setting(WHOLE.0, WHOLE.1).rows().await
+    }
+
+    async fn rows<T: RowOwned + RowRead>(self) -> Result<(Vec<T>, u64)> {
         let mut sent = Sent::now(self.sql.clone());
         let mut cursor = self.fetch::<T>(&sent);
         let mut rows = Vec::new();
         while let Some(row) = cursor.next().await? {
             rows.push(row);
         }
-        sent.answered(&cursor);
-        Ok(rows)
+        Ok((rows, sent.answered(&cursor)))
     }
 
     pub async fn fetch_optional<T: RowOwned + RowRead>(self) -> Result<Option<T>> {
@@ -250,10 +262,8 @@ impl Read {
     }
 
     fn fetch<T>(self, sent: &Sent) -> RowStream<T> {
-        // The head of an answer holds the rows read so far. With this parameter, which is no setting, the answer waits
-        // for the end of the statement, and they are all of them.
         let query = if sent.count.is_some() {
-            self.query.with_setting("wait_end_of_query", "1")
+            self.query.with_setting(WHOLE.0, WHOLE.1)
         } else {
             self.query
         };

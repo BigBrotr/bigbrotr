@@ -1,5 +1,5 @@
-//! `bigbrotr.config/1` (docs/spec/api.md#res-status): the configuration that a serve loaded, with no secret, and what
-//! it became. A key that names a secret file holds its path.
+//! `bigbrotr.config/1` (docs/spec/api.md#res-status): the configuration as the last `bigbrotr config env` read it, with no
+//! secret, and what it became. A key that names a secret file holds its path.
 
 use std::time::SystemTime;
 
@@ -19,7 +19,7 @@ pub const DOCUMENT: Document = Document {
     schema: schema_of::<ConfigDoc>,
 };
 
-/// What a serve loaded at its start, and what each running role says that it loaded.
+/// The file as the last `bigbrotr config env` read it, and what each running role says that it loaded of it.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct ConfigDoc {
@@ -38,7 +38,7 @@ pub enum ConfigFormat {
     V1,
 }
 
-/// The keys of the file and the values that the start took from them. They stay as they are until the next start.
+/// The keys of the file and the values that follow from them.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct Loaded {

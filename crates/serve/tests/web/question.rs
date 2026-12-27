@@ -67,9 +67,17 @@ async fn a_question_has_one_form() {
             .find(|href| href.starts_with(start) && !href.contains("format="));
         (*link.unwrap_or_else(|| panic!("no {start}: {links:?}"))).to_owned()
     };
-    let over_time = of("/v1/stats/events?by=all&period=month&since=2026-10&limit=500");
+    let over_time = of("/v1/stats/events?by=all&period=month&since=2026-10&limit=400");
     let month = of("/v1/stats/events?by=all&period=month&month=2026-11&compare=previous");
     let families = of("/v1/stats/events?by=family&period=month&month=2026-11&sort=events");
+    // each document is a file too
+    let named = links(&page);
+    for document in [&over_time, &month, &families] {
+        let csv = format!("{document}&format=csv");
+        assert!(named.contains(&&*csv), "{csv}: {named:?}");
+        let file = asked(addr, &csv, OPS).await;
+        assert_eq!(file.header("content-type"), Some("text/csv; charset=utf-8"));
+    }
     let over_time = asked(addr, &over_time, OPS).await.ok();
     let month = asked(addr, &month, OPS).await.ok();
     let families = asked(addr, &families, OPS).await.ok();
@@ -99,6 +107,9 @@ async fn a_question_has_one_form() {
         from += at.unwrap_or_else(|| panic!("{wanted}, after {from}: {text}")) + wanted.len();
     }
 
+    // the block of the question among the methods
+    let method = over_time["links"]["methods"].as_str().unwrap();
+    assert!(links(&page).contains(&method), "{method}");
     let low = |start: &str| {
         let months = over_time["coverage"].as_array().unwrap();
         let of = months
@@ -216,6 +227,14 @@ async fn a_question_keeps_its_form() {
             assert!(text.contains("cannot be read"), "{wrong}: {text}");
             let form = page.iter().find(|tag| tag.is("filters")).unwrap();
             assert!(form.get("open").is_some(), "{wrong}: {text}");
+            // no link of the choices goes back to the same refusal
+            let links = within(&page, "over-time").iter();
+            let links: Vec<&str> = links.filter_map(|tag| tag.get("href")).collect();
+            assert!(links.len() >= 5, "{wrong}: {links:?}");
+            for link in links {
+                let out = asked(addr, link, OPS).await;
+                assert_eq!(out.status, 200, "{wrong}: {link}: {}", out.text());
+            }
         }
         assert!(!page.text().contains("x<b>"), "{wrong}");
     }
@@ -264,7 +283,7 @@ async fn a_question_ends_where_its_numbers_do() {
     let db = world_with(&[format!(
         "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) VALUES \
          (20650, 1, 20700, 40, 1, 0), (20690, 1, 20700, 50, 1, 0), (20740, 1, {D}, 11, 70, 0), \
-         (20789, 9999, {D}, 4, 1, 0), (20790, 9999, {D}, 6, 1, 0), (20840, 1, {D}, 6, 1, 0)"
+         (20789, 9999, {D}, 4, 1, 0), (20790, 9999, {D}, 6, 1, 0), (20839, 1, {D}, 3, 1, 0), (20840, 1, {D}, 6, 1, 0)"
     )])
     .await;
     let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
@@ -311,6 +330,46 @@ async fn a_question_ends_where_its_numbers_do() {
         text.contains("No events of kind 12345 seenThe numbers end on 9 December 2026."),
         "{text}"
     );
+
+    // with no kind too: the month of the answer is not in the request
+    for (query, wanted) in [
+        (
+            "since=2027-02",
+            "No events seenThe numbers end on 9 December 2026.",
+        ),
+        (
+            "period=month&since=2026-12-05&kinds=12345",
+            "No events of kind 12345 seenNo month begins from 5 December 2026 to 9 December 2026, and a month is here \
+             with its first day.",
+        ),
+        (
+            "period=month&since=2026-11-20&until=2026-11-25",
+            "No events seenNo month begins from 20 November 2026 to 25 November 2026, and a month is here with its \
+             first day.",
+        ),
+        (
+            "month=2027-03",
+            "No events seenThe numbers end on 9 December 2026.",
+        ),
+        // kind 1 has events in November and none in the month that still runs
+        (
+            "month=2026-12&kinds=1",
+            "No events of kind 1 seenNone has a date from 1 December 2026 to 9 December 2026.",
+        ),
+    ] {
+        let page = asked(addr, &format!("/stats/events?{query}"), OPS).await;
+        let text = words(within(&tags(page.text()), "main"));
+        assert!(text.contains(wanted), "{query}: {text}");
+        assert!(!text.contains("seen in"), "{query}: {text}");
+        assert!(!text.contains("No period to draw"), "{query}: {text}");
+    }
+    // a day after the numbers is in a month of which nothing says how it was read
+    let (text, _, _) = read("since=2027-01&until=2027-01&kinds=1").await;
+    assert!(
+        text.contains("6 events of kind 1 seen on 22 January 2027"),
+        "{text}"
+    );
+    assert!(text.contains("21 Jan: 3, coverage not known"), "{text}");
 
     // the last 30 days up to that day, and not up to today
     let (text, table, _) = read("as_of=2026-09-10").await;
@@ -365,8 +424,7 @@ async fn a_question_ends_where_its_numbers_do() {
 
 // Property (`web::a_question_with_absurd_dates_is_one_page`): two events that are a century apart by their dates, or a
 // year of days, make no page over its budget, and what the chart has no room for is one link away. Source of truth: the
-// rows written here; 500 days or 120 months at most, and the 100 KB of docs/spec/web.md#speed, which one form of the
-// chart may pass by a quarter.
+// rows written here; 400 days or 120 months at most, and the 100 KB of docs/spec/web.md#speed.
 #[tokio::test]
 async fn a_question_with_absurd_dates_is_one_page() {
     let db = world_with(&[
@@ -384,21 +442,24 @@ async fn a_question_with_absurd_dates_is_one_page() {
     for (query, most, early) in [
         (
             "since=1970-01&kinds=9999",
-            500,
-            "back 500 days at most. Earlier ones, from 1 January 1970 on",
+            400,
+            "back 400 days at most. Earlier ones, from 1 January 1970 on",
         ),
         (
             "since=1970-01&until=2106-02-07&kinds=9999",
-            500,
-            "back 500 days at most. Earlier ones, from 1 January 1970 on",
+            400,
+            "back 400 days at most. Earlier ones, from 1 January 1970 on",
         ),
         (
             "since=1970-01&period=month",
             120,
             "back 120 months at most. Earlier ones, from January 1970 on",
         ),
-        ("since=2025-12", 500, ""),
-        ("since=2020-12", 500, ""),
+        // sixty days, the most with a wide and a narrow chart
+        ("since=2026-10-11", 60, ""),
+        ("since=2025-12", 400, ""),
+        // each day has low coverage, and its words
+        ("since=2020-12", 400, ""),
     ] {
         let page = asked(addr, &format!("/stats/events?{query}"), OPS).await;
         assert_eq!(page.status, 200, "{query}");
@@ -409,7 +470,8 @@ async fn a_question_with_absurd_dates_is_one_page() {
         let text = words(within(&of, "over-time"));
         assert!(text.contains(early), "{query}: {text}");
         assert_eq!(text.contains("Earlier ones"), !early.is_empty());
-        assert!(bytes < 125_000, "{query}: {bytes}");
+        // room for what an installation of its own adds around the chart
+        assert!(bytes < 90_000, "{query}: {bytes}");
     }
     // back to the first event, one page after the other
     let mut at = "/stats/events?since=1970-01&until=2106-02-07&kinds=9999".to_owned();

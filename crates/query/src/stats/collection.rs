@@ -122,6 +122,7 @@ pub(crate) async fn collections(
         Ok(_) => {
             all.other.events_30d = Some(0);
             all.other.days = Some(Vec::new());
+            all.other.complete_to = closed.day("relay_day").map(|day| date(day.into()));
         }
         Err(word) => all.missing.extend([("events_30d", *word), ("days", *word)]),
     }

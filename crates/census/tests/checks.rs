@@ -922,9 +922,9 @@ mod host {
     // Property: a replay host with 40 relays, both roles, 2 simulated hours of 5-min rounds, each round stored as the
     // loop of rounds stores it: in the first hour, which collect leaves alone, the census opens its part, 5 first checks
     // and their `GET`s; at the start of the second one collect takes the 60 of the host, 12 at each of the two relays that
-    // are next in the line and 1 at each of 36 others. No check goes in the next 5 min; then the first of the two has one
-    // connection back, for its `open` and not for its `GET`, and the line goes on: by the end of the hour the census has
-    // had its part again. In any time the stored census `open` and `nip11` rows and the connections of collect are at most 12 to a relay and one
+    // are next in the line and 1 at each of 36 others. No check goes in the next 5 min; then each of the two has a
+    // connection back for its `open`, and none for its `GET`, which leaves live the last 5, and the line goes on: by the
+    // end of the hour the census has had its part again. In any time the stored census `open` and `nip11` rows and the connections of collect are at most 12 to a relay and one
     // more each 5 min, and 60 to the host and one more each minute, and together they are the count of the budget rows.
     // Source of truth: docs/spec/census.md#pace, rules 2 and 6 (the connections counted from `checks` are those of the
     // budget) and #host-part (the part of 10), docs/spec/collect.md#limits, docs/EXIT.md#v0.3 row 11; the `checks` rows
@@ -1011,8 +1011,8 @@ mod host {
         assert_eq!(made(second, second + 60 * MIN).count(), 10);
         assert_eq!(made(second, second + slice).count(), 0);
         let line: Vec<_> = made(second, T0 + 120 * MIN).map(|r| (r.0, r.2)).collect();
-        let (first, then) = (ids[5].0, ids[6].0);
-        assert_eq!(line[..3], [(first, true), (then, true), (then, false)]);
+        let next = [5, 6, 7].map(|i: usize| (ids[i].0, true));
+        assert_eq!(line[..3], next);
         // The connections of both, in the order of their time.
         let mut all: Vec<(i64, u32)> = rows.iter().map(|r| (r.1, r.0)).collect();
         for id in &ids {
@@ -2044,6 +2044,39 @@ mod line {
                 }
                 assert_eq!(opens.len(), 4, "{opens:?}");
             }
+        }
+    }
+
+    // Property: where collect runs, the census leaves an `active` relay its last 5 new connections for the live socket, but
+    // for its `open` checks: over 1 h in which each round finds 7 left, its checks and their `GET`s go; with 6 and with 1
+    // left the checks alone; with none left nothing reaches the relay. With no collect there is no such socket, and both
+    // go. Source of truth: docs/spec/collect.md#limits, the row "of these, for live only"; the connections that the
+    // replay relay counted.
+    #[tokio::test]
+    async fn a_check_leaves_live_the_last_connections() {
+        for (collects, used, checks, gets) in [
+            (true, 5, true, true),
+            (true, 6, true, false),
+            (true, 11, true, false),
+            (true, 12, false, false),
+            (false, 8, true, true),
+        ] {
+            let w = Many::new(1, collects).await;
+            let id = w.relay(0, "active", "up").await;
+            let coordination = Coordination::connect(&w.db.postgres_url()).await.unwrap();
+            coordination.count_connection(id, at(T0)).await.unwrap();
+            let mut census = Checks::new(&w.dialer, STILL, None);
+            let mut opens = 0;
+            for round in 0..12 {
+                let started = T0 + round * SLICE;
+                // One new connection comes back each 5 min.
+                let full = at(started + used * 5 * MIN);
+                let sql = "UPDATE relay_status SET conns_full = $1";
+                w.db.postgres().execute(sql, &[&full]).await.unwrap();
+                opens += w.round(&mut census, started, &[]).await.len();
+            }
+            let found = (opens > 0, w.reached() > opens);
+            assert_eq!(found, (checks, gets), "collect: {collects}, {used} used");
         }
     }
 

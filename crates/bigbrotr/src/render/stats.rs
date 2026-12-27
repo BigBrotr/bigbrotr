@@ -534,6 +534,9 @@ impl Paged for CitedDoc {
             ..PLAIN
         };
         table(s, style, &columns, &rows, listing);
+        if style.tty && self.items.iter().flatten().any(|i| i.event.is_none()) {
+            let _ = writeln!(s, "\nonly the events of this record: --only stored");
+        }
     }
 }
 

@@ -888,7 +888,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.relay/1",
         "`stats relay` and `stats relay-reach` print the days",
-        "/collection/days /health_days",
+        "/collection/complete_to /collection/days /health_days",
     ),
     (
         "bigbrotr.relay/1",

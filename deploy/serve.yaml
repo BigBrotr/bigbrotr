@@ -17,7 +17,10 @@ serve:                            # v0.6
     BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"   # the second name of the source; no identity key: empty
     BIGBROTR_EDGE_SUBNET: "${BIGBROTR_EDGE_SUBNET:-172.31.255.0/28}"   # serve believes the visitor address that a proxy in it names
     COMPOSE_PROFILES: "${COMPOSE_PROFILES:-}"   # its start warns of public mode without a proxy
-  volumes: [*disk]
+    BIGBROTR_SHOWN_CONFIG: /etc/bigbrotr/shown/bigbrotr.toml   # every key as the last config env read it: serve shows it and reads it again
+  volumes:
+    - {type: bind, source: ./deploy/shown, target: /etc/bigbrotr/shown, read_only: true, bind: {create_host_path: false}}
+    - *disk
   networks: [default, edge]
   ports: ["127.0.0.1:${BIGBROTR_HTTP_PORT:-7070}:7070"]   # this computer only
   healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "serve"]}

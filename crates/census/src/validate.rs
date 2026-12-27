@@ -119,14 +119,15 @@ pub(crate) enum Budget {
 }
 
 /// The budget of one dial to `url` at `at`: its room (`room`), then its count, in the part of the census with `share`
-/// and in the shared budget (`Coordination::count_url`).
+/// and in the shared budget (`Coordination::count_url`). It leaves the live socket of a relay its last connections
+/// (`Net::for_live`).
 pub(crate) async fn budget<R>(
     net: &Net<R>,
     url: &RelayUrl,
     at: SystemTime,
     share: Share,
 ) -> Budget {
-    budget_beside(net, url, at, share, (0, 0)).await
+    budget_beside(net, url, at, share, (net.for_live(), 0)).await
 }
 
 /// `budget`, for a dial that leaves the live sockets `kept` (`room`).

@@ -10,7 +10,8 @@ use bigbrotr_core::Kind;
 use bigbrotr_core::doc::Marks;
 use bigbrotr_core::policy::KindClass;
 
-use super::{Beside, Body, FINAL, Group, Item, Reads, TERMS, join, now, seen};
+use super::estimate::of_keys;
+use super::{Beside, Body, FINAL, Group, Item, OF_SEEN, Reads, TERMS, join, now, seen};
 use crate::ReadError;
 use crate::filter::Filter;
 use crate::presence::{DELETION, PeriodRow, Periods, VANISH};
@@ -306,16 +307,23 @@ impl Reads<'_> {
         }
         // the rows and the time that the other reads left are for the estimates and for the reads
         let kept = std::mem::take(&mut self.kept);
-        let beside = self.beside_of(f, rows).await;
+        let mut beside = self.beside_of(f, rows).await;
+        if beside.as_ref().is_err_and(|e| self.makes_again(e)) {
+            beside = self.beside_of(f, rows).await;
+        }
         self.kept = kept;
         beside
     }
 
     /// What the `reads` of `winners` find.
-    pub(super) async fn winners(&self, f: &Filter, reads: &[String]) -> Result<Winners, ReadError> {
+    pub(super) async fn winners(
+        &mut self,
+        f: &Filter,
+        reads: &[String],
+    ) -> Result<Winners, ReadError> {
         let mut winners = Winners::new();
         for sql in reads {
-            let rows = self.fetch::<(u16, String, String, u64, String)>(sql, f);
+            let rows = self.read::<(u16, String, String, u64, String)>(sql, f);
             for (kind, pubkey, d, at, id) in rows.await? {
                 winners.insert((kind, pubkey, d), (at, id));
             }
@@ -343,9 +351,7 @@ impl Reads<'_> {
         version: impl for<'b> Fn(&'b T) -> Option<Versioned<'b>>,
     ) -> Result<Vec<T>, ReadError> {
         let reads = winners(rows.iter().filter_map(&version));
-        for sql in &reads {
-            self.estimate(sql, f).await?;
-        }
+        self.expect(&reads, f, of_keys(rows.len(), OF_SEEN)).await?;
         let winners = self.winners(f, &reads).await?;
         rows.retain(|row| version(row).is_none_or(|v| !v.is_replaced(&winners)));
         Ok(rows)
@@ -356,19 +362,28 @@ impl Reads<'_> {
         let most = seen::PAGE_SEEN.saturating_sub(self.seen).max(1);
         let sightings = |rows: &[&Body]| f.with_relays.then(|| seen::read(rows, most, settings));
         let groups: Vec<Group> = rows.iter().map(|b| (b.created_at, b.id.clone())).collect();
+        // two keys of `deletion`, one more there and one in `current` for a coordinate, and one of `sightings`
+        let keys =
+            |b: &&Body| 2 + 2 * usize::from(b.version().is_some()) + usize::from(f.with_relays);
+        let keys = rows.iter().map(keys).sum();
         let (n, _) = self
-            .fitting(f, &groups, TERMS.into(), |n, _| {
-                let (requests, winners) = reads(&rows[..n]);
-                let reads = requests.into_iter().chain(winners);
-                reads.chain(sightings(&rows[..n])).collect()
-            })
+            .fitting(
+                f,
+                &groups,
+                (TERMS.into(), of_keys(keys, OF_SEEN)),
+                |n, _| {
+                    let (requests, winners) = reads(&rows[..n]);
+                    let reads = requests.into_iter().chain(winners);
+                    reads.chain(sightings(&rows[..n])).collect()
+                },
+            )
             .await?;
         let rows = &rows[..n];
         let (of_requests, of_winners) = reads(rows);
         let mut requests = Requests::new();
         let (mut to, mut periods) = (0, Vec::new());
         for sql in of_requests {
-            for (tk, target, at, ms) in self.fetch::<PeriodRow>(&sql, f).await? {
+            for (tk, target, at, ms) in self.read::<PeriodRow>(&sql, f).await? {
                 match tk.as_str() {
                     "day" => to = u16::try_from(at).unwrap_or(u16::MAX),
                     "e" | "a" | "v" => {

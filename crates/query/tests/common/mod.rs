@@ -14,6 +14,7 @@ use bigbrotr_core::doc::{CountBasis, EventsDoc, Source};
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::plan::{self, Path, Table};
 use bigbrotr_query::{Budget, Collect, Cursor, Filter, Query, ReadError, Relays, ServedCount};
+use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
@@ -108,12 +109,20 @@ pub(crate) async fn query(db: &TempDb) -> Query {
 
 /// `query` of an installation with these levels of the kinds.
 pub(crate) async fn query_storing(db: &TempDb, kinds: KindPolicy) -> Query {
-    let discovered = Collect {
+    open(db, discovered(), kinds).await
+}
+
+/// `query` as the user of `store`, a store of `db`.
+pub(crate) async fn query_on(db: &TempDb, store: Store) -> Query {
+    open_on(db, store, discovered(), KindPolicy::all(Level::Full)).await
+}
+
+fn discovered() -> Collect {
+    Collect {
         runs: true,
         own_hosts: Default::default(),
         relays: Relays::Discovered,
-    };
-    open(db, discovered, kinds).await
+    }
 }
 
 /// `query` of an installation whose `[collect]` is `collect`.
@@ -139,34 +148,24 @@ pub(crate) fn exact(n: usize) -> ServedCount {
 
 /// The core as `reader_public` of the test database, for callers without a token.
 pub(crate) async fn anonymous(db: &TempDb) -> Query {
-    let discovered = Collect {
-        runs: true,
-        own_hosts: Default::default(),
-        relays: Relays::Discovered,
-    };
     let user = db.reader_public().await;
     // The rest of the profile stays: the time of a statement on the shared server is no property of an answer.
     let time = format!("ALTER USER {user} SETTINGS PROFILE 'bb_public', max_execution_time = 3600");
     run(db, &time).await;
-    let q = open_as(db, &user, discovered, KindPolicy::all(Level::Full)).await;
+    let q = query_on(db, db.store_as(&user).await).await;
     q.anonymous(&query(db).await)
 }
 
 async fn open(db: &TempDb, collect: Collect, kinds: KindPolicy) -> Query {
-    open_as(db, &db.reader().await, collect, kinds).await
+    let store = db.store_as(&db.reader().await).await;
+    open_on(db, store, collect, kinds).await
 }
 
-async fn open_as(db: &TempDb, user: &str, collect: Collect, kinds: KindPolicy) -> Query {
+async fn open_on(db: &TempDb, store: Store, collect: Collect, kinds: KindPolicy) -> Query {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    Query::new(
-        db.store_as(user).await,
-        coordination,
-        collect,
-        kinds,
-        source(),
-    )
-    .await
-    .unwrap()
+    Query::new(store, coordination, collect, kinds, source())
+        .await
+        .unwrap()
 }
 
 pub(crate) fn filter(json: &str) -> Filter {
@@ -311,6 +310,8 @@ pub(crate) struct Read {
     pub(crate) sql: String,
     /// The rows that the engine read for it.
     pub(crate) rows: u64,
+    /// The rows of its answer.
+    pub(crate) gives: u64,
 }
 
 impl Read {
@@ -380,17 +381,17 @@ impl Reads {
                 1,
             )
             .await;
-        let rows: Vec<(String, String, u64)> = db
+        let rows: Vec<(String, String, u64, u64)> = db
             .query_log(
                 &format!(
-                    "SELECT toString(query_start_time_microseconds), query, read_rows FROM system.query_log WHERE {} ORDER BY query_start_time_microseconds",
+                    "SELECT toString(query_start_time_microseconds), query, read_rows, result_rows FROM system.query_log WHERE {} ORDER BY query_start_time_microseconds",
                     of("QueryFinish")
                 ),
                 usize::try_from(starts[0]).unwrap(),
             )
             .await;
         rows.into_iter()
-            .map(|(at, sql, rows)| (at, Read { sql, rows }))
+            .map(|(at, sql, rows, gives)| (at, Read { sql, rows, gives }))
             .collect()
     }
 

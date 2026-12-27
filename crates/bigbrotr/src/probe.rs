@@ -28,7 +28,7 @@ use bigbrotr_census::canary::Canary;
 use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::installation::Installation;
 use bigbrotr_core::asks::Asks;
-use bigbrotr_core::doc::{CheckItem, CheckStatus, CheckType, ProblemDoc, ProblemType};
+use bigbrotr_core::doc::{CheckItem, CheckStatus, CheckType, ProblemDoc, ProblemType, RelayState};
 use bigbrotr_core::pace::{HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::refusal::Refusal;
@@ -36,7 +36,7 @@ use bigbrotr_core::time::created;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{Class, EventId, KindPolicy, Level, RelayId, SessionId, shell_word};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop, Stored};
-use bigbrotr_net::addr::{Clock, Table, TokioClock};
+use bigbrotr_net::addr::{Clock, LIVE_ONLY, Table, TokioClock};
 use bigbrotr_net::dial::{DialError, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
@@ -298,9 +298,13 @@ pub(crate) enum NoClass {
     Nothing,
     /// A refusal paused the host for collect, the census and the CLI until this time: no socket was opened.
     Paused(SystemTime),
-    /// The budget of new connections is spent: that of the host when `host`, else that of the relay. No socket was
-    /// opened; the next connection is back at `until`.
-    Spent { until: SystemTime, host: bool },
+    /// The budget of new connections is spent: that of the host when `host`, else that of the relay, which has at most
+    /// the `kept` left that are for its live socket. No socket was opened; the next connection can go at `until`.
+    Spent {
+        until: SystemTime,
+        host: bool,
+        kept: usize,
+    },
     /// No class after `DEADLINE`.
     Deadline,
     /// Ctrl-C.
@@ -350,9 +354,12 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         }
         let budget = Coordination::connect(&pg).await.map_err(Fail::Store)?;
         let store = Store::connect(&ch, &pg).await.map_err(Fail::Store)?;
-        let own = config.own_hosts.hold(&url);
+        let here = Host {
+            own: config.own_hosts.hold(&url),
+            collects: config.collects(),
+        };
         let now = SystemTime::now();
-        let counts = match room(&budget, &url, now, own).await.map_err(Fail::Store)? {
+        let counts = match room(&budget, &url, now, here).await.map_err(Fail::Store)? {
             Ok(counts) => counts,
             Err(no) => return Ok(Err((no, false))),
         };
@@ -362,9 +369,10 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             counts: counts.as_ref().map(|row| (row.relay(), row.host())),
             write_probe: config.census.write_probe,
         };
+        let beside_live = counts.as_ref().is_some_and(|row| here.keeps_for_live(row));
         let engines = guard.clone();
         let checked = tokio::select! {
-            checked = checks(&config, &store, &pg, engines, &named) => checked?,
+            checked = checks(&config, &store, &pg, engines, &named, beside_live) => checked?,
             () = interrupted() => return Ok(Err((NoClass::Interrupted, counts.is_some()))),
         };
         let seed = RandomState::new().hash_one(url.as_str());
@@ -386,7 +394,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         if let Some(no) = of.not_opened.take() {
             return Ok(Ok(without_class(&url, of, &no, counts.is_some())));
         }
-        let row_of = match admitted(&budget, &url, SystemTime::now(), own)
+        let row_of = match admitted(&budget, &url, SystemTime::now(), here)
             .await
             .map_err(Fail::Store)?
         {
@@ -541,13 +549,14 @@ struct Checked {
 }
 
 /// Every check of the census on the relay of `named`, once, beside the probe of the canary (`census::by_hand`). Its
-/// connections count in the shared budget, as those of the census.
+/// connections count in the shared budget, as those of the census, and with `beside_live` leave the last ones too.
 async fn checks(
     config: &config::Config,
     store: &Store,
     pg: &str,
     guard: Guard,
     named: &Named,
+    beside_live: bool,
 ) -> Result<Checked, Fail> {
     let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
     let table = Table::new(Arc::clone(&clock), &NetMetrics::default());
@@ -555,6 +564,7 @@ async fn checks(
     let resolver = Resolver::new().map_err(Fail::Host)?;
     let net = Net::new(guard, resolver, table, clock, budget, Duration::ZERO)
         .with_own_hosts(config.own_hosts.clone())
+        .beside_live(beside_live)
         .by_hand();
     let of = Installation::read(store).await.map_err(Fail::Store)?;
     let mut checks = Checks::new(&net, of, None).with_places(census::places(config));
@@ -650,19 +660,35 @@ fn document(url: &RelayUrl, p: &Probed, of: Checked, written: Option<SystemTime>
     }
 }
 
+/// What this installation is to the host of a URL that a command dials.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Host {
+    /// The host is one of the user, which has no budget of its own.
+    pub(crate) own: bool,
+    /// collect runs: the last connections of an active relay are for its live socket alone (`LIVE_ONLY`).
+    pub(crate) collects: bool,
+}
+
+impl Host {
+    /// Whether the last connections of the relay of `row` are for its live socket.
+    fn keeps_for_live(self, row: &UrlRow) -> bool {
+        self.collects && row.state == RelayState::Active
+    }
+}
+
 /// The shared budget at `at` before the first dial of a command to `url` (docs/spec/collect.md#limits): the pause of
 /// its host, then the budgets of new connections of its host (60) and of the relay of the row that counts the dial (12),
 /// which collect, the census and the CLI share; then the count of that dial. The row is that of the relay, or of the
 /// lowest relay of its host for a URL that the registry does not have, so no URL has a budget of its own. `Ok(Ok(row))`:
 /// the dial goes; `None` for a host with no relay in the registry, which has no row: nothing counts its connections.
-/// `Ok(Err)`: the wait, with nothing counted. `own`: the host is one of the user, which has no budget of its own.
+/// `Ok(Err)`: the wait, with nothing counted.
 pub(crate) async fn admitted(
     budget: &Coordination,
     url: &RelayUrl,
     at: SystemTime,
-    own: bool,
+    of: Host,
 ) -> Result<Result<Option<RelayId>, NoClass>, Error> {
-    let row = match room(budget, url, at, own).await? {
+    let row = match room(budget, url, at, of).await? {
         Ok(Some(row)) => row,
         Ok(None) => return Ok(Ok(None)),
         Err(no) => return Ok(Err(no)),
@@ -676,7 +702,7 @@ async fn room(
     budget: &Coordination,
     url: &RelayUrl,
     at: SystemTime,
-    own: bool,
+    of: Host,
 ) -> Result<Result<Option<UrlRow>, NoClass>, Error> {
     let Some((row, host)) = budget.url_host(url, at).await? else {
         return Ok(Ok(None));
@@ -685,12 +711,18 @@ async fn room(
         return Ok(Err(NoClass::Paused(until)));
     }
     let of_host = HOST_CONNS.room_at(host.conns_full, at, 0).err();
-    let of_host = of_host.filter(|_| !own);
-    let of_relay = RELAY_CONNS.room_at(row.conns_full, at, 0).err();
+    let of_host = of_host.filter(|_| !of.own);
+    let kept = if of.keeps_for_live(&row) {
+        LIVE_ONLY
+    } else {
+        0
+    };
+    let of_relay = RELAY_CONNS.room_at(row.conns_full, at, kept).err();
     if let Some(until) = of_host.max(of_relay) {
         return Ok(Err(NoClass::Spent {
             until,
             host: of_host >= of_relay,
+            kept,
         }));
     }
     Ok(Ok(Some(row)))
@@ -916,19 +948,26 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             ),
             vec![format!("after {}: {again}", utc(until))],
         ),
-        NoClass::Spent { until, host } => {
-            let (who, conns) = if *host {
-                (format!("the host of {url}"), HOST_CONNS)
+        NoClass::Spent { until, host, kept } => {
+            let (who, conns, kept) = if *host {
+                (format!("the host of {url}"), HOST_CONNS, 0)
             } else {
-                (url.to_string(), RELAY_CONNS)
+                (url.to_string(), RELAY_CONNS, *kept)
             };
             let (n, minutes) = (conns.size, conns.every_ms / 60_000);
+            let (left, live) = match kept {
+                0 => (String::new(), String::new()),
+                kept => (
+                    " for a command".to_owned(),
+                    format!(", but for the last {kept}, which are for its live socket"),
+                ),
+            };
             Failure::new(
                 Exit::Runtime,
                 ProblemType::ProbeLimit,
-                format!("{who} has none of its {n} new connections left"),
+                format!("{who} has none of its {n} new connections left{left}"),
                 format!(
-                    "collect, the census and the CLI share them, and one comes back every {minutes} min; the \
+                    "collect, the census and the CLI share them{live}, and one comes back every {minutes} min; the \
                      next one is there at {}; no socket was opened; {nothing}",
                     utc(until)
                 ),
@@ -1184,8 +1223,8 @@ pub(crate) mod tests {
     use tokio::time::Instant;
 
     use super::{
-        CanaryDoc, Checked, DEADLINE, NoClass, ProbeDoc, Sent, admitted, document, guarded, probe,
-        step_ids, without_class,
+        CanaryDoc, Checked, DEADLINE, Host, NoClass, ProbeDoc, Sent, admitted, document, guarded,
+        probe, step_ids, without_class,
     };
     use crate::cli::Style;
     use crate::collect::history::tests::sightings_by_writer;
@@ -1984,11 +2023,15 @@ pub(crate) mod tests {
         };
         let spent = |s: u64, host: bool| {
             let until = after(s);
-            Err(NoClass::Spent { until, host })
+            Err(NoClass::Spent {
+                until,
+                host,
+                kept: 0,
+            })
         };
 
         assert_eq!(
-            admitted(&c, &url("wss://nobody.test"), at, false)
+            admitted(&c, &url("wss://nobody.test"), at, Host::default())
                 .await
                 .unwrap(),
             Ok(None)
@@ -2005,16 +2048,18 @@ pub(crate) mod tests {
         let name = "wss://one.test";
         let one = relay(name).await;
         for i in 0..12 {
-            let got = admitted(&c, &url(name), at, false).await.unwrap();
+            let got = admitted(&c, &url(name), at, Host::default()).await.unwrap();
             assert_eq!(got, Ok(Some(one)), "dial {i}");
         }
         assert_eq!(
-            admitted(&c, &url(name), at, false).await.unwrap(),
+            admitted(&c, &url(name), at, Host::default()).await.unwrap(),
             spent(300, false)
         );
         assert_eq!(used(name, at).await, (12, 12));
         assert_eq!(
-            admitted(&c, &url(name), after(300), false).await.unwrap(),
+            admitted(&c, &url(name), after(300), Host::default())
+                .await
+                .unwrap(),
             Ok(Some(one))
         );
         assert_eq!(used(name, after(300)).await, (12, 8));
@@ -2031,20 +2076,24 @@ pub(crate) mod tests {
         }
         let last = url("wss://two.test/5");
         assert_eq!(
-            admitted(&c, &last, at, false).await.unwrap(),
+            admitted(&c, &last, at, Host::default()).await.unwrap(),
             Ok(Some(two[5]))
         );
         assert_eq!(
-            admitted(&c, &last, at, false).await.unwrap(),
+            admitted(&c, &last, at, Host::default()).await.unwrap(),
             spent(60, true)
         );
         assert_eq!(used("wss://two.test/5", at).await, (10, 60));
+        let own = Host {
+            own: true,
+            ..Host::default()
+        };
         // A host of the user has no budget of its own: this dial is the 61st, and the relay ends its 12 with the next.
         for _ in 0..2 {
-            let got = admitted(&c, &last, at, true).await.unwrap();
+            let got = admitted(&c, &last, at, own).await.unwrap();
             assert_eq!(got, Ok(Some(two[5])));
         }
-        let got = admitted(&c, &last, at, true).await.unwrap();
+        let got = admitted(&c, &last, at, own).await.unwrap();
         assert_eq!(got, spent(300, false));
 
         // A pause with budget left: no dial until its end, nothing counted; after it the dial goes.
@@ -2053,12 +2102,14 @@ pub(crate) mod tests {
         let until = after(600);
         c.pause_host(three, at, until, 600).await.unwrap();
         assert_eq!(
-            admitted(&c, &url(name), at, false).await.unwrap(),
+            admitted(&c, &url(name), at, Host::default()).await.unwrap(),
             Err(NoClass::Paused(until))
         );
         assert_eq!(used(name, at).await, (0, 0));
         assert_eq!(
-            admitted(&c, &url(name), until, false).await.unwrap(),
+            admitted(&c, &url(name), until, Host::default())
+                .await
+                .unwrap(),
             Ok(Some(three))
         );
 
@@ -2071,7 +2122,9 @@ pub(crate) mod tests {
         sent(4, 1).count(&c, (three, &url(name)), until).await;
         assert_eq!(used(name, until).await, (3, 3));
         // One whose name had no address any more: it dialled nothing.
-        let got = admitted(&c, &url(name), until, false).await.unwrap();
+        let got = admitted(&c, &url(name), until, Host::default())
+            .await
+            .unwrap();
         assert_eq!(got, Ok(Some(three)));
         sent(0, 0).count(&c, (three, &url(name)), until).await;
         assert_eq!(used(name, until).await, (3, 3));
@@ -2083,11 +2136,11 @@ pub(crate) mod tests {
         assert!(low.0 < high.0);
         let (a, b) = ("wss://four.test/a", "wss://four.test/b");
         for i in 0..12 {
-            let got = admitted(&c, &url(b), at, false).await.unwrap();
+            let got = admitted(&c, &url(b), at, Host::default()).await.unwrap();
             assert_eq!(got, Ok(Some(high)), "dial {i}");
         }
         assert_eq!(
-            admitted(&c, &url(b), at, false).await.unwrap(),
+            admitted(&c, &url(b), at, Host::default()).await.unwrap(),
             spent(300, false)
         );
         assert_eq!((used(b, at).await, used(a, at).await), ((12, 12), (0, 12)));
@@ -2101,15 +2154,64 @@ pub(crate) mod tests {
         relay("wss://five.test/b").await;
         let unknown = url("wss://five.test/unknown");
         for i in 0..12 {
-            let got = admitted(&c, &unknown, at, false).await.unwrap();
+            let got = admitted(&c, &unknown, at, Host::default()).await.unwrap();
             assert_eq!(got, Ok(Some(first)), "dial {i}");
         }
         assert_eq!(
-            admitted(&c, &unknown, at, false).await.unwrap(),
+            admitted(&c, &unknown, at, Host::default()).await.unwrap(),
             spent(300, false)
         );
         assert_eq!(used("wss://five.test/a", at).await, (12, 12));
         assert_eq!(used("wss://five.test/b", at).await, (0, 12));
+    }
+
+    // Property: where collect runs, a command leaves an active relay its last 5 connections for the live socket, and says
+    // so; a relay that is not active has no live socket, so a command takes all 12. Source of truth:
+    // docs/spec/collect.md#limits, the row "of these, for live only", and the count by hand: 7 of 12 go, and the next one
+    // 5 min later.
+    #[tokio::test]
+    async fn a_command_leaves_live_the_last_connections() {
+        let db = TempDb::new().await;
+        let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+        let at = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let here = Host {
+            collects: true,
+            ..Host::default()
+        };
+        let name = canonical("wss://live.test").unwrap();
+        let relay = db.store().relay_id(&name, "operator").await.unwrap();
+        let state = async |state: &str| {
+            let to = format!("UPDATE relay SET state = '{state}'");
+            db.postgres().batch_execute(&to).await.unwrap();
+        };
+        let taken = async || {
+            let mut dials = 0;
+            loop {
+                match admitted(&c, &name, at, here).await.unwrap() {
+                    Ok(row) => assert_eq!(row, Some(relay)),
+                    Err(no) => return (dials, no),
+                }
+                dials += 1;
+            }
+        };
+        c.count_connection(relay, at).await.unwrap();
+        state("active").await;
+        let spent = |kept| NoClass::Spent {
+            until: at + Duration::from_secs(300),
+            host: false,
+            kept,
+        };
+        assert_eq!(taken().await, (6, spent(5)));
+        let said = super::failure(&name, &spent(5), false).problem;
+        assert!(said.title.ends_with("left for a command"), "{}", said.title);
+        assert!(
+            said.detail
+                .contains("but for the last 5, which are for its live socket"),
+            "{}",
+            said.detail
+        );
+        state("dormant").await;
+        assert_eq!(taken().await, (5, spent(0)));
     }
 
     // Property: the problem of a probe that dialled and gave no class names its counts only when `admitted` gave a
