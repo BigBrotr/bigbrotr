@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{ProblemType, RouteAccess};
-use bigbrotr_serve::http::{self, Pages};
+use bigbrotr_serve::http::{self, Pages, changes};
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -362,5 +362,229 @@ async fn reference_has_every_entry() {
     assert_eq!(
         json!(docs.header("content-type")),
         "text/html; charset=utf-8"
+    );
+}
+
+// Property (`openapi::diff_table`): two documents of `/openapi.json` differ by the lines that a reader of the API needs
+// and by no other: a part that is new or that left has one line and none for what it holds; a new text is no change.
+// Source of truth: the lines written here by hand, and docs/spec/api.md#versioning ("What changed").
+#[test]
+fn diff_table() {
+    let base = || {
+        json!({
+            "paths": { "/v1/events": { "get": {
+                "summary": "The events",
+                "parameters": [
+                    { "name": "kinds", "description": "The kinds.", "schema": { "type": "array", "items": { "type": "integer" } } },
+                    { "name": "sort", "description": "The order.", "schema": { "type": "string", "enum": ["created_at"] } },
+                ],
+                "responses": { "200": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/events" } } } } },
+            } } },
+            "components": { "schemas": {
+                "events": {
+                    "description": "A page of events.",
+                    "required": ["format", "items", "next"],
+                    "properties": {
+                        "format": { "$ref": "#/components/schemas/EventsFormat" },
+                        "items": { "description": "The events.", "type": "array", "items": { "$ref": "#/components/schemas/Item" } },
+                        "next": { "description": "The cursor.", "type": ["string", "null"] },
+                    },
+                },
+                "EventsFormat": { "type": "string", "enum": ["bigbrotr.events/1"] },
+                "Item": {
+                    "type": "object",
+                    "required": ["level"],
+                    "properties": {
+                        "level": { "description": "How it is stored.", "$ref": "#/components/schemas/Level" },
+                        "inner": { "description": "An item of its own.", "$ref": "#/components/schemas/Item" },
+                    },
+                },
+                "Level": { "oneOf": [{ "const": "full", "description": "Every field." }, { "type": "string", "enum": ["meta"] }] },
+            } },
+        })
+    };
+    let with = |at: &str, value: Value| {
+        let mut document = base();
+        let (above, key) = at.rsplit_once('/').unwrap();
+        let above = document.pointer_mut(above).unwrap();
+        match above {
+            Value::Array(list) => list.push(value),
+            _ => above[key.replace("~1", "/")] = value,
+        }
+        document
+    };
+    let item = "/components/schemas/Item/properties";
+    let owned = json!({ "properties": { "format": { "$ref": "#/$defs/F" }, "ok": { "type": "boolean", "description": "Whether it is." } },
+        "$defs": { "F": { "const": "bigbrotr.doctor/1" } }, "description": "What doctor found." });
+    let mut without_next = base();
+    let page = &mut without_next["components"]["schemas"]["events"];
+    page["properties"].as_object_mut().unwrap().remove("next");
+    let mut retyped = with(
+        "/components/schemas/events/properties/next",
+        json!({ "description": "The cursor.", "type": "integer" }),
+    );
+    retyped["paths"]["/v1/events"]["get"]["parameters"][0]["required"] = json!(true);
+    let events = "bigbrotr.events/1";
+    // an item with numbers, and one with none that says why; a map of numbers, and one of words
+    let forms = |events: &str, refusals: &str, words: &[&str]| {
+        with(
+            "/components/schemas/events/properties/months",
+            json!({ "description": "The months.", "type": "array", "items": { "oneOf": [
+                { "type": "object", "required": ["events"], "properties": {
+                    "events": { "description": "The events of the month.", "type": events },
+                    "refusals": { "description": "By word.", "type": "object", "additionalProperties": { "type": refusals } },
+                    "missing": { "description": "Why.", "type": "object", "additionalProperties": { "enum": words } },
+                } },
+                { "type": "object", "required": ["events"], "properties": {
+                    "events": { "description": "Null: not recorded.", "type": "null" },
+                } },
+            ] } }),
+        )
+    };
+    for (what, older, newer, lines) in [
+        ("nothing", base(), base(), vec![]),
+        (
+            "a text",
+            base(),
+            with("/components/schemas/events/description", json!("Events.")),
+            vec![],
+        ),
+        (
+            "a key, with what it holds",
+            base(),
+            with(
+                &format!("{item}/seen"),
+                json!({ "description": "Where.", "type": "object", "properties": { "relay": { "type": "string" } } }),
+            ),
+            vec![(events, "| `items[].seen` | added | Where. |")],
+        ),
+        (
+            "a key that left",
+            base(),
+            without_next.clone(),
+            vec![(events, "| `next` | left | The cursor. |")],
+        ),
+        (
+            "a key that came back",
+            without_next,
+            base(),
+            vec![(events, "| `next` | added | The cursor. |")],
+        ),
+        (
+            "a parameter",
+            base(),
+            with(
+                "/paths/~1v1~1events/get/parameters/-",
+                json!({ "name": "with", "description": "What is beside | each.", "schema": { "type": "string", "enum": ["relays"] } }),
+            ),
+            vec![(
+                "GET /v1/events",
+                "| `with` | added | What is beside \\| each. |",
+            )],
+        ),
+        (
+            "a route",
+            base(),
+            with(
+                "/paths/~1v1~1kinds",
+                json!({ "get": { "summary": "The kinds", "parameters": [{ "name": "q", "schema": {} }], "responses": {} } }),
+            ),
+            vec![("GET /v1/kinds", "| the route | added | The kinds |")],
+        ),
+        (
+            "a word of a list",
+            base(),
+            with(
+                "/components/schemas/Level/oneOf/-",
+                json!({ "const": "none", "description": "The id alone." }),
+            ),
+            vec![(
+                events,
+                "| `items[].level`: `none` | added | The id alone. |",
+            )],
+        ),
+        (
+            "a word of a parameter",
+            base(),
+            with(
+                "/paths/~1v1~1events/get/parameters/1/schema/enum/-",
+                json!("arrived_ms"),
+            ),
+            vec![("GET /v1/events", "| `sort`: `arrived_ms` | added |  |")],
+        ),
+        (
+            "two types",
+            base(),
+            retyped,
+            vec![
+                (
+                    "GET /v1/events",
+                    "| `kinds` | changed: list of integer is now list of integer, required | The kinds. |",
+                ),
+                (
+                    events,
+                    "| `next` | changed: string or null is now integer | The cursor. |",
+                ),
+            ],
+        ),
+        (
+            "a key of one form of two, the values of a map, and a word of them",
+            forms("integer", "integer", &["not_yet", "not_read"]),
+            forms("string", "string", &["not_yet"]),
+            vec![(
+                events,
+                "| `months[].events` | changed: integer or null is now string or null | The events of the month. |\n\
+                     | `months[].refusals` | changed: map of integer, can be absent is now map of string, can be absent | By word. |\n\
+                     | `months[].missing`: `not_read` | left |  |",
+            )],
+        ),
+        (
+            "a parameter that a request needs",
+            base(),
+            with(
+                "/paths/~1v1~1events/get/parameters/-",
+                json!({ "name": "month", "description": "The month.", "required": true, "schema": { "type": "string" } }),
+            ),
+            vec![(
+                "GET /v1/events",
+                "| `month` | added, and required | The month. |",
+            )],
+        ),
+        (
+            "a document that only a command prints",
+            base(),
+            with("/components/schemas/doctor", owned),
+            vec![(
+                "bigbrotr.doctor/1",
+                "| the document | added | What doctor found. |",
+            )],
+        ),
+    ] {
+        let text = changes::tables(&changes::changes(&older, &newer));
+        let mut want = String::new();
+        for (of, line) in &lines {
+            let above = if want.is_empty() { "" } else { "\n" };
+            want +=
+                &format!("{above}## {of}\n\n| Part | Change | Meaning |\n|---|---|---|\n{line}\n");
+        }
+        if lines.is_empty() {
+            want = "Nothing changed.\n".to_owned();
+        }
+        assert_eq!(text, want, "{what}");
+    }
+
+    // The document of this build against itself without one of its keys.
+    let newer = document();
+    let mut older = newer.clone();
+    let status = &mut older["components"]["schemas"]["events"]["properties"];
+    assert!(status.as_object_mut().unwrap().remove("until").is_some());
+    assert_eq!(changes::changes(&newer, &newer), []);
+    let found = changes::changes(&older, &newer);
+    let [one] = &found[..] else {
+        panic!("{found:?}")
+    };
+    assert_eq!(
+        (&*one.of, one.part.to_string()),
+        ("bigbrotr.events/1", "`until`".to_owned())
     );
 }

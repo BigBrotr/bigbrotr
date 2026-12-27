@@ -260,6 +260,11 @@ impl Query {
         }
     }
 
+    /// The installation that the answers are of.
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
     /// `doc` as the callers of this core get it.
     fn give<D: NamesRelays>(&self, mut doc: D) -> D {
         if self.hides_paths {

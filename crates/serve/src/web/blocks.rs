@@ -160,11 +160,11 @@ pub(super) fn failed(of: &str, e: &ReadError) -> Html {
     .into()
 }
 
-/// Where the numbers of a page come from: the views, "as of", and the same numbers as JSON and as SQL, where there are
-/// some. The lines of a page stand together in "Cite, download, query" (`templates/folds.html`), one for each document.
+/// Where the numbers of a page come from: the views, "as of", and the same numbers as JSON, as a file and as SQL, where
+/// there are some. The lines of a page stand together in "Cite, download, query" (`templates/folds.html`), one for each document.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
-    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if let Some(json) = json %}<span>JSON: <a href="{{ json }}"><code>{{ json }}</code></a></span>{% endif %}
+    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if let Some(json) = json %}<span>JSON: <a href="{{ json }}"><code>{{ json }}</code></a></span>{% endif %}{% if let Some(csv) = csv %}<span>CSV: <a href="{{ csv }}"><code>{{ csv }}</code></a></span>{% endif %}
 {%- if let Some(sql) = sql %}<pre>{{ sql }}</pre>{% endif -%}
 </div>"#,
     ext = "html"
@@ -174,6 +174,8 @@ pub struct Source {
     /// `None` before the first acknowledged row.
     pub as_of: Option<Html>,
     pub json: Option<String>,
+    /// The page of a list as a file (docs/spec/api.md#res-stats).
+    pub csv: Option<String>,
     pub sql: Option<String>,
 }
 
@@ -184,7 +186,20 @@ impl Source {
             views: views.iter().map(|v| (*v).to_owned()).collect(),
             as_of: (as_of_ms > 0).then(|| fmt::instant(as_of_ms, To::Minute)),
             json: None,
+            csv: None,
             sql: None,
+        }
+    }
+
+    /// The same for a list, whose page is a file too: `document` is its JSON, if this serve answers it.
+    pub fn of_list(self, document: Option<String>) -> Source {
+        let sign = |json: &str| if json.contains('?') { '&' } else { '?' };
+        Source {
+            csv: document
+                .as_ref()
+                .map(|json| format!("{json}{}format=csv", sign(json))),
+            json: document,
+            ..self
         }
     }
 }
