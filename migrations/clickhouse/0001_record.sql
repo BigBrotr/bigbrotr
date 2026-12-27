@@ -1758,6 +1758,7 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrot
     SELECT ON bigbrotr.checks, SELECT ON bigbrotr.docs, SELECT ON bigbrotr.certs, SELECT ON bigbrotr.ip_info,
     SELECT ON bigbrotr.relay_latest, SELECT ON bigbrotr.relay_health_day, SELECT ON bigbrotr.kind_day,
     SELECT ON bigbrotr.relay_day, SELECT ON bigbrotr.relay_kind_month, SELECT ON bigbrotr.relay_span,
+    SELECT ON bigbrotr.relay_lag, SELECT ON bigbrotr.relay_removal_month,
     SELECT ON bigbrotr.replication, SELECT ON bigbrotr.author_kind, SELECT ON bigbrotr.coverage_span,
     SELECT ON bigbrotr.coverage_month, SELECT ON bigbrotr.active_authors, SELECT ON bigbrotr.current,
     SELECT ON bigbrotr.deletion, SELECT ON bigbrotr.list_span, SELECT ON bigbrotr.write_relay_span,

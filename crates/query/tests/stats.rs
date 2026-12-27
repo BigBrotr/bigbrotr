@@ -902,6 +902,7 @@ async fn cites(commands: &[&str]) {
                 "deletion-compliance",
                 "no-holder-left",
                 "selective-absence",
+                "replication --count-by held_at_last_audit",
             ]
             .contains(command);
         let days = if has_two_runs {
