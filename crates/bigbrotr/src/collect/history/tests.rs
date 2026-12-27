@@ -358,7 +358,7 @@ struct Tapped {
     /// The final rows of the history sessions as the runner sent them, each with the plan step at that send: the step
     /// whose clock the runner gave the ladder for that end.
     ended: Vec<(RelayId, Status, u64)>,
-    /// The first end of a NEG session with a need list of each of these relays reaches the stage with this status, as
+    /// The first end of a NEG session on a window where its relay holds an id, of each of these relays, reaches the stage with this status, as
     /// the end of a session that failed a check would: the relay's samples passed, so a failed
     /// check comes only this way.
     fail_first: Vec<(RelayId, Status)>,
@@ -681,7 +681,7 @@ impl Role {
                             let failed = {
                                 let mut t = tapped.lock().unwrap();
                                 let at = t.fail_first.iter().position(|(of, _)| *of == e.relay);
-                                at.filter(|_| t.need.contains_key(&e.session))
+                                at.filter(|_| e.remote_ids > 0)
                                     .map(|at| t.fail_first.remove(at).1)
                             };
                             if let Some(status) = failed {

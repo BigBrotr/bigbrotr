@@ -114,11 +114,11 @@ pub(super) fn of_kinds(kinds: &[u16], at: u64) -> Vec<Event> {
 // `neg` sighting and counts in `missing`, also when the sample of 20 did not hold it; by the 1% rule they make the
 // session fail or not. The record holds the 25 events of 2023-11 from another relay. P
 // (`Hostile::AdvertisePopular`) announces them and serves none: 10 or more of its sample fail, so it asks no more than
-// the sample, 3 times, and its session fails with no sighting at all: `interrupted`, as it is the first of the relay. W
+// the sample, 3 times, and its session ends `violation` with no sighting at all, as another relay has the bodies. W
 // (`Hostile::Withhold`) serves 19 of them: at least one of its 6 others is in the sample, so it asks the 5 ids left over
 // too, finds all 6, ends `ok` with `missing` 6 (fewer than 10) and has a `neg` sighting of each of the 19. V
 // (`Hostile::Advertise`) serves the 25 and also announces 20 made-up ids: the 20, asked 3 times each and never served,
-// end its session `interrupted` too (20 of 45 ids), with no `neg` sighting. Hostile: the three announce what they never
+// end its session `interrupted`, as the first of the relay (20 of 45 ids), with no `neg` sighting. Hostile: the three announce what they never
 // serve. Oracles: the request log of each replay relay, `sightings` and `sessions FINAL`, read with SQL of this test; the
 // rules of docs/spec/collect.md#spot-checks and #nip77 ("Unserved ids").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -171,7 +171,7 @@ async fn failed_need_sample_asks_on() {
     role.stop().await;
 
     let (status, t_from, t_to, ..) = asked_november(&db, p, "neg").await.remove(0);
-    assert_eq!(status, "interrupted");
+    assert_eq!(status, "violation");
     assert_eq!(t_from, t_to, "covers nothing");
     let sighted: u64 = db
         .clickhouse()

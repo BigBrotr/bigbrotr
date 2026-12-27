@@ -380,6 +380,8 @@ async fn spent_budgets_leave_the_refetch_to_the_others() {
             live: SPENT + 1,
             history: OTHER_SOCKETS / 2,
         },
+        // A row that no relay is asked for goes after an hour of this clock.
+        step_s: 1,
         ..discovered(SPENT + 1)
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
