@@ -610,7 +610,7 @@ fn statistics_keys_in_order() {
         if question != "relay" {
             want.push("next");
         }
-        want.extend(["plan", "cost"]);
+        want.extend(["plan", "cost", "links"]);
         let printed = printed(doc.name, &golden(doc.name), true).unwrap();
         assert_eq!(keys_in_order(&printed), want, "{}", doc.name);
         // The schema has the same keys, each required, a null is written; and no other but one that a request asks for.
@@ -5072,12 +5072,7 @@ fn v08_keys_of_api_md() {
             .collect()
     };
     let start = "**The keys of every statistics document**, in this order: ";
-    // The binary has no resource over HTTP yet, so no document has `links`.
-    let order = between(
-        &text,
-        start,
-        ", `links` (from v0.6). The fields of a question",
-    );
+    let order = between(&text, start, " (from v0.6). The fields of a question");
     let (before, after) = order.split_once("the fields of the question").unwrap();
     let (before, after) = (quoted(before), quoted(after));
     let limit = between(&text, "`stated_limit` is `", "`");
