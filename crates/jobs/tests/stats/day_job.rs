@@ -598,6 +598,7 @@ async fn a_table_that_waits_holds_the_export() {
             relay: None,
             format: Form::Parquet,
             after: None,
+            graph: false,
             public: false,
             dry_run: true,
         };

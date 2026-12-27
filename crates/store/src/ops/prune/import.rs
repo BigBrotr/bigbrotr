@@ -307,12 +307,17 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
     })
 }
 
-/// Before the first step, and before the next one of an action that stopped: no process goes on with a run whose rows go.
-/// The job row of `run` is deleted, so the same source is a new run from here on; each other import of a folder that did not
-/// end reads its source from the start, and writes again what it counted on.
-pub(super) async fn cut_off(store: &Store, lock: &Lock, run: NonZeroU16) -> Result<(), Error> {
+/// Before the first step of the action `id`, and before the next one of an action that stopped: no process goes on with a
+/// run whose rows go. The job row of `run` is deleted, so the same source is a new run from here on; each other import of a
+/// folder that did not end reads its source from the start, and writes again what it counted on.
+pub(super) async fn cut_off(
+    store: &Store,
+    lock: &Lock,
+    id: u64,
+    run: NonZeroU16,
+) -> Result<(), Error> {
     lock.prove().await?;
-    job::forget_import(store.postgres(), run).await?;
+    job::forget_import(store.postgres(), id, run).await?;
     job::start_over(store.postgres()).await
 }
 
@@ -378,12 +383,31 @@ pub(super) async fn pointers(
     Ok(removed)
 }
 
-/// Step 3: the events of the keys. Returns the events removed, each id once.
+/// Step 3: the events of the keys, one partition at a time, inside the pause. Each delete takes the events that it removes
+/// off the number of the stored ones (docs/spec/data.md#recount): also those that came back since a stop, which their
+/// writer counted again. Returns the events removed, each id once.
 pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
+    let pg = store.postgres();
+    let of = |p: u32| gone(id, &[p], Table::Events, "id");
+    if let Some(job::Going { p, n, absent }) = job::going(pg, id).await? {
+        let ran = of(p).count(store).await? == 0 || went(store, id, p).await? > absent;
+        job::uncount(pg, id, if ran { n } else { 0 }).await?;
+    }
     let months = keys::months(store, id).await?;
-    gone(id, &months, Table::Events, "id")
-        .delete(store, lock)
-        .await
+    let mut removed = 0;
+    for p in room::smallest_first(store, "events", months).await? {
+        let n = of(p).count(store).await?;
+        if n > 0 {
+            // Before `goes`: a stop for room can last long, and collect then sees these events again.
+            room::check(store, "events", p, None).await?;
+            let absent = went(store, id, p).await?;
+            lock.prove().await?;
+            job::goes(pg, id, job::Going { p, n, absent }).await?;
+            removed += of(p).delete(store, lock).await?;
+            job::uncount(pg, id, n).await?;
+        }
+    }
+    Ok(removed)
 }
 
 /// The end: each event of the keys that is still here with no sighting became `local` since step 1, and `prune_kept` names
@@ -480,6 +504,19 @@ pub(super) async fn name_left(store: &Store, id: u64, undo: &mut Undo) -> Result
     Ok(())
 }
 
+/// The events of the keys of the partition `p` that are not here any more.
+async fn went(store: &Store, id: u64, p: u32) -> Result<u64, Error> {
+    let (window, keys) = (window(p), keys::keys(id, p));
+    bulk::limited(store.clickhouse())
+        .query(&format!(
+            "SELECT uniqExact(created_at, id) FROM prune_keys WHERE run = {id} AND {window} \
+             AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {keys})"
+        ))
+        .fetch_one()
+        .await
+        .map_err(ch_error("count the events that went with the import"))
+}
+
 /// The end: the rebuild jobs of the statistics tables, and then the `imports` row, by which the cut of an answer names
 /// the run; its part leaves the part snapshot, as with every delete (`delete_marked`). Returns the names of the jobs.
 pub(super) async fn forget(
@@ -488,7 +525,7 @@ pub(super) async fn forget(
     id: u64,
     run: NonZeroU16,
 ) -> Result<Vec<String>, Error> {
-    lock.prove().await?;
+    job::no_difference(store.postgres(), id).await?;
     let cause = serde_json::json!({ "prune": id });
     let statistics = rebuild::queue_statistics(store, store.postgres(), &cause).await?;
     lock.prove().await?;

@@ -130,7 +130,7 @@ pub struct Cut {
     pub base_sha256: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Filter {
     /// The kinds that were exported; null for all.
     pub kinds: Option<Vec<u16>>,
@@ -1138,7 +1138,7 @@ pub const STATS: [Table; 9] = [
 ];
 
 /// The files of the follow graph, for graph tools: Parquet in either form. A folder has those that its installation can
-/// fill.
+/// fill, and with a filter only when `--graph` asked for them.
 pub const GRAPH: [Table; 4] = [
     Table {
         name: "follows",
