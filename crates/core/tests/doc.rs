@@ -803,6 +803,10 @@ fn no_value_absent_zero() {
             .map(String::as_str)
             .partition(|k| copied.iter().any(|c| k.starts_with(&format!("{c}."))));
         let own: BTreeSet<&str> = own.iter().map(|k| k.split_once('.').unwrap().1).collect();
+        // of the `cut`, which a count and every statistic but the index have
+        if name == "count" || name.starts_with("stats.") {
+            want.push("canon_old_months");
+        }
         want.sort_unstable();
         assert_eq!(own.into_iter().collect::<Vec<_>>(), want, "{name}");
         assert_eq!(
