@@ -195,6 +195,6 @@ async fn home_numbers_are_fields() {
     let to = get(addr, "/go?q=WSS://R1.example/").await;
     assert_eq!(
         (to.status, to.header("location")),
-        (303, Some("/events?relay=wss:%2F%2Fr1.example"))
+        (303, Some("/relays/wss/r1.example"))
     );
 }

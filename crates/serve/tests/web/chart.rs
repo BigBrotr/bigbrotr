@@ -408,14 +408,25 @@ fn parts(tags: &[Tag], form: &str, width: f64) -> Vec<Mark> {
 fn table(tags: &[Tag]) -> Vec<Vec<String>> {
     let from = tags.iter().position(|t| t.is("chart-nums")).unwrap();
     let mut rows: Vec<Vec<String>> = Vec::new();
+    // a cell of several rows, and the rows below that it is of too
+    let mut spans: (String, usize) = Default::default();
     for tag in tags[from..]
         .iter()
         .skip_while(|t| t.name != "tbody")
         .take_while(|t| t.name != "/tbody")
     {
         match tag.name.as_str() {
+            "tr" if spans.1 > 0 => {
+                spans.1 -= 1;
+                rows.push(vec![spans.0.clone()]);
+            }
             "tr" => rows.push(Vec::new()),
-            "td" => rows.last_mut().unwrap().push(tag.text.clone()),
+            "td" => {
+                if let Some(rows) = tag.get("rowspan") {
+                    spans = (tag.text.clone(), rows.parse::<usize>().unwrap() - 1);
+                }
+                rows.last_mut().unwrap().push(tag.text.clone());
+            }
             "tbody" | "/tr" | "/td" => {}
             _ => rows
                 .last_mut()

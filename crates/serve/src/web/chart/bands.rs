@@ -120,7 +120,7 @@ fn drawn(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>], numbers: Optio
         for span in spans {
             let mut row = Vec::new();
             if many {
-                row.push(Cell::Name(name.clone()));
+                row.push(Cell::Name(name.clone(), 1));
             }
             row.extend([
                 Cell::Text(band.method.as_str().to_owned()),
