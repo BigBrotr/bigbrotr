@@ -14,12 +14,12 @@ use bytes::Bytes;
 use tokio::sync::mpsc::error::TrySendError;
 
 use super::{
-    Actor, After, Cause, Conn, GAP, LIVE_DROPS, LIVE_DROPS_SPAN, RENEW, close_live_sub, pooled,
-    req_close, running, stop_reading, unwant_live,
+    Actor, After, Cause, Conn, GAP, LATE_REFUSALS, LATE_REFUSALS_SPAN, LIVE_DROPS, LIVE_DROPS_SPAN,
+    RENEW, close_live_sub, pooled, req_close, running, stop_reading, unwant_live,
 };
 use crate::actor::status::ReqFilter;
 use crate::actor::{
-    Cost, FirstAnswer, GOODBYE_WAIT, Report, Running, Stop, created_at, delivery, unix_s,
+    Cost, FirstAnswer, GOODBYE_WAIT, OwnFault, Report, Running, Stop, created_at, delivery, unix_s,
 };
 use crate::dial::Resolve;
 use crate::limit::Mark;
@@ -593,7 +593,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// relay did not accept: a refusal for AUTH and every `CLOSED` but `rate-limited:`. The recovery on it ends
     /// `interrupted`, and its gap stays for the next connection. A fixed refusal does not go on the failure ladder
     /// (docs/spec/collect.md#backoff, rule 8): `blocked:` waits for the end of the host pause, one for AUTH for a
-    /// probe, but one that only the clock of the host kept from an `AUTH`.
+    /// probe, or for the clock of the host when only that kept an `AUTH` from going out. One of a filter that the relay
+    /// had taken refuses nothing yet (`refused_late`).
     pub(super) async fn closed_socket(&mut self, c: &mut Conn, closed: Closed, at: i64) -> After {
         let reason = closed.reason();
         self.ctx.note(|s| s.last_error = Some(reason.into()));
@@ -601,21 +602,36 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.end(c, gap, Status::Interrupted, at).await;
         }
         self.close_socket(c).await;
-        match closed.status() {
-            Status::RefusedAuth if c.unsigned => After::Failure,
-            Status::RefusedAuth => {
-                self.ctx.note(|s| s.auth_required = Some(true));
-                self.ctx.shut.send_replace(true);
-                After::Shut
-            }
-            _ if self.refuses_reader(c, closed) => After::Refused,
-            // It refuses the open filter, the only one that the policy has here.
-            _ if closed == Closed::Blocked => {
-                self.ctx.shut.send_replace(true);
-                After::Shut
-            }
-            _ => After::Failure,
+        let login = closed.status() == Status::RefusedAuth;
+        if self.refuses_reader(c, closed) {
+            return After::Refused;
         }
+        // A `blocked:` here refuses the open filter, the only one that the policy has.
+        if !login && closed != Closed::Blocked || c.live.taken && !self.refused_late(c) {
+            return After::Failure;
+        }
+        if login && c.unsigned {
+            self.ctx.own.unsigned();
+            return After::Own(OwnFault::Clock);
+        }
+        if login {
+            self.ctx.note(|s| s.auth_required = Some(true));
+        }
+        self.ctx.shut.send_replace(true);
+        After::Shut
+    }
+
+    /// Whether the relay refuses every live `REQ` although it took the one that it closes now for good. The next
+    /// connection asks it again, and after `LATE_REFUSALS` of them the next filter.
+    fn refused_late(&mut self, c: &Conn) -> bool {
+        let now = self.ctx.shared.clock.now();
+        let late = &mut self.late_refusals;
+        late.retain(|&t| now.saturating_sub(t) < LATE_REFUSALS_SPAN);
+        if late.len() < LATE_REFUSALS {
+            late.push_back(now);
+            return false;
+        }
+        !self.next_filter(c)
     }
 
     /// Whether `closed`, of the last filter of the live `REQ`, refuses this reader and not the filter: `blocked:` to a

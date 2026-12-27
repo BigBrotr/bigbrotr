@@ -241,7 +241,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     }
 
     /// The filter of the next live `REQ`, with its list of kinds as it is now (docs/spec/collect.md#live-filter): the
-    /// last one that the relay took, else the next one to try; the known kinds again after a probe.
+    /// last one that the relay took, else the next one to try; the known kinds again after a probe and once the key
+    /// can sign again.
     fn filter(&mut self) -> (ReqFilter, Option<KindList>) {
         let Some(lists) = self.ctx.shared.live_lists.as_ref() else {
             let asks = match self.ctx.kinds.asked() {
@@ -250,7 +251,10 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             };
             return (asks, None);
         };
-        if self.ctx.probed.swap(false, Ordering::Relaxed) {
+        // The relay can take now what it refused while the clock kept the `AUTH` from going out.
+        let signs_again = self.unsigned && self.ctx.own.may_sign();
+        if self.ctx.probed.swap(false, Ordering::Relaxed) || signs_again {
+            self.unsigned = false;
             self.step = ReqFilter::Known;
         }
         let lists = Arc::clone(&lists.borrow());

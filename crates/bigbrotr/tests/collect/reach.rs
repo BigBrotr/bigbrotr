@@ -251,8 +251,8 @@ async fn census_says(db: &TempDb, offset_s: i64) {
 }
 
 // Property: while the census finds the clock of the host 61 s off, a relay that asks for a login gets no `AUTH`, the
-// row of collect holds the offset, and the relay does not wait for its probe: once the clock is right it is read with
-// the identity key, and the row holds none. Source of truth: the frames at the relay; docs/spec/collect.md#auth.
+// row of collect holds the offset, and the relay does not wait for its probe: once the clock is right it is asked again
+// and read with the identity key, and the row holds none. Source of truth: the frames at the relay; docs/spec/collect.md#auth.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clock_off_signs_nothing_and_says_so() {
     let db = TempDb::new().await;
@@ -269,15 +269,9 @@ async fn clock_off_signs_nothing_and_says_so() {
     };
     census_says(&db, 61).await;
     let c = Collect::spawn(&env, &[], Stdio::null());
-    wait_until("two refused sessions and the offset", &c, || async {
+    wait_until("the refused session and the offset", &c, || async {
         census_says(&db, 61).await;
-        let sessions = live_sessions(&db).await;
-        off(Some(61)).await
-            && sessions
-                .iter()
-                .filter(|s| *s == "refused_auth anon")
-                .count()
-                >= 2
+        off(Some(61)).await && live_sessions(&db).await == ["refused_auth anon"]
     })
     .await;
     assert_eq!(sent(&tap, "AUTH"), 0);
@@ -296,11 +290,11 @@ async fn clock_off_signs_nothing_and_says_so() {
     assert!(!log.contains(SECRET), "the secret key is shown");
 }
 
-// Property: the history of a relay behind a login starts once collect can log in: (a) the setting is turned on
-// after a run with none, (b) the clock comes right. Prints what the record holds after 100 s of the working login.
+// Property: the history of a relay behind a login starts once collect can log in, at the next plan step and not at the
+// next probe of its class: from the first start, after a run with `auth` off, and when the clock comes right. Source of
+// truth: the `ok` sessions of the record with `access = auth`; docs/spec/collect.md#own-fault, #class.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_starts_with_the_login() {
-    let mut said = Vec::new();
     for (first, clock) in [(true, false), (false, false), (false, true)] {
         let db = TempDb::new().await;
         let net = replay(1, own(1, 3), Rate::off()).await;
@@ -318,11 +312,12 @@ async fn history_starts_with_the_login() {
         } else if clock {
             census_says(&db, 61).await;
             let c = Collect::spawn(&on, &[], Stdio::null());
-            wait_until("a class", &c, || async {
+            wait_until("the refusal of live", &c, || async {
                 census_says(&db, 61).await;
-                class().await.is_some()
+                live_sessions(&db).await == ["refused_auth anon"]
             })
             .await;
+            assert_eq!(class().await, None);
             c
         } else {
             // `env_with` makes the key file once.
@@ -341,28 +336,17 @@ async fn history_starts_with_the_login() {
             assert_eq!(status.code(), Some(0), "log:\n{log}");
             Collect::spawn(&on, &[], Stdio::null())
         };
-        wait_until("the live session after the login", &c, || async {
+        wait_until("live and history behind the login", &c, || async {
             census_says(&db, 0).await;
-            live_sessions(&db)
-                .await
-                .last()
-                .is_some_and(|s| s == "open auth")
+            let live = live_sessions(&db).await;
+            let history = "SELECT count() FROM sessions FINAL \
+                           WHERE method = 'req' AND status = 'ok' AND access = 'auth'";
+            live.last().is_some_and(|s| s == "open auth") && count(&db, history).await > 0
         })
         .await;
-        let mut history = 0;
-        for _ in 0..50 {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            census_says(&db, 0).await;
-            history = count(&db, "SELECT count() FROM sessions FINAL WHERE method = 'req' AND status = 'ok' AND access = 'auth'").await;
-            if history > 0 {
-                break;
-            }
-        }
-        said.push((first, clock, class().await, history));
+        assert_eq!(class().await.as_deref(), Some("paged"));
         let _ = c.term().await;
     }
-    println!("{said:?}");
-    assert!(said.iter().all(|s| s.3 > 0), "{said:?}");
 }
 
 /// `ws://<56 characters>.onion:<port>`.
@@ -380,7 +364,8 @@ fn on_tor(db: &TempDb, urls: &[String], since: &str, port: u16) -> Vec<(&'static
 
 // Property: collect starts with a Tor proxy that does not listen: a clearnet relay gets its session, and both Tor
 // relays wait with the reason `tor: proxy not reachable`, with no session and no row of a check but `unknown`, which
-// counts for nothing; the start says how many wait. Once the proxy listens they connect by themselves. Source of truth:
+// counts for nothing; the start says how many wait. Once the proxy listens they connect by themselves, and history reads
+// them: no wait of its own is left from the time without the proxy. Source of truth:
 // the port that nothing listens on, then the SOCKS5 server of the tests; docs/spec/collect.md#tor ("Proxy down").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tor_proxy_down() {
@@ -389,7 +374,7 @@ async fn tor_proxy_down() {
     let port = closed_port();
     let mut urls = urls(&net)[..1].to_vec();
     urls.extend([onion('a', 80), onion('b', 80)]);
-    let env = on_tor(&db, &urls, "none", port);
+    let env = on_tor(&db, &urls, "3 days", port);
     let c = Collect::spawn(&env, &[], Stdio::null());
     let waiting = || async {
         let rows = db
@@ -436,6 +421,11 @@ async fn tor_proxy_down() {
         },
     );
     live_open(&db, &c, 3).await;
+    wait_until("the history of both Tor relays", &c, || async {
+        let read = format!("uniqExact(relay) FROM sessions FINAL WHERE method = 'req' AND status = 'ok' AND {of_tor}");
+        count(&db, &format!("SELECT {read}")).await == 2
+    })
+    .await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
 }

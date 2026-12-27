@@ -28,6 +28,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             };
             let Some(signer) = identity.signer() else {
                 c.unsigned = c.nip42.can_answer();
+                self.unsigned |= c.unsigned;
                 return false;
             };
             let now_ms = self.ctx.shared.clock.unix_ms();

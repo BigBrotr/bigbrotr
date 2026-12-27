@@ -494,6 +494,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let Some(signer) = identity.signer() else {
             return if self.nip42.can_answer() {
+                self.ctx.own.unsigned();
                 Authenticated::Unsigned
             } else {
                 Authenticated::No

@@ -144,10 +144,10 @@ async fn empty_months_are_asked_together() {
 }
 
 // walk::ranges_behind_a_login. Property: a relay that refuses each request before its AUTH is done in ranges as long as
-// those of an open one: each range is asked with no key, refused, and asked once more as it is with `access = auth`; the
-// refusal shortens no range and starts no wait. The history starts 15 months back, as each range behind a login takes a
-// new connection of the budget of the relay. Source of truth: docs/spec/collect.md#ranges and #auth; the months counted
-// by hand; `sessions FINAL`.
+// those of an open one: each range is asked with no key, refused, and asked once more as it is with `access = auth`;
+// the refusal shortens no range and starts no wait. The history starts 15 months back, as each range behind a login
+// takes a new connection of the budget of the relay. Source of truth: docs/spec/collect.md#ranges and #auth; the months
+// counted by hand; `sessions FINAL`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ranges_behind_a_login() {
     let db = TempDb::new().await;

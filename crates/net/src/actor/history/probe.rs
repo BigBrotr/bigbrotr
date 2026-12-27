@@ -164,10 +164,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return Ok(None);
         }
         let mut stored = None;
-        if self.authenticate().await == Authenticated::Yes {
-            let mut tries = self.ctx.history.tries();
-            stored = Some(self.live(&mut tries, Access::Auth, steps).await?);
-            self.history(&mut tries, Access::Auth, now, steps).await?;
+        match self.authenticate().await {
+            Authenticated::Yes => {
+                let mut tries = self.ctx.history.tries();
+                stored = Some(self.live(&mut tries, Access::Auth, steps).await?);
+                self.history(&mut tries, Access::Auth, now, steps).await?;
+            }
+            // What the relay lets the key read is not known.
+            Authenticated::Unsigned => return Err(NoResult),
+            Authenticated::No => {}
         }
         self.leave_auth().await;
         Ok(stored)

@@ -25,8 +25,8 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::status::{Counted, Rate, ReqFilter, Socket as SocketState};
 use super::{
-    Control, Cost, Ctx, Deliveries, FirstAnswer, Ladder, Report, Running, SlotWait, Stop, spread,
-    stop_signal, write,
+    Control, Cost, Ctx, Deliveries, FirstAnswer, Ladder, OwnFault, Report, Running, SlotWait, Stop,
+    spread, stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
 use crate::auth::Nip42;
@@ -55,6 +55,11 @@ const RECOVERY_AHEAD_S: u64 = 900;
 /// start values.
 const LIVE_DROPS: usize = 2;
 const LIVE_DROPS_SPAN: Duration = Duration::from_secs(3_600);
+/// The fixed refusals of a filter that the relay had taken, in `LATE_REFUSALS_SPAN`, after which the next connection asks
+/// it again; the next one counts as a filter that the relay does not take, or a relay that takes a `REQ` only to close it
+/// would get a new connection for each (docs/spec/collect.md#live-filter, start values).
+const LATE_REFUSALS: usize = 2;
+const LATE_REFUSALS_SPAN: Duration = Duration::from_secs(86_400);
 /// The no-thrash rule (docs/spec/collect.md#live, rule 3): a relay whose live subscription passed the pause limit
 /// `THRASH_PASSES` times within `THRASH_SPAN` gets `CLOSE` for `THRASH_CLOSE` (start values).
 const THRASH_PASSES: usize = 3;
@@ -94,14 +99,16 @@ pub(super) struct Actor<R> {
     failures: u32,
     first_failure: Option<Duration>,
     failing_for: Duration,
-    /// The dials in a row that the proxy of this installation failed.
-    proxy_faults: u32,
+    /// The clock of the host kept an `AUTH` from going out since the last try of the known kinds (`filter`).
+    unsigned: bool,
     /// The Unix milliseconds before which the first dial does not go out (`actor::Ladder`).
     not_before_ms: Option<i64>,
     /// Violations in a row.
     violations: u32,
     /// The clock times of the live sessions that messages above the limit ended, in the last `LIVE_DROPS_SPAN`.
     live_drops: VecDeque<Duration>,
+    /// The clock times of the fixed refusals of a filter that the relay had taken (`LATE_REFUSALS`).
+    late_refusals: VecDeque<Duration>,
     /// The messages that came while no live session ran and that no other session counts (`count`): the next live
     /// session counts them, also one of a later socket.
     held: Cost,
@@ -135,8 +142,8 @@ enum After {
     Flagged,
     /// The relay refuses to be read by this installation: no live socket until step 1 of a probe passes.
     Shut,
-    /// The proxy of this installation failed the dial: no failure of the relay.
-    Proxy,
+    /// A fault of this installation kept the relay from being read: no failure of the relay.
+    Own(OwnFault),
 }
 
 /// Why a live session ended `interrupted`: the `cause` of its one log line, so that an operator sees why a relay
@@ -408,10 +415,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             failures: ladder.failures,
             first_failure: (ladder.failures > 0).then_some(now),
             failing_for: retry::failing_for(ladder.failures),
-            proxy_faults: 0,
+            unsigned: false,
             not_before_ms: ladder.next_attempt_ms,
             violations: 0,
             live_drops: VecDeque::new(),
+            late_refusals: VecDeque::new(),
             held: Cost::default(),
             rate: Rate::new(Duration::ZERO),
             delivered: Deliveries::default(),
@@ -455,12 +463,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 After::Flagged | After::Shut => (Duration::ZERO, SocketState::Probe),
                 After::Failure => (self.failure(), SocketState::Backoff),
                 After::Revisit => (self.failure(), SocketState::Revisit),
-                After::Proxy => {
-                    // The step of the first hour alone, 15 min at most: the wait costs the relay nothing, and the
-                    // relays come back soon after the proxy.
-                    self.proxy_faults = self.proxy_faults.saturating_add(1);
-                    let wait = retry::failure(self.proxy_faults, Duration::ZERO, spread());
-                    (wait, SocketState::Backoff)
+                After::Own(fault) => {
+                    // The end of that fault is the time of the next attempt, and nobody knows it.
+                    self.socket(SocketState::Backoff, None);
+                    let failures = self.failures;
+                    self.ctx.note(|s| s.attempts = failures);
+                    tokio::select! {
+                        () = self.ctx.own.over(fault) => continue,
+                        () = stop_signal(&mut self.stopped) => return,
+                    }
                 }
                 After::Violation => {
                     self.violations = self.violations.saturating_add(1);
@@ -543,7 +554,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         match dialled {
             Ok(open) => {
                 self.ctx.dialled(None);
-                self.proxy_faults = 0;
                 self.socket(SocketState::Connected, None);
                 self.read(open.socket).await
             }
@@ -559,11 +569,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 }
                 self.ctx.dialled(Some(e.reason));
                 match e.reason {
-                    DialError::ProxyUnreachable => After::Proxy,
-                    _ => {
-                        self.proxy_faults = 0;
-                        After::Failure
-                    }
+                    DialError::ProxyUnreachable => After::Own(OwnFault::Proxy),
+                    _ => After::Failure,
                 }
             }
         }

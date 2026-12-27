@@ -70,7 +70,7 @@ pub struct Guard {
     /// The `User-Agent` of every upgrade and every HTTP request (docs/spec/collect.md#user-agent).
     agent: HeaderValue,
     /// The way to Tor relays; `None`: they are not dialled.
-    tor: Option<socks::Proxy>,
+    tor: Option<socks::Route>,
     /// The archive relay of this installation, which it never reads (docs/spec/config.md#serve, `url`).
     own: Option<RelayUrl>,
 }
@@ -109,7 +109,7 @@ impl Guard {
 
     /// Also dials Tor relays, through `proxy`: the guard of an installation whose `networks` hold `tor`.
     pub fn with_tor(mut self, proxy: socks::Proxy) -> Self {
-        self.tor = Some(proxy);
+        self.tor = Some(socks::Route::new(proxy));
         self
     }
 
@@ -120,6 +120,11 @@ impl Guard {
             Network::Tor => self.tor.is_some(),
             Network::I2p | Network::Loki => false,
         }
+    }
+
+    /// The way to `url` through a proxy; `None`: a dial of it needs none.
+    pub(crate) fn route(&self, url: &RelayUrl) -> Option<&socks::Route> {
+        self.tor.as_ref().filter(|_| url.network() == Network::Tor)
     }
 
     /// Names the operator contact of `[identity] contact` in the `User-Agent` of every upgrade and every HTTP request
@@ -796,8 +801,8 @@ pub(crate) async fn reach(
 ) -> Result<Reached, Box<Failed>> {
     let (tcp, wire) = match (url.network(), &guard.tor) {
         (Network::Clearnet, _) => direct(url, guard, resolver, table, kind, timeout).await?,
-        (Network::Tor, Some(proxy)) if !guard.is_own(url) => {
-            proxied(url, proxy, table, kind, timeout).await?
+        (Network::Tor, Some(route)) if !guard.is_own(url) => {
+            proxied(url, route, table, kind, timeout).await?
         }
         _ => return Err(Failed::new(DialError::NotApplicable, Phases::default())),
     };
@@ -905,11 +910,11 @@ pub(crate) async fn direct(
     }
 }
 
-/// The TCP connection of `reach` to an overlay relay through `proxy`: no lookup of its name. The counts and the pause
+/// The TCP connection of `reach` to an overlay relay through `route`: no lookup of its name. The counts and the pause
 /// of the host hold as in `direct` (`Table::admit_proxied`), and one open takes its turn in the pace of the process.
 async fn proxied(
     url: &RelayUrl,
-    proxy: &socks::Proxy,
+    route: &socks::Route,
     table: &Table,
     kind: Kind,
     timeout: Duration,
@@ -922,7 +927,7 @@ async fn proxied(
     table.open_proxied(url).await;
     let started = Instant::now();
     let deadline = started + timeout;
-    let asked = socks::connect(proxy, url.host(), url.port(), deadline).await;
+    let asked = route.connect(url.host(), url.port(), deadline).await;
     let connected = Instant::now();
     match asked {
         Ok(tcp) => {

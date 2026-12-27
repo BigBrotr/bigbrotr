@@ -891,8 +891,8 @@ mod live {
     }
 
     /// Property: a list that the relay took and closes later ends the session as any other, and the next
-    /// connection asks it again (docs/spec/collect.md#live-filter, the last sentence of "The filter that a relay took"):
-    /// the relay refused none of the other filters.
+    /// connection asks it again (docs/spec/collect.md#live-filter, the last sentence of "The filter that a relay
+    /// took"): the relay refused none of the other filters.
     #[tokio::test(start_paused = true)]
     async fn a_taken_list_closed_later_is_asked_again() {
         for why in [
@@ -914,6 +914,32 @@ mod live {
             assert_eq!(read(&mut relay).await, known, "{why}");
             run.stop(Stop::Clean).await;
         }
+    }
+
+    /// Property: a relay that takes each live `REQ` only to close it with a fixed refusal gets no connection for each of
+    /// them for ever: the known kinds three times in a day, then each other filter once, then nothing before a probe.
+    /// Source of truth: the `REQ`s that the listener read; docs/spec/collect.md#live-filter.
+    #[tokio::test(start_paused = true)]
+    async fn a_list_taken_only_to_be_closed_ends() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_tx, rx) = tokio::sync::watch::channel(lists(&[]));
+        let run = spawn_listing(listener.local_addr().unwrap(), None, rx);
+        let mut asked = Vec::new();
+        while let Ok(mut relay) = tokio::time::timeout(DAY / 2, accept(&listener)).await {
+            asked.push(read(&mut relay).await);
+            write(&mut relay, r#"["EOSE","live"]"#).await;
+            write(&mut relay, r#"["CLOSED","live","restricted: no"]"#).await;
+        }
+        assert_eq!(asked.len(), 5, "{asked:?}");
+        assert!(asked[..3].iter().all(|f| *f == asked[0]), "{asked:?}");
+        assert!(
+            asked[3] != asked[0] && asked[3].contains("kinds"),
+            "{asked:?}"
+        );
+        assert_eq!(asked[4], r#"["REQ","live",{"limit":0}]"#);
+        let s = run.actor.status();
+        assert_eq!((s.socket, s.auth_required), (Socket::Probe, Some(true)));
+        run.stop(Stop::Clean).await;
     }
 
     /// The `req` rows of the live socket note the kinds as a history row does. Kinds 1 and 24133 are kept: the live

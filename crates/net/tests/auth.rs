@@ -22,8 +22,10 @@ mod auth {
     use bigbrotr_core::verify::admit;
     use bigbrotr_core::{Access, Class, Event, Kind, KindPolicy, Level, Method, SessionId, Window};
     use bigbrotr_net::actor::status::Socket;
-    use bigbrotr_net::actor::{LiveSub, Report, Retry, SessionEnd, SessionOpen, Stop, Stored};
-    use bigbrotr_net::auth::{CHALLENGE_MAX, OK_WAIT, event};
+    use bigbrotr_net::actor::{
+        LiveSub, OwnFault, Report, Retry, SessionEnd, SessionOpen, Stop, Stored,
+    };
+    use bigbrotr_net::auth::{CHALLENGE_MAX, Identity, OK_WAIT, event};
     use bigbrotr_replay::fixtures::{
         SYNTHETIC_BASE, keys, received, signed, synthetic, synthetic_at,
     };
@@ -444,17 +446,19 @@ mod auth {
     }
 
     /// Property: while the clock of the host is off by more than 60 s, a relay that asks for AUTH gets no `AUTH`. Its
-    /// live session ends `refused_auth` and the relay stays on the failure ladder, with no wait for a probe, and its
-    /// window says that it is asked again (`Retry::Clock`, the key `retry`). At 60 s off both are answered. A relay
-    /// that sent no challenge gets no `AUTH` with any clock, so its refusal is the last word. Source of truth: the
-    /// frames; `core::sign::may_sign`; docs/spec/collect.md#auth and #backoff, rule 8.
+    /// live session ends `refused_auth`, with no failure of the relay and no wait for a probe: it gets no connection
+    /// more until the clock is right, and then one at once. Its window says that it is asked again (`Retry::Clock`, the
+    /// key `retry`). At 60 s off both are answered. A relay that sent no challenge gets no `AUTH` with any clock, so its
+    /// refusal is the last word. Source of truth: the frames; `core::sign::may_sign`; docs/spec/collect.md#own-fault.
     #[tokio::test(start_paused = true)]
     async fn clock_off_signs_nothing() {
         for (offset_s, signs) in [(61, false), (-61, false), (60, true), (-60, true)] {
             let net = replay(config(synthetic(3), 0, vec![Hostile::AuthRead])).await;
             let tap = Tap::spawn(net.addr(0), None).await;
             let key = || Some(identity(signer(), Some(offset_s)));
-            let mut run = spawn_stored(Some(tap.addr), Stored::default(), key(), None);
+            let (clock, offset) = tokio::sync::watch::channel(Some(offset_s));
+            let live_key = Some(Identity::new(Arc::new(signer()), offset));
+            let mut run = spawn_stored(Some(tap.addr), Stored::default(), live_key, None);
             let first = opened(&mut run).await;
             let end = loop {
                 if let Report::SessionEnd(end) = run.next().await {
@@ -462,19 +466,30 @@ mod auth {
                 }
             };
             ended(&end, &first, Status::RefusedAuth);
-            let next = opened(&mut run).await;
-            let access = if signs { Access::Auth } else { Access::Anon };
-            is(&next, Method::Live, access);
+            let is_kept = |run: &Run| run.actor.own_fault() == Some(OwnFault::Clock);
+            if !signs {
+                tokio::time::sleep(Duration::from_secs(86_400)).await;
+                let frames = [(0, "AUTH"), (1, "REQ")].map(|(c, verb)| sent(&tap, c, verb).len());
+                assert_eq!(frames, [0, 0], "{offset_s}");
+                let s = run.actor.status();
+                assert_eq!((s.socket, s.attempts), (Socket::Backoff, 0));
+                assert!(is_kept(&run) && run.actor.is_held(), "{offset_s}");
+                clock.send_replace(Some(0));
+            }
+            let right = tokio::time::Instant::now();
+            let next = loop {
+                let open = opened(&mut run).await;
+                if open.access == Access::Auth {
+                    break open;
+                }
+            };
+            is(&next, Method::Live, Access::Auth);
+            assert!(right.elapsed() < Duration::from_secs(1), "{offset_s}");
             let auths: usize = (0..3).map(|c| sent(&tap, c, "AUTH").len()).sum();
-            assert_eq!(auths, usize::from(signs), "{offset_s}");
+            assert_eq!(auths, 1, "{offset_s}");
+            assert!(!is_kept(&run), "{offset_s}");
             let s = run.actor.status();
-            // The two connections of the run of failures; none after an `EOSE`.
-            let attempts = if signs { 0 } else { 2 };
-            assert_eq!(
-                (s.attempts, s.auth_required),
-                (attempts, None),
-                "{offset_s}"
-            );
+            assert_eq!((s.attempts, s.auth_required), (0, None), "{offset_s}");
             run.stop(Stop::Clean).await;
 
             let tap = Tap::spawn(net.addr(0), None).await;

@@ -1,6 +1,6 @@
 //! `refusal_text` (docs/spec/code.md#fuzz): no panic on any text of a `CLOSED` or a `NOTICE`; a `CLOSED` is a
-//! refusal exactly when it starts with `rate-limited:`, and that of a read also with `blocked:`, its prefix is a word of
-//! the list only with its `:`, and an answered request is never refused by a `NOTICE`.
+//! refusal exactly when it starts with `rate-limited:`, and that of a read also with `blocked:`, its prefix is a word
+//! of the list only with its `:`, and an answered request is never refused by a `NOTICE`.
 #![no_main]
 
 use bigbrotr_core::refusal::{Closed, Refusal};

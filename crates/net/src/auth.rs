@@ -48,6 +48,15 @@ impl Identity {
     pub(crate) fn signer(&self) -> Option<&Signer> {
         may_sign(*self.offset_s.borrow()).then_some(&*self.signer)
     }
+
+    /// Ends once the clock lets the key sign.
+    pub(crate) async fn signs(&self) {
+        let mut offset_s = self.offset_s.clone();
+        if offset_s.wait_for(|s| may_sign(*s)).await.is_err() {
+            // Nobody reads the clock any more: the process ends.
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 /// The answer to `challenge` of the relay at `relay`, signed by `signer` (NIP-42): kind 22242, the tags `relay` (the

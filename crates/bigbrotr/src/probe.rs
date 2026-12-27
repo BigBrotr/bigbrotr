@@ -30,8 +30,8 @@ use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::time::created;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{Access, Class, EventId, KindPolicy, RelayId, SessionId, shell_word};
-use bigbrotr_net::actor::status::{Fault, ReqFilter};
-use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop, Stored};
+use bigbrotr_net::actor::status::ReqFilter;
+use bigbrotr_net::actor::{self, Ids, Limits, OwnFault, Report, Shared, Stop, Stored};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::auth::Identity;
 use bigbrotr_net::dial::{DialError, Guard, Resolve};
@@ -306,6 +306,8 @@ pub(crate) enum NoClass {
     },
     /// The Tor proxy of this installation does not answer.
     Proxy,
+    /// The relay asks for a login, and the clock of this host is wrong, so no `AUTH` goes out.
+    Clock,
     /// The probe measured nothing: a dial failed, or the socket closed before a step was read.
     Nothing,
     /// A refusal paused the host for collect, the census and the CLI until this time: no socket was opened.
@@ -755,7 +757,7 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
     while let Ok(report) = reports.try_recv() {
         note(&mut refused, report);
     }
-    let is_proxy = handle.status().last_error == Some(Fault::Proxy);
+    let ours = handle.own_fault();
     handle.stop(Stop::Clean);
     let _ = tokio::time::timeout(STOP_WAIT, async {
         tokio::join!(handle.join(), async {
@@ -778,7 +780,11 @@ pub(crate) async fn probe<R: Resolve + Send + Sync + 'static>(
             refusal,
             retry_after_s,
         }),
-        (Err(NoClass::Nothing), None) if is_proxy => Err(NoClass::Proxy),
+        (Err(NoClass::Nothing), None) => Err(match ours {
+            Some(OwnFault::Proxy) => NoClass::Proxy,
+            Some(OwnFault::Clock) => NoClass::Clock,
+            None => NoClass::Nothing,
+        }),
         (ended, _) => ended,
     };
     (probed, sent)
@@ -890,6 +896,15 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             format!("{url} is not reached"),
             format!("{}; {nothing}", DialError::ProxyUnreachable),
             vec!["docker compose ps -a tor".into()],
+        ),
+        NoClass::Clock => Failure::new(
+            Exit::Runtime,
+            ProblemType::RelayUnreachable,
+            format!("{url} asks for a login, and this installation cannot log in now"),
+            format!(
+                "the clock of this host is off by more than 60 s, so nothing is signed; {after}"
+            ),
+            vec!["date -u".into()],
         ),
         NoClass::Nothing => Failure::new(
             Exit::Runtime,
@@ -1083,9 +1098,11 @@ pub(crate) mod tests {
 
     use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
     use bigbrotr_core::refusal::{RateWord, Refusal};
+    use bigbrotr_core::sign::Signer;
     use bigbrotr_core::url::canonical;
     use bigbrotr_core::{Access, Class, Event, EventId, Kind, KindPolicy, Level, RelayId, unix_ms};
     use bigbrotr_net::actor::status::ReqFilter;
+    use bigbrotr_net::auth::Identity;
     use bigbrotr_net::dial::{Dns, Guard, Resolve};
     use bigbrotr_net::probe::{End, Form, Probe, Probed, Reconciliation, Step};
     use bigbrotr_replay::fixtures::{self, synthetic_at};
@@ -1094,6 +1111,7 @@ pub(crate) mod tests {
     };
     use bigbrotr_store::coordination::Coordination;
     use bigbrotr_store::testkit::TempDb;
+    use tokio::sync::watch;
     use tokio::time::Instant;
 
     use super::{
@@ -1767,6 +1785,38 @@ pub(crate) mod tests {
         assert!(start.elapsed() < Duration::from_secs(1) + super::STOP_WAIT);
     }
 
+    // Property: a relay that asks for a login gives no class while the clock of this host is wrong, and the problem names
+    // the clock and not the relay. Source of truth: `AuthRead` of the replay relay; docs/spec/collect.md#own-fault.
+    #[tokio::test(start_paused = true)]
+    async fn a_wrong_clock_is_named() {
+        let hostile = Some(Hostile::AuthRead);
+        let net = relay(old(5), hostile, ReplayClass::Paged, Rate::off()).await;
+        let url = canonical(&format!("ws://relay.test:{}", net.addr(0).port())).unwrap();
+        let signer = Arc::new(Signer::from_secret([200; 32]).unwrap());
+        let asks = Asking {
+            auth: Some(Identity::new(signer, watch::channel(Some(61)).1)),
+            ..asking()
+        };
+        let (got, _) = probe(
+            (url.clone(), asks),
+            Guard::default(),
+            At(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            Vec::new(),
+            DEADLINE,
+            std::future::pending(),
+        )
+        .await;
+        let no = got.unwrap_err();
+        assert_eq!(no, NoClass::Clock);
+        let (kind, code) = outcome(&no);
+        assert_eq!(
+            (kind.as_str(), code),
+            ("/docs/problems#relay-unreachable", 1)
+        );
+        let said = super::failure(&url, &no, true).problem;
+        assert!(said.detail.contains("the clock of this host"), "{said:?}");
+    }
+
     // Property: before the first dial of a command, `admitted` reads the pause of the host of the URL and the budgets of
     // `at`: a relay that has none of its 12 connections left, or a host none of its 60 over its relays, waits until the
     // next one is back, 5 min and 1 min later, with nothing counted; a pause of the host waits until its end, with
@@ -1937,6 +1987,7 @@ pub(crate) mod tests {
         };
         for no in [
             refused,
+            NoClass::Clock,
             NoClass::Nothing,
             NoClass::Deadline,
             NoClass::Interrupted,

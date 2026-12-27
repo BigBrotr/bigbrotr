@@ -20,6 +20,7 @@
 mod asks;
 mod history;
 mod live;
+mod own;
 pub mod status;
 
 use std::collections::{BTreeMap, HashMap};
@@ -62,6 +63,8 @@ pub use asks::HistoryAsks;
 use asks::HistoryFilter;
 use history::{Check, History, Work};
 use live::Actor;
+use own::Own;
+pub use own::OwnFault;
 use status::{Fault, Outcome, ReqFilter};
 
 /// The 1% rule: a session ends `violation` when its bad ids and signatures are more than `Limits::invalid_permille`
@@ -718,8 +721,8 @@ pub struct Shared<R> {
     /// (docs/spec/collect.md#auth): the identity key with `[collect] auth = "on"`. `None`: no actor ever sends
     /// `AUTH`. With a key, a history window that the relay refused is walked once more as a new session, with the next
     /// id of `ids`, `access = auth` and `SessionOpen::retries`: its checkpoints and its end come as those of the window
-    /// that collect asked. A NIP-77 session, a body fetch and the probe answer no challenge: no `CLOSED` ends one of
-    /// them `refused_auth`.
+    /// that collect asked. A probe asks its steps 1 and 3 once more behind it. A NIP-77 session and a body fetch answer no
+    /// challenge: no `CLOSED` ends one of them `refused_auth`.
     pub auth: Option<Identity>,
 }
 
@@ -789,6 +792,7 @@ pub struct Handle {
     limit_zero_ignored: Arc<AtomicBool>,
     history: Arc<HistoryFilter>,
     stated: Arc<watch::Sender<Limitation>>,
+    own: Own,
     task: JoinHandle<()>,
 }
 
@@ -928,6 +932,18 @@ impl Handle {
         self.snapshot()
     }
 
+    /// The fault of this installation that holds now between it and the relay: what fails meanwhile is no failure of the
+    /// relay (docs/spec/collect.md#own-fault).
+    pub fn own_fault(&self) -> Option<OwnFault> {
+        self.own.fault()
+    }
+
+    /// Whether such a fault keeps new work of history from the relay now. While the proxy is down, a relay can be asked
+    /// from time to time: its connection finds a proxy that works again.
+    pub fn is_held(&self) -> bool {
+        self.own.holds()
+    }
+
     /// Ends when the actor ends: after `stop`, or when the sink is closed. Gives the last status snapshot, with the
     /// socket state as the actor left it.
     pub async fn join(mut self) -> status::Status {
@@ -1057,6 +1073,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         .page
         .map_or(PAGE_START, |cut| usize::try_from(cut).unwrap_or(usize::MAX))
         .min(shared.limits.page_max);
+    let own = Own::new(&url, &shared.guard, shared.auth.as_ref());
     let ctx = Ctx {
         relay,
         url: url.clone(),
@@ -1073,6 +1090,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         history: Arc::clone(&history_filter),
         skips_stored,
         status: Arc::clone(&status),
+        own: own.clone(),
     };
     let history = History::new(
         ctx.clone(),
@@ -1107,6 +1125,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         limit_zero_ignored,
         history: history_filter,
         stated,
+        own,
         task,
     }
 }
@@ -1145,6 +1164,7 @@ struct Ctx<R> {
     skips_stored: bool,
     /// The status snapshot that both parts change in place (`note`) and `Handle::status` clones.
     status: Arc<watch::Sender<status::Status>>,
+    own: Own,
 }
 
 impl<R> Clone for Ctx<R> {
@@ -1165,6 +1185,7 @@ impl<R> Clone for Ctx<R> {
             history: Arc::clone(&self.history),
             skips_stored: self.skips_stored,
             status: Arc::clone(&self.status),
+            own: self.own.clone(),
         }
     }
 }
@@ -1618,8 +1639,11 @@ impl<R> Ctx<R> {
     }
 
     /// The outcome of a new connection of either part that the relay did not refuse: answered (`None`), or failed with
-    /// its reason, one more in the run of failed ones.
+    /// its reason, one more in the run of failed ones. One that the proxy did not take is no outcome of the relay.
     fn dialled(&self, failed: Option<DialError>) {
+        if failed == Some(DialError::ProxyUnreachable) {
+            return self.note(|s| s.last_error = Some(Fault::Proxy));
+        }
         let at = self.shared.clock.unix_ms();
         self.note(|s| {
             s.outcome_at_ms = Some(at);
@@ -1631,10 +1655,7 @@ impl<R> Ctx<R> {
                 Some(failed) => {
                     let reason = failed.reason();
                     s.outcome = Some(Outcome::Failed(reason));
-                    s.last_error = Some(match failed {
-                        DialError::ProxyUnreachable => Fault::Proxy,
-                        _ => reason.into(),
-                    });
+                    s.last_error = Some(reason.into());
                     s.failed_run = s.failed_run.saturating_add(1);
                 }
             }

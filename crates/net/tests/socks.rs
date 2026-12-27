@@ -21,7 +21,7 @@ mod socks {
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_core::{Class, Method, SessionId, Window};
     use bigbrotr_net::actor::status::{Fault, Socket};
-    use bigbrotr_net::actor::{FirstAnswer, Report};
+    use bigbrotr_net::actor::{FirstAnswer, OwnFault, Report};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_RELAY, Kind, LIVE_SOCKETS, OPENS_PER_SECOND, Table, TokioClock,
     };
@@ -590,7 +590,7 @@ mod socks {
         // The second request of the walk, after a page that was answered.
         let (tap, kept) = stops_at(r#"["REQ","h2""#, 10).await;
         let proxy = fake::Proxy::to(tap.addr).await;
-        let mut run = spawn_onion(ONION, Proxy::parse(&proxy.url()).unwrap(), tap.addr);
+        let mut run = spawn_onion(ONION, tor(&proxy.url()), tap.addr);
         let asked = Window {
             t_from: SYNTHETIC_BASE,
             t_to: SYNTHETIC_BASE + 10,
@@ -612,57 +612,71 @@ mod socks {
         assert!(run.lookups.try_recv().is_err(), "a lookup");
     }
 
-    /// Property: while no proxy listens a Tor relay waits with `tor: proxy not reachable`, 2 s doubling up to 15 min
-    /// for as long as it lasts, and has no session; once a proxy is there the relay connects at the end of its wait.
-    /// Source of truth: the port that nothing listens on, the times of the paused clock; docs/spec/collect.md#tor
-    /// ("Proxy down").
+    /// Property: while the proxy fails every `CONNECT` by its own fault, the relays behind it try it one at a time, 2 s
+    /// doubling up to a minute, for as long as it lasts; none of them has a session, an outcome or a failure of its own.
+    /// Once it works, both connect within the wait of one. Source of truth: the connections that the proxy counted, at
+    /// the times of the paused clock; docs/spec/collect.md#tor ("Proxy down").
     #[tokio::test(start_paused = true)]
     async fn a_proxy_that_is_down_is_no_failure_of_the_relay() {
         let net = replay(config(synthetic(1), 1, Vec::new())).await;
-        let proxy = fake::Proxy::to(net.addr(0)).await;
-        let (url, addr) = (Proxy::parse(&proxy.url()).unwrap(), proxy.addr);
-        drop(proxy);
-        tokio::task::yield_now().await;
-        let mut run = spawn_onion(ONION, url, net.addr(0));
-        let mut waits = Vec::new();
-        let mut next = None;
-        while waits.len() < 14 {
+        let proxy = fake::Proxy::play(play(
+            NO_AUTH,
+            Some(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0]),
+            Then::Close,
+        ));
+        let proxy = proxy.await;
+        let guard = tor(&proxy.url());
+        let mut runs = ["a", "b"].map(|c| {
+            let onion = format!("{}d.onion", c.repeat(55));
+            spawn_onion(&onion, guard.clone(), net.addr(0))
+        });
+        let mut tries = Vec::new();
+        let mut last = 0;
+        while tries.len() < 9 {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            let s = run.actor.status();
-            if s.next_attempt_ms.is_some() && s.next_attempt_ms != next {
-                let now = run.clock.unix_ms_at(Instant::now());
-                waits.push((s.next_attempt_ms.unwrap() - now + 1_000) / 1_000);
-                next = s.next_attempt_ms;
-                let failed = (Some(Fault::Proxy), Socket::Backoff);
-                assert_eq!((s.last_error, s.socket), failed);
+            let now = proxy.accepted();
+            if now > last {
+                tries.push((Instant::now(), now - last));
+                last = now;
             }
         }
-        for (n, wait) in waits.iter().enumerate() {
-            let full = 900.min(2_i64 << n);
-            assert!(
-                (full * 4 / 5 - 1..=full * 6 / 5 + 1).contains(wait),
-                "{n}: {waits:?}"
-            );
+        // Both dial at their start; from then on one tries for both.
+        assert_eq!(tries[0].1, 2);
+        assert!(tries[1..].iter().all(|t| t.1 == 1), "{tries:?}");
+        let waits = tries.windows(2).map(|t| (t[1].0 - t[0].0).as_secs());
+        for (wait, full) in waits.zip([2, 4, 8, 16, 32, 60, 60, 60]) {
+            assert!(wait.abs_diff(full) <= 1, "{wait} for {full}: {tries:?}");
         }
-        while let Ok(report) = run.reports.try_recv() {
-            assert!(!matches!(report, Report::SessionOpen(_)), "{report:?}");
+        for run in &mut runs {
+            let s = run.actor.status();
+            assert_eq!(run.actor.own_fault(), Some(OwnFault::Proxy));
+            assert_eq!(
+                (s.last_error, s.socket),
+                (Some(Fault::Proxy), Socket::Backoff)
+            );
+            assert_eq!((s.outcome, s.failed_run, s.attempts), (None, 0, 0));
+            while let Ok(report) = run.reports.try_recv() {
+                assert!(!matches!(report, Report::SessionOpen(_)), "{report:?}");
+            }
         }
 
-        let listener = TcpListener::bind(addr).await.unwrap();
-        let play = Play {
-            greeting: NO_AUTH.to_vec(),
-            reply: Some(CONNECTED.to_vec()),
-            then: Then::To(net.addr(0)),
-        };
-        let proxy = fake::Proxy::on(listener, play);
-        loop {
-            if let Report::SessionOpen(open) = run.next().await {
-                assert_eq!(open.method, Method::Live);
-                break;
+        proxy.switch(play(NO_AUTH, Some(CONNECTED), Then::To(net.addr(0))));
+        let start = Instant::now();
+        for run in &mut runs {
+            loop {
+                if let Report::SessionOpen(open) = run.next().await {
+                    assert_eq!(open.method, Method::Live);
+                    break;
+                }
             }
+            assert_eq!(run.actor.own_fault(), None);
+            assert!(run.lookups.try_recv().is_err(), "a lookup");
         }
-        assert!(run.lookups.try_recv().is_err(), "a lookup");
-        drop(proxy);
+        assert!(
+            start.elapsed() <= Duration::from_secs(61),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     /// Property: the first answer of a live `REQ` to a Tor relay is `Silence` after the same 90 s.
@@ -670,7 +684,7 @@ mod socks {
     async fn live_silence_90s() {
         let (tap, _) = stops_at(r#"["REQ","live""#, 0).await;
         let proxy = fake::Proxy::to(tap.addr).await;
-        let mut run = spawn_onion(ONION, Proxy::parse(&proxy.url()).unwrap(), tap.addr);
+        let mut run = spawn_onion(ONION, tor(&proxy.url()), tap.addr);
         loop {
             if let Report::Answered { ms, answer, .. } = run.next().await {
                 assert_eq!((ms, answer), (Some(90_000), FirstAnswer::Silence));

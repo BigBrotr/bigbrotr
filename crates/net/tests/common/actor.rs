@@ -30,7 +30,6 @@ use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
-use bigbrotr_net::socks::Proxy;
 use bigbrotr_net::verify::Verify;
 use bigbrotr_replay::{Config, Rate};
 use tokio::sync::{Semaphore, mpsc, watch};
@@ -664,15 +663,15 @@ fn spawn_evidence_parts(at: SocketAddr, parts: Parts) -> Run {
     )
 }
 
-/// The actor of the Tor relay `ws://<onion>` behind `proxy`, which reports its evidence. The resolver answers the name
+/// The actor of the Tor relay `ws://<onion>`, dialled by `guard`, which reports its evidence. The resolver answers the name
 /// with the address of the relay itself, `at`: an actor that asks it connects, and `Run::lookups` shows the lookup.
-pub(crate) fn spawn_onion(onion: &str, proxy: Proxy, at: SocketAddr) -> Run {
+pub(crate) fn spawn_onion(onion: &str, guard: Guard, at: SocketAddr) -> Run {
     spawn_shared(
         Some(at),
         Parts::Both(None),
         limits(),
         &format!("ws://{onion}"),
-        Guard::default().with_tor(proxy),
+        guard,
         roomy(),
         full(),
         Asks {

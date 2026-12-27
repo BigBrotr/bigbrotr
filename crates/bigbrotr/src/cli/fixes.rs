@@ -50,8 +50,8 @@ const COMPOSE: [(&str, &[&str], &[&str]); 11] = [
     ("run", &["--rm"], &["-v"]),
 ];
 
-/// The services of the release `compose.yaml` (docs/spec/deploy.md#compose-yaml): the keys under `services:` of the file,
-/// and that of each piece that a line `# join: <path>` puts there.
+/// The services of the release `compose.yaml` (docs/spec/deploy.md#compose-yaml): the keys under `services:` of the
+/// file, and that of each piece that a line `# join: <path>` puts there.
 static SERVICES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
