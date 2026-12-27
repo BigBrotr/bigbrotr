@@ -55,6 +55,10 @@
 //! revisit runs in no window of the plan: its months are hot at all times. On a task of its own a NIP-77 revisit first
 //! gets its local set, and a daily walk the `COUNT` of its relay; then its session starts (`Runner::prepared`).
 //!
+//! The months that history covered on a NIP-77 relay are compared again (`scheduler::audit`; docs/spec/collect.md#audit),
+//! after the revisits that are due and before the sessions of history. The final row of an `ok` audit waits for the read
+//! of what it proves gone (`Runner::gone`), so its `gone` and `retention` rows go with it in one epoch.
+//!
 //! The months of the open windows go to the chain as its hot months of history (`Hot::History`,
 //! docs/spec/flow.md#epoch, "Hot and cold months"): a window's month is hot before its first session starts and stays
 //! hot until the window closes, so the rows of its sessions never wait in a cold buffer.

@@ -1156,7 +1156,9 @@ async fn a_miss_is_an_absence() {
             }
             if NOT_HELD.contains(&n) {
                 let on = |id: u8| want[&format!("wss://r{id}.example")].as_str();
-                assert_eq!((on(1), on(3)), ("seen", "missed"), "the event {n}");
+                // the silence of a relay says nothing of a replaced version
+                let lacks = if n == 11 { "NotCovered" } else { "missed" };
+                assert_eq!((on(1), on(3)), ("seen", lacks), "the event {n}");
                 for word in want.values_mut().filter(|w| *w != "NotCollected") {
                     "NoEvents".clone_into(word);
                 }

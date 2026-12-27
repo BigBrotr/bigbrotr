@@ -1858,27 +1858,36 @@ async fn ends_ok(db: &TempDb, relay: RelayId) {
 // spot::deleted_target_after_request. Property: the first history session of a relay that starts at least 1 h after the
 // relay gave a deletion request asks the target of the request once by id, after its checks, and `samples` has its row
 // of claim `deleted_target`; the session ends as without it. A paged and a NIP-77 replay relay gave an event 3 h ago and
-// its author's kind 5 for it 2 h ago, and serve both. Oracles: the request log of each replay relay; `samples` and
+// its author's kind 5 for it 2 h ago, and serve both. A third relay gave the event, and the request only now: it is not
+// asked. Restricted: the request names a kind 1059 too, which no relay is asked for. Oracles: the request log of each replay relay; `samples` and
 // `sessions FINAL`, read with SQL of these tests; docs/spec/collect.md#spot-checks.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn deleted_target_after_request() {
     let db = crate::record::database().await;
     let target = shown_at(NOV_1 + 86_400);
-    let request = deletion(0, NOV_1 + 90_000, &[&target]);
+    let wrap = of_kinds(&[1059], NOV_1 + 86_000).remove(0);
+    let request = deletion(0, NOV_1 + 90_000, &[&target, &wrap]);
     let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: vec![target.clone(), request.clone()],
-        relays: 2,
+        corpus: vec![target.clone(), wrap.clone(), request.clone()],
+        relays: 3,
         rate: Rate::off(),
         hostile: Vec::new(),
-        classes: vec![ReplayClass::Paged, ReplayClass::Nip77(Nip77::default())],
+        classes: vec![
+            ReplayClass::Paged,
+            ReplayClass::Nip77(Nip77::default()),
+            ReplayClass::Paged,
+        ],
         served_log: None,
     })
     .await
     .unwrap();
     let relays = relays(&db, &net).await;
-    for ((relay, _), class) in relays.iter().zip([Class::Paged, Class::Nip77]) {
+    let classes = [Class::Paged, Class::Nip77, Class::Paged];
+    for (((relay, _), class), i) in relays.iter().zip(classes).zip(0..) {
         write_class(&db, *relay, class).await;
-        given_ago(&db, &[(&target, *relay, 180), (&request, *relay, 120)]).await;
+        let mut given = vec![(&target, *relay, 180), (&wrap, *relay, 180)];
+        given.extend((i < 2).then_some((&request, *relay, 120)));
+        given_ago(&db, &given).await;
     }
     let mut role = Role::start(&db, &relays, NOV_1).await;
     for (relay, _) in &relays {
@@ -1887,8 +1896,10 @@ async fn deleted_target_after_request() {
     role.stop().await;
     for (i, (relay, _)) in relays.iter().enumerate() {
         let served = vec![(target.id, "served".to_owned())];
-        assert_eq!(targets_of(&db, *relay).await, served, "relay {i}");
-        assert_eq!(times_asked(&net, i, &target.id), 1, "relay {i}");
+        let due = usize::from(i < 2);
+        assert_eq!(targets_of(&db, *relay).await, served[..due], "relay {i}");
+        assert_eq!(times_asked(&net, i, &target.id), due, "relay {i}");
+        assert_eq!(times_asked(&net, i, &wrap.id), 0, "relay {i}");
         ends_ok(&db, *relay).await;
     }
 }
@@ -1896,8 +1907,8 @@ async fn deleted_target_after_request() {
 // spot::deleted_target_outcomes. Property: the row of a target says what the relay did with the request: `served`,
 // `not_served` or, when it refused the request, `not_checkable`; none of the three changes the end of the session. The
 // target lies in the first month that the session walks, so the check of the walk could sample it as a known id that two
-// of the relays left out: it is asked once all the same, and has one row. Hostile: the third relay refuses
-// that one request with `CLOSED`. Oracles: `samples` and `sessions FINAL`, read with SQL of these tests;
+// of the relays left out: it is asked once all the same, and has one row. Hostile: the third relay refuses that one
+// request with `CLOSED auth-required:`. Oracles: `samples` and `sessions FINAL`, read with SQL of these tests;
 // docs/spec/collect.md#spot-checks, the table of the outcomes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn deleted_target_outcomes() {
@@ -1925,7 +1936,7 @@ async fn deleted_target_outcomes() {
         let id = hex::encode(target.id.0);
         let port = front(net.addr(0), move |text| {
             if how == 2 && by_id(text) && text.contains(&id) {
-                closed(text, "error: not this one")
+                closed(text, "auth-required: not this one")
             } else {
                 Up::Pass(text.to_owned())
             }
