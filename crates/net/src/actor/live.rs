@@ -213,6 +213,8 @@ struct Live {
     listed: Option<KindList>,
     /// An `EOSE` or an event of the last `REQ` came: the relay took its filter.
     taken: bool,
+    /// The `EOSE` of the last `REQ` came.
+    eose: bool,
     /// The clock time of the first `NOTICE` after the last `REQ` that refused nothing.
     noticed: Option<Duration>,
     session: Option<Running>,
@@ -530,6 +532,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 asks: LiveFilter::All,
                 listed: None,
                 taken: false,
+                eose: false,
                 noticed: None,
                 session: None,
                 early: None,

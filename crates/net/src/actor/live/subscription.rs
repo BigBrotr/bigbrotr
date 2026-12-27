@@ -150,6 +150,16 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let mut live = self.next_live(c, at).await;
         live.start = Some(how);
         c.live.session = Some(self.announce(c, live).await);
+        self.note_reads(c);
+    }
+
+    /// Notes `Status::live_since_ms`, after a change of the live session, of the answer to its `REQ` or of the gap.
+    pub(super) fn note_reads(&self, c: &Conn) {
+        let reads = c.live.session.is_some() && c.live.eose && self.gap_from_ms.is_none();
+        let now_ms = self.ctx.shared.clock.unix_ms();
+        self.ctx.note(|s| {
+            s.live_since_ms = reads.then(|| s.live_since_ms.unwrap_or(now_ms));
+        });
     }
 
     /// The live session of a row that opens at `at`: the one that waits in `next`, with the counts of the copies that
@@ -368,6 +378,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             c.live.asks = asks;
             c.live.listed = listed;
             c.live.taken = false;
+            c.live.eose = false;
             c.live.noticed = None;
             c.live.refused = false;
             self.live_sub += 1;

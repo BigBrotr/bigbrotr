@@ -1009,6 +1009,7 @@ With `keep` set, a block follows the estimate. The months come from the record; 
 
 ```
 keep        18 months → 2025-11 is the first month kept
+            history asks no month before it, whatever since says
             2025-10 goes on 2027-05-13
             after a rebuild relay_span, author_kind and
             author_relay cover only the months still in the record
@@ -1264,8 +1265,8 @@ The rewriting forms delete rows with a lightweight delete, or with `--marked` wr
 `prune` stops (exit 2) when the file still collects what it would delete:
 
 - `--kinds <list>` while the file stores kind N at a level richer than the target (change `[collect.kinds]` first);
-- `--before M` while `since` asks history for months before M (move `since` forward first);
-- `--provenance --before M` while `provenance = "all"` and `since` asks for months before M.
+- `--before M` while history asks for months before M by `since`, or by a duration in `keep` that begins later (move `since` forward first);
+- `--provenance --before M` while `provenance = "all"` and history asks for months before M.
 
 The file has no author or id filter, so events removed with `--author` or `--id` can arrive again from relays; `prune` says so before it asks. `--marked` is refused by no value of the file.
 
@@ -1304,7 +1305,7 @@ Both remove from events, sightings and transitions, and the `samples` of the `as
 - the 3 newest months are never removed: a duration below 3 months is an error (exit 2), and when the 3 newest months alone are above a size, `status` and `config check` warn and nothing is removed;
 - a date in the future, which anyone can write, moves neither the end of the record nor its 3 newest months: a month counts for both only when an event of it arrived in that month or later, by its insert day. Two cases stay open, and in both the months go one a day, each announced for 24 h. A clock that is far ahead while collect writes: an event that arrives then with a date near that clock counts, and the months go as if the clock were right. An import into a record that stands still: every event of a file arrives on the day of the import, so a date that was ahead when the file was made counts once it is past, and the record ends there;
 - the two overflow partitions, sessions and census checks are never touched;
-- history asks no window below the bottom that `keep` sets ([collect.md#history-asks](collect.md#history-asks)): with a duration the first kept month; with a size the month after the newest month it removed or announced, so the bottom stays up after a removal. A removed month is not fetched again, also not from a relay added later;
+- history asks no window below the bottom that `keep` sets ([collect.md#history-asks](collect.md#history-asks)): with a duration the first kept month; with a size the month after the newest month it removed or announced, so the bottom stays up after a removal. A removed month is not fetched again, also not from a relay added later. With a duration a `since` older than the first kept month has no effect: `config check` says so, and plans history from that month;
 - with a size, `config check` prints the free space when the ClickHouse data reaches that size (free space now + ClickHouse data now − the size), against the history guard at the steady partition size ([resources](#resources)), and warns when it is below: such a size would stop history before `keep` removes a month.
 
 `init` never writes `keep` as an active line. When the disk reaches the history guard in less than 3 months at the answers given, the `init` summary says so and writes a proposed `keep` as a commented line: the free space − 2 × the history guard at the steady partition size, rounded down to 10 GB. On a 500 GB disk at 3 M events a day: 500 − 2 × 68 = 363, written as `"360GB"`, which leaves about 140 GB free at that size, above the history guard of 68 GB (estimate). Making `keep` longer or larger, or `"off"`, stops the removal; removed months do not come back.

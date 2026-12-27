@@ -183,7 +183,7 @@ pub(crate) fn open(
     sql: &str,
     params: Params<'_>,
     kind: &str,
-) -> Result<Query, Error> {
+) -> Result<Query, bigbrotr_store::Error> {
     let query = store.job_query(&sql.replace('?', "??"), kind)?;
     Ok(params
         .iter()

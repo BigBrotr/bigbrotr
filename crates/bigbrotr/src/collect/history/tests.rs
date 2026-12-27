@@ -122,6 +122,18 @@ impl chain::Clock for OneStatement {
 /// a test has many.
 const OWN_ADDRESS: &str = ".own.test";
 
+/// The `config_log` row of no file: this harness reads none.
+pub(super) fn no_file() -> ConfigStart {
+    ConfigStart {
+        at_ms: 0,
+        config_hash: [0; 32],
+        provenance: bigbrotr_core::doc::Provenance::All,
+        levels: serde_json::json!({ "default": "full" }),
+        since: 0,
+        networks: vec![Network::Clearnet],
+    }
+}
+
 /// The port of a tap before `relay`: each text frame of the role goes through `up`.
 async fn front(
     relay: std::net::SocketAddr,
@@ -1110,6 +1122,7 @@ impl Role {
                 sockets: wiring.sockets,
                 since: Some(since),
                 keep: wiring.keep,
+                logged: no_file(),
                 provenance: true,
                 kinds: bigbrotr_core::policy::Kinds::history(&wiring.policy).asked(),
                 every: wiring.every,

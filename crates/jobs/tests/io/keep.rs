@@ -752,7 +752,7 @@ async fn bottom_of_history() {
     let rig = Rig::new().await;
     rig.fill_others().await;
     let bottom = async |keep: &Keep, now: u64| {
-        let read = keep::bottom(rig.db.store(), keep, at(now)).await;
+        let read = keep::bottom(rig.db.store(), 0, keep, at(now)).await;
         read.unwrap()
     };
     let start = |name: &str| month(name).start_s();
@@ -775,6 +775,27 @@ async fn bottom_of_history() {
         assert_eq!(bottom(keep, JULY + DAY).await, start("2026-02"), "{keep:?}");
     }
     assert_eq!(bottom(&months(4), JULY + DAY).await, start("2026-03"));
+    // The later of it and `since`.
+    for (since, want) in [("2026-01", "2026-03"), ("2026-04", "2026-04")] {
+        let read = keep::bottom(rig.db.store(), start(since), &months(4), at(JULY + DAY)).await;
+        assert_eq!(read.unwrap(), start(want), "{since}");
+    }
+}
+
+// Property: with no record beside it, a file has the bottom of a record that grows: a duration keeps the running month and
+// that many before it, the 3 newest at least, a size and `off` keep every month, and a later `since` stays. Source of
+// truth: docs/spec/config.md#keep, the months by hand.
+#[test]
+fn bottom_of_a_file() {
+    let start = |name: &str| month(name).start_s();
+    let of = |keep: &Keep, since: u64| keep.bottom(since, Stays::by_calendar(at(JULY)));
+    assert_eq!(of(&months(4), 0), start("2026-03"));
+    assert_eq!(of(&months(1), 0), start("2026-05"));
+    assert_eq!(of(&months(4), start("2026-06")), start("2026-06"));
+    assert_eq!(of(&months(1_200), 0), 0);
+    for keep in [size(1), off()] {
+        assert_eq!(of(&keep, 5), 5, "{keep:?}");
+    }
 }
 
 // Property: `plan` and a round refuse a duration below 3 months with exit 2, and the round removes nothing; at 3 months

@@ -269,9 +269,8 @@ impl Disk {
     ) -> Disk {
         let index = |of: fn(&Text) -> u64| text.map_or(0, |text| index_bytes(of(text)));
         let index_month = index(|text| text.month);
-        let since = config.since.resolve(today);
         let month = month_events(load.events_per_day);
-        let events = history_events(seeds, load, since, today);
+        let events = history_events(seeds, load, config.asks(today), today);
         let partition = PartitionSize {
             table: "events".into(),
             partition: String::new(),
@@ -434,7 +433,7 @@ pub(super) fn text(
     let received = |stored: u64| mul_div(stored, full, with.max(1)) + cipher;
     let (plain, compressed) = (received(plain), received(compressed));
     let month = month_events(load.events_per_day);
-    let history = history_events(seeds, load, config.since.resolve(today), today);
+    let history = history_events(seeds, load, config.asks(today), today);
     Ok(Text {
         history: history.saturating_mul(compressed),
         month: month.saturating_mul(compressed),
@@ -533,7 +532,7 @@ pub(super) fn history_download(
     today: Date,
     seeds: &Seeds,
 ) -> Option<HistoryDownload> {
-    let events = history_events(seeds, load, config.since.resolve(today), today);
+    let events = history_events(seeds, load, config.asks(today), today);
     // Relays are asked only for the kinds that are stored; with no shares in the header, for all.
     let stored = seeds.bytes.as_ref().map_or(PPM, |bytes| {
         let (levels, _) = levels(&config.kinds);
@@ -968,6 +967,16 @@ mod tests {
             assert_eq!(of(&format!("{all}\nsince = {none}"), ""), None, "{none}");
         }
         assert_eq!(of("relays = [\"wss://relay.example.org\"]", ""), None);
+        // docs/spec/collect.md#history-asks: the later of `since` and the first month of `keep`, today 2027-05-12.
+        let kept = |rest: &str| of(&format!("{all}\n{rest}"), "");
+        let four = kept("since = \"2027-01-01\"");
+        assert!(four.is_some() && four != kept(""));
+        assert_eq!(kept("keep = \"4 months\""), four);
+        assert_eq!(kept("keep = \"4 months\"\nsince = \"2024-12-27\""), four);
+        let later = "since = \"2027-03-05\"";
+        assert_eq!(kept(&format!("keep = \"4 months\"\n{later}")), kept(later));
+        assert_eq!(kept("keep = \"900GB\""), kept(""));
+        assert_eq!(kept("keep = \"4 months\"\nsince = \"none\""), None);
 
         // One relay sends each of its events once: 17.8 % of 1.4 G events, 28 % of them by page and the rest by id.
         let one = of(&first(&seeds, 1), "").unwrap();

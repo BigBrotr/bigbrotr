@@ -874,6 +874,7 @@ pub(super) async fn runner_alone(
             sockets: super::SOCKETS,
             since,
             keep: Keep::default(),
+            logged: no_file(),
             provenance: true,
             kinds: None,
             every: Duration::from_millis(200),
