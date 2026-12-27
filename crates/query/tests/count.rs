@@ -359,7 +359,8 @@ mod problem {
             let counted = q.count(&filter(&of(Some(fits.since))), None, small).await;
             let above = direct(&db, &format!("kind = 1 AND created_at >= {}", fits.since)).await;
             assert!(!above.is_empty(), "{fits:?}");
-            assert_eq!(counted.unwrap().count, Some(above.len() as u64), "{fits:?}");
+            let above = u64::try_from(above.len()).unwrap();
+            assert_eq!(counted.unwrap().count, Some(above), "{fits:?}");
         }
 
         let of_a_second = format!(r#"{{"kinds": [7], "until": {end}}}"#);
