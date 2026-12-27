@@ -39,7 +39,8 @@ async fn reactions(level: Level) -> Rig {
     let (event, author) = target();
     let reaction = |ins: i32, n: u64| {
         let day = u64::try_from(ins - D).unwrap();
-        let by = hex32(0xb0, n % 20);
+        // the days of the authors name a key by its first 8 bytes
+        let by = hex32(0xb0 + u8::try_from(n % 20).unwrap(), 1);
         let of = Ev::new(
             7,
             &by,
@@ -56,6 +57,7 @@ async fn reactions(level: Level) -> Rig {
     let first: Vec<Ev> = (0..40).map(|n| reaction(D, n)).collect();
     rig.write(&first).await;
     rig.write(&[reaction(D + 1, 1)]).await;
+    rig.locate().await;
     rig.run(D + 1).await;
     months(&rig).await;
     rig
