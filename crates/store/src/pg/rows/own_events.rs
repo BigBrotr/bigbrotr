@@ -589,7 +589,9 @@ impl Wanted {
             &after_at,
             &after_id,
         ];
-        with.extend(limit.as_ref().map(|n| n as &(dyn ToSql + Sync)));
+        if let Some(limit) = &limit {
+            with.push(limit);
+        }
         let rows = c.query(sql, &with).await;
         rows.map_err(pg_error("read the own events"))
     }
