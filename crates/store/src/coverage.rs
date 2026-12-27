@@ -428,9 +428,9 @@ impl Store {
     /// what history has received (docs/spec/data.md#sessions). No revisit counts: it asks again what live or history
     /// brought. A month is the partition of rule 2 of
     /// docs/spec/collect.md#scheduler, as `events` names it: 0 before 2020, 1 from 2040, else `YYYYMM` of the UTC
-    /// month. A session counts in the month of `t_to − 1`, the top second that it asked: that is the month of `t_from`
-    /// for a window that covers a second, as a history window lies in one month, and the month asked for a session that
-    /// covered nothing, whose final row sets `t_from = t_to`, the start of the next month when it asked a whole month.
+    /// month. A session counts in the month of `t_to − 1`, the top second that it asked, also when it covered nothing:
+    /// its final row then sets `t_from = t_to`. So a range of several months counts in its newest one, and its answer was
+    /// one page or one list (docs/spec/collect.md#ranges).
     /// `FINAL`: an open row and its final row count once. One statement over all of `sessions`, as `covered`.
     pub async fn history_sums(
         &self,
