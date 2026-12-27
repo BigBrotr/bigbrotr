@@ -16,7 +16,7 @@ admission 0.3 MB            8 ms    27,970 events     new 2.1 %
                                     received/s        verify busy 20 %
 dedupe    waiting 1,204     41 ms   —                 █▁▁▁▁▁▁▁▁▁ 2 % of 50,000
                                                       map 6,120,334 ids
-writer    hot 3 months      1.2 s   —                 cold 41 MB
+writer    —                 1.2 s   —                 cold 41 MB
                                                       █▁▁▁▁▁▁▁▁▁ 8 % of 512 MB
 chain     epoch 10:42:08Z   —       0.31 s (p95)      ██▁▁▁▁▁▁▁▁ 16 % of 2 s
           history           —       —                 ██▁▁▁▁▁▁▁▁ 16 % of 10 s
