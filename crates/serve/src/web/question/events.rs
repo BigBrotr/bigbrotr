@@ -682,9 +682,8 @@ impl Asked {
     ) -> Vec<Source> {
         let views = ["bb.kind_day", "bb.coverage_month"];
         let source = |json: String, sql: Option<String>| Source {
-            json: context.json(json),
             sql,
-            ..Source::new(&views, as_of_ms)
+            ..Source::new(&views, as_of_ms).of_list(context.json(json))
         };
         let mut sources = vec![source(counted.document.clone(), self.sql(span))];
         if let Some(of) = &read.month {

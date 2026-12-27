@@ -281,7 +281,7 @@ The line of totals is `counts` of the document, each relay count with its distin
 - The directory is sorted by `reachable_share`, and while no relay has a reach by `events_30d`. The collection is sorted by `events_30d`.
 - Each row has a box to tick; "Compare the ticked relays" is a GET form to [#compare](#compare), for two to four relays. It needs no script.
 - "What the columns count" is one closed disclosure under the table, with the definition of each column.
-- "Export CSV" (not built yet: #2493, which gives the route `format=csv`) returns the same page as `text/csv`, with every field of the item.
+- "Export CSV" returns the same page as `text/csv`, with every field of the item ([api.md#res-stats](api.md#res-stats)).
 
 **Words and states.**
 
@@ -546,7 +546,7 @@ Release: v0.6.
 3. One row of links that change the question: the period (`30 days · 3 months · 12 months`, by month `3 months · 12 months · all`; so many months, the running one with them), by month or by day, and with a filter the kinds of it and the way out. "Other dates and filters" opens the form, whose fields are the parameters of the question with the same names: `since`, `until`, `month`, `kinds`, `as_of`, on the replication page `count_by`, on the page of the most cited events `reference`, on the overlap page `group_containment`, `group_min_shared`, `relay_a`, `relay_b`. A question that does not take a field does not show it, and a parameter with no field (`period`, `family`) goes on with the form. The form is open when the request has a value that no link of the row has.
 4. **One chart over the whole width**, and under it one line of denominator from `coverage`: "1,301 of 1,482 collected relays covered November 2026", and "for kind 1" after it where the document has the coverage of each kind (`replication`). A month with low coverage is drawn hatched with the words "low coverage", the running month as an outline with "so far". By month or by day is a choice in the row above, never a second chart.
 5. What the answer is made of: by family, by kind or by relay, as a ranked list whose rows lead to the same question for that part, beside three pages to go on to.
-6. The three closed parts of every page ([#text](#text)). "Cite, download, query" has the `cite` string of the document, printed unchanged and selected whole by one click ([#technology](#technology), [api.md#cut](api.md#cut)); the permalink with the cut; JSON; CSV (not built yet: [#2493](https://github.com/BigBrotr/bigbrotr/issues/2493)); the SQL recipe; the CLI command. For a table that keeps only its last state it says, in place of the permalink, "This table keeps only its last state. A link shows the numbers of the day it is opened.", and links the SQL recipe where one exists ([api.md#sql-recipes](api.md#sql-recipes)).
+6. The three closed parts of every page ([#text](#text)). "Cite, download, query" has the `cite` string of the document, printed unchanged and selected whole by one click ([#technology](#technology), [api.md#cut](api.md#cut)); the permalink with the cut; JSON; CSV; the SQL recipe; the CLI command. For a table that keeps only its last state it says, in place of the permalink, "This table keeps only its last state. A link shows the numbers of the day it is opened.", and links the SQL recipe where one exists ([api.md#sql-recipes](api.md#sql-recipes)).
 
 One module draws this form (`web::question`): a question gives its numbers, its choices and its fields, and never the order. A question page with no chart in its first screen says why in its section below.
 
