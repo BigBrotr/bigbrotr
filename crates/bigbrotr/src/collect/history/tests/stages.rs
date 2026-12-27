@@ -187,25 +187,17 @@ async fn history_done_by_sql() {
     role.stop().await;
 }
 
-/// The closed sessions of history by SQL: their count, and the sums of `found` and `bytes`.
-async fn received_by_sql(db: &TempDb) -> (u64, u64, u64) {
+/// The sums of `found` and `bytes` over the closed sessions of history, by SQL.
+async fn received_by_sql(db: &TempDb) -> (u64, u64) {
     db.clickhouse()
         .query(
-            "SELECT count(), sum(found), sum(bytes) FROM sessions FINAL \
+            "SELECT sum(found), sum(bytes) FROM sessions FINAL \
              WHERE method IN ('req', 'neg') AND status != 'open' AND NOT JSONExtractBool(filter, 'revisit') \
                AND t_to <= toUnixTimestamp(started)",
         )
         .fetch_one()
         .await
         .unwrap()
-}
-
-/// What the runner told the tally that history received.
-fn received(role: &Role) -> Option<(u64, u64)> {
-    let part = role
-        .tally
-        .collect(now_ms(), &crate::collect::stages::Reading::default());
-    part.history.received.map(|r| (r.events, r.bytes))
 }
 
 // stages::history_received. Property: the events and the bytes that history received are the sums over its closed
@@ -234,16 +226,22 @@ async fn history_received() {
     for n in [2, 3] {
         let mut role = Role::start(&db, &relays[..n], OCT_1).await;
         let tally = role.tally.clone();
+        let part = || tally.collect(now_ms(), &crate::collect::stages::Reading::default());
         role.until(format!("the history of {n} relays is done"), || async {
-            let reading = crate::collect::stages::Reading::default();
-            usize::try_from(tally.collect(now_ms(), &reading).relays.history_done).unwrap() == n
+            usize::try_from(part().relays.history_done).unwrap() == n
         })
         .await;
         steps_on(&mut role, 2).await;
-        let (sessions, found, bytes) = received_by_sql(&db).await;
-        assert!(sessions >= u64::try_from(n).unwrap());
-        assert_eq!(received(&role), Some((found, bytes)), "{n} relays");
-        assert_eq!(found, u64::try_from(30 * n).unwrap(), "of {bytes} bytes");
+        // The last sessions are done before their epoch is acknowledged.
+        role.until(
+            format!("what {n} relays gave is what `sessions` has"),
+            || async {
+                let (found, bytes) = received_by_sql(&db).await;
+                let received = part().history.received.map(|r| (r.events, r.bytes));
+                found == u64::try_from(30 * n).unwrap() && received == Some((found, bytes))
+            },
+        )
+        .await;
         role.stop().await;
     }
 }
