@@ -130,6 +130,7 @@ async fn envelope_schema() {
                 "plan",
                 "cost",
                 "as_of_ms",
+                "links",
             ];
             let mut envelope = set(envelope);
             if fields.contains("ids") || fields.contains("coordinates") {
@@ -187,6 +188,7 @@ async fn envelope_schema() {
             "plan",
             "cost",
             "as_of_ms",
+            "links",
         ];
         assert_eq!(keys(&doc), set(of_count), "{fields}");
         assert_eq!(doc["format"], "bigbrotr.count/1");
