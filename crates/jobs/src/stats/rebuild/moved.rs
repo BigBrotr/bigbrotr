@@ -21,8 +21,8 @@ use crate::stats::day::step::{self, Step};
 use crate::stats::monthly::{self, marks};
 use crate::stats::run::place::{self, Next, Target};
 use crate::stats::run::{
-    self, FROM_SIGHTINGS, Job, Limits, Session, Sliced, count, is_over_memory, removed, sliced,
-    slices,
+    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Limits, Session, Sliced, count, is_over_memory,
+    removed, sliced, slices,
 };
 use crate::stats::sql;
 
@@ -95,6 +95,8 @@ pub(super) struct Done {
 #[derive(Clone, Copy, Row, Deserialize)]
 struct Touches {
     addresses: u64,
+    /// The addresses that were an alias.
+    parted: u64,
     sightings: u64,
     authors: u64,
     sessions: u64,
@@ -204,9 +206,20 @@ impl Group<'_> {
             return Ok(());
         };
         let mut steps = Vec::new();
+        let gone = self.gone().await?;
         for (table, row) in tables {
             let name = table.name();
             match table {
+                // No row of these two names a month, so what an alias had in a removed month stays with the relay that it
+                // leaves.
+                Table::Day(step)
+                    if touches.parted > 0
+                        && !gone.1.is_empty()
+                        && SUMS.iter().chain([&SPAN]).any(|sum| *sum == name)
+                        && step.month.is_none() =>
+                {
+                    done.left.push(name);
+                }
                 Table::Month(table) => {
                     let months = self.months(*table, touches).await?;
                     marks::set(self.job, self.session, *table, self.canon, &months).await?;
@@ -238,6 +251,11 @@ impl Group<'_> {
             done.left.extend(of_steps.iter().map(|step| step.table));
             return Ok(());
         };
+        // A removal that began meanwhile (docs/spec/statistics.md#moved): one of the two counts can have its months as
+        // removed and the other not, so nothing goes in place, and the next run counts again.
+        if self.gone().await? != gone {
+            return Ok(());
+        }
         for ((step, epoch), next) in steps.into_iter().zip(nexts) {
             if !self.adds_up(step).await? {
                 done.left.push(step.table);
@@ -246,6 +264,12 @@ impl Group<'_> {
             }
         }
         Ok(())
+    }
+
+    /// The months that are removed from `events` and from `sightings`.
+    async fn gone(&self) -> Result<(Vec<u32>, Vec<u32>), Error> {
+        let of_events = months_of(self.job, FROM_EVENTS).await?;
+        Ok((of_events, months_of(self.job, FROM_SIGHTINGS).await?))
     }
 
     /// Drops what the group made for itself.
@@ -288,8 +312,9 @@ impl Group<'_> {
         run::statement(self.job, self.session, sql::load(file)?, params, file).await
     }
 
-    /// The months of `created_at` with sightings of the changed addresses, each with their number. A table that says what
-    /// a relay should have had counts a relay by its sessions alone too: then every month.
+    /// The months of `created_at` with sightings of the changed addresses, each with their number. A list, a session or an
+    /// audit of such an address says something of the events of other months too: then every month of a table that reads
+    /// them.
     async fn months(
         &self,
         table: monthly::Table,
@@ -297,7 +322,16 @@ impl Group<'_> {
     ) -> Result<BTreeMap<u32, u64>, Error> {
         const FILE: &str = "moved_months";
         let mut months = BTreeMap::new();
-        if touches.sessions > 0 && table.reads == Some(monthly::Reads::Expected) {
+        let of_others = match table.reads {
+            Some(monthly::Reads::Lists) => touches.authors,
+            Some(monthly::Reads::Groups) => touches.audits,
+            Some(monthly::Reads::Requests | monthly::Reads::Holders) => {
+                touches.audits + touches.sessions
+            }
+            Some(monthly::Reads::Expected) => touches.authors + touches.audits + touches.sessions,
+            _ => 0,
+        };
+        if of_others > 0 {
             let every = monthly::months(self.job, self.session, table).await?;
             months.extend(every.into_iter().map(|month| (month, 0)));
         }
@@ -356,6 +390,11 @@ impl Group<'_> {
                 self.difference(step.table).await?;
             }
             nexts.push(next);
+        }
+        // They hold every moved event, and the next day takes their size for that of a day (`day::no_room`).
+        self.session.prove().await?;
+        for table in pass::TABLES {
+            place::renew(store, table).await?;
         }
         Ok(Some(nexts))
     }

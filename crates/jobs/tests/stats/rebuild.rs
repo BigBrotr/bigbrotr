@@ -1241,9 +1241,16 @@ async fn triggers() {
     let again = rebuilt(&rig).await;
     assert!(again.iter().all(|table| OF_RELAYS.contains(&&table[..])));
     for (table, checkpoint) in checkpoints(&rig).await {
-        // A relay is in the tables of the absences by its sessions alone, and such a month waits for 30 days.
-        let is_moved =
-            OF_RELAYS.contains(&table.as_str()) && !table.starts_with("selective_absence");
+        // These tables read the lists or the sessions of a relay too, and a month without its sightings waits for 30
+        // days.
+        let waits = [
+            "deletion_compliance",
+            "no_holder_left",
+            "seen_only_here",
+            "selective_absence",
+            "selective_absence_author",
+        ];
+        let is_moved = OF_RELAYS.contains(&table.as_str()) && !waits.contains(&table.as_str());
         let canon = u8::from(is_moved);
         let stands = format!(" {} {canon} none ok", D + 1);
         assert!(checkpoint.ends_with(&stands), "{table}: {checkpoint}");

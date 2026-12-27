@@ -2,10 +2,11 @@
 //! only what the changed addresses touch is counted again.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 
-use crate::rebuild::{months, moved, rig, rows, trigger};
+use crate::rebuild::{months, moved, prune_before, rig, rows, trigger};
 use crate::rig::{A, B, D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
 use crate::run::sent;
 
@@ -250,4 +251,185 @@ async fn equals_a_rebuild() {
     );
     assert_eq!(differences(6).await, 6);
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, day).await);
+}
+
+/// The relay 5 is an alias of 1 from before the first day, or a relay of its own; beside it sixty events on the relay 2,
+/// so that the events of a changed address are no large part of the record.
+async fn five(alias: bool) -> Rig {
+    let rig = rig().await;
+    rig.ch(&format!(
+        "INSERT INTO relays (id, url, network, host) VALUES (5, '{}', 'clearnet', 5)",
+        url(5)
+    ))
+    .await;
+    if alias {
+        rig.map(&[(5, 1)], 1).await;
+        rig.pg("UPDATE derived SET canon = 1").await;
+    }
+    let others: Vec<Ev> = (0..60)
+        .map(|n| on(2, &hex32(0xa9, 9), T - 15 * DAY, 100 + n))
+        .collect();
+    rig.write(&others).await;
+    rig
+}
+
+/// The note `n` of `author` on `relay` alone, which arrived `n` seconds after the start of the day `D`.
+fn on(relay: u32, author: &str, at: u64, n: u64) -> Ev {
+    let mut event = Ev::new(1, author, at, &hex32(0xe0, n), D).arrives(T + n);
+    event.seen[0].relay = relay;
+    event
+}
+
+// Property: another map moves also the months in which the changed address has no sighting: a list that names it says
+// what the author declared, and a horizon that an audit found on it holds for every copy of its relay. These months run
+// again 30 days after their last run, and until then the table names the map before. Source of truth: `rebuild::run`,
+// and the one author and the one horizon written here.
+#[tokio::test]
+async fn months_without_a_sighting() {
+    let rig = five(false).await;
+    let author = hex32(0xa1, 1);
+    let october = T - 60 * DAY;
+    rig.write(&[
+        Ev::new(10_002, &author, october - 10 * DAY, &hex32(0xc0, 1), D).tag(&["r", &url(5)]),
+        on(1, &author, october, 1),
+        on(5, &author, T, 2),
+    ])
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO retention (relay, at, t_from, t_min, session, ins) \
+         VALUES (5, toDateTime64({}, 3, 'UTC'), 0, {}, 1, {D})",
+        T + DAY - 60,
+        T - 30 * DAY
+    ))
+    .await;
+    rig.run(D).await;
+    months(&rig).await;
+    rig.map(&[(5, 1)], 1).await;
+    moved(&rig, D).await;
+    let canon = "SELECT DISTINCT canon FROM derived_state FINAL \
+                 WHERE tbl IN ('seen_only_here', 'no_holder_left', 'replication_month', 'deletion_compliance')";
+    assert_eq!(rig.read(canon).await, ["0"]);
+
+    rig.run(D + 30).await;
+    months(&rig).await;
+    assert_eq!(rig.read(canon).await, ["1"]);
+    let counts = async || {
+        let mut all = Vec::new();
+        for sql in [
+            "SELECT month, relay, declared, sum(n) FROM seen_only_here GROUP BY ALL ORDER BY ALL",
+            "SELECT month, kind, sum(events), sum(not_audited), sum(caused), sum(none_left) FROM no_holder_left \
+             GROUP BY ALL ORDER BY ALL",
+            "SELECT * EXCEPT (as_of, n), sum(n) FROM replication_month GROUP BY ALL ORDER BY ALL",
+        ] {
+            all.push(rig.read(sql).await);
+        }
+        all
+    };
+    let now = counts().await;
+    assert!(now[0].contains(&"202610 1 yes 1".to_owned()), "{now:?}");
+    assert!(now[1].contains(&"202610 1 1 0 1 0".to_owned()), "{now:?}");
+    rebuilt(&rig, &OTHERS, D + 30).await;
+    assert_eq!(now, counts().await);
+}
+
+// Property: after a removal of whole months an alias that becomes a relay of its own takes with it what it had there, in
+// the two tables whose rows name no month: they are built again. Source of truth: `rebuild::run`.
+#[tokio::test]
+async fn a_parted_alias_after_a_removal() {
+    let rig = five(true).await;
+    let author = hex32(0xa1, 1);
+    rig.write(&[
+        on(5, &author, T - 80 * DAY, 1),
+        on(1, &author, T - 20 * DAY, 2),
+        on(5, &author, T - 19 * DAY, 3),
+        on(1, &author, T - 18 * DAY, 4),
+    ])
+    .await;
+    rig.run(D).await;
+    months(&rig).await;
+    prune_before(&rig, "2026-10").await;
+    rig.map(&[(5, 5)], 2).await;
+    moved(&rig, D).await;
+    assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D).await);
+}
+
+// Property: a relay that takes in an address counts an event of both from the first insert day of the two, so its first
+// time can move forward. Source of truth: `rebuild::run`.
+#[tokio::test]
+async fn the_time_of_a_row_written_after_midnight() {
+    let rig = five(false).await;
+    // It came to the relay 1 first, and that row was written after midnight.
+    let mut event = on(1, &hex32(0xa1, 1), T, DAY - 2).seen(5, "live", T + DAY - 1, D);
+    event.seen[0].ins = D + 1;
+    rig.write(&[event]).await;
+    rig.run(D + 1).await;
+    rig.map(&[(5, 1)], 1).await;
+    moved(&rig, D + 1).await;
+    assert_eq!(sent(&rig, "relay_day[.]difference", 1).await.len(), 1);
+    assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D + 1).await);
+}
+
+// Property (race): a removal that begins between the count by the map before and the one by the loaded map takes
+// nothing from a table: the repair puts nothing in place, and the next one counts as after the removal. Source of truth:
+// the pairs per month before it; docs/spec/data.md#prune, "a removal writes its row first".
+#[tokio::test]
+async fn a_removal_beside_the_repair() {
+    let rig = five(false).await;
+    let author = hex32(0xa1, 1);
+    let events = [
+        on(5, &author, T - 60 * DAY, 1),
+        on(5, &author, T - 20 * DAY, 2),
+    ];
+    rig.write(&events).await;
+    rig.run(D).await;
+    let counted =
+        "SELECT toYYYYMM(day), sum(n), sum(readded) FROM relay_day FINAL GROUP BY 1 ORDER BY 1";
+    let before = rig.read(counted).await;
+    rig.map(&[(5, 1)], 1).await;
+    let removal = async {
+        let is_counted = "SELECT count() FROM system.tables \
+                          WHERE database = currentDatabase() AND name = 'relay_day_was'";
+        while rig.read(is_counted).await != ["1"] {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        rig.ch(
+            "INSERT INTO prune_log VALUES \
+             (1, now64(3), 'months', '[202610]', ['events', 'sightings'], 'running', 1, 0, now64(3))",
+        )
+        .await;
+    };
+    let (report, ()) = tokio::join!(trigger(&rig, D), removal);
+    assert!(report.is_none_or(|report| report.failed.is_empty()));
+    assert_eq!(rig.read(counted).await, before);
+}
+
+// Property: a month in which the changed address has 1% of the pairs runs again at once, and one in which it has less
+// waits until 30 days after its last run; the table names the map before until both ran. Source of truth: the events
+// written here, 1 of 100 in October and 1 of 101 in September.
+#[tokio::test]
+async fn one_percent_of_a_month() {
+    let rig = five(false).await;
+    let author = hex32(0xa1, 1);
+    let mut events = Vec::new();
+    for (month, others) in [(T - 60 * DAY, 99), (T - 80 * DAY, 100)] {
+        let n = 1_000 * others;
+        events.push(on(5, &author, month, n));
+        events.extend((1..=others).map(|i| on(2, &author, month, n + i).arrives(T + i)));
+    }
+    rig.write(&events).await;
+    rig.run(D).await;
+    months(&rig).await;
+    rig.map(&[(5, 1)], 1).await;
+    moved(&rig, D).await;
+    let relays = "SELECT month, arraySort(groupUniqArray(relay)) FROM seen_only_here WHERE month < 202611 \
+                  GROUP BY month ORDER BY month";
+    let canon = "SELECT canon FROM derived_state FINAL WHERE tbl = 'seen_only_here'";
+    assert_eq!(rig.read(relays).await, ["202609 [2,5]", "202610 [1,2]"]);
+    assert_eq!(rig.read(canon).await, ["0"]);
+    for (day, september, version) in [(D + 29, "[2,5]", "0"), (D + 30, "[1,2]", "1")] {
+        rig.run(day).await;
+        months(&rig).await;
+        assert_eq!(rig.read(relays).await[0], format!("202609 {september}"));
+        assert_eq!(rig.read(canon).await, [version]);
+    }
 }
