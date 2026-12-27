@@ -72,6 +72,16 @@ pub(crate) async fn a_year() -> TempDb {
              SELECT {month}, 1, 12 + b, ['sync', 'backdated', 'unclassified'][1 + b % 3], {D}, 300 - b * 20 \
              FROM numbers(13) ARRAY JOIN range(12) AS b"
         ),
+        // the active days of the keys of each month that has ended
+        format!(
+            "INSERT INTO author_cohort (class, month, key, authors, as_of) \
+             SELECT 'days', {first}, k.1, k.2 + number * k.3, {D} FROM numbers(13) \
+             ARRAY JOIN [('1', 18000, 600), ('2-3', 9000, 300), ('16+', 3000, 100)] AS k"
+        ),
+        format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+             SELECT 'author_cohort', {D}, 1, max(version), [], 'ok', now64(3) FROM relay_canon"
+        ),
         // the weights of the relays in the coverage of a month
         format!(
             "INSERT INTO relay_kind_month (relay, month, kind, ins, n) \
@@ -356,21 +366,32 @@ async fn questions_equal_documents() {
             .iter()
             .any(|of| of["month"] == month && of["low_coverage"] == true)
     };
-    let wanted: Vec<[String; 2]> = doc["items"]
+    let wanted: Vec<[String; 3]> = doc["items"]
         .as_array()
         .unwrap()
         .iter()
         .map(|item| {
             let month = &item["start"].as_str().unwrap()[..7];
-            [month.to_owned(), count(&item["authors"])]
+            let days = match &item["two_days"] {
+                Value::Null => "not yet: after the end of the month".to_owned(),
+                days => count(days),
+            };
+            [month.to_owned(), count(&item["authors"]), days]
         })
         .collect();
     let seen = rows(&keys, "nums-over-time");
-    let pairs: Vec<[String; 2]> = seen
+    let cells: Vec<[String; 3]> = seen
         .iter()
-        .map(|row| [row[0].clone(), row[1].clone()])
+        .map(|row| [row[0].clone(), row[1].clone(), row[2].clone()])
         .collect();
-    assert_eq!(pairs, wanted);
+    assert_eq!(cells, wanted);
+    assert_eq!(
+        cells
+            .iter()
+            .filter(|cells| cells[2].contains("not yet"))
+            .count(),
+        1
+    );
     assert!(low("2026-03"));
     for row in &seen {
         let note = row.last().unwrap();
