@@ -459,6 +459,23 @@ fn commands_whole_and_collect_stops() {
     assert!(!text.contains("fetched again"), "{text}");
 }
 
+/// Property: a change that makes an engine again restarts every role, also one whose file did not change, and the line
+/// says so. Source of truth: `restart: true` of the release `compose.yaml`, docs/spec/config.md#reload.
+#[test]
+fn an_engine_restarts_every_role() {
+    let applied = Applied {
+        maintain: Some(false),
+        clickhouse: Some(false),
+        ..Applied::default()
+    };
+    let doc = document(file("", ""), install(applied, Vec::new()));
+    let text = crate::render::config_check(&doc, &TERMINAL);
+    assert!(
+        text.contains("it restarts clickhouse and every role: no relay"),
+        "{text}"
+    );
+}
+
 /// Property: a change that turns the search on, or changes its kinds, says about how long its index is built, in what
 /// order, and that a search reads the months that are ready; with no event there is no build, and with no answer of the
 /// engine no time. Source of truth: the rate of docs/spec/config.md#search-cost, by hand.

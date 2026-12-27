@@ -40,8 +40,8 @@ two lines:
 ./bigbrotr config env && docker compose up -d
 ```
 
-`config check` changes nothing. The second line restarts only the roles whose keys changed. Collection has a gap of some
-seconds, and history fills it.
+`config check` changes nothing. The second line restarts only the roles whose keys changed, and all of them when a
+database starts again too, as after another `memory`. Collection has a gap of some seconds, and history fills it.
 
 The same second line applies a change of `.env` or a new file in `secrets/`.
 

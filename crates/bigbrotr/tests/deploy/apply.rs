@@ -258,6 +258,14 @@ fn up_alone_keeps_the_applied_file(release: &Release) {
         assert_eq!(reader_limit(release), limit, "{key}");
     }
 
+    // The part of PostgreSQL too, so the one way makes both engines again.
+    set(
+        release,
+        "memory",
+        "\"9GB\"\nmemory_parts.postgres = \"1GB\"",
+    );
+    let engines = ["clickhouse", "postgres"];
+    let before = engines.map(|engine| release.container(engine));
     let [collect, census] = ["collect", "census"].map(|role| release.container(role));
     // The exit code of the container that goes.
     let stopped = Command::new("docker")
@@ -266,17 +274,44 @@ fn up_alone_keeps_the_applied_file(release: &Release) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
+    // Open during the change: Docker keeps only the last 256 events, 10 s of a busy host.
+    let since = docker(&["info", "--format", "{{.SystemTime}}"]);
+    let project = format!("label=com.docker.compose.project={}", release.project);
+    let what = "{{.Action}} {{index .Actor.Attributes \"com.docker.compose.service\"}}";
+    let mut events = Command::new("docker")
+        .args(["events", "--since", since.trim(), "--filter", &project])
+        .args([
+            "--filter",
+            "event=kill",
+            "--filter",
+            "event=die",
+            "--format",
+            what,
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
     one_way(release);
+    events.kill().unwrap();
+    let events = String::from_utf8(events.wait_with_output().unwrap().stdout).unwrap();
     assert_ne!(files_of_roles(release), applied);
     assert_ne!(reader_limit(release), limit);
     assert_ne!(release.inspect("collect")["HostConfig"]["Memory"], memory);
-    // `memory` makes ClickHouse again. The roles stop before it goes, so collect stores its newest rows, and start after
-    // the new one, also the census, which has no `memory`.
+    // Both engines are made again. The roles stop before the first of them goes, so collect stores its newest rows, and
+    // start after the new ones, also the census, which has no `memory`.
     let code = text(&stopped.wait_with_output().unwrap(), "docker wait");
     assert_eq!(code.trim(), "0", "collect had no clean stop");
     assert_eq!(release.container("census"), census);
     let started = |service| release.inspect(service)["State"]["StartedAt"].to_string();
-    assert!(started("clickhouse") < started("census"));
+    for (engine, before) in engines.iter().zip(before) {
+        assert_ne!(release.container(engine), before, "{engine}");
+        assert!(started(engine) < started("census"), "{engine}");
+    }
+    // A role with no relay ends in a second, also beside an engine that goes, so its code alone does not show the order.
+    let at = |event: String| events.lines().position(|line| line == event);
+    let first = engines.map(|e| at(format!("kill {e}")).unwrap());
+    let last = ROLES.map(|role| at(format!("die {role}")).unwrap());
+    assert!(last.iter().max() < first.iter().min(), "{events}");
 }
 
 fn missing_role_file(release: &Release) {

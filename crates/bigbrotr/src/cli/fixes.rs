@@ -40,7 +40,7 @@ const COMPOSE: [(&str, &[&str], &[&str]); 11] = [
     ),
     ("ps", &["-a"], &["--status"]),
     ("logs", &["-f"], &["--tail", "--since"]),
-    ("restart", &[], &[]),
+    ("restart", &["--no-deps"], &[]),
     ("start", &[], &[]),
     ("stop", &[], &[]),
     ("kill", &[], &["-s"]),

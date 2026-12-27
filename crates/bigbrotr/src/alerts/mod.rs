@@ -459,8 +459,8 @@ pub(crate) const RULES: &[Rule] = &[
         read: in_rows,
         says: "ClickHouse runs as many statements as it takes, and those of a role wait: nothing is lost, and nothing new \
                is stored until it takes them",
-        fix: "stop the program whose user the value names; `docker compose restart clickhouse` ends every statement, and \
-              no stored row is lost",
+        fix: "stop the program whose user the value names; `docker compose restart --no-deps clickhouse` ends every \
+              statement, and no stored row is lost",
     },
     Rule {
         name: NOTHING_LIVE,

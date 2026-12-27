@@ -129,7 +129,7 @@ fn sampled() -> Value {
             "findings": [
                 { "key": "wrong_folders", "severity": "problem",
                   "detail": format!("the folder {folder} is owned by uid 0, not by BIGBROTR_UID 1000"),
-                  "fix": [ "is its disk mounted? If not, mount it, then: docker compose restart clickhouse maintain",
+                  "fix": [ "is its disk mounted? If not, mount it, then: docker compose restart --no-deps clickhouse maintain",
                            format!("sudo chown -R 1000:1000 {folder}") ] }
             ],
             "summary": { "ok": 13, "warn": 0, "fail": 1 }
