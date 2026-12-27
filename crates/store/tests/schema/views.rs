@@ -1911,8 +1911,8 @@ async fn v05_scan_views_canonical() {
             "INSERT INTO sightings (created_at, id, relay, method, src, kind, first_seen, ins) \
              VALUES (1600000000, unhex('{id}'), 2, 'req', 0, 1, '2026-12-01 00:00:00.000', {INS})"
         ),
-        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
-         VALUES (2, '2026-12-03 00:00:00.500', 8, 'auth', 1500000000, 1600000001, 4)"
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+         VALUES (2, '2026-12-03 00:00:00.500', 8, 'auth', 1500000000, 1600000001, 4, [(4, 4), (20000, 29999)])"
             .to_owned(),
     ] {
         run(&db, &sql).await;
@@ -1936,7 +1936,10 @@ async fn v05_scan_views_canonical() {
     );
     assert_eq!(
         read(&db, "retention").await,
-        ["wss://a.example auth 2026-12-03 00:00:00.500 8 1500000000 1600000001 4"]
+        [
+            "wss://a.example auth 2026-12-03 00:00:00.500 8 1500000000 1600000001 4 \
+             [(4,4),(20000,29999)]"
+        ]
     );
     for (day, cause) in [(2, "unexplained"), (3, "retention")] {
         assert_eq!(
@@ -2138,7 +2141,9 @@ async fn views_declare_their_columns() {
             .clickhouse_as(&db.reader().await)
             .query(&fixture::views(
                 &db,
-                &format!("DESCRIBE (SELECT * FROM bb.{name}{args})"),
+                &format!(
+                    "DESCRIBE (SELECT * FROM bb.{name}{args}) SETTINGS print_pretty_type_names = 0"
+                ),
             ))
             .fetch_all()
             .await
