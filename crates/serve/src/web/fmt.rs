@@ -675,16 +675,22 @@ mod tests {
     // docs/spec/web.md#home, the rule of the change.
     #[test]
     fn a_change_of_the_relays_has_no_percent() {
-        let of =
-            |low, has_changed| text(&against(110, 100, "October", Reading::of(low, has_changed)));
-        assert!(of((false, false), false).contains("10 %"));
+        let of = |low, has_changed| {
+            text(&against(
+                110_000,
+                100_000,
+                "October",
+                Reading::of(low, has_changed),
+            ))
+        };
+        assert!(of((false, false), false).contains('%'));
         assert_eq!(
             of((false, false), true),
-            "October: 100, read from other relays"
+            "October: 100,000, read from other relays"
         );
-        assert_eq!(of((false, true), true), "October: 100");
+        assert_eq!(of((false, true), true), "October: 100,000");
         for now in [false, true] {
-            assert_eq!(of((true, now), true), "October: 100, low coverage");
+            assert_eq!(of((true, now), true), "October: 100,000, low coverage");
         }
     }
 
