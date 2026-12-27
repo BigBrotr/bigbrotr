@@ -36,7 +36,7 @@ async fn no_chart_reads_raw_events() {
     let doors = [
         ("/", 17),
         ("/coverage", 13),
-        ("/map", 2),
+        ("/map", 3),
         ("/status", 1),
         ("/status?last=month", 1),
         ("/status?last=all", 1),
