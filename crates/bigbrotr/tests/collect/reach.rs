@@ -261,7 +261,7 @@ async fn clock_off_signs_nothing_and_says_so() {
     let env = env_with(&db, &[url], "auth = \"on\"\nsince = \"none\"");
     let off = async |says: Option<i64>| {
         let sql = "SELECT (stages->'collect'->>'auth_clock_off_s')::bigint FROM governor \
-                   WHERE stages->'collect' ? 'auth_clock_off_s'";
+                   WHERE stages ? 'collect'";
         let row = db.postgres().query_opt(sql, &[]).await.unwrap();
         row.is_some_and(|r| r.get::<_, Option<i64>>(0) == says)
     };
@@ -288,7 +288,17 @@ async fn clock_off_signs_nothing_and_says_so() {
                 .is_some_and(|s| s == "open auth")
     })
     .await;
+    for f in tap.log() {
+        eprintln!(
+            "DBG {} {} {}",
+            f.conn,
+            f.out,
+            f.text.chars().take(120).collect::<String>()
+        );
+    }
     assert!(sent(&tap, "AUTH") > 0);
+    let ended = "SELECT count() FROM sessions FINAL WHERE method = 'req' AND access = 'auth' AND status = 'ok'";
+    assert!(count(&db, ended).await > 0, "the recovery of the gap");
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
     assert!(!log.contains(SECRET), "the secret key is shown");

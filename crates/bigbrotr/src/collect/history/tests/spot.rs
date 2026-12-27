@@ -768,7 +768,9 @@ async fn never_sampled(mode: Hostile, auth: Option<Identity>) {
 
     let restricted: BTreeSet<EventId> = own.iter().chain(&elsewhere_only).map(|e| e.id).collect();
     let gone = ids(&gone.iter().collect::<Vec<_>>());
-    for (i, relay, method) in [(0, n, "neg"), (1, p, "req")] {
+    // Only a walk answers a challenge: with the key the class of both is `paged`.
+    let of_n = if access == "auth" { "req" } else { "neg" };
+    for (i, relay, method) in [(0, n, of_n), (1, p, "req")] {
         let asked = asked_november(&db, relay, method).await;
         let ends: Vec<_> = asked.iter().map(|a| (a.0.as_str(), a.1, a.2)).collect();
         let covered = ("ok", NOV_1, DEC_1);

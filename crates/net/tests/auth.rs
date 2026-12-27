@@ -142,7 +142,8 @@ mod auth {
         loop {
             match run.next().await {
                 Report::Copy { copy, .. } => {
-                    assert_eq!(copy.session(), open.session);
+                    let of = (copy.session(), copy.access());
+                    assert_eq!(of, (open.session, open.access));
                     ids.push(copy.event().id.0);
                 }
                 Report::Checkpoint { session, .. } => {
@@ -723,11 +724,14 @@ mod auth {
         say_event(&mut conn, "live", &events[0]).await;
         say(&mut conn, &ok(&auth, true, "")).await;
         say_event(&mut conn, "live", &events[1]).await;
-        let mut ids = Vec::new();
+        let (mut ids, mut accesses) = (Vec::new(), Vec::new());
         let mut waited = Vec::new();
         let opened = loop {
             match run.next().await {
-                Report::Copy { copy, .. } => ids.push((copy.event().id, copy.session())),
+                Report::Copy { copy, .. } => {
+                    ids.push((copy.event().id, copy.session()));
+                    accesses.push(copy.access());
+                }
                 Report::SessionOpen(open) if open.access == Access::Anon => waited.push(open),
                 Report::SessionEnd(end) if end.access == Access::Anon => {
                     ended(&end, &waited[0], Status::Ok);
@@ -750,6 +754,7 @@ mod auth {
         assert_eq!((ids[0].0, ids[1].0), (events[0].id, events[1].id));
         assert_ne!(ids[0].1, opened.session);
         assert_eq!(ids[1].1, opened.session);
+        assert_eq!(accesses, [Access::Anon, Access::Auth]);
     }
 
     /// The authenticated history socket is lost between two pages: the session with `access = auth` ends there and asks
