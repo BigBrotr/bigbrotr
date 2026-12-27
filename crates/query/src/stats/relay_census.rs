@@ -91,7 +91,7 @@ pub async fn relay_census(
             addresses_cdn: c.addresses_cdn.into(),
         });
         let mut missing = Missing::default();
-        let items = frame.known(q, items.collect(), ("items", &[]), &mut missing);
+        let items = frame.known(q, items.collect(), ("items", &[]), &mut missing)?;
         let params = RelayCensusParams {
             by: ask.by,
             scope: ask.scope,

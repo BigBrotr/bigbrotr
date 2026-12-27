@@ -1,12 +1,14 @@
 //! The relay that an argument names (docs/spec/cli.md#grammar): `relay_reference` is the one reader of the argument
 //! of every command that looks a relay up. `relay add` and `relay normalize` judge a URL, so they take no number.
 
-use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::Sought;
+use std::time::Duration;
+
+use bigbrotr_core::doc::{ProblemType, Sought};
 use bigbrotr_core::url::{RelayUrl, reference};
+use bigbrotr_core::{RelayId, shell_word};
 use bigbrotr_store::coordination::Coordination;
 
-use super::{Failure, Out, fail};
+use super::{Class, Failure, Out, fail};
 
 /// What the text of a reference is, before the registry is asked.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -14,7 +16,20 @@ enum Named {
     Url(RelayUrl),
     /// Digits only: the number that logs and notifications print.
     Number(RelayId),
+    /// One word with no dot, so no host of a relay: a part of one, as a person says it.
+    Word(String),
 }
+
+/// The relays that a word offers.
+const OFFERED: i64 = 3;
+/// The longest look into the registry for a word (start value): its answer is a help beside the error.
+const LOOK: Duration = Duration::from_secs(3);
+/// The longest word: a key has more characters, and no text repeats one.
+const WORD: usize = 32;
+/// The forms of a reference.
+const FORMS: &str = "a relay is named by its URL (wss://host), its host (host[:port][/path], read as wss://) or its \
+                     number";
+const LIST: &str = "bigbrotr relay list --scope known";
 
 /// The canonical URL of the relay that `input` names: its URL, a bare `host[:port][/path]`, which is read as `wss://`,
 /// or its number, which the registry of `BIGBROTR_POSTGRES_URL` turns into its URL (exit 4 when no relay has it). A
@@ -29,6 +44,7 @@ pub(crate) fn relay_named(input: &str) -> Result<RelayUrl, Failure> {
     let number = match named(input)? {
         Named::Url(url) => return Ok(url),
         Named::Number(number) => number,
+        Named::Word(word) => return Err(no_name(&word)),
     };
     let pg = crate::postgres_url()?;
     let runtime = crate::started()?;
@@ -62,15 +78,49 @@ fn named(input: &str) -> Result<Named, Failure> {
             Err(_) => Err(no_number(text)),
         };
     }
-    reference(text).map(Named::Url).map_err(|e| {
-        fail::bad_url(
-            &format!(
-                "{e}; a relay is named by its URL (wss://host), its host (host[:port][/path], read as wss://) or its \
-                 number"
+    let is_of_word = |b: u8| b.is_ascii_alphanumeric() || b == b'-';
+    if (2..=WORD).contains(&text.len()) && text.bytes().all(is_of_word) {
+        return Ok(Named::Word(text.to_ascii_lowercase()));
+    }
+    reference(text)
+        .map(Named::Url)
+        .map_err(|e| fail::bad_url(&format!("{e}; {FORMS}"), LIST))
+}
+
+/// `word` in the place of a relay: the relays of the registry whose host has it, as commands. When the
+/// registry cannot be read, nobody knows whether one has it, and it says so.
+fn no_name(word: &str) -> Failure {
+    let known = async {
+        let pg = crate::postgres_url().ok()?;
+        let registry = Coordination::connect_now(&pg).await.ok()?;
+        registry.relays_named(word, OFFERED).await.ok()
+    };
+    let known = async { tokio::time::timeout(LOOK, known).await.ok().flatten() };
+    let Some(known) = crate::started().ok().and_then(|r| r.block_on(known)) else {
+        return Failure::new(
+            Class::Usage,
+            ProblemType::RelayUrl,
+            format!("{word} is no URL of a relay"),
+            format!(
+                "the registry could not be read, so nobody could look for a relay with this name; {FORMS}"
             ),
-            "bigbrotr relay list --scope known",
-        )
-    })
+            vec![LIST.to_owned()],
+        );
+    };
+    let mut fix: Vec<String> = known
+        .iter()
+        .map(|url| format!("bigbrotr relay show {}", shell_word(url)))
+        .collect();
+    if fix.is_empty() {
+        fix.push(LIST.to_owned());
+    }
+    Failure::new(
+        Class::Usage,
+        ProblemType::RelayUrl,
+        format!("no relay has the name {word}"),
+        FORMS.to_owned(),
+        fix,
+    )
 }
 
 fn no_number(number: &str) -> Failure {
@@ -78,6 +128,6 @@ fn no_number(number: &str) -> Failure {
         Sought::Relay,
         "not found: no relay with this number in the registry".into(),
         format!("{number} is the number of no relay"),
-        vec!["bigbrotr relay list --scope known".into()],
+        vec![LIST.into()],
     )
 }

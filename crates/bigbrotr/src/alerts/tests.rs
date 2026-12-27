@@ -196,6 +196,12 @@ fn beside(name: &str) -> &'static [&'static str] {
     }
 }
 
+/// `name` and the rules `beside` it, in the order of `RULES`.
+fn with_beside(name: &'static str) -> Vec<&'static str> {
+    let holds = |r: &&str| *r == name || beside(name).contains(r);
+    RULES.iter().map(|r| r.name).filter(holds).collect()
+}
+
 /// The names of the rules that hold on `i`, in the order of `RULES`.
 fn holding(i: &Inputs) -> Vec<&'static str> {
     RULES
@@ -539,7 +545,7 @@ fn rules_match_spec() {
         set(&mut i, under);
         assert_eq!(holding(&i), beside(name), "{name} at {start:?}");
         set(&mut i, over);
-        let holds = [&[name][..], beside(name)].concat();
+        let holds = with_beside(name);
         assert_eq!(holding(&i), holds, "{name} past {start:?}");
     }
     // Each number of the sentence that `schema alerts` prints is one of the condition in the specification.
@@ -692,7 +698,7 @@ fn conditions_at_start_values() {
     for (name, meets, under, value) in cases {
         let mut i = base.clone();
         meets(&mut i);
-        assert_eq!(holding(&i), [&[name][..], beside(name)].concat(), "{name}");
+        assert_eq!(holding(&i), with_beside(name), "{name}");
         assert_eq!((rule(name).condition)(&i).as_deref(), Some(value));
         let mut i = base.clone();
         under(&mut i);

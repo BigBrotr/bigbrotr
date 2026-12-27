@@ -608,8 +608,8 @@ impl Maintain<'_> {
                 })
                 .collect();
         }
-        // collect has written no row of it yet
-        for down in &listed {
+        // of those that a value names, one that collect has written no row of yet
+        for down in listed.iter().take(alerts::RELAYS_NAMED) {
             if !hosts.contains_key(&down.relay) {
                 let url = self.coordination.relay_url(RelayId(down.relay)).await;
                 let url = url.map_err(|e| e.to_string())?;

@@ -11,7 +11,7 @@ use clickhouse::Row as ChRow;
 use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, first_day};
-use super::frame::{Frame, Origin, Reads, Start, Tables, kept_months, of_months};
+use super::frame::{ByRun, Frame, OF_PAIRS, Origin, Reads, Start, Tables, kept_months, of_months};
 use super::months::{Row, list, not_recorded};
 use crate::cost::answered;
 use crate::denominator::month_name;
@@ -23,7 +23,10 @@ pub(super) const TABLES: Tables = Tables {
     needed: &[TABLE],
     daily: &[],
     monthly: &[],
-    by_run: Some("toYYYYMM(month)"),
+    by_run: Some(ByRun {
+        month: "toYYYYMM(month)",
+        ..OF_PAIRS
+    }),
     origin: Origin::Sightings,
 };
 const VIEW: &str = "bb.holder_month";
@@ -123,7 +126,7 @@ pub async fn one_group(
         let items: Vec<OneGroupItem> = items.collect();
         let mut missing = Missing::default();
         missing.0.extend(coverage.missing("coverage"));
-        let items = frame.known(q, items, ("items", &[]), &mut missing);
+        let items = frame.known(q, items, ("items", &[]), &mut missing)?;
         let page = frame.page(next);
         Ok(q.give(OneGroupDoc {
             format: OneGroupFormat::V1,

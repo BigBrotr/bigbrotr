@@ -1,21 +1,10 @@
 $ bigbrotr status census
 Census runs, and has not checked a relay yet. Nothing to do.
 census    ● running   since 2026-12-02 09:14 UTC · no check yet
-                      no round has ended yet · a round is 5 min
-                      open + read every 30 min
 registry  19,090 relays · 611 candidates waiting · 2,940 expired · 5,232 aliases
-active    2,183 relays on 1,186 addresses and 64 CDN addresses
+active    2,183 relays
           up 1,829 · down 345 · refuse 9
-          wait (rate limit) now 4 · limited rounds in 24 h: 1,204 on 37 relays
-dormant   16,904 relays on 9,870 addresses and 412 CDN addresses
+dormant   16,904 relays
           checked once a day · down 16,880 · refuse 24
 blocked   3 relays
-clearnet  up 1,712 · down 331 · dormant 16,612 · median open 188 ms
-tor       up 21 · down 14 · dormant 292 · median open 1,910 ms
-vantage   v4 and v6 · geohash u0 · AS 24940
-          every latency and "unreachable" is from here
-checks    265,180 rows · rounds unknown 0
-last 24 h discovered 525 · validated 61 · aliases found 212
-          went down 38 · came back 44
-probe     off (write_probe = false)
-publish   off ([census.publish] enabled = false)
+more      bigbrotr status census -v

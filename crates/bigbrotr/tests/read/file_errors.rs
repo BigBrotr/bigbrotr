@@ -4,39 +4,42 @@
 use std::path::Path;
 
 use bigbrotr_core::time::age;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::pages::{self, Env};
 use super::record::{self, Ev, HOUR, hex_of};
 use super::{bigbrotr_in, text};
+
+/// `date -u -d '2099-03-01 00:30' +%s`, in ms.
+const COUNTED: i64 = 4_076_008_200_000;
 
 /// What `args --json` gave.
 struct Read {
     exit: Option<i32>,
     /// Without the instants and the cost of the read, and without `wait`.
     doc: Value,
-    /// The seconds to the first counted day, in a document that has them.
-    wait: Option<u64>,
+    /// The time of the first count and the seconds to it, in a document that has them.
+    wait: Option<(Value, u64)>,
     /// The warnings about the file.
     said: Vec<String>,
 }
 
 /// Takes the wait to the first counted day out of `doc`, from each field that says it: it follows the clock.
-fn wait_of(doc: &mut Value) -> Option<u64> {
+fn wait_of(doc: &mut Value) -> Option<(Value, u64)> {
     let first = doc.get_mut("first_count")?.as_object_mut()?;
     let wait = first.remove("in_s").unwrap().as_u64().unwrap();
-    let has_hour = first["at_ms"].is_i64();
+    let at = first["at_ms"].clone();
     let in_words = age(wait * 1_000);
     if let Some(retry) = doc.as_object_mut().unwrap().remove("retry_after_s") {
         assert_eq!(retry, wait);
         let detail = doc["detail"].as_str().unwrap();
-        assert_eq!(detail.contains(&in_words), has_hour, "{detail}: {in_words}");
+        assert!(detail.contains(&in_words), "{detail}: {in_words}");
         doc["detail"] = detail.replace(&in_words, "").into();
         for step in doc["fix"].as_array_mut().unwrap() {
             *step = step.as_str().unwrap().replace(&in_words, "").into();
         }
     }
-    Some(wait)
+    Some((at, wait))
 }
 
 fn read(dir: &Path, args: &[&str], env: &Env) -> Read {
@@ -86,6 +89,10 @@ async fn no_read_stops_at_the_file() {
     };
     record::event(&db, &e).await;
     record::sighting(&db, &e, 1, now - HOUR).await;
+    // a record that begins later than any run of this test has one time of the first count
+    let start = "INSERT INTO config_log (at, config_hash, provenance, levels) \
+                 VALUES ('2099-02-28 13:00:00', unhex(repeat('00', 32)), 'all', '{}')";
+    record::ch(&db, start).await;
     let file = std::fs::read_to_string(&good[0].1).unwrap();
     assert_eq!(good[0].0, "BIGBROTR_CONFIG");
 
@@ -130,7 +137,13 @@ async fn no_read_stops_at_the_file() {
         );
         // no day is counted here
         let waits = ["stats", "coverage", "rank"].contains(&args[0]) && first.exit != Some(4);
-        assert_eq!(first.wait.is_some(), waits, "{args:?}: {}", first.doc);
+        let at = |read: &Read| read.wait.as_ref().map(|(at, _)| at.clone());
+        assert_eq!(
+            at(&first),
+            waits.then(|| json!(COUNTED)),
+            "{args:?}: {}",
+            first.doc
+        );
         let mut wait = first.wait;
         for ((dir, env), by, error) in [
             (&small, "its other keys", "is below the"),
@@ -146,8 +159,10 @@ async fn no_read_stops_at_the_file() {
                 (first.exit, &first.doc),
                 "{args:?}: {by}"
             );
+            assert_eq!(at(&other), waits.then(|| json!(COUNTED)), "{args:?}");
+            let seconds = |wait: &Option<(Value, u64)>| wait.as_ref().map(|(_, seconds)| *seconds);
             assert!(
-                other.wait.is_some() == waits && other.wait <= wait,
+                seconds(&other.wait) <= seconds(&wait),
                 "{args:?}: {:?} after {wait:?}",
                 other.wait
             );

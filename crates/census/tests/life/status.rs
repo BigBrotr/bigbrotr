@@ -339,10 +339,10 @@ async fn last_24h() {
 // Property: each of the write probe and publication that is off says so and has no count, also with rows of a time
 // when it was on; on, it has a count of each, 0 with no row. The probe counts the relays with a `write` row of 24 h
 // and these rows by status, never a read-back. Publication counts the NIP-66 events kept now, of any age, their sends
-// answered `OK true`, and those that wait: not one of an event past its end. An event that a newer one replaced and a
-// 30166 that expired are in no count, nor are their acknowledged sends, nor the events of a NIP-85 service key and of
-// the probe key. Source of truth: docs/spec/census.md#reading, docs/spec/nip66.md#own-events, the SQL of this test, and
-// the counts worked out by hand.
+// answered `OK true`, and those that wait: not one of an event past its end; and the same by relay, the one with the
+// most refused sends first. An event that a newer one replaced and a 30166 that expired are in no count, nor are their
+// acknowledged sends, nor the events of a NIP-85 service key. Source of truth: docs/spec/census.md#reading,
+// docs/spec/nip66.md#own-events, the SQL of this test, and the counts worked out by hand.
 #[tokio::test]
 async fn probe_and_publish() {
     let db = TempDb::new().await;
@@ -356,7 +356,7 @@ async fn probe_and_publish() {
         "on": false, "relays_24h": null, "ok_24h": null, "fail_24h": null, "skip_24h": null, "unknown_24h": null,
     });
     let no_publish = json!({
-        "on": false, "events": null, "acknowledged": null, "waiting": null, "not_announced": null,
+        "on": false, "events": null, "acknowledged": null, "waiting": null, "not_announced": null, "relays": [],
     });
     let none = document(&db, &on(true, true)).await;
     assert_eq!(
@@ -367,7 +367,9 @@ async fn probe_and_publish() {
     );
     assert_eq!(
         none["publish"],
-        json!({"on": true, "events": 0, "acknowledged": 0, "waiting": 0, "not_announced": 0})
+        json!({
+            "on": true, "events": 0, "acknowledged": 0, "waiting": 0, "not_announced": 0, "relays": [],
+        })
     );
 
     checks(
@@ -409,7 +411,8 @@ async fn probe_and_publish() {
         assert!(own_events::put(pg, &e, &relays).await.unwrap());
         for (relay, done) in relays.iter().zip(tries) {
             if let Some(done) = done {
-                let tried = own_events::tried(pg, &e.id, relay, "", *done).await;
+                let tried =
+                    own_events::tried(pg, &e.id, relay, "blocked: members only", *done).await;
                 assert!(tried.unwrap());
             }
         }
@@ -487,6 +490,15 @@ async fn probe_and_publish() {
     )
     .await;
     assert_eq!(n, [4, 3, 3]);
+    let of = |i: u8, [taken, refused, untried]: [u64; 3]| {
+        let is_refused = refused > 0;
+        json!({
+            "relay": format!("wss://p{i}.example.com"), "taken": taken, "refused": refused, "untried": untried,
+            "answer": is_refused.then_some("blocked: members only"),
+            "next_try_ms": is_refused.then_some(T0 + HOUR),
+        })
+    };
+    let relays = [of(2, [0, 1, 0]), of(0, [3, 0, 0]), of(1, [0, 0, 2])];
     let doc = document(&db, &on(false, true)).await;
     assert_eq!(
         (&doc["probe"], &doc["publish"]),
@@ -494,6 +506,7 @@ async fn probe_and_publish() {
             &no_probe,
             &json!({
                 "on": true, "events": n[0], "acknowledged": n[1], "waiting": n[2], "not_announced": 0,
+                "relays": relays,
             })
         )
     );

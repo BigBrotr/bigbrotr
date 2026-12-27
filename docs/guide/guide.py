@@ -512,22 +512,48 @@ def reference_schemas(binary, out_dir):
     return "\n".join(parts)
 
 
-def reference_screens(root):
-    """One section per command: each reference screen of the terminal (docs/spec/cli.md#reference-screens), as its file
-    has it. They are files of the tree, which a test compares with what this version prints."""
+def ordinary(name, command):
+    """The sort key of the screens of one command, the ordinary one first: the one with the name of the command, else the
+    shortest name."""
+    words = command.split() or ["bigbrotr"]
+    return (name.split("/")[1] != "-".join(words[1:] or words), len(name), name)
+
+
+def reference_screens(root, out_dir):
+    """One section per folder of the reference screens (docs/spec/cli.md#reference-screens): the ordinary screen of each
+    command, as its file has it, and a link to each other one, a file beside the page. They are files of the tree, which a
+    test compares with what this version prints."""
     folder = root / "crates/bigbrotr/screens"
-    names = sorted(p.relative_to(folder).with_suffix("").as_posix() for p in folder.glob("*/*.txt"))
-    if not names:
+    screens = {p.relative_to(folder).with_suffix("").as_posix(): p.read_text(encoding="utf-8")
+               for p in sorted(folder.glob("*/*.txt"))}
+    if not screens:
         raise SystemExit("build: %s holds no screen" % folder)
+    commands = {}
+    for name, text in screens.items():
+        # the words of the command are those before the first flag, argument or placeholder of its line
+        said = re.match(r"\$ bigbrotr((?: [a-z][a-z-]*(?= |$))*)", text.split("\n", 1)[0])
+        if said is None:
+            raise SystemExit("build: the first line of the screen %s is no command" % name)
+        commands.setdefault((name.split("/")[0], said.group(1).strip()), []).append(name)
     parts = ["# Terminal screens", "",
-             "What each command prints on a terminal of 80 columns. A name that ends with `.120` is the same screen on a "
-             "terminal of 120 columns. Every value is an example.", ""]
-    command = None
-    for name in names:
-        if name.split("/")[0] != command:
-            command = name.split("/")[0]
-            parts += ["## " + html.escape(command), ""]
-        parts += ["### " + html.escape(name), "", pre((folder / (name + ".txt")).read_text(encoding="utf-8")), ""]
+             "What each command prints on a terminal of 80 columns in the ordinary case. The links under it are its other "
+             "cases, each a text file; a name that ends with `.120` is the same screen on a terminal of 120 columns. Every "
+             "value is an example.", ""]
+    section = None
+    for (of, command), names in commands.items():
+        if of != section:
+            section = of
+            parts += ["## " + html.escape(section), ""]
+        first, *others = sorted(names, key=lambda name: ordinary(name, command))
+        parts += ["### " + html.escape(first), "", pre(screens[first]), ""]
+        links = []
+        for name in sorted(others):
+            file = out_dir / "screens" / (name + ".txt")
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(screens[name], encoding="utf-8")
+            links.append('<a href="screens/%s.txt">%s</a>' % (html.escape(name), html.escape(name.split("/")[1])))
+        if links:
+            parts += ["<p>%s</p>" % " · ".join(links), ""]
     return "\n".join(parts)
 
 
@@ -649,7 +675,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
     (ref / "schemas.md").write_text(reference_schemas(binary, ref), encoding="utf-8")
     (ref / "changes.md").write_text(reference_changes(binary, before, work), encoding="utf-8")
     (ref / "dictionary.md").write_text(reference_dictionary(binary, root), encoding="utf-8")
-    (ref / "screens.md").write_text(reference_screens(root), encoding="utf-8")
+    (ref / "screens.md").write_text(reference_screens(root, ref), encoding="utf-8")
     (src / "alerts.md").write_text(reference_alerts(binary), encoding="utf-8")
     assets(src / "assets", root)
     theme(guide, work / "theme", "../../", "documents for " + label, commit,

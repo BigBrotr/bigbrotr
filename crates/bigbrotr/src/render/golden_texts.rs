@@ -1370,7 +1370,7 @@ fn relay_asked_line() {
         .into();
     let said = text(&shown);
     assert!(
-        said.contains("asked       today: 1 connection · 1 request · 0.0 MB of history"),
+        said.contains("asked       today: 1 connection · 1 request · 0 B of history"),
         "{said}"
     );
     assert!(said.contains("4 refusals (429 × 2, a"), "{said}");

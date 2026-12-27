@@ -25,7 +25,9 @@ use bigbrotr_core::pace::Pace;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 
+use crate::applied::STALE_MS;
 use crate::census_reads::{Word, get};
+use crate::coverage::unix_ms;
 use crate::lookup::Relays;
 use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::candidate;
@@ -243,9 +245,11 @@ impl Coordination {
                 let roles = role_status::list(&c).await?;
                 Ok(Askers {
                     collect: governor.is_some_and(|row| row.collect_runs(at)),
-                    census: roles
-                        .iter()
-                        .any(|r| r.role == Role::Census && r.state != State::Stopped),
+                    // a role that was killed leaves its last state
+                    census: roles.iter().any(|r| {
+                        let age_ms = unix_ms(at).saturating_sub(unix_ms(r.at));
+                        r.role == Role::Census && r.state != State::Stopped && age_ms <= STALE_MS
+                    }),
                 })
             };
             let askers = read.await;
@@ -325,6 +329,23 @@ impl Coordination {
             .await?;
         let row = rows.into_iter().find(|r| r.host.is_some());
         Ok(row.and_then(|r| canonical(&r.url).ok()))
+    }
+
+    /// The URLs of at most `most` relays whose host has `word`, the `active` ones first and of them the shortest, for a
+    /// person who wrote a part of a host. None of them has a secret path.
+    pub async fn relays_named(&self, word: &str, most: i64) -> Result<Vec<String>, Error> {
+        let sql = "SELECT url FROM relay WHERE host IS NOT NULL AND state <> 'alias' AND NOT secret_path \
+                   AND strpos(split_part(url, '/', 3), $1) > 0 \
+                   ORDER BY state <> 'active', length(url), url LIMIT $2";
+        let rows = self
+            .run(Again::Always, |c| async move {
+                let rows = c.query(sql, &[&word, &most]).await;
+                (c, rows.map_err(pg_error("read the relays with a name")))
+            })
+            .await?;
+        rows.iter()
+            .map(|row| pg::rows::get(row, 0, "read the relays with a name"))
+            .collect()
     }
 
     /// W, in Unix milliseconds: the highest `w` of the live lane, as `Store::w_ms` reads it; `None` before its first

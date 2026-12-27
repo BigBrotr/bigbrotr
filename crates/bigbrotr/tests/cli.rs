@@ -931,6 +931,31 @@ async fn exit_codes() {
     );
 }
 
+// Property (`cli::a_name_that_nobody_could_look_up`): a word in the place of a relay, with a PostgreSQL that takes the
+// connection and says nothing, and with none at its port, exits 2, says that nobody could look, and never that no relay has
+// the name; a silent host is asked once, not three times of 10 s. Source of truth: docs/spec/cli.md#grammar, and the
+// connections that this host got.
+#[test]
+fn a_name_that_nobody_could_look_up() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let ports = [silent.local_addr().unwrap().port(), closed_port()];
+    for port in ports {
+        let pg = format!("postgres://bigbrotr:bigbrotr@127.0.0.1:{port}/postgres");
+        let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
+        let out = bigbrotr(&["relay", "show", "damus"], &env);
+        let said = String::from_utf8(out.stderr).unwrap();
+        assert_eq!(out.status.code(), Some(2), "{said}");
+        assert!(
+            said.contains("nobody could look") && !said.contains("no relay has the name"),
+            "{said}"
+        );
+        assert!(said.contains("bigbrotr relay list --scope known"), "{said}");
+        assert!(!said.contains("bigbrotr:bigbrotr"), "{said}");
+    }
+    silent.set_nonblocking(true).unwrap();
+    assert_eq!(silent.incoming().map_while(Result::ok).count(), 1);
+}
+
 /// One run of a command with no engine URL and no file of `-c`: it read its arguments, so it prints one JSON
 /// document, never a usage error of its arguments (exit 2 with no document): its result (exit 0, or 3 for a refused
 /// URL), a problem of what its environment lacks (`engine-url` or `config`, exit 2), or `unbuilt` (exit 2) for work

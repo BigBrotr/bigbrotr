@@ -379,10 +379,12 @@ async fn unblock_says_who_asks() {
     assert_eq!(unblocked(18, "active").await, "collect");
     // collect reads no dormant relay
     assert_eq!(unblocked(18, "dormant").await, "not_running");
-    db.postgres()
-        .batch_execute("INSERT INTO role_status VALUES ('census', now(), 'running', now(), '{}')")
-        .await
-        .unwrap();
+    // a census that was killed leaves its row
+    let killed = "INSERT INTO role_status VALUES ('census', now() - interval '1 hour', 'running', now(), '{}')";
+    db.postgres().batch_execute(killed).await.unwrap();
+    assert_eq!(unblocked(18, "dormant").await, "not_running");
+    let runs = "UPDATE role_status SET at = now() WHERE role = 'census'";
+    db.postgres().batch_execute(runs).await.unwrap();
     assert_eq!(unblocked(18, "dormant").await, "census");
     assert_eq!(unblocked(20, "active").await, "collect");
     collect(&db, false).await;

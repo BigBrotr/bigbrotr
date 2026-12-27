@@ -77,7 +77,7 @@ async fn answers_beside_a_wrong_file() {
         let text = text(&f, &["status"]);
         let line = "\nconfig\tbigbrotr.toml has an error, and the roles run on without the edit: ";
         assert_eq!(text.matches(line).count(), 1, "{text}");
-        assert!(text.contains("\nfix\tbigbrotr config check\n"), "{text}");
+        assert!(text.contains("\nmore\tbigbrotr config check\n"), "{text}");
         assert!(!text.contains('\u{1b}'), "{text:?}");
     }
 

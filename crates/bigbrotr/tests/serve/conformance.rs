@@ -141,6 +141,9 @@ pub(super) async fn world(db: &TempDb) -> [String; 2] {
             seconds(now - 9 * DAY),
             seconds(now)
         ),
+        format!(
+            "author_volume_month SELECT addMonths(toStartOfMonth(toDate({day})), -1), 'kind', 1, '', 0, 1, 40, 1, [40], {day}"
+        ),
         format!("arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
         format!(
             "id_checks VALUES (1, 202611, 'announced', {day}, 18, 2, 1), \
@@ -399,8 +402,8 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         stats("stats.delay", "delay"),
         of(
             "stats.deletion_compliance",
-            &format!("stats deletion-compliance --relay wss://{HOST}"),
-            format!("/v1/stats/deletion-compliance?relay=wss://{HOST}"),
+            &format!("stats deletion-compliance --month 2026-11 --relay wss://{HOST}"),
+            format!("/v1/stats/deletion-compliance?month=2026-11&relay=wss://{HOST}"),
             "/items/0/still_served",
             1.into(),
         ),
@@ -414,8 +417,8 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         ),
         of(
             "stats.no_holder_left",
-            "stats no-holder-left",
-            "/v1/stats/no-holder-left".to_owned(),
+            "stats no-holder-left --month 2026-11",
+            "/v1/stats/no-holder-left?month=2026-11".to_owned(),
             "/items/0/none_left",
             2.into(),
         ),
@@ -449,16 +452,16 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         // an author with 85 % missing stands out only under a lower share than that of the start
         of(
             "stats.selective_absence",
-            "stats selective-absence --author-share 0.8",
-            "/v1/stats/selective-absence?author_share=0.8".to_owned(),
+            "stats selective-absence --month 2026-11 --author-share 0.8",
+            "/v1/stats/selective-absence?month=2026-11&author_share=0.8".to_owned(),
             "/authors/0/expected",
             20.into(),
         ),
         // one answer too few
         of(
             "stats.spot_checks",
-            "stats spot-checks --min-answers 21 --sort relay",
-            "/v1/stats/spot-checks?min_answers=21&sort=relay".to_owned(),
+            "stats spot-checks --month 2026-11 --min-answers 21 --sort relay",
+            "/v1/stats/spot-checks?month=2026-11&min_answers=21&sort=relay".to_owned(),
             "/items/0/announced/not_served_share",
             Value::Null,
         ),

@@ -284,10 +284,7 @@ async fn first_day_so_far() {
     let many = "INSERT INTO sightings SELECT 1700000000 + number % 50, toFixedString(toString(number), 32), 1, 'live', 0, \
                 now64(3), 1, 1 FROM numbers(2000000)";
     ch(many).await;
-    surfaces.all_have(
-        &none("not_yet"),
-        "sightings not yet: after the next closed day",
-    );
+    surfaces.all_have(&none("not_yet"), "sightings not yet: after the next count");
 
     let day = u64::try_from(now / DAY).unwrap();
     ch(&format!(
@@ -351,7 +348,10 @@ async fn events_are_one_count() {
 
     let status = surfaces.document(&["status"]);
     let text = surfaces.run(&["status"]).1;
-    assert!(text.contains("stored\t42 events on 1 relay\t"), "{text}");
+    assert!(
+        text.contains("stored\t42 events\t3 from 1 relay\t"),
+        "{text}"
+    );
     for filter in ["{}", r#"{"limit": 1}"#] {
         let doc = surfaces.document(&["query", "--count", filter]);
         assert_eq!(doc["count"], 42, "{filter}: {doc}");

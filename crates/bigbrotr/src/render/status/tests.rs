@@ -2,7 +2,7 @@
 //! the texts do that no single screen shows.
 #![allow(clippy::unwrap_used)]
 
-use bigbrotr_census::status::{CensusStatusDoc, NoRelay, RoundStatus};
+use bigbrotr_census::status::{CensusStatusDoc, NoRelay, Publish, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NextJob,
     Pending, RefetchEnded, RefetchOpen, Refetches, RoleState, Sightings, StatusDoc,
@@ -709,6 +709,32 @@ fn no_backup() -> BackupDoc {
     doc
 }
 
+/// Publication is on, and one of its relays takes next to nothing.
+fn census_refused() -> CensusStatusDoc {
+    let mut doc = census_doc();
+    let of = |relay: &str, taken, refused, untried| PublishRelay {
+        relay: relay.to_owned(),
+        taken,
+        refused,
+        untried,
+        answer: (refused > 0).then(|| "blocked: only members can write here".to_owned()),
+        next_try_ms: (refused > 0).then_some(doc.as_of_ms + 12 * 60_000),
+    };
+    let relays = vec![
+        of("wss://relay.example.org", 1, 40, 0),
+        of("wss://nos.example.net", 38, 0, 3),
+    ];
+    doc.publish = Publish {
+        on: true,
+        events: Some(41),
+        acknowledged: Some(39),
+        waiting: Some(43),
+        not_announced: Some(0),
+        relays,
+    };
+    doc
+}
+
 /// The first hour of the census, and a census that its operator stopped, which is no fault of the installation.
 fn census_now(running: bool) -> CensusStatusDoc {
     let mut doc = census_doc();
@@ -882,6 +908,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/census", "", census_doc()),
         ("status/census-first", "", census_now(true)),
         ("status/census-stopped", "", census_now(false)),
+        ("status/census-refused", "", census_refused()),
         ("status/census-largest", "", largest_census()),
         ("status/census-detail", " -v", publishing_census()),
         ("status/census-detail-largest", " -v", largest_census()),
@@ -904,6 +931,17 @@ fn publishing_census() -> CensusStatusDoc {
     p.on = true;
     (p.events, p.acknowledged, p.waiting) = (Some(2_115), Some(4_230), Some(12));
     p.not_announced = Some(68);
+    let took = |relay: &str| PublishRelay {
+        relay: relay.to_owned(),
+        taken: 2_115,
+        refused: 0,
+        untried: 6,
+        answer: None,
+        next_try_ms: None,
+    };
+    p.relays = ["wss://relay.damus.io", "wss://relay.primal.net"]
+        .map(took)
+        .to_vec();
     let url = |reason: &str, urls| NoRelay {
         reason: reason.to_owned(),
         urls,
@@ -917,32 +955,30 @@ fn publishing_census() -> CensusStatusDoc {
     doc
 }
 
-// status::census_not_announced. Property: the line of publication says how many relays get no event, and is silent when
-// each of them gets one, as when publication is off. Source of truth: docs/spec/nip66.md#cadence.
+// status::census_not_announced. Property: the screen says how many relays get no event, with `-v` beside the counts of
+// the publication, and is silent when each of them gets one, as when publication is off. Source of truth:
+// docs/spec/nip66.md#cadence.
 #[test]
 fn census_not_announced() {
-    let line = |doc: &CensusStatusDoc| {
-        let text = census::status(doc, &TTY);
-        let at = text.find("\npublish ").unwrap();
-        text[at + 1..]
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
+    let text = |doc: &CensusStatusDoc, detail: bool| {
+        let text = census::status(doc, &Style { detail, ..TTY });
+        let words: Vec<&str> = text.split_whitespace().collect();
+        words.join(" ")
     };
+    let why = "68 active relays not announced: not checked every 2 h, no live socket";
     let mut doc = publishing_census();
-    assert_eq!(
-        line(&doc),
-        "publish on · 2,115 events kept · 4,230 of their sends acknowledged 12 waiting 68 active relays not \
-         announced: not checked every 2 h, no live socket"
-    );
+    let counts = "publish on · 2,115 events kept · 4,230 of their sends acknowledged 12 waiting";
+    assert!(text(&doc, true).contains(&format!("{counts} {why} publish wss://")));
+    assert!(text(&doc, false).contains(&format!("publish {why} publish wss://")));
     doc.publish.not_announced = Some(1);
-    assert!(line(&doc).contains(" 1 active relay not announced: "));
+    assert!(text(&doc, false).contains(" 1 active relay not announced: "));
     doc.publish.not_announced = Some(0);
-    assert!(!line(&doc).contains("announced"));
-    assert_eq!(
-        line(&census_doc()),
-        "publish off ([census.publish] enabled = false)"
-    );
+    for detail in [false, true] {
+        assert!(!text(&doc, detail).contains("announced"));
+    }
+    let off = "publish off ([census.publish] enabled = false)";
+    assert!(text(&census_doc(), true).contains(off));
+    assert!(!text(&census_doc(), false).contains("publish"));
 }
 
 // render::status_first_start. Property: for the first hour of the record, and while nothing is in it, the screen
@@ -972,32 +1008,34 @@ fn status_first_start() {
 
 // render::status_config_line. Property: the roles that do not run the files stand on one line and the stale generated
 // files on the next, over the one way; four roles fit 80 columns; stale files alone have the one line; with nothing to
-// do there is no line, and the version line says `applied`. Source of truth: the example of
+// do there is no line, and with `-v` the version line says `applied`. Source of truth: the example of
 // docs/spec/config.md#reload.
 #[test]
 fn status_config_line() {
     let doc = first_screen();
-    assert!(status(&doc, &TTY).contains("config 5e1d07c2 applied"));
+    let detail = |doc: &StatusDoc| status(doc, &detailed(TTY));
+    assert!(detail(&doc).contains(" · config 5e1d07c2 applied · "));
+    assert!(!status(&doc, &TTY).contains("5e1d07c2"));
     assert!(!status(&doc, &TTY).contains("\nconfig "));
     let spec = include_str!("../../../../../docs/spec/config.md");
-    let (_, example) = spec.split_once(" · config 7a1d0e4b · ").unwrap();
-    let (version, example) = example.split_once('\n').unwrap();
+    let (_, example) = spec.split_once("```\nconfig    not applied: ").unwrap();
     let (example, _) = example.split_once("```").unwrap();
 
     let doc = not_applied();
     let text = status(&doc, &TTY);
-    assert!(text.contains(example), "{text}");
-    assert!(text.lines().all(|l| width(l) <= WIDTH), "{text}");
     assert!(
-        text.contains(&format!(" · config 7a1d0e4b · {version}\n")),
+        text.contains(&format!("\nconfig    not applied: {example}")),
         "{text}"
     );
+    assert!(text.lines().all(|l| width(l) <= WIDTH), "{text}");
+    let text = detail(&doc);
+    assert!(text.contains(" · config 7a1d0e4b · "), "{text}");
 
     let mut stale = first_screen();
     stale.generated_current = Some(false);
     stale.config_fix.clone_from(&doc.config_fix);
-    let text = status(&stale, &TTY);
-    assert!(text.contains("config 5e1d07c2 applied"), "{text}");
+    let text = detail(&stale);
+    assert!(text.contains(" · config 5e1d07c2 applied · "), "{text}");
     assert!(
         text.contains("\nconfig    generated files stale !\n          fix: "),
         "{text}"
@@ -1311,7 +1349,7 @@ fn largest_backup() -> BackupDoc {
 
 // render::long_groups_are_cut. Property: on a terminal a group of `status relays` shows its first 10 relays, the count of
 // all and that of the rest, with the command that gives each one; a pipe has one record for each; exactly 10 have no
-// rest, and an empty group says `none`. Source of truth: docs/spec/cli.md#status (the table "Parts").
+// rest, and an empty group has no line, but `none` with `-v`. Source of truth: docs/spec/cli.md#status (the table "Parts").
 #[test]
 fn long_groups_are_cut() {
     let mut doc = out_of_live();
@@ -1320,9 +1358,11 @@ fn long_groups_are_cut() {
     for (n, more) in [(10, false), (1_011, true)] {
         doc.backoff = vec![one.clone(); n];
         let tty = relays_part(&doc, &TTY);
+        assert!(!tty.contains("none"), "{tty}");
+        let detail = relays_part(&doc, &detailed(TTY));
         assert!(
-            tty.contains("\ndaily     none\nwaiting   none\nspent     none\nbackoff   1"),
-            "{tty}"
+            detail.contains("\ndaily     none\nwaiting   none\nspent     none\nbackoff   1"),
+            "{detail}"
         );
         assert_eq!(tty.matches(&one.url).count(), 10);
         let rest = "\n  1,001 more: bigbrotr status relays --json\n";
@@ -1921,8 +1961,8 @@ fn a_record_of_one_relay() {
     }
 }
 
-// Property: what a person can do about each input that holds history is a command, but for the traffic, which is a
-// decision, and for the ids to fetch, which do not hold the speed; no input that was not read is marked ok. Source of
+// Property: what a person can do about each input that holds history is a larger value in the file and the one way to
+// apply it, but for the disk, whose ways stand on its own screen, and the ids to fetch, which do not hold the speed; no input that was not read is marked ok. Source of
 // truth: docs/spec/flow.md#governor (the inputs).
 #[test]
 fn each_hold_has_its_fix() {
@@ -1934,32 +1974,40 @@ fn each_hold_has_its_fix() {
         cap_bytes: 2_000_000_000_000,
         next_quota_ms: Some(NOW + 86_400_000),
     });
-    for (input, fix) in [
-        (Input::Parts, Some("bigbrotr config check")),
-        (Input::Merges, Some("bigbrotr config check")),
-        (Input::Delayed, Some("bigbrotr config check")),
-        (Input::Chain, Some("bigbrotr config check")),
+    let memory = "a higher memory under [resources] in bigbrotr.toml";
+    for (input, edit) in [
+        (Input::Parts, Some(memory)),
+        (Input::Merges, Some(memory)),
+        (Input::Delayed, Some(memory)),
+        (Input::Chain, Some(memory)),
         (Input::Wanted, None),
-        (Input::Disk, Some("bigbrotr status disk")),
-        (Input::Cold, Some("bigbrotr config check")),
-        (Input::Memory, Some("bigbrotr config check")),
-        (Input::Transfer, Some(APPLY)),
+        (Input::Disk, None),
+        (Input::Cold, Some(memory)),
+        (Input::Memory, Some(memory)),
+        (
+            Input::Transfer,
+            Some("A higher transfer_per_month in bigbrotr.toml"),
+        ),
     ] {
         doc.held_by = vec![input];
-        let text = history(&doc, &PIPE);
-        let fix: Vec<String> = fix.iter().map(|fix| format!("fix\t{fix}")).collect();
+        let text = history(&doc, &detailed(PIPE));
+        let answer = text.lines().next().unwrap();
+        assert!(edit.is_none_or(|edit| answer.contains(edit)), "{answer}");
+        let fix: Vec<String> = edit.iter().map(|_| format!("fix\t{APPLY}")).collect();
         assert_eq!(lines_of(&text, "fix\t"), fix, "{input:?}: {text}");
+        let look = lines_of(&text, "more\tbigbrotr status disk");
+        assert_eq!(look.len(), usize::from(input == Input::Disk), "{text}");
         let marked = text.lines().filter(|l| l.ends_with("\twarning:")).count();
         assert_eq!(marked, 1, "{input:?}: {text}");
     }
-    let transfer = history(&doc, &TTY);
+    let transfer = history(&doc, &detailed(TTY));
     assert!(
         transfer.contains("  traffic     80 GB today (history waits at 80 GB) !\n"),
         "{transfer}"
     );
     doc.held_by.clear();
     (doc.parts_max, doc.merge_pool_share, doc.cold_bytes) = (None, None, None);
-    let text = history(&doc, &PIPE);
+    let text = history(&doc, &detailed(PIPE));
     for input in ["parts", "merges", "old months"] {
         let row = lines_of(&text, &format!("{input}\t"));
         assert!(
@@ -1970,7 +2018,8 @@ fn each_hold_has_its_fix() {
 }
 
 // Property: `status collect` says what limits collect in the words of a person: for each stage that the rule can name, a
-// sentence while live keeps up, with nothing to do, and another one with a command while a new event waits over 5 s.
+// sentence while live keeps up, with nothing to do, and another one while a new event waits over 5 s: what to change with
+// the way to apply it where a person can change it, else that it catches up by itself.
 // Source of truth: the stages of docs/spec/flow.md#status, and the target of the live lag of docs/spec/flow.md#alerts.
 #[test]
 fn collect_says_what_limits_it() {
@@ -1990,13 +2039,17 @@ fn collect_says_what_limits_it() {
         "none",
     ] {
         doc.collect.as_mut().unwrap().bottleneck = stage.to_owned();
+        let behind = match stage {
+            "sockets" | "hosts" | "none" => ": it catches up by itself. Nothing to do.\ncollect\t",
+            _ => " in bigbrotr.toml, once the file is applied.\nfix\tbigbrotr config env && ",
+        };
         for (lag, starts, does) in [
             (
                 5.0,
                 "answer\tCollect keeps up: ",
                 " Nothing to do.\ncollect\t",
             ),
-            (5.1, "answer\tCollect is behind: ", ".\nfix\tbigbrotr "),
+            (5.1, "answer\tCollect is behind: ", behind),
         ] {
             doc.lag.live_p95_s = Some(lag);
             let text = collect(&doc, &PIPE);

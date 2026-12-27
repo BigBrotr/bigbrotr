@@ -17,10 +17,10 @@ pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    MemoryUse, MissingWord, RankSurface, RoleState, SearchSurface, SetupGap, Sightings, StatusDoc,
-    Verdict, VerdictState,
+    MemoryUse, MissingWord, RankSurface, RoleState, SearchSurface, SetupGap, SetupId, Sightings,
+    StatusDoc, Verdict, VerdictState,
 };
-use bigbrotr_core::service::Service;
+use bigbrotr_core::service::{Service, only_reads};
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_query::status::ScreenLine;
 use bigbrotr_store::applied::left;
@@ -76,8 +76,11 @@ fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
             .seen
             .is_none_or(|n| doc.as_of_ms.saturating_sub(n.since_ms) < FIRST_MS);
     verdict(&mut s, doc, first);
-    setup(&mut s, doc);
-    version(&mut s, doc);
+    let collect = doc.roles.collect.as_ref();
+    if collect.is_some_and(|c| c.state == RoleState::Paused && c.held_by.as_deref() != Some(PRUNE))
+    {
+        s.line(NOTHING_LOST);
+    }
     config(&mut s, style, doc);
     let wrong = doc.wrong_values.as_deref().unwrap_or_default();
     if !wrong.is_empty() {
@@ -98,18 +101,15 @@ fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
     memory(&mut s, style, doc);
     alerts(&mut s, style, doc);
     notify(&mut s, style, doc);
+    version(&mut s, style, doc);
+    setup(&mut s, doc);
     if first {
         for (i, command) in TRY.iter().enumerate() {
             let label = if i == 0 || !style.tty { "try" } else { "" };
             s.row(label, &[vec![(*command).to_owned()]]);
         }
     } else {
-        s.row("more", &[vec![MORE.to_owned()]]);
-    }
-    let collect = doc.roles.collect.as_ref();
-    if collect.is_some_and(|c| c.state == RoleState::Paused && c.held_by.as_deref() != Some(PRUNE))
-    {
-        s.line(NOTHING_LOST);
+        s.more(MORE);
     }
     s
 }
@@ -143,10 +143,9 @@ pub(crate) fn answer(
     sentence: &str,
     next: Next,
 ) {
-    let mut fixes: Vec<String> = Vec::new();
     let ok = verdict.is_some_and(|v| v.state == VerdictState::Ok);
     if let Some(verdict) = verdict.filter(|_| !ok) {
-        fixes = inert_all(&verdict.fix);
+        let mut fixes = inert_all(&verdict.fix);
         fixes.retain(|fix| fix != own);
         s.row("verdict", &[state_and_reason(verdict)]);
         s.fix(LABEL, &fixes);
@@ -155,7 +154,7 @@ pub(crate) fn answer(
         Next::Nothing if ok => {
             return s.answer::<&str>(&format!("{sentence} Nothing to do."), &[]);
         }
-        Next::Run(run) => run.into_iter().filter(|c| !fixes.contains(c)).collect(),
+        Next::Run(run) => run,
         Next::Nothing | Next::Said => Vec::new(),
     };
     s.answer(sentence, &run);
@@ -191,6 +190,11 @@ fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
             _ => "nothing to do".to_owned(),
         });
     }
+    // the alert that gives the verdict has no other line
+    let alert = doc.alerts.iter().chain(&doc.warnings).flatten();
+    let mut alert = alert.filter(|a| Some(&a.name) == v.reason.as_ref());
+    let alert = alert.next_back();
+    facts.extend(alert.map(|a| format!("since {}", instant(a.since_ms, doc.as_of_ms))));
     s.row("verdict", &[facts]);
     s.fix(LABEL, &inert_all(&v.fix));
 }
@@ -216,9 +220,9 @@ pub(super) fn setup_facts(gaps: &[SetupGap], version: &str) -> Vec<String> {
     facts
 }
 
-/// `bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC`; `up` is of the oldest role that
-/// runs.
-fn version(s: &mut Screen<'_>, doc: &StatusDoc) {
+/// `bigbrotr 0.5.0 · up 6 d 3 h · 2027-05-18 07:40 UTC`, with `-v` the hash of the file too; `up` is of the oldest role
+/// that runs.
+fn version(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let r = &doc.roles;
     let started = [
         r.collect.as_ref().map(|c| (c.state, c.since_ms)),
@@ -233,7 +237,8 @@ fn version(s: &mut Screen<'_>, doc: &StatusDoc) {
     .min();
     let mut facts = Vec::new();
     facts.extend(started.map(|since| format!("up {}", age_between(since, doc.as_of_ms))));
-    facts.extend(doc.config_hash.as_deref().map(|hash| {
+    let hash = doc.config_hash.as_deref().filter(|_| style.detail);
+    facts.extend(hash.map(|hash| {
         let applied = if doc.config_applied == Some(true) {
             " applied"
         } else {
@@ -361,9 +366,13 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let r = &doc.roles;
     // A role that waits for `migrate` waits again after a start, and one that starts needs none.
     let waits = doc.verdict.fix.iter().any(|f| *f == Service::Migrate.log());
-    let starts = !waits && doc.verdict.state != VerdictState::Starting;
+    let mends = !waits && doc.verdict.state != VerdictState::Starting;
+    // The verdict starts all the roles that are down with one command.
+    let given = doc.verdict.fix.iter().filter(|f| !only_reads(f));
+    let given: Vec<&str> = given.flat_map(|f| f.split_whitespace()).collect();
+    let starts = |role: Service| mends && !given.contains(&role.name());
     match &r.collect {
-        None if doc.collects => no_state(s, Service::Collect, starts),
+        None if doc.collects => no_state(s, Service::Collect, starts(Service::Collect)),
         None => {}
         Some(c) => {
             let mut facts = collect_facts(style, doc, c);
@@ -374,20 +383,20 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
             role(
                 s,
                 Service::Collect,
-                (c.state, starts),
+                (c.state, starts(Service::Collect)),
                 c.heartbeat_age_s,
                 &facts,
             );
         }
     }
     match &r.census {
-        None => no_state(s, Service::Census, starts),
+        None => no_state(s, Service::Census, starts(Service::Census)),
         Some(c) => {
             let facts = census_facts(style, doc, c);
             role(
                 s,
                 Service::Census,
-                (c.state, starts),
+                (c.state, starts(Service::Census)),
                 c.heartbeat_age_s,
                 &facts,
             );
@@ -401,19 +410,19 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         role(
             s,
             Service::Serve,
-            (v.state, starts),
+            (v.state, starts(Service::Serve)),
             v.heartbeat_age_s,
             &facts,
         );
     }
     match &r.maintain {
-        None => no_state(s, Service::Maintain, starts),
+        None => no_state(s, Service::Maintain, starts(Service::Maintain)),
         Some(m) => {
             let facts = maintain_facts(doc, m);
             role(
                 s,
                 Service::Maintain,
-                (m.state, starts),
+                (m.state, starts(Service::Maintain)),
                 m.heartbeat_age_s,
                 &facts,
             );
@@ -853,8 +862,13 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
         return;
     };
     let mut facts: Vec<String> = events.into_iter().collect();
-    if let (Some(of), Some(n)) = (facts.first_mut(), n.relays) {
-        of.push_str(&format!(" on {}", relays(style, n.into())));
+    let on = n.relays.map(|of| relays(style, of.into()));
+    if doc.imported.is_some() {
+        // the first number is what the archive holds, with what was imported
+        let from = on.unwrap_or_else(|| "relays".to_owned());
+        facts.push(format!("{} from {from}", short(n.events)));
+    } else if let (Some(of), Some(on)) = (facts.first_mut(), on) {
+        of.push_str(&format!(" on {on}"));
     }
     facts.extend(match first {
         true => vec![format!("since {} UTC", minute(n.since_ms))],
@@ -1120,18 +1134,19 @@ fn same_day(a: i64, b: i64) -> bool {
     day(a) == day(b)
 }
 
-/// Each firing alert with its fix under it, then the alerts that ended in the last 24 hours; the warnings likewise.
+/// Each firing alert that the verdict does not name, with its fix under it, then the alerts that ended in the last 24
+/// hours; the warnings likewise. `-v` names each.
 fn alerts(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let is_named = |a: &Alert| !style.detail && doc.verdict.reason.as_ref() == Some(&a.name);
     let list = |s: &mut Screen<'_>, name: &str, items: &[Alert]| {
-        for (i, a) in items.iter().enumerate() {
+        for (i, a) in items.iter().filter(|a| !is_named(a)).enumerate() {
             let label = if i == 0 || !style.tty { name } else { "" };
             let mut facts = vec![
                 inert_line(&a.name),
                 word(&a.severity),
                 format!("since {}", instant(a.since_ms, doc.as_of_ms)),
             ];
-            // The verdict has the value of the first one.
-            if doc.verdict.reason.as_ref() != Some(&a.name) && !a.value.is_empty() {
+            if !a.value.is_empty() {
                 facts.push(inert_line(&a.value));
             }
             s.row(label, &[facts]);
@@ -1157,30 +1172,24 @@ fn alerts(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
                     )
                 })
                 .collect();
-            (ended.is_empty(), items)
+            items
         });
-        let head = "ended in the last 24 h: ";
-        let facts = match (firing.is_empty(), ended) {
-            (true, None) => vec!["none".to_owned()],
-            (true, Some((true, _))) => vec!["none".to_owned(), format!("{head}none")],
-            (false, None | Some((true, _))) => Vec::new(),
-            (none, Some((false, mut items))) => {
-                if let Some(first) = items.first_mut() {
-                    first.insert_str(0, head);
-                }
-                if none {
-                    items.insert(0, "none".to_owned());
-                }
-                items
-            }
+        // the first line of the alerts has their label
+        let others = firing.iter().filter(|a| !is_named(a)).count();
+        let label = if others == 0 || !style.tty {
+            "alerts"
+        } else {
+            ""
         };
-        if !facts.is_empty() {
-            let label = if firing.is_empty() || !style.tty {
-                "alerts"
-            } else {
-                ""
-            };
-            s.row(label, &[facts]);
+        match ended {
+            Some(mut items) if !items.is_empty() => {
+                if let Some(first) = items.first_mut() {
+                    first.insert_str(0, "ended in the last 24 h: ");
+                }
+                s.row(label, &[items]);
+            }
+            _ if firing.is_empty() => s.some_row("alerts", &[vec!["none".to_owned()]]),
+            _ => {}
         }
     }
     list(s, "warnings", doc.warnings.as_deref().unwrap_or_default());
@@ -1211,7 +1220,7 @@ fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         }
     }
     let beats = running(&doc.heartbeat);
-    facts.push(match &beats {
+    facts.extend(match &beats {
         Some(_)
             if matches!(
                 doc.verdict.state,
@@ -1224,9 +1233,18 @@ fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
                 .flatten()
                 .find(|a| Some(&a.name) == doc.verdict.reason.as_ref())
                 .map(|a| format!(" at {}", instant(a.since_ms, doc.as_of_ms)));
-            format!("heartbeat stopped{}", since.unwrap_or_default())
+            Some(format!("heartbeat stopped{}", since.unwrap_or_default()))
         }
-        _ => format!("heartbeat {}", on(&doc.heartbeat)),
+        // `setup` says that it is off
+        None if doc
+            .setup
+            .iter()
+            .flatten()
+            .any(|gap| gap.id == SetupId::Heartbeat) =>
+        {
+            None
+        }
+        _ => Some(format!("heartbeat {}", on(&doc.heartbeat))),
     });
     failed.extend(
         beats

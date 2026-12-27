@@ -554,9 +554,10 @@ async fn relay_list_before_the_first_closed_day() {
     assert!(!labels.contains(&"events seen, 30 d"), "{labels:?}");
     assert!(!labels.contains(&"on no other relay"), "{labels:?}");
     let says = words(within(&found, "list"));
-    let once = "With no value here: events seen, 30 d; on no other relay. not yet: after the next closed day";
+    let once =
+        "With no value here: events seen, 30 d; on no other relay. not yet: after the next count";
     assert_eq!(
-        says.matches("not yet: after the next closed day").count(),
+        says.matches("not yet: after the next count").count(),
         1,
         "{says}"
     );
