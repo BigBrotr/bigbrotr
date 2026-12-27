@@ -533,6 +533,28 @@ pub(super) fn delay(ms: i64) -> Vec<(String, &'static str)> {
     parts
 }
 
+/// An address as the text of its own link: whole while a reader can take it in, else its start.
+pub(super) fn address(address: &str) -> String {
+    const WHOLE: usize = 600;
+    const START: usize = 120;
+    if address.len() <= WHOLE {
+        return address.to_owned();
+    }
+    let start: String = address.chars().take(START).collect();
+    format!("{start}…")
+}
+
+/// How long a time is, in the largest unit that it has two of: `11 seconds`, `90 minutes`, `40 days`.
+pub(super) fn lasted(seconds: u64) -> String {
+    let (unit, one) = match seconds {
+        0..120 => (1, "second"),
+        120..7_200 => (60, "minute"),
+        7_200..172_800 => (3_600, "hour"),
+        _ => (86_400, "day"),
+    };
+    counted(seconds.saturating_add(unit / 2) / unit, one)
+}
+
 /// Text of the command line with its numbers in the mono face: `41 of 50 relays live`. A digit inside a word
 /// (`s3`, `NIP-77`) is no number.
 pub fn said(text: &str) -> Html {
@@ -675,6 +697,24 @@ pub fn short_id(hex: &str) -> Html {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: a time has the largest unit that it has two of, rounded, and one of a unit has no "s". Source of truth: the
+    // seconds of a minute, an hour and a day.
+    #[test]
+    fn a_time_in_words() {
+        for (seconds, words) in [
+            (1, "1 second"),
+            (119, "119 seconds"),
+            (120, "2 minutes"),
+            (7_199, "120 minutes"),
+            (7_200, "2 hours"),
+            (172_799, "48 hours"),
+            (172_800, "2 days"),
+            (173_231_999, "2,005 days"),
+        ] {
+            assert_eq!(lasted(seconds), words);
+        }
+    }
 
     // Property: the value of a field has no hidden character as it is, and a browser reads the same text back. Source of
     // truth: the numeric character references of HTML and docs/spec/security.md#output.

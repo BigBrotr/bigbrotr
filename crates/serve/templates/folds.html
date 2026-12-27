@@ -11,8 +11,8 @@
 {%- if page.is_cited() %}
 <details id="cite"><summary><h2>Cite, download, query</h2></summary>
 {%- if let Some(cited) = page.cited %}<p class="cite-s"><code>{{ cited.line }}</code></p>
-{%- if let Some(link) = cited.link %}
-  <p class="twin">these numbers at any later time: <a href="{{ link }}"><code>{{ link }}</code></a></p>
+{%- if let Some((link, words)) = cited.later() %}
+  <p class="twin">these numbers at any later time: <a href="{{ link }}"><code>{{ words }}</code></a></p>
 {%- else %}
   <p class="say">This table keeps only its last state. A link shows the numbers of the day it is opened.</p>
 {%- endif %}

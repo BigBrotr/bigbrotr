@@ -1,18 +1,4 @@
 <div class="grid">
-<div class="stack c-5">
-<section class="block" id="sheet" aria-labelledby="h-sheet">
-  <div class="head"><h2 id="h-sheet">Fact sheet</h2></div>
-  <dl class="facts sheet">{% for group in groups %}<dt>{{ group.name }}</dt><dd class="w"><ul>{% for (name, value) in group.rows %}<li>{{ name }}: {{ value }}</li>{% endfor %}{% if group.name == "Reach" %}{% if let Some(vantage) = vantage %}<li>Measured from {{ fmt::said(vantage) }} (<a href="/about">About</a>)</li>{% endif %}{% endif %}</ul></dd>{% endfor %}</dl>
-</section>
-{%- if let Some(o) = no_other %}
-<section class="block" id="alone" aria-labelledby="h-alone">
-  <div class="head"><h2 id="h-alone">On no other relay, <span class="d">{{ o.month }}</span></h2></div>
-  <p class="ans"><b class="ans-n">{{ o.share }}</b> <span class="ans-w">of its events of the month, {{ o.events }}, were seen on no other relay here</span></p>
-  <p class="say">{% if let Some(among) = o.among %}Among {{ fmt::number(among) }} {% if *among == 1 %}relay{% else %}relays{% endif %} that covered <span class="d">{{ o.month }}</span>{% if o.is_low %}: low coverage, so the share is too high{% endif %}. {% endif %}The author declares this relay as a write relay for {{ o.declared[0] }}, does not for {{ o.declared[1] }}; for {{ o.declared[2] }} no stored relay list tells. An event on a relay that is not collected counts here.{% if o.is_old %} Other relays may have held these events before their retention.{% endif %}</p>
-</section>
-{%- endif %}
-</div>
-<div class="stack c-7">
 <section class="block" id="health" aria-labelledby="h-health">
   <div class="head"><h2 id="h-health">Health, {{ fmt::quantity("30", "days") }}</h2><span class="aside">to <span class="d nowrap">{{ health_to }}</span></span></div>
   {{ health }}
@@ -25,7 +11,19 @@
   {%- endif %}
 </section>
 </div>
-</div>
+<div class="grid">
+<section class="block c-7" id="sheet" aria-labelledby="h-sheet">
+  <div class="head"><h2 id="h-sheet">Fact sheet</h2></div>
+  <dl class="facts sheet">{% for group in groups %}<dt>{{ group.name }}</dt><dd class="w"><ul>{% for (name, value) in group.rows %}<li>{{ name }}: {{ value }}</li>{% endfor %}{% if group.name == "Reach" %}{% if let Some(vantage) = vantage %}<li>Measured from {{ fmt::said(vantage) }} (<a href="/about">About</a>)</li>{% endif %}{% endif %}</ul></dd>{% endfor %}</dl>
+</section>
+<div class="stack c-5">
+{%- if let Some(o) = no_other %}
+<section class="block" id="alone" aria-labelledby="h-alone">
+  <div class="head"><h2 id="h-alone">On no other relay, <span class="d">{{ o.month }}</span></h2></div>
+  <p class="ans"><b class="ans-n">{{ o.share }}</b> <span class="ans-w">of its events of the month, {{ o.events }}, were seen on no other relay here</span></p>
+  <p class="say">{% if let Some(among) = o.among %}Among {{ fmt::number(among) }} {% if *among == 1 %}relay{% else %}relays{% endif %} that covered <span class="d">{{ o.month }}</span>{% if o.is_low %}: low coverage, so the share is too high{% endif %}. {% endif %}The author declares this relay as a write relay for {{ o.declared[0] }}, does not for {{ o.declared[1] }}; for {{ o.declared[2] }} no stored relay list tells. An event on a relay that is not collected counts here.{% if o.is_old %} Other relays may have held these events before their retention.{% endif %}</p>
+</section>
+{%- endif %}
 <section class="block" id="operator" aria-labelledby="h-operator">
   <div class="head"><h2 id="h-operator">For the operator of this relay</h2></div>
   <ul class="oplines">
@@ -36,3 +34,5 @@
   {%- if let Some((contact, href)) = operator.contact %}<li>Contact of this installation: {% if let Some(href) = href %}<a href="{{ href }}">{{ contact }}</a>{% else %}<code>{{ contact }}</code>{% endif %}</li>{% endif -%}
   </ul>
 </section>
+</div>
+</div>

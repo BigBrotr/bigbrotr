@@ -3,13 +3,13 @@
 use bigbrotr_core::doc::{Last, MissingWord, StatusHour, StatusHoursDoc};
 
 use super::blocks::{Choice, Choices, Info};
-use super::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
+use super::chart::{self, Axis, Chart, Frame, PartOf, Plot, Series, Value};
 use super::fmt::{self, DAY_MS};
 use super::html::Html;
 
 /// A period with a row, and no live event in it to measure.
 const NO_EVENT: &str = "no live event";
-const SO_FAR: &str = "so far";
+const HOUR_MS: i64 = 3_600_000;
 /// The only period there is, before its second row: with no mark at all the chart would say nothing of it.
 const NOT_COUNTED: &str = "not counted yet";
 
@@ -72,10 +72,17 @@ fn plot(doc: &StatusHoursDoc, unit: &'static str) -> Plot<'static> {
 
 fn events(doc: &StatusHoursDoc) -> Moved {
     let periods = doc.items.len();
+    let of_period = u32::try_from(doc.step_ms / HOUR_MS).unwrap_or_default();
     let values = doc.items.iter().enumerate().filter_map(|(k, item)| {
         let is_now = k + 1 == periods;
+        let hours = item.events_hours.unwrap_or_default();
         match item.events.map(fmt::float) {
-            Some(events) if is_now => Some(Value::Part(events, SO_FAR.to_owned())),
+            Some(events) if is_now => Some(Value::so_far(events)),
+            // the installation began in it, or no row was written at its end
+            Some(events) if hours < of_period => {
+                let words = format!("{hours} of {of_period} hours counted");
+                Some(Value::Part(events, PartOf::Ended(words)))
+            }
             Some(events) => Some(Value::Whole(events)),
             None if periods == 1 => Some(Value::None(NOT_COUNTED)),
             // the count of the period of now comes with its second row
@@ -213,6 +220,7 @@ mod tests {
     fn row(events: Option<u64>) -> StatusHour {
         StatusHour {
             events,
+            events_hours: events.map(|_| 1),
             delay_p95_ms: None,
             disk_free_bytes: Some(903_400_000_000),
             tables_bytes: Some(1),
@@ -264,6 +272,31 @@ mod tests {
         let moved = movement(&doc(Last::Day, vec![small, small]), |_| String::new());
         let mb = moved.charts[3].chart.figure.as_str();
         assert!(mb.contains("> MB<") && mb.contains(">45<"), "{mb}");
+        // a day with a row at both its midnights is whole, and one that began at 15:00 is a part
+        let of = |hours| StatusHour {
+            events_hours: Some(hours),
+            ..row(Some(7))
+        };
+        let days = movement(&doc(Last::Month, vec![of(9), of(24), of(5)]), |_| {
+            String::new()
+        });
+        let days = &days.charts[0].chart;
+        assert_eq!(days.figure.as_str().matches("class=\"bar\"").count(), 1);
+        assert_eq!(
+            days.figure.as_str().matches("class=\"bar-part\"").count(),
+            2
+        );
+        let numbers = days.numbers.as_str();
+        assert!(numbers.contains("9 of 24 hours counted") && numbers.contains("so far"));
+        // in the first hour of a day the last count is of the day before
+        let days = movement(&doc(Last::Month, vec![of(24), of(9), row(None)]), |_| {
+            String::new()
+        });
+        let days = days.charts[0].chart.figure.as_str();
+        assert!(
+            days.contains(" in part") && !days.contains("so far"),
+            "{days}"
+        );
         // two weeks each from 2026-12-08 on: a tick has its month and its year
         let long = movement(&doc(Last::All, vec![row(Some(7)); 28]), |_| String::new());
         let long = long.charts[2].chart.figure.as_str();

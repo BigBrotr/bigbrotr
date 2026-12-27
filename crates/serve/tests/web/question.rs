@@ -270,6 +270,59 @@ async fn a_question_keeps_its_form() {
     );
 }
 
+// Property (`web::a_long_filter_stands_in_the_form`): the form has a filter of hundreds of kinds and the period as fields,
+// and sends the same question; one link leads out of the filter; the document of the chart is linked, and it is the filter
+// that was asked. Source of truth: the 300 kinds written here, and `docs/spec/web.md#stats-page`.
+#[tokio::test]
+async fn a_long_filter_stands_in_the_form() {
+    let db = world_with(&months()).await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let kinds: Vec<String> = (1..=300).map(|kind: u16| kind.to_string()).collect();
+    let kinds = kinds.join(",");
+    let asked_for = format!("/stats/events?period=month&kinds={kinds}");
+    let page = asked(addr, &asked_for, OPS).await;
+    let page = tags(page.text());
+    let form = page.iter().find(|tag| tag.is("filters")).unwrap();
+    assert!(form.get("open").is_some());
+    let sent: Vec<String> = page
+        .iter()
+        .filter(|tag| tag.name == "input" && tag.get("name").is_some_and(|name| name != "q"))
+        .map(|tag| {
+            let value = tag.get("value").unwrap_or_default();
+            format!("{}={}", tag.get("name").unwrap(), value.replace(", ", ","))
+        })
+        .collect();
+    assert!(sent.contains(&"period=month".to_owned()), "{sent:?}");
+    let to = asked(addr, &format!("/stats/events?{}", sent.join("&")), OPS).await;
+    assert_eq!(to.status, 303);
+    let to = asked(addr, to.header("location").unwrap(), OPS).await;
+    let numbers = |page: &[Tag]| rows(page, "nums-over-time");
+    assert_eq!(numbers(&tags(to.text())), numbers(&page));
+    let links = links(&page);
+    assert!(links.contains(&"/stats/events?period=month"), "{links:?}");
+    let of_filter: Vec<&&str> = links.iter().filter(|link| link.contains(&kinds)).collect();
+    // the document, its file and the page as it is cited
+    assert_eq!(of_filter.len(), 3, "{of_filter:?}");
+    let document = of_filter
+        .iter()
+        .find(|link| link.starts_with("/v1/"))
+        .unwrap();
+    let document = asked(addr, document, OPS).await.ok();
+    let items = document["items"].as_array().unwrap();
+    assert!(items.len() > 1, "{items:?}");
+    for item in items {
+        let events = count(&item["events"]);
+        let rows = numbers(&page);
+        assert!(rows.iter().any(|row| row[1] == events), "{item}: {rows:?}");
+    }
+    // the words of a long link are the start of its address
+    let long = |tag: &Tag| tag.get("href").is_some_and(|href| href.contains(&kinds));
+    for (k, _) in page.iter().enumerate().filter(|(_, tag)| long(tag)) {
+        let shown = words(&page[k..k + 2]);
+        assert!(shown.ends_with('…') && shown.len() < 200, "{shown}");
+    }
+}
+
 // Property (`web::a_question_with_no_number_says_why`): before the first closed day the page answers with the word of the
 // closed list and when the first number comes, and shows no zero. Source of truth: docs/spec/web.md#states, "First day",
 // and the refusal of the API.
@@ -463,7 +516,26 @@ async fn a_question_with_absurd_dates_is_one_page() {
     ])
     .await;
     let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    // each link of the page has the whole filter; its words name the first eight
+    let kinds = |kinds: std::ops::RangeInclusive<u16>| -> String {
+        let kinds: Vec<String> = kinds.map(|kind| kind.to_string()).collect();
+        format!("since=2025-12&kinds={}", kinds.join(","))
+    };
+    let many = kinds(1..=100);
+    // a filter that every link would take over the budget, up to the most that the document takes
+    let (long, longer) = (kinds(1..=300), kinds(1..=600));
+    let longest = kinds(10_000..=10_999).replace("2025-12", "2020-12");
+    let page = asked(addr, &format!("/stats/events?{many}"), OPS).await;
+    let text = words(within(&tags(page.text()), "main"));
+    assert!(
+        text.contains("kinds 1, 2, 3, 4, 5, 6, 7, 8 and 92 more"),
+        "{text}"
+    );
     for (query, most, early) in [
+        (many.as_str(), 400, ""),
+        (&long, 400, ""),
+        (&longer, 400, ""),
+        (&longest, 400, ""),
         (
             "since=1970-01&kinds=9999",
             400,
@@ -494,8 +566,9 @@ async fn a_question_with_absurd_dates_is_one_page() {
         let text = words(within(&of, "over-time"));
         assert!(text.contains(early), "{query}: {text}");
         assert_eq!(text.contains("Earlier ones"), !early.is_empty());
-        // room for what an installation of its own adds around the chart
-        assert!(bytes < 90_000, "{query}: {bytes}");
+        // room for what an installation of its own adds around the chart; the longest filter has the kinds of 7 KB eight times
+        let most = if query == longest { 97_000 } else { 90_000 };
+        assert!(bytes < most, "{query}: {bytes}");
     }
     // back to the first event, one page after the other
     let mut at = "/stats/events?since=1970-01&until=2106-02-07&kinds=9999".to_owned();
