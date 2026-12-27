@@ -45,7 +45,9 @@ pub(crate) async fn watched() -> TempDb {
     pg(&db, &ran).await;
     collecting(&db).await;
     db.census_measures(SystemTime::now()).await;
-    let words = "UPDATE relay SET health_until = now() - interval '1 hour' WHERE id = 6; \
+    // a heartbeat holds for 30 s, and a test on a busy host takes longer
+    let words = "UPDATE role_status SET at = now() + interval '1 hour' WHERE role = 'census'; \
+                 UPDATE relay SET health_until = now() - interval '1 hour' WHERE id = 6; \
                  UPDATE relay SET health = 'down' WHERE id = 7";
     pg(&db, words).await;
 
