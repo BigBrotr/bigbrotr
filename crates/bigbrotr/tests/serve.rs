@@ -27,12 +27,18 @@ mod doors;
 mod first_row;
 #[path = "serve/http.rs"]
 mod http;
+#[path = "serve/nip85.rs"]
+mod nip85;
 #[path = "serve/one_count.rs"]
 mod one_count;
 #[path = "common/record.rs"]
 mod record;
+#[path = "serve/relay.rs"]
+mod relay;
 #[path = "serve/relays.rs"]
 mod relays;
+#[path = "../../query/tests/common/mod.rs"]
+mod rows;
 #[path = "serve/token.rs"]
 mod token;
 

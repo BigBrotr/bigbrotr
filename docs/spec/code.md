@@ -669,7 +669,7 @@ Each level finds a class of errors that the level below cannot see: a unit test 
 | Integration | chain order, idempotency, invariants, migrations, user permissions, views, budgets, access modes, presence words, documents and their text | `crates/*/tests/*.rs` | real ClickHouse 26.8 and PostgreSQL 18 | full gate, CI | the merge |
 | Replay | actor behaviour with slow, huge, lying, refusing relays | `replay::Server::spawn` | real sockets on loopback | full gate, CI | the merge |
 | Real relay | a wrong idea of a relay that `net` and `replay` share | `crates/bigbrotr/tests/collect/real.rs` ([a relay that we did not write](#real-relay)) | strfry, and real ClickHouse 26.8 and PostgreSQL 18 | full gate, CI | the merge |
-| Conformance | surfaces that answer one question differently: CLI and HTTP documents (v0.6), relay and HTTP (v0.9) | `bigbrotr/tests/serve/conformance.rs`, `serve/tests/conformance.rs` | real engines | full gate, from v0.6 | the merge |
+| Conformance | surfaces that answer one question differently: CLI and HTTP documents (v0.6), relay and HTTP (v0.9) | `bigbrotr/tests/serve/conformance.rs`, `serve/tests/relay/conformance.rs` | real engines | full gate, from v0.6 | the merge |
 | Load test L | a bottleneck hidden by a queue; memory growth; reads that slow the writer; a copy that the replay server served and the record lacks | `tests/load/run` (`tools/longrun` job `loadtest`) | the Compose stack | longrun | the release |
 | Crash drill | an epoch acknowledged but not on disk; a locator or statistics row lost with it | `tests/load/crash-drill` (job `crash`) | stack that loses the page cache | longrun, 20 cycles | the release |
 | Engine tests | full-density month, many months, target disks | `gates/density/run` (jobs `density`, `multimonth`); load test rows on the target disk class | a test engine | longrun | the v1.0 tag; before it, a study result informs the layout and blocks nothing |
@@ -1014,6 +1014,8 @@ The NIP-77 client (`net::neg`) and the replay server use the same `negentropy` c
 - The image comes from `ghcr.io` when the first of these tests starts its relay (76 MB compressed), and no step of the gate pulls it before. Not from Docker Hub, which refused pulls of the hosted runners (403, 2026-12-24).
 
 Two names of one strfry, one with each class in the registry, give NIP-77 and paged history of the same events. What strfry showed: it keeps the reconciliation of its whole database ready, and for a filter with no more than `since` and `until` it uses that one and refuses no size; `maxSyncEvents` (1,000,000) holds for a filter with kinds.
+
+<a id="real-client"></a>**Clients that we did not write** read the [archive relay](api.md#archive-relay), in the module `relay` of the serve tests of `bigbrotr`: `strfry sync --dir down` takes the events by NIP-77 (`strfry_syncs_from_archive_relay`), and nak, a command-line client, sends `REQ`, `COUNT` and an `AUTH` (`nak_reads_it`). nak is the service `nak` of `compose.yaml`, which each call runs as a container of its own on the network of the host. The project has no image of nak, so the service is built from its release binary, version 0.23.0, pinned by its SHA-256. The strictest client is our own collect, as a second installation (`judged_by_collect`).
 
 Release: v0.1 server (paged REQ and live); v0.2 NIP-77 serving (with the `negentropy` crate, for set reconciliation only) and the served log; hostile modes as in the table.
 

@@ -1533,6 +1533,9 @@ CREATE TABLE own_events (                -- events this installation signs for t
   PRIMARY KEY (pubkey, addr)             -- one event per signing key and address: a newer one replaces it
 );
 
+-- The events of a key in the order of a NIP-01 answer: a floor set of 82,000 leaves in pages, each one range of it.
+CREATE INDEX own_events_newest ON own_events (pubkey, (-created_at), id);
+
 CREATE TABLE own_event_send (            -- one row per (event, listed relay)
   event       bytea REFERENCES own_events(id) ON DELETE CASCADE,
   relay_url   text NOT NULL,
