@@ -933,3 +933,83 @@ fn of_documents(
         sources,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use bigbrotr_core::doc::GoneByCause;
+
+    use super::*;
+
+    /// The rows of the tables of `html`, the text of each cell between bars.
+    fn rows(html: &Html) -> Vec<String> {
+        let html = html.to_string();
+        let body = |row: &str| row.split("</tr>").next().map(str::to_owned);
+        let rows = html.split("<tr>").skip(1).filter_map(body);
+        let text = |row: String| -> String {
+            let row = row.replace("</td>", "|").replace("&nbsp;", " ");
+            let parts = row
+                .split('<')
+                .map(|part| part.split_once('>').map_or(part, |(_, t)| t));
+            parts.collect()
+        };
+        rows.map(text)
+            .filter(|row| !row.contains("Month"))
+            .collect()
+    }
+
+    fn collection(removals: &[Removals], buckets: &[ArrivalDelay]) -> Html {
+        Html::of(&Collection {
+            missing: None,
+            removals: removals.iter().map(Removed::new).collect(),
+            declared: None,
+            delays: delays(buckets),
+            vantage: None,
+            bands: None,
+            history: Html::default(),
+            is_asked: false,
+        })
+    }
+
+    // Property: each cause has its own column, the share is of the ids that the audit asked for with no cause alone, and
+    // a month with no audit has no share. Source of truth: by hand, from docs/spec/web.md#relay ("Removals").
+    #[test]
+    fn removals_stand_by_cause() {
+        let gone = GoneByCause {
+            retention: 41,
+            superseded: 7,
+            deleted: 5,
+            expired: 2,
+            unexplained: 3,
+        };
+        let audited = Removals::new("2026-11".to_owned(), &gone, 11, 1_000);
+        let not = Removals::new("2026-10".to_owned(), &gone, 0, 0);
+        let found = rows(&collection(&[audited, not], &[]));
+        assert_eq!(found[0], "2026-11|41|7|5|2|3|11|1,000|0.3 %|");
+        assert!(found[1].starts_with("2026-10|41|7|5|2|3|0|0|"), "{found:?}");
+        assert!(found[1].ends_with("not audited|"), "{found:?}");
+    }
+
+    // Property: a bucket of the arrival delay is in the part that its start is in, a part is a share of the events of its
+    // month, the newest month is first, and with no bucket there is no block. Source of truth: by hand.
+    #[test]
+    fn delays_add_up_by_month() {
+        let bucket = |month: &str, from_ms, to_ms, events| ArrivalDelay {
+            month: month.to_owned(),
+            from_ms,
+            to_ms,
+            events,
+        };
+        let buckets = [
+            bucket("2026-10", 0, 1, 8),
+            bucket("2026-11", 0, 1, 50),
+            bucket("2026-11", 1, 2, 10),
+            bucket("2026-11", 512, 1_024, 15),
+            bucket("2026-11", 1_024, 2_048, 20),
+            bucket("2026-11", 65_536, 131_072, 5),
+        ];
+        let found = rows(&collection(&[], &buckets));
+        assert_eq!(found[0], "2026-11|50.0 %|25.0 %|20.0 %|5.0 %|100|");
+        assert_eq!(found[1], "2026-10|100.0 %|0 %|0 %|0 %|8|");
+        assert!(!collection(&[], &[]).to_string().contains("Arrival delay"));
+    }
+}

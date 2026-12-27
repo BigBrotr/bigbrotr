@@ -269,7 +269,10 @@ struct RelayPage {
 fn head(context: &Context, doc: &RelayDoc, now_ms: i64) -> Vec<Html> {
     let mut facts = vec![Html::text(match doc.state {
         RelayState::Active => "active",
-        RelayState::Dormant => "dormant: checked once a day",
+        RelayState::Dormant if doc.state_reason.starts_with("refused") => {
+            "dormant (refused), checked once a day"
+        }
+        RelayState::Dormant => "dormant (down), checked once a day",
         RelayState::Alias => "alias",
         RelayState::Blocked => "blocked by the operator of this installation",
     })];
@@ -676,7 +679,7 @@ impl<'a> Operator<'a> {
                     "The pause is respected: no request until {until}."
                 ))
             });
-            (fmt::said(&format!("This relay {line}.")), until)
+            (fmt::said(&format!("Now: {line}.")), until)
         });
         let one = |n: u64, one: &str, many: &str| {
             format!("{} {}", fmt::count(n), if n == 1 { one } else { many })

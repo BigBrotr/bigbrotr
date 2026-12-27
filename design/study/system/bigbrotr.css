@@ -434,7 +434,7 @@ dl.facts > dd.w { font-family: var(--font-text); }
 .tbl td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: calc(14ch + var(--s-4)); }   /* a long stored value (a tag value, a URL) breaks anywhere, in a column that holds 14 letters at least */
 .tbl th:last-child, .tbl td:last-child { padding-right: 0; }
 .tbl th.num, .tbl td.num { text-align: right; }
-.tbl > tbody:last-child > tr:last-child > :is(td, th) { border-bottom: 0; }
+.tbl > tbody:last-child > tr:last-child > td { border-bottom: 0; }
 /* The row that the URL names (#anchor, :target) is selected; .sel is the same row in a picture.
    The sign is the soft ground and a violet edge of 2 px. Its text stays in the columns of the other rows: the
    ground goes on 10 px past the first and the last cell, and the edge stands 12 px left of the text, in the air
@@ -2081,7 +2081,7 @@ dl.facts.screen > dd li .sign.warn, dl.facts.screen > dd li .sign.err { margin-l
 @media (max-width: 900px) { .moved { grid-template-columns: minmax(0, 1fr); } }
 /* the parts, closed: a line for each, as the folds at the end of a page */
 .parts { margin-top: var(--s-3); border-bottom: var(--hair) solid var(--line); }
-.part { border-top: var(--hair) solid var(--line); padding: var(--s-3) 0; }
+details.part { border-top: var(--hair) solid var(--line); padding: var(--s-3) 0; }
 .part > summary { cursor: pointer; width: max-content; max-width: 100%; }
 .part > summary:hover, .part > summary.is-hover { color: var(--accent); }
 .part > summary > h3 { display: inline; font: 650 var(--text-md)/var(--lh-md) var(--font-text); margin: 0; }
@@ -2112,6 +2112,7 @@ dl.facts > dd code.citeline { font-size: var(--text-sm); line-height: var(--lh-m
 ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
 /* the compare table: a fact and its cells share one hairline and start at one height */
 .tbl.cmp tbody tr:not(.grp) > th[scope="row"] { border-bottom: var(--hair) solid var(--line); }
+.tbl.cmp > tbody:last-child > tr:last-child > th[scope="row"] { border-bottom: 0; }
 .tbl.cmp th[scope="row"], .tbl.cmp td { vertical-align: top; }
 .tbl.cmp thead th .colurl { font-family: var(--font-mono); font-weight: 400; }
 /* on a phone two relays fit beside the facts: the columns take less, the words wrap */

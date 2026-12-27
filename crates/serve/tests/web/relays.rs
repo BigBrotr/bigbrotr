@@ -144,7 +144,7 @@ async fn relay_list_fields() {
         assert!(main.contains(&line), "{line}: {main}");
     }
     let totals = format!(
-        "{} candidates{} aliases{} waiting (rate limit){} refuse this installation",
+        "{} candidates{} alias{} waiting (rate limit){} refuses this installation",
         c["candidates"], c["aliases"], c["paused"], c["refusing"]
     );
     assert!(main.contains(&totals), "{totals}: {main}");

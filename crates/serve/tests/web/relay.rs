@@ -305,7 +305,10 @@ async fn relay_page_of_each_state() {
     );
 
     let dormant = of("/relays/wss/r19.example").await;
-    assert!(dormant.contains("dormant: checked once a day"), "{dormant}");
+    assert!(
+        dormant.contains("dormant (down), checked once a day"),
+        "{dormant}"
+    );
     assert!(dormant.contains("not collected"), "{dormant}");
     assert!(
         dormant.contains("Events seen, 30 d: not collected"),
@@ -506,7 +509,7 @@ async fn relay_operator_refused() {
     let until = second(&doc["refused"]["paused_until_ms"])[..16].to_owned();
     let block = words(within(&found, "operator"));
     let (_, block) = block
-        .split_once("For the operator of this relay This relay ")
+        .split_once("For the operator of this relay Now: ")
         .unwrap();
     let (line, after) = block.split_once(". ").unwrap();
     let pause = format!("The pause is respected: no request until {until} UTC.");

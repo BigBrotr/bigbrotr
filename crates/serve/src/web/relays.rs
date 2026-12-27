@@ -324,7 +324,7 @@ fn columns<'a>(items: &'a [RelayItem], asked: &'a Asked, now_ms: i64) -> Columns
     if asked.filter.scope == RelayScope::Known || !asked.filter.state.is_empty() {
         let about = "State: active, or dormant after 7 days without an answer or 30 days of refusals; an alias is \
                      another address of a relay; the operator of this installation blocks a relay.";
-        let column = ("state", one_line("State"), "w", about);
+        let column = ("state", one_line("State"), "nowrap", about);
         c.push("state", column, None, |item| Some(state_of(item)));
     }
     if checks {
@@ -751,12 +751,20 @@ fn totals(doc: &RelaysDoc) -> Vec<(Html, Option<String>)> {
         ("state".to_owned(), "alias".to_owned()),
     ]);
     let aliases = (c.aliases > 0).then(|| aliases.to(PATH, &[], &[]));
-    let total = |n: u64, words: &str| fmt::said(&format!("{} {words}", fmt::count(n)));
+    let total = |n: u64, one: &str, many: &str| {
+        fmt::said(&format!(
+            "{} {}",
+            fmt::count(n),
+            if n == 1 { one } else { many }
+        ))
+    };
+    let waits = "waiting (rate limit)";
+    let refuse = "refuse this installation";
     vec![
-        (total(c.candidates, "candidates"), None),
-        (total(c.aliases, "aliases"), aliases),
-        (total(c.paused, "waiting (rate limit)"), None),
-        (total(c.refusing, "refuse this installation"), None),
+        (total(c.candidates, "candidate", "candidates"), None),
+        (total(c.aliases, "alias", "aliases"), aliases),
+        (total(c.paused, waits, waits), None),
+        (total(c.refusing, "refuses this installation", refuse), None),
     ]
 }
 
