@@ -3,7 +3,7 @@
 
 use bigbrotr_core::{Access, Kind};
 use bigbrotr_replay::fixtures;
-use bigbrotr_store::coverage::{self, Held};
+use bigbrotr_store::coverage::{CoverageAt, Held};
 
 use super::super::super::removals;
 use super::super::super::scheduler::samples;
@@ -216,11 +216,13 @@ async fn rule_is_one() {
         assert_eq!(word, want, "bb.presence: {name}");
         let says = collect_says(&collect, holder, case, e).await;
         assert_eq!(says, case.proves, "collect: {name}");
+        // from the windows of the whole time, as `serve` keeps them
+        let (all, now) = ((0, u64::MAX), SystemTime::now());
+        let windows = CoverageAt::read(db.store(), all, None, now, usize::MAX);
+        let windows = windows.await.unwrap().unwrap();
         let month = (NOV_1, DEC_1 - 1);
-        let now = SystemTime::now();
-        let kinds = [case.kind];
-        let covered = coverage::window(db.store(), month, &kinds, Some(relay.0), now);
-        let covered = covered.await.unwrap().unwrap();
+        let covered = windows.covered(month, &[case.kind], Some(relay.0));
+        let covered = covered.unwrap();
         assert_eq!(covered.relays_collected, 1, "{name}");
         if let Some(covers) = case.covers {
             assert_eq!(

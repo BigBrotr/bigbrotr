@@ -4,14 +4,14 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{CountDoc, CountGroup, EventsDoc, GroupBy, thousands};
+use bigbrotr_core::doc::{CountDoc, CountGroup, EventsDoc, GroupBy, Missing, thousands};
 use bigbrotr_core::time::{AFTER_9999, created};
 
 use super::event::{content, npub, short as short_id};
 use super::form::{Columns, DASH, Listing, age, count as number, or_dash, second, table, word};
 use super::inert::{inert, inert_line};
 use super::screen::{WIDTH, words};
-use super::stats::cite;
+use super::stats::{Fact, cite, missing};
 use crate::cli::Style;
 
 /// One row per event: its id, which `event` takes, and its author, by arrival the time at which it arrived here, and with
@@ -225,10 +225,21 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
             let _ = writeln!(s, "{line}");
         }
     }
+    for (label, parts) in no_cite(doc, style) {
+        let _ = writeln!(s, "{label:<11}{}", parts.concat());
+    }
     s
 }
 
-/// The lines of a pipe for stderr: what stands behind the number, and the citation unchanged.
+/// Why a count that was asked how to cite it has no citation.
+fn no_cite(doc: &CountDoc, style: &Style) -> Vec<Fact> {
+    let of_cite = doc.missing.0.iter().filter(|(field, _)| field == "cite");
+    missing(&Missing(
+        of_cite.filter(|_| style.cites()).cloned().collect(),
+    ))
+}
+
+/// The lines of a pipe for stderr: what stands behind the number, and the citation unchanged or why there is none.
 pub(crate) fn beside_count(doc: &CountDoc, style: &Style) -> Vec<String> {
     let said = doc
         .count
@@ -238,7 +249,9 @@ pub(crate) fn beside_count(doc: &CountDoc, style: &Style) -> Vec<String> {
         .as_ref()
         .filter(|_| style.cites())
         .map(|text| format!("cite\t{}", inert(text)));
-    said.into_iter().chain(cite).collect()
+    let no_cite = no_cite(doc, style).into_iter();
+    let no_cite = no_cite.map(|(label, parts)| format!("{label}\t{}", parts.concat()));
+    said.into_iter().chain(cite).chain(no_cite).collect()
 }
 
 /// The first day or the kind of a group, and its events.
@@ -264,7 +277,7 @@ mod tests {
     use bigbrotr_core::doc::{CountDoc, EventsDoc};
     use serde_json::json;
 
-    use super::{Listing, count, events};
+    use super::{Listing, beside_count, count, events};
     use crate::cli::Style;
 
     const TTY: Style = Style {
@@ -436,6 +449,36 @@ mod tests {
         let some = count(&doc(Some(12), &[4]), &TTY);
         assert_eq!(some, "12 stored here so far\nnot stored: kind 4\n");
         assert!(count(&doc(None, &[4]), &TTY).starts_with("—  no kind"));
+    }
+
+    // Property: a count that was asked how to cite it, and has no citation because the number left no time for it, says so,
+    // on a terminal and on stderr of a pipe; one that was not asked says nothing of it. Source of truth:
+    // docs/spec/api.md#counts (`cite`), and the form of `missing` on the screens of `stats` (stats/stats.txt).
+    #[test]
+    fn a_count_with_no_time_for_its_citation() {
+        let doc: CountDoc = serde_json::from_value(json!({
+            "format": "bigbrotr.count/1", "count": 12, "basis": "distinct_ids", "coverage": null, "cite": null,
+            "skipped_kinds": [], "restricted_kinds": [],
+            "missing": { "coverage": "over_budget", "cite": "over_budget" }, "plan": "by_time",
+            "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1, "links": { "self": null }
+        }))
+        .unwrap();
+        let number = "12 stored here so far; how many relays gave it is not known";
+        assert_eq!(count(&doc, &TTY), format!("{number}\n"));
+        let asked = Style { cite: true, ..TTY };
+        let want = format!("{number}\nmissing    cite: over budget\n");
+        assert_eq!(count(&doc, &asked), want);
+        let beside = |cite: bool| {
+            let pipe = Style {
+                tty: false,
+                cite,
+                ..TTY
+            };
+            assert_eq!(count(&doc, &pipe), "12\n");
+            beside_count(&doc, &pipe)[1..].join("\n")
+        };
+        assert_eq!(beside(false), "");
+        assert_eq!(beside(true), "missing\tcite: over budget");
     }
 
     // Property: `--by` prints a row for each group, on a terminal under a header and with the whole number after them, in
