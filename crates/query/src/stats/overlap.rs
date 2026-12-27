@@ -17,7 +17,7 @@ use super::ask::{Filter, LAST_MONTH, Paging, Range, first_day, next_month};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, canonical, kept_months};
 use super::place::{Place, places, urls};
 use super::relay::is_collected;
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::cursor::not_one;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
@@ -118,7 +118,7 @@ pub async fn overlap(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<OverlapDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         if !(0.0..=1.0).contains(&ask.group_containment) {
             return Err(bad("group_containment", "not a share from 0 to 1"));

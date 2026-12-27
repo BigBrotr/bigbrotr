@@ -172,6 +172,22 @@ pub async fn take_candidate(
     .transpose()
 }
 
+/// The ids of the `active` relays, in order, with `urls` only of these; by the ids alone, because a caller at each tick
+/// reads no URL.
+pub async fn active(c: &impl GenericClient, urls: Option<&[&str]>) -> Result<Vec<i32>, Error> {
+    let at = "read the ids of the active relays";
+    c.query(
+        "SELECT id FROM relay WHERE state = 'active' AND host IS NOT NULL \
+           AND ($1::text[] IS NULL OR url = ANY($1)) ORDER BY id",
+        &[&urls],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| get(r, 0, at))
+    .collect()
+}
+
 /// Inserts the `relay` row of `url` on `host`, in `state` with health `unknown` since `at`, with the discovery columns
 /// of `d` and `norm_version` 1, the URL rules v1 of `core::url` (docs/spec/census.md#url-rules). Returns its id. The
 /// caller holds the URL lock and found no relay of the URL; `None` when a writer without that lock (a restore)

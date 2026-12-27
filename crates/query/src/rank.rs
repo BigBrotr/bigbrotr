@@ -455,9 +455,13 @@ impl Query {
         Ok(runs)
     }
 
-    /// The two newest runs that converged, as many as `rank` holds (docs/spec/statistics.md#rank).
+    /// The two newest runs that converged and have their keys, as many as `rank` holds (docs/spec/statistics.md#rank).
+    /// `GROUP BY` answers from the parts of `rank` alone, where `DISTINCT` reads every key.
     pub(crate) async fn kept_runs(&self, rest: Rest) -> Result<Vec<Run>, LookupError> {
-        let sql = format!("{RUN} WHERE converged = 1 ORDER BY run DESC LIMIT 2");
+        let sql = format!(
+            "{RUN} WHERE converged = 1 AND run IN (SELECT run FROM bigbrotr.rank GROUP BY run) \
+             ORDER BY run DESC LIMIT 2"
+        );
         self.read(&sql, "runs of the ranking", rest).await
     }
 
@@ -468,11 +472,15 @@ impl Query {
         Ok(found.into_iter().next())
     }
 
-    /// Why there is no rank with seeds and no converged run.
+    /// Why there is no rank with seeds and no run that has its keys. By the last run, not by the word of maintain, which
+    /// can be a tick older than the loss of the keys.
     pub(crate) async fn unranked(&self) -> Result<RankSurface, ReadError> {
         let status: Option<RankStatus> = self.of_maintain(RANK).await?;
         Ok(match status {
             Some(RankStatus { over: Some(_), .. }) => RankSurface::OverTheMemoryBound,
+            Some(RankStatus {
+                last: Some(last), ..
+            }) if last.converged => RankSurface::ComputedAnew,
             _ => RankSurface::NoConvergedRun,
         })
     }
