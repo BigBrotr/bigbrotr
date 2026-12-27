@@ -1285,6 +1285,9 @@ struct Stage {
     /// end after W, a copy of their session waits for the known read, or an earlier row that changes the same
     /// `pos` waits.
     held: Vec<(SessionRow, Change)>,
+    /// The room of the `gone` rows that the chain holds, each with the last W before them: an epoch that carries a higher
+    /// one has them or came after them.
+    written: Vec<(i64, Charge)>,
     last_end_ms: i64,
     map: SharedMap,
     /// The tags of the new ids that no acknowledgement has confirmed yet (`Stage::confirm`), each with the receive
@@ -1338,6 +1341,7 @@ impl Stage {
             chains,
             w_ms: 0,
             held: Vec::new(),
+            written: Vec::new(),
             last_end_ms: 0,
             map: admission.map,
             tags: BTreeMap::new(),
@@ -2576,6 +2580,9 @@ impl Stage {
     /// the sweep may take it (docs/spec/collect.md#sweep).
     fn confirm(&mut self, lane: Lane, w_ms: i64) {
         let below = u64::try_from(w_ms).unwrap_or(0);
+        if lane == Lane::Bulk {
+            self.written.retain(|(before, _)| *before >= w_ms);
+        }
         let cold = self.cold.of(lane).borrow().clone();
         let out = |relay: &RelayId, recv: i64| cold.pinned.get(relay).is_none_or(|&p| p > recv);
         self.tags.retain(|&tag, copies| {
@@ -2680,9 +2687,11 @@ impl Stage {
                     self.send(Item::Sample(sample)).await?;
                 }
                 if let Some(proved) = open.proved {
-                    for item in proved.rows(&row) {
+                    let (rows, room) = proved.rows(&row);
+                    for item in rows {
                         self.send(item).await?;
                     }
+                    self.written.push((self.w_ms, room));
                 }
             }
             self.send(Item::Session(row, stream, pos)).await?;

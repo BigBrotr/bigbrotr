@@ -2602,7 +2602,7 @@ impl Runner {
         (mut audited, came): (Audited, Option<u64>),
     ) {
         let (store, reads) = (Arc::clone(&self.parts.store), Arc::clone(&self.gone_reads));
-        let (relay, access) = (end.relay, end.access);
+        let (relay, access, ended_ms) = (end.relay, end.access, end.ended_ms);
         let (window, done) = (end.window, self.gone_tx.clone());
         if let Some(came) = came {
             audited.holds(came);
@@ -2619,7 +2619,7 @@ impl Runner {
             }
             let _read = reads.acquire().await;
             audited.reads();
-            let (have, claims) = (&audited.have, (access, &audited.kinds));
+            let (have, claims) = (&audited.have, (access, &audited.kinds, ended_ms));
             let proved = removals::gone(&store, relay, window, have, &audited.held, claims).await;
             let proved = match proved {
                 Ok(p) => Some(audited.proves(p)),
@@ -3512,7 +3512,7 @@ impl Checker {
 /// of it is longer than one of a day. The month before 2020, 18,262 days that hold 1,026,522 ids in the corpus, fewer
 /// than its worst day, is read in 32 spans, as a range of several months is: a read for each day kept the runner on
 /// empty reads for most of a minute.
-pub(super) fn read_spans(window: Window) -> impl Iterator<Item = Window> {
+fn read_spans(window: Window) -> impl Iterator<Item = Window> {
     let span = read_length(window);
     let mut from = window.t_from;
     std::iter::from_fn(move || {

@@ -87,10 +87,10 @@ WITH
     WHERE claim = 'deleted_target' AND outcome != 'not_checkable' AND ins <= {d:UInt16}
       AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
     GROUP BY created_at, id, r),
+  -- every one, as the first says whether a target was gone when its request came
   horizons AS (
-    SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
-           groupArray((at, t_from, t_min, skipped, access = 'auth')) AS rows
-    FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND ins <= {d:UInt16} GROUP BY r),
+    SELECT r, k_from, groupArray((at, t_from, t_min, auth)) AS rows
+    FROM horizon_ranges(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}, every = 1) GROUP BY r, k_from),
   audits AS (
     SELECT relay AS r, groupArray((ended, t_from, t_to, skipped, auth)) AS rows
     FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) WHERE audit GROUP BY r)
@@ -99,8 +99,7 @@ FROM (
   WITH at -> arrayLast(k -> k.1 <= at, marks).2 = 1 AS in_force
   SELECT h.r AS r, h.kind AS kind, h.t_req AS t_req, h.created_at AS ca,
          -- the horizons that prove something of the target (docs/spec/data.md#silence)
-         arrayMap(z -> z.1, arrayFilter(z -> z.2 <= ca AND ca < z.3 AND NOT h.superseded AND (z.5 OR h.open)
-                                             AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, z.4), horizons.rows)) AS below,
+         arrayMap(z -> z.1, arrayFilter(z -> z.2 <= ca AND ca < z.3 AND NOT h.superseded AND (z.4 OR h.open), horizons.rows)) AS below,
          -- 2 a sighting, 1 a removal, 0 a back: a removal is in force at a time when the last mark up to it is 1
          arraySort(arrayConcat(arrayMap(t -> (t, 2), h.seen), arrayMap(t -> (t.1, if(t.2 = 'gone', 1, 0)), moves.rows),
                                arrayMap(t -> (t, 1), below))) AS marks,
@@ -120,7 +119,8 @@ FROM (
   FROM held AS h
   LEFT JOIN moves ON moves.created_at = h.created_at AND moves.id = h.id AND moves.r = h.r
   LEFT JOIN checks ON checks.created_at = h.created_at AND checks.id = h.id AND checks.r = h.r
-  LEFT JOIN horizons ON horizons.r = h.r
+  ASOF LEFT JOIN horizon_kinds(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) AS q ON q.r = h.r AND q.k_from <= h.kind
+  LEFT JOIN horizons ON horizons.r = h.r AND horizons.k_from = q.k_from
   LEFT JOIN audits ON audits.r = h.r
   -- a target that was gone when the request came is not one that the relay held
   WHERE NOT in_force(t_req))

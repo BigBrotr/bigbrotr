@@ -869,11 +869,13 @@ async fn audit(db: &TempDb, id: u32, relay: u32, ended: u64, status: &str, compa
     insert(db, "sessions", columns, &[&row]).await;
 }
 
-// Property: a relay has the facts of a choice that the statistics count, in its document and in the list alike: the
-// authors that name it with the share of its events, collected or not; when an audit compared it, with the newest
-// horizon of an anonymous one; the direct messages of 30 insert days that it gave with no login; what it dropped in the
-// last complete month. "Not audited" is of a relay that no audit that ended ok compared, with no share, and the order by
-// that share puts it last. Source of truth: the rows below, counted by hand, and docs/spec/api.md#relay-facts.
+// Property (`query::removals_not_audited`): a relay has the facts of a choice that the statistics count, in its document
+// and in the list alike: the authors that name it with the share of its events, collected or not; when an audit compared
+// it, with the newest horizon of an anonymous one, and beside it that of each kind that it drops sooner, which is never
+// the one of the relay; the direct messages of 30 insert days that it gave with no login; what it dropped in the last
+// complete month. "Not audited" is of a relay that no audit that ended ok compared, with no share, also when a walk found
+// events gone there, and the order by that share puts it last. Source of truth: the rows below, counted by hand, and
+// docs/spec/api.md#relay-facts.
 #[tokio::test]
 async fn facts_of_a_choice() {
     let db = installation().await;
@@ -936,6 +938,23 @@ async fn facts_of_a_choice() {
         ],
     )
     .await;
+    // Of the kind 1 alone: on C later than that of the relay, by the same audit; on B, which has no other one. One of the
+    // kind 7 on B, over 2 days, is no limit either.
+    let of_kind = |relay: u32, t_min: u64, kind: u16| {
+        let (below, above) = (kind - 1, kind + 1);
+        format!("{relay}, {at}, 23, 'anon', {SINCE}, {t_min}, 12, [(0, {below}), ({above}, 65535)]")
+    };
+    insert(
+        &db,
+        "retention",
+        "relay, at, session, access, t_from, t_min, n, skipped",
+        &[
+            &of_kind(5, at - 2 * DAY, 1),
+            &of_kind(2, at - 5 * DAY, 1),
+            &of_kind(2, SINCE + 2 * DAY, 7),
+        ],
+    )
+    .await;
     insert(
         &db,
         "relay_removal_month",
@@ -947,6 +966,8 @@ async fn facts_of_a_choice() {
             "3, 202611, 202611, 20761, 0, 0, 1, 1, 0, 0, 50",
             "3, 202612, 202611, 20794, 0, 0, 0, 0, 90, 0, 90",
             "2, 202611, 202610, 20761, 0, 0, 0, 0, 0, 0, 100",
+            // found gone by the spot checks of its walks
+            "1, 202611, 202610, 20761, 0, 0, 0, 0, 4, 0, 0",
         ],
     )
     .await;
@@ -969,6 +990,7 @@ async fn facts_of_a_choice() {
     let day = "2026-12-09";
     let named = |authors: u64, share: Value| json!({"authors": authors, "events_share": share, "as_of": day});
     let ms = |s: u64| s * 1000;
+    let kept = |days: u64| json!({"kind": 1, "horizon_s": days * DAY, "observed_ms": ms(at)});
     let removed = |[
         retention,
         superseded,
@@ -987,28 +1009,28 @@ async fn facts_of_a_choice() {
         (
             A,
             named(0, Value::Null),
-            json!([null, null, null]),
+            json!([null, null, null, []]),
             Value::Null,
-            removed([0; 7], Value::Null),
+            removed([0, 0, 0, 0, 4, 0, 0], Value::Null),
         ),
         (
             B,
             named(0, json!(0.0)),
-            json!([ms(at), null, null]),
+            json!([ms(at), null, null, [kept(5)]]),
             json!({"last": "30d", "events": 5, "as_of": day}),
             removed([0, 0, 0, 0, 0, 0, 100], json!(0.0)),
         ),
         (
             C,
             named(7, json!(0.25)),
-            json!([ms(at), 9 * DAY, ms(at)]),
+            json!([ms(at), 9 * DAY, ms(at), [kept(2)]]),
             Value::Null,
             removed([1, 3, 1, 1, 3, 1, 150], json!(0.02)),
         ),
         (
             DORMANT,
             named(2, Value::Null),
-            json!([null, null, null]),
+            json!([null, null, null, []]),
             Value::Null,
             Value::Null,
         ),
@@ -1027,7 +1049,12 @@ async fn facts_of_a_choice() {
         }
         assert_eq!(item["declared_by"], declared_by, "{of}");
         let k = &item["keeps"];
-        let got = json!([k["audited_ms"], k["horizon_s"], k["observed_ms"]]);
+        let got = json!([
+            k["audited_ms"],
+            k["horizon_s"],
+            k["observed_ms"],
+            k["kinds"]
+        ]);
         assert_eq!(got, keeps, "{of}");
         assert_eq!(item["dm_without_auth"], dm, "{of}");
         assert_eq!(item["removals"], removals, "{of}");

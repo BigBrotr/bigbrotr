@@ -9,22 +9,24 @@ use bigbrotr_core::doc::TransitionState;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Access, EventId, Kind, RelayId, Window};
 use bigbrotr_store::chain::Item;
-use bigbrotr_store::dedupe::{KnownId, relay_ids};
+use bigbrotr_store::dedupe::{KnownId, first_held};
 use bigbrotr_store::writer::{Retention, SessionRow, Transition};
 use bigbrotr_store::{Error, Store};
 
-use super::history::read_spans;
 use super::memory::Charge;
 use super::spot::AskedKinds;
 
 /// An id of a have list: `created_at` and the id.
 const HAVE_ID: u64 = 40;
+/// A `gone` row that the chain holds.
+const ROW: u64 = 64;
 /// The ids whose kinds and versions one step reads.
 const STEP: usize = 10_000;
 
 /// The lost ids of one kind above the horizon of the whole relay, and below every event of the kind that it holds, that
-/// make a horizon of the kind (start value): fewer are holes. A relay that drops its notes after a month and keeps its
-/// profiles has no horizon of its own, and the rule by which it drops them is no unexplained loss.
+/// make the first horizon of the kind (start value): fewer are holes. One that its author deleted, or that expired, does
+/// not count. A relay that drops its notes after a month and keeps its profiles has no horizon of its own, and the rule by
+/// which it drops them is no unexplained loss.
 const OWN: usize = 10;
 
 /// What the relay of an audit holds in its window.
@@ -122,14 +124,14 @@ pub(super) struct Proved {
     pub(super) gone: Vec<(u64, EventId)>,
     pub(super) back: Vec<(u64, EventId)>,
     pub(super) horizons: Vec<Horizon>,
-    /// What `gone` takes in RAM.
+    /// What `gone` takes in RAM, and then its rows.
     pub(super) charge: Charge,
 }
 
 impl Proved {
-    /// The rows beside the final row `row`: none but of an `ok` session. One at a time, as a row takes seven times the
-    /// room of its id.
-    pub(super) fn rows(self, row: &SessionRow) -> impl Iterator<Item = Item> + use<> {
+    /// The rows beside the final row `row`, none but of an `ok` session: one at a time, as an item takes seven times the
+    /// room of its id. With them the room of those that the chain holds until the record has them.
+    pub(super) fn rows(self, row: &SessionRow) -> (impl Iterator<Item = Item> + use<>, Charge) {
         let (session, relay, at_ms, access) = (row.id, row.relay, row.ended_ms, row.access);
         let transition = move |(created_at, id), state| {
             Item::Transition(Transition {
@@ -146,12 +148,10 @@ impl Proved {
         } else {
             Proved::default()
         };
-        let room = of.charge;
-        let gone = of.gone.into_iter().map(move |id| {
-            // The room of the list goes back with the list.
-            let _ = &room;
-            transition(id, TransitionState::Gone)
-        });
+        let mut room = of.charge;
+        room.set(u64::try_from(of.gone.len()).map_or(u64::MAX, |n| n.saturating_mul(ROW)));
+        let gone = of.gone.into_iter();
+        let gone = gone.map(move |id| transition(id, TransitionState::Gone));
         let back = of.back.into_iter();
         let horizons = of.horizons.into_iter().map(move |h| {
             Item::Retention(Retention {
@@ -165,8 +165,8 @@ impl Proved {
                 skipped: h.skipped,
             })
         });
-        gone.chain(back.map(move |id| transition(id, TransitionState::Back)))
-            .chain(horizons)
+        let back = back.map(move |id| transition(id, TransitionState::Back));
+        (gone.chain(back).chain(horizons), room)
     }
 }
 
@@ -180,7 +180,7 @@ pub(super) async fn gone(
     window: Window,
     have: &[(u64, EventId)],
     held: &Holds,
-    (access, kinds): (Access, &AskedKinds),
+    (access, kinds, at_ms): (Access, &AskedKinds, i64),
 ) -> Result<Proved, Error> {
     let mut lost: BTreeMap<Kind, Vec<(u64, EventId)>> = BTreeMap::new();
     for ids in have.chunks(STEP) {
@@ -196,29 +196,25 @@ pub(super) async fn gone(
     }
     let mut proved = Proved::default();
     let whole = held.oldest.unwrap_or(window.t_to).min(window.t_to);
+    lost.values_mut().for_each(|ids| ids.sort_unstable());
+    let of_kinds = horizons_of_kinds(store, relay, (whole, window.t_to), have, held, &lost, at_ms);
+    let of_kinds = of_kinds.await?;
     let mut skipped = kinds.not_claimed();
     let mut below = 0;
-    for (kind, mut ids) in lost {
-        ids.sort_unstable();
-        let under = |t_min: u64| ids.partition_point(|(at, _)| *at < t_min);
-        let mut n = under(whole);
-        if ids.len() - n >= OWN {
-            let t_min = oldest_held(store, relay, window, have, kind).await?;
-            let t_min = held.of_kind.get(&kind).map_or(t_min, |at| t_min.min(*at));
-            if under(t_min) >= n + OWN {
-                n = under(t_min);
-                proved.horizons.push(Horizon {
-                    t_from: window.t_from,
-                    t_min,
-                    n: count(n),
-                    skipped: all_but(kind),
-                });
-                skipped.push((kind.0, kind.0));
-                proved.gone.extend_from_slice(&ids[n..]);
-                continue;
-            }
+    for (kind, ids) in lost {
+        let own = of_kinds.get(&kind);
+        let n = under(&ids, *own.unwrap_or(&whole));
+        if let Some(t_min) = own {
+            proved.horizons.push(Horizon {
+                t_from: window.t_from,
+                t_min: *t_min,
+                n: count(n),
+                skipped: all_but(kind),
+            });
+            skipped.push((kind.0, kind.0));
+        } else {
+            below += n;
         }
-        below += n;
         proved.gone.extend_from_slice(&ids[n..]);
     }
     if below > 0 {
@@ -232,24 +228,46 @@ pub(super) async fn gone(
     Ok(proved)
 }
 
-/// The oldest `created_at` of the events of `kind` that the record says `relay` holds in `window`, but for `have`,
-/// sorted; the end of the window with none. It reads up to that event, so one read for a kind that the relay keeps.
-async fn oldest_held(
+/// The kinds of `lost` that `relay` drops sooner than the rest, each with the oldest `created_at` that it holds of the kind
+/// from `whole` on, where all that it holds starts; the end with none (docs/spec/data.md#transitions, "The horizon of a
+/// kind"). The ids that an earlier audit proved gone count too: a relay that drops a kind loses a few of it a day.
+async fn horizons_of_kinds(
     store: &Store,
     relay: RelayId,
-    window: Window,
+    (whole, end): (u64, u64),
     have: &[(u64, EventId)],
-    kind: Kind,
-) -> Result<u64, Error> {
-    for span in read_spans(window) {
-        let read = (span.t_from, span.t_to);
-        let of_kind = relay_ids(store, read, relay, Some(&[kind]), usize::MAX).await?;
-        let mut ids = of_kind.ids.into_iter();
-        if let Some((at, _)) = ids.find(|id| have.binary_search(id).is_err()) {
-            return Ok(at);
+    held: &Holds,
+    lost: &BTreeMap<Kind, Vec<(u64, EventId)>>,
+    at_ms: i64,
+) -> Result<BTreeMap<Kind, u64>, Error> {
+    let above = lost.iter().filter(|(_, ids)| under(ids, whole) < ids.len());
+    let kinds: Vec<Kind> = above.map(|(kind, _)| *kind).collect();
+    let mut found = BTreeMap::new();
+    if kinds.is_empty() {
+        return Ok(found);
+    }
+    let goes_on = store.kinds_with_a_horizon(relay).await?;
+    let is_gone = |id: &(u64, EventId)| have.binary_search(id).is_ok();
+    for (kind, first) in first_held(store, relay, (whole, end), &kinds, is_gone).await? {
+        let t_min = first.at.into_iter().chain(held.of_kind.get(&kind).copied());
+        let t_min = t_min.min().unwrap_or(end);
+        let ids = &lost[&kind];
+        let mut gone = ids[under(ids, whole)..under(ids, t_min)].to_vec();
+        if gone.is_empty() {
+            continue;
+        }
+        gone.extend_from_slice(&first.lost[..under(&first.lost, t_min)]);
+        let needed = if goes_on.contains(&kind) { 1 } else { OWN };
+        if gone.len() >= needed && store.unexplained(relay, &gone, at_ms, needed).await? >= needed {
+            found.insert(kind, t_min);
         }
     }
-    Ok(window.t_to)
+    Ok(found)
+}
+
+/// How many of `ids`, sorted, are below `t_min`.
+fn under(ids: &[(u64, EventId)], t_min: u64) -> usize {
+    ids.partition_point(|(at, _)| *at < t_min)
 }
 
 /// The runs of every kind but `kind`.

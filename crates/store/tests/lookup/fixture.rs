@@ -180,6 +180,7 @@ pub(crate) struct Hz {
     pub(crate) access: &'static str,
     pub(crate) t_from: u64,
     pub(crate) t_min: u64,
+    pub(crate) skipped: Vec<(u16, u16)>,
 }
 
 /// A record: the registry, bodies, sightings, sessions, removals, connection rows of collect, prune actions and collect
@@ -373,14 +374,24 @@ impl Rec {
         if !self.horizons.is_empty() {
             let row = |h: &Hz| {
                 let at = ms(h.at);
+                let runs: Vec<String> = h
+                    .skipped
+                    .iter()
+                    .map(|(a, b)| format!("({a}, {b})"))
+                    .collect();
                 format!(
-                    "({}, {at}, {}, '{}', {}, {}, 1)",
-                    h.relay, h.session, h.access, h.t_from, h.t_min
+                    "({}, {at}, {}, '{}', {}, {}, 1, [{}])",
+                    h.relay,
+                    h.session,
+                    h.access,
+                    h.t_from,
+                    h.t_min,
+                    runs.join(", ")
                 )
             };
             let rows: Vec<String> = self.horizons.iter().map(row).collect();
             out.push(format!(
-                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES {}",
+                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES {}",
                 rows.join(", ")
             ));
         }

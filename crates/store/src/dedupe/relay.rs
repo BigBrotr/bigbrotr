@@ -4,7 +4,7 @@
 //! it, a `gone` row or a horizon above its `created_at` whose audit asked its kind, has no `back` after it and is newer than
 //! the first time of the id with each method. An anonymous horizon takes no id that only authenticated sessions got.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::{EventId, Kind, RelayId};
 use serde::Deserialize;
@@ -136,7 +136,14 @@ async fn relay_rows(
         ),
         relay,
     };
-    by_pages(store, place, limit, removals, false).await
+    let mut ids = Vec::new();
+    let each = |s: Settled| {
+        ids.extend((!s.is_lost).then_some(s.id));
+        true
+    };
+    let mut rows = by_pages(store, place, Order::NewestFirst, limit, removals, each).await?;
+    rows.ids = ids;
+    Ok(rows)
 }
 
 /// The rows of sightings in RAM at one time beside the marks of their ids: 3 MB, whatever the relay lost.
@@ -149,23 +156,42 @@ struct Place<'a> {
     relay: RelayId,
 }
 
-/// The `limit` newest sightings of `place`, newest first, with the ids that the relay has, or, with `lost`, those that
-/// it lost. One statement at a time: a read that held the place of one and waited for another could wait for itself.
+#[derive(Clone, Copy)]
+enum Order {
+    NewestFirst,
+    OldestFirst,
+}
+
+/// An id of the relay whose sightings are all read.
+struct Settled {
+    id: (u64, EventId),
+    kind: Kind,
+    /// A removal of it is in force.
+    is_lost: bool,
+}
+
+/// `limit` sightings of `place` at most, in `order`: `each` gets their ids, one after the other, and its `false` ends the
+/// read. One statement at a time: a read that held the place of one and waited for another could wait for itself.
 async fn by_pages(
     store: &Store,
     place: Place<'_>,
+    order: Order,
     limit: usize,
     removals: &Removals,
-    lost: bool,
+    mut each: impl FnMut(Settled) -> bool,
 ) -> Result<Rows, Error> {
+    let (desc, side) = match order {
+        Order::NewestFirst => (" DESC", '<'),
+        Order::OldestFirst => ("", '>'),
+    };
     let mut got = Rows::default();
-    let mut below = String::new();
+    let mut rest = String::new();
     loop {
         let left = limit - got.count;
         let take = PAGE.min(left);
         let rows = store.clickhouse().query(&format!(
             "SELECT created_at, id, kind, method, first_seen FROM sightings \
-             WHERE {}{below} AND relay = {} AND src = 0 ORDER BY created_at DESC, id DESC LIMIT {take}",
+             WHERE {}{rest} AND relay = {} AND src = 0 ORDER BY created_at{desc}, id{desc} LIMIT {take}",
             place.sql, place.relay.0
         ));
         let rows = rows.fetch_all::<Sighting>().await;
@@ -177,22 +203,29 @@ async fn by_pages(
             let whole = rows.partition_point(|s| Some(s.id) != open);
             rows.truncate(if whole > 0 { whole } else { rows.len() });
         }
-        let (Some(top), Some(last)) = (rows.first(), rows.last()) else {
+        let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
             return Ok(got);
         };
-        below = format!(
-            " AND created_at <= {at} AND (created_at, id) < ({at}, unhex('{}'))",
+        rest = format!(
+            " AND created_at {side}= {at} AND (created_at, id) {side} ({at}, unhex('{}'))",
             hex::encode(last.id),
             at = last.created_at
         );
-        let marks = marks(store, place, (last.created_at, top.created_at), &rows).await?;
+        let (one, other) = (first.created_at, last.created_at);
+        let marks = if removals.marked {
+            marks(store, place, (one.min(other), one.max(other)), &rows).await?
+        } else {
+            HashMap::new()
+        };
         let mut open = Open::default();
         for s in &rows {
             got.count(s.created_at);
-            got.ids.extend(open.take(s, (removals, &marks), lost));
+            if open.take(s, (removals, &marks)).is_some_and(|id| !each(id)) {
+                return Ok(got);
+            }
         }
-        got.ids.extend(open.settle((removals, &marks), lost));
-        if is_last {
+        let goes_on = open.settle((removals, &marks)).is_none_or(&mut each);
+        if is_last || !goes_on {
             return Ok(got);
         }
     }
@@ -266,12 +299,102 @@ pub async fn lost_ids(
             sql: &list(&of),
             relay,
         };
-        let ids = by_pages(store, place, usize::MAX, &removals, true)
-            .await?
-            .ids;
-        lost.extend(ids.into_iter().rev());
+        let each = |s: Settled| {
+            lost.extend(s.is_lost.then_some(s.id));
+            true
+        };
+        by_pages(
+            store,
+            place,
+            Order::OldestFirst,
+            usize::MAX,
+            &removals,
+            each,
+        )
+        .await?;
     }
     Ok(lost)
+}
+
+/// The most ids of `FirstHeld::lost`.
+const LOST: usize = 1_000;
+
+/// Where what a relay holds of one kind starts in a range.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FirstHeld {
+    /// The oldest `created_at` of the kind that the relay has, as far as the record knows; `None`: it has none.
+    pub at: Option<u64>,
+    /// The ids below it that an earlier session proved gone, the oldest first, 1,000 at most.
+    pub lost: Vec<(u64, EventId)>,
+}
+
+/// Where what `relay` holds of each kind of `kinds` starts in `[from, to)`. An id that `is_gone` is one that the relay lost
+/// since the record was written: it is in no answer. One read for all the kinds, the oldest first: it ends when each kind
+/// has its first event, and starts again without the kinds that have one when half of them do.
+pub async fn first_held(
+    store: &Store,
+    relay: RelayId,
+    (from, to): (u64, u64),
+    kinds: &[Kind],
+    is_gone: impl Fn(&(u64, EventId)) -> bool,
+) -> Result<BTreeMap<Kind, FirstHeld>, Error> {
+    let removals = Removals::of(store, (from, to), relay).await?;
+    let mut firsts: BTreeMap<Kind, FirstHeld> =
+        kinds.iter().map(|k| (*k, FirstHeld::default())).collect();
+    let mut start = from;
+    loop {
+        let open: Vec<Kind> = (firsts.iter().filter(|(_, first)| first.at.is_none()))
+            .map(|(kind, _)| *kind)
+            .collect();
+        if open.is_empty() {
+            return Ok(firsts);
+        }
+        let place = Place {
+            sql: &format!(
+                "created_at >= {start} AND created_at < {to}{}",
+                of_kinds(Some(&open))
+            ),
+            relay,
+        };
+        let mut left = open.len();
+        let mut stopped = None;
+        let each = |s: Settled| {
+            let Some(first) = firsts.get_mut(&s.kind).filter(|first| first.at.is_none()) else {
+                return true;
+            };
+            if s.is_lost {
+                // The second at which a read starts again comes twice.
+                let is_new = first.lost.last().is_none_or(|last| *last < s.id);
+                first
+                    .lost
+                    .extend((is_new && first.lost.len() < LOST).then_some(s.id));
+                return true;
+            }
+            if is_gone(&s.id) {
+                return true;
+            }
+            first.at = Some(s.id.0);
+            left -= 1;
+            if left > open.len() / 2 {
+                return true;
+            }
+            stopped = Some(s.id.0);
+            false
+        };
+        by_pages(
+            store,
+            place,
+            Order::OldestFirst,
+            usize::MAX,
+            &removals,
+            each,
+        )
+        .await?;
+        let Some(second) = stopped else {
+            return Ok(firsts);
+        };
+        start = second;
+    }
 }
 
 /// The ids of `events` of the kinds `kinds`, of the newest part of `[from, to)` that takes at most `most` rows: the local
@@ -341,12 +464,12 @@ struct Open {
 
 impl Open {
     /// The row `s` comes: `settle` of the id before it, when `s` is the first row of another one.
-    fn take(&mut self, s: &Sighting, removals: Known<'_>, lost: bool) -> Option<(u64, EventId)> {
+    fn take(&mut self, s: &Sighting, removals: Known<'_>) -> Option<Settled> {
         let id = (s.created_at, EventId(s.id));
         let before = if self.id.is_some_and(|(open, _)| open == id) {
             None
         } else {
-            let before = self.settle(removals, lost);
+            let before = self.settle(removals);
             self.id = Some((id, Kind(s.kind)));
             before
         };
@@ -357,16 +480,19 @@ impl Open {
         before
     }
 
-    /// Every row of the id came: the id, when the relay has it, or, with `lost`, when it lost it. A removal that is not
-    /// newer than the first time of some method is older than what the relay gave then.
-    fn settle(&mut self, (removals, marks): Known<'_>, lost: bool) -> Option<(u64, EventId)> {
+    /// Every row of the id came. A removal that is not newer than the first time of some method is older than what the
+    /// relay gave then.
+    fn settle(&mut self, (removals, marks): Known<'_>) -> Option<Settled> {
         let (id, kind) = self.id.take()?;
         let anonymous = self.firsts.iter().any(|(m, _)| !AUTHENTICATED.contains(m));
         let mark = marks.get(&id.1.0);
         let gone = removals.removal(id.0, kind, anonymous, mark);
         let newest = self.firsts.drain(..).map(|(_, first)| first).max();
-        let removed = gone.is_some_and(|at| newest.is_some_and(|seen| at > seen));
-        (removed == lost).then_some(id)
+        Some(Settled {
+            id,
+            kind,
+            is_lost: gone.is_some_and(|at| newest.is_some_and(|seen| at > seen)),
+        })
     }
 }
 

@@ -436,8 +436,11 @@ pub struct RetentionProof {
     pub access: Access,
     /// The start of the audited window.
     pub t_from: u64,
-    /// The oldest `created_at` that the relay holds in the window.
+    /// The oldest `created_at` that the relay holds in the window, of the kind `kind` when it has one.
     pub t_min: u64,
+    /// The kind of the event, when the relay drops this kind sooner than the rest: it holds older events of other kinds.
+    /// Null: the horizon of the whole relay.
+    pub kind: Option<u16>,
     pub cause: RetentionCause,
 }
 

@@ -11,6 +11,7 @@
 //! count, for the readers of the statistics, in `denominators`; those of a count of any time now in `window`. And from
 //! `relay_day`, what each relay gave on the last closed day, for the order in which collect connects.
 
+mod causes;
 mod deletion;
 mod denominators;
 mod history;

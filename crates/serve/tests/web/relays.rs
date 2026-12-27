@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 
 use bigbrotr_core::Level;
+use bigbrotr_core::doc::thousands;
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_serve::{http, web};
 use serde_json::Value;
@@ -48,8 +49,9 @@ async fn json(addr: SocketAddr, target: &str) -> Value {
 
 // Property (`web::relay_list_fields`): each cell of the view `collection` says its field of `/v1/relays`: a relay that
 // refuses since 3 days waits with its last check, one that refuses since 10 says so in the place of its health, one with
-// no evidence that still holds is `unknown` with the time of its last check, one that nobody audited is "not audited", and
-// a relay behind a CDN has its health like any other. The number of the relays that covered the month stands once, in the
+// no evidence that still holds is `unknown` with the time of its last check, one that an audit compared has the share
+// that is gone with no cause and the ids of the audit, one that nobody audited is "not audited", and a relay behind a CDN
+// has its health like any other. The number of the relays that covered the month stands once, in the
 // head of the column, and each count of relays has its addresses and its CDN addresses beside it. The file of the page has
 // its relays, in its order. Source of truth:
 // `/v1/relays` over the same socket, and the words of docs/spec/census.md#refusals for the two refusals of `watched`.
@@ -73,6 +75,10 @@ async fn relay_list_fields() {
         "last check",
     ];
     assert_eq!(labels(&list), columns);
+    assert!(has_link(
+        &page,
+        "/relays?view=collection&limit=100&sort=unexplained_share"
+    ));
     let links = hrefs(&page);
     let csv = links.iter().find(|href| href.ends_with("&format=csv"));
     let csv = csv.unwrap_or_else(|| panic!("no file: {links:?}"));
@@ -113,8 +119,15 @@ async fn relay_list_fields() {
         } else {
             assert!(!shown.contains('%'), "{url}: {shown}");
         }
-        assert_eq!(item["removals"], Value::Null);
-        assert_eq!(cell(row, "gone with no cause"), "not audited");
+        // only the first relay has an audit: 5 of 1,000 ids
+        let removals = &item["removals"];
+        let share = removals["unexplained_share"].as_f64();
+        assert_eq!(share, (url == "wss://r1.example").then_some(0.005), "{url}");
+        let gone = share.map_or("not audited".to_owned(), |share| {
+            let ids = thousands(removals["audited"].as_u64().unwrap());
+            format!("{} of {ids} ids", percent(share))
+        });
+        assert_eq!(cell(row, "gone with no cause"), gone, "{url}");
         match &item["history"] {
             Value::Null => assert_eq!(cell(row, "history covered"), "not asked"),
             history => {

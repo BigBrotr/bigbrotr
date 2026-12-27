@@ -98,7 +98,7 @@ impl Rng {
 /// sightings of every method, closed sessions of every status with skipped and kept kinds, saturated
 /// seconds and unserved ids, sessions still open, and a prune action of the month 2026-10. Beside them a replaced
 /// profile, the removals and returns of a part of the sightings, an audit of every third relay that lost its oldest
-/// events, and the horizons of a part of the other `ok` NIP-77 sessions.
+/// events, and the horizons of a part of the other `ok` NIP-77 sessions, some of one kind alone.
 fn record(seed: u64) -> Rec {
     let mut rng = Rng(seed);
     let mut rec = Rec {
@@ -234,29 +234,52 @@ fn record(seed: u64) -> Rec {
         let ended = rng.ms(S0 + 3 * DAY, 4 * DAY);
         let (from, to) = (C0 - 2 * 86_400, C0 + 7 * 86_400);
         rec.sessions.push(Ss::ok(id, relay, "neg", from, to, ended));
-        rec.horizons.push(Hz {
+        let whole = Hz {
             relay,
             at: ended,
             session: id,
             access: "anon",
             t_from: from,
             t_min: C0 + 3 * 86_400 + rng.below(3 * 86_400),
-        });
+            skipped: Vec::new(),
+        };
+        rec.horizons.extend(by_kind(&mut rng, whole, to));
     }
     let of_audits: BTreeSet<u64> = rec.horizons.iter().map(|h| h.session).collect();
     for s in (rec.sessions.iter()).filter(|s| !of_audits.contains(&s.id)) {
         if (s.method, s.status) == ("neg", "ok") && s.t_from < s.t_to && rng.chance(60) {
-            rec.horizons.push(Hz {
+            let whole = Hz {
                 relay: s.relay,
                 at: s.ended,
                 session: s.id,
                 access: s.access,
                 t_from: s.t_from,
                 t_min: s.t_from + 1 + rng.below(s.t_to - s.t_from),
-            });
+                skipped: Vec::new(),
+            };
+            rec.horizons.extend(by_kind(&mut rng, whole, s.t_to));
         }
     }
     rec
+}
+
+/// The horizons of one audit: that of the whole relay alone, or in one case of two one of a kind of its own above it, up
+/// to `to` at most, which the row of the relay leaves out.
+fn by_kind(rng: &mut Rng, whole: Hz, to: u64) -> Vec<Hz> {
+    if rng.chance(50) {
+        return vec![whole];
+    }
+    let kind = rng.pick(&[1_u16, 7, 6, 9735]);
+    let own = Hz {
+        t_min: whole.t_min + rng.below(to - whole.t_min + 1),
+        skipped: vec![(0, kind - 1), (kind + 1, u16::MAX)],
+        ..whole.clone()
+    };
+    let rest = Hz {
+        skipped: vec![(kind, kind)],
+        ..whole
+    };
+    vec![own, rest]
 }
 
 /// The marks of the events of `record`, as the jobs write them.
@@ -367,8 +390,8 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Said> {
     };
     // A removal in force: a `gone` row, or a horizon above created_at, with no `back` after it and no sighting at or
     // after it. A horizon first; one says nothing of the event when its own session does not
-    // (docs/spec/data.md#silence), of a replaced version, and an anonymous one of an event that only authenticated
-    // sessions got. A `gone` row of an event with no sighting left says nothing.
+    // (docs/spec/data.md#silence), of a kind that it leaves out, of a replaced version, and an anonymous one of an event
+    // that only authenticated sessions got. A `gone` row of an event with no sighting left says nothing.
     let mut moves: Vec<&Mv> = rec
         .moves
         .iter()
@@ -384,6 +407,7 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Said> {
         .horizons
         .iter()
         .filter(|h| h.relay == relay && h.at <= t && h.t_from <= ca && ca < h.t_min)
+        .filter(|h| !inside(&h.skipped))
         .filter(|_| !restricted && !is_replaced && (!sight.is_empty() || removal.is_none()))
         .filter(|h| h.access == "auth" || open)
         .filter(|h| {

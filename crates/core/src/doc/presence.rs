@@ -96,7 +96,7 @@ pub struct UnknownByReason {
 
 // docs/spec/statistics.md#removal-causes.
 /// The relays that dropped the event, by cause.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GoneByCause {
     /// The relays that dropped it with every older event: it was older than they keep.
     pub retention: u64,

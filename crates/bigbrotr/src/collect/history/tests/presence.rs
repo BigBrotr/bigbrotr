@@ -4,6 +4,7 @@
 use bigbrotr_core::{Access, Kind};
 use bigbrotr_replay::fixtures;
 use bigbrotr_store::coverage::{self, Held};
+use bigbrotr_store::dedupe;
 
 use super::super::super::removals;
 use super::super::super::scheduler::samples;
@@ -12,7 +13,7 @@ use super::neg::presence;
 use super::spot::elsewhere;
 use super::*;
 
-/// A session on a relay of its own that did not get the event of the case.
+/// What a relay of its own says of the event of the case: a session that did not get it, and the horizon of its audit.
 struct Case {
     name: &'static str,
     kind: u16,
@@ -28,6 +29,10 @@ struct Case {
     unserved: bool,
     /// The record holds a newer version.
     replaced: bool,
+    /// The kinds of which a horizon above the event says nothing.
+    horizon: Option<Vec<(u16, u16)>>,
+    /// The relay gave the event before.
+    given: bool,
     /// The silence proves that the relay does not hold the event.
     proves: bool,
     /// The relay counts in `relays_covered` of the month and the kind; `None`: the line is of one id, one second or one
@@ -48,8 +53,20 @@ impl Case {
             saturated: false,
             unserved: false,
             replaced: false,
+            horizon: None,
+            given: false,
             proves,
             covers: Some(proves),
+        }
+    }
+
+    /// The relay gave a note before, and the horizon says nothing of the kinds `skipped`.
+    fn horizon(name: &'static str, skipped: &[(u16, u16)], proves: bool) -> Case {
+        Case {
+            horizon: Some(skipped.to_vec()),
+            given: true,
+            covers: Some(!proves),
+            ..Case::new(name, 1, proves)
         }
     }
 }
@@ -98,6 +115,26 @@ fn cases() -> Vec<Case> {
         },
         Case::new("the newest version", 10_002, true),
         Case::new("a private message", 1_059, false),
+        Case::horizon("below the horizon of the relay", &[], true),
+        Case::horizon(
+            "below the horizon of its kind",
+            &[(0, 0), (2, u16::MAX)],
+            true,
+        ),
+        Case::horizon(
+            "the horizon of another kind",
+            &[(0, 6), (8, u16::MAX)],
+            false,
+        ),
+        // No session that asks a kind leaves such a list, so a month does not know it.
+        Case {
+            covers: None,
+            ..Case::horizon(
+                "a horizon that says nothing of its kind",
+                &[(1, 1), (30, 40)],
+                false,
+            )
+        },
     ]
 }
 
@@ -125,7 +162,7 @@ async fn collect_says(store: &Store, holder: RelayId, case: &Case, e: &Event) ->
     }];
     stretch.absent(&mut held);
     let ids: Vec<(u64, EventId)> = held.iter().map(|h| (h.created_at, h.id)).collect();
-    let claims = (Access::Anon, &stretch.kinds);
+    let claims = (Access::Anon, &stretch.kinds, 0);
     let mut audited = Audited::default();
     audited.holds(window.t_from);
     let proved = removals::gone(store, holder, window, &ids, &audited.held, claims);
@@ -141,7 +178,9 @@ async fn collect_says(store: &Store, holder: RelayId, case: &Case, e: &Event) ->
 // presence::rule_is_one. Property: what collect samples and marks as gone, the word of `bb.presence` and the
 // denominator `relays_covered` give one answer on one table of cases, with a case for each line of the rule. Each case
 // is a relay with one closed session over 2023-11 that did not get an event which another relay gave. Restricted: the
-// private message. Source of truth: the table of docs/spec/data.md#silence, and the answer written beside each case.
+// private message. Where the relay gave the event before, a horizon alone proves that it is gone: the word, the local set
+// of the next session and the denominator say the same of its kind. Source of truth: the table of
+// docs/spec/data.md#silence, and the answer written beside each case.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn rule_is_one() {
     let db = TempDb::new().await;
@@ -183,6 +222,26 @@ async fn rule_is_one() {
         .map(|e| (e, holder))
         .collect();
     sightings_by_writer(&db, &given).await;
+    let hour_ago = unix_ms(SystemTime::now()) - 3_600_000;
+    let before: Vec<(&Event, RelayId, i64)> = (cases.iter().zip(&relays).zip(&copies))
+        .filter(|((case, _), _)| case.given)
+        .map(|((_, (relay, _)), (e, _))| (e, *relay, hour_ago))
+        .collect();
+    sightings_given(&db, &before, Method::Neg).await;
+    for (case, (relay, _)) in cases.iter().zip(&relays) {
+        let Some(skipped) = &case.horizon else {
+            continue;
+        };
+        let runs: Vec<String> = skipped.iter().map(|(a, b)| format!("({a}, {b})")).collect();
+        let sql = format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+             VALUES ({}, now64(3), {}, 'anon', {NOV_1}, {DEC_1}, 1, [{}])",
+            relay.0,
+            1_000 + relay.0,
+            runs.join(", ")
+        );
+        db.clickhouse().query(&sql).execute().await.unwrap();
+    }
     let rows: Vec<String> = (cases.iter().zip(&relays))
         .zip(&copies)
         .map(|((case, (relay, _)), (e, _))| {
@@ -214,9 +273,18 @@ async fn rule_is_one() {
     for ((case, (relay, url)), (e, _)) in cases.iter().zip(&relays).zip(&copies) {
         let name = case.name;
         let word = presence(&db, url, &e.id).await;
-        let want = if case.proves { "absent" } else { "unknown" };
+        let want = match (case.proves, case.given) {
+            (true, _) => "absent",
+            (_, true) => "announced",
+            _ => "unknown",
+        };
         assert_eq!(word, want, "bb.presence: {name}");
-        let says = collect_says(&collect, holder, case, e).await;
+        let says = if case.given {
+            let set = dedupe::relay_ids(&collect, (NOV_1, DEC_1), *relay, None, usize::MAX).await;
+            set.unwrap().ids.is_empty()
+        } else {
+            collect_says(&collect, holder, case, e).await
+        };
         assert_eq!(says, case.proves, "collect: {name}");
         let month = (NOV_1, DEC_1 - 1);
         let now = SystemTime::now();
