@@ -465,7 +465,7 @@ async fn history_goes_on_beside_a_failed_revisit() {
         write_class(&db, relay, Class::Paged).await;
         relays.push((relay, url));
     }
-    // 12 steps an hour, and a window closes after 2: history of 85 months lasts longer than the two revisits.
+    // 12 steps an hour: history of 85 months lasts longer than the two revisits.
     const STEP: u64 = 300;
     let wiring = |first_step| Wiring {
         step_s: STEP,
