@@ -5,9 +5,10 @@ use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
     AuthorRankRun, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Denominator,
-    EventItem, Missing, MissingWord, Question, Reference,
+    EventItem, Missing, MissingWord, Only, Question, Reference,
 };
 use bigbrotr_core::{EventId, Kind, Level};
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use clickhouse::Row;
 use serde::Deserialize;
 
@@ -28,6 +29,8 @@ pub(super) const TABLES: Tables = Tables {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CitedAsk {
     pub reference: Reference,
+    /// With `Stored`, only the events that this record has and the caller may read.
+    pub only: Option<Only>,
     /// The insert day of the answer, days since 1970-01-01.
     pub as_of: Option<u16>,
 }
@@ -35,6 +38,8 @@ pub struct CitedAsk {
 /// A row of `cited_day`; the five counts are in the order of `COUNTS`.
 #[derive(Row, Deserialize)]
 struct Counted {
+    /// From 1 on, among all the events of the day.
+    place: u64,
     id: String,
     authors: u64,
     ranked: u64,
@@ -66,6 +71,10 @@ pub async fn cited(
     let mut filter = Filter::default();
     filter.arg("reference", word);
     filter.word(format!("reference {word}"));
+    if let Some(only) = ask.only {
+        filter.arg("only", only.word());
+        filter.word(format!("only {}", only.word()));
+    }
 
     let r = Reads::new(q, budget);
     let start = Start::Page(ask.as_of, page);
@@ -73,17 +82,31 @@ pub async fn cited(
     let frame: Frame<1> = Frame::open(r, Question::Cited, asked, &TABLES, start).await?;
     // The key of an item is its place on the day.
     let [before] = frame.key.unwrap_or_default();
+    let of_day = format!("FROM bigbrotr.cited_day FINAL WHERE ins = {} AND ref = '{word}'", frame.day);
+    let stored_ids = format!(
+        " AND toFixedString(substring(target, 1, 8), 8) IN ( \
+            SELECT id8 FROM bigbrotr.id_index WHERE id8 IN (SELECT toFixedString(substring(target, 1, 8), 8) {of_day}))"
+    );
     let sql = format!(
-        "SELECT lower(hex(target)) AS id, authors, ranked, run, (replies, quotes, reactions, reposts, zaps) AS counts \
-         FROM bigbrotr.cited_day FINAL \
-         WHERE ins = {} AND ref = '{word}' ORDER BY authors DESC, target LIMIT {} OFFSET {before}",
-        frame.day,
+        "SELECT place, lower(hex(target)) AS id, authors, ranked, run, counts \
+         FROM (SELECT row_number() OVER (ORDER BY authors DESC, target) AS place, target, authors, ranked, run, \
+                      (replies, quotes, reactions, reposts, zaps) AS counts {of_day}) \
+         WHERE place > {before}{} ORDER BY place LIMIT {}",
+        if ask.only.is_some() { &*stored_ids } else { "" },
         frame.limit + 1,
     );
+    let look = match ask.only {
+        Some(Only::Stored) => Some(q.look(Locator::IdIndex).await?),
+        None => None,
+    };
     let mut found: Vec<Counted> = r.rows("cited events of the day", &sql, &[]).await?;
+    if let Some(before) = look {
+        // an event that the index does not have yet would be left out of the list
+        q.missed(&before).await?;
+    }
     let mut has_next = found.len() > frame.limit;
     found.truncate(frame.limit);
-    let mut places = found.len();
+    let mut last = found.last().map(|c| c.place);
 
     let mut missing = Missing::default();
     let mut ranking = None;
@@ -99,9 +122,11 @@ pub async fn cited(
                 break read;
             }
             found.truncate(found.len() / 2);
-            (has_next, places) = (true, found.len());
+            (has_next, last) = (true, found.last().map(|c| c.place));
         };
         missing.0.extend(marks.0);
+        // the index has an event that a prune took until its rebuild
+        found.retain(|c| ask.only.is_none() || events.contains_key(&c.id));
         // A day is counted with one run, so the first row names it for all.
         let run = found.first().map_or(0, |c| c.run);
         if q.ranks && run != 0 {
@@ -131,14 +156,14 @@ pub async fn cited(
     } else {
         None
     };
-    let places = u64::try_from(places).unwrap_or(u64::MAX);
-    let next = has_next.then(|| frame.next([before.saturating_add(places)]));
+    let next = last.filter(|_| has_next).map(|place| frame.next([place]));
     let page = frame.page(next);
     Ok(CitedDoc {
         format: CitedFormat::V1,
         meaning: CitedMeaning::Sentence,
         params: CitedParams {
             reference: ask.reference,
+            only: ask.only,
         },
         ranking,
         items,

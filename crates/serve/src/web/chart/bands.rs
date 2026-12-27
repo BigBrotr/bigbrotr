@@ -1,7 +1,7 @@
 //! Coverage bands: which windows of `created_at` the sessions of a relay asked for, and with which result.
 
 use askama::Template;
-use bigbrotr_core::doc::Window;
+use bigbrotr_core::doc::{MethodCoverage, RelayCoverage, Window};
 use bigbrotr_core::{Method, session::Status};
 
 use super::axis::Tick;
@@ -26,15 +26,69 @@ const HEIGHT: f64 = 12.0;
 const SMALLEST: f64 = 160.0;
 const DAY: u64 = 86_400;
 
-/// The windows of one relay and method: an item of the coverage resource (docs/spec/api.md#res-coverage).
-#[derive(Clone, Copy, Debug)]
+/// The windows of one relay, by one method or by all of them (docs/spec/api.md#res-coverage).
+#[derive(Clone, Debug)]
 pub struct Band<'a> {
     /// Where a chart has more than one relay.
-    pub relay: Option<&'a str>,
-    pub method: Method,
-    pub windows: &'a [Window],
+    relay: Option<&'a str>,
+    /// The one method of the band.
+    method: Option<Method>,
+    /// Each with the method that it is of; none for one that `ok` sessions of any method cover.
+    windows: Vec<(Option<Method>, &'a Window)>,
     /// The share of the axis that `ok` windows cover, as the document gives it.
-    pub covered: f64,
+    covered: f64,
+}
+
+impl<'a> Band<'a> {
+    pub fn of_method(
+        relay: Option<&'a str>,
+        method: Method,
+        windows: &'a [Window],
+        covered: f64,
+    ) -> Band<'a> {
+        Band {
+            relay,
+            method: Some(method),
+            windows: windows.iter().map(|w| (Some(method), w)).collect(),
+            covered,
+        }
+    }
+
+    /// What the methods of `item` gave together. A window that failed by more than one of them is of the one that covers a
+    /// part of it: a `neg` session that did not end `ok` covers nothing.
+    pub fn of_relay(item: &'a RelayCoverage) -> Band<'a> {
+        let covered = item.covered_share.unwrap_or_default();
+        if let [one] = &item.methods[..] {
+            return Band::of_method(Some(&item.relay), one.method, &item.windows, covered);
+        }
+        let failed_by = |window: &Window| {
+            let has = |of: &&MethodCoverage| {
+                let mut own = of.windows.iter();
+                own.any(|w| {
+                    w.status == window.status && w.t_from < window.t_to && window.t_from < w.t_to
+                })
+            };
+            let by: Vec<Method> = item
+                .methods
+                .iter()
+                .filter(has)
+                .map(|of| of.method)
+                .collect();
+            by.iter()
+                .copied()
+                .find(|m| *m != Method::Neg)
+                .or(by.first().copied())
+        };
+        let windows = item.windows.iter();
+        Band {
+            relay: Some(&item.relay),
+            method: None,
+            windows: windows
+                .map(|w| ((w.status != Status::Ok).then(|| failed_by(w)).flatten(), w))
+                .collect(),
+            covered,
+        }
+    }
 }
 
 /// The bands of a list, in its order, for the cells of its table: the years of their one axis stand in the head of the
@@ -51,6 +105,7 @@ pub struct Bands {
 struct Span {
     from: u64,
     to: u64,
+    method: Option<Method>,
     result: Option<Status>,
 }
 
@@ -58,12 +113,12 @@ struct Span {
 pub fn bands(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Chart {
     #[derive(Template)]
     #[template(
-        source = r#"{% if let Some(relay) = relay %}<span class="id">{{ relay }}</span> {% endif %}<code>{{ method }}</code> {{ covered }} covered"#,
+        source = r#"{% if let Some(relay) = relay %}<span class="id">{{ relay }}</span> {% endif %}{% if let Some(method) = method %}<code>{{ method.as_str() }}</code> {% endif %}{{ covered }} covered"#,
         ext = "html"
     )]
     struct Words {
         relay: Option<String>,
-        method: &'static str,
+        method: Option<Method>,
         covered: Html,
     }
     #[derive(Template)]
@@ -82,7 +137,7 @@ pub fn bands(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>]) -> Chart {
     let rows = bands.iter().zip(drawn.lines).map(|(band, line)| {
         let words = Words {
             relay: band.relay.map(fmt::visible),
-            method: band.method.as_str(),
+            method: band.method,
             covered: fmt::share(band.covered),
         };
         (Html::of(&words), line)
@@ -108,10 +163,10 @@ fn drawn(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>], numbers: Optio
     let mut rows = Vec::new();
     let many = bands.iter().any(|band| band.relay.is_some());
     for (i, band) in bands.iter().enumerate() {
-        let spans = spans(axis, band.windows);
+        let spans = spans(axis, band);
         let name = band.relay.map(fmt::visible).unwrap_or_default();
-        let drawing = draw(axis, band.method, &spans, &ticks, &mut forms);
-        let what = [frame.what, &name, band.method.as_str()]
+        let drawing = draw(axis, &spans, &ticks, &mut forms);
+        let what = [frame.what, &name, band.method.map_or("", Method::as_str)]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
@@ -123,7 +178,7 @@ fn drawn(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>], numbers: Optio
                 row.push(Cell::Name(name.clone(), 1));
             }
             row.extend([
-                Cell::Text(band.method.as_str().to_owned()),
+                Cell::Text(span.method.map_or("any", Method::as_str).to_owned()),
                 Cell::Text(second(span.from)),
                 Cell::Text(second(span.to)),
                 match span.result {
@@ -158,24 +213,26 @@ fn drawn(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>], numbers: Optio
 
 /// The form of a result. A `neg` session covers its window when it ends `ok` or when the room of `wanted` cut it: its
 /// row then holds the stretch that it covers (docs/spec/data.md#sessions).
-fn form(method: Method, status: Status) -> Form {
+fn form(method: Option<Method>, status: Status) -> Form {
     match status {
         Status::Ok => COVERED,
         Status::Open => RUNNING,
         Status::NoCredit => PARTLY,
-        status if status.covers_nothing() || method == Method::Neg => NOTHING,
+        status if status.covers_nothing() || method == Some(Method::Neg) => NOTHING,
         _ => PARTLY,
     }
 }
 
 /// The windows that meet the axis, and between them the times that none of them asked for, from the oldest on.
-fn spans((from, to): (u64, u64), windows: &[Window]) -> Vec<Span> {
-    let mut spans: Vec<Span> = windows
+fn spans((from, to): (u64, u64), band: &Band<'_>) -> Vec<Span> {
+    let mut spans: Vec<Span> = band
+        .windows
         .iter()
-        .filter(|w| w.t_from < w.t_to && w.t_from < to && w.t_to > from)
-        .map(|w| Span {
+        .filter(|(_, w)| w.t_from < w.t_to && w.t_from < to && w.t_to > from)
+        .map(|(method, w)| Span {
             from: w.t_from,
             to: w.t_to,
+            method: *method,
             result: Some(w.status),
         })
         .collect();
@@ -187,6 +244,7 @@ fn spans((from, to): (u64, u64), windows: &[Window]) -> Vec<Span> {
             gaps.push(Span {
                 from: asked,
                 to: next.0,
+                method: band.method,
                 result: None,
             });
         }
@@ -204,18 +262,12 @@ fn place((from, to): (u64, u64), second: u64) -> f64 {
 
 /// The spans over each other in the order of what they say: a window that an `ok` session covers is covered, whatever
 /// another session of it ended with; and a time never asked is seen, however short.
-fn draw(
-    axis: (u64, u64),
-    method: Method,
-    spans: &[Span],
-    ticks: &[Tick],
-    forms: &mut Vec<Form>,
-) -> Drawing {
+fn draw(axis: (u64, u64), spans: &[Span], ticks: &[Tick], forms: &mut Vec<Form>) -> Drawing {
     let mut drawing = Drawing::bare("ch-band", SMALLEST, HEIGHT);
     for layer in [RUNNING, NOTHING, PARTLY, COVERED, GAP] {
         for span in spans {
             let (form, least, result) = match span.result {
-                Some(status) => (form(method, status), 2.0, status.as_str()),
+                Some(status) => (form(span.method, status), 2.0, status.as_str()),
                 None => (GAP, HATCH_MIN, NEVER),
             };
             if form != layer {
@@ -230,8 +282,12 @@ fn draw(
                 continue;
             }
             let x = Across::Share(Pc(from), Pc(to - from));
+            let said = match span.method {
+                Some(method) => format!("{} · {result}", method.as_str()),
+                None => result.to_owned(),
+            };
             let lines = vec![
-                (format!("{} · {result}", method.as_str()), String::new()),
+                (said, String::new()),
                 (
                     format!("{} to {}", second(span.from), second(span.to)),
                     String::new(),

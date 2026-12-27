@@ -41,7 +41,7 @@ fn written(url: &str, href: Option<String>) -> Html {
         href: Option<String>,
         scheme: &'a str,
         rest: String,
-        /// A name of the host is a key, as those of Tor and I2P are: it breaks anywhere.
+        /// Longer than the narrowest column of a list, as the keys of Tor and I2P are: it breaks anywhere.
         is_long: bool,
     }
     let at = url.find("://").map_or(0, |at| at + 3);
@@ -49,7 +49,7 @@ fn written(url: &str, href: Option<String>) -> Html {
     Html::of(&Url {
         href,
         scheme,
-        is_long: rest.split(['.', '/', ':']).any(|name| name.len() >= 40),
+        is_long: rest.len() > 36,
         rest: fmt::visible(rest),
     })
 }

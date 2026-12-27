@@ -11,6 +11,8 @@ AUTHORS  REPLIES  QUOTES  REACTIONS  REPOSTS  ZAPS  KIND  EVENT
 
 ranked     the authors that run 411 of the ranking, of insert day 2026-12-08,
            puts closer to its seeds than a key picked at random
+only the events of this record: --only stored
+
 complete   to insert day 2026-12-09
 cite
 observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·

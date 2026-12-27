@@ -36,6 +36,26 @@ pub struct CitedDoc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CitedParams {
     pub reference: Reference,
+    /// Absent for the events that are not in this record too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Only")]
+    pub only: Option<Only>,
+}
+
+/// Which of the cited events the answer has. A closed list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Only {
+    /// Those that are in this record.
+    Stored,
+}
+
+impl Only {
+    pub fn word(self) -> &'static str {
+        match self {
+            Only::Stored => "stored",
+        }
+    }
 }
 
 /// How an event refers to another one. An open list.
