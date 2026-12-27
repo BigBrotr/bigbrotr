@@ -42,6 +42,8 @@ pub struct Manifest {
     /// The bytes that this backup wrote at the target before its manifest: its own pieces as ClickHouse wrote them
     /// (`system.backups.compressed_size`, without the files of a base), the PostgreSQL files and the config files.
     pub bytes_written: u64,
+    /// What the tables that no backup has took on the disk then: a restore builds them again.
+    pub rebuilt_bytes: u64,
     pub schema: SchemaVersions,
     /// The schema files that made the database: `restore` and `backup verify` take the backup only when they are the
     /// files of their own binary. Empty in a manifest of a build before this key, which no build restores.
@@ -439,6 +441,7 @@ pub(super) mod tests {
             bigbrotr: "0.3.0".into(),
             database: "bigbrotr".into(),
             bytes_written: 0,
+            rebuilt_bytes: 0,
             schema: SchemaVersions {
                 clickhouse: 1,
                 postgres: 1,
