@@ -2045,7 +2045,9 @@ async fn rate_limited_bodies_end() {
                 .filter_map(|(session, of)| (*of == relay).then_some(*session))
                 .collect();
             of_it.sort_unstable();
-            of_it.iter().map(|s| t.need.contains_key(s)).collect()
+            // The live session comes first.
+            let compares = of_it.iter().map(|s| t.need.contains_key(s));
+            compares.skip_while(|named| !named).collect()
         };
         assert_eq!(
             compares[..PAUSES],

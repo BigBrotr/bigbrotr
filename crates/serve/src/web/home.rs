@@ -17,11 +17,12 @@ use bigbrotr_query::{KindsSoFar, ReadError, RelayFilter};
 
 use super::blocks::{Notice, Source};
 use super::chart::{self, Axis, Compared, Frame, Plot, Rank, Ranking, Tables, Value, Whole};
-use super::fmt::{self, To};
+use super::fmt::{self, Reading, To};
 use super::go;
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::Page;
+use super::question;
 use super::state::{self, Lens};
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
@@ -145,13 +146,14 @@ async fn families(visit: &Visit, month: &str) -> Result<StatsEventsDoc, ReadErro
         },
         sort: Sort::Events,
         period: Some(Period::Month),
+        without_disk: true,
         ..EventsAsk::default()
     };
     stats::events(visit.query(), &ask, all(), visit.budget()).await
 }
 
-/// One page has every item that the home asks for.
-fn all() -> Paging<'static> {
+/// One page with every item.
+pub(super) fn all() -> Paging<'static> {
     Paging {
         limit: bigbrotr_query::filter::MAX_LIMIT,
         after: None,
@@ -159,7 +161,7 @@ fn all() -> Paging<'static> {
 }
 
 /// The first day of the month that is `months` months before the month of `day`.
-fn month_before(day: i64, months: i64) -> i64 {
+pub(super) fn month_before(day: i64, months: i64) -> i64 {
     let (year, month, _) = fmt::civil(day);
     let at = year * 12 + month - 1 - months;
     fmt::first_day(at.div_euclid(12), at.rem_euclid(12) + 1)
@@ -422,7 +424,8 @@ fn method(known: &Known) -> Vec<Html> {
          those of gift wraps do, are left out."
             .to_owned(),
         "A change is between two closed periods. “Low coverage” stands where fewer than 0.8 of the collected relays \
-         gave the month: the number can be low because this installation read less."
+         gave the month, or where those that gave it have fewer than 0.8 of the events of the three months before: the \
+         number can be low because this installation read less."
             .to_owned(),
     ];
     lines.iter().map(|line| fmt::said(line)).collect()
@@ -501,21 +504,20 @@ fn headline(
         is_narrow: false,
     };
     let chart = chart::small(&frame, &plot, &values.collect::<Vec<_>>());
-    let low = last.coverage.is_some_and(|coverage| coverage.low_coverage);
-    let low = if low { " (low coverage)" } else { "" };
+    let is_low = |item: &SummaryItem| item.coverage.is_some_and(|of| of.low_coverage);
+    let low = if is_low(last) { " (low coverage)" } else { "" };
     let count = fmt::whole(last.last.value.0);
     let change = last.compared.as_ref().map(|before| {
         let day = Date::parse_day(&before.start).map(|day| fmt::civil(day.days()));
         let month = day.map_or("", |(_, month, _)| fmt::month_name(month));
-        let value = fmt::whole(before.value.0);
-        if last.coverage_changed == Some(true) {
-            // a percent would be that of the relays that were read, not of the network
-            return fmt::said(&format!(
-                "{month}: {}, read from other relays",
-                fmt::count(value)
-            ));
-        }
-        fmt::change(count, value, month)
+        let is_before = |item: &&&SummaryItem| item.start.as_ref() == Some(&before.start);
+        let low_before = items
+            .iter()
+            .find(is_before)
+            .is_some_and(|item| is_low(item));
+        let has_changed = last.coverage_changed == Some(true);
+        let reading = Reading::of((low_before, is_low(last)), has_changed);
+        fmt::against(count, fmt::whole(before.value.0), month, reading)
     });
     let tile = Tile {
         href: context.to(path, "?period=month"),
@@ -761,8 +763,8 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
             ],
         ));
     }
-    if known.day().is_some() {
-        return None;
+    if let Some(day) = known.day() {
+        return question::behind(day, now_ms);
     }
     let (_, at) = first_day(now_ms);
     if known.is_empty() {
