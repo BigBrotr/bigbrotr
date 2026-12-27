@@ -2040,10 +2040,11 @@ impl Runner {
             .filter_map(|r| {
                 let revisited = self.revisited.as_ref().and_then(|all| all.get(&r.id));
                 let of_history = left.contains_key(&r.id);
+                let last = revisit::Last::of(r, revisited, of_history);
+                let whole = self.wholes.get(&r.id).copied();
                 let last = revisit::Last {
-                    whole: (self.wholes.get(&r.id).copied())
-                        .filter(|top| self.live_reads(r.id, *top)),
-                    ..revisit::Last::of(r, revisited, of_history)
+                    whole: whole.filter(|top| self.live_reads(r.id, *top, last.top)),
+                    ..last
                 };
                 let recent = revisit::due(r.class, self.live_brings(r.id, r.class), last, clock);
                 if let Some(window) = recent {
@@ -2124,17 +2125,18 @@ impl Runner {
     }
 
     /// Whether live has read `relay` with no break since `second`, so each event that came to it since then came to
-    /// collect too, also with an older date (docs/spec/collect.md#hourly-window). A relay that gave no event since then is
-    /// not known to send any: it can answer each ping and be mute.
-    fn live_reads(&self, relay: RelayId, second: u64) -> bool {
-        let since = i64::try_from(second.saturating_mul(1000)).unwrap_or(i64::MAX);
+    /// collect too, also with an older date (docs/spec/collect.md#hourly-window). A relay that gave no event since `top`,
+    /// the top of its last revisit, is not known to send any: it can answer each ping and be mute.
+    fn live_reads(&self, relay: RelayId, second: u64, top: Option<u64>) -> bool {
+        let ms = |s: u64| i64::try_from(s.saturating_mul(1000)).unwrap_or(i64::MAX);
+        let (since, top) = (ms(second), ms(top.map_or(second, |t| t.max(second))));
         let status = read_actors(&self.parts.actors)
             .get(&relay)
             .map(|a| a.status());
         status.is_some_and(|s| {
             !s.limit_zero_ignored
                 && s.live_since_ms.is_some_and(|began| began <= since)
-                && s.live_event_at_ms.is_some_and(|at| at >= since)
+                && s.live_event_at_ms.is_some_and(|at| at >= top)
         })
     }
 

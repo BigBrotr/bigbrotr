@@ -655,6 +655,55 @@ async fn nip77_live_relay_asked_from_its_top() {
     assert!(rows.iter().all(is_whole), "{rows:?}");
 }
 
+// Property: a relay that goes mute in live after an event of the day is asked its last 48 h again within two revisits, not
+// at the next day only. Failing input: a day of short windows from one event on, in which an event of 30 h ago that comes
+// to the mute relay is in no window. Source of truth: `sessions FINAL`, read with SQL of these tests;
+// docs/spec/collect.md#hourly-window, the windows by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nip77_relay_that_goes_mute() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(20, START_S - 60),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let wiring = Wiring {
+        plan_net: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring).await;
+    let is_whole = |r: &Ended| r.asked.0 == r.asked.1 - 48 * HOUR_S;
+    let (of, on) = (&db, &net);
+    let key = bigbrotr_replay::fixtures::keys()[0];
+    let mut sent = 0;
+    role.until("a short window", move || {
+        sent += 1;
+        let text = format!("live {sent}");
+        let kind = bigbrotr_core::Kind(1);
+        let event = bigbrotr_replay::fixtures::signed(&key, START_S - 30, kind, Vec::new(), text);
+        on.publish(0, event);
+        async move { !ok_revisits(of, relay).await.iter().all(is_whole) }
+    })
+    .await;
+    // One revisit can run, and the last event can be newer than its top.
+    let mute = ok_revisits(&db, relay).await.len() + 2;
+    role.until("three more", || async {
+        ok_revisits(&db, relay).await.len() >= mute + 3
+    })
+    .await;
+    role.stop().await;
+    let rows = ok_revisits(&db, relay).await;
+    assert!(rows[mute..].iter().all(is_whole), "{rows:?}");
+}
+
 // Property: a NIP-77 relay with a live place that live does not read is asked its last 48 h by each revisit: one flagged
 // `broad filters refused`, which gets no live subscription; one that ignores `limit:0`, whose live `REQ` asks from now;
 // and one that closes the socket of each live `REQ`. Failing input: an event of 30 h ago comes to such
