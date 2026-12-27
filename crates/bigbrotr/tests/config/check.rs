@@ -879,6 +879,7 @@ fn example_file_passes_with_origins() {
         ("resources.quiet_hour", "default".to_owned()),
         ("resources.arrivals", "default".to_owned()),
         ("resources.backups", "default".to_owned()),
+        ("alerts.notify", "default".to_owned()),
     ];
     let want: Vec<(String, String)> = want
         .iter()
@@ -3458,8 +3459,42 @@ fn errors_v03() {
                 "[collect]\n{relays}{res}[alerts]\nnotify_url = \"https://hooks.example.com/secret-path\"\n"
             ),
             "alert-target",
-            5,
+            6,
+            "alerts.notify_url",
+        ),
+        (
+            "alert target of another name",
+            format!(
+                "[collect]\n{relays}{res}[alerts]\nurl = \"https://hooks.example.com/secret-path\"\n"
+            ),
+            "alert-target",
+            6,
+            "alerts.url",
+        ),
+        (
+            "alert target as the name of a key",
+            format!(
+                "[collect]\n{relays}{res}[alerts]\n\"https://hooks.example.com/secret-path\" = \"all\"\n"
+            ),
+            "alert-target",
+            6,
+            "alerts.…",
+        ),
+        (
+            "alerts as a line",
+            format!("alerts = \"https://hooks.example.com/secret-path\"\n[collect]\n{relays}{res}"),
+            "alert-target",
+            1,
             "alerts",
+        ),
+        (
+            "alert target as the word of notify",
+            format!(
+                "[collect]\n{relays}{res}[alerts]\nnotify = \"https://hooks.example.com/secret-path\"\n"
+            ),
+            "type",
+            6,
+            "alerts.notify",
         ),
         (
             "own relay",

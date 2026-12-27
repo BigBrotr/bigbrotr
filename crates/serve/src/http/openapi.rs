@@ -31,6 +31,22 @@ pub(super) fn answer(format: &str) -> Response {
     }
 }
 
+/// The media type of a list as a file.
+pub(super) const CSV: &str = "text/csv; charset=utf-8";
+
+/// The answer `200` with the document `format`, whose items are a file with `format=csv`.
+pub(super) fn list(format: &str) -> Response {
+    let mut answer = answer(format);
+    let rows = ObjectBuilder::new().schema_type(Type::String);
+    let rows = rows.description(Some(
+        "With `format=csv`: the items of this page, one row each under the names of their \
+        fields. The header `link` leads to the next page.",
+    ));
+    let file = ContentBuilder::new().schema(Some(Schema::from(rows)));
+    answer.content.insert(CSV.to_owned(), file.build().into());
+    answer
+}
+
 /// The answer `200` with one of two documents, which the parameters choose. The first gives the name.
 pub(super) fn either(formats: [String; 2]) -> Response {
     let names: Vec<&str> = formats

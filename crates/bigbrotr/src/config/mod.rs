@@ -151,6 +151,26 @@ pub(crate) struct Config {
     pub(crate) arrivals: u32,
     /// `backups`: the days that a backup is kept at the target.
     pub(crate) backups: u32,
+    pub(crate) notify: Notify,
+}
+
+/// Which alerts are messages to `notify_url` (docs/spec/config.md#alerts).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Notify {
+    /// Those on which a person must act (`alerts::Rule::sends`).
+    #[default]
+    Action,
+    /// Every alert and every warning.
+    All,
+}
+
+impl Notify {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Notify::Action => "action",
+            Notify::All => "all",
+        }
+    }
 }
 
 impl Default for Config {
@@ -184,6 +204,7 @@ impl Default for Config {
             quiet_hour: QuietHour::default(),
             arrivals: ARRIVALS,
             backups: KEEP_DAYS,
+            notify: Notify::default(),
         }
     }
 }
@@ -792,6 +813,8 @@ const PAGE_MOST: usize = 10_000;
 const CORES_MAX: u64 = 1024;
 /// Alert targets are credentials: secret files, never keys (docs/spec/deploy.md#monitoring).
 const ALERT_KEYS: &[&str] = &["notify_url", "heartbeat_url"];
+/// The table of the one key on alerts, where a person can also look for the place of a target.
+const ALERTS: &str = "alerts";
 
 type Table<'i> = DeTable<'i>;
 type Item<'i> = Spanned<DeValue<'i>>;
@@ -1056,7 +1079,8 @@ impl File {
         let tables = keys::tables();
         for (key, item) in root.iter() {
             match key.get_ref().as_ref() {
-                "alerts" => {} // alert_targets reported it
+                // alert_targets reported it
+                ALERTS if !matches!(item.get_ref(), DeValue::Table(_)) => {}
                 name if tables.contains(&name) && !name.contains('.') => {
                     if let Some(table) = self.table(name, item) {
                         self.keys(name, table, &mut config);
@@ -1129,7 +1153,7 @@ impl File {
 
     /// A key or, with `table` empty, a table that this build does not read.
     fn other_key(&mut self, table: &str, name: &str, at: usize, candidates: &[&str]) {
-        if ALERT_KEYS.contains(&name) {
+        if ALERT_KEYS.contains(&name) || table == ALERTS {
             return; // alert_targets reported it
         }
         match table {
@@ -1169,21 +1193,39 @@ impl File {
         self.unread(name, key, at, "unknown-key", message);
     }
 
-    /// An `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table: the message names the secret file
-    /// and never prints the value.
+    /// A key `notify_url` or `heartbeat_url` in any table, and in `[alerts]` everything but its one key: the message
+    /// names the secret file and never prints the value.
     fn alert_targets(&mut self, table: &Table<'_>, path: &str) {
         for (key, item) in table.iter() {
             let name = key.get_ref().as_ref();
             let at = key.span().start;
-            if path.is_empty() && name == "alerts" {
+            let is_alerts = path.is_empty() && name == ALERTS;
+            let is_other =
+                path.strip_suffix('.') == Some(ALERTS) && keys::find(ALERTS, name).is_none();
+            // A name in quotes can be the URL itself.
+            let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+            let is_shown = !is_other || name.bytes().all(is_word);
+            let name = if is_shown { name } else { "…" };
+            if is_alerts && !matches!(item.get_ref(), DeValue::Table(_)) {
                 self.unread(
-                    "[alerts]".to_owned(),
-                    "alerts",
+                    ALERTS.to_owned(),
+                    ALERTS,
                     at,
                     "alert-target",
-                    "[alerts] holds alert targets, which are credentials and never go in this file; remove the \
-                     table and write each URL into its secret file, notify_url or heartbeat_url"
+                    "alerts is a table with one key, notify = \"action\" or \"all\"; remove the line, and write the \
+                     URL of an alert target into its secret file, notify_url or heartbeat_url"
                         .into(),
+                );
+            } else if is_other && !ALERT_KEYS.contains(&name) {
+                self.unread(
+                    format!("[{ALERTS}] {name}"),
+                    &format!("{path}{name}"),
+                    at,
+                    "alert-target",
+                    format!(
+                        "[{ALERTS}] has one key, notify, and `{name}` is another; remove the line, and write the URL of \
+                         an alert target into its secret file, notify_url or heartbeat_url"
+                    ),
                 );
             } else if ALERT_KEYS.contains(&name) {
                 let message = format!(
@@ -1799,6 +1841,27 @@ impl File {
             }
         }
         (hosts.len() == list.len()).then(|| OwnHosts::new(hosts))
+    }
+
+    /// The value of another word is not shown: it can be the URL of a target.
+    fn notify(&mut self, item: &Item<'_>) -> Option<Notify> {
+        let word = match item.get_ref() {
+            DeValue::String(word) => word.as_ref(),
+            _ => "",
+        };
+        let notify = [Notify::Action, Notify::All];
+        let notify = notify.into_iter().find(|n| n.word() == word);
+        if notify.is_none() {
+            let message = "notify in [alerts]: write \"action\" (the alerts on which a person must act) or \"all\" \
+                           (every alert); the URL of the target goes into the secret file notify_url";
+            self.error_at(
+                "alerts.notify",
+                item.span().start,
+                "type",
+                message.to_owned(),
+            );
+        }
+        notify
     }
 
     fn quiet_hour(&mut self, item: &Item<'_>) -> Option<QuietHour> {

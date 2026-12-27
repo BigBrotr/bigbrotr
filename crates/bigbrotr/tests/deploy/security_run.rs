@@ -220,6 +220,10 @@ async fn no_other_outbound() {
         "heartbeat_url",
         &format!("http://{gateway}:{heartbeat}/beat"),
     );
+    // A role that is late is a message with this key alone.
+    let file = release.dir.join("bigbrotr.toml");
+    let toml = fs::read_to_string(&file).unwrap();
+    fs::write(&file, format!("{toml}\n[alerts]\nnotify = \"all\"\n")).unwrap();
     release.bigbrotr(&["config", "env"]);
     text(&release.compose(&["up", "-d"]), "up");
 
