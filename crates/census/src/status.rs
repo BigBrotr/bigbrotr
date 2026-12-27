@@ -167,7 +167,7 @@ async fn not_announced(
         let socket = connected.contains(&r.id).then_some(Socket::Connected);
         !announced(Duration::from_secs(interval_s.into()), socket, collects)
     });
-    Ok(silent.count() as u64)
+    Ok(silent.map(|_| 1).sum())
 }
 
 /// Reads the fields that the census keeps for `roles.census` of `bigbrotr.status/1` (docs/spec/api.md#res-status):

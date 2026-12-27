@@ -327,7 +327,7 @@ async fn pages_go_out_in_the_room_of_the_job() {
     let doc = run(&rig, "--kinds 30023,1").await.unwrap();
     let open = |kind, events, asked| RefetchOpen {
         kind,
-        started_ms: Some(unix_ms(now())).filter(|_| events > 0),
+        started_ms: (events > 0).then(|| unix_ms(now())),
         events: Some(events).filter(|n| *n > 0),
         asked,
         no_holder: 0,
