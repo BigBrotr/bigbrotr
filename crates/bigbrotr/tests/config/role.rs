@@ -874,7 +874,9 @@ fn config_document() {
     let hashes =
         r#""config_loaded":{"collect":"5e1d","census":null,"serve":"7a1d","maintain":null}"#;
     assert!(
-        json.ends_with(&format!(r#"{hashes},"as_of_ms":1796812937104}}"#)),
+        json.ends_with(&format!(
+            r#"{hashes},"as_of_ms":1796812937104,"links":{{"self":"/v1/config"}}}}"#
+        )),
         "{json}"
     );
 

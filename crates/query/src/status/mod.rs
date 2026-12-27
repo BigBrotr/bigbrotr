@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{
     AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
     CollectRelays, CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft,
-    Imported, IndexStep, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, MissingWord,
+    Imported, IndexStep, Lag, Link, MaintainStatus, Memory, MemoryLimit, MemoryUse, MissingWord,
     RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings,
     StatusDoc, StatusFormat, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
 };
@@ -1216,6 +1216,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             .filter(|r| judged_now(r, now_ms))
             .and_then(|r| field(r, PENDING)),
         wrong_values,
+        links: Link::to("/v1/status").into(),
     };
     Ok(View {
         doc,

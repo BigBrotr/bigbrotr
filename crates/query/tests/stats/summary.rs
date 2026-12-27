@@ -154,7 +154,7 @@ async fn summary_keeps_what_was_shown() {
             problem["available"],
             json!({"from": "2026-12-07", "to": "2026-12-09", "month_ends": []})
         );
-        assert_eq!(problem["methods"], "/docs/methods#headline-log");
+        assert_eq!(problem["methods"], "/docs/methods#summary");
     }
 }
 
