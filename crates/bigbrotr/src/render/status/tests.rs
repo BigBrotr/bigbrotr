@@ -1200,6 +1200,7 @@ fn what_holds_history_and_the_key() {
         "memory",
         "requests_per_minute",
         "transfer_per_month",
+        "connections",
     ];
     for (word, at_key, want) in [
         ("disk", 0, &[][..]),
@@ -1214,7 +1215,7 @@ fn what_holds_history_and_the_key() {
         ("host_pace", 49, &["requests_per_minute"]),
         ("hourly_connections", 0, &[]),
         ("relay_wait", 0, &[]),
-        ("sockets", 0, &["bandwidth", "memory"]),
+        ("sockets", 0, &["bandwidth", "memory", "connections"]),
         ("own_fault", 0, &[]),
     ] {
         let said = of(Some(word), at_key);

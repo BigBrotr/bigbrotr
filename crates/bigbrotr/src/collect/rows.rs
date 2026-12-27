@@ -472,6 +472,8 @@ pub(super) struct Seen {
     pub(super) paused: BTreeSet<String>,
     /// The relays with a history request that waits for their host now, with the host (`Status::host_wait`).
     pub(super) host_waits: BTreeMap<RelayId, String>,
+    /// Those of them whose request waits for a new connection, not for the pace of the host.
+    pub(super) dial_waits: BTreeSet<RelayId>,
     /// The relays whose host has the most pace that the configuration allows.
     pub(super) at_key: BTreeSet<RelayId>,
     /// The relays whose actor holds history permits: a history request in flight.
@@ -723,6 +725,9 @@ impl Rows {
                 }
                 if host_wait {
                     seen.host_waits.insert(*relay, url.host().to_owned());
+                    if self.table.dial_waits(&url) {
+                        seen.dial_waits.insert(*relay);
+                    }
                 }
                 if self.table.at_most_pace(&url) {
                     seen.at_key.insert(*relay);

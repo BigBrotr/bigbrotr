@@ -154,7 +154,7 @@ pub(super) fn why_no_faster(c: &CollectStatus, bandwidth: Option<u64>, style: &S
         }
         Some("sockets") => format!(
             "History is as fast as its places allow: {} for one. More bandwidth or memory in bigbrotr.toml gives it \
-             more places.",
+             more places, or a higher connections where the file sets it.",
             wait(w.sockets)
         ),
         Some("host_pace") => {
