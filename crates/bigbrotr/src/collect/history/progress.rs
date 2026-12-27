@@ -177,7 +177,10 @@ mod tests {
         };
         let [nov, dec, mar, done] =
             [(1, NOV), (2, DEC), (3, MAR), (4, 0)].map(|(n, t)| relay(n, t));
-        assert_eq!(of(&[mar.clone()]).as_deref(), Some("2024-03-01"));
+        assert_eq!(
+            of(std::slice::from_ref(&mar)).as_deref(),
+            Some("2024-03-01")
+        );
         let three = [mar.clone(), nov, dec.clone()];
         assert_eq!(of(&three).as_deref(), Some("2023-12-01"));
         assert_eq!(
