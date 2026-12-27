@@ -321,12 +321,14 @@ impl TempDb {
         n: usize,
     ) -> Vec<T> {
         for _ in 0..100 {
+            // not in the log: a test counts there every read of its database
             let running: u64 = self
                 .clickhouse()
                 .query(
                     "SELECT count() FROM system.processes WHERE current_database = ? AND query_id != queryID()",
                 )
                 .bind(self.name())
+                .with_setting("log_queries", "0")
                 .fetch_one()
                 .await
                 .expect("read the queries that run");
