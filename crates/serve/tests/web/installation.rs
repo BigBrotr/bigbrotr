@@ -142,7 +142,8 @@ async fn config_page_before_the_restart() {
     );
     assert!(keys.contains("A role has a change once docker compose up -d has made it again."));
     let block = words(within(&page, "anonymous"));
-    assert!(block.contains("relay interfaceoff"), "{block}");
+    let off = "relay interfaceoffthis serve has no relay interface";
+    assert!(block.contains(off), "{block}");
 }
 
 // Property (`web::config_anonymous_block`): in `public` mode the block names the access mode, the budget of one

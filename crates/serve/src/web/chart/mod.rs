@@ -51,8 +51,8 @@ pub use timeline::{Arrival, timeline};
 pub enum Value {
     /// Counted for its whole period.
     Whole(f64),
-    /// Counted for a part of its period, with the words that say which: "until 09:14 UTC". A column is an outline.
-    Part(f64, String),
+    /// Counted for a part of its period. A column is an outline.
+    Part(f64, PartOf),
     /// Counted with low coverage: a hatched column with its height, and no point of a line, because the step to it is
     /// mostly the collector.
     Low(f64),
@@ -60,11 +60,25 @@ pub enum Value {
     None(&'static str),
 }
 
+/// The period of a value that is counted for a part of it, with the words that say which part.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PartOf {
+    /// It still runs: "until 09:14 UTC". A label says "so far".
+    Running(String),
+    /// It has ended: "9 of 24 hours counted". A label says "in part".
+    Ended(String),
+}
+
 /// The words on a value that a chart cannot state.
 const NO_NUMBER: &str = "no value";
 const LOW: &str = "low coverage";
 
 impl Value {
+    /// The value of the period that still runs, with no word of when it was counted.
+    pub fn so_far(value: f64) -> Value {
+        Value::Part(value, PartOf::Running("so far".to_owned()))
+    }
+
     /// The value as a chart draws it: a number from 0 on, else a gap.
     fn shown(&self) -> Value {
         match self {
@@ -90,11 +104,20 @@ impl Value {
         }
     }
 
+    /// The words of a label for a value of a part of its period.
+    fn of_part(&self) -> Option<&'static str> {
+        match self {
+            Value::Part(_, PartOf::Running(_)) => Some("so far"),
+            Value::Part(_, PartOf::Ended(_)) => Some("in part"),
+            _ => None,
+        }
+    }
+
     /// The words beside the value.
     fn note(&self) -> Option<&str> {
         match self {
             Value::Whole(_) => None,
-            Value::Part(_, words) => Some(words),
+            Value::Part(_, PartOf::Running(words) | PartOf::Ended(words)) => Some(words),
             Value::Low(_) => Some(LOW),
             Value::None(words) => Some(words),
         }

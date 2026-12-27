@@ -835,6 +835,32 @@ const ALERTS: &str = "alerts";
 type Table<'i> = DeTable<'i>;
 type Item<'i> = Spanned<DeValue<'i>>;
 
+/// Where the host of the first URL in `text` begins: after its scheme and any slashes, for a parser takes `https:host` and
+/// `https:\\host` too. `None`: no URL.
+fn host_in(text: &str) -> Option<usize> {
+    let lower = text.to_ascii_lowercase();
+    let schemes = ["://", "http:", "https:", "ws:", "wss:"].into_iter();
+    let at = schemes.filter_map(|s| lower.find(s).map(|at| at + s.len()));
+    let rest = text.get(at.min()?..)?;
+    Some(text.len() - rest.trim_start_matches(['/', '\\']).len())
+}
+
+/// `text` up to the first of `hidden` after `from`, with `rest` in the place of the rest.
+fn up_to(text: &str, from: usize, hidden: &[char], rest: &str) -> String {
+    match text[from..].find(hidden) {
+        Some(at) => format!("{}{rest}", text[..from + at].trim_end_matches('/')),
+        None => text.to_owned(),
+    }
+}
+
+/// The name of a key as a message writes it: one that is a URL, a line that was turned round, up to its host.
+fn key_name(key: &str) -> String {
+    match host_in(key) {
+        Some(host) => up_to(key, host, &['/', '\\', '?', '#'], "/…"),
+        None => key.to_owned(),
+    }
+}
+
 /// Whether a value is or holds a table with a key `notify_url` or `heartbeat_url`, at any depth.
 fn holds_alert_target(value: &DeValue<'_>) -> bool {
     match value {
@@ -1039,10 +1065,19 @@ impl File {
     }
 
     /// The value as written in the file, for a message, which a role also logs. A value that holds an alert target is
-    /// never shown: its `alert-target` error names the key (docs/spec/config.md#errors). Of a value with an `@`, all from
-    /// the first `//` to the last `@` is left out: the user and the password of a URL, also of one that no rule can
-    /// split.
+    /// never shown: its `alert-target` error names the key (docs/spec/config.md#errors). A URL can stand in any key by
+    /// mistake, and its path, its query and its fragment can hold a token: it is shown up to its host, and nothing after it.
     fn written(&self, item: &Item<'_>) -> String {
+        let raw = self.raw(item);
+        match host_in(&raw) {
+            Some(host) => up_to(&raw, host, &['/', '\\', '?', '#'], "/…\""),
+            None => up_to(&raw, 0, &['?', '#'], "…\""),
+        }
+    }
+
+    /// `written` with the path and the query of a URL. Of a value with an `@`, all from the first `//` to the last `@` is
+    /// left out: the user and the password of a URL, also of one that no rule can split.
+    fn raw(&self, item: &Item<'_>) -> String {
         if holds_alert_target(item.get_ref()) {
             return "(a value with an alert target, not shown)".to_owned();
         }
@@ -1062,9 +1097,8 @@ impl File {
         format!("{scheme}{slashes}…@{host}")
     }
 
-    /// A value where a relay URL can stand, also by mistake, as a message shows it. The path of a secret URL is `/…`, and
-    /// so are a query and a fragment, which often hold tokens, and any path of a URL that the URL rules refuse, because
-    /// those rules find the secret.
+    /// A value where a relay URL can stand, also by mistake, as a message shows it: with its path, unless that is a secret
+    /// one, `/…`. A path of a URL that the URL rules refuse is hidden, because those rules find the secret.
     fn written_relay(&self, item: &Item<'_>) -> String {
         let text = match item.get_ref() {
             DeValue::String(text) => text,
@@ -1075,14 +1109,10 @@ impl File {
         let hidden: &[char] = match url::reference(text) {
             Ok(url) if url.secret_path() => return format!("\"{}\"", url.shown()),
             Ok(_) => &['?', '#'],
-            Err(_) => &['/', '?', '#'],
+            Err(_) => &['/', '\\', '?', '#'],
         };
-        let written = self.written(item);
-        let host = written.find("://").map_or(0, |at| at + 3);
-        match written[host..].find(hidden) {
-            Some(at) => format!("{}/…\"", written[..host + at].trim_end_matches('/')),
-            None => written,
-        }
+        let raw = self.raw(item);
+        up_to(&raw, host_in(&raw).unwrap_or(0), hidden, "/…\"")
     }
 
     fn line_of(&self, at: usize) -> u32 {
@@ -1189,6 +1219,7 @@ impl File {
     }
 
     fn unknown(&mut self, key: &str, place: &str, candidates: &[&str], at: usize) {
+        let key = &key_name(key);
         let near = candidates
             .iter()
             .map(|c| (distance(key, c), *c))
@@ -2082,22 +2113,25 @@ impl File {
 
 /// A key of `[collect.kinds]` as a path writes it: `"7"` in quotes, `encrypted` bare.
 fn quoted(name: &str) -> String {
+    let name = key_name(name);
     if name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && !name.starts_with(|c: char| c.is_ascii_digit())
     {
-        name.to_owned()
+        name
     } else {
         format!("\"{name}\"")
     }
 }
 
-/// `"7"` or `"30000-30099"`: whole numbers from 0 to 65535, no leading zero, a range low to high.
+/// `"7"` or `"30000-30099"`: whole numbers from 0 to 65535, no leading zero, a range low to high. An error repeats a
+/// text only when it is a number: a wrong one can be a URL with a token, and the caller knows how to show it.
 pub(crate) fn kind_left(name: &str) -> Result<Left, String> {
     let number = |s: &str| -> Result<u16, String> {
         if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(format!(
-                "\"{s}\" is not a kind; write a number such as \"7\" or a range such as \"30000-30099\""
-            ));
+            return Err(
+                "not a kind; write a number such as \"7\" or a range such as \"30000-30099\""
+                    .into(),
+            );
         }
         if s.len() > 1 && s.starts_with('0') {
             return Err(format!(

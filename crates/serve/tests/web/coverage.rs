@@ -159,7 +159,8 @@ async fn one_row_per_relay() {
 
 // Property: a page of twelve months and of 20 relays with long addresses keeps its budget, with 13 windows and 6 gaps for
 // each relay, with three times of other looks in every 60 days, with a window or a gap on each day of seven years, and with
-// ten stopped windows and a short hole before each of them (`0`). Source of truth: "100 KB" of docs/spec/web.md#speed.
+// ten stopped windows and a short hole before each of them (`0`). A higher `limit` gives the same page, with the way to the
+// others. Source of truth: "100 KB" of docs/spec/web.md#speed.
 #[tokio::test]
 async fn coverage_fits_a_page() {
     for days in [365, 60, 2, 0] {
@@ -203,6 +204,15 @@ async fn coverage_fits_a_page() {
         let sql = if days == 0 { stopped } else { &sql };
         ch(&db, sql).await;
         let addr = start(app(&db).await, http::api(), web::pages()).await;
+        let page = asked(addr, "/coverage?limit=500", OPS).await;
+        assert_eq!(page.status, 200, "{}", page.text());
+        assert!(page.text().len() < 100_000, "{days}: {}", page.text().len());
+        let found = tags(page.text());
+        assert_eq!(rows(&found, "relays").len(), 20);
+        let mut links = found.iter().filter_map(|t| t.get("href"));
+        let next = links.find(|link| link.contains("cursor=")).unwrap();
+        let next = asked(addr, next, OPS).await;
+        assert_eq!(rows(&tags(next.text()), "relays").len(), 20);
         let page = asked(addr, "/coverage", OPS).await;
         assert_eq!(page.status, 200, "{}", page.text());
         let found = tags(page.text());

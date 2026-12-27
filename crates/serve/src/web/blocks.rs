@@ -164,7 +164,7 @@ pub(super) fn failed(of: &str, e: &ReadError) -> Html {
 /// there are some. The lines of a page stand together in "Cite, download, query" (`templates/folds.html`), one for each document.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
-    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if let Some(json) = json %}<span>JSON: <a href="{{ json }}"><code>{{ json }}</code></a></span>{% endif %}{% if let Some(csv) = csv %}<span>CSV: <a href="{{ csv }}"><code>{{ csv }}</code></a></span>{% endif %}
+    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if let Some(json) = json %}<span>JSON: <a href="{{ json }}"><code>{{ fmt::address(json) }}</code></a></span>{% endif %}{% if let Some(csv) = csv %}<span>CSV: <a href="{{ csv }}"><code>{{ fmt::address(csv) }}</code></a></span>{% endif %}
 {%- if let Some(sql) = sql %}<pre>{{ sql }}</pre>{% endif -%}
 </div>"#,
     ext = "html"

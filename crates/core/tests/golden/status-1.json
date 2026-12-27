@@ -117,6 +117,7 @@
       "text_index": null,
       "rank": null,
       "migration": null,
+      "waiting": [],
       "waits_for_space": null,
       "statistics_held_by": null
     }

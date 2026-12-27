@@ -144,7 +144,8 @@ impl File {
     /// The path of a database of MaxMind; `None` for `""`.
     pub(super) fn database(&mut self, key: &str, item: &Item<'_>) -> Option<String> {
         let path = self.text_value(key, item, "the path of a .mmdb file")?;
-        if path.ends_with(".mmdb") {
+        // The link of its download, which holds a licence key, is no path.
+        if path.ends_with(".mmdb") && super::host_in(&path).is_none() {
             return Some(path);
         }
         self.wrong_type(key, item, "the path of a .mmdb file, unpacked");
@@ -157,6 +158,10 @@ impl File {
         let path = self.text_value(key, item, "the path of a key file")?;
         if path.len() == 64 && path.bytes().all(|b| b.is_ascii_hexdigit()) {
             self.secret_key(key, item);
+            return None;
+        }
+        if super::host_in(&path).is_some() {
+            self.wrong_type(key, item, "the path of a key file");
             return None;
         }
         Some(path)
