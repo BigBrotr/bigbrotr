@@ -266,6 +266,22 @@ impl Read {
         self.fetch_optional().await?.ok_or(Error::RowNotFound)
     }
 
+    /// Gives `take` one row after the other, until it wants no more.
+    pub async fn fetch_each<T: RowOwned + RowRead>(
+        self,
+        mut take: impl FnMut(T) -> bool,
+    ) -> Result<()> {
+        let mut sent = Sent::now(self.sql.clone());
+        let mut cursor = self.fetch::<T>(&sent);
+        while let Some(row) = cursor.next().await? {
+            if !take(row) {
+                break;
+            }
+        }
+        sent.answered(&cursor);
+        Ok(())
+    }
+
     fn fetch<T>(self, sent: &Sent) -> RowStream<T> {
         let query = if sent.count.is_some() {
             self.query.with_setting(WHOLE.0, WHOLE.1)
