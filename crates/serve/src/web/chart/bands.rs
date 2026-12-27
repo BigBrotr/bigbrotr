@@ -471,12 +471,12 @@ fn pieces(axis: Period, runs: &[Run], least: f64) -> Vec<Piece> {
     pieces
 }
 
-/// The marks of the holes that no piece shows, from the left to the right: a hole warns, however short it is. The longest
-/// ones, each with some room around it, so that many of them do not make a hole of the band.
+/// The marks of the holes that no piece shows in the width of a mark, from the left to the right: a hole warns, however
+/// short it is. The longest ones, each with some room around it, so that many of them do not make a hole of the band.
 fn holes(axis: Period, runs: &[Run], pieces: &[Piece], least: f64) -> Vec<(f64, f64)> {
     let is_shown = |at: f64| {
         let piece = pieces.iter().find(|(_, (_, to))| at < *to);
-        piece.is_some_and(|(look, _)| *look == HOLE)
+        piece.is_some_and(|(look, (from, to))| *look == HOLE && to - from >= MARK)
     };
     let lost = runs.iter().filter(|run| run.look == HOLE);
     let lost = lost.map(|run| (axis.place(run.from), axis.place(run.to)));

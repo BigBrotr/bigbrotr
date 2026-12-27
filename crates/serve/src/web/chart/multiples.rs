@@ -115,7 +115,7 @@ fn said(value: &Value) -> Html {
         number: value.number().map(number),
         words: match value {
             Value::Whole(_) => String::new(),
-            Value::Part(..) => " so far".to_owned(),
+            Value::Part(..) => format!(" {}", value.of_part().unwrap_or_default()),
             Value::Low(_) => format!(", {LOW}"),
             Value::None(words) => (*words).to_owned(),
         },
