@@ -6,6 +6,7 @@ use std::ops::RangeInclusive;
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_store::ops::doctor::{Day, off_days};
 use bigbrotr_store::pg::rows::invariant_day::Invariant;
+use serde_json::Value;
 
 use crate::Error;
 use crate::stats::run::place::{self, Target};
@@ -29,12 +30,51 @@ pub(super) const FAULTS: &str = "day_faults";
 pub(in crate::stats) const FACETS: &str = "facets";
 /// The column `receipt` of `day_new`, which is empty unless a step wants it: it takes the parse of every zap receipt.
 pub(in crate::stats) const RECEIPTS: &str = "receipt";
-/// The tables whose rows the slices of a pass count.
-pub(in crate::stats) const COUNTED: &[&str] = &["sightings", BODIES];
 
 /// The statement of `day_known` holds 8 bytes of an id in a set, and a slice about 400 B for each row
 /// (docs/spec/statistics.md#slices): so it takes this many slices at once.
-const KNOWN_SLICES: u64 = 8;
+pub(in crate::stats) const KNOWN_SLICES: u64 = 8;
+
+/// Where the statements of a pass and of its steps read the rows of the record and the relay map.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::stats) struct Source {
+    pub(in crate::stats) sightings: &'static str,
+    pub(in crate::stats) events: &'static str,
+    /// The dictionary of the map.
+    pub(in crate::stats) canon: &'static str,
+}
+
+impl Source {
+    /// The record itself and the loaded map.
+    pub(in crate::stats) const RECORD: Source = Source {
+        sightings: "sightings",
+        events: "events",
+        canon: "canon",
+    };
+
+    pub(in crate::stats) fn params(self) -> [(&'static str, Value); 3] {
+        [
+            ("sightings", self.sightings.into()),
+            ("events", self.events.into()),
+            ("canon", self.canon.into()),
+        ]
+    }
+
+    /// The tables whose rows the slices of a pass count.
+    pub(in crate::stats) fn counted(self) -> [&'static str; 2] {
+        [self.sightings, BODIES]
+    }
+}
+
+/// What a fill of the working tables makes.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::stats) struct Wanted<'a> {
+    /// The tables, and the columns `FACETS` and `RECEIPTS` of `day_new`.
+    pub(in crate::stats) tables: &'a [&'a str],
+    /// Only the bodies of these kinds; none: of every kind.
+    pub(in crate::stats) kinds: &'a [u16],
+    pub(in crate::stats) source: Source,
+}
 
 /// Makes the working tables new and fills those of `wanted` (`Step::pass`) with the insert days `d1` to `d2`, one slice
 /// of at most `k` rows of those days at a time, and returns the slices. `session` holds the job lock `day_pass`.
@@ -45,20 +85,23 @@ pub async fn pass(
     days: (u16, u16),
     k: u64,
 ) -> Result<Vec<Slice>, Error> {
-    fill(job, session, wanted, &[], days, 0..=u64::MAX, k).await
+    let wanted = Wanted {
+        tables: wanted,
+        kinds: &[],
+        source: Source::RECORD,
+    };
+    fill(job, session, wanted, days, 0..=u64::MAX, k).await
 }
 
 /// Makes the working tables new and fills those of `wanted`, with the ones that they are made from, with the events
-/// whose `created_at` is in `range`. `kinds`: only the bodies of these kinds; none: of every kind. From the insert day 0
-/// on every row is wanted, so no statement looks for the keys that the days touched, and no event was known before. With
-/// no `day_events` the arrival of an event in `day_new` is the end of its insert day. With `FACETS` wanted the copy of
-/// the bodies takes two sends: the kinds whose content gives a facet, then every other kind, whose content it does not
-/// read. Returns the slices, which hold every row.
+/// whose `created_at` is in `range`. From the insert day 0 on every row is wanted, so no statement looks for the keys that
+/// the days touched, and no event was known before. With no `day_events` the arrival of an event in `day_new` is the end
+/// of its insert day. With `FACETS` wanted the copy of the bodies takes two sends: the kinds whose content gives a facet,
+/// then every other kind, whose content it does not read. Returns the slices, which hold every row.
 pub(in crate::stats) async fn fill(
     job: Job<'_>,
     session: &Session,
-    wanted: &[&str],
-    kinds: &[u16],
+    wanted: Wanted<'_>,
     days: (u16, u16),
     range: RangeInclusive<u64>,
     k: u64,
@@ -70,7 +113,7 @@ pub(in crate::stats) async fn fill(
     let months = async |what| -> Result<Vec<u32>, Error> {
         Ok(removed(job, what).await?.iter().map(|r| r.0).collect())
     };
-    let wants = |table| wanted.contains(&table);
+    let wants = |table| wanted.tables.contains(&table);
     let (facets, pairs) = (wants(FACETS), wants(PAIRS) || wants(FAULTS));
     let (off, unseen) = if wants(FAULTS) {
         (
@@ -89,12 +132,14 @@ pub(in crate::stats) async fn fill(
         ("bodies", wants(NEW).into()),
         ("facets", facets.into()),
         ("receipts", wants(RECEIPTS).into()),
-        ("kinds", kinds.into()),
+        ("kinds", wanted.kinds.into()),
         ("pairs", pairs.into()),
         ("off", off.into()),
         ("unseen", unseen.into()),
         ("restricted", RESTRICTED.map(|kind| kind.0).to_vec().into()),
     ];
+    let source = wanted.source.params();
+    let params = [&params[..], &source].concat();
     let whole = Slice::new(*range.start(), *range.end());
     let copy = |content: bool| [&params[..], &[("content", content.into())]].concat();
     for params in facets.then(|| copy(true)).into_iter().chain([copy(false)]) {
@@ -102,12 +147,13 @@ pub(in crate::stats) async fn fill(
             target: Target::Working(BODIES),
             sql: sql::load(BODIES)?,
             params: &params,
-            tables: &["events"],
+            tables: &[wanted.source.events],
             days,
         };
         sliced(job, session, fill, whole).await?;
     }
-    let tables = if pairs { COUNTED } else { &COUNTED[1..] };
+    let counted = wanted.source.counted();
+    let tables = if pairs { &counted[..] } else { &counted[1..] };
     let counts = count(job, tables, days, range, k).await?;
     let send = async |table, slice| {
         let fill = Sliced {
