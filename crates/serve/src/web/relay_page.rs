@@ -75,21 +75,21 @@ pub(super) struct Of<'a> {
 }
 
 impl Of<'_> {
-    pub fn path(&self) -> String {
+    pub(super) fn path(&self) -> String {
         link("/relays", self.url, None)
     }
 
     /// The document `sub` of the relay, or the relay itself.
-    pub fn document(&self, sub: Option<&str>) -> String {
+    pub(super) fn document(&self, sub: Option<&str>) -> String {
         link("/v1/relays", self.url, sub)
     }
 
-    pub fn stats(&self) -> String {
+    pub(super) fn stats(&self) -> String {
         link("/v1/stats/relays", self.url, None)
     }
 
     /// The source line of a document of the relay.
-    pub fn source(&self, format: &str, as_of_ms: i64, json: String) -> Source {
+    pub(super) fn source(&self, format: &str, as_of_ms: i64, json: String) -> Source {
         Source {
             json: self.visit.context().json(json),
             ..Source::new(&[format], as_of_ms)
@@ -424,7 +424,6 @@ fn groups(facts: Vec<Fact>) -> Vec<Group> {
 #[derive(Template)]
 #[template(path = "relay-summary.html")]
 struct Summary<'a> {
-    context: &'a Context,
     groups: Vec<Group>,
     vantage: Option<String>,
     no_other: Option<NoOther>,
@@ -493,7 +492,6 @@ fn summary(
     let agent = app.installation.user_agent();
     let contact = app.installation.about.contact.as_deref();
     let html = Html::of(&Summary {
-        context: of.visit.context(),
         groups: groups(relay_facts::facts(doc, Some(stats), month)),
         vantage: cells::vantage(&doc.latency.vantage),
         no_other: collection

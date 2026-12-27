@@ -217,16 +217,16 @@ impl Answer {
 
 /// A URL rule that changed the address (docs/spec/census.md#url-rules).
 #[derive(Debug, PartialEq, Eq)]
-struct Rule {
-    name: &'static str,
-    what: &'static str,
+pub(super) struct Rule {
+    pub(super) name: &'static str,
+    pub(super) what: &'static str,
     /// The part of the input, and what became of it.
     from: String,
     to: String,
 }
 
 /// The parts of `input` that the rules wrote in another way in `url`.
-fn rules(input: &str, url: &RelayUrl) -> Vec<Rule> {
+pub(super) fn rules(input: &str, url: &RelayUrl) -> Vec<Rule> {
     let mut rules = Vec::new();
     let mut rule = |name, what, from: &str, to: &str| {
         if from != to {

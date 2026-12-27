@@ -64,6 +64,7 @@ pub fn pages() -> Pages {
         .public(author::PATH, get(author::author))
         .public(map::PATH, get(map::map))
         .public(relays::PATH, get(relays::relays))
+        .public(compare::PATH, get(compare::compare))
         .public(relay_page::PATH, get(relay_page::relay))
         .public(coverage::PATH, get(coverage::coverage))
         .public(events::PATH, get(events::events).post(events::ask))

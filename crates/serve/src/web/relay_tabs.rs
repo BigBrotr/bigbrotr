@@ -66,7 +66,7 @@ pub(super) struct List {
 
 impl List {
     /// Takes the parameters of `tab`; those of another tab are refused with the unknown ones.
-    pub fn of(tab: Tab, p: &mut Params) -> List {
+    pub(super) fn of(tab: Tab, p: &mut Params) -> List {
         let mut list = List {
             checks: CheckFilter::default(),
             sessions: SessionFilter::default(),
