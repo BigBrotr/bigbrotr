@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, PoolKind};
-use bigbrotr_core::refusal::Closed;
+use bigbrotr_core::refusal::{Closed, Refusal};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Reject;
@@ -20,10 +20,11 @@ use super::{
 use crate::actor::{
     Cost, FirstAnswer, GOODBYE_WAIT, Report, Running, Stop, created_at, delivery, unix_s,
 };
+use crate::actor::status::ReqFilter;
 use crate::dial::Resolve;
 use crate::limit::Mark;
 use crate::msg::{Filter, RelayMsg};
-use crate::refused::Answer;
+use crate::refused::{self, Answer};
 
 impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// A report of the live part to collect. A full channel stops the reads like a brake: the time the report waits
@@ -105,6 +106,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     _ => true,
                 };
                 if next && c.live.listed.is_some() {
+                    return;
+                }
+                // `blocked:` to an open filter alone is no refusal of this reader, which the census would read in it.
+                let closed = Closed::parse(&message);
+                if closed == Closed::Blocked && !self.refuses_reader(c, closed) {
                     return;
                 }
                 FirstAnswer::Closed(message)
@@ -515,7 +521,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     ) -> Option<After> {
         let closed = Closed::parse(message);
         let status = closed.status();
-        let answer = Answer::Closed { message, params };
         match sub {
             // Only the `CLOSED` of the live subscription that runs ends it: one of an earlier subscription (the
             // answer to the `CLOSE` of the renewal) ends nothing.
@@ -527,7 +532,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 unwant_live(c);
                 // A list of kinds that the relay does not take is no refusal of a read: the next filter goes out.
                 let next = status != Status::Refused && !auth && self.list_refused(c);
-                let ends_socket = status != Status::Refused && !auth && !next;
+                let answer = if self.refuses_reader(c, closed) {
+                    Answer::Read { message, params }
+                } else {
+                    Answer::Closed { message, params }
+                };
+                let blocked = !next && refused::classify(&answer) == Some(Refusal::ClosedBlocked);
+                let status = if blocked { Status::Refused } else { status };
+                let ends_socket = blocked || status != Status::Refused && !auth && !next;
                 if ends_socket {
                     self.settle(c);
                 }
@@ -541,6 +553,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 }
                 if auth || next {
                     return None;
+                }
+                if blocked {
+                    self.refused(c, &answer).await;
                 }
                 if ends_socket {
                     return Some(self.closed_socket(c, closed, at).await);
@@ -557,6 +572,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 if let Some(s) = c.gap.take() {
                     self.end(c, s, status, at).await;
                     if status == Status::Refused {
+                        let answer = Answer::Closed { message, params };
                         self.refused(c, &answer).await;
                     }
                     if status == Status::RefusedAuth {
@@ -574,21 +590,44 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
 
     /// A `CLOSED` of the live subscription with `closed` ends the socket at `at`, with no AUTH or after one that the
     /// relay did not accept: a refusal for AUTH and every `CLOSED` but `rate-limited:`. The recovery on it ends
-    /// `interrupted`, and its gap stays for the next connection.
+    /// `interrupted`, and its gap stays for the next connection. A fixed refusal does not go on the failure ladder
+    /// (docs/spec/collect.md#backoff, rule 8): `blocked:` waits for the end of the host pause, one for AUTH for a
+    /// probe, but one that only the clock of the host kept from an `AUTH`.
     pub(super) async fn closed_socket(&mut self, c: &mut Conn, closed: Closed, at: i64) -> After {
         let reason = closed.reason();
-        self.ctx.note(|s| s.last_error = Some(reason));
+        self.ctx.note(|s| s.last_error = Some(reason.into()));
         if let Some(gap) = c.gap.take() {
             self.end(c, gap, Status::Interrupted, at).await;
         }
         self.close_socket(c).await;
-        After::Failure
+        match closed.status() {
+            Status::RefusedAuth if c.unsigned => After::Failure,
+            Status::RefusedAuth => {
+                self.ctx.note(|s| s.auth_required = Some(true));
+                self.ctx.shut.send_replace(true);
+                After::Shut
+            }
+            _ if self.refuses_reader(c, closed) => After::Refused,
+            // It refuses the open filter, the only one that the policy has here.
+            _ if closed == Closed::Blocked => {
+                self.ctx.shut.send_replace(true);
+                After::Shut
+            }
+            _ => After::Failure,
+        }
+    }
+
+    /// Whether `closed`, of the last filter of the live `REQ`, refuses this reader and not the filter: `blocked:` to a
+    /// filter that lists kinds, or to the open one after the relay took no list (docs/spec/collect.md#live-filter).
+    fn refuses_reader(&self, c: &Conn, closed: Closed) -> bool {
+        let lists = c.live.asks == ReqFilter::Kept || self.ctx.shared.live_lists.is_some();
+        closed == Closed::Blocked && lists
     }
 
     /// The 1% rule ended the session of `sub`: it ends `violation`, the others on the socket `interrupted`.
     pub(super) async fn violation(&mut self, c: &mut Conn, sub: &str, at: i64) -> After {
         self.settle(c);
-        self.ctx.note(|s| s.last_error = Some(CheckReason::Invalid));
+        self.ctx.note(|s| s.last_error = Some(CheckReason::Invalid.into()));
         let (live, early, gap) = (c.live.session.take(), c.live.early.take(), c.gap.take());
         let status_of = |violating: bool| {
             if violating {
@@ -626,7 +665,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.next_filter(c);
         }
         if let Some(reason) = cause.reason() {
-            self.ctx.note(|s| s.last_error = Some(reason));
+            self.ctx.note(|s| s.last_error = Some(reason.into()));
         }
         let message_limit = cause == Cause::MessageLimit;
         for mut s in [c.live.early.take(), c.gap.take()].into_iter().flatten() {

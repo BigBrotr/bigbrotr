@@ -27,7 +27,7 @@ mod live {
     use bigbrotr_core::{
         Class, Digest, Event, Kind, KindPolicy, Level, Method, SessionId, Sha256, Window,
     };
-    use bigbrotr_net::actor::status::LiveFilter;
+    use bigbrotr_net::actor::status::ReqFilter;
     use bigbrotr_net::actor::{FirstAnswer, Report, Stop};
     use bigbrotr_replay::{Filter, Hostile, fixtures};
     use futures_util::{SinkExt, StreamExt};
@@ -345,7 +345,7 @@ mod live {
             )
         );
         assert!(open.filter.len() <= 907);
-        assert_eq!(run.actor.status().live_filter, Some(LiveFilter::Known));
+        assert_eq!(run.actor.status().live_filter, Some(ReqFilter::Known));
         tx.send_replace(lists(&[5_050, 48_123, 48_124]));
         tokio::time::advance(Duration::from_secs(20)).await;
         assert!(
@@ -426,9 +426,9 @@ mod live {
             let mut run = spawn_listing(listener.local_addr().unwrap(), None, rx);
             let mut relay = accept(&listener).await;
             let filters = [
-                (Some(known.as_slice()), LiveFilter::Known),
-                (Some(public.as_slice()), LiveFilter::Public),
-                (None, LiveFilter::All),
+                (Some(known.as_slice()), ReqFilter::Known),
+                (Some(public.as_slice()), ReqFilter::Public),
+                (None, ReqFilter::All),
             ];
             let mut subs: Vec<String> = Vec::new();
             let mut first = 0;
@@ -545,7 +545,7 @@ mod live {
                 let live = matches!(&frame, Message::Text(t) if !t.starts_with(r#"["REQ","gap""#));
                 assert!(!live, "{frame:?}");
             }
-            assert_eq!(run.actor.status().live_filter, Some(LiveFilter::Known));
+            assert_eq!(run.actor.status().live_filter, Some(ReqFilter::Known));
         }
         let mut relay = accept(&listener).await;
         assert_eq!(read(&mut relay).await, live_req("live", Some(&known)));
@@ -605,7 +605,7 @@ mod live {
         };
         let named = format!(r#""listed":"{}""#, name(&public));
         assert!(open.filter.contains(&named), "{}", open.filter);
-        assert_eq!(run.actor.status().live_filter, Some(LiveFilter::Public));
+        assert_eq!(run.actor.status().live_filter, Some(ReqFilter::Public));
 
         // The relay keeps its filter on the next connection; after a probe with a result it is tried again.
         relay.close(None).await.unwrap();

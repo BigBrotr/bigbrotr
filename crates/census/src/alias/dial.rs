@@ -46,7 +46,7 @@ impl<R: Resolve + Sync> Asks for Net<R> {
         // On the heap: the future of a dial is large, and each caller would hold it.
         let asked = Box::pin(self.open_read(turn, url, 0)).await;
         let (open, read, _) = asked.ok_or(Held::Late)?;
-        if let Some(refused) = monitor::refusal(&open, read.as_ref(), self.clock.unix_ms()) {
+        if let Some(refused) = monitor::test_refusal(&open, read.as_ref(), self.clock.unix_ms()) {
             self.refused(url, refused).await;
         }
         let Some(step1) = reading(&open, read.as_ref()) else {

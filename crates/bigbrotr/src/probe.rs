@@ -724,6 +724,7 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             let answer = match refusal {
                 Refusal::Http(status) => format!("http {status}"),
                 Refusal::ClosedRateLimited => "CLOSED rate-limited".to_owned(),
+                Refusal::ClosedBlocked => "CLOSED blocked".to_owned(),
                 Refusal::Notice(_) => "a rate NOTICE".to_owned(),
             };
             let wait =

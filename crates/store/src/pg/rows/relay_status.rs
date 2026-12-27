@@ -85,7 +85,7 @@ text_enum! {
 
 text_enum! {
     /// The kinds of the live subscription that the relay took (docs/spec/collect.md#live-filter).
-    LiveFilter {
+    ReqFilter {
         /// The kinds that the configuration names, or all but those that it skips.
         Kept = "kept",
         /// The kinds that the kind registry names or the record holds.
@@ -155,7 +155,7 @@ pub struct Tick {
     pub last_error: Option<String>,
     pub live_rate: Option<f32>,
     pub live_event_at: Option<SystemTime>,
-    pub live_filter: Option<LiveFilter>,
+    pub live_filter: Option<ReqFilter>,
     pub bucket: Option<f32>,
     pub read_pause_ms: Option<i64>,
     pub credit_bytes: Option<i64>,
@@ -355,7 +355,7 @@ pub async fn upsert_counted(
         &column(&rows, |t| t.last_error.as_deref()),
         &column(&rows, |t| t.live_rate),
         &column(&rows, |t| t.live_event_at),
-        &column(&rows, |t| t.live_filter.map(LiveFilter::as_str)),
+        &column(&rows, |t| t.live_filter.map(ReqFilter::as_str)),
         &column(&rows, |t| t.bucket),
         &column(&rows, |t| t.read_pause_ms),
         &column(&rows, |t| t.credit_bytes),

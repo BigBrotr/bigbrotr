@@ -17,6 +17,7 @@
 //! or a history walk that the relay refused with `auth-required:` or `restricted:` goes out once more, as a new
 //! session with `access = auth`, after the one `AUTH` of its socket got `OK true`.
 
+mod asks;
 mod history;
 mod live;
 pub mod status;
@@ -34,9 +35,7 @@ use bigbrotr_core::doc::Limitation;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::policy::{EPHEMERAL, KindClass, KindList, Kinds, LiveLists};
 use bigbrotr_core::refusal::{Pause, Refusal};
-use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::verify::{Admitted, Reject, admit};
 use bigbrotr_core::{
@@ -50,6 +49,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::Span;
 
 use crate::addr::{Clock, Kind, REQUESTS_PER_MINUTE_MAX, RequestSlot, Table};
+use crate::auth::Identity;
 use crate::bandwidth::Bandwidth;
 use crate::dial::{self, DialError, Family, Guard, Kept, Phases, Resolve, Socket};
 use crate::msg::{Filter, RelayMsg};
@@ -60,7 +60,9 @@ use crate::verify::Verify;
 use crate::walk::{Gap, PAGE_MAX, PAGE_START};
 use history::{Check, History, Work};
 use live::Actor;
-use status::Outcome;
+use asks::HistoryFilter;
+pub use asks::HistoryAsks;
+use status::{Fault, Outcome, ReqFilter};
 
 /// The 1% rule: a session ends `violation` when its bad ids and signatures are more than `Limits::invalid_permille`
 /// of the copies it received and at least this many.
@@ -150,12 +152,24 @@ pub struct SessionOpen {
     pub filter: String,
     /// Unix milliseconds: for `live` the start of the covered arrival time.
     pub started_ms: i64,
-    /// The history session whose window this one asks once more after AUTH (`Shared::auth`): the relay refused that
+    /// The history session whose window this one asks once more after AUTH (`Retry::Auth`): the relay refused that
     /// one, and its end came before. `None` for every other session.
     pub retries: Option<SessionId>,
     /// The session has its row from here on. A history session opens before its first request, and has none until its
     /// `Report::Asked`.
     pub asked: bool,
+}
+
+/// Why history asks a window once more that the relay refused for AUTH (docs/spec/collect.md#auth): its row has the key
+/// `retry`, and stops no history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retry {
+    /// The relay took the `AUTH`: the session with this id asks the window with `access = auth`.
+    Auth(SessionId),
+    /// The clock of the host kept the `AUTH` from going out.
+    Clock,
+    /// `stop` came before the answer to the `AUTH`.
+    Stopped,
 }
 
 /// The final row of a session: every field that collect writes (docs/spec/collect.md#sessions).
@@ -190,6 +204,8 @@ pub struct SessionEnd {
     /// `neg`: up to 100 ids announced and never served.
     pub unserved: Vec<EventId>,
     pub status: Status,
+    /// Of a history session that ended `refused_auth`, when the refusal is not the last word.
+    pub retry: Option<Retry>,
     /// The session had its `Report::Asked`: without it, it says nothing of the relay (docs/spec/collect.md#sessions).
     pub asked: bool,
     /// The start of the relay's oldest live gap that no recovery answered, as this end leaves it: `Some` for a live
@@ -606,6 +622,8 @@ pub struct LocalSet {
     /// (docs/spec/collect.md#nip77). The actor sorts it by `(created_at, id)`, so the slice of each piece of the window
     /// is found by its bounds. Collect counts its bytes for the session's life (docs/spec/flow.md#history-memory).
     pub ids: Vec<(u64, EventId)>,
+    /// The kinds of the set, so of the session (`Handle::asks`).
+    pub asks: Option<HistoryAsks>,
     pub room: Room,
 }
 
@@ -613,6 +631,7 @@ impl From<Vec<(u64, EventId)>> for LocalSet {
     fn from(ids: Vec<(u64, EventId)>) -> LocalSet {
         LocalSet {
             ids,
+            asks: None,
             room: Room::default(),
         }
     }
@@ -681,7 +700,7 @@ pub struct Shared<R> {
     /// id of `ids`, `access = auth` and `SessionOpen::retries`: its checkpoints and its end come as those of the window
     /// that collect asked. A NIP-77 session, a body fetch and the probe answer no challenge: no `CLOSED` ends one of
     /// them `refused_auth`.
-    pub auth: Option<Arc<Signer>>,
+    pub auth: Option<Identity>,
 }
 
 impl<R> Clone for Shared<R> {
@@ -748,6 +767,7 @@ pub struct Handle {
     url: RelayUrl,
     /// `Ctx::limit_zero_ignored`.
     limit_zero_ignored: Arc<AtomicBool>,
+    history: Arc<HistoryFilter>,
     stated: Arc<watch::Sender<Limitation>>,
     task: JoinHandle<()>,
 }
@@ -876,6 +896,12 @@ impl Handle {
             .send_modify(|c| c.closed = sub == LiveSub::Close);
     }
 
+    /// What the next history session of the relay asks. The local set of a NIP-77 session has these kinds only: a local
+    /// id of another kind would read as one that the relay does not have.
+    pub fn asks(&self) -> HistoryAsks {
+        self.history.now()
+    }
+
     /// The newest status snapshot of the relay (`status`): a clone, so the reader holds nothing of the actor. The day
     /// counters of an earlier UTC day read 0.
     pub fn status(&self) -> status::Status {
@@ -907,6 +933,15 @@ impl Handle {
     }
 }
 
+/// Where the failure ladder of a relay stood when the process before ended (docs/spec/collect.md#backoff): the failures
+/// of its run and the time of its next attempt, `relay_status.attempts` and `next_attempt`. The default is no run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ladder {
+    pub failures: u32,
+    /// Unix milliseconds: the first dial waits for it.
+    pub next_attempt_ms: Option<i64>,
+}
+
 /// What collect stored of a relay, which its actor starts from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stored {
@@ -916,6 +951,12 @@ pub struct Stored {
     /// `relay_status.broad_filters_refused` of the last probe: the actor keeps no live socket until a probe clears it
     /// (docs/spec/collect.md#class).
     pub broad_filters_refused: bool,
+    /// The relay refuses to be read by this installation (`relay_status.auth_required`, with no key to answer with): the
+    /// actor keeps no live socket until step 1 of a probe passes (docs/spec/collect.md#backoff, rule 8).
+    pub shut: bool,
+    /// `relay_status.history_filter`: the filter that the relay took at its last probe.
+    pub history_filter: Option<ReqFilter>,
+    pub ladder: Ladder,
     /// `relay_status.page`: the walks ask no more until a probe forgets it.
     pub page: Option<u32>,
     /// What the relay states in its NIP-11 document (`Handle::stated`).
@@ -970,7 +1011,11 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let (work, queue) = mpsc::unbounded_channel();
     let (checks, answers) = mpsc::unbounded_channel();
     let kinds = Arc::new(Kinds::of(&shared.policy));
-    let history_kinds = Arc::new(Kinds::history(&shared.policy));
+    let history_filter = Arc::new(HistoryFilter::new(
+        stored.history_filter.unwrap_or(ReqFilter::All),
+        Arc::new(Kinds::history(&shared.policy)),
+        shared.live_lists.clone(),
+    ));
     let skips_stored = shared
         .policy
         .runs()
@@ -980,6 +1025,8 @@ fn start<R: Resolve + Send + Sync + 'static>(
     if broad {
         first.broad_filters_refused = Some(true);
     }
+    first.auth_required = stored.shut.then_some(true);
+    first.attempts = stored.ladder.failures;
     first.page = stored.page;
     let status = Arc::new(watch::channel(first).0);
     let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());
@@ -997,12 +1044,13 @@ fn start<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
         broad: Arc::new(watch::channel(broad).0),
+        shut: Arc::new(watch::channel(stored.shut).0),
         limit_zero_ignored: Arc::clone(&limit_zero_ignored),
         probed: Arc::new(AtomicBool::new(false)),
         page: Arc::new(AtomicUsize::new(page)),
         stated: Arc::clone(&stated),
         kinds,
-        history_kinds,
+        history: Arc::clone(&history_filter),
         skips_stored,
         status: Arc::clone(&status),
     };
@@ -1015,7 +1063,10 @@ fn start<R: Resolve + Send + Sync + 'static>(
     );
     let actor = live
         .filter(|_| ctx.kinds.asked().is_none_or(|k| !k.is_empty()))
-        .map(|sink| Actor::new(Ctx { sink, ..ctx }, stopped, controls, stored.gap_from_ms));
+        .map(|sink| {
+            let ctx = Ctx { sink, ..ctx };
+            Actor::new(ctx, stopped, controls, stored.gap_from_ms, stored.ladder)
+        });
     let task = tokio::spawn(async move {
         match actor {
             Some(actor) => {
@@ -1034,6 +1085,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         table,
         url,
         limit_zero_ignored,
+        history: history_filter,
         stated,
         task,
     }
@@ -1050,6 +1102,10 @@ struct Ctx<R> {
     /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
     /// no live subscription while it holds (docs/spec/collect.md#class).
     broad: Arc<watch::Sender<bool>>,
+    /// The relay refused every live `REQ` for AUTH, and the answer of this installation when it has one
+    /// (docs/spec/collect.md#backoff, rule 8): the live part sets it, and keeps no live socket until a probe whose step
+    /// 1 passes clears it.
+    shut: Arc<watch::Sender<bool>>,
     /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
     /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
     limit_zero_ignored: Arc<AtomicBool>,
@@ -1062,9 +1118,8 @@ struct Ctx<R> {
     stated: Arc<watch::Sender<Limitation>>,
     /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
     kinds: Arc<Kinds>,
-    /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind
-    /// (`Kinds::history`).
-    history_kinds: Arc<Kinds>,
+    /// The kinds of the history sessions, and the note of each `req` and `neg` row. A probe sets it.
+    history: Arc<HistoryFilter>,
     /// The policy keeps some kind at `skip` that is not ephemeral: each copy of one goes to collect
     /// (`Report::Skipped`). With none, no copy at `skip` is parsed again but the bodies of a fetch.
     skips_stored: bool,
@@ -1081,12 +1136,13 @@ impl<R> Clone for Ctx<R> {
             pool: self.pool.clone(),
             sink: self.sink.clone(),
             broad: Arc::clone(&self.broad),
+            shut: Arc::clone(&self.shut),
             limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
             probed: Arc::clone(&self.probed),
             page: Arc::clone(&self.page),
             stated: Arc::clone(&self.stated),
             kinds: Arc::clone(&self.kinds),
-            history_kinds: Arc::clone(&self.history_kinds),
+            history: Arc::clone(&self.history),
             skips_stored: self.skips_stored,
             status: Arc::clone(&self.status),
         }
@@ -1107,7 +1163,7 @@ struct Running {
     /// (docs/spec/data.md#presence); and an ephemeral kind kept at `full` or `meta` is skipped in the note of a `req`
     /// or `neg` row, as its history coverage stays unknown (docs/spec/collect.md#levels).
     kinds: Arc<Kinds>,
-    /// The list of the kinds of `filter`, on the live socket: the row names it, as its kinds are too many for a row.
+    /// The list of the kinds of `filter`: the row names it, as its kinds are too many for a row.
     listed: Option<KindList>,
     /// The levels of admission: `Shared::policy`, but in a spot check of the probe, whose copies pass the full
     /// verification whatever their kind (`history::probe`).
@@ -1117,6 +1173,8 @@ struct Running {
     /// The session asks the recent window again (`Handle::recent`): its row says so, so that a reader of the record
     /// tells it from a session of the relay's history.
     revisit: bool,
+    /// `SessionEnd::retry`: the row has the key `retry`.
+    retry: Option<Retry>,
     /// A message above the message limit came for this session (docs/spec/config.md#event-size): the gap.
     message_limit: bool,
     /// `SessionEnd::cause`.
@@ -1182,6 +1240,9 @@ impl Running {
         }
         if self.revisit {
             members.push(r#""revisit":true"#.to_owned());
+        }
+        if self.retry.is_some() {
+            members.push(r#""retry":true"#.to_owned());
         }
         if self.message_limit {
             members.push(r#""gap":"message_limit""#.to_owned());
@@ -1335,8 +1396,8 @@ impl<R> Ctx<R> {
             method = method.as_str()
         );
         let kinds = match method {
-            Method::Live => &self.kinds,
-            _ => &self.history_kinds,
+            Method::Live => Arc::clone(&self.kinds),
+            _ => self.history.own(),
         };
         Running {
             id,
@@ -1344,11 +1405,12 @@ impl<R> Ctx<R> {
             access,
             method,
             filter,
-            kinds: Arc::clone(kinds),
+            kinds,
             listed: None,
             policy: Arc::clone(&self.shared.policy),
             start: None,
             revisit: false,
+            retry: None,
             message_limit: false,
             cause: None,
             saturated: Vec::new(),
@@ -1429,6 +1491,7 @@ impl<R> Ctx<R> {
             rejected: s.rejected,
             unserved: Vec::new(),
             status,
+            retry: s.retry,
             asked: s.asked != Some(false),
             gap_from_ms,
             cause: s.cause,
@@ -1532,7 +1595,7 @@ impl<R> Ctx<R> {
 
     /// The outcome of a new connection of either part that the relay did not refuse: answered (`None`), or failed with
     /// its reason, one more in the run of failed ones.
-    fn dialled(&self, failed: Option<CheckReason>) {
+    fn dialled(&self, failed: Option<DialError>) {
         let at = self.shared.clock.unix_ms();
         self.note(|s| {
             s.outcome_at_ms = Some(at);
@@ -1541,9 +1604,13 @@ impl<R> Ctx<R> {
                     s.outcome = Some(Outcome::Answered);
                     s.failed_run = 0;
                 }
-                Some(reason) => {
+                Some(failed) => {
+                    let reason = failed.reason();
                     s.outcome = Some(Outcome::Failed(reason));
-                    s.last_error = Some(reason);
+                    s.last_error = Some(match failed {
+                        DialError::ProxyUnreachable => Fault::Proxy,
+                        _ => reason.into(),
+                    });
                     s.failed_run = s.failed_run.saturating_add(1);
                 }
             }

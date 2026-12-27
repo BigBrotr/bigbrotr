@@ -233,7 +233,7 @@ fn refused_relay(words: &str) -> RelayShown {
         "last": "7d", "count": 3, "by": { "login": 0, "rate": 3, "payment": 0, "blocked": 0 }, "login_ms": null,
         "last_ms": READ_AT - 12 * MINUTE, "paused_until_ms": READ_AT + 48 * MINUTE,
         "since_ms": READ_AT - 160 * MINUTE, "words": words,
-        "answer": { "http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": "challenge",
+        "answer": { "blocked": false, "http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": "challenge",
                     "via": "1.1 proxy" }
     });
     relay["live"]["socket"] = "refused".into();
@@ -1144,7 +1144,7 @@ fn state_line_of_a_relay() {
     shown.relay.refused.words = Some(Words::Refuses);
     shown.relay.refused.since_ms = Some(1_790_899_200_000);
     shown.relay.refused.answer =
-        Some(serde_json::from_value(json!({ "http_status": 403 })).unwrap());
+        Some(serde_json::from_value(json!({ "blocked": false, "http_status": 403 })).unwrap());
     assert_eq!(
         state(&shown),
         "state       ◌ active    it refuses this installation since 2026-10-02 00:00 UTC\n                        \

@@ -19,6 +19,11 @@ pub enum Answer<'a> {
         message: &'a str,
         params: Option<&'a str>,
     },
+    /// The same, of a request that any reader may send (`Refusal::from_read`).
+    Read {
+        message: &'a str,
+        params: Option<&'a str>,
+    },
     /// `NOTICE`. `answered`: the request that it can answer got another answer (a frame of its subscription).
     Notice { text: &'a str, answered: bool },
 }
@@ -31,6 +36,7 @@ pub fn classify(answer: &Answer<'_>) -> Option<Refusal> {
             retry_after,
         } => Refusal::from_upgrade(status, retry_after.is_some()),
         Answer::Closed { message, .. } => Refusal::from_closed(message),
+        Answer::Read { message, .. } => Refusal::from_read(message),
         Answer::Notice { text, answered } => Refusal::from_notice(text, answered),
     }
 }
@@ -55,6 +61,10 @@ pub fn own_wait_s(answer: &Answer<'_>, unix_ms: i64) -> Option<u32> {
             }
         }
         Answer::Closed {
+            message,
+            params: Some(ms),
+        }
+        | Answer::Read {
             message,
             params: Some(ms),
         } if Refusal::from_closed(message).is_some() && !ms.starts_with('0') => {

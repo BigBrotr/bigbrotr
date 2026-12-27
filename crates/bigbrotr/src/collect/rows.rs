@@ -37,7 +37,7 @@ use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::Reject;
 use bigbrotr_core::{Class, RelayId};
-use bigbrotr_net::actor::status::{LiveFilter, Outcome, Socket, Status};
+use bigbrotr_net::actor::status::{ReqFilter, Outcome, Socket, Status};
 use bigbrotr_net::addr::Table;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_status::{self, Listed, Tick};
@@ -957,10 +957,10 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     // The row keeps the answer of the relay across a restart: the actor knows none until its first subscription.
     if let Some(f) = s.live_filter {
         t.live_filter = Some(match f {
-            LiveFilter::Kept => relay_status::LiveFilter::Kept,
-            LiveFilter::Known => relay_status::LiveFilter::Known,
-            LiveFilter::Public => relay_status::LiveFilter::Public,
-            LiveFilter::All => relay_status::LiveFilter::All,
+            ReqFilter::Kept => relay_status::ReqFilter::Kept,
+            ReqFilter::Known => relay_status::ReqFilter::Known,
+            ReqFilter::Public => relay_status::ReqFilter::Public,
+            ReqFilter::All => relay_status::ReqFilter::All,
         });
     }
     t.bucket = Some(real(s.bucket));
