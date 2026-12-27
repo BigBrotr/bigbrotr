@@ -1401,6 +1401,7 @@ mod tests {
     use bigbrotr_core::EventId;
     use bigbrotr_core::url::canonical;
     use bigbrotr_net::dial::{DialError, Why};
+    use bigbrotr_store::coverage::CoverageAt;
     use bigbrotr_store::testkit::{self, Running, TempDb};
     use bigbrotr_store::writer::{Claim, SampleOutcome, SampleRow};
 
@@ -1712,8 +1713,11 @@ mod tests {
             .await
             .unwrap();
         let of = (0, now_s - 3);
-        let covered = bigbrotr_store::coverage::window(db.store(), of, &[], Some(7), now).await;
-        let covered = covered.unwrap().unwrap();
+        // from the windows of the whole time, as `serve` keeps them
+        let all = (0, u64::MAX);
+        let windows = CoverageAt::read(db.store(), all, None, now, usize::MAX);
+        let windows = windows.await.unwrap().unwrap();
+        let covered = windows.covered(of, &[], Some(7)).unwrap();
         assert_eq!(
             (covered.relays_covered, covered.since),
             (1, bottom),
