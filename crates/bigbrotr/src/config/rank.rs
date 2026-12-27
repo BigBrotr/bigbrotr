@@ -104,7 +104,7 @@ impl File {
             }
         }
         if self.reads(&["collect.kinds"]) {
-            // With no tag kept, a note counts as no post and no reply, and a reaction and a report name nobody.
+            // With no tag kept, a note does not say whether it is a reply, and a reaction and a report name nobody.
             let bare: Vec<u16> = [1, 7, 1984]
                 .into_iter()
                 .filter(|kind| config.kinds.level(*kind) == Level::Meta)
@@ -116,8 +116,8 @@ impl File {
                     ("kinds", "are")
                 };
                 self.notes.push(format!(
-                    "{kind} {} {be} stored without tags, so the posts, replies, reactions and reports of an author leave \
-                     them out; to count them: lean in [collect.kinds]",
+                    "{kind} {} {be} stored without tags, so the numbers of an author that need them (its replies, the \
+                     reactions and reports that name it) are not given or signed; to count them: lean in [collect.kinds]",
                     kinds::runs(bare.iter().copied())
                 ));
             }

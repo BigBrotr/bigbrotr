@@ -188,7 +188,7 @@ async fn no_zero_with_kind_7_at_meta() {
             );
         }
         let reaction = Input::Event(EventId(bytes(&hex32(0x07, 1))));
-        let found = q.event_found(&reaction, ANSWER).await.unwrap();
+        let found = q.event_found(&reaction, None, ANSWER).await.unwrap();
         docs.push(("event", json_of(q.event_marked(&found).await)));
         let ranked = q.rank(&RankAsk::default(), 100, None, ANSWER).await;
         docs.extend(

@@ -80,7 +80,7 @@ fn items(ranking: &Ranking) -> Vec<RankedKey> {
         position,
         rank: key.rank,
         score: key.score,
-        followers: u32::try_from(followers(key.pubkey)).unwrap(),
+        followers: Some(u32::try_from(followers(key.pubkey)).unwrap()),
     };
     (1..).zip(ranking.by_position()).map(of).collect()
 }

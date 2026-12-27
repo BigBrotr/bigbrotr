@@ -1596,6 +1596,7 @@ fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc
 /// The first screen of an installation that names no relay, an hour after its third import.
 fn only_imports() -> StatusDoc {
     let (mut doc, ..) = monitor(false);
+    (doc.runs_census, doc.roles.census) = (false, None);
     doc.imported = Some(Imported {
         import_id: 3,
         source: "export:Alice \u{202e}archive".to_owned(),

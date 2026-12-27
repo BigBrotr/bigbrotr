@@ -597,7 +597,8 @@ async fn an_installation_with_no_collect() {
 }
 
 // Property: with `relays = []` an installation that only imports has the verdict `ok` before and after its first import,
-// in the first moments of the installation as a day later, and `status` shows the last one with what it stored; the same
+// in the first moments of the installation as a day later, and `status` shows the last one with what it stored and the
+// number of the stored events, and that no census is to run; the same
 // rows under a file that names a relay are a collect that comes, and a day later one that is down. Source of truth:
 // docs/spec/cli.md#status, docs/spec/flow.md#who-watches, docs/spec/config.md#which-relays, and the 500 events and 1
 // line that is no event in the file made here.
@@ -681,9 +682,19 @@ async fn installation_that_only_imports() {
         ),
         "{text}"
     );
-    for word in ["\ncollect\t", "nothing yet", "first start"] {
+    assert!(text.contains("\nstored\t500 events\t"), "{text}");
+    for word in ["\ncollect\t", "\ncensus\t", "nothing yet", "first start"] {
         assert!(!text.contains(word), "{word}: {text}");
     }
+    // nothing is there to measure or to send, so no census is to run, and none is said to be on its way
+    assert_eq!(
+        (&doc["runs_census"], &doc["roles"]["census"], &doc["stored"]),
+        (&json!(false), &Value::Null, &json!(500))
+    );
+    let text = stdout(&run(&none, &["status", "census"]));
+    let says = "answer\tThe census has nothing to do here: the file names no relay. Nothing to do.\n";
+    assert!(text.starts_with(says), "{text}");
+    assert!(!text.contains(" yet"), "{text}");
     made(&db, "0 seconds").await;
     assert_eq!(document(&none)["verdict"]["state"], "ok");
     assert_eq!(document(&one)["verdict"]["state"], "starting");

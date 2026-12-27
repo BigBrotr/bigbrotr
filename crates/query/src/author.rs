@@ -32,7 +32,7 @@ use crate::walk::competes;
 use crate::{Budget, Query, ReadError};
 
 const PROFILE: u16 = 0;
-const FOLLOWS: u16 = 3;
+pub(crate) const FOLLOWS: u16 = 3;
 const RELAY_LIST: u16 = 10_002;
 /// The statistics tables of the document, all of the day job.
 const TABLES: [&str; 8] = [

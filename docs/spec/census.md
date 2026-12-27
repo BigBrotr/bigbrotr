@@ -1122,7 +1122,7 @@ The same measurements, on four surfaces. This section fixes the content; the loo
 
 Screen: [status/census.txt](../../crates/bigbrotr/screens/status/census.txt).
 
-A census that does not run prints `○ not running`, the age of its last check and `fix: docker compose up -d --no-recreate census`. `up`, `down`, `not checked yet` and `refuse` add up to the `active` relays that the census measures ([one word](#health-word)); in the document `unknown` holds the last two, and `active.refusing` says how many of them refuse this installation for 7 days or more ([refusals](#refusals)); after a round that judged nothing the first lines say `the last round is unknown: it judged no relay !`.
+Where the file names no relay the screen says that the census has nothing to do, or that it runs only to send signed events, and the document has `measures` `false`. A census that does not run prints `○ not running`, the age of its last check and `fix: docker compose up -d --no-recreate census`. `up`, `down`, `not checked yet` and `refuse` add up to the `active` relays that the census measures ([one word](#health-word)); in the document `unknown` holds the last two, and `active.refusing` says how many of them refuse this installation for 7 days or more ([refusals](#refusals)); after a round that judged nothing the first lines say `the last round is unknown: it judged no relay !`.
 
 v0.5 adds, between `blocked` and `vantage`, one row per network, and after `canary` three lines:
 

@@ -6,7 +6,7 @@ use std::fmt::Write;
 use bigbrotr_core::doc::{RankDoc, RankEstimateDoc};
 use bigbrotr_query::Walked;
 
-use super::form::{Columns, DASH, Listing, count, counted, heads, word};
+use super::form::{Columns, DASH, Listing, count, counted, heads, or_dash, word};
 use super::inert::inert_line;
 use super::screen::{Screen, WIDTH, words};
 use crate::cli::Style;
@@ -33,7 +33,7 @@ pub(crate) fn rank(doc: &RankDoc, style: &Style, listing: &mut Listing) -> Strin
                 item.rank.to_string(),
                 inert_line(&item.pubkey),
                 score(item.score, style),
-                count(style, item.followers.into()),
+                or_dash(item.followers, |n| count(style, n.into())),
             ]
         })
         .collect();
@@ -163,6 +163,9 @@ fn run(doc: &RankDoc, style: &Style) -> Vec<Fact> {
     ];
     if let Some(key) = &doc.service_key {
         facts.push(("published", vec![vec![format!("by {}", inert_line(key))]]));
+    }
+    if let Some(why) = doc.missing.of("items.followers") {
+        facts.push(("missing", vec![vec![format!("followers: {}", why.label())]]));
     }
     facts
 }

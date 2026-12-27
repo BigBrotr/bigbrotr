@@ -430,7 +430,7 @@ $ bigbrotr status --json
                        "docker compose up -d"] } ],
   "config_hash": "5e1d07c2", "config_error": null, "config_applied": true, "not_applied": [],
   "generated_current": true, "config_fix": [],
-  "schema": { "postgres": 9 }, "collects": true,
+  "schema": { "postgres": 9 }, "collects": true, "runs_census": true,
   "roles": {
     "collect": { "state": "running", "config_applied": true, "since_ms": 1810096800000, "heartbeat_age_s": 4, "held_by": null,
       "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 158, "paused": 9, "refusing": 3,
