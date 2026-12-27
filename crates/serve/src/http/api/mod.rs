@@ -8,8 +8,8 @@ mod given;
 mod index;
 mod installation;
 mod rank;
-mod relays;
-mod stats;
+pub(crate) mod relays;
+pub(crate) mod stats;
 
 use std::time::SystemTime;
 
@@ -37,7 +37,7 @@ pub fn api() -> Routes {
 }
 
 /// A time value on this installation's clock, in milliseconds (docs/spec/api.md#time-values).
-fn clock(text: &str, end: End) -> Result<Time, String> {
+pub(crate) fn clock(text: &str, end: End) -> Result<Time, String> {
     time::parse(text, Axis::Clock, end)
 }
 
