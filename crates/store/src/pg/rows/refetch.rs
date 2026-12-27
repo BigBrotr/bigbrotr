@@ -2,8 +2,6 @@
 //! The job of the kind writes them page by page (docs/spec/cli.md#refetch), collect asks the relays of each and deletes
 //! the row once an acknowledged epoch holds the body, or once the id had its attempts.
 
-use std::collections::BTreeMap;
-
 use tokio_postgres::GenericClient;
 use tokio_postgres::types::ToSql;
 
@@ -99,13 +97,4 @@ pub async fn read(c: &impl GenericClient) -> Result<Vec<Row>, Error> {
         }
     }
     Ok(out)
-}
-
-/// The rows of each relay among them, for `relay_status`: an id counts for every relay that can hold it.
-pub fn by_relay(rows: &[Row]) -> BTreeMap<i32, u64> {
-    let mut of = BTreeMap::new();
-    for relay in rows.iter().flat_map(|r| &r.relays) {
-        *of.entry(*relay).or_default() += 1;
-    }
-    of
 }

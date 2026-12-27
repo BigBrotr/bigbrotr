@@ -77,6 +77,8 @@ pub(super) enum Work {
         ids: Vec<EventId>,
         reply: oneshot::Sender<crate::probe::Probed>,
     },
+    /// `Handle::forget`.
+    Forget { revisit: bool },
 }
 
 /// The answer of collect to a `Report::Checkpoint`.
@@ -337,6 +339,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 } => self.sync(w, session, local, revisit).await,
                 Work::Fetch { ids, session } => self.fetch(ids, session).await,
                 Work::Probe { ids, reply } => self.probe(&ids, reply).await,
+                Work::Forget { revisit } => self.courses[usize::from(revisit)] = None,
             }
             // Between two items the actor holds no history permit, and collect has the deliveries of the item.
             self.credit(&None);

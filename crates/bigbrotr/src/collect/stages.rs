@@ -10,7 +10,7 @@
 //!   found stored (`Tally::ack`);
 //! - the history runner: the relays of the history classes and those with a second left to ask, by the function of
 //!   the plan (docs/spec/collect.md#history-asks), with the hosts that hold one by their pause (`Tally::history`); the
-//!   months that they are asked; and the bodies asked by id (`Tally::fetched`, `Tally::wanted_since`).
+//!   months that they are asked; and the bodies asked by id (`Tally::fetched`, `Tally::waiting_since`).
 //!
 //! The tick reads the rest at its own instant (`Reading`): the socket states that the relay status rows of the same
 //! tick hold, the host pauses, the relays that wait for their host, the pools, the cold bytes, the chain in flight, the

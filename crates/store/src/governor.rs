@@ -214,6 +214,8 @@ pub struct Step {
     pub state: State,
     /// The reason of the change; `None` when the state did not change.
     pub reason: Option<String>,
+    /// What the rule says of these signals, also when the state did not change; empty: nothing.
+    pub why: String,
 }
 
 /// `decide`, then the rule of the monthly transfer: `day_spent`, history used the day's quota, sets the credit to 0
@@ -267,9 +269,11 @@ pub fn step(s: &Signals, now: &State, max: u64, g: &Guards, day_spent: bool) -> 
     if cut {
         why.push(DAY_SPENT.to_owned());
     }
+    let why = why.join("; ");
     Step {
         state: next,
-        reason: (next != *now).then(|| why.join("; ")),
+        reason: (next != *now).then(|| why.clone()),
+        why,
     }
 }
 
@@ -733,7 +737,11 @@ impl Governor {
                     sizes.disk_free_min_bytes = kept_free_min.unwrap_or(0);
                 }
                 let step = step(&s, &self.state, max, &guards, spent);
-                (step.state, step.reason, Some((s, sizes, r.refetch)))
+                // The state of a start lets nothing start, so a first tick that finds a limit passed changes nothing: its
+                // row names that limit all the same.
+                let first = Some(step.why).filter(|why| self.last.is_none() && !why.is_empty());
+                let reason = step.reason.or(first);
+                (step.state, reason, Some((s, sizes, r.refetch)))
             }
             Err(e) => {
                 self.metrics.engines.looked(Err::<(), _>(e.line()));

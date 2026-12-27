@@ -30,6 +30,8 @@ pub(super) const UNSERVED: u64 = 32;
 /// What a NIP-77 session takes from its start to its end beside its local set: 4,000 ids of a piece, 8 requests. So each
 /// session has a piece, however little is left.
 pub(super) const FIRST: u64 = 4_000 * WAITING;
+/// What it takes with the fewest ids that a local set may have (`Charge::set_room`).
+pub(super) const LEAST: u64 = 2 * FIRST;
 /// What a NIP-77 session with a local set of `ids` takes at its start.
 pub(super) fn of_set(ids: usize) -> u64 {
     let ids = u64::try_from(ids).unwrap_or(u64::MAX);
@@ -109,16 +111,21 @@ impl Account {
             .clamp(least, least.saturating_add(room / 4))
     }
 
-    /// The part of `of` has room for a session that takes `bytes` at its start; of the part of the NIP-77 sessions a
+    /// What the part of `of` lacks for a session that takes `bytes` at its start; of the part of the NIP-77 sessions a
     /// quarter stays for what the running ones add.
-    fn starts(&self, of: Lists, bytes: u64) -> bool {
+    pub(super) fn lacks(&self, of: Lists, bytes: u64) -> u64 {
         let part = self.part(of);
         let stays = match of {
             Lists::Walks => 0,
             Lists::Neg => part / 4,
         };
         let held = self.lists(of).saturating_add(bytes);
-        held.saturating_add(stays) <= part
+        held.saturating_add(stays).saturating_sub(part)
+    }
+
+    /// The most that the ids of the sessions which a pause stopped take together: half of the part (start value).
+    pub(super) fn most_parked(&self) -> u64 {
+        self.part(Lists::Neg) / 2
     }
 
     /// The most ids of a local set: a quarter of the part, and what `FIRST` takes in any case. A session asks the newest
@@ -159,13 +166,14 @@ pub(super) struct Charge {
 
 impl Charge {
     /// Takes the `bytes` of a session at its start in place of what it has, when the part of its method has room for them
-    /// (`Account::starts`). `alone`, the only one of its kind at work, it always does, so a room below one session
+    /// (`Account::lacks`). `alone`, the only one of its kind at work, it always does, so a room below one session
     /// stops none. In a hold no session starts.
     pub(super) fn starts(&mut self, bytes: u64, alone: bool) -> bool {
         let more = bytes.saturating_sub(self.bytes);
         let of = self.of.as_ref();
-        let starts =
-            of.is_none_or(|(account, of)| !account.held() && (alone || account.starts(*of, more)));
+        let starts = of.is_none_or(|(account, of)| {
+            !account.held() && (alone || account.lacks(*of, more) == 0)
+        });
         if starts {
             self.set(bytes);
         }
@@ -184,6 +192,10 @@ impl Charge {
             most = (most / 2).max(least);
         }
         Some(most)
+    }
+
+    pub(super) fn bytes(&self) -> u64 {
+        self.bytes
     }
 
     /// The lists of the holder take `bytes` now.

@@ -487,6 +487,20 @@ mod sync {
         let (end, resumes) = stage.session(&mut run, 104, older).await;
         assert_eq!((end.status, end.window), (Status::Ok, older));
         assert!(!resumes);
+
+        // Collect gave up what a session left: the next one compares its window from the top. A revisit's is another.
+        for (n, forget) in [(105, None), (107, Some(true)), (109, Some(false))] {
+            pool.credit().set(0);
+            let (end, _) = stage.session(&mut run, n, w).await;
+            assert_eq!((end.status, end.parked), (Status::NoCredit, true));
+            pool.credit().set(credit);
+            if let Some(revisit) = forget {
+                run.actor.forget(revisit);
+            }
+            let (end, resumes) = stage.session(&mut run, n + 1, w).await;
+            assert_eq!((end.status, end.window), (Status::Ok, w));
+            assert_eq!(resumes, forget != Some(false), "{forget:?}");
+        }
     }
 
     /// Property: a piece is compared once more when collect says so, and collect gets the list of now: an id that the

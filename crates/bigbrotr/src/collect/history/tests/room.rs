@@ -497,3 +497,132 @@ async fn queued_session_leaves_with_its_actor() {
     .await;
     role.stop().await;
 }
+
+async fn state(db: &TempDb, relay: RelayId, to: &str) {
+    let relay = i32::try_from(relay.0).unwrap();
+    let set = "UPDATE relay SET state = $1 WHERE id = $2";
+    db.postgres().execute(set, &[&to, &relay]).await.unwrap();
+}
+
+/// Stops the session of the relay in its piece: a pause of its host that ends in `for_s` of the plan.
+async fn stops(role: &mut Role, (relay, url): &(RelayId, RelayUrl), for_s: u64) {
+    let tapped = Arc::clone(&role.tapped);
+    role.until("a session in its piece", || async {
+        let held = &tapped.lock().unwrap().held_from;
+        held.iter().any(|(of, _)| of == relay)
+    })
+    .await;
+    let until_s = role.plan_s(role.steps()) + for_s;
+    let pause = Pause {
+        until_ms: i64::try_from(until_s * 1_000).unwrap(),
+        wait_s: u32::try_from(for_s).unwrap(),
+    };
+    role.table.pause(url, pause);
+    role.release(*relay);
+    role.until("the end of the session", || async {
+        tapped.lock().unwrap().compared.contains(relay)
+    })
+    .await;
+}
+
+// room::waiting_relays_stop_no_other_relay. Property: what the stopped sessions of three relays left, whose hosts are in a
+// pause of 50 min, stops no other relay: three more get a NIP-77 session each beside them, and only as much leaves as these
+// need, the oldest first. Restricted: a part of 1.8 MB, of which 450 kB stay free at a start. A stopped session left 4,000
+// ids, 256 kB, a running one holds 256 kB and starts with 512 kB: the third one starts beside two others and one of the
+// stopped, and it is not alone in its kind. Hostile: the three give no answer. Source of truth:
+// docs/spec/flow.md#history-memory (rules 2 and 5), the sums by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn waiting_relays_stop_no_other_relay() {
+    let db = TempDb::new().await;
+    let named = synthetic_at(12_000, DEC_1 + DAY);
+    let mut own = super::own::Own::default();
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    for ids in named.chunks(4_000) {
+        own.add(&db, ids, nip77, None).await;
+    }
+    for _ in 0..3 {
+        let relay = own.add(&db, &one_a_month(), nip77, None).await;
+        state(&db, relay, "blocked").await;
+    }
+    for (relay, _) in &own.relays {
+        write_class(&db, *relay, Class::Nip77).await;
+    }
+    let (wait, others) = own.relays.split_at(3);
+    let mut hold_from: Vec<_> = wait.iter().map(|(r, _)| (*r, Trigger::Bodies(1))).collect();
+    hold_from.extend(others.iter().map(|(r, _)| (*r, Trigger::Need)));
+    let wiring = Wiring {
+        room: 2_400_000,
+        hold_from,
+        piece_first: u64::MAX,
+        // The pause outlasts the test.
+        step_s: 5,
+        plan_net: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &own.relays, DEC_1, wiring).await;
+    let (board, tapped) = (role.board.clone(), Arc::clone(&role.tapped));
+    for relay in wait {
+        stops(&mut role, relay, 3_000).await;
+    }
+    role.until("the ids of the three", || async {
+        board.all_waiting() == 3 * 4_000
+    })
+    .await;
+    for (relay, _) in others {
+        state(&db, *relay, "active").await;
+    }
+    role.until("a session of each other relay", || async {
+        let opened = &tapped.lock().unwrap().opened;
+        (others.iter()).all(|(r, _)| opened.iter().any(|(of, _)| of == r))
+    })
+    .await;
+    role.until("the ids of the last one that waits", || async {
+        board.all_waiting() == 4_000
+    })
+    .await;
+    assert!(wait.iter().all(|(_, url)| role.table.paused(url).is_some()));
+    for (relay, _) in others {
+        role.release(*relay);
+    }
+    role.stop().await;
+}
+
+// room::what_nobody_goes_on_with_leaves. Property: what a stopped session left leaves the account and the board when no
+// session goes on with it soon: that of a relay which falls to `paged`, and that of a relay whose host has a pause of 2 h,
+// at the next step and not at its end. The actor hears of it: after the pause the next session compares the window from
+// the top and covers it, and none ends `interrupted` for a piece that is gone. Source of truth: docs/spec/collect.md#nip77
+// ("An open piece"); `sessions FINAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_nobody_goes_on_with_leaves() {
+    let db = TempDb::new().await;
+    let mut own = super::own::Own::default();
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    for events in synthetic_at(2_400, DEC_1 + DAY).chunks(1_200) {
+        let relay = own.add(&db, events, nip77, None).await;
+        write_class(&db, relay, Class::Nip77).await;
+    }
+    let (falls, waits) = (own.relays[0].clone(), own.relays[1].clone());
+    let both = [falls.0, waits.0];
+    let wiring = Wiring {
+        hold_from: both.map(|r| (r, Trigger::Bodies(1))).to_vec(),
+        piece_first: u64::MAX,
+        step_s: 60,
+        plan_net: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &own.relays, DEC_1, wiring).await;
+    let (account, board) = (role.account.clone(), role.board.clone());
+    stops(&mut role, &falls, 600).await;
+    write_class(&db, falls.0, Class::Paged).await;
+    stops(&mut role, &waits, 7_200).await;
+    role.until("no id of the two", || async {
+        (account.lists(Lists::Neg), board.all_waiting()) == (0, 0)
+    })
+    .await;
+    assert!(role.table.paused(&waits.1).is_some());
+    covered(&db, &mut role, &both, DEC_1).await;
+    role.stop().await;
+    let rows = super::walk::sessions(&db, waits.0).await;
+    let of = |status: &str| rows.iter().filter(|r| r.0 == status).count();
+    assert_eq!((of("refused"), of("interrupted")), (1, 0), "{rows:?}");
+}

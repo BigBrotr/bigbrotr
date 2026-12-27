@@ -197,6 +197,59 @@ async fn an_open_piece_outlives_a_pause() {
     }
 }
 
+// Property: what the stopped sessions left stays in half of the part of the NIP-77 sessions, the oldest leaves; it makes
+// room for a session of another relay, and none leaves when that is not enough; it leaves after an hour of the plan, and at
+// once when its relay does not stay. What a started session goes on with stays through all of it, until that session ends
+// unopened. The runner hears of each one that left, once. Source of truth: docs/spec/flow.md#history-memory (rule 5): a
+// room of 2.4 MB has a part of 1.8 MB, by hand.
+#[tokio::test]
+async fn what_a_stop_left_leaves() {
+    let account = Account::new(2_400_000);
+    let hub = Hub::new().0.with_account(account.clone());
+    let of = |relay: u32| (RelayId(relay), false);
+    let charge = |bytes| {
+        let mut charge = account.charge(Lists::Neg);
+        charge.set(bytes);
+        charge
+    };
+    let park = |relay: u32, bytes| {
+        let claims = Claims::new(9, RandomState::new(), AskedKinds::default());
+        let session = SessionId(u64::from(relay));
+        hub.park(of(relay), (session, 0), (claims, charge(bytes)));
+    };
+    let left = || -> Vec<u32> { hub.state().parked.iter().map(|p| p.relay.0).collect() };
+    for relay in 1..=3 {
+        park(relay, 300_000);
+    }
+    assert_eq!(left(), [1, 2, 3]);
+    assert_eq!(hub.goes_on(RelayId(1), false, SessionId(11)), []);
+    park(4, 100_000);
+    assert_eq!(left(), [1, 3, 4]);
+
+    // 700 kB of these, 300 kB of a session that runs, and 450 kB that stay free.
+    let running = charge(300_000);
+    hub.make_room(RelayId(5), 350_000);
+    assert_eq!(left(), [1, 3, 4], "it has room");
+    hub.make_room(RelayId(5), 2_000_000);
+    assert_eq!(left(), [1, 3, 4], "it has none in any case");
+    hub.make_room(RelayId(5), 512_000);
+    assert_eq!(left(), [1, 4]);
+    hub.make_room(RelayId(4), 700_000);
+    assert_eq!(left(), [1, 4], "its own is no room");
+
+    let at = |s| SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + s);
+    assert_eq!(hub.expire(at(0), |_| true), [of(2), of(3)]);
+    park(6, 100_000);
+    assert_eq!(hub.expire(at(3_599), |_| true), []);
+    assert_eq!(hub.expire(at(3_600), |_| true), [of(4)]);
+    assert_eq!(left(), [1, 6]);
+    assert_eq!(hub.expire(at(3_601), |r| r != RelayId(6)), [of(6)]);
+    hub.end(SessionId(11));
+    assert_eq!(hub.expire(at(3_602), |_| true), [of(1)]);
+    assert_eq!(account.lists(Lists::Neg), 300_000);
+    drop(running);
+}
+
 /// The stage of a test with its hub and what it gives the runner.
 struct Staged {
     s: Stage,
@@ -425,4 +478,108 @@ async fn a_known_id_of_two_pieces_counts_once() {
         ["neg 1 0", "neg 1 1", "neg 1 2", "neg 1 3"]
     );
     assert_eq!(to_runner(&mut toward).0.remote_ids, 34);
+}
+
+// Property: the final row of a session that goes on for a stopped one waits for the copies of that one too: they are
+// bodies of the window that the row covers, and a crash after the row would lose them. Race: the copy waits for its known
+// read while the next session ends. Source of truth: docs/spec/collect.md#nip77 ("An open piece").
+#[tokio::test]
+async fn a_row_waits_for_the_copies_of_the_stopped_session() {
+    let events = synthetic(1);
+    let map: SharedMap = Arc::default();
+    let (mut s, mut chain, hub, mut toward) = hub_stage(&map);
+    neg_session(&mut s, &hub, 7, A, false).await;
+    assert!(need_of(&mut s, 7, ALL, &ids(&events)).await.taken);
+    assert_eq!(asked(bodies(&mut s, 7, None, false).await), ids(&events));
+    // The body comes, and the relay closes the socket behind it.
+    let body = copy(&events[0], A, 7, Method::Req, now_ms());
+    assert!(s.take(body).await.is_ok());
+    let (reply, next) = oneshot::channel();
+    drop(next);
+    let last = Report::Bodies {
+        session: SessionId(7),
+        asked: Some(Missed::default()),
+        compared: false,
+        reply,
+    };
+    assert!(s.take(last).await.is_ok());
+    let stopped = SessionEnd {
+        parked: true,
+        ..neg_end(7, A, Status::Interrupted)
+    };
+    assert!(s.take(Report::SessionEnd(stopped)).await.is_ok());
+    let first = to_runner(&mut toward).0;
+    hub.end(SessionId(7));
+    assert!(s.take(Report::SessionEnd(first)).await.is_ok());
+
+    neg_session(&mut s, &hub, 8, A, true).await;
+    assert_eq!(bodies(&mut s, 8, None, false).await, Next::Done);
+    samples_of(&mut s, 8).await;
+    let end = Report::SessionEnd(neg_end(8, A, Status::Ok));
+    assert!(s.take(end).await.is_ok());
+    let end = to_runner(&mut toward).0;
+    assert_eq!((end.status, end.window), (Status::Ok, ALL));
+    hub.end(SessionId(8));
+    assert!(s.take(Report::SessionEnd(end)).await.is_ok());
+    assert!(s.advance(now_ms() + 10_000).await.is_ok());
+    let mut sent = Vec::new();
+    while let Some(item) = chain.try_recv() {
+        match item {
+            Item::Copy(..) => sent.push("body"),
+            Item::Session(row, ..) if row.status == Status::Ok => sent.push("covered"),
+            _ => {}
+        }
+    }
+    assert!(
+        !sent.contains(&"covered"),
+        "covered before its body: {sent:?}"
+    );
+}
+
+// Property: the spot checks of a session that goes on ask no id created later than 1 h before the start of the session
+// that compared the piece: such an event can have reached the relay after its list. Source of truth:
+// docs/spec/collect.md#spot-checks ("Only settled ids").
+#[tokio::test]
+async fn settled_by_the_first_session() {
+    let map: SharedMap = Arc::default();
+    let (hub, _toward, mut checks) = Hub::new();
+    let (items, _chain) = testkit::rows();
+    let mut s = Stage::new(
+        items,
+        Admission {
+            map: Arc::clone(&map),
+            hub: Some(hub.clone()),
+            ..bare()
+        },
+    );
+    let compared = 1_800_000_000;
+    let window = Window {
+        t_from: compared - 86_400,
+        t_to: compared,
+    };
+    for (n, at, resumes) in [(7, compared, false), (8, compared + 6 * 3_600, true)] {
+        hub.run(SessionId(n));
+        let at = i64::try_from(at * 1_000).unwrap();
+        let Report::SessionOpen(o) = open(n, A, Method::Neg, "{}", at) else {
+            panic!("no open");
+        };
+        let open = Report::SessionOpen(SessionOpen { resumes, ..o });
+        assert!(s.take(open).await.is_ok());
+        if !resumes {
+            let end = SessionEnd {
+                parked: true,
+                ..neg_end(n, A, Status::NoCredit)
+            };
+            assert!(s.take(Report::SessionEnd(end)).await.is_ok());
+        }
+    }
+    let (reply, _given) = oneshot::channel();
+    let samples = Report::Samples {
+        session: SessionId(8),
+        window,
+        reply,
+    };
+    assert!(s.take(samples).await.is_ok());
+    let check = checks.try_recv().unwrap();
+    assert_eq!(check.stretch.settled().t_to, compared - 3_600 + 1);
 }

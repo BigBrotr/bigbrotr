@@ -229,8 +229,9 @@ pub struct SessionEnd {
     pub gap_from_ms: Option<Option<i64>>,
     /// Why a live session ended `interrupted`, a name of ours and never text of the relay; `None` for every other end.
     pub cause: Option<String>,
-    /// `neg`: a refusal, credit 0 or a lost socket ended it, and the actor keeps its place in the window. The next NIP-77
-    /// session of its kind, history or revisit, goes on from there (docs/spec/collect.md#nip77, "An open piece").
+    /// `neg`: a refusal, credit 0 or a lost socket ended it, and the actor keeps its place in the window until
+    /// `Handle::forget`. The next NIP-77 session of its kind, history or revisit, goes on from there
+    /// (docs/spec/collect.md#nip77, "An open piece").
     pub parked: bool,
 }
 
@@ -868,6 +869,12 @@ impl Handle {
         };
         // A send fails only when the actor ended: then nothing is asked, and no row claims anything.
         let _ = self.work.send(work);
+    }
+
+    /// Collect keeps the ids no more that the last NIP-77 session of history, or the last revisit, left
+    /// (`SessionEnd::parked`): the next one compares its window from the top. In the same queue as the sessions.
+    pub fn forget(&self, revisit: bool) {
+        let _ = self.work.send(Work::Forget { revisit });
     }
 
     /// The relay's `COUNT` (NIP-45) of the events of the history kinds in `w`, in the same queue, on the history socket:

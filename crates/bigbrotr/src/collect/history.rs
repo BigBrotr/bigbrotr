@@ -64,7 +64,7 @@ use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{Class, EventId, Kind, Method, RelayId, SessionId, Window, refusal};
 use bigbrotr_net::actor::status::{Outcome, Socket};
 use bigbrotr_net::actor::{Ids, LocalSet, Report, SessionEnd, Stop, Stored};
-use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
+use bigbrotr_net::addr::{LIVE_SOCKETS, Pause, Reach, Table};
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_net::walk::PAGE_START;
 use bigbrotr_store::Store;
@@ -76,7 +76,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::MissedTickBehavior;
 
-use super::admit::{Hub, NegCheck, SpotCheck, Toward};
+use super::admit::{self, Hub, NegCheck, SpotCheck, Toward};
 use super::elsewhere::{Elsewhere, OWN_S};
 use super::flow::{Acting, Actors, Shares, read_actors};
 use super::memory::{self, Charge, Lists};
@@ -462,12 +462,39 @@ impl Runner {
             }
         };
         self.judge(&mut probes).await;
+        self.expire(&probes);
         if let Some(since) = self.setup.since
             && let Err(e) = self.plan(now, since, &probes).await
         {
             tracing::warn!(error = %e, "the plan did not run in this step");
         }
         self.refetch().await;
+    }
+
+    /// What the stopped sessions left leaves when no session goes on with it soon (docs/spec/collect.md#nip77, "An open
+    /// piece"): of a relay that is no `nip77` one any more, of one whose host has a longer pause than `admit::PARKED`, of
+    /// each one after that time, and of all while the memory of collect is short.
+    fn expire(&self, probes: &BTreeMap<RelayId, pg::Probed>) {
+        let hub = &self.parts.hub;
+        let held = hub.account().held();
+        let stays = |relay: RelayId| {
+            let class = probes.get(&relay).and_then(|p| p.probe.class);
+            let url = self.parts.board.url(relay);
+            let pause = url.and_then(|u| self.parts.table.paused(&u));
+            let soon = |p: Pause| Duration::from_secs(p.wait_s.into()) <= admit::PARKED;
+            !held && class == Some(Class::Nip77) && pause.is_none_or(soon)
+        };
+        self.forget(hub.expire(self.now, stays));
+    }
+
+    /// Tells the actors of `gone` that the ids of their stopped session are here no more.
+    fn forget(&self, gone: Vec<(RelayId, bool)>) {
+        let actors = read_actors(&self.parts.actors);
+        for (relay, revisit) in gone {
+            if let Some(actor) = actors.get(&relay) {
+                actor.forget(revisit);
+            }
+        }
     }
 
     /// Takes what an acknowledged epoch tells. Before the read of the coverage its sessions are in the record that this
@@ -1320,7 +1347,12 @@ impl Runner {
         };
         let mut charge = account.charge(of);
         let most = match of {
-            Lists::Neg => charge.set_room(alone),
+            Lists::Neg => {
+                if !alone && !account.held() {
+                    self.parts.hub.make_room(relay, memory::LEAST);
+                }
+                charge.set_room(alone)
+            }
             Lists::Walks => charge.starts(memory::WALK, alone).then_some(0),
         };
         if most.is_none() && !self.lacks.contains(&class) {
@@ -1352,6 +1384,9 @@ impl Runner {
         let session = self.parts.ids.next().await;
         let hub = &self.parts.hub;
         hub.run(session);
+        if class == Class::Nip77 {
+            self.forget(hub.goes_on(relay, revisit.is_some(), session));
+        }
         let local = local.map(|ids| LocalSet {
             ids,
             room: hub.account().of_piece(),

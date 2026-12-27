@@ -23,7 +23,7 @@ use std::future::Future;
 use std::hash::{BuildHasher, RandomState};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::{Permit, PoolKind};
@@ -153,12 +153,25 @@ pub(super) struct NegCheck {
     pub(super) reply: oneshot::Sender<Samples>,
 }
 
+/// The longest that a stopped session leaves its ids to the next one, in the time of the plan (start value): they cost
+/// memory that other relays need, and a relay that stays away longer compares its window again.
+pub(super) const PARKED: Duration = Duration::from_secs(3_600);
+
 /// What a NIP-77 session leaves whose end came before that of its piece (`SessionEnd::parked`): the next session of the
 /// relay of that kind goes on with it (docs/spec/collect.md#nip77, "An open piece").
 struct Parked {
+    relay: RelayId,
+    /// The session was a revisit.
+    revisit: bool,
+    /// The first step of the plan that found it.
+    since: Option<SystemTime>,
+    /// The session that the runner started to go on with it: it stays until that one opens.
+    next: Option<SessionId>,
     claims: Claims,
     /// What the claims take in RAM.
     charge: Charge,
+    /// The start of the first session that compared a piece of it, Unix milliseconds.
+    started_ms: i64,
     /// What the hub holds of its spot checks.
     unproved: Option<u64>,
     sampled: Option<Sampled>,
@@ -198,8 +211,11 @@ struct HubState {
     sessions: HashSet<SessionId>,
     /// Those of the runner that their actor has not begun: no `SessionOpen` of them came.
     queued: HashSet<SessionId>,
-    /// By the relay and whether the session was a revisit.
-    parked: HashMap<(RelayId, bool), Parked>,
+    /// The oldest first.
+    parked: Vec<Parked>,
+    /// The relay and the kind of each one that left before a session went on with it: its actor keeps a place that has
+    /// no ids here, until the runner tells it (`Hub::goes_on`, `Hub::expire`).
+    gone: Vec<(RelayId, bool)>,
     /// The top of the highest stretch of each history session whose ids were not read for its spot check
     /// (`Hub::unproved`), until its end takes it.
     unproved: HashMap<SessionId, u64>,
@@ -209,6 +225,18 @@ struct HubState {
     sampled: HashMap<SessionId, Sampled>,
     /// The months of the ids that the relay served to the checks of each session (`Hub::take_holes`).
     holes: HashMap<SessionId, BTreeSet<Partition>>,
+}
+
+impl HubState {
+    /// The oldest of `parked` that `of` holds for leaves, but none that a session goes on with; `false`: there is none.
+    fn leaves(&mut self, of: impl Fn(&Parked) -> bool) -> bool {
+        let at = self.parked.iter().position(|p| p.next.is_none() && of(p));
+        let Some(p) = at.map(|at| self.parked.remove(at)) else {
+            return false;
+        };
+        self.gone.push((p.relay, p.revisit));
+        true
+    }
 }
 
 impl Hub {
@@ -264,20 +292,33 @@ impl Hub {
         self.state().queued.contains(&session)
     }
 
-    /// What a session of `relay` left, of a revisit or of history, with what the hub holds of its spot checks.
-    fn park(&self, relay: RelayId, revisit: bool, session: SessionId, of: (Claims, Charge)) {
+    /// What a session of `relay` left, of a revisit or of history, with what the hub holds of its spot checks. All of
+    /// them together stay in their room (`Account::most_parked`): the oldest leaves.
+    fn park(
+        &self,
+        (relay, revisit): (RelayId, bool),
+        (session, started_ms): (SessionId, i64),
+        (claims, charge): (Claims, Charge),
+    ) {
         let mut s = self.state();
-        let (claims, charge) = of;
+        if s.closed {
+            return;
+        }
         let parked = Parked {
+            relay,
+            revisit,
+            since: None,
+            next: None,
             claims,
             charge,
+            started_ms,
             unproved: s.unproved.remove(&session),
             sampled: s.sampled.remove(&session),
             holes: s.holes.remove(&session),
         };
-        if !s.closed {
-            s.parked.insert((relay, revisit), parked);
-        }
+        s.parked.push(parked);
+        let most = self.account.most_parked();
+        while s.parked.iter().map(|p| p.charge.bytes()).sum::<u64>() > most && s.leaves(|_| true) {}
     }
 
     /// `session` of `relay` opens: what the last one of its kind left is its own when it `resumes`, else it goes.
@@ -286,26 +327,76 @@ impl Hub {
         (relay, revisit): (RelayId, bool),
         session: SessionId,
         resumes: bool,
-    ) -> Option<(Claims, Charge)> {
+    ) -> Option<(Claims, Charge, i64)> {
         let mut s = self.state();
-        let parked = s.parked.remove(&(relay, revisit)).filter(|_| resumes)?;
+        let of = |p: &Parked| (p.relay, p.revisit) == (relay, revisit);
+        let at = s.parked.iter().position(of)?;
+        let parked = Some(s.parked.remove(at)).filter(|_| resumes)?;
         s.unproved.extend(parked.unproved.map(|top| (session, top)));
         s.sampled.extend(parked.sampled.map(|ids| (session, ids)));
         s.holes.extend(parked.holes.map(|months| (session, months)));
-        Some((parked.claims, parked.charge))
+        Some((parked.claims, parked.charge, parked.started_ms))
+    }
+
+    /// The runner gives `session` to the actor of `relay`: what the last one of its kind left stays for it. Returns
+    /// those that left, which the actors must hear of before it.
+    pub(super) fn goes_on(
+        &self,
+        relay: RelayId,
+        revisit: bool,
+        session: SessionId,
+    ) -> Vec<(RelayId, bool)> {
+        let mut s = self.state();
+        let mut parked = s.parked.iter_mut();
+        if let Some(p) = parked.find(|p| (p.relay, p.revisit) == (relay, revisit)) {
+            p.next = Some(session);
+        }
+        std::mem::take(&mut s.gone)
+    }
+
+    /// The step of the plan at `now`: what a session left leaves when its relay is none that `stays`, and after `PARKED`.
+    /// Returns as `goes_on`.
+    pub(super) fn expire(
+        &self,
+        now: SystemTime,
+        stays: impl Fn(RelayId) -> bool,
+    ) -> Vec<(RelayId, bool)> {
+        let mut s = self.state();
+        for p in &mut s.parked {
+            p.since.get_or_insert(now);
+        }
+        let over = |p: &Parked| {
+            let waited = p.since.and_then(|at| now.duration_since(at).ok());
+            waited.is_some_and(|w| w >= PARKED) || !stays(p.relay)
+        };
+        while s.leaves(over) {}
+        std::mem::take(&mut s.gone)
+    }
+
+    /// A session of `relay` that takes `bytes` at its start wants to start: a relay that waits stops no other one, so what
+    /// the sessions of the others left makes room for it, the oldest first. Nothing leaves when that is not enough.
+    pub(super) fn make_room(&self, relay: RelayId, bytes: u64) {
+        let mut s = self.state();
+        let lacks = || self.account.lacks(Lists::Neg, bytes);
+        let other = |p: &Parked| p.relay != relay;
+        let others = s.parked.iter().filter(|p| p.next.is_none() && other(p));
+        if others.map(|p| p.charge.bytes()).sum::<u64>() < lacks() {
+            return;
+        }
+        while lacks() > 0 && s.leaves(other) {}
     }
 
     /// The actor of `relay` is gone, and with it the place where its sessions stopped.
     pub(super) fn forget(&self, relay: RelayId) {
-        self.state().parked.retain(|(r, _), _| *r != relay);
+        self.state().parked.retain(|p| p.relay != relay);
     }
 
     /// The ids that wait for a body in what the sessions of each relay left, and since when.
     fn waiting(&self) -> Vec<(RelayId, usize, i64)> {
         let s = self.state();
-        let of = s.parked.iter().filter_map(|((relay, _), p)| {
+        let of = s.parked.iter().filter_map(|p| {
             let piece = p.claims.piece.as_ref()?;
-            Some((*relay, piece.len(), piece.since_ms))
+            Some((p.relay, piece.len(), piece.since_ms))
         });
         of.collect()
     }
@@ -333,6 +424,10 @@ impl Hub {
         s.sessions.remove(&session);
         s.queued.remove(&session);
         s.holes.remove(&session);
+        // It never opened.
+        for p in s.parked.iter_mut().filter(|p| p.next == Some(session)) {
+            p.next = None;
+        }
     }
 
     /// The runner has ended: the reports go the usual way.
@@ -784,6 +879,8 @@ struct Open {
     asked: Asked,
     /// The row at open of a history session that asked its relay nothing yet (`Report::Asked`).
     row: Option<SessionRow>,
+    /// The start of the session, or of the first one whose pieces it goes on with: what its relay got since can lack in
+    /// their lists (`Stretch::settled`).
     started_ms: i64,
     /// Copies of the session that wait for the known read: its final row waits for them.
     pending: u32,
@@ -1145,9 +1242,10 @@ impl Stage {
                     let of = (o.relay, open.revisit);
                     let hub = self.hub.as_ref();
                     open.claims = match hub.and_then(|h| h.unpark(of, o.session, o.resumes)) {
-                        Some((mut claims, charge)) => {
+                        Some((mut claims, charge, started_ms)) => {
                             claims.goes_on(kinds);
                             open.charge = charge;
+                            open.started_ms = open.started_ms.min(started_ms);
                             Some(claims)
                         }
                         // With no claims its first report ends it: the ids of its piece are not here.
@@ -1599,7 +1697,8 @@ impl Stage {
             charge.set(claims.bytes());
             open.charge = hub.account().charge(Lists::Neg);
             open.weigh();
-            hub.park(e.relay, open.revisit, e.session, (claims, charge));
+            let of = (e.session, open.started_ms);
+            hub.park((e.relay, open.revisit), of, (claims, charge));
             e.remote_ids = 0;
             return Ok(false);
         }
@@ -1986,15 +2085,28 @@ impl Stage {
     /// Sends each held final row that W covers and whose session has no copy waiting; one that changes the live `pos` of
     /// its relay waits behind an earlier held one that does. That wait keeps the report order of the changes: the
     /// pause limit ends a live session in the past, so a later row can have the earlier `ended`
-    /// (docs/spec/flow.md#move-order).
+    /// (docs/spec/flow.md#move-order). A row of history waits for the copies of the sessions of its relay before it too:
+    /// it covers the pieces of those that it goes on for (`Parked`).
     async fn release(&mut self) -> Result<(), Closed> {
+        // The first session of history of each relay with a copy that waits.
+        let mut reading: HashMap<RelayId, SessionId> = HashMap::new();
+        for (id, o) in &self.sessions {
+            if o.stream == Stream::History && o.pending > 0 {
+                let first = reading.entry(o.relay).or_insert(*id);
+                *first = (*first).min(*id);
+            }
+        }
+        let reads = |id: SessionId, o: &Open| match o.stream {
+            Stream::History => reading.get(&o.relay).is_some_and(|first| *first <= id),
+            _ => o.pending > 0,
+        };
         let mut waiting = HashSet::new();
         let mut ready = Vec::new();
         for (row, pos) in std::mem::take(&mut self.held) {
             let moves = pos != Change::Keep;
             if !(moves && waiting.contains(&row.relay))
                 && row.ended_ms <= self.w_ms
-                && self.sessions.get(&row.id).is_none_or(|o| o.pending == 0)
+                && (self.sessions.get(&row.id)).is_none_or(|o| !reads(row.id, o))
             {
                 ready.push((row, pos));
             } else {

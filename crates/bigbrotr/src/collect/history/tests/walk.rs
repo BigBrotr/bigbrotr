@@ -16,7 +16,7 @@ const AUG_2024: u64 = 1_722_470_400;
 
 /// Each closed session of history of `relay` that is no revisit, in order: its status, the window that it asked and the
 /// one that it covers.
-async fn sessions(db: &TempDb, relay: RelayId) -> Vec<(String, (u64, u64), (u64, u64))> {
+pub(super) async fn sessions(db: &TempDb, relay: RelayId) -> Vec<(String, (u64, u64), (u64, u64))> {
     let rows: Vec<(String, u64, u64, u64, u64)> = db
         .clickhouse()
         .query(
