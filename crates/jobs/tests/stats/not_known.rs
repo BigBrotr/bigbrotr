@@ -26,7 +26,7 @@ fn target() -> (String, String) {
 }
 
 /// An installation that stores kind 7 at `level` and no other kind, with 40 reactions of 20 authors on the insert day `D`
-/// and one on the next day, as collect stores them.
+/// and one on the next day, as collect stores them, all of the month before: its tables are due.
 async fn reactions(level: Level) -> Rig {
     let rig = Rig::new().await;
     let at = 1_000 * (T - DAY);
@@ -43,7 +43,7 @@ async fn reactions(level: Level) -> Rig {
         let of = Ev::new(
             7,
             &by,
-            T + day * DAY + n,
+            T + day * DAY + n - 20 * DAY,
             &hex32(0x07, 1_000 * day + n),
             ins,
         );
@@ -158,7 +158,7 @@ async fn no_zero_with_kind_7_at_meta() {
         let index = json_of(stats::index(&q, ANSWER).await);
         let none = asked.iter().filter(|(_, doc)| doc.is_null());
         let none: Vec<&str> = none.map(|(word, _)| *word).collect();
-        assert_eq!(none, [""; 0], "{index}");
+        assert!(none.is_empty(), "no document of {none:?}: {index}");
         let words: BTreeSet<&str> = asked.iter().map(|(word, _)| *word).collect();
         for item in index["items"].as_array().unwrap() {
             let word = item["question"].as_str().unwrap();
