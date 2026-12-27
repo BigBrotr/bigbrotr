@@ -789,8 +789,8 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// The fix of its firing row: that of a rule of the roles names the role that its value names first, and a
-    /// `BackupLate` of a proof has its own one, since a new backup does not prove one.
+    /// The fix of its firing row: that of a rule of the roles names the role that its value names first, that of a rule on
+    /// relays the relay, and a `BackupLate` of a proof has its own one, since a new backup does not prove one.
     pub fn fix_of(&self, row: &Alert) -> Vec<String> {
         match &row.value {
             Some(value) if self.name == ROLE_DOWN => down_fix(value),
@@ -798,9 +798,24 @@ impl Rule {
             Some(value) if self.name == "BackupLate" && value.contains("proof") => {
                 vec!["bigbrotr status backup".to_owned()]
             }
-            _ => self.fix.clone(),
+            Some(value) => match relay_of(value) {
+                Some(relay) => {
+                    let named = |c: &String| c.replace("<url>", &relay.to_string());
+                    self.fix.iter().map(named).collect()
+                }
+                None => self.fix.clone(),
+            },
+            None => self.fix.clone(),
         }
     }
+}
+
+/// The number of the relay that the value of an alert names first, 45 of `relay.example.com (relay 45) down`; the
+/// commands take it in place of a URL.
+pub fn relay_of(value: &str) -> Option<u32> {
+    let (_, number) = value.split_once("relay ")?;
+    let number = number.split(|c: char| !c.is_ascii_digit()).next()?;
+    number.parse().ok()
 }
 
 /// The verdict of the firing rows (docs/spec/flow.md#alerts, "Severity and verdict"), in the order of `rules`.

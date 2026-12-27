@@ -19,7 +19,9 @@ use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Lane;
 
 use super::*;
-use crate::alerts::notify::tests::{Answering, Got, all_answered, courier, idle, receiver};
+use crate::alerts::notify::tests::{
+    Answering, Got, all_answered, courier, courier_of_all, idle, receiver,
+};
 use crate::alerts::notify::{Kind, NotifyDoc};
 use crate::collect::Collecting;
 use crate::render;
@@ -1066,7 +1068,7 @@ async fn a_job_killed_twice_is_an_alert() {
 }
 
 // alert::relay_map_cycle. Property: two decisions of an import that make a cycle fire `RelayMapCycle` at the next tick,
-// with both addresses named by their ids; `relay alias --none` on one of them, which leaves the other a plain alias,
+// with both addresses named by their host and their ids; `relay alias --none` on one of them, which leaves the other a plain alias,
 // ends it. An alias of a relay that is none is in no value. Source of truth: docs/spec/flow.md#alerts
 // (`RelayMapCycle`), docs/spec/data.md#canonical (a cycle maps each address to itself), the rows written here.
 #[tokio::test]
@@ -1095,7 +1097,7 @@ async fn relay_map_cycle() {
         (r.state, r.value.as_deref(), r.since),
         (
             alert_state::State::Firing,
-            Some("relay 1, relay 2"),
+            Some("h.example (relay 1), h.example (relay 2)"),
             Some(at(NOW))
         )
     );
@@ -1889,7 +1891,7 @@ async fn two_relays_above() {
     let db = TempDb::new().await;
     let pg = db.postgres();
     let (hook, mut got) = receiver(Answering::Status(200)).await;
-    let mut m = maintain(&db, &db.postgres_url(), courier(Some(hook), None)).await;
+    let mut m = maintain(&db, &db.postgres_url(), courier_of_all(Some(hook), None)).await;
     let mut ids = Vec::new();
     for url in ["wss://one.example.net", "wss://two.example.org"] {
         let url = canonical(url).unwrap();
@@ -1919,7 +1921,8 @@ async fn two_relays_above() {
     };
     let since = Some(NOW + 10_000);
     let goes_on = |relay: &i32, share: &str| {
-        let value = format!("relay {relay}: seen on no other {share}%");
+        let host = if relay == a { one.host() } else { two.host() };
+        let value = format!("{host} (relay {relay}): seen on no other {share}%");
         (alert_state::State::Firing, since, value)
     };
     let clock = bigbrotr_store::chain::Wall;
@@ -1951,7 +1954,7 @@ async fn no_actor_ends_the_alert() {
     let db = TempDb::new().await;
     let pg = db.postgres();
     let (hook, mut got) = receiver(Answering::Status(200)).await;
-    let mut m = maintain(&db, &db.postgres_url(), courier(Some(hook), None)).await;
+    let mut m = maintain(&db, &db.postgres_url(), courier_of_all(Some(hook), None)).await;
     let mut ids = Vec::new();
     for url in ["wss://flood.example.net", "wss://other.example.org"] {
         let url = canonical(url).unwrap();
