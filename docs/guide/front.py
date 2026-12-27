@@ -255,7 +255,7 @@ def finish(file, url, path, title, summary, more, blog):
               if blog else []),
             *('<meta property="og:%s" content="%s">' % (k, e(v)) for k, v in (
                 ("site_name", "BigBrotr"), ("type", "website"), ("title", title), ("description", summary), ("url", address),
-                ("image", url + "assets/share.png")))]
+                ("image", url + "assets/share.png")) if not (more and k == "url"))]
     text, n = re.subn(r"<title>.*?</title>", lambda _: "\n".join(head), file.read_text(encoding="utf-8"), count=1, flags=re.S)
     if n != 1:
         fail("%s has no title" % path)

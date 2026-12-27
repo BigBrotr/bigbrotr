@@ -698,6 +698,9 @@ class Front(unittest.TestCase):
         self.assertIn('href="demo/index.html"', (self.moved / "index.html").read_text())
         self.assertNotIn("demo/index.html", (self.site / "index.html").read_text())
         self.assertIn('href="https://bigbrotr.com/blog/index.html"', (self.moved / "404.html").read_text())
+        # The page for a wrong address has no address of its own to share.
+        self.assertNotIn("og:url", (self.moved / "404.html").read_text())
+        self.assertIn('<meta property="og:url" content="https://bigbrotr.com/how/">', (self.moved / "how/index.html").read_text())
 
     def test_the_nostr_identity_of_the_project_answers(self):
         # The source of truth: https://bigbrotr.com/.well-known/nostr.json and the profile of the project (its kind 0),
