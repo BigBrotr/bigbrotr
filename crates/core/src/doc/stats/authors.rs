@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Against, AuthorsMeaning, MonthCoverage, PeriodParams};
-use crate::doc::{Citation, Complete, Missing, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, Missing, StatsPage};
 
 use crate::doc::page::costed;
 format_word!(AuthorsFormat, "bigbrotr.stats.authors/1");
@@ -18,6 +18,7 @@ pub struct AuthorsDoc {
     pub meaning: AuthorsMeaning,
     /// `day`, `week` or `month`.
     pub params: PeriodParams,
+    pub range: AnswerRange,
     // docs/spec/statistics.md#author-dist.
     /// The keys whose every stored event is of a kind that a fresh key signs (445, 1059), as of the last month end; in
     /// no item. Null with `not_yet` before the first run of that count.

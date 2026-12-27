@@ -1,0 +1,20 @@
+$ bigbrotr stats events --period month --by all
+MONTH FROM  EVENTS      RECEIVED  ON DISK
+2026-01-01  42,554,325  11.96 GB   7.96 GB
+2026-02-01  43,904,532  12.34 GB   8.21 GB
+2026-03-01  45,254,739  12.72 GB   8.46 GB
+2026-04-01  46,604,946  13.10 GB   8.72 GB
+2026-05-01  47,955,153  13.48 GB   8.97 GB
+2026-06-01  49,305,360  13.85 GB   9.22 GB
+2026-07-01  50,655,567  14.23 GB   9.47 GB
+2026-08-01  52,005,774  14.61 GB   9.73 GB
+2026-09-01  53,355,981  14.99 GB   9.98 GB
+2026-10-01  54,706,188  15.37 GB  10.23 GB
+2026-11-01  56,056,395  15.75 GB  10.48 GB
+2026-12-01  14,351,650   4.03 GB   2.68 GB
+
+period     the last 12 months · 2026-01 to 2026-12
+coverage   low: few of the relays in 2026-04, 2026-12
+complete   to 2026-12-09
+           relays covered 703 of 1,482 in 2026-12 (71 % by events)
+all        bigbrotr stats events --period month --since all --by all

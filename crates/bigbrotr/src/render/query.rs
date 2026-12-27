@@ -197,7 +197,7 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
     if !doc.skipped_kinds.is_empty() {
         let _ = writeln!(s, "not stored: {}", skipped(&doc.skipped_kinds));
     }
-    if let Some(text) = &doc.cite {
+    if let Some(text) = doc.cite.as_ref().filter(|_| style.cites()) {
         s.push_str("\ncite\n");
         for line in cite(text) {
             let _ = writeln!(s, "{line}");
@@ -207,13 +207,14 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
 }
 
 /// The lines of a pipe for stderr: what stands behind the number, and the citation unchanged.
-pub(crate) fn beside_count(doc: &CountDoc) -> Vec<String> {
+pub(crate) fn beside_count(doc: &CountDoc, style: &Style) -> Vec<String> {
     let said = doc
         .count
         .map(|_| format!("count\t{}", inert_line(&doc.said())));
     let cite = doc
         .cite
         .as_ref()
+        .filter(|_| style.cites())
         .map(|text| format!("cite\t{}", inert(text)));
     said.into_iter().chain(cite).collect()
 }
@@ -249,6 +250,7 @@ mod tests {
         color: false,
         quiet: false,
         detail: false,
+        cite: false,
         width: 80,
     };
 

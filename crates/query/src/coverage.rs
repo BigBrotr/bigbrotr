@@ -202,7 +202,7 @@ impl Query {
     ) -> Result<CoverageDoc, ReadError> {
         costed(self, budget, async {
             f.check(by)?;
-            let limit = rows(limit)?;
+            let (limit, rest) = (rows(limit)?, Rest::of(budget));
             let as_of_ms = self.as_of().await?;
             let link = f.link(by).page(limit, after);
             // the rest is of closed days alone, where `as_of_ms` moves with each epoch
@@ -210,10 +210,20 @@ impl Query {
             let asked = (by, f, limit, after);
             let read = self.kept(asked, Rests::OnClosedDays, budget, read);
             let (items, next, complete_to) = read.await?;
+            // the wait to the first counted day is of now, so no kept answer has it
+            let first_count = match complete_to {
+                Some(_) => None,
+                None => {
+                    let first = rest.within(self.first_count(rest)).await;
+                    let fix = vec![USE_SQL.to_owned()];
+                    Some(first.map_err(|e| refused(e, Sought::Relay, Some(budget), fix))?)
+                }
+            };
             Ok(CoverageDoc {
                 format: CoverageFormat::V1,
                 items,
                 complete_to,
+                first_count,
                 page: Page {
                     next,
                     plan: "coverage".to_owned(),

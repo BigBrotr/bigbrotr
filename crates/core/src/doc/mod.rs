@@ -71,8 +71,8 @@ pub use coverage::{
     Window,
 };
 pub use cut::{
-    Citation, Cited, Complete, CountBy, Cut, Denominator, KeptMonth, METHODS, Question, Rebuilding,
-    Source, slug, thousands,
+    AnswerRange, Citation, Cited, Complete, CountBy, Cut, Denominator, FirstCount, KeptMonth,
+    METHODS, Question, Rebuilding, Source, slug, thousands,
 };
 
 pub use event::{

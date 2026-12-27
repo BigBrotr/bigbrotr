@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{AnalyticsError, Items, NoParams, PageItem, ZapsMeaning};
 use crate::doc::page::costed;
-use crate::doc::{Citation, Complete, Missing, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, Missing, StatsPage};
 
 format_word!(ZapsFormat, "bigbrotr.stats.zaps/1");
 
@@ -22,6 +22,7 @@ pub struct ZapsDocFields {
     pub meaning: ZapsMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
+    pub range: AnswerRange,
     /// The share of the receipts of the whole period, whatever the target, that the 10 largest signers signed; null
     /// when no receipt of the period counts.
     pub top10_signer_share: Option<f64>,

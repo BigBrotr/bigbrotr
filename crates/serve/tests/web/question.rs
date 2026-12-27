@@ -147,6 +147,24 @@ async fn a_question_has_one_form() {
     let later = asked(addr, later.unwrap(), OPS).await;
     assert_eq!(rows(&tags(later.text()), "nums-over-time"), wanted);
     assert!(words(&tags(later.text())).contains("as counted on 9 December 2026"));
+
+    // with no start the page has the periods of the document, and so has the link to these numbers
+    for period in ["day", "month"] {
+        let at = format!("/stats/events?period={period}");
+        let page = tags(asked(addr, &at, OPS).await.text());
+        let doc = asked(addr, &format!("/v1{at}&by=all"), OPS).await.ok();
+        let items = doc["items"].as_array().unwrap();
+        let wanted: Vec<String> = items.iter().map(|item| count(&item["events"])).collect();
+        let kept = links(&page).into_iter();
+        let mut kept = kept.filter(|href| href.contains("as_of=2026-12-09"));
+        let kept = tags(asked(addr, kept.next().unwrap(), OPS).await.text());
+        for page in [&page, &kept] {
+            let mut seen = rows(page, "nums-over-time");
+            seen.retain(|row| !row[1].contains("no event seen"));
+            let seen: Vec<String> = seen.into_iter().map(|row| row[1].clone()).collect();
+            assert_eq!(seen, wanted, "{at}");
+        }
+    }
 }
 
 // Property (`web::a_question_changes_by_links`): each choice and each part of the answer is a page of the same question,
@@ -242,7 +260,8 @@ async fn a_question_keeps_its_form() {
 }
 
 // Property (`web::a_question_with_no_number_says_why`): before the first closed day the page answers with the word of the
-// closed list and when the first number comes, and shows no zero. Source of truth: docs/spec/web.md#states, "First day".
+// closed list and when the first number comes, and shows no zero. Source of truth: docs/spec/web.md#states, "First day",
+// and the refusal of the API.
 #[tokio::test]
 async fn a_question_with_no_number_says_why() {
     let db = world_with(&[]).await;
@@ -256,6 +275,11 @@ async fn a_question_with_no_number_says_why() {
         text.contains("not yet: after the next closed day"),
         "{text}"
     );
+    // the same words as every surface
+    let refused = get(addr, "/v1/stats/events").await;
+    let refused: Value = serde_json::from_str(refused.text()).unwrap();
+    let when = refused["detail"].as_str().unwrap();
+    assert!(text.contains(when), "{when}: {text}");
     assert!(
         page.iter().all(|tag| !tag.is("ans") && !tag.is("chart")),
         "{text}"

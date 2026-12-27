@@ -78,10 +78,17 @@ sets! {
         query("until", "To", "The last day or month of `created_at`, itself included.", text()),
         month(),
     ];
+    /// The periods of a statistic.
+    Periods = [
+        query("since", "From", "The first day or month of `created_at`: `2026-11-28` or `2026-11`; `all`: from the first \
+            one. Without it: the last 30 days of a question by day, the last 12 months of one by month.", text()),
+        query("until", "To", "The last day or month of `created_at`, itself included.", text()),
+        month(),
+    ];
     /// The same over the clock of this installation, for a question whose months are those of its requests.
-    AskedDays = [
-        query("since", "From", "The first day or month in which this installation asked: `2026-11-28` or `2026-11`.",
-            text()),
+    AskedPeriods = [
+        query("since", "From", "The first day or month in which this installation asked: `2026-11-28` or `2026-11`; \
+            `all`: from the first one. Without it: the last 12 months.", text()),
         query("until", "To", "The last day or month in which it asked, itself included.", text()),
         month(),
     ];

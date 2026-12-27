@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
-    self, AvailableDays, Instead, ProblemDoc, ProblemField, ProblemType, RankOver, RankRun,
-    RankSurface, Sought,
+    self, AvailableDays, FirstCount, Instead, ProblemDoc, ProblemField, ProblemType, RankOver,
+    RankRun, RankSurface, Sought,
 };
 use bigbrotr_core::service::Service;
 use bigbrotr_core::time::age;
@@ -174,8 +174,8 @@ pub enum ReadError {
     /// `503 index-incomplete`: a miss in a `locator` that can lack rows, or a list read through it then: the record may
     /// hold what the locator misses.
     IndexIncomplete(Incomplete),
-    /// `503 statistics-unavailable`: `table`, which the question needs, has no complete insert day.
-    NoStatistics { table: &'static str },
+    /// `503 statistics-unavailable`: a table that the question needs has no complete insert day.
+    NoStatistics(FirstCount),
     /// `404 not-found`, with every locator complete.
     NotFound { what: Sought },
     /// `404 not-found` for an id, to a caller without a token: nothing has it, or an event of a kind that this caller does
@@ -190,6 +190,8 @@ pub enum ReadError {
     RankUnavailable {
         last: Option<RankRun>,
         over: Option<RankOver>,
+        /// With no counted day: when the first one is counted.
+        first: Option<Box<FirstCount>>,
     },
     /// `404 not-found`: the registry holds no relay of this URL.
     NoRelay { url: RelayUrl },
@@ -362,15 +364,16 @@ impl ReadError {
                     lacks.progress,
                 )
             }
-            ReadError::NoStatistics { table } => ProblemDoc::new(
-                ProblemType::StatisticsUnavailable,
-                "This statistic has no complete insert day yet".to_owned(),
-                format!(
-                    "the table {table} has no complete insert day yet: a day closes at 00:15 UTC of the next one, a \
-                     month on the first closed day after it, and then its statistics job runs"
-                ),
-                vec!["ask again after the next statistics job".to_owned()],
-            ),
+            ReadError::NoStatistics(first) => ProblemDoc {
+                retry_after_s: Some(first.in_s),
+                first_count: Some(first.clone()),
+                ..ProblemDoc::new(
+                    ProblemType::StatisticsUnavailable,
+                    "This statistic is not counted yet".to_owned(),
+                    first.when(),
+                    vec![first.meanwhile.clone()],
+                )
+            },
             ReadError::RestrictedKind => ProblemDoc::new(
                 ProblemType::RestrictedKind,
                 "Events of this kind need a token".to_owned(),
@@ -401,7 +404,9 @@ impl ReadError {
                 format!("not in the graph of run {run}, which has no follow of the key and none that names it"),
                 Vec::new(),
             ),
-            ReadError::RankUnavailable { last, over } => rank_unavailable(last.clone(), over.clone()),
+            ReadError::RankUnavailable { last, over, first } => {
+                rank_unavailable(last.clone(), over.clone(), first.as_deref())
+            }
             ReadError::NotFound { what } => ProblemDoc::not_found(
                 *what,
                 "Not found".to_owned(),
@@ -514,7 +519,7 @@ impl ReadError {
             | ReadError::RelayWaits { .. } => 4,
             ReadError::IndexIncomplete(_)
             | ReadError::SearchBuilding { .. }
-            | ReadError::NoStatistics { .. }
+            | ReadError::NoStatistics(_)
             | ReadError::RankUnavailable { .. }
             | ReadError::Status { .. }
             | ReadError::Row { .. } => 1,
@@ -558,7 +563,11 @@ impl std::error::Error for ReadError {
 
 /// `503 rank-unavailable`. A run is due some minutes after the seeds are set, and once a day after that, when the
 /// statistics of an insert day are complete; one over the bound is tried again with the next day.
-fn rank_unavailable(last: Option<RankRun>, over: Option<RankOver>) -> ProblemDoc {
+fn rank_unavailable(
+    last: Option<RankRun>,
+    over: Option<RankOver>,
+    first: Option<&FirstCount>,
+) -> ProblemDoc {
     let ask_again =
         |s: u32| format!("ask again in {s} s: a run follows the statistics of each insert day");
     let (state, detail, retry_after_s, fix) = match (&last, &over) {
@@ -593,6 +602,15 @@ fn rank_unavailable(last: Option<RankRun>, over: Option<RankOver>) -> ProblemDoc
             RETRY_NEXT_CUT_S,
             ask_again(RETRY_NEXT_CUT_S),
         ),
+        (None, None) if let Some(first) = first => (
+            RankSurface::NoConvergedRun,
+            match first.at() {
+                Some(at) => format!("the first ranking follows the first full day, which is counted at {at}"),
+                None => "the first ranking follows the days that ended, which are being counted now".to_owned(),
+            },
+            first.in_s,
+            format!("ask again in {}", age(u64::from(first.in_s) * 1000)),
+        ),
         (None, None) => (
             RankSurface::NoConvergedRun,
             "seeds are set, and the ranking has not run yet: its first run follows the statistics of an insert day"
@@ -605,6 +623,7 @@ fn rank_unavailable(last: Option<RankRun>, over: Option<RankOver>) -> ProblemDoc
         state: Some(state),
         last: Some(last),
         over,
+        first_count: first.cloned(),
         retry_after_s: Some(retry_after_s),
         ..ProblemDoc::new(
             ProblemType::RankUnavailable,

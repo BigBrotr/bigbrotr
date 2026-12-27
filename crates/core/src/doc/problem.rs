@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::cut::METHODS;
-use super::{RankOver, RankRun, RankSurface, present};
+use super::{FirstCount, RankOver, RankRun, RankSurface, present};
 use crate::visible_json;
 
 format_word!(ProblemFormat, "bigbrotr.problem/1");
@@ -111,8 +111,8 @@ problem_types! {
         "No ranking can be given yet; `state` says why.",
         "Wait for `retry_after_s`.";
     StatisticsUnavailable = "statistics-unavailable", 503,
-        "A table that the question needs has no complete day yet; `detail` names it.",
-        "Ask again after the next statistics job.";
+        "No day is counted yet for this question; `first_count` says when, and what answers until then.",
+        "Wait for `retry_after_s`.";
     Busy = "busy", 503,
         "Too many reads of this class of readers run or wait.",
         "Wait for `retry_after_s`.";
@@ -365,6 +365,14 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "Quota")]
     pub quota: Option<Quota>,
+    /// `statistics-unavailable`, `rank-unavailable`: with no counted day, when the first one is counted.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "FirstCount")]
+    pub first_count: Option<FirstCount>,
     // docs/spec/api.md#errors.
     /// `index-incomplete`: the insert days whose rows are written again, `YYYY-MM-DD`; `[]` for a whole table.
     #[serde(
@@ -449,6 +457,7 @@ impl ProblemDoc {
             address: None,
             needs: None,
             quota: None,
+            first_count: None,
             insert_days: None,
             progress: None,
             state: None,

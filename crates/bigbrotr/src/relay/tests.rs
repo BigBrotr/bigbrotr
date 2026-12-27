@@ -331,6 +331,7 @@ const PIPE: crate::cli::Style = crate::cli::Style {
     color: false,
     quiet: false,
     detail: false,
+    cite: false,
     width: 80,
 };
 const TTY: crate::cli::Style = crate::cli::Style {
@@ -338,6 +339,7 @@ const TTY: crate::cli::Style = crate::cli::Style {
     color: false,
     quiet: false,
     detail: false,
+    cite: false,
     width: 80,
 };
 

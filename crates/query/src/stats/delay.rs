@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    Delay, DelayMeaning, Denominator, Late, Missing, NoParams, Question, StatsDelayDoc,
+    Delay, DelayMeaning, Denominator, Late, Missing, NoParams, Period, Question, StatsDelayDoc,
     StatsDelayFormat,
 };
 
@@ -50,14 +50,13 @@ pub async fn delay(
             let reason = "1059 has no delay: a gift wrap is dated in the past on purpose (NIP-59)";
             return Err(bad("kinds", reason));
         }
-        let mut filter = Filter::default();
+        let mut filter = Filter::new(Period::Month);
         filter.range(&ask.range);
         filter.kinds(&kinds);
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
-        let asked = (filter, &ask.range);
-        let frame: Frame<2> = Frame::open(r, Question::Delay, asked, &TABLES, start).await?;
+        let frame: Frame<2> = Frame::open(r, Question::Delay, filter, &TABLES, start).await?;
         let which = Which::Page(frame.key, frame.limit + 1);
         let start = "toStartOfMonth(day)";
         let days = (first_day(frame.months.0), first_day(frame.months.1));
@@ -86,6 +85,7 @@ pub async fn delay(
             format: StatsDelayFormat::V1,
             meaning: DelayMeaning::Sentence,
             params: NoParams {},
+            range: frame.range(),
             not_recorded: frame.months_not_recorded(),
             items: frame.known(q, items, ("items", &kinds), &mut missing),
             missing,

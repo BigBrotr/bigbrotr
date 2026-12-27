@@ -2,6 +2,11 @@
   "format": "bigbrotr.stats.deletions/1",
   "meaning": "Published deletion and vanish requests by month of created_at, among the events that this installation stored.",
   "params": {},
+  "range": {
+    "since": "2026-11",
+    "until": "2026-11",
+    "wider": null
+  },
   "targets": {
     "id": 301442,
     "id_not_stored": 18230,

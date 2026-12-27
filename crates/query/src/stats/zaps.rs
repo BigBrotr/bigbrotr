@@ -3,8 +3,8 @@
 //! has the share of the receipts that the largest signers signed, of the whole period.
 
 use bigbrotr_core::doc::{
-    Missing, MissingWord, NoParams, Question, Reference, Unverified, ZapClass, ZapTarget, Zaps,
-    ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning, share,
+    Missing, MissingWord, NoParams, Period, Question, Reference, Unverified, ZapClass, ZapTarget,
+    Zaps, ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning, share,
 };
 use bigbrotr_core::nip19::{Input, decode, encode};
 use bigbrotr_core::{EventId, PubKey};
@@ -169,7 +169,7 @@ pub async fn zaps(
     answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let types = ask.types()?;
-        let mut filter = Filter::default();
+        let mut filter = Filter::new(Period::Month);
         filter.range(&ask.range);
         if let Some(target_type) = ask.target_type {
             filter.word(format!("target_type {}", target_type.word()));
@@ -183,8 +183,7 @@ pub async fn zaps(
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
-        let asked = (filter, &ask.range);
-        let frame: Frame<7> = Frame::open(r, Question::Zaps, asked, &TABLES, start).await?;
+        let frame: Frame<7> = Frame::open(r, Question::Zaps, filter, &TABLES, start).await?;
         let months = signed(r, &frame).await?;
         let receipts = months.iter().map(|m| m.receipts).sum();
         let of_largest = months.first().map_or(0, |m| m.of_largest);
@@ -217,6 +216,7 @@ pub async fn zaps(
             format: ZapsFormat::V1,
             meaning: ZapsMeaning::Sentence,
             params,
+            range: frame.range(),
             top10_signer_share: share,
             verified: Unverified,
             items: list(VIEW, items)?,

@@ -118,6 +118,44 @@ pub(crate) struct Range {
     pub(crate) month: Option<Date>,
 }
 
+/// The periods of a statistic (docs/spec/api.md#res-stats, "Which periods an answer holds").
+#[derive(clap::Args, Debug)]
+pub(crate) struct Periods {
+    /// The first created_at: a day YYYY-MM-DD, a month YYYY-MM (UTC), or all; without it the last 30 days, or the last 12 months by week or month
+    #[arg(long, value_name = "D", value_parser = First::parse)]
+    since: Option<First>,
+    /// The last created_at: a day or a month, to its end
+    #[arg(long, value_name = "D", value_parser = DayOrMonth::parse)]
+    until: Option<DayOrMonth>,
+    /// One month YYYY-MM, in place of --since and --until
+    #[arg(long, value_name = "M", value_parser = parse_month, conflicts_with_all = ["since", "until"])]
+    month: Option<Date>,
+}
+
+/// The `--since` of a statistic.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum First {
+    All,
+    At(DayOrMonth),
+}
+
+impl First {
+    fn parse(text: &str) -> Result<First, String> {
+        if text == "all" {
+            return Ok(First::All);
+        }
+        let at = DayOrMonth::parse(text);
+        at.map(First::At).map_err(|e| format!("{e}, or all"))
+    }
+}
+
+impl Periods {
+    pub(crate) fn ends(&self) -> (Option<First>, Option<DayOrMonth>) {
+        let month = self.month.map(DayOrMonth::Month);
+        (month.map(First::At).or(self.since), month.or(self.until))
+    }
+}
+
 /// `query '<NIP-01 filter>'` or its fields as flags: one walk of the event list, or its count
 /// (docs/spec/api.md#pagination, #counts).
 #[derive(clap::Args, Debug)]
@@ -139,6 +177,9 @@ pub(crate) struct QueryArgs {
     /// Print how many events of the filter are stored now, in place of them; `stats events` has the closed days
     #[arg(long, conflicts_with_all = ["sort", "arrived_since", "arrived_until", "cursor", "all"])]
     pub(crate) count: bool,
+    /// With --count, also print how to cite the number
+    #[arg(long, requires = "count")]
+    pub(crate) cite: bool,
     /// With --count, the count of each UTC day, UTC month or kind too
     #[arg(long, value_enum, requires = "count")]
     pub(crate) by: Option<Groups>,
@@ -265,6 +306,9 @@ impl From<EventSort> for bigbrotr_query::EventSort {
 pub(crate) struct StatsArgs {
     #[command(subcommand)]
     pub(crate) question: Option<StatsCmd>,
+    /// Also print how to cite the answer
+    #[arg(long, global = true)]
+    pub(crate) cite: bool,
 }
 
 /// `stats <question>`.
@@ -424,7 +468,7 @@ pub(crate) enum StatsCmd {
         file: AsFile,
     },
     /// What each relay did when it was asked for one event by its id
-    #[command(mut_arg("since", |arg| arg.help("The first day YYYY-MM-DD or month YYYY-MM (UTC) in which the relays were asked")),
+    #[command(mut_arg("since", |arg| arg.help("The first day YYYY-MM-DD or month YYYY-MM (UTC) in which the relays were asked, or all; without it the last 12 months")),
               mut_arg("until", |arg| arg.help("The last day or month in which they were asked, to its end")),
               mut_arg("month", |arg| arg.help("One month YYYY-MM, in place of --since and --until")))]
     SpotChecks {
@@ -549,7 +593,7 @@ impl StatsCmd {
     }
 
     /// The question in the words of the documents, the periods of its answer, where it has some, and its insert day.
-    pub(crate) fn asked(&self) -> (Question, Option<&Range>, Option<Date>) {
+    pub(crate) fn asked(&self) -> (Question, Option<&Periods>, Option<Date>) {
         let (question, asked) = match self {
             StatsCmd::Cited { as_of, .. } => return (Question::Cited, None, *as_of),
             StatsCmd::Events { asked, .. } => (Question::Events, asked),
@@ -630,7 +674,7 @@ pub(crate) enum FileForm {
 #[derive(clap::Args, Debug)]
 pub(crate) struct Asked {
     #[command(flatten)]
-    pub(crate) range: Range,
+    pub(crate) range: Periods,
     #[command(flatten)]
     pub(crate) as_of: AsOf,
 }
