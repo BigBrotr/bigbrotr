@@ -17,6 +17,7 @@ use super::{
     no_holder_left, overlap, relay, relay_reach, replication, selective_absence, spot_checks,
 };
 use crate::error::date;
+use crate::kept::Rests;
 use crate::provenance::Days;
 use crate::{Budget, Query, ReadError};
 
@@ -25,9 +26,24 @@ pub fn questions() -> impl Iterator<Item = (&'static StatsQuestion, &'static Bui
     questions_of_the_build().filter(|(_, built)| Source::of(built.question).is_some())
 }
 
-/// Every question that the build answers. The headline log is read once for all of them.
+/// Every question that the build answers.
 pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
     let r = Reads::new(q, budget);
+    let read = Box::pin(read(r));
+    let mut doc = q
+        .kept("the index", Rests::OnClosedDays, budget, read)
+        .await?;
+    // a question of a role that is off is complete to yesterday with no day counted
+    if !doc.items.iter().any(|i| i.available) {
+        // the wait is of now, so no kept answer has it
+        doc.first_count = Some(r.within(q.first_count(r.rest)).await?);
+    }
+    Ok(doc)
+}
+
+/// `index` from the tables, with no `first_count`. The headline log is read once for all of the questions.
+async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
+    let q = r.q;
     let of: Vec<(&StatsQuestion, &Built, Source)> = questions_of_the_build()
         .filter_map(|(question, built)| Some((question, built, Source::of(built.question)?)))
         .collect();
@@ -130,17 +146,11 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
         let why = why.map(|why| (word.to_owned(), why));
         missing.0.extend(why.or(no_now));
     }
-    // a question of a role that is off is complete to yesterday with no day counted
-    let has_day = items.iter().any(|i| i.available);
-    let first_count = match has_day {
-        true => None,
-        false => Some(r.within(q.first_count(r.rest)).await?),
-    };
     Ok(StatsIndexDoc {
         format: StatsIndexFormat::V1,
         items,
         missing,
-        first_count,
+        first_count: None,
         links: IndexOfStatsLinks::default(),
     })
 }

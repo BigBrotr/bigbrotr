@@ -1293,8 +1293,9 @@ async fn one_partition_a_run() {
 
 // Property: a partition whose `OPTIMIZE` fails ends its run with the error, keeps its parts and its counters, and holds
 // back no other one: the next run rewrites the others, though this one has the most harm, and the run after them tries it
-// again. `waits_since` stays until it is rewritten. Source of truth: docs/spec/data.md#compaction; the error of the
-// engine for an index whose expression divides by zero for the rows of that month alone.
+// again. `waits_since` stays until it is rewritten. The part snapshot is written once only such a partition is left.
+// Source of truth: docs/spec/data.md#compaction; the error of the engine for an index whose expression divides by zero for
+// the rows of that month alone.
 #[tokio::test]
 async fn a_failed_partition_holds_back_no_other() {
     let db = setup().await;
@@ -1325,11 +1326,17 @@ async fn a_failed_partition_holds_back_no_other() {
             .to_string();
         assert!(error.contains("Code: 153"), "{error}");
     };
+    let snapshot = async || -> i64 {
+        let sql = "SELECT count(*) FROM part_snapshot";
+        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+    };
     failed(run().await);
     let next = run().await.unwrap();
     assert_eq!(step(&next).0, Some((Table::Events, part(b))));
     assert_eq!(keys(&next.waiting), [(Table::Events, part(a))]);
+    assert_eq!(snapshot().await, 0);
     failed(run().await);
+    assert!(snapshot().await > 0);
     assert_eq!(parts(&db, Table::Events, part(a)).await, before);
     assert!(waits().await);
 

@@ -14,7 +14,7 @@ use super::compare::{Comparison, Value, covered};
 use super::events::{PerGroup, Which, of_kinds, others, others_of, per_group};
 use super::frame::{Frame, Origin, Reads, Start, Tables, of_months};
 use super::groups::Sort;
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::presence::{DELETION, Periods, VANISH};
 use crate::{Budget, Query, ReadError};
@@ -54,7 +54,7 @@ pub async fn deletions(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<DeletionsDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let mut filter = Filter::new(Period::Month);
         filter.range(&ask.range);

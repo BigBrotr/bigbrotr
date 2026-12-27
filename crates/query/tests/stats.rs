@@ -3099,45 +3099,51 @@ async fn empty_says_why() {
 }
 
 // the_first_day. Property: a record that began today has its first numbers at 00:30 UTC of the next day; the index, each
-// question and the coverage say so, with the command that answers now. Source of truth: docs/spec/api.md#first-count; the
-// midnight by hand.
+// question and the coverage say so, with the command that answers now; a core that keeps its answers says at each
+// question when that is now. Source of truth: docs/spec/api.md#first-count and #kept; the midnights by hand.
 #[tokio::test]
 async fn the_first_day() {
     let db = world().await;
     run(&db, "TRUNCATE TABLE derived_state").await;
-    let q = query(&db).await;
-    run(&db, "TRUNCATE TABLE config_log").await;
+    let q = query(&db).await.keeping(Duration::ZERO);
     run(&db, "TRUNCATE TABLE imports").await;
-    insert(
-        &db,
-        "config_log",
-        "at, config_hash, provenance, levels",
-        &["now64(3), unhex(repeat('ab', 32)), 'all', '{}'"],
-    )
-    .await;
-    let began = "SELECT toUnixTimestamp64Milli(max(at)) FROM config_log";
-    let began: i64 = db.clickhouse().query(began).fetch_one().await.unwrap();
-    let counted = (began.div_euclid(86_400_000) + 1) * 86_400_000 + 1_800_000;
-    let index = doc_of(stats::index(&q, ANSWER).await);
-    let coverage = doc_of(
-        q.coverage(
-            CoverageBy::Month,
-            &CoverageFilter::default(),
-            10,
-            None,
-            ANSWER,
+    // the second record tells what the first answer would, had it been kept
+    for (at, ends) in [
+        ("now64(3)", None),
+        (
+            "toDateTime64('2099-02-28 13:00:00', 3)",
+            Some(4_076_008_200_000),
+        ),
+    ] {
+        run(&db, "TRUNCATE TABLE config_log").await;
+        insert(
+            &db,
+            "config_log",
+            "at, config_hash, provenance, levels",
+            &[&format!("{at}, unhex(repeat('ab', 32)), 'all', '{{}}'")],
         )
-        .await,
-    );
-    let problem = refused(ask(&db, &q, "overlap", WHOLE).await).1;
-    for doc in [&index, &coverage, &problem] {
-        let first = &doc["first_count"];
-        assert_eq!(first["at_ms"], json!(counted), "{first}");
-        let wait = first["in_s"].as_i64().unwrap();
-        assert!((1..=(counted - began) / 1_000).contains(&wait), "{first}");
-        assert_eq!(first["meanwhile"], "bigbrotr query '{}' --count --by kind");
+        .await;
+        let began = "SELECT toUnixTimestamp64Milli(max(at)) FROM config_log";
+        let began: i64 = db.clickhouse().query(began).fetch_one().await.unwrap();
+        let counted = (began.div_euclid(86_400_000) + 1) * 86_400_000 + 1_800_000;
+        assert_eq!(ends.unwrap_or(counted), counted);
+        let index = doc_of(stats::index(&q, ANSWER).await);
+        let every = CoverageFilter::default();
+        let coverage = q.coverage(CoverageBy::Month, &every, 10, None, ANSWER);
+        let coverage = doc_of(coverage.await);
+        let problem = refused(ask(&db, &q, "overlap", WHOLE).await).1;
+        for doc in [&index, &coverage, &problem] {
+            let first = &doc["first_count"];
+            assert_eq!(first["at_ms"], json!(counted), "{first}");
+            assert!(first["in_s"].as_i64().unwrap() > 0, "{first}");
+            if ends.is_none() {
+                let wait = first["in_s"].as_i64().unwrap();
+                assert!(wait <= (counted - began) / 1_000, "{first}");
+            }
+            assert_eq!(first["meanwhile"], "bigbrotr query '{}' --count --by kind");
+        }
+        assert_eq!(problem["retry_after_s"], problem["first_count"]["in_s"]);
     }
-    assert_eq!(problem["retry_after_s"], problem["first_count"]["in_s"]);
 }
 
 // Property: before the first closed day of the tables that serve it a question has no answer: `statistics-unavailable`,
