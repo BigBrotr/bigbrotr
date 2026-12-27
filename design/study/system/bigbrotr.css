@@ -853,7 +853,7 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .ch .hits svg > rect { fill: var(--bar-bg); stroke: var(--bar-line); stroke-width: 1; rx: 3px; }
 .ch .hits text { fill: var(--bar-ink); font-family: var(--font-text); }
 .ch .hits .val { fill: var(--bar-ink); font-family: var(--font-mono); }
-.ch .hits text.val { text-anchor: end; }
+.ch .hits tspan[x] { text-anchor: end; }
 
 .ch .band-out { fill: none; stroke: var(--c, var(--ink)); stroke-width: 2; }
 
@@ -876,6 +876,8 @@ details.fold > :not(summary) { margin: 0 0 var(--s-3) calc(1ch + var(--s-2)); }
 .ch .cell-ring { fill: none; stroke: var(--err); stroke-width: 1.5; }
 .ch .cell-half { fill: none; stroke: var(--warn); stroke-width: 1; }
 .ch .cell-halffill { fill: var(--warn); }
+/* the windows of a band are one path for each form, stretched with it: their outlines are not */
+.ch path:is(.cell-ring, .cell-half, .band-out) { vector-effect: non-scaling-stroke; }
 /* the lens is the sign of the page's sheet (signs.svg), 12 px, with the colours of signs.css */
 .ch use.lens { fill: currentColor; }
 .ch .st-ok { color: var(--ok); }
@@ -2128,6 +2130,7 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
   .tbl.cmp th[scope="row"] { min-width: 96px; }
   .tbl.cmp td, .tbl.cmp thead th { min-width: 116px; overflow-wrap: anywhere; }
   .tbl.cmp td .nowrap, .tbl.cmp td .d { white-space: normal; }
+  .tbl.cmp thead th .url > .h { display: inline-block; max-width: 100%; }   /* whole under its scheme, where it has room there */
 }
 /* the health of several relays on one time axis: a name, then its strip of 30 day cells */
 .strips { display: grid; row-gap: var(--s-2); margin-top: var(--s-2); }

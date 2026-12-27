@@ -543,7 +543,10 @@ impl CoveragePage {
         });
         let day = complete_to.as_deref().unwrap_or_default();
         let chart = months.and_then(|items| of_months(items, address, day));
-        let low = months.unwrap_or_default().iter().filter(|m| m.low_coverage);
+        // the month that still runs has the sessions of its first days alone
+        let closed = super::home::last_month(day).unwrap_or_default();
+        let low = months.unwrap_or_default().iter();
+        let low = low.filter(|m| m.low_coverage && m.month <= closed);
         let low: Vec<String> = low.map(|m| month_said(&m.month)).collect();
         let earlier = lists
             .months

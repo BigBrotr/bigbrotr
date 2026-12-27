@@ -143,7 +143,7 @@
 .ch .hits svg > rect { fill: var(--bar-bg); stroke: var(--bar-line); stroke-width: 1; rx: 3px; }
 .ch .hits text { fill: var(--bar-ink); font-family: var(--font-text); }
 .ch .hits .val { fill: var(--bar-ink); font-family: var(--font-mono); }
-.ch .hits text.val { text-anchor: end; }
+.ch .hits tspan[x] { text-anchor: end; }
 
 .ch .band-out { fill: none; stroke: var(--c, var(--ink)); stroke-width: 2; }
 

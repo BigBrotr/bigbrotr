@@ -1512,20 +1512,18 @@ fn a_running_stack_is_an_outline() {
     };
     let parts = [part("covered", 10.0), part("refused", 5.0)];
     let found = tags(stacked(&frame("s"), &days(20_795), &parts).as_str());
-    let outlines: Vec<&Tag> = found.iter().filter(|t| t.is("bar-part")).collect();
-    let bands: Vec<&Tag> = found
-        .iter()
-        // the key has pixels
-        .filter(|t| t.is("band") && t.get("width").is_some_and(|w| w.ends_with('%')))
-        .collect();
-    // two drawings, each with two periods of two parts
-    assert_eq!((outlines.len(), bands.len()), (2, 8));
-    let share = |t: &Tag| along(t, "width", 100.0);
-    for (outline, bands) in outlines.iter().zip(bands.chunks(4)) {
-        let heights: f64 = bands[2..].iter().map(|t| t.px("height")).sum();
-        assert!(near(outline.px("height"), heights, 0.02), "{heights}");
-        assert!(share(bands[2]) < share(outline), "inside");
-        assert!(near(share(bands[0]), share(outline), 0.001));
+    for (form, box_width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
+        let marks = marks(&found, form, box_width);
+        let of =
+            |class: &str| -> Vec<&Mark> { marks.iter().filter(|m| m.class == class).collect() };
+        let (outline, covered, refused) = (of("bar-part"), of("band cp-1"), of("band cp-2"));
+        assert_eq!((outline.len(), covered.len(), refused.len()), (1, 2, 2));
+        let high = |m: &Mark| m.at[1].1 - m.at[0].1;
+        let wide = |m: &Mark| m.at[1].0 - m.at[0].0;
+        let parts = high(covered[1]) + high(refused[1]);
+        assert!(near(high(outline[0]), parts, 0.05), "{form}: {parts}");
+        assert!(wide(covered[1]) < wide(outline[0]), "{form}: inside");
+        assert!(near(wide(covered[0]), wide(outline[0]), 0.1), "{form}");
     }
     assert!(words(&found).contains("so far"));
 }
@@ -2136,10 +2134,11 @@ fn bands_table_twin() {
                         said_day(&day_before(to))
                     )
                 );
-                // a path gives its places in ten thousandths of its box
+                // a path gives its places in thousandths of the band
+                let off = width / 2_000.0 + 0.01;
                 assert!(
-                    near(span.at[0].0, first / 365.0 * width, 0.05)
-                        && near(span.at[1].0, last / 365.0 * width, 0.05),
+                    near(span.at[0].0, first / 365.0 * width, off)
+                        && near(span.at[1].0, last / 365.0 * width, off),
                     "{span:?}"
                 );
                 let class = match (*result, method) {
@@ -2235,9 +2234,10 @@ fn bands_of_odd_windows() {
     }
 }
 
-// Property: a band with more windows than it has room for has 40 parts at most, each in the form of what it holds: one with
-// a covered day and a day that was not is covered up to a point. A chart has words for 60 windows: the widest ones of each
-// band, and a band with fewer leaves its room to the others. Source of truth: the days and the windows, counted by hand.
+// Property: a band with more windows than it has room for has 80 parts at most, and 20 among 20 bands, each in the form of
+// what it holds: one with a covered day and a day that was not is covered up to a point. A chart has words for the widest windows of each band, as
+// many as it has room for, and a band with fewer leaves its room to the others. Source of truth: the days and the windows,
+// counted by hand, and the room for 400 pieces.
 #[test]
 fn bands_of_many_windows() {
     const FROM: u64 = 1_577_836_800; // 2020-01-01
@@ -2247,7 +2247,11 @@ fn bands_of_many_windows() {
     let days: Vec<Window> = (0..1500)
         .map(|day| {
             let is_ok = day < 500 || day % 2 == 0;
-            window(at(day), at(day + 1), if is_ok { Status::Ok } else { Status::Saturated })
+            window(
+                at(day),
+                at(day + 1),
+                if is_ok { Status::Ok } else { Status::Saturated },
+            )
         })
         .collect();
     let band = |windows| Band::of_method(Some(ONION), Method::Req, windows, 0.5);
@@ -2263,29 +2267,52 @@ fn bands_of_many_windows() {
         ("cell-full", 0.0, 40.0),
         ("hatchbox", 120.0, 160.0),
     ];
-    let mut drawn = drawn.iter().filter(|(class, ..)| class != "yr");
+    let mut drawn = drawn.iter();
     for (class, from, to) in expected {
         let next = drawn.next().unwrap();
         assert_eq!(next.0, class);
-        assert!(near(next.1, from, 0.01) && near(next.2, to, 0.01), "{next:?}");
+        assert!(
+            near(next.1, from, 0.01) && near(next.2, to, 0.01),
+            "{next:?}"
+        );
     }
     assert_eq!(drawn.next(), None);
 
-    // 30 windows of one width, and 29 of which the last one is twice as wide
+    // `n` windows of 60 days, the last one of so many times 60
     let of = |n: u64, last: u64| -> Vec<Window> {
         let month = |k: u64| window(at(k * 60), at((k + 1) * 60), Status::Interrupted);
-        let last = window(at((n - 1) * 60), at((n - 1 + last) * 60), Status::Interrupted);
+        let last = window(
+            at((n - 1) * 60),
+            at((n - 1 + last) * 60),
+            Status::Interrupted,
+        );
         (0..n - 1).map(month).chain([last]).collect()
     };
+    // 30 windows of 60 days, every second one covered: a band alone shows each, and 20 bands show parts of 90 days
+    let mut windows = of(30, 1);
+    windows
+        .iter_mut()
+        .step_by(2)
+        .for_each(|w| w.status = Status::Ok);
+    for (n, covered) in [(1, 15), (20, 0)] {
+        let bands = vec![band(&windows); n];
+        let lines = band_lines(&frame("b"), (at(0), at(1800)), &bands).lines;
+        let marks = marks(&tags(lines[n - 1].as_str()), "", 160.0);
+        let full = marks.iter().filter(|m| m.class == "cell-full").count();
+        assert_eq!(full, covered, "{n}");
+    }
+
+    // 30 windows of one width, and 29 of which the last one is twice as wide
     let (one, even, odd) = (of(1, 30), of(30, 1), of(29, 2));
-    let bands = [band(&one), band(&even), band(&odd), band(&even)];
+    let bands = [&one, &even, &odd, &even, &even].map(|windows| band(windows));
     let lines = band_lines(&frame("b"), (at(0), at(1800)), &bands).lines;
     let words: Vec<Vec<String>> = lines
         .iter()
         .map(|line| under_a_pointer(&tags(line.as_str())))
         .collect();
     let each: Vec<usize> = words.iter().map(Vec::len).collect();
-    assert_eq!(each, [1, 19, 19, 19]);
+    // the bands have 120 pieces, and the words of a window take the room of five of the other 280
+    assert_eq!(each, [1, 13, 13, 13, 13]);
     let wide = words[2].last().unwrap();
     assert!(wide.ends_with("7 August 2024 to 4 December 2024"), "{wide}");
 }
@@ -3348,7 +3375,8 @@ fn stacked_parts_add_up() {
                     .find(|m| m.class == format!("band cp-{}", i + 1));
                 assert_eq!(mark.is_some(), part[k] > 0.0, "{form} {row:?} {name}");
                 let Some(mark) = mark else { continue };
-                assert!(near(high(mark), part[k] * unit, 1.0), "{form} {mark:?}");
+                // the least of a part, and a path has its places in ten thousandths of the plot
+                assert!(near(high(mark), part[k] * unit, 1.01), "{form} {mark:?}");
                 assert!(high(mark) >= 0.99);
                 for (name, value) in [(*name, &row[i + 1]), ("All", &row[7])] {
                     assert!(

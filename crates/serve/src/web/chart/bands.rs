@@ -1,11 +1,13 @@
 //! Coverage bands: which windows of `created_at` the sessions of a relay asked for, and with which result.
 
+use std::cmp::Ordering;
+
 use askama::Template;
 use bigbrotr_core::doc::{MethodCoverage, RelayCoverage, Window};
 use bigbrotr_core::{Method, session::Status};
 
 use super::axis::{Tick, index};
-use super::draw::{Across, Drawing, FIELD, Form, Mark, Path, Pc, Px, block, trimmed};
+use super::draw::{Across, Anchor, Drawing, FIELD, Form, Hatch, Mark, Path, Pc, Px};
 use super::hit::{Hit, LEAST, Tip};
 use super::strips::{names, strips};
 use super::{Cell, Chart, Frame, Head, figure, key, no_rows, table};
@@ -26,11 +28,16 @@ const HEIGHT: f64 = 12.0;
 const SMALLEST: f64 = 160.0;
 /// The least width of a piece, a share of the band: 2 px of the smallest one.
 const THIN: f64 = 2.0 / SMALLEST;
-/// The pieces of a band at most: 4 px each in the smallest one. More windows than that share them.
-const PIECES: usize = 40;
-/// The windows that have words under a pointer, in all the bands of one chart: a page keeps its bytes
-/// (docs/spec/web.md#speed).
-const WORDS: usize = 60;
+/// The least pixels of a hatch in every box: two steps of its pattern.
+const HATCHED: f64 = 12.0;
+/// The pieces that all the bands of a chart have room for, where the words of a window under a pointer take the room of
+/// `WORDS` of them: a page keeps its bytes (docs/spec/web.md#speed).
+const ROOM: usize = 400;
+const WORDS: usize = 5;
+/// The part of that room that a band has at least, and at most: 2 px for each piece in the smallest one. More windows than
+/// a band has room for share its pieces.
+const LEAST_PIECES: usize = 20;
+const MOST_PIECES: usize = 80;
 const DAY: u64 = 86_400;
 
 /// The windows of one relay, by one method or by all of them (docs/spec/api.md#res-coverage).
@@ -170,11 +177,24 @@ fn drawn(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>], numbers: Optio
     let mut rows = Vec::new();
     let many = bands.iter().any(|band| band.relay.is_some());
     let spans: Vec<Vec<Span>> = bands.iter().map(|band| spans(axis, band)).collect();
-    let said = each(spans.iter().map(|spans| wide(axis, spans).count()));
-    for (i, (band, spans)) in bands.iter().zip(spans).enumerate() {
+    let most = (ROOM / bands.len().max(1)).clamp(LEAST_PIECES, MOST_PIECES);
+    let pieces = spans.iter().map(|spans| pieces(axis, spans, most));
+    let pieces: Vec<Vec<Piece>> = pieces.collect();
+    let room = ROOM.saturating_sub(pieces.iter().map(Vec::len).sum()) / WORDS;
+    let said = each(room, spans.iter().map(|spans| wide(axis, spans).count()));
+    for (i, ((band, spans), pieces)) in bands.iter().zip(spans).zip(pieces).enumerate() {
         let name = band.relay.map(fmt::visible).unwrap_or_default();
-        let mut drawing = draw(axis, &spans, &mut forms);
-        drawing.marks.extend(years(&ticks));
+        for (form, _) in &pieces {
+            if !forms.contains(form) {
+                forms.push(*form);
+            }
+        }
+        let mut drawing = draw(&pieces);
+        drawing.marks.push(Mark::Years {
+            at: ticks.iter().map(|tick| Pc(tick.at)).collect(),
+            y0: Px(-3.0),
+            y1: Px(HEIGHT + 3.0),
+        });
         say(&mut drawing, axis, &spans, said);
         let what = [frame.what, &name, band.method.map_or("", Method::as_str)]
             .into_iter()
@@ -281,19 +301,26 @@ impl Span {
     }
 }
 
-/// The pieces of a band: its windows in their forms. Where there are more than it has room for, each of its `PIECES` parts
-/// has the form of the windows in it, and one with several forms is covered in part.
-fn pieces(axis: (u64, u64), spans: &[Span]) -> Vec<(Form, (f64, f64))> {
-    let pieces: Vec<(Form, (f64, f64))> = spans
+/// A part of a band in one form, from where to where in shares of it.
+type Piece = (Form, (f64, f64));
+
+/// The pieces of a band: its windows in their forms. Where there are more than `most`, each of so many parts of the band has
+/// the form of the windows in it, and one with several forms is covered in part.
+fn pieces(axis: (u64, u64), spans: &[Span], most: usize) -> Vec<Piece> {
+    let pieces: Vec<Piece> = spans
         .iter()
         .map(|span| (span.form(), span.place(axis)))
         .collect();
-    if pieces.len() <= PIECES {
+    if pieces.len() <= most {
         return pieces;
     }
     let part = |k: usize| {
-        let (from, to) = (index(k) / index(PIECES), index(k + 1) / index(PIECES));
-        let of = || pieces.iter().filter(move |(_, at)| at.0 < to && from < at.1);
+        let (from, to) = (index(k) / index(most), index(k + 1) / index(most));
+        let of = || {
+            pieces
+                .iter()
+                .filter(move |(_, at)| at.0 < to && from < at.1)
+        };
         let is_covered = of().any(|(form, at)| *form == COVERED && at.0 <= from && to <= at.1);
         let mut forms = of().map(|(form, _)| *form);
         let first = forms.next()?;
@@ -304,9 +331,9 @@ fn pieces(axis: (u64, u64), spans: &[Span]) -> Vec<(Form, (f64, f64))> {
         };
         Some((form, (from, to)))
     };
-    let parts: Vec<_> = (0..PIECES).filter_map(part).collect();
+    let parts: Vec<_> = (0..most).filter_map(part).collect();
     let runs = parts.chunk_by(|a, b| a.0 == b.0);
-    let run = |run: &[(Form, (f64, f64))]| {
+    let run = |run: &[Piece]| {
         let ((form, first), (_, last)) = (run.first()?, run.last()?);
         Some((*form, (first.0, last.1)))
     };
@@ -315,54 +342,61 @@ fn pieces(axis: (u64, u64), spans: &[Span]) -> Vec<(Form, (f64, f64))> {
 
 /// The pieces over each other in the order of what they say: a window that an `ok` session covers is covered, whatever
 /// another session of it ended with; and a time never asked is seen, however short. Each form is one path.
-fn draw(axis: (u64, u64), spans: &[Span], forms: &mut Vec<Form>) -> Drawing {
+fn draw(pieces: &[Piece]) -> Drawing {
     let mut drawing = Drawing::bare("ch-band", SMALLEST, HEIGHT);
     drawing.has_ground = true;
-    let pieces = pieces(axis, spans);
     let mut paths: Vec<Path> = Vec::new();
     let mut under: Vec<(f64, f64)> = Vec::new();
     for layer in [RUNNING, NOTHING, PARTLY, COVERED] {
-        let places: Vec<(f64, f64)> = pieces
-            .iter()
-            .filter(|(form, _)| *form == layer)
-            .map(|(_, at)| seen(*at))
-            .collect();
+        let places = pieces.iter().filter(|(form, _)| *form == layer);
+        let places: Vec<(f64, f64)> = places.map(|(_, at)| seen(*at)).collect();
         // over another piece it stands on the ground of the page, so that this one does not show through it
         let is_over = |at: &&(f64, f64)| under.iter().any(|o| at.0 < o.1 && o.0 < at.1);
         let ground = places.iter().filter(is_over);
-        let ground = ground.map(|at| block(*at, (0.0, 1.0))).collect();
+        let ground = ground.map(|at| piece(*at, (0.0, 1.0))).collect();
         paths.push(Path::line("plate".to_owned(), ground));
         paths.extend(layer.iter().map(|(class, top, height)| {
             let down = (top / HEIGHT, (top + height) / HEIGHT);
-            let d = places.iter().map(|at| block(*at, down)).collect();
+            let d = places.iter().map(|at| piece(*at, down)).collect();
             Path::line((*class).to_owned(), d)
         }));
         under.extend(places);
     }
+    drawing.push_paths((0.0, HEIGHT), paths);
     let gaps = pieces.iter().filter(|(form, _)| *form == GAP);
-    let gaps = gaps.flat_map(|(_, at)| drawing.hatch(*at, (0.0, HEIGHT), String::new()));
-    let gaps: Vec<_> = gaps.collect();
-    for (form, _) in &pieces {
-        if !forms.contains(form) {
-            forms.push(*form);
-        }
-    }
-    paths.retain(|path| !path.d.is_empty());
-    if !paths.is_empty() {
-        drawing.marks.push(field(paths));
-    }
+    let gaps: Vec<Hatch> = gaps.flat_map(|(_, at)| never(*at)).collect();
     if !gaps.is_empty() {
         drawing.marks.push(Mark::Hatches(gaps));
     }
     drawing
 }
 
-fn field(paths: Vec<Path>) -> Mark {
-    Mark::Paths {
+/// `at` as a box of a path, from `top` to `floor` of the band.
+fn piece(at: (f64, f64), (top, floor): (f64, f64)) -> String {
+    let [from, to, top, floor] = [at.0, at.1, top, floor].map(|v| (v * FIELD).round());
+    format!("M{from} {floor}V{top}H{to}V{floor}Z")
+}
+
+/// The hatch of a time that nobody asked for: as wide as the time, and where a box may give it fewer than `HATCHED`
+/// pixels, these from its start on, or up to the end of the band.
+fn never((from, to): (f64, f64)) -> impl Iterator<Item = Hatch> {
+    let is_short = (to - from) * SMALLEST < HATCHED;
+    let least = match (from * SMALLEST + HATCHED).total_cmp(&SMALLEST) {
+        Ordering::Greater => Across::Pixels(Pc(1.0), Px(HATCHED), Anchor::End),
+        _ => Across::Pixels(Pc(from), Px(HATCHED), Anchor::Start),
+    };
+    let own = Across::Share(Pc(from), Pc(to - from));
+    let hatch = |x| Hatch {
+        x,
         y: Px(0.0),
         height: Px(HEIGHT),
-        paths,
-    }
+        title: String::new(),
+    };
+    is_short
+        .then_some(least)
+        .into_iter()
+        .chain([own])
+        .map(hatch)
 }
 
 /// `at`, or `THIN` around its middle where it is thinner.
@@ -374,29 +408,18 @@ fn seen(at: (f64, f64)) -> (f64, f64) {
     (from, from + THIN)
 }
 
-/// The starts of the years over the band, 3 px longer than it on both sides.
-fn years(ticks: &[Tick]) -> Option<Mark> {
-    let (top, floor) = (-3.0 / HEIGHT, 1.0 + 3.0 / HEIGHT);
-    let line = |tick: &Tick| {
-        let [x, top, floor] = [tick.at, top, floor].map(|v| trimmed(v * FIELD, 1));
-        format!("M{x} {top}V{floor}")
-    };
-    let line: String = ticks.iter().map(line).collect();
-    (!line.is_empty()).then(|| field(vec![Path::line("yr".to_owned(), line)]))
-}
-
 /// The windows that a pointer or a finger can choose.
 fn wide(axis: (u64, u64), spans: &[Span]) -> impl Iterator<Item = (&Span, (f64, f64))> {
     let spans = spans.iter().map(move |span| (span, span.place(axis)));
     spans.filter(|(_, at)| (at.1 - at.0) * SMALLEST >= LEAST)
 }
 
-/// How many windows of each band have words, where the bands have so many: with fewer, a band leaves its room to the
-/// others.
-fn each(windows: impl Iterator<Item = usize> + Clone) -> usize {
+/// How many windows of a band have words at most, with room for `room` in all the bands, which have so many `windows`: a
+/// band with fewer leaves its room to the others.
+fn each(room: usize, windows: impl Iterator<Item = usize> + Clone) -> usize {
     let all = |each: &usize| -> usize { windows.clone().map(|n| n.min(*each)).sum() };
-    let mut most = (0..=WORDS).rev();
-    most.find(|each| all(each) <= WORDS).unwrap_or(0)
+    let mut most = (0..=room).rev();
+    most.find(|each| all(each) <= room).unwrap_or(0)
 }
 
 /// The words of the `most` widest windows, in the order of the band.
@@ -412,7 +435,13 @@ fn say(drawing: &mut Drawing, axis: (u64, u64), spans: &[Span], most: usize) {
             None => result.to_owned(),
         };
         let lines = [said, days_said(span.from, span.to)].map(|words| (words, String::new()));
-        let tip = Tip::over(drawing, f64::midpoint(from, to), 0.0, f64::MIN, lines.into());
+        let tip = Tip::over(
+            drawing,
+            f64::midpoint(from, to),
+            0.0,
+            f64::MIN,
+            lines.into(),
+        );
         drawing.hits.push(Hit {
             x: Across::Share(Pc(from), Pc(to - from)),
             y: Px(0.0),

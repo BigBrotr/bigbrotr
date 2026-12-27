@@ -431,7 +431,17 @@ async fn a_question_with_absurd_dates_is_one_page() {
     ])
     .await;
     let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    // each link of the page has the whole filter; its words name the first eight
+    let kinds: Vec<String> = (1..=100).map(|kind| kind.to_string()).collect();
+    let many = format!("since=2025-12&kinds={}", kinds.join(","));
+    let page = asked(addr, &format!("/stats/events?{many}"), OPS).await;
+    let text = words(within(&tags(page.text()), "main"));
+    assert!(
+        text.contains("kinds 1, 2, 3, 4, 5, 6, 7, 8 and 92 more"),
+        "{text}"
+    );
     for (query, most, early) in [
+        (many.as_str(), 400, ""),
         (
             "since=1970-01&kinds=9999",
             400,

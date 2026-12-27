@@ -918,8 +918,8 @@ async fn status_without_clickhouse() {
     assert_eq!(status["roles"]["maintain"]["state"], "running", "{status}");
     let hours = asked(addr, "/v1/status/hours", OPS).await.ok();
     assert_eq!(hours["format"], "bigbrotr.status.hours/1");
-    let none = json!({ "events": null, "delay_p95_ms": null, "disk_free_bytes": null, "tables_bytes": null,
-                       "memory_bytes": null });
+    let none = json!({ "events": null, "events_hours": null, "delay_p95_ms": null, "disk_free_bytes": null,
+                       "tables_bytes": null, "memory_bytes": null });
     assert_eq!(hours["items"], json!([none]), "maintain wrote no row");
     let meta = asked(addr, "/v1/meta", OPS).await.ok();
     assert_eq!(meta["collection"]["roles"], json!(["collect", "census"]));

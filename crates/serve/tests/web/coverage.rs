@@ -80,6 +80,14 @@ async fn coverage_parts_add_up() {
         }
     }
 
+    // the line under the chart names closed months alone, and the numbers end on 9 December
+    let low = said(within(&page, "months"));
+    let low = low.rsplit("Low coverage").next().unwrap();
+    assert!(
+        low.contains("November 2026") && !low.contains("December 2026"),
+        "{low}"
+    );
+
     let relays = asked(addr, "/v1/coverage", OPS).await.ok();
     let items = relays["items"].as_array().unwrap();
     assert!(!items.is_empty(), "{relays}");
@@ -161,14 +169,19 @@ async fn coverage_fits_a_page() {
             .map(|n| R::active(n, &name(n), n, "up"))
             .collect();
         registry(&db, &relays).await;
-        ch(
-            &db,
+        // each is collected to the last day, and a month has relays that covered a part, refused, were paused or not asked
+        for sql in [
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             SELECT 1000 + number, 100 + number, 'anon', 'req', '{}', 1793491200, 1796860000, \
+                    toDateTime64('2026-12-09 01:00:00', 3, 'UTC') AS at, at + 100, 'ok' FROM numbers(40)",
             "INSERT INTO coverage_month (relay, month, access, method, covered_s, window_s, kinds_skipped, statuses, as_of) \
              SELECT 100 + number % 40, toYYYYMM(addMonths(toDate('2026-01-01'), intDiv(number, 40))), 'anon', 'req', \
-                    [0, 1000000, 2592000][1 + number % 3], 2592000, [], map(if(number % 3 = 0, 'refused', 'ok'), 3), 20796 \
-             FROM numbers(480)",
-        )
-        .await;
+                    [2592000, 1000000, 0, 0][1 + number % 5], 2592000, [], \
+                    map(['ok', 'interrupted', 'refused_auth', 'refused'][1 + number % 5], 3), 20796 \
+             FROM numbers(480) WHERE number % 5 < 4",
+        ] {
+            ch(&db, sql).await;
+        }
         // half of each period is covered, a window failed after it, and nobody asked for the rest; the other method
         // failed everywhere
         let sql = format!(
@@ -184,10 +197,11 @@ async fn coverage_fits_a_page() {
         let addr = start(app(&db).await, http::api(), web::pages()).await;
         let page = asked(addr, "/coverage", OPS).await;
         assert_eq!(page.status, 200, "{}", page.text());
-        std::fs::write(format!("/work/scratch/2749/cov{days}.html"), page.text()).unwrap();
         let found = tags(page.text());
         assert_eq!(rows(&found, "relays").len(), 20);
-        assert_eq!(rows(&found, "nums-months").len(), 12);
+        let months = rows(&found, "nums-months");
+        assert_eq!(months.len(), 12);
+        assert!(months[1][3..7].iter().all(|n| n != "0"), "{months:?}");
         let bytes = page.text().len();
         assert!(bytes < 100_000, "{days}: {bytes}");
     }
