@@ -1,7 +1,7 @@
 $ bigbrotr status census
-1,829 of 2,183 active relays are up; the last check was 1 min ago.
-wss://relay.example.org refused 40 of 41 publications: ask its operator, or take
-it out of relays in [census.publish].
+1,829 of 2,183 active relays are up; the last check was 1 min ago. One relay
+refuses most publications, for the reason in its row `publish`: ask its
+operator, or take it out of relays in [census.publish].
 census    ● running   since 2026-12-02 09:14 UTC · last check 1 min ago
 registry  19,090 relays · 611 candidates waiting · 2,940 expired · 5,232 aliases
 active    2,183 relays
