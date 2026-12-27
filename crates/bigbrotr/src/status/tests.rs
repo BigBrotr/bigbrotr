@@ -136,7 +136,8 @@ pub(crate) fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
     let mut stages = json!({
         "transfer": { "month": "2027-01" },
         "store": { "tables_bytes": 412_004_118_000u64, "volume_bytes": 3_600_000_000_000u64,
-                   "disk_free_min_bytes": 10_000_000_000u64 }
+                   "disk_free_min_bytes": 10_000_000_000u64,
+                   "wanted_max": 2_308_752 }
     });
     if let Some(c) = collect {
         stages["collect"] = c;
@@ -386,21 +387,23 @@ async fn stale_collect() {
     }
 }
 
-// Property: `status` prints and judges `wanted` against the bound of the governor row, which collect takes from its
-// PostgreSQL share: one row above it is the bottleneck and holds the NIP-77 sessions, never the credit; at the bound it
-// is neither. A row of a build that wrote no bound: 5,000,000. Source of truth: docs/spec/flow.md#status ("The
-// bottleneck", step 2) and #neg; the bound of a `memory` of 9 GB in the table of #wanted-share.
+// Property: `status` prints and judges `wanted`, the ids that wait for a body, against the most that the memory of the
+// governor row holds: from 90 % of it on they are the bottleneck, and never lower the credit; below they are not. A row
+// with no such number judges nothing. Source of truth: docs/spec/flow.md#status ("The bottleneck", step 2); the numbers
+// here.
 #[test]
-fn wanted_against_the_bound_of_the_row() {
+fn wanted_against_the_memory_of_the_row() {
     const HOLDS: &str =
         " It fetches the ids that it knows before it asks for more. Nothing to do.\n";
     let d = derived();
-    let at = |bound: Option<u64>, wanted: i64, credit: i64| {
+    let at = |most: Option<u64>, wanted: i64, credit: i64| {
         let mut g = governor(NOW, Some(part(NOW)));
         (g.wanted, g.credit) = (wanted, credit);
-        if let Some(rows) = bound {
-            g.stages["store"]["wanted_max"] = json!(rows);
-        }
+        let store = g.stages["store"].as_object_mut().unwrap();
+        match most {
+            Some(ids) => store.insert("wanted_max".to_owned(), json!(ids)),
+            None => store.remove("wanted_max"),
+        };
         let v = build(&rows(g), &d.limits(), NOW).unwrap();
         let stages = text::collect(&v.collect_part().unwrap(), &PIPE);
         let credit = text::history(&v.history_part().unwrap(), &PIPE);
@@ -408,25 +411,22 @@ fn wanted_against_the_bound_of_the_row() {
     };
     let full = governor(NOW, None).credit;
     let full_speed = "answer\tHistory goes on at full speed.";
-    for (bound, max) in [(Some(1_142_086), 1_142_086), (None, 5_000_000)] {
-        let (bottleneck, stages, credit) = at(bound, max + 1, full);
-        assert_eq!(bottleneck, "wanted");
-        assert!(stages.contains(&format!("of {max}")), "{stages}");
-        let line = format!(
-            "to fetch\t{} known ids\tno new NIP-77 list above {max}\twarning:",
-            max + 1
-        );
-        assert!(credit.contains(&line), "{credit}");
-        assert!(
-            credit.starts_with(&format!("{full_speed}{HOLDS}")),
-            "{credit}"
-        );
-        // A low speed beside it has another cause: the last climb.
-        let (_, _, credit) = at(bound, max + 1, full / 2);
-        let half = "answer\tHistory goes on at 50 % of its full speed and gets faster.";
-        assert!(credit.starts_with(&format!("{half}{HOLDS}")), "{credit}");
+    let (bottleneck, stages, credit) = at(Some(1_000_000), 900_000, full);
+    assert_eq!(bottleneck, "wanted");
+    assert!(stages.contains("of 1000000"), "{stages}");
+    let line = "to fetch\t900000 known ids\tthe memory holds 1000000\twarning:";
+    assert!(credit.contains(line), "{credit}");
+    assert!(
+        credit.starts_with(&format!("{full_speed}{HOLDS}")),
+        "{credit}"
+    );
+    // A low speed beside it has another cause: the last climb.
+    let (_, _, credit) = at(Some(1_000_000), 900_000, full / 2);
+    let half = "answer\tHistory goes on at 50 % of its full speed and gets faster.";
+    assert!(credit.starts_with(&format!("{half}{HOLDS}")), "{credit}");
 
-        let (bottleneck, _, credit) = at(bound, max, full);
+    for (most, wanted) in [(Some(1_000_000), 899_999), (None, 899_999)] {
+        let (bottleneck, _, credit) = at(most, wanted, full);
         assert_eq!(bottleneck, "sockets");
         assert!(
             credit.starts_with(&format!("{full_speed} Nothing to do.\n")),

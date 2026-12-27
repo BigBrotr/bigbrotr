@@ -344,7 +344,7 @@ impl Periods {
 }
 
 /// Whether this installation stores the events of `kind` with their tags, by `now`; else the word.
-fn keeps_tags(now: &KindPolicy, kind: u16) -> Result<(), MissingWord> {
+pub fn keeps_tags(now: &KindPolicy, kind: u16) -> Result<(), MissingWord> {
     match now.level(Kind(kind)) {
         Level::Lean | Level::Full => Ok(()),
         Level::Meta => Err(MissingWord::NotMeasured),

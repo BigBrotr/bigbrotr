@@ -104,6 +104,12 @@ pub struct Limits {
     /// The need and have ids that a reconciliation keeps at most before its window is cut
     /// (docs/spec/flow.md#neg-lists).
     pub neg_kept_max: usize,
+    /// A NIP-77 session that asks its relay for longer ends after its piece, so that other relays get its place
+    /// (docs/spec/collect.md#nip77, "Pieces").
+    pub visit: Duration,
+    /// The ids without a body that the first piece of a NIP-77 session is to have, before the relay served one
+    /// (docs/spec/collect.md#nip77, "Pieces").
+    pub piece_first: u64,
     /// Seconds without an answer inside a request: a history request ends `interrupted`
     /// (docs/spec/collect.md#req-walk, rule 8). `silent_tor_s` is the limit of a Tor relay.
     pub silent_s: u32,
@@ -113,6 +119,10 @@ pub struct Limits {
     pub invalid_permille: u32,
 }
 
+/// `Limits::visit` (start value).
+const VISIT: Duration = Duration::from_secs(900);
+/// `Limits::piece_first` (start value).
+const PIECE_FIRST: u64 = 2_000;
 /// The most ids of one request by ids (docs/spec/collect.md#class, "Limits from measurement").
 const IDS_PER_FILTER: usize = 500;
 /// An id in a request: its 64 hex digits, their quotes and the comma.
@@ -136,6 +146,8 @@ impl Limits {
             requests_per_minute: REQUESTS_PER_MINUTE_MAX,
             neg_set_max: neg::SET_MAX,
             neg_kept_max: neg::KEPT_MAX,
+            visit: VISIT,
+            piece_first: PIECE_FIRST,
             silent_s: 30,
             silent_tor_s: 90,
             invalid_permille: 10,
@@ -160,6 +172,8 @@ pub struct SessionOpen {
     /// The session has its row from here on. A history session opens before its first request, and has none until its
     /// `Report::Asked`.
     pub asked: bool,
+    /// It goes on with the open piece that the last session of its kind left (`SessionEnd::parked`).
+    pub resumes: bool,
 }
 
 /// Why history asks a window once more that the relay refused for AUTH (docs/spec/collect.md#auth): its row has the key
@@ -233,6 +247,10 @@ pub struct SessionEnd {
     pub gap_from_ms: Option<Option<i64>>,
     /// Why a live session ended `interrupted`, a name of ours and never text of the relay; `None` for every other end.
     pub cause: Option<String>,
+    /// `neg`: a refusal, credit 0 or a lost socket ended it, and the actor keeps its place in the window until
+    /// `Handle::forget`. The next NIP-77 session of its kind, history or revisit, goes on from there
+    /// (docs/spec/collect.md#nip77, "An open piece").
+    pub parked: bool,
 }
 
 /// What a session cost: `SessionEnd::{messages, bytes, pages}`. Each message counts in one session only.
@@ -281,11 +299,12 @@ pub enum Report {
         permit: Permit,
     },
     /// NIP-77: the piece `window` of `session` is reconciled. The relay has `ids` and we did not see them there; NIP-77
-    /// sends ids only, so no `created_at`. `remote_ids`: the size of the relay's set in the piece; `local`: that of the local
-    /// set; `shared`: the `created_at` of the oldest id that both hold. Collect takes the piece
-    /// whole or not at all, and says so on `reply`: the session waits for it, and one dropped unanswered ends it
-    /// `interrupted`. `room`: their room in the share of the lists (docs/spec/flow.md#neg-lists), which travels with the
-    /// ids and is free when collect has read them.
+    /// sends ids only, so no `created_at`. `remote_ids`: the size of the relay's set in the piece; `local`: that of the
+    /// local set; `shared`: the `created_at` of the oldest id that both hold. Collect takes the piece whole or not at all,
+    /// at most `most` ids whose body is not known, and says so on `reply`: the session waits for it, and one dropped
+    /// unanswered ends it `interrupted`. `room`: their room in the share of the lists (docs/spec/flow.md#neg-lists), which
+    /// travels with the ids and is free when collect has read them. A second list of the piece whose bodies the session
+    /// asks is the answer to `Next::Again`.
     Need {
         session: SessionId,
         window: Window,
@@ -293,8 +312,19 @@ pub enum Report {
         local: u64,
         shared: Option<u64>,
         ids: Vec<EventId>,
+        most: u64,
         room: ListPermit,
         reply: oneshot::Sender<Took>,
+    },
+    /// NIP-77: `session` asks the bodies of the piece that collect took last, and waits on `reply` for its next step.
+    /// `asked`: what came of the ids that collect gave last; their copies came before. `compared`: the piece was compared
+    /// again (`Next::Again`), so it is not once more. A session that ends in the piece waits for no answer: its `reply`
+    /// is closed.
+    Bodies {
+        session: SessionId,
+        asked: Option<Missed>,
+        compared: bool,
+        reply: oneshot::Sender<Next>,
     },
     /// NIP-77: we saw these ids there, and the relay no longer has them. `room` as in `Need`.
     Have {
@@ -317,7 +347,8 @@ pub enum Report {
     /// collect holds the id as skipped only when it is the SHA-256 of the content (docs/spec/collect.md#dedupe-map, fill
     /// rule 4), so a NIP-77 session does not fetch it again.
     Skipped(Skipped),
-    /// The end of one body fetch of `session` (`Handle::fetch`); its copies came before it. `missed`: the ids of a
+    /// The end of one body fetch of `session` (`Handle::fetch`), which asks stored ids again for a richer body
+    /// (docs/spec/collect.md#refetch); its copies came before it. `missed`: the ids of a
     /// request that went out and that no admitted copy answered (an `EOSE` that is no cut, a `CLOSED` that is no
     /// refusal, silence, a lost socket). `unsent`: the ids of a request that never went out (a host pause, a failed dial
     /// or send, credit 0), that the relay refused (docs/spec/collect.md#backoff), or that did not come in an answer that
@@ -361,8 +392,6 @@ pub enum Report {
     Samples {
         session: SessionId,
         window: Window,
-        /// The window is a part of what the session asked in the end: the session goes on below it.
-        cut: bool,
         reply: oneshot::Sender<Samples>,
     },
     /// What came of each id of a spot check of `session` that collect gave (`Handle::check`, the reply of `Samples`, or
@@ -442,12 +471,33 @@ pub struct Skipped {
 /// What collect did with a piece of a NIP-77 session (`Report::Need`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Took {
-    /// It took every id of the piece; else none, and the piece is not finished.
+    /// It took every id of the piece; else none, and the piece is cut.
     pub taken: bool,
     /// The ids of the piece whose body is not known.
     pub wanted: u64,
-    /// What is left of the room of the session (`Room::ids`).
+    /// The most such ids that a piece may have now (`LocalSet::room`).
     pub room: u64,
+}
+
+/// The ids of a body request that no copy answered (`Report::Bodies`); each other one was served.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Missed {
+    /// The request went out, and its answer has none of them.
+    pub missed: Vec<EventId>,
+    /// They were not asked, or the relay refused, or credit 0 cut the answer: no attempt.
+    pub unsent: Vec<EventId>,
+}
+
+/// What a NIP-77 session does next with its piece (`Report::Bodies`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// It asks these ids, at most one request of them.
+    Ask(Vec<EventId>),
+    /// The relay did not serve too many of them: the piece is compared again, and an id that the relay lists no more says
+    /// nothing against it (docs/spec/collect.md#nip77, "Unserved ids").
+    Again,
+    /// Each id of the piece has its body or was asked three times: the piece is finished.
+    Done,
 }
 
 /// The verdict of collect on the need sample of a NIP-77 session (docs/spec/collect.md#nip77, "Unserved ids").
@@ -647,7 +697,7 @@ fn delivery(text: &[u8]) -> Option<bool> {
 const SAMPLE_MAX: usize = 20;
 
 /// What a NIP-77 session starts with.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalSet {
     /// The local set: the ids this installation saw on the relay in the window, with their `created_at`
     /// (docs/spec/collect.md#nip77). The actor sorts it by `(created_at, id)`, so the slice of each piece of the window
@@ -655,7 +705,15 @@ pub struct LocalSet {
     pub ids: Vec<(u64, EventId)>,
     /// The kinds of the set, so of the session (`Handle::asks`).
     pub asks: Option<HistoryAsks>,
-    pub room: Room,
+    /// The most ids without a body that a piece may have (docs/spec/collect.md#nip77, "Pieces").
+    pub room: u64,
+}
+
+/// An empty set, and no limit.
+impl Default for LocalSet {
+    fn default() -> LocalSet {
+        LocalSet::from(Vec::new())
+    }
 }
 
 impl From<Vec<(u64, EventId)>> for LocalSet {
@@ -663,25 +721,7 @@ impl From<Vec<(u64, EventId)>> for LocalSet {
         LocalSet {
             ids,
             asks: None,
-            room: Room::default(),
-        }
-    }
-}
-
-/// What sizes the first piece of a NIP-77 session (docs/spec/collect.md#nip77, "Pieces"); the default is no limit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Room {
-    /// The ids without a body that the session may name; the answers to its pieces say what is left (`Took::room`).
-    pub ids: u64,
-    /// The length of the piece in seconds: the stretch of the cut session right above it. `None`: all of the window.
-    pub first: Option<u64>,
-}
-
-impl Default for Room {
-    fn default() -> Room {
-        Room {
-            ids: u64::MAX,
-            first: None,
+            room: u64::MAX,
         }
     }
 }
@@ -815,8 +855,9 @@ impl Handle {
     /// A history window from the scheduler, for session `session`. It waits in the history queue of the actor:
     /// one history subscription per relay, the windows and fetches in turn, at most one request in flight
     /// (docs/spec/collect.md#req-walk, rule 5). Class `nip77`: a NIP-77 session against `local`, which reports
-    /// `Need`, `Have` and `Piece` per piece of the window (docs/spec/collect.md#nip77), then, with
-    /// `Shared::samples`, `Samples` and the copies of its spot checks; no `local` is an empty set.
+    /// `Need`, `Have`, `Piece` and `Bodies` per piece of the window with the copies of the bodies that it asks
+    /// (docs/spec/collect.md#nip77), then, with `Shared::samples`, `Samples` and the copies of its spot checks; no `local`
+    /// is an empty set. It goes on with what the last one left (`SessionEnd::parked`) when the windows meet.
     /// Every other class: a paged REQ walk, which at each spot check step sends `Report::Checkpoint` and waits for
     /// `check`; `local` is not read.
     pub fn history(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
@@ -839,7 +880,9 @@ impl Handle {
     }
 
     /// The audit of `w`, which history covered (docs/spec/collect.md#audit), for `session`, by NIP-77 against `local`: as
-    /// a revisit, and the row says that it is an audit too.
+    /// a revisit, and the row says that it is an audit too. It leaves nothing for a next session: what it says of the ids
+    /// that the relay gave before comes from one comparison. One whose visit ends before its window ends `ok` there: the
+    /// `since` of its final row is that point, as nothing asked what is older.
     pub fn audit(&self, w: Window, session: SessionId, local: LocalSet) {
         // As in `window`.
         let _ = self.work.send(Work::Sync {
@@ -873,6 +916,12 @@ impl Handle {
         };
         // A send fails only when the actor ended: then nothing is asked, and no row claims anything.
         let _ = self.work.send(work);
+    }
+
+    /// Collect keeps the ids no more that the last NIP-77 session of history, or the last revisit, left
+    /// (`SessionEnd::parked`): the next one compares its window from the top. In the same queue as the sessions.
+    pub fn forget(&self, revisit: bool) {
+        let _ = self.work.send(Work::Forget { revisit });
     }
 
     /// The relay's `COUNT` (NIP-45) of the events of the history kinds in `w`, in the same queue, on the history socket:
@@ -1219,7 +1268,7 @@ impl<R> Clone for Ctx<R> {
 }
 
 /// What the row of a session that asks a window again says of it in its `filter`, so that a reader of the record tells it
-/// from a session of the relay's history.
+/// from a session of the relay's history, which has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Note {
     /// The recent window (`Handle::recent`).
@@ -1252,6 +1301,10 @@ struct Running {
     note: Option<Note>,
     /// `SessionEnd::retry`: the row has the key `retry`.
     retry: Option<Retry>,
+    /// `SessionOpen::resumes`.
+    resumes: bool,
+    /// `SessionEnd::parked`.
+    parked: bool,
     /// A message above the message limit came for this session (docs/spec/config.md#event-size): the gap.
     message_limit: bool,
     /// `SessionEnd::cause`.
@@ -1501,6 +1554,8 @@ impl<R> Ctx<R> {
             start: None,
             note: None,
             retry: None,
+            resumes: false,
+            parked: false,
             message_limit: false,
             cause: None,
             saturated: Vec::new(),
@@ -1537,6 +1592,7 @@ impl<R> Ctx<R> {
             started_ms: s.started_ms,
             retries: s.retries,
             asked: s.asked != Some(false),
+            resumes: s.resumes,
         })
     }
 
@@ -1575,7 +1631,7 @@ impl<R> Ctx<R> {
             // for no time, never backwards.
             ended_ms: at.max(s.started_ms),
             found: s.found,
-            // `missing` and `unserved` are counts of the body fetch of the wanted ids, which collect closes.
+            // `missing` and `unserved` are counts of the ids of the pieces, which collect holds.
             missing: 0,
             remote_ids: s.remote_ids,
             bytes: s.cost.bytes,
@@ -1588,6 +1644,7 @@ impl<R> Ctx<R> {
             asked: s.asked != Some(false),
             gap_from_ms,
             cause: s.cause,
+            parked: s.parked,
         })
     }
 

@@ -25,7 +25,6 @@ pub use bigbrotr_store::applied::STALE_MS;
 use bigbrotr_store::applied::{Applied, File};
 use bigbrotr_store::coordination::{Coordination, Ledger};
 use bigbrotr_store::disk::{self, Guards, Volume};
-use bigbrotr_store::governor::WANTED_MAX;
 use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::ops::apply_steps;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
@@ -653,9 +652,10 @@ pub struct GovernorRow {
     pub disk: Volume,
     /// When `disk` was read, Unix ms: now, or the last governor tick.
     pub disk_ms: i64,
+    /// The ids that wait for a body: those in the memory of collect and the rows of `refetch`.
     pub wanted: u64,
-    /// The bound on `wanted` of the last governor tick, from `stages.store.wanted_max`: collect takes it from its
-    /// PostgreSQL share (docs/spec/flow.md#wanted-share). A row with no such key: `governor::WANTED_MAX`.
+    /// The most that this memory held at the last governor tick, from `stages.store.wanted_max`, with the rows of
+    /// `refetch` (docs/spec/flow.md#history-memory); 0 when the row does not say.
     pub wanted_max: u64,
     /// `none`, `history` or `collection`.
     pub guard: String,
@@ -1028,7 +1028,7 @@ fn governor_row(g: &Governor, limits: &Limits, now_ms: i64) -> Result<GovernorRo
         disk,
         disk_ms,
         wanted: unsigned(g.wanted),
-        wanted_max: store("wanted_max").unwrap_or(WANTED_MAX),
+        wanted_max: store("wanted_max").unwrap_or(0),
         guard: g.guard.as_str().to_owned(),
         reason: g.reason.clone(),
         tables_bytes: size("tables_bytes")?,

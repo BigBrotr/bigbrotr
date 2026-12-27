@@ -6,6 +6,7 @@ use bigbrotr_core::doc::{
     DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindsDoc, NoHolderLeftDoc,
     OverlapDoc, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
     SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
+    Zaps, ZapsDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_query::ReadError;
@@ -184,6 +185,7 @@ fn text_renders_from_document() {
         &golden::<RelayReachDoc>("stats.relay_reach"),
         page,
     );
+    same("stats zaps", &golden::<ZapsDoc>("stats.zaps"), page);
 }
 
 fn by_relay() -> CoverageDoc {
@@ -821,6 +823,17 @@ pub(crate) fn references() -> Vec<Reference> {
             &no_census,
             page,
         ),
+        Reference::new(
+            "stats/zaps",
+            "bigbrotr stats zaps --since 2026-09",
+            &zaps_by_month(),
+            page,
+        ),
+        of::<ZapsDoc>(
+            "stats/zaps-receivers",
+            "stats zaps --month 2026-11 --target-type p",
+            "stats.zaps",
+        ),
     ]
 }
 
@@ -1010,6 +1023,119 @@ fn stats_words_v08() {
             assert!(!text.to_lowercase().contains(word), "{word}: {text}");
         }
     }
+}
+
+/// The receipts of three months whole: those of the first one, and a part of the second one, are stored without their tags.
+fn zaps_by_month() -> ZapsDoc {
+    changed("stats.zaps", |doc| {
+        let class = |count: u64, msat: u64| json!({ "count": count, "msat": msat });
+        let month = |month: &str, receipts: u64, msat: u64, unknown: u64| {
+            json!({ "month": month, "target_type": null, "target": null, "receipts": receipts, "msat": msat,
+                    "p50_msat": 100_000, "invalid": 3_402, "repeated": 1_204, "implausible": 18, "self": class(1_207, 96_500_100),
+                    "receiver_signed": class(3_118, 402_330_000), "unknown": unknown, "missing": {} })
+        };
+        doc["items"] = json!([
+            Zaps::not_measured("2026-09".into(), (None, None), 812),
+            month("2026-10", 51_227, 14_123_858_000, 4_118),
+            month("2026-11", 49_926, 14_778_495_021, 0),
+        ]);
+        doc["range"] = json!({ "since": "2026-09", "until": "2026-11", "wider": null });
+        doc["cite"] = doc["cite"]
+            .as_str()
+            .unwrap()
+            .replace("2026-11, target_type p", "2026-09..2026-11")
+            .replace(
+                "--month 2026-11 --target-type p",
+                "--since 2026-09 --until 2026-11",
+            )
+            .into();
+    })
+}
+
+// Property: the words before the first amount say that a receipt is a claim, and how much of the receipts the largest
+// signers signed, on a terminal and on stderr in a pipe, and no share when there is none; no word says that a receipt is
+// checked or paid. An amount is in sats on a terminal, to the last millisatoshi, and in a pipe the number of the document,
+// whose unit stands on stderr. A month with no number has a dash in each column and no 0, and each month with receipts
+// without their tags says how many. A pipe has the same columns whatever was asked. Source of truth: the document,
+// 14,778,495,021 / 1,000 by hand, and docs/spec/statistics.md#zap-month.
+#[test]
+fn zap_words() {
+    let doc = zaps_by_month();
+    let shown = page(&doc, &TTY);
+    let head = "Receipt amounts (unverified):\n- a receipt is a claim of its publisher: it proves no payment\n\
+                - the 10 largest signers signed 87 % of all receipts that count in the period\n";
+    assert!(shown.starts_with(head), "{shown}");
+    assert!(shown.contains(" 14,778,495.021 "), "{shown}");
+    assert!(shown.contains(" 14,123,858 "), "{shown}");
+    let words: Vec<&str> = shown.split_whitespace().collect();
+    let words = words.join(" ");
+    let unknown = "unknown receipts stored without their tags: whom they name and what they state is not known \
+                   2026-09: 812 2026-10: 4,118 complete";
+    assert!(words.contains(unknown), "{shown}");
+    assert!(words.contains(" 2026-09 — — — — — 2026-10 "), "{shown}");
+    let piped = page(&doc, &PIPE);
+    let row = "2026-11\t—\t—\t49926\t14778495021\t100000\t3402\t1204\t18\t1207\t96500100\t3118\t402330000\t0";
+    assert_eq!(piped.lines().nth(2), Some(row));
+    let none = format!("2026-09{}\t812", "\t—".repeat(12));
+    assert_eq!(piped.lines().next(), Some(&*none));
+    let of_targets = page(&golden::<ZapsDoc>("stats.zaps"), &PIPE);
+    let columns = |text: &str| text.lines().next().unwrap().split('\t').count();
+    assert_eq!(columns(&of_targets), columns(&piped));
+    let notes = stats::notes(&doc, &PIPE).join("\n");
+    assert!(
+        notes.starts_with("Receipt amounts (unverified)\t"),
+        "{notes}"
+    );
+    let unit = "amounts\tin millisatoshi, 1,000 to a sat";
+    assert!(
+        notes.contains(unit) && !shown.contains("millisat"),
+        "{notes}"
+    );
+    for text in [&shown, &notes] {
+        for word in ["volume", "zaps sent", "paid", "verified payment"] {
+            assert!(!text.to_lowercase().contains(word), "{word}: {text}");
+        }
+    }
+
+    // a page of `--all` that ends inside a month: the sentence and the month stand once under the whole list
+    let part = |range: std::ops::Range<usize>, next: Option<&str>| -> ZapsDoc {
+        let mut doc = serde_json::to_value(zaps_by_month()).unwrap();
+        let key = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+        let mut rows = doc["items"].as_array().unwrap().clone();
+        for (at, of) in [(1, "p"), (2, "P")] {
+            (rows[at]["target_type"], rows[at]["target"]) = (json!(of), json!(key));
+        }
+        (rows[2]["month"], rows[2]["unknown"]) = (json!("2026-10"), json!(4_118));
+        rows[0]["target"] = json!(key);
+        doc["items"] = rows[range].into();
+        doc["links"]["self"] = "/v1/stats/zaps?target=npub1a&as_of=2026-12-09".into();
+        doc["next"] = json!(next);
+        serde_json::from_value(doc).unwrap()
+    };
+    let mut listing = Listing::default();
+    (listing.all, listing.more) = (true, true);
+    let pages = [part(0..2, Some("a")), part(2..3, None)];
+    let first = stats::answer(&pages[0], &TTY, &mut listing);
+    listing.more = false;
+    let whole = first + &stats::answer(&pages[1], &TTY, &mut listing);
+    for once in [
+        "receipts stored without their tags",
+        "2026-09: 812",
+        "2026-10: 4,118",
+    ] {
+        assert_eq!(whole.matches(once).count(), 1, "{once}: {whole}");
+    }
+    // the key has one name, also in the month with no number
+    assert_eq!(whole.matches("npub180c…h6w6").count(), 3, "{whole}");
+    let alone = page(&part(0..1, None), &TTY);
+    assert!(alone.contains("npub180c…h6w6"), "{alone}");
+
+    let quiet: ZapsDoc = changed("stats.zaps", |doc| {
+        doc["items"] = json!([]);
+        doc["top10_signer_share"] = Value::Null;
+    });
+    let shown = page(&quiet, &TTY);
+    assert!(!shown.contains('%') && shown.contains("no rows"), "{shown}");
 }
 
 // Property (`render::v010_words`): with no census the reach of the relays has no share and no 0: the text says that this
@@ -1297,6 +1423,29 @@ fn first_screen_fits() {
         (item["open_p50_ms"], item["read_p50_ms"]) = (59_000.into(), 59_000.into());
     });
     fits("stats relay-reach", &page(&doc, &TTY));
+    // a month of 1,000 bitcoin, whole and by receiver, on each width that shows one more column
+    let class = json!({ "count": 999_999, "msat": 99_999_999_999_999_u64 });
+    for name in ["target", "month"] {
+        let mut doc = serde_json::to_value(golden::<ZapsDoc>("stats.zaps")).unwrap();
+        if name == "month" {
+            doc = serde_json::to_value(zaps_by_month()).unwrap();
+        }
+        let item = &mut doc["items"][usize::from(name == "month")];
+        for field in ["receipts", "invalid", "repeated", "implausible", "unknown"] {
+            item[field] = 999_999.into();
+        }
+        (item["self"], item["receiver_signed"]) = (class.clone(), class.clone());
+        (item["msat"], item["p50_msat"]) = (class["msat"].clone(), 999_999_999.into());
+        let doc: ZapsDoc = serde_json::from_value(doc).unwrap();
+        for wide in [80, 104, 120, 150, 180, 230] {
+            let shown = page(&doc, &Style { width: wide, ..TTY });
+            let shown = shown.split("\ncite\n").next().unwrap();
+            for line in shown.lines() {
+                assert!(width(line) <= wide, "{name}, {wide}: {line}");
+            }
+            assert!(shown.contains("99,999,999,999.999"), "{shown}");
+        }
+    }
 }
 
 // Property: `stats` has one line for each question, with the question in words: those with a number first, with the

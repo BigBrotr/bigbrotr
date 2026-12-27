@@ -14,7 +14,7 @@ use super::frame::{Origin, Reads, Tables, first_off, runs, states, written};
 use super::headline::Log;
 use super::{
     arrival_spread, author_volume, authors, cited, delay, deletion_compliance, deletions, events,
-    no_holder_left, overlap, relay, relay_reach, replication, selective_absence, spot_checks,
+    no_holder_left, overlap, relay, relay_reach, replication, selective_absence, spot_checks, zaps,
 };
 use crate::error::date;
 use crate::kept::Rests;
@@ -80,6 +80,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
     let lacks = |question: Question| match question {
         Question::Cited => cited::unknown(q, &periods, done("cited_day"), Reference::Any),
         Question::DeletionCompliance => deletion_compliance::unknown(q, &periods),
+        Question::Zaps => zaps::unknown(q),
         Question::ArrivalSpread => first_spread.map(|_| MissingWord::NotYet),
         _ => None,
     };
@@ -111,7 +112,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         let has_items = with_items.contains(word) && !of_census;
         let why = match built.question {
             _ if newest.is_none() => Some(MissingWord::NotYet),
-            Question::Cited if lacks.is_some() => lacks,
+            Question::Cited | Question::Zaps if lacks.is_some() => lacks,
             _ if has_items => None,
             Question::ArrivalSpread => cause_of_kinds.or(lacks),
             _ => lacks.or(cause_of_kinds),
@@ -234,7 +235,11 @@ impl Source {
                 by_month(&selective_absence::TABLES, "bigbrotr.selective_absence")
             }
             Question::RelayReach => of(&relay_reach::TABLES, "bigbrotr.relay_reach"),
-            Question::Zaps | Question::Summary => return None,
+            Question::Zaps => Source {
+                kinds: Reference::Zap.kinds(),
+                ..of(&zaps::TABLES, "bigbrotr.zap_signer_month")
+            },
+            Question::Summary => return None,
         })
     }
 }

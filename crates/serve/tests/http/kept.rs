@@ -176,14 +176,23 @@ async fn a_removed_event_is_gone() {
         doc["authors"].as_array().unwrap().len()
     };
     assert_eq!(authors().await, 1);
+    let receivers = async || {
+        let doc = document(addr, "/v1/stats/zaps?target_type=p").await;
+        // the month stays for its receipts without their tags, with no target
+        let items = doc["items"].as_array().unwrap().iter();
+        items.filter(|item| item["target"].is_string()).count()
+    };
+    assert_eq!(receivers().await, 1);
     for gone in [
         format!("DELETE FROM events WHERE id = unhex('{}')", id(1)),
         "DELETE FROM selective_absence_author WHERE true".to_owned(),
+        "DELETE FROM zap_month WHERE true".to_owned(),
     ] {
         db.clickhouse().query(&gone).execute().await.unwrap();
     }
     assert_eq!(event().await, Value::Null);
     assert_eq!(authors().await, 0);
+    assert_eq!(receivers().await, 0);
 }
 
 // Property (`http::a_new_headline_is_read`): an answer that came between the last table of a day and the turn of a headline

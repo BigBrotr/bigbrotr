@@ -52,7 +52,7 @@ impl Known {
     }
 }
 
-fn check(raw: &[u8], known: &Known, tally: &mut Tally) {
+fn check(raw: &[u8], known: &Known, policy: &KindPolicy, tally: &mut Tally) {
     let theirs = nostr_admits(raw);
     let mut wrong = known.fingerprint;
     wrong[0] ^= 1;
@@ -61,12 +61,9 @@ fn check(raw: &[u8], known: &Known, tally: &mut Tally) {
         (Some(wrong), Check::Full),
         (None, Check::Full),
     ] {
-        let ours = admit(
-            &received(raw.to_vec()),
-            &KindPolicy::all(Level::Full),
-            MAX_EVENT_SIZE,
-            |id| (*id == known.id).then_some(map).flatten(),
-        );
+        let ours = admit(&received(raw.to_vec()), policy, MAX_EVENT_SIZE, |id| {
+            (*id == known.id).then_some(map).flatten()
+        });
         tally.inputs += 1;
         tally.admitted += usize::from(ours.is_ok());
         let how = ours.as_ref().map(|a| a.check());
@@ -88,8 +85,10 @@ fn run(seed: u64, signed: usize) -> Tally {
         by_fingerprint: 0,
         disagree: Vec::new(),
     };
+    // Once for all inputs: a policy holds a level for each kind, and to make one costs ten times what `admit` does.
+    let policy = KindPolicy::all(Level::Full);
     generate::inputs(seed, signed, |compact, raw| {
-        check(raw, &Known::of(compact), &mut tally);
+        check(raw, &Known::of(compact), &policy, &mut tally);
     });
     tally
 }

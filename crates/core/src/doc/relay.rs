@@ -707,13 +707,14 @@ pub struct Sockets {
 /// The copies the relay sent, from its closed sessions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Received {
-    /// `found` of its `live` and `req` sessions that ended in the last 24 h.
+    /// `found` of its sessions that ended in the last 24 h.
     pub last_24h: u64,
     /// The copies since the first session.
     pub total: u64,
     /// The copies that were not admitted.
     pub rejected: u64,
-    /// `found` of its `neg` sessions: ids listed, never sent, so never copies.
+    /// `remote_ids` of its `neg` sessions: the ids that its lists held, which are no copies. An id that two sessions
+    /// compared counts twice.
     pub announced: Announced,
     /// The sessions that are open now: what they bring is in the numbers when they end.
     pub open_sessions: u64,

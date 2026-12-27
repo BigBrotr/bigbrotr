@@ -32,7 +32,7 @@ use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
     CheckedId, Control, Cost, Ctx, Deliveries, Fit, GOODBYE_WAIT, HistoryAsks, IdOutcome, LocalSet,
-    Note, Report, Retry, Running, delivery, report_ends, stop_signal, write,
+    Missed, Note, Report, Retry, Running, delivery, report_ends, stop_signal, write,
 };
 use crate::addr::{Kind, Reach, RequestSlot, Table};
 use crate::auth::{self, Nip42};
@@ -76,6 +76,8 @@ pub(super) enum Work {
         ids: Vec<EventId>,
         reply: oneshot::Sender<crate::probe::Probed>,
     },
+    /// `Handle::forget`.
+    Forget { revisit: bool },
 }
 
 /// The answer of collect to a `Report::Checkpoint`.
@@ -103,6 +105,10 @@ pub(super) struct History<R> {
     /// The reservation of the running NIP-77 session for the answers of its samples, until its spot checks take it
     /// (`sync`).
     samples: Standing,
+    /// What the last NIP-77 session of history, and the last revisit, left when it was stopped (`sync::Course`).
+    courses: [Option<sync::Course>; 2],
+    /// Collect did not know the NIP-77 session that runs: it holds no ids of it for a next one.
+    unanswered: bool,
     /// What the history socket received in the bucket that runs (`Report::Delivered`), shared with `report_ends`.
     delivered: Arc<watch::Sender<Deliveries>>,
     /// The NIP-42 state of the history socket: new with each dial.
@@ -132,6 +138,19 @@ struct Sub {
     id: String,
     used: bool,
     open: bool,
+}
+
+/// The body requests of one session: their counts, and their subscription.
+struct Bodies {
+    r: Running,
+    sub: Sub,
+}
+
+/// How a call of `History::bodies` ended.
+struct Asked {
+    of: Missed,
+    /// What stopped it; `None`: every request had its answer.
+    end: Option<Status>,
 }
 
 /// A history permit that a session holds beside the reservation of its request; `bytes` is 0 when it needs none. A
@@ -300,6 +319,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             subs: 0,
             frame_limit: FRAME_START,
             samples: Standing::default(),
+            courses: [None, None],
+            unanswered: false,
             delivered: Arc::default(),
             nip42: Nip42::default(),
             held: Cost::default(),
@@ -339,8 +360,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     local,
                     note,
                 } => self.sync(w, session, local, note).await,
-                Work::Fetch { ids, session } => self.fetch(&ids, session).await,
+                Work::Fetch { ids, session } => self.fetch(ids, session).await,
                 Work::Probe { ids, reply } => self.probe(&ids, reply).await,
+                Work::Forget { revisit } => self.courses[usize::from(revisit)] = None,
             }
             // Here, for every work and however it ended: the next one reads anonymously, and has an `AUTH` of its own
             // also after one that the relay did not take.
@@ -557,7 +579,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 (session, retries),
                 Method::Req,
                 asks,
-                revisit.map(|_| Note::Revisit),
+                (revisit.map(|_| Note::Revisit), false),
             )
             .await;
         let mut walk = Walk::new(
@@ -719,7 +741,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         (session, retries): (SessionId, Option<SessionId>),
         method: Method,
         asks: HistoryAsks,
-        note: Option<Note>,
+        (note, resumes): (Option<Note>, bool),
     ) -> Running {
         let asked = Filter {
             kinds: asks.kinds(),
@@ -736,6 +758,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         (s.kinds, s.listed) = (asks.kinds, asks.listed);
         s.retries = retries;
         s.note = note;
+        s.resumes = resumes;
         s.asked = Some(false);
         s.cost = std::mem::take(&mut self.held);
         s.window = Window {
@@ -901,30 +924,49 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             }
         }
     }
+    /// A body fetch (`Handle::fetch`): its ids in requests of at most `Ctx::ids_per_request`, one after the other, then one
+    /// `Fetched`. After `stop` it reports nothing.
+    async fn fetch(&mut self, ids: Vec<EventId>, session: SessionId) {
+        let mut b = self.bodies_of(session, None);
+        let mut once = HashSet::with_capacity(ids.len());
+        let ids: Vec<EventId> = ids.into_iter().filter(|id| once.insert(*id)).collect();
+        let asked = self.bodies(ids, &mut b).await;
+        // Also a stop that comes during the `CLOSE`.
+        self.unsubscribe(&b.sub).await;
+        if self.stopping() {
+            return;
+        }
+        self.ctx
+            .report(Report::Fetched {
+                session,
+                relay: self.ctx.relay,
+                missed: asked.of.missed,
+                unsent: asked.of.unsent,
+                refused: asked.end == Some(Status::Refused),
+                budget: asked.end == Some(Status::NoCredit),
+                rejected: b.r.rejected,
+                violation: asked.end == Some(Status::Violation),
+            })
+            .await;
+    }
 
-    /// Bodies by id for `session`, one filter of at most 500 ids at a time on one subscription. The ids that an answer
-    /// with `EOSE` left, when it gave some of its ids, are asked again in a request of their own, until an answer gives
-    /// none of them (docs/spec/collect.md#class, "Limits from measurement"); every other id is asked once. The copies
-    /// are `req` copies of `session`; its row belongs to the NIP-77 session that asked for the ids, and the sweep has
-    /// none, so the fetch counts its rejects in a `Running` of its own and gives them in `Report::Fetched`; its bytes
-    /// count in no session (docs/spec/data.md#fetch-bytes). The fetch ends with that report: the ids that did not
-    /// come, those of a request that went out apart from the others. A request that does not go out or is refused ends
-    /// the fetch: the requests after it are unsent too. So does the credit 0: a request does not go out, and an answer
-    /// past its reservation ends there; the relay failed no attempt, so the ids that did not come are unsent, and the
-    /// report says `budget` (docs/spec/collect.md#nip77). So does the 1% rule, over the copies of the fetch that it
-    /// counts (docs/spec/collect.md#verification, "The 1% rule"): the report says `violation`. `stop` ends it with no
-    /// report.
-    async fn fetch(&mut self, ids: &[EventId], session: SessionId) {
+    /// The body requests of `session`, none sent yet. `asked`: as `Running::asked`.
+    fn bodies_of(&mut self, session: SessionId, asked: Option<bool>) -> Bodies {
         let at = self.ctx.shared.clock.unix_ms();
-        let mut s = self
+        let mut r = self
             .ctx
             .running(session, Access::Anon, Method::Req, Filter::default(), at);
-        s.bad = Some(HashMap::new());
-        let mut once = HashSet::with_capacity(ids.len());
-        let ids: Vec<EventId> = ids.iter().copied().filter(|id| once.insert(*id)).collect();
-        let mut sub = self.sub();
-        let (mut missed, mut unsent) = (Vec::new(), Vec::new());
-        let (mut refused, mut budget, mut violation) = (false, false, false);
+        r.bad = Some(HashMap::new());
+        r.asked = asked;
+        Bodies { r, sub: self.sub() }
+    }
+
+    /// Asks `ids`, each once in it, by id (docs/spec/collect.md#class, "Limits from measurement"). An answer with some of the
+    /// ids of its request and not all can be a cut, so the ids left are asked again, with no attempt more. It ends at a
+    /// refusal, a host pause, credit 0, the 1% rule, a lost socket and `stop`.
+    async fn bodies(&mut self, ids: Vec<EventId>, b: &mut Bodies) -> Asked {
+        let mut of = Missed::default();
+        let mut end = None;
         // The requests that did not go out yet.
         let mut requests: VecDeque<Vec<EventId>> = ids
             .chunks(self.ctx.ids_per_request())
@@ -934,8 +976,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             if self.paused() {
                 // A host pause that stops a request is a refusal (docs/spec/collect.md#backoff): nothing goes out,
                 // and the socket is not dialled.
-                refused = true;
-                unsent.extend(chunk);
+                end = Some(Status::Refused);
+                of.unsent.extend(chunk);
                 break;
             }
             let mut reserve = match self
@@ -943,23 +985,25 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 .await
             {
                 Ok(permit) => Some(permit),
-                Err(Answer::NoPermit) => {
-                    budget = true;
-                    unsent.extend(chunk);
+                Err(answer) => {
+                    // Else `stop`.
+                    end = Some(match answer {
+                        Answer::NoPermit => Status::NoCredit,
+                        _ => Status::Interrupted,
+                    });
+                    of.unsent.extend(chunk);
                     break;
                 }
-                // `stop`.
-                Err(_) => return,
             };
             let ids = chunk.clone();
-            s.past = chunk.len();
+            b.r.past = chunk.len();
             // The ids that nothing came for, and those that came as a kind at `skip`: collect says whether they came.
             let (mut left, mut skipped) = (chunk.clone(), Vec::new());
             let answer = self
                 .ask(
                     |sub| ClientMsg::ReqIds { sub, ids },
-                    &mut sub,
-                    &mut s,
+                    &mut b.sub,
+                    &mut b.r,
                     &mut reserve,
                     // An id not asked, or a body that fails verification, answers nothing.
                     |copy| match copy {
@@ -976,7 +1020,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     },
                 )
                 .await;
-            let large = chunk.len() - s.past;
+            let large = chunk.len() - b.r.past;
             if matches!(answer, Answer::Eose | Answer::Lost)
                 && (1..chunk.len()).contains(&left.len())
                 && left.len() > large
@@ -984,58 +1028,43 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 // Some of its ids and not all, and more are left than came too large: the relay can have cut the
                 // answer at its own limit, or ended the socket in it. Each such answer leaves fewer ids, so the
                 // requests end.
-                missed.extend(skipped);
+                of.missed.extend(skipped);
                 requests.push_front(left);
                 continue;
             }
             let rest = left.into_iter().chain(skipped);
-            match answer {
+            end = match answer {
                 // The relay answered the request: the next one goes on the same socket.
-                Answer::Eose | Answer::Closed(_) => missed.extend(rest),
+                Answer::Eose | Answer::Closed(_) => {
+                    of.missed.extend(rest);
+                    continue;
+                }
                 Answer::Lost => {
-                    missed.extend(rest);
-                    break;
+                    of.missed.extend(rest);
+                    Some(Status::Interrupted)
                 }
                 Answer::Violation => {
-                    violation = true;
-                    missed.extend(rest);
-                    break;
+                    of.missed.extend(rest);
+                    Some(Status::Violation)
                 }
                 Answer::Refused { .. } | Answer::Paused => {
-                    refused = true;
-                    unsent.extend(rest);
-                    break;
+                    of.unsent.extend(rest);
+                    Some(Status::Refused)
                 }
                 Answer::Unsent => {
-                    unsent.extend(rest);
-                    break;
+                    of.unsent.extend(rest);
+                    Some(Status::Interrupted)
                 }
                 // At credit 0 the answer past the reservation, or the permits that a dial gave back, did not come.
                 Answer::Budget | Answer::NoPermit => {
-                    budget = true;
-                    unsent.extend(rest);
-                    break;
+                    of.unsent.extend(rest);
+                    Some(Status::NoCredit)
                 }
-            }
+            };
+            break;
         }
-        unsent.extend(requests.into_iter().flatten());
-        // After `stop` the fetch reports nothing: also a stop that comes during the `CLOSE`.
-        self.unsubscribe(&sub).await;
-        if self.stopping() {
-            return;
-        }
-        self.ctx
-            .report(Report::Fetched {
-                session,
-                relay: self.ctx.relay,
-                missed,
-                unsent,
-                refused,
-                budget,
-                rejected: s.rejected,
-                violation,
-            })
-            .await;
+        of.unsent.extend(requests.into_iter().flatten());
+        Asked { of, end }
     }
 
     /// `stop`, the end of the `Handle`, or the end of collect.

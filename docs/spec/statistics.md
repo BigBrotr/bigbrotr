@@ -35,7 +35,7 @@ A number that this installation cannot make is not given, and the reason is: a d
 | No `ok` audit covers the events | `not_audited` | what an audit alone tells |
 | The time in which the events may still come is not over, or the job has not come to it | `not_yet` | the first rows of a statistic, with their day where it is more than the next one |
 
-**A number of one insert day** follows the levels of that day and not those of today: what came on a day does not change later. With the kind at `skip` at any time of the day the number is not known (`not_collected`), and with it at `meta` for any time, not until a raise and a rebuild (`not_measured`). A number over the whole record needs the kind at `lean` or `full` today and in each period. A time at `skip` before that is not a missing number: the count is of the stored events, history asks for the kind once it is collected, and the coverage says how far it is ([#coverage](#coverage)).
+**A number of one insert day** follows the levels of that day and not those of today: what came on a day does not change later. With the kind at `skip` at any time of the day the number is not known (`not_collected`), and with it at `meta` for any time, not until a raise and a rebuild (`not_measured`). A number over the whole record needs the kind at `lean` or `full` today and in each period. A time at `skip` before that is not a missing number: the count is of the stored events, history asks for the kind once it is collected, and the coverage says how far it is ([#coverage](#coverage)). The tables of the zap receipts count those that came with no tags, so with kind 9735 at `lean` or `full` today each month of `zaps` says itself what it lacks ([api.md#zaps-unknown](api.md#zaps-unknown)).
 
 Tests: `periods::known_by_level`, `periods::known_on_a_day`, `not_known::no_zero_with_kind_7_at_meta`.
 13. **Rows go in place whole.** A step writes into `<table>_next`, and one statement puts the rows in place ([#in-place](#in-place)): a reader sees the table before or after it, never between.
@@ -2838,7 +2838,7 @@ Release: v0.10
 <a id="zap-month"></a>
 ### zap_month
 
-"Receipt amounts (unverified)": the amounts that published kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender. A receipt is a claim of the receipt's publisher; BigBrotr does not fetch the receiver's LNURL server, so it cannot show that the receiver's wallet signed it, and it does not check the signature of the embedded zap request. Every surface says so.
+"Receipt amounts (unverified)": the amounts that published kind 9735 zap receipts state, per month and, when asked, per receiver, zapped event or stated sender. A receipt is a claim of its publisher: BigBrotr does not fetch the receiver's LNURL server, so it cannot show that the receiver's wallet signed it, and it does not check the signature of the embedded zap request. Every surface says so.
 
 **Which receipts count.** A receipt counts when all of these hold, checked in SQL:
 

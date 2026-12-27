@@ -143,7 +143,7 @@ async fn open_epoch_id_stays() {
         let mut s = Stage::new(items, admission);
         let events = synthetic(8);
         for (n, relay) in [(3, a), (4, b)] {
-            let opened = s.report(open(n, relay, method, "{}", 500)).await;
+            let opened = s.take(open(n, relay, method, "{}", 500)).await;
             assert!(opened.is_ok());
         }
         // Ids whose bodies are stored fill the young half before each acknowledgement, so it turns as soon as it may.
@@ -156,7 +156,7 @@ async fn open_epoch_id_stays() {
 
         s.advance(1_000).await.ok().unwrap();
         let first = copy(&events[0], a, 3, method, 1_500);
-        s.report(first).await.ok().unwrap();
+        s.take(first).await.ok().unwrap();
         if lane == Lane::Bulk {
             assert!(s.next_read(true).await.is_ok_and(|r| r.is_some()));
             s.answered(Default::default()).await.ok().unwrap();
@@ -164,7 +164,7 @@ async fn open_epoch_id_stays() {
         assert!(turned(&mut s, lane, 1_000), "the id goes to the old half");
         assert!(turned(&mut s, lane, 1_000), "sealed before the copy came");
         let second = copy(&events[0], b, 4, method, 1_600);
-        s.report(second).await.ok().unwrap();
+        s.take(second).await.ok().unwrap();
         s.advance(2_000).await.ok().unwrap();
         assert!(turned(&mut s, other, 2_000), "an epoch of the other lane");
         cold_tx.of(lane).send_modify(|c| {
@@ -245,22 +245,22 @@ async fn read_in_flight_keeps_what_came() {
         let mut s = Stage::new(items, admission);
         s.advance(1_000).await.ok().unwrap();
         for (n, method) in [(1, Method::Live), (2, Method::Req), (3, Method::Neg)] {
-            let opened = s.report(open(n, a, method, "{}", 500)).await;
+            let opened = s.take(open(n, a, method, "{}", 500)).await;
             assert!(opened.is_ok());
         }
         let (list, took) = piece(3, ALL, 1, &[e.id]);
         let mut listing = None;
         if need {
-            s.report(list).await.ok().unwrap();
-            listing = s.next_statement().await.ok().unwrap();
+            s.take(list).await.ok().unwrap();
+            listing = s.next_list();
             assert!(listing.is_some());
         } else {
             let waits = copy(e, a, 2, Method::Req, 1_100);
-            s.report(waits).await.ok().unwrap();
+            s.take(waits).await.ok().unwrap();
             assert!(s.next_read(true).await.is_ok_and(|r| r.is_some()));
         }
         let live = copy(e, a, 1, Method::Live, 1_200);
-        s.report(live).await.ok().unwrap();
+        s.take(live).await.ok().unwrap();
         for (n, more) in others.iter().enumerate() {
             stored(&map, more);
             let w = 2_000 + i64::try_from(n).unwrap();
@@ -271,8 +271,8 @@ async fn read_in_flight_keeps_what_came() {
         }
         assert!(known_in(&map, e), "need {need}");
         if let Some(read) = listing {
-            let found = read.await;
-            s.executed(found).await.ok().unwrap();
+            let (list, found) = read.await;
+            s.listed(list, found);
             assert_eq!(took.await.unwrap().wanted, 0);
         } else {
             s.answered(Default::default()).await.ok().unwrap();
@@ -311,12 +311,12 @@ async fn few_copies_wait_for_the_next_read() {
     };
     let mut s = Stage::new(items, admission);
     let events = synthetic(1_005);
-    s.report(open(2, relay, Method::Req, "{}", 1_000))
+    s.take(open(2, relay, Method::Req, "{}", 1_000))
         .await
         .ok()
         .unwrap();
     let came = async |s: &mut Stage, e: &Event| {
-        s.report(copy(e, relay, 2, Method::Req, 1_000))
+        s.take(copy(e, relay, 2, Method::Req, 1_000))
             .await
             .ok()
             .unwrap();
@@ -366,22 +366,21 @@ async fn few_copies_wait_for_the_next_read() {
 }
 
 // Property: a body that a refetch asked, of an id whose body is stored no more, writes nothing and gives the map no
-// entry: only its rows go. Source of truth: docs/spec/collect.md#refetch ("An id with no stored body any more, as after
+// entry: only its row in `refetch` goes. Source of truth: docs/spec/collect.md#refetch ("An id with no stored body any more, as after
 // a prune, writes nothing").
 #[tokio::test]
 async fn refetched_body_of_no_stored_id_writes_nothing() {
     let map: SharedMap = Arc::default();
-    let (mut s, mut chain, hub, _toward) = hub_stage(&map, Vec::new());
+    let (mut s, mut chain, hub, _toward) = hub_stage(&map);
     hub.refetch(SessionId(3));
     let pruned = &synthetic(1)[0];
     let body = copy(pruned, RelayId(1), 3, Method::Req, now_ms());
-    s.report(body).await.ok().unwrap();
+    s.take(body).await.ok().unwrap();
     assert!(s.next_read(false).await.ok().unwrap().is_some());
     assert_eq!(ids_of(&s.asked), [pruned.id]);
     s.answered(Default::default()).await.ok().unwrap();
     assert!(!known_in(&map, pruned));
-    let came: Vec<EventId> = hub.state().came.iter().map(|b| b.id).collect();
-    assert_eq!(came, [pruned.id]);
+    assert_eq!(hub.take_stored(), [pruned.id]);
     while let Some(item) = chain.try_recv() {
         assert!(!matches!(item, Item::Copy(..) | Item::Raised(..)));
     }

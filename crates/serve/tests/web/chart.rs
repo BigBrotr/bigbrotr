@@ -2135,7 +2135,7 @@ fn bands_table_twin() {
                     ("ok", _) => "cell-full",
                     (NEVER, _) => "hatchbox",
                     ("open", _) => "band-out",
-                    // the stretch of a NIP-77 session that the room of `wanted` cut
+                    // the stretch of a NIP-77 session whose visit ended before its window
                     ("no_credit", _) => "cell-half",
                     (_, "neg") => "cell-ring",
                     _ => "cell-half",
