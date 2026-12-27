@@ -503,8 +503,9 @@ async fn went(store: &Store, id: u64) -> Result<u64, Error> {
 }
 
 /// The end: the number of the stored events is less by those that went, whatever the run counted as new
-/// (docs/spec/data.md#recount); the rebuild jobs of the statistics tables, and then the `imports` row, by which the cut of an answer names
-/// the run; its part leaves the part snapshot, as with every delete (`delete_marked`). Returns the names of the jobs.
+/// (docs/spec/data.md#recount); then the rebuild jobs of the statistics tables, and the `imports` row, by which the cut of
+/// an answer names the run; its part leaves the part snapshot, as with every delete (`delete_marked`). Returns the names
+/// of the jobs.
 pub(super) async fn forget(
     store: &Store,
     lock: &Lock,

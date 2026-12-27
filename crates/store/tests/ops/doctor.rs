@@ -2,7 +2,7 @@
 //! committed schema.
 
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Access, Event, Level, Method, RelayId};
+use bigbrotr_core::{Access, Event, Level, Method, RelayId, SessionId};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use std::collections::{BTreeMap, HashSet};
@@ -548,12 +548,12 @@ async fn epoch_between_its_steps_is_no_fault() {
 }
 
 /// One closed live session of `relay` that ended at `ended_ms`, as the `sessions` step of an epoch writes it.
-async fn session_row(db: &TempDb, id: u64, relay: RelayId, ended_ms: i64) {
+async fn session_row(db: &TempDb, id: SessionId, relay: RelayId, ended_ms: i64) {
     let sql = "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, \
                remote_ids, bytes, messages, pages, rejected, unserved, tls, status) \
                SELECT ?, ?, 'anon', 'live', '{}', 0, 0, fromUnixTimestamp64Milli(?), fromUnixTimestamp64Milli(?), 0, 0, 0, \
                  0, 0, 0, map(), [], 'verified', 'ok'";
-    let row = db.clickhouse().query(sql).bind(id).bind(relay.0);
+    let row = db.clickhouse().query(sql).bind(id.0).bind(relay.0);
     row.bind(W_MS).bind(ended_ms).execute().await.unwrap();
 }
 
@@ -568,7 +568,8 @@ async fn a_session_of_the_epoch_in_flight_is_no_fault() {
     let collect = another_store(&db).await;
     let _collect = collect.collect_lock().await.unwrap();
     let mut writer = db.writer().await;
-    session_row(&db, 900_001, relays[0], W_MS + 1_000).await;
+    let mut ids = writer.session_ids();
+    session_row(&db, ids.next().await.unwrap(), relays[0], W_MS + 1_000).await;
     let open = "INSERT INTO open_epoch (epoch, writer) VALUES (2, 'live')";
     db.postgres().execute(open, &[]).await.unwrap();
     let run = doctor_at_epochs(&db, NO_BOUND).await;
@@ -580,7 +581,7 @@ async fn a_session_of_the_epoch_in_flight_is_no_fault() {
     assert_eq!(counts(&report), Invariants::default().list().to_vec());
     assert_eq!(report.exit_code(), 0);
 
-    session_row(&db, 900_002, relays[0], W_MS + 60_000).await;
+    session_row(&db, ids.next().await.unwrap(), relays[0], W_MS + 60_000).await;
     let run = doctor_at_epochs(&db, NO_BOUND).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     let (report, _) = collect_lives_until(run, &mut writer, next).await;
