@@ -332,10 +332,10 @@ async fn last_24h() {
 // Property: each of the write probe and publication that is off says so and has no count, also with rows of a time
 // when it was on; on, it has a count of each, 0 with no row. The probe counts the relays with a `write` row of 24 h
 // and these rows by status, never a read-back. Publication counts the NIP-66 events kept now, of any age, their sends
-// answered `OK true`, and those that wait: not one of an event past its end. An event that a newer one replaced and a
-// 30166 that expired are in no count, by relay neither, where the relay with the most refused sends is first; nor are their acknowledged sends, nor the events of a NIP-85 service key and of
-// the probe key. Source of truth: docs/spec/census.md#reading, docs/spec/nip66.md#own-events, the SQL of this test, and
-// the counts worked out by hand.
+// answered `OK true`, and those that wait: not one of an event past its end; and the same by relay, the one with the
+// most refused sends first. An event that a newer one replaced and a 30166 that expired are in no count, nor are their
+// acknowledged sends, nor the events of a NIP-85 service key. Source of truth: docs/spec/census.md#reading,
+// docs/spec/nip66.md#own-events, the SQL of this test, and the counts worked out by hand.
 #[tokio::test]
 async fn probe_and_publish() {
     let db = TempDb::new().await;

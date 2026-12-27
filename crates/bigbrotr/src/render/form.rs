@@ -185,11 +185,11 @@ pub(crate) fn runway(months: u64) -> String {
 /// Bytes for people in the unit that fits: B, kB and MB, with one decimal below 10 of them; from 1 GB on as `size`.
 pub(crate) fn bytes(b: u64) -> String {
     match b {
-        ..1_000 => format!("{b} B"),
-        ..10_000 => format!("{:.1} kB", float(b) / 1e3),
-        ..999_500 => format!("{} kB", (b + 500) / 1_000),
-        ..10_000_000 => format!("{:.1} MB", float(b) / 1e6),
-        ..1_000_000_000 => format!("{} MB", mb(b)),
+        0..1_000 => format!("{b} B"),
+        1_000..10_000 => format!("{:.1} kB", float(b) / 1e3),
+        10_000..999_500 => format!("{} kB", (b + 500) / 1_000),
+        999_500..10_000_000 => format!("{:.1} MB", float(b) / 1e6),
+        10_000_000..1_000_000_000 => format!("{} MB", mb(b)),
         _ => size(b),
     }
 }
