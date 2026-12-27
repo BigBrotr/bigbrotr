@@ -400,7 +400,8 @@ async fn horizon_hole_return() {
 async fn horizon_of_a_kind() {
     let db = TempDb::new().await;
     canon_loader(&db).await;
-    let t = DEC_1 + 3 * DAY_S;
+    // Below every recent window, so that no revisit brings `early` before the audit.
+    let t = DEC_1 + DAY_S;
     let list = fixtures::signed(
         &fixtures::keys()[0],
         DEC_1 + HOUR_S,
@@ -484,7 +485,8 @@ async fn horizon_of_a_kind() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn replaced_in_the_same_audit() {
     let db = TempDb::new().await;
-    let t = DEC_1 + 2 * DAY_S;
+    // Below every recent window, so that no revisit brings `new` before the audit.
+    let t = DEC_1 + DAY_S;
     let list = |at: u64| {
         let keys = fixtures::keys();
         fixtures::signed(&keys[0], at, Kind(10_002), Vec::new(), String::new())
