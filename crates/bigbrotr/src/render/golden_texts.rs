@@ -153,6 +153,7 @@ fn relay_references() -> Vec<Reference> {
             &refused_relay("bot_protection"),
             relay,
         ),
+        Reference::new("relay/show-closed", show, &closed_relay(), relay),
         Reference::new(
             "relay/show-alias",
             "bigbrotr relay show wss://relay.example.com/inbox",
@@ -243,6 +244,17 @@ fn refused_relay(words: &str) -> RelayShown {
     relay["live"]["socket"] = "refused".into();
     relay["asked"]["refusals"] = json!({ "429": 2, "notice_slow": 1 });
     shown(serde_json::from_value(relay).unwrap())
+}
+
+/// A relay that closes each read of this installation with `blocked:`, for longer than 7 days.
+fn closed_relay() -> RelayShown {
+    let mut relay = refused_relay("refuses_daily");
+    let refused = &mut relay.relay.refused;
+    refused.since_ms = Some(READ_AT - 9 * 24 * 60 * MINUTE);
+    (refused.by.rate, refused.by.blocked) = (0, 3);
+    let answer = json!({ "blocked": true });
+    refused.answer = Some(serde_json::from_value(answer).unwrap());
+    relay
 }
 
 /// `relay` with what collect does with it now.

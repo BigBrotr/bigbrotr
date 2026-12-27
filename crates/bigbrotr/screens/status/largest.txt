@@ -12,6 +12,7 @@ collect   ○ stale     last tick 115740740 d 17 h ago, its last numbers:
                       4,294,967,295 connect now
                       4,294,967,295 do not connect now · 4,294,967,295 wait
                       4,294,967,295 refuse · 4,294,967,295 are read once a day
+                      clock off by -1815125760 s: nothing is signed
                       10000000000000.0 events/s stored
                       live 1000000000.0 s behind for 2 min, an alert after 5 min
                       !

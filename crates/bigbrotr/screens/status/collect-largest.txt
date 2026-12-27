@@ -2,6 +2,7 @@ $ bigbrotr status collect
 Collect keeps up: a new event is stored 1.9 s after it arrives. History is as
 fast as your limit allows: bandwidth, 60MB/s. Nothing to do.
 collect   ● running   up 6 d 3 h · last tick 3 s ago
+                      clock off by -1815125760 s: nothing is signed
 relays    1,642 of 1,812 relays answer · 3 connect now · 155 do not connect now
           9 wait · 3 refuse
 events    34.7 stored/s · 336.0 received/s

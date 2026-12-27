@@ -993,6 +993,7 @@ fn largest_first_screen() -> StatusDoc {
     (r.history, r.history_done) = (u32s, u32s);
     collect.history.days_left = Some(u32s);
     collect.ingest.events_per_s = 1e13;
+    collect.auth_clock_off_s = Some(-1_815_125_760);
     let census = doc.roles.census.as_mut().unwrap();
     // A clock that starts at 1970.
     census.clock_offset_s = Some(-1_815_125_760);
@@ -1050,7 +1051,9 @@ fn largest_stages() -> CollectDoc {
         .to_vec();
     doc.epoch = i64::try_from(LARGEST).ok();
     (doc.credit_bytes, doc.marked_days) = (1, LARGEST);
-    doc.collect.as_mut().unwrap().governor.wanted = LARGEST;
+    let collect = doc.collect.as_mut().unwrap();
+    collect.governor.wanted = LARGEST;
+    collect.auth_clock_off_s = Some(-1_815_125_760);
     doc.limits.wanted_max = LARGEST;
     doc
 }
