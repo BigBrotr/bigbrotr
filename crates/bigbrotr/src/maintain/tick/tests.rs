@@ -12,6 +12,7 @@ use bigbrotr_store::ops::{Checked, Facts, doctor};
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::derived as checkpoint;
 use bigbrotr_store::pg::rows::governor as row;
+use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::pg::rows::role_status::{self, Role, State};
 use bigbrotr_store::pg::rows::seen;
@@ -813,6 +814,46 @@ async fn backup_rules_read_the_jobs() {
     verified(late, 0).await;
     run(&mut m, late + 60_000).await;
     assert_eq!(firing(&db).await, Vec::<String>::new());
+    unlock(m).await;
+}
+
+// Property: with no good backup for 26 h `BackupLate` leaves out a run that goes on and moves, and fires for one that
+// never began, for one that gave no sign for more than 30 min, whether it stands or its process is dead, and beside a
+// verify that runs. Source of truth: docs/spec/flow.md#alerts (`BackupLate`), the rows planted here by SQL.
+#[tokio::test]
+async fn a_backup_that_moves_is_not_late() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let pg = db.postgres();
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    m.target = Some("file");
+    let mut fires = async |ms: i64| {
+        row::upsert(pg, &collect(ms, ms)).await.unwrap();
+        m.tick(at(ms)).await;
+        firing(&db).await == ["BackupLate"]
+    };
+    let begins = async |by: &str, ms: i64| -> i64 {
+        let sql = "INSERT INTO job (name, args, state, started) \
+                   VALUES ('backup', jsonb_build_object('by', $1::text), 'running', $2) RETURNING id";
+        let id = pg.query_one(sql, &[&by, &at(ms)]).await.unwrap();
+        id.get(0)
+    };
+    assert!(!fires(NOW).await);
+    let mut now = NOW + 27 * HOUR;
+    assert!(fires(now).await, "it never began");
+    begins("backup verify", now).await;
+    now += 10_000;
+    assert!(fires(now).await, "a verify makes no backup");
+    let id = begins("backup run", now).await;
+    now += 10_000;
+    assert!(!fires(now).await, "it began");
+    now += 30 * 60_000 - 10_000;
+    assert!(!fires(now).await, "the last moment with no sign");
+    assert!(fires(now + 1).await, "it stands");
+    now += 10_000;
+    job::backup_moved(pg, id, at(now)).await.unwrap();
+    assert!(!fires(now + 10_000).await, "it moves again");
+    assert!(fires(now + 31 * 60_000).await, "its process is dead");
     unlock(m).await;
 }
 

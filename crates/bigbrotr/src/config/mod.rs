@@ -801,11 +801,19 @@ fn host_in(text: &str) -> Option<usize> {
     Some(text.len() - rest.trim_start_matches(['/', '\\']).len())
 }
 
-/// `text` up to the first of `hidden` after `from`, with `/…` for the rest.
-fn up_to(text: &str, from: usize, hidden: &[char]) -> String {
+/// `text` up to the first of `hidden` after `from`, with `rest` in the place of the rest.
+fn up_to(text: &str, from: usize, hidden: &[char], rest: &str) -> String {
     match text[from..].find(hidden) {
-        Some(at) => format!("{}/…\"", text[..from + at].trim_end_matches('/')),
+        Some(at) => format!("{}{rest}", text[..from + at].trim_end_matches('/')),
         None => text.to_owned(),
+    }
+}
+
+/// The name of a key as a message writes it: one that is a URL, a line that was turned round, up to its host.
+fn key_name(key: &str) -> String {
+    match host_in(key) {
+        Some(host) => up_to(key, host, &['/', '\\', '?', '#'], "/…"),
+        None => key.to_owned(),
     }
 }
 
@@ -1018,8 +1026,8 @@ impl File {
     fn written(&self, item: &Item<'_>) -> String {
         let raw = self.raw(item);
         match host_in(&raw) {
-            Some(host) => up_to(&raw, host, &['/', '\\', '?', '#']),
-            None => up_to(&raw, 0, &['?', '#']),
+            Some(host) => up_to(&raw, host, &['/', '\\', '?', '#'], "/…\""),
+            None => up_to(&raw, 0, &['?', '#'], "…\""),
         }
     }
 
@@ -1060,7 +1068,7 @@ impl File {
             Err(_) => &['/', '\\', '?', '#'],
         };
         let raw = self.raw(item);
-        up_to(&raw, host_in(&raw).unwrap_or(0), hidden)
+        up_to(&raw, host_in(&raw).unwrap_or(0), hidden, "/…\"")
     }
 
     fn line_of(&self, at: usize) -> u32 {
@@ -1167,6 +1175,7 @@ impl File {
     }
 
     fn unknown(&mut self, key: &str, place: &str, candidates: &[&str], at: usize) {
+        let key = &key_name(key);
         let near = candidates
             .iter()
             .map(|c| (distance(key, c), *c))
@@ -2060,10 +2069,11 @@ impl File {
 
 /// A key of `[collect.kinds]` as a path writes it: `"7"` in quotes, `encrypted` bare.
 fn quoted(name: &str) -> String {
+    let name = key_name(name);
     if name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         && !name.starts_with(|c: char| c.is_ascii_digit())
     {
-        name.to_owned()
+        name
     } else {
         format!("\"{name}\"")
     }

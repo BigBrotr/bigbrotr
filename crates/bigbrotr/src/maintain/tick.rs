@@ -32,7 +32,8 @@ use bigbrotr_store::{Error, Store};
 
 use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{
-    self, Backup, Behind, Beside, Busy, Change, Evaluation, Inputs, Previous, RelayDown,
+    self, BACKUP_STANDS_MS, Backup, Behind, Beside, Busy, Change, Evaluation, Inputs, Previous,
+    RelayDown,
 };
 use crate::config::FromKeys;
 use crate::date::unix_ms;
@@ -515,6 +516,9 @@ impl Maintain<'_> {
                 .or(facts.target_at)
                 .map(|t| unix_ms(now).saturating_sub(unix_ms(t))),
             none_done: facts.done_at.is_none(),
+            moves: facts.moved_ms.is_some_and(|at_ms| {
+                unix_ms(now).abs_diff(at_ms) <= BACKUP_STANDS_MS.unsigned_abs()
+            }),
             chain_bad: Some(facts.bad_chains),
             record_bad: facts.record_bad,
             late_proof: facts

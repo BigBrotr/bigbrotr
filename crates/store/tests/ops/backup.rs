@@ -22,7 +22,7 @@ use bigbrotr_store::ops::backup::{
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
 use bigbrotr_store::ops::restore;
-use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsReport};
+use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsReport, Plan};
 use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::pg::rows::job::{self, State};
 use bigbrotr_store::pg::rows::repeats::{self, Table};
@@ -930,6 +930,29 @@ async fn backup_lock_single_writer() {
     clean(&target).await;
 }
 
+/// Writes the row of a collect that ticks now, with a live that is `late` or in time.
+async fn live_is_late(db: &TempDb, late: bool) {
+    let stages = serde_json::json!({ "store": { "gives_way": late.then_some("may_start") } });
+    let row = governor::Governor {
+        at: SystemTime::now(),
+        credit: 0,
+        cap: 1,
+        live: governor::Live::Reading,
+        bulk: governor::Bulk::MayStart,
+        guard: governor::Guard::None,
+        p: None,
+        m: None,
+        l: None,
+        delayed: 0,
+        rejected: 0,
+        disk_free: 0,
+        wanted: 0,
+        reason: "test".to_owned(),
+        stages,
+    };
+    governor::upsert(db.postgres(), &row).await.unwrap();
+}
+
 // Property: between two pieces a backup waits while live is late, and goes on and ends whole once the row of collect says
 // that live is in time. Source of truth: docs/spec/flow.md#jobs-wait, the `governor` row written here, the files of the
 // target, and the rows of the manifest.
@@ -939,28 +962,7 @@ async fn a_backup_waits_for_live_between_two_pieces() {
     let target = target(&db).await;
     insert(&db, DEC, 5, 0).await;
     let _collect = db.store().collect_lock().await.unwrap();
-    let live_is_late = async |late: bool| {
-        let stages = serde_json::json!({ "store": { "gives_way": late.then_some("may_start") } });
-        let row = governor::Governor {
-            at: SystemTime::now(),
-            credit: 0,
-            cap: 1,
-            live: governor::Live::Reading,
-            bulk: governor::Bulk::MayStart,
-            guard: governor::Guard::None,
-            p: None,
-            m: None,
-            l: None,
-            delayed: 0,
-            rejected: 0,
-            disk_free: 0,
-            wanted: 0,
-            reason: "test".to_owned(),
-            stages,
-        };
-        governor::upsert(db.postgres(), &row).await.unwrap();
-    };
-    live_is_late(true).await;
+    live_is_late(&db, true).await;
     let (listed, at_the_events) = tokio::sync::oneshot::channel();
     let reached = Hooks::awaiting(Point::Listed("events"), async {
         listed.send(()).unwrap();
@@ -974,16 +976,50 @@ async fn a_backup_waits_for_live_between_two_pieces() {
     let live = async {
         at_the_events.await.unwrap();
         for _ in 0..20 {
-            live_is_late(true).await;
+            live_is_late(&db, true).await;
             assert_eq!(of_events().await, 0);
         }
-        live_is_late(false).await;
+        live_is_late(&db, false).await;
     };
     let (done, ()) = tokio::join!(copy, live);
     let m = manifest(&target, &done.unwrap().id).await;
     assert_eq!(entry(&m, "events", "202412").rows, 5);
     assert!(of_events().await > 0);
     clean(&target).await;
+}
+
+// Property: `backup run` by hand that waits for a late live says so, once, before it waits, and ends whole when live is in
+// time; with a live in time it says nothing. Source of truth: docs/spec/cli.md#backup, the `governor` row written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backup_by_hand_says_that_it_waits() {
+    for late in [true, false] {
+        let db = TempDb::new().await;
+        let target = target(&db).await;
+        insert(&db, DEC, 5, 0).await;
+        let (facts, copies) = binary_facts(&db);
+        let _collect = db.store().collect_lock().await.unwrap();
+        live_is_late(&db, late).await;
+        let (said, mut hears) = tokio::sync::mpsc::unbounded_channel();
+        let mut says = move |plan: &Plan| {
+            assert!(matches!(plan, Plan::AfterLive), "{plan:?}");
+            said.send(()).unwrap();
+        };
+        let run = backup_run(&facts).run(db.store(), &mut says);
+        let live = async {
+            if late {
+                hears.recv().await.unwrap();
+                live_is_late(&db, false).await;
+            }
+        };
+        let (done, ()) = tokio::join!(run, live);
+        assert!(matches!(done.unwrap(), Report::Run(_)));
+        assert!(
+            hears.try_recv().is_err(),
+            "{late}: said twice, or with no wait"
+        );
+        std::fs::remove_dir_all(copies).unwrap();
+        clean(&target).await;
+    }
 }
 
 /// The hooks of a run that waits for the next minute: the wait takes no time, after `then`.

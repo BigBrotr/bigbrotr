@@ -56,8 +56,8 @@ pub(super) fn value<'a>(doc: &'a Value, key: &str) -> Option<&'a Value> {
     values.iter().find(|v| v["key"] == key)
 }
 
-/// Property: no message of `config check` shows the path or the query of a URL that stands in a key by mistake, whatever the
-/// key and the form of the URL, and the message says the host. Source of truth: every key of the table, and the parts of a
+/// Property: no message of `config check` shows the path or the query of a URL that stands in a key by mistake, or in the
+/// place of its name, whatever the key and the form of the URL, and the message says the host. Source of truth: every key of the table, and the parts of a
 /// URL of the WHATWG standard, where the slashes after `https:` may be missing and `\` is one.
 #[test]
 fn no_message_shows_the_token_of_a_url() {
@@ -89,6 +89,21 @@ fn no_message_shows_the_token_of_a_url() {
             assert!(!all.contains("t0ken"), "{key}, {form}: {all}");
         }
         assert!(refused > 0, "{key}");
+    }
+    for (i, text) in [
+        "[collect.kinds]\n\"https://files.example.org/t0ken\" = \"full\"\n",
+        "[collect]\n\"https://files.example.org?key=t0ken\" = 1\n",
+        "\"wss:files.example.org/t0ken\" = 1\n",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let path = named(&format!("outward-url-name-{i}"), text);
+        let (code, doc) = check(&path, &[]);
+        assert_eq!(code, 2, "{text}: {doc}");
+        let all = format!("{doc}{}", shown(&path, &[]).1);
+        assert!(!all.contains("t0ken"), "{text}: {all}");
+        assert!(all.contains("files.example.org/…"), "{text}: {all}");
     }
 }
 

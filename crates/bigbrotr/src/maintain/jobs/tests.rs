@@ -21,6 +21,7 @@ use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::migrations::{self, CLICKHOUSE, Files, Migration, Options, POSTGRES};
+use bigbrotr_store::ops::backup::read_by_backup;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::prune::{self, Action, Month, Poorer, PruneDoc, statistics};
 use bigbrotr_store::ops::restore;
@@ -47,6 +48,8 @@ const HOUR_MS: i64 = 60 * MINUTE_MS;
 const QUIET_MS: i64 = 3 * HOUR_MS;
 /// 2027-05-12, the UTC day of `NOW`.
 const TODAY: i64 = NOW / DAY_MS;
+/// The hour of the daily backup of that day.
+const HOUR: i64 = TODAY * DAY_MS + QUIET_MS;
 /// The longest wait of a test for an engine: only a broken product reaches it.
 const WAIT_MAX: Duration = Duration::from_secs(900);
 /// The bytes per second that a slow `BACKUP` reads: the 2.5 MB of `slow_record` in more than 100 s.
@@ -712,13 +715,60 @@ async fn a_compaction_comes_back_soon_after_a_late_live() {
         now += TICK_MS;
         assert_eq!(step(&mut m, now).await, None, "{late}");
         assert_eq!(next(&db).await, [("compaction".to_owned(), now + wait)]);
+        let of = json!([{ "job": "compaction", "for": "live" }]);
+        let of = if late { of } else { json!([]) };
+        assert_eq!(status(&db).await.fields["waiting"], of);
         now += wait;
     }
 }
 
-// Property: a backup that is due waits for the job that runs up to 25 h after the start of the last one; the first one,
-// one after a failure, and one after a run that a clock a year ahead dated, wait for nothing. Source of truth:
-// docs/spec/flow.md#jobs-wait, the times written here.
+// Property: a verify of the backup that finds a late live is due again a minute after its end, and one that a pause of the
+// engine stopped an hour after it; the part of the day is done once it has the go-ahead. Source of truth:
+// docs/spec/flow.md#jobs-wait, docs/spec/code.md#maintain-jobs, the `governor` row written here.
+#[tokio::test]
+async fn a_verify_comes_back_soon_after_a_late_live() {
+    const JOBS: [Job; 2] = [
+        daily("backup", Work::Backup),
+        Job {
+            go_ahead: false,
+            ..daily("backup_verify", Work::BackupVerify)
+        },
+    ];
+    let db = TempDb::new().await;
+    let s3 = s3(&db).await;
+    admin(&db, 0).await;
+    events(&db, JANUARY, 20).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = with_table(&db, &s3.facts, &JOBS, 1).await;
+    let mut now = NOW;
+    assert_eq!(with_go_ahead(&db, step(&mut m, now)).await, Some("backup"));
+    let verify = |now| ("backup_verify".to_owned(), now);
+    for (late, wait) in [(true, MINUTE_MS), (false, HOUR_MS)] {
+        now += TICK_MS;
+        if late {
+            live_is_late(&db, true).await;
+        } else {
+            collect(&db, 0, Bulk::Pause, NOW).await;
+        }
+        assert_eq!(step(&mut m, now).await, Some("backup_verify"), "{late}");
+        now += TICK_MS;
+        assert_eq!(step(&mut m, now).await, None, "{late}");
+        assert!(next(&db).await.contains(&verify(now + wait)), "{late}");
+        let of = json!([{ "job": "backup_verify", "for": "live" }]);
+        let of = if late { of } else { json!([]) };
+        assert_eq!(status(&db).await.fields["waiting"], of);
+        now += wait;
+    }
+    let (ran, now) = until_idle_with(&db, &mut m, now).await;
+    assert_eq!(ran, ["backup_verify"]);
+    assert!(next(&db).await.iter().all(|(_, at)| *at > now + HOUR_MS));
+    m.stop(at(now)).await;
+    s3.clean().await;
+}
+
+// Property: a due backup waits for the job that runs up to an hour after its own hour, however late the last one started,
+// so it never moves from day to day; the first one, one after a failure, and one after a run that a clock a year ahead
+// dated, wait for nothing. Source of truth: docs/spec/flow.md#jobs-wait, the times written here.
 #[test]
 fn how_long_a_backup_waits() {
     let last = |started_ms, again_at_ms| {
@@ -729,20 +779,24 @@ fn how_long_a_backup_waits() {
             no_room: None,
         })
     };
-    let from = NOW - 25 * HOUR_MS;
-    assert!(backup_waits(last(from + 1, None), NOW));
-    assert!(!backup_waits(last(from, None), NOW));
-    assert!(!backup_waits(None, NOW));
-    assert!(!backup_waits(last(NOW - DAY_MS, Some(NOW)), NOW));
-    assert!(!backup_waits(last(NOW + 365 * DAY_MS, None), NOW));
+    let end = HOUR + HOUR_MS;
+    let waits = |last, now_ms| backup_waits(last, now_ms, QUIET_MS);
+    for late in [0, HOUR_MS, 5 * HOUR_MS] {
+        let last = last(HOUR - DAY_MS + late, None);
+        assert!(waits(last, HOUR) && waits(last, end - 1), "{late}");
+        assert!(!waits(last, end), "{late}");
+    }
+    assert!(!waits(None, HOUR));
+    assert!(!waits(last(HOUR - DAY_MS, Some(HOUR)), HOUR));
+    assert!(!waits(last(HOUR + 365 * DAY_MS, None), HOUR));
 }
 
 // maintain::tick_never_waits_for_a_job. Property: during a backup that takes more than 100 s, each of ten ticks, 10 s
 // apart on the clock of the test, writes the status row (`running`, with no backup in `next`) and `alert_state` (the
 // age of the row of a collect that went away). A go-ahead that ends does not stop the job, and no other heavy job
 // starts beside it. A clean stop writes `stopped`, and no statement of the job runs after it; the next maintain starts
-// the backup again. Source of truth: docs/spec/code.md#maintain-jobs, the bandwidth of the user made here,
-// `system.processes`, the rows read here.
+// the backup again. The row of the backup says that it moves, and its statement reads on. Source of truth:
+// docs/spec/code.md#maintain-jobs, the bandwidth of the user made here, `system.processes`, the rows read here.
 #[tokio::test]
 async fn tick_never_waits_for_a_job() {
     let db = TempDb::new().await;
@@ -768,6 +822,17 @@ async fn tick_never_waits_for_a_job() {
         assert_eq!(running(&m), ["backup"]);
     }
     assert_eq!(statements(&db).await, [backup.as_str()]);
+    // Each sign of life of the backup is a step that ended, or that its statement read on.
+    let of = db.store_as(&name(&db)).await;
+    let first = read_by_backup(&of).await.unwrap();
+    within("the copy reads on", async {
+        while read_by_backup(&of).await.unwrap() <= first {}
+    })
+    .await;
+    let row = "SELECT (checkpoint ->> 'moved_ms')::bigint >= floor(extract(epoch FROM started) * 1000) \
+               FROM job WHERE name = 'backup' AND state = 'running'";
+    let moved: Option<bool> = db.postgres().query_one(row, &[]).await.unwrap().get(0);
+    assert_eq!(moved, Some(true));
 
     let stop = start + 11 * TICK_MS;
     m.stop(at(stop)).await;
@@ -1099,13 +1164,9 @@ async fn a_disk_guard_in_a_pass_holds_back_no_backup() {
     s3.clean().await;
 }
 
-// Property: one heavy job works at a time: a daily backup that is due while the statistics of the day run waits for their
-// end, up to 25 h after the last backup, an hour before `BackupLate` can fire; then it starts beside them. A wait for
-// live names the job that runs and the first one that is due, and no other. `waiting` of the status row says each wait.
-// Source of truth: docs/spec/flow.md#jobs-wait, `BackupLate` of docs/spec/flow.md#alerts (26 h), the last run and the
-// `governor` row written here.
-#[tokio::test]
-async fn a_due_backup_waits_for_the_day() {
+/// A maintain with a closed day that the statistics lack and a daily backup, both due at `HOUR`; the last backup started an
+/// hour late.
+async fn in_the_day<'a>(db: &'a TempDb, facts: &Facts, min: u64) -> Maintain<'a> {
     const DAY: &[Job] = &[
         Job {
             every: Every::Checks,
@@ -1114,60 +1175,103 @@ async fn a_due_backup_waits_for_the_day() {
         },
         daily("backup", Work::Backup),
     ];
-    let db = TempDb::new().await;
-    let s3 = s3(&db).await;
-    admin(&db, 0).await;
-    let relay = relay(&db, "a").await;
+    let relay = relay(db, "a").await;
     let of_day = [seen(&synthetic_at(5, JANUARY), relay)];
-    Box::pin(import_at(&db, NOW - DAY_MS, of_day)).await;
-    let _lock = db.store().collect_lock().await.unwrap();
-    clean_stop(&db).await;
-    let mut m = with_table(&db, &s3.facts, DAY, 1).await;
-    let with = Arc::clone(&m.jobs.with);
-    let waiting = async || status(&db).await.fields["waiting"].clone();
+    Box::pin(import_at(db, NOW - DAY_MS, of_day)).await;
+    clean_stop(db).await;
+    let mut m = with_table(db, facts, DAY, min).await;
     let done = Last {
-        started_ms: NOW - DAY_MS,
+        started_ms: HOUR - DAY_MS + HOUR_MS,
         again_at_ms: None,
         bad: None,
         no_room: None,
     };
     m.jobs.last.insert("backup", done);
-    // The statistics wait for their first block.
+    m
+}
+
+// Property: one heavy job works at a time: a daily backup that is due while the statistics of the day run waits for their
+// end, up to an hour after its own hour, also when the last one started late; then it starts beside them. A wait for live
+// names the job that runs and the first one that is due, and no other. `waiting` of the status row says each wait. Source
+// of truth: docs/spec/flow.md#jobs-wait, the last run and the `governor` row written here.
+#[tokio::test]
+async fn a_due_backup_waits_for_the_day() {
+    let db = TempDb::new().await;
+    let s3 = s3(&db).await;
+    admin(&db, 0).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = in_the_day(&db, &s3.facts, 1).await;
+    let with = Arc::clone(&m.jobs.with);
+    let waiting = async || status(&db).await.fields["waiting"].clone();
     let turn = with.turns.take().await;
     live_is_late(&db, true).await;
-    m.tick(at(NOW)).await;
+    m.tick(at(HOUR)).await;
     assert_eq!(running(&m), Vec::<&str>::new());
     assert_eq!(
         waiting().await,
         json!([{ "job": "statistics", "for": "live" }])
     );
     live_is_late(&db, false).await;
-    m.tick(at(NOW)).await;
+    m.tick(at(HOUR)).await;
     assert_eq!(running(&m), ["statistics"]);
     let for_day = json!([{ "job": "backup", "for": "statistics" }]);
-    for now in [NOW + TICK_MS, NOW + HOUR_MS - 1] {
+    for now in [HOUR + TICK_MS, HOUR + HOUR_MS - 1] {
         live_is_late(&db, false).await;
         m.tick(at(now)).await;
         assert_eq!(running(&m), ["statistics"], "{now}");
         assert_eq!(waiting().await, for_day, "{now}");
     }
-    live_is_late(&db, true).await;
-    m.tick(at(NOW + HOUR_MS - 1)).await;
-    let both =
-        json!([{ "job": "statistics", "for": "live" }, { "job": "backup", "for": "statistics" }]);
-    assert_eq!(waiting().await, both);
     live_is_late(&db, false).await;
-    m.tick(at(NOW + HOUR_MS)).await;
+    m.tick(at(HOUR + HOUR_MS)).await;
     assert_eq!(running(&m), ["statistics", "backup"]);
     assert_eq!(waiting().await, json!([]));
-    live_is_late(&db, true).await;
-    m.tick(at(NOW + HOUR_MS)).await;
-    assert_eq!(waiting().await.as_array().unwrap().len(), 2);
     drop(turn);
-    m.stop(at(NOW + HOUR_MS)).await;
-    // No job runs any more, so none waits.
-    assert_eq!(waiting().await, json!([]));
+    m.stop(at(HOUR + HOUR_MS)).await;
     s3.clean().await;
+}
+
+// Property: a due backup does not wait for a job that stands still: beside statistics that wait for live, and beside
+// statistics under the collection guard, it starts in its own hour. Past the history guard they go on, and it waits. Each
+// job that waits for live is named, until no job runs. Source of truth: docs/spec/flow.md#jobs-wait, the `governor` row
+// written here, over the free space of any disk.
+#[tokio::test]
+async fn a_backup_does_not_wait_for_a_job_that_stands_still() {
+    for (guard, starts) in [
+        (None, true),
+        (Some(Bulk::Stop), true),
+        (Some(Bulk::Days), false),
+    ] {
+        let db = TempDb::new().await;
+        let s3 = s3(&db).await;
+        admin(&db, 0).await;
+        let _lock = db.store().collect_lock().await.unwrap();
+        let min = if guard.is_some() { u64::MAX / 4 } else { 1 };
+        let mut m = in_the_day(&db, &s3.facts, min).await;
+        let with = Arc::clone(&m.jobs.with);
+        let turn = with.turns.take().await;
+        live_is_late(&db, false).await;
+        m.tick(at(HOUR)).await;
+        assert_eq!(running(&m), ["statistics"]);
+        match guard {
+            Some(bulk) => collect(&db, 0, bulk, NOW).await,
+            None => live_is_late(&db, true).await,
+        }
+        m.tick(at(HOUR + TICK_MS)).await;
+        let both = ["statistics", "backup"];
+        let runs = if starts { &both[..] } else { &both[..1] };
+        assert_eq!(running(&m), runs, "{guard:?}");
+        if guard.is_none() {
+            live_is_late(&db, true).await;
+            m.tick(at(HOUR + 2 * TICK_MS)).await;
+            let waiting = both.map(|job| json!({ "job": job, "for": "live" }));
+            assert_eq!(status(&db).await.fields["waiting"], json!(waiting));
+        }
+        drop(turn);
+        m.stop(at(HOUR + HOUR_MS)).await;
+        // No job runs any more, so none waits.
+        assert_eq!(status(&db).await.fields["waiting"], json!([]));
+        s3.clean().await;
+    }
 }
 
 // Property: the daily backup of a running maintain holds the two files of the installation as they are at its time: the

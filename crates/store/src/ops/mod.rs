@@ -263,6 +263,8 @@ pub enum Plan {
     Stop(Stop),
     /// Of `backup run` that found a backup of this minute: its own starts at this time, unix seconds.
     NextMinute(i64),
+    /// Of `backup run` that waits for a late live before a step, the first time (docs/spec/flow.md#jobs-wait).
+    AfterLive,
 }
 
 /// The caller of a command takes its plan here, to print it before the work starts.

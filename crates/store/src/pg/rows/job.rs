@@ -468,6 +468,12 @@ pub async fn backup_of(c: &impl GenericClient, id: i64, backup: &str) -> Result<
     Ok(())
 }
 
+/// The row `id` of a `backup run` that goes on: it moved at `at` (`BackupFacts::moved_at`). Its end writes another
+/// checkpoint.
+pub async fn backup_moved(c: &impl GenericClient, id: i64, at: SystemTime) -> Result<(), Error> {
+    save(c, id, &serde_json::json!({ "moved_ms": unix_ms(at) })).await
+}
+
 /// The rows of `name` that a run starting at `at` answers: each `queued` one, and each `running` one, whose process is
 /// dead when the caller holds the job lock of `name`. They become `running`; with none, a new row. A row queued later
 /// stays queued. One statement; returns the ids, for `end`.
@@ -818,6 +824,9 @@ pub struct BackupFacts {
     pub done_at: Option<SystemTime>,
     /// When maintain first saw a backup target with no backup yet (`Coordination::backup_target_seen`).
     pub target_at: Option<SystemTime>,
+    /// When the `backup run` that has no end yet moved last, Unix ms: its start, then each `backup_moved`. The row of a
+    /// dead process stays, with the time of its last step.
+    pub moved_ms: Option<i64>,
     /// The partitions and PostgreSQL files that a failed verify marked bad, until the next backup.
     pub bad_chains: u64,
     /// The partitions of the record that a verify found damaged on the data disk of this host.
@@ -853,7 +862,9 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
                     (SELECT count(*) FROM backup_proof WHERE chain_bad), \
                     (SELECT checkpoint -> 'cycle' FROM job WHERE name = $1 \
                        AND jsonb_typeof(checkpoint -> 'cycle') = 'object' ORDER BY id DESC LIMIT 1), \
-                    (SELECT count(*) FROM backup_proof WHERE record_bad) \
+                    (SELECT count(*) FROM backup_proof WHERE record_bad), \
+                    max(coalesce((checkpoint ->> 'moved_ms')::bigint, floor(extract(epoch FROM started) * 1000)::bigint)) \
+                      FILTER (WHERE state = 'running' AND args ->> 'by' = $2) \
              FROM job WHERE name = $1",
             &[&BACKUP, &BACKUP_RUN, &now],
         )
@@ -864,6 +875,7 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
     Ok(BackupFacts {
         done_at: get(&row, 0, at)?,
         target_at: get(&row, 1, at)?,
+        moved_ms: get(&row, 5, at)?,
         bad_chains: count(2)?,
         record_bad: count(4)?,
         cycle: json(&row, 3, at)?.and_then(|v| serde_json::from_value(v).ok()),

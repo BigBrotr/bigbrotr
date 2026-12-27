@@ -471,6 +471,79 @@ pub enum Point {
     Removed,
 }
 
+/// How often at most a run writes that it moved (start value).
+const MARK_EVERY: Duration = Duration::from_mins(1);
+
+/// A run after its first write: its lock, what it says, and the last sign of life that it wrote. `BackupLate` leaves out
+/// a run that moves (docs/spec/flow.md#jobs-wait), and one statement can copy a month for hours, so the bytes that it
+/// reads are a sign too, and the time that it takes is none.
+struct Going<'a, 'h> {
+    lock: &'a Lock,
+    begin: Begin<'a>,
+    hooks: &'a mut Hooks<'h, Point>,
+    /// The last `job::backup_moved`.
+    marked: Option<Instant>,
+    /// `read_by_backup` at the last `look`.
+    read: u64,
+    /// `Plan::AfterLive` was said.
+    waited: bool,
+}
+
+impl Going<'_, '_> {
+    fn is_due(&self) -> bool {
+        self.marked.is_none_or(|at| at.elapsed() >= MARK_EVERY)
+    }
+
+    /// The run ended a step.
+    async fn moved(&mut self) {
+        let (true, Some(job)) = (self.is_due(), self.lock.job) else {
+            return;
+        };
+        self.marked = Some(Instant::now());
+        if let Err(e) = job::backup_moved(self.lock.pg(), job, SystemTime::now()).await {
+            tracing::warn!(error = %e, "the backup did not write that it goes on: BackupLate can fire while it does");
+        }
+    }
+
+    /// Whether the statement that runs read more since the last look.
+    async fn look(&mut self, store: &Store) {
+        if !self.is_due() {
+            return;
+        }
+        // A read that fails says nothing: the next one is 2 s later.
+        let read = read_by_backup(store).await.unwrap_or(self.read);
+        if read > self.read {
+            self.moved().await;
+        }
+        self.read = read;
+    }
+
+    /// Before a copy, which reads a whole partition from the disk that live writes to.
+    async fn after_live(&mut self, store: &Store) {
+        if !governor::gives_way(store).await {
+            return;
+        }
+        if !std::mem::replace(&mut self.waited, true) {
+            (self.begin)(&Plan::AfterLive);
+        }
+        governor::after_live(store).await;
+    }
+}
+
+/// The bytes that the statements of the backup which runs on the record of `store` read from its disk until now.
+/// `system.backups` counts them at the end alone (measured on 26.8.73).
+pub async fn read_by_backup(store: &Store) -> Result<u64, Error> {
+    let ch = store.clickhouse();
+    ch.query(
+        "SELECT sum(ProfileEvents['ReadBufferFromFileDescriptorReadBytes']) FROM system.processes \
+         WHERE user = currentUser() AND startsWith(query_id, ?)",
+    )
+    .bind(Ids::of(ch).await?.each("backup"))
+    .fetch_one()
+    .await
+    .map_err(ch_error("read how far the backup is"))
+}
+
 async fn act(
     store: &Store,
     target: &Target,
@@ -500,10 +573,26 @@ async fn act(
         let own = Own::read(lock.pg()).await?;
         own.claim(target, run.take_over).await?;
         if taken(target, &dates.id).await? {
-            dates = later(store, target, (&run, started), &lock, begin, &mut hooks).await?;
+            dates = later(
+                store,
+                target,
+                (&run, started),
+                &lock,
+                &mut *begin,
+                &mut hooks,
+            )
+            .await?;
         }
         begun = true;
-        backup(store, target, &run, &dates, (&lock, &own), &mut hooks).await
+        let mut going = Going {
+            lock: &lock,
+            begin,
+            hooks: &mut hooks,
+            marked: None,
+            read: 0,
+            waited: false,
+        };
+        backup(store, target, &run, &dates, &own, &mut going).await
     }
     .await;
     let id = dates.id;
@@ -1000,9 +1089,10 @@ async fn backup(
         cutoff,
         cutoff_later,
     }: &Dates,
-    (lock, own): (&Lock, &Own),
-    hooks: &mut Hooks<'_, Point>,
+    own: &Own,
+    going: &mut Going<'_, '_>,
 ) -> Result<(RunDoc, Vec<Manifest>), Error> {
+    let lock = going.lock;
     let ch = store.clickhouse();
     target.write_collection(ch).await?;
     drain(store, target).await?;
@@ -1011,7 +1101,7 @@ async fn backup(
         .fetch_one()
         .await
         .map_err(ch_error("read the name of the database"))?;
-    let expiry_before = expire(target, own, cutoff, lock, hooks).await?;
+    let expiry_before = expire(target, own, cutoff, lock, going.hooks).await?;
     let found = Backups::read(target).await?;
     found.warn();
     if taken(target, id).await? {
@@ -1027,6 +1117,7 @@ async fn backup(
 
     let (postgres, files, (pg_schema, pg_files), cut) =
         copy_postgres(lock.pg(), target, id).await?;
+    going.moved().await;
     // The pieces of the backups before this one, by one listing: a partition whose piece lost a file is copied whole.
     let there = Pieces::read(target).await?;
     let Copied {
@@ -1044,7 +1135,7 @@ async fn backup(
             there: &there,
             proofs: &proofs,
         },
-        hooks,
+        going,
     )
     .await?;
 
@@ -1110,7 +1201,8 @@ async fn backup(
         .map(|e| (e.table.as_str(), e.partition.as_str()))
         .unzip();
     backup_proof::end_marks(lock.pg(), (&names, &partitions)).await?;
-    let expiry_after = expire(target, own, cutoff, lock, hooks).await?;
+    going.moved().await;
+    let expiry_after = expire(target, own, cutoff, lock, going.hooks).await?;
     let mut existing = found.all;
     existing.push(manifest.clone());
     let proven = verify::passed(lock.pg()).await?;
@@ -1378,7 +1470,7 @@ async fn copy_clickhouse(
         there,
         proofs,
     }: Last<'_>,
-    hooks: &mut Hooks<'_, Point>,
+    going: &mut Going<'_, '_>,
 ) -> Result<Copied, Error> {
     let ch = store.clickhouse();
     // By partition, whether it is the record that is bad there: a new base would be a copy of the same damage, each day.
@@ -1413,7 +1505,7 @@ async fn copy_clickhouse(
     for table in tables_in_order(ch).await? {
         if table == OF_REMOVALS[0] {
             lowest = lowest_blocks(ch).await?;
-            hooks.reached(|&at| at == Point::Checked).await;
+            going.hooks.reached(|&at| at == Point::Checked).await;
         }
         let parts: Vec<Partition> = ch
             .query(
@@ -1425,7 +1517,8 @@ async fn copy_clickhouse(
             .fetch_all()
             .await
             .map_err(ch_error(format!("read the parts of {table}")))?;
-        hooks
+        going
+            .hooks
             .reached(|at| matches!(at, Point::Listed(t) if *t == table))
             .await;
         if parts.is_empty() {
@@ -1483,9 +1576,8 @@ async fn copy_clickhouse(
                 },
                 Choice::Base => (None, Vec::new()),
             };
-            // A copy reads a whole partition from the disk that live writes to.
-            governor::after_live(store).await;
-            let copied = match copy_piece(store, to, ids, of, &piece, base.as_deref(), hooks).await
+            going.after_live(store).await;
+            let copied = match copy_piece(store, to, ids, of, &piece, base.as_deref(), going).await
             {
                 // The named base is gone at the target: a piece that cannot chain starts a new base.
                 Err(Error::ClickHouse { source, .. })
@@ -1499,7 +1591,7 @@ async fn copy_clickhouse(
             let (copied, chain) = match copied {
                 Some(copied) => (copied, chain),
                 None => {
-                    let base = copy_piece(store, to, ids, of, &piece, None, hooks).await?;
+                    let base = copy_piece(store, to, ids, of, &piece, None, going).await?;
                     (base, Vec::new())
                 }
             };
@@ -1508,6 +1600,7 @@ async fn copy_clickhouse(
             } else {
                 done.increments.push(p.partition_id.clone());
             }
+            going.moved().await;
             written += copied.written;
             files.insert(piece.clone(), copied.files);
             entries.push(TableEntry {
@@ -1586,7 +1679,7 @@ async fn copy_piece(
     p: Of<'_>,
     piece: &str,
     base: Option<&str>,
-    hooks: &mut Hooks<'_, Point>,
+    going: &mut Going<'_, '_>,
 ) -> Result<Piece, Error> {
     let mut written = 0;
     for _ in 0..COPY_TRIES {
@@ -1597,11 +1690,15 @@ async fn copy_piece(
             match tokio::time::timeout(PARTS_EVERY, &mut copy).await {
                 Ok(sizes) => break sizes?,
                 // A read that fails ends no copy: the next one, or the one after the copy, gives the same parts.
-                Err(_) => drop(parts.read(store, ids, p).await),
+                Err(_) => {
+                    drop(parts.read(store, ids, p).await);
+                    going.look(store).await;
+                }
             }
         };
         written += sizes.compressed_size;
-        hooks
+        going
+            .hooks
             .reached(|at| matches!(at, Point::Copied(t) if *t == p.table))
             .await;
         let (list, hash) = List::new(target, piece).await?;
