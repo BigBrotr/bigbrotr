@@ -107,6 +107,23 @@ pub async fn start(
     Ok(())
 }
 
+/// After a restore, which brings the row of maintain as it was and no key of the ranking (docs/spec/statistics.md#rank):
+/// no run is in force, and the word says why, by the rule of maintain, whose first tick comes later.
+pub(crate) async fn without_ranking(c: &impl GenericClient) -> Result<(), Error> {
+    c.execute(
+        "UPDATE role_status SET fields = jsonb_set(fields, '{rank}', fields->'rank' || jsonb_build_object( \
+           'in_force', NULL, 'due_ms', NULL, 'state', CASE \
+             WHEN jsonb_typeof(fields->'rank'->'over') = 'object' THEN 'over_memory_bound' \
+             WHEN (fields->'rank'->'last'->>'converged')::boolean THEN 'computed_anew' \
+             ELSE 'no_converged_run' END)) \
+         WHERE role = 'maintain' AND jsonb_typeof(fields->'rank') = 'object'",
+        &[],
+    )
+    .await
+    .map_err(pg_error("write the ranking of a restore into the row of maintain"))?;
+    Ok(())
+}
+
 /// The time in which starts after a run with no clean stop count (docs/spec/flow.md#alerts, `RoleDown`).
 pub const RESTARTS_MS: i64 = 600_000;
 
