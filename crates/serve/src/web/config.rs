@@ -165,7 +165,7 @@ impl<'a> ConfigPage<'a> {
         match self.doc.loaded.history_from.as_str() {
             "all" => "every event that a relay gives",
             "none" => "no relay is asked for its past",
-            _ => "events from this day on, by created_at",
+            _ => "events dated from this day on",
         }
     }
 

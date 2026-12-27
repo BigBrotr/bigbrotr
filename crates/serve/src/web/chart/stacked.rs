@@ -22,7 +22,7 @@ pub(super) const PARTS: [(&str, Form); 6] = [
 
 /// Columns from 0, each made of its parts, which are all of the whole. More parts than a chart has colours are one last
 /// part, "others". A period in which a part has no value has no whole, so it is a gap; a period with low coverage is
-/// one hatch as high as its whole.
+/// one hatch as high as its whole, and one that still runs has an outline and "so far".
 pub fn stacked(frame: &Frame<'_>, plot: &Plot<'_>, parts: &[Series<'_>]) -> Chart {
     let (parts, n) = named(parts);
     if n == 0 {
@@ -120,13 +120,25 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
         let shares: Vec<(f64, f64)> = parts.iter().map(|part| (of_part(part), 1.0)).collect();
         let mut floor = scale.floor();
         places.clear();
+        // a period that still runs is an outline, with its parts in a thinner column
+        let wide = if let Value::Part(..) = whole {
+            drawing.marks.push(Mark::Rect {
+                x: slot(k, n, BAR),
+                y: Px(floor - scale.height_of(sum)),
+                height: Px(scale.height_of(sum)),
+                class: "bar-part",
+            });
+            BAR / 2.0
+        } else {
+            BAR
+        };
         let heights = portions(&shares, scale.height_of(sum));
         for ((class, _), height) in PARTS.into_iter().zip(heights) {
             floor -= height;
             places.push(floor + height / 2.0);
             if height > 0.0 {
                 drawing.marks.push(Mark::Rect {
-                    x: slot(k, n, BAR),
+                    x: slot(k, n, wide),
                     y: Px(floor),
                     height: Px(height),
                     class,

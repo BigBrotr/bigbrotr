@@ -151,6 +151,7 @@ async fn author_volume(caller: Caller, mut p: Params) -> Answer<AuthorVolumeDoc>
 async fn cited(caller: Caller, mut p: Params) -> Answer<CitedDoc> {
     let ask = CitedAsk {
         reference: p.one("reference", params::word).unwrap_or_default(),
+        only: p.one("only", params::word),
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page();
