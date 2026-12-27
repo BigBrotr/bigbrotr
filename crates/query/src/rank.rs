@@ -420,7 +420,7 @@ impl Query {
             let first = async {
                 Ok(match self.last_day(&["kind_day"], rest).await? {
                     Ok(_) => None,
-                    Err(_) => Some(self.first_count(rest).await?),
+                    Err(_) => Some(Box::new(self.first_count(rest).await?)),
                 })
             };
             let first = rest.within(first).await;

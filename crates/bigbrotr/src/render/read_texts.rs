@@ -397,7 +397,7 @@ pub(crate) fn references() -> Vec<Reference> {
     let no_rank = ReadError::RankUnavailable {
         last: None,
         over: None,
-        first: Some(count.clone()),
+        first: Some(Box::new(count.clone())),
     };
     let no_rank = no_rank.problem().detail;
     let index: StatsIndexDoc = golden("stats");

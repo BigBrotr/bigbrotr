@@ -95,7 +95,7 @@ pub async fn summary(
         };
         let log = Log::read(r, day).await?;
 
-        let range = ask.range.from_its_start(Period::Month, day);
+        let range = ask.range.with_its_start(Period::Month, day);
         let (from, to) = range.days(day);
         let is_whole = !ask.range.since.is_named() && ask.range.until.is_none();
         let after = after.map(|[name, start]| (name, start));

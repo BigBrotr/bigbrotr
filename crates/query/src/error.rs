@@ -194,7 +194,7 @@ pub enum ReadError {
         last: Option<RankRun>,
         over: Option<RankOver>,
         /// With no counted day: when the first one is counted.
-        first: Option<FirstCount>,
+        first: Option<Box<FirstCount>>,
     },
     /// `404 not-found`: the registry holds no relay of this URL.
     NoRelay { url: RelayUrl },
@@ -406,7 +406,7 @@ impl ReadError {
                 Vec::new(),
             ),
             ReadError::RankUnavailable { last, over, first } => {
-                rank_unavailable(last.clone(), over.clone(), first.as_ref())
+                rank_unavailable(last.clone(), over.clone(), first.as_deref())
             }
             ReadError::NotFound { what } => ProblemDoc::not_found(
                 *what,

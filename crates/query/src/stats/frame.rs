@@ -274,7 +274,7 @@ impl<const N: usize> Frame<N> {
             return Err(r.no_statistics().await);
         }
         let newest = tables.newest(question, written, done);
-        let range = |cut| filter.range.from_its_start(filter.period, cut);
+        let range = |cut| filter.range.with_its_start(filter.period, cut);
 
         let mut runs = BTreeMap::new();
         let mut not_recorded = BTreeSet::new();

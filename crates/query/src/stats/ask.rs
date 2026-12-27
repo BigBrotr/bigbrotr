@@ -135,7 +135,7 @@ impl Range {
     }
 
     /// The range of an answer by `period` with its start written out, for an answer at the end of the insert day `cut`.
-    pub(super) fn from_its_start(self, period: Period, cut: u16) -> Range {
+    pub(super) fn with_its_start(self, period: Period, cut: u16) -> Range {
         if self.since != Since::Recent {
             return self;
         }
@@ -539,25 +539,25 @@ mod tests {
     fn recent_by_default() {
         let cut = first_day(202_612) + 8;
         let recent = Range::default();
-        let day = recent.from_its_start(Period::Day, cut);
+        let day = recent.with_its_start(Period::Day, cut);
         assert_eq!(day.days(cut), (first_day(202_611) + 9, cut));
         assert_eq!(day.ends(Period::Day, cut).0.as_deref(), Some("2026-11-10"));
         for period in [Period::Week, Period::Month] {
-            let of = recent.from_its_start(period, cut);
+            let of = recent.with_its_start(period, cut);
             assert_eq!(of.months(cut), (202_601, 202_612), "{period:?}");
         }
         let until = |month| Range {
             until: Some(When::Month(month)),
             ..recent
         };
-        let of = until(202_602).from_its_start(Period::Month, cut);
+        let of = until(202_602).with_its_start(Period::Month, cut);
         assert_eq!(of.months(cut), (202_503, 202_602));
-        let of = until(202_602).from_its_start(Period::Day, cut);
+        let of = until(202_602).with_its_start(Period::Day, cut);
         assert_eq!(
             of.days(cut),
             (first_day(202_603) - 30, first_day(202_603) - 1)
         );
-        let of = until(197_002).from_its_start(Period::Month, cut);
+        let of = until(197_002).with_its_start(Period::Month, cut);
         assert_eq!(of.months(cut), (FIRST_MONTH, 197_002));
         for range in [
             Range::month(202_611),
@@ -566,7 +566,7 @@ mod tests {
                 until: None,
             },
         ] {
-            assert_eq!(range.from_its_start(Period::Day, cut), range);
+            assert_eq!(range.with_its_start(Period::Day, cut), range);
         }
 
         let mut filter = Filter::new(Period::Day);

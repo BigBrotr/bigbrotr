@@ -66,7 +66,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         .0
         .extend(word.map(|word| ("since".to_owned(), word)));
     // a day of the last ones: twelve months of days are no list to read
-    let days = ask.range.from_its_start(Period::Day, frame.day);
+    let days = ask.range.with_its_start(Period::Day, frame.day);
     let (from, to) = days.days(frame.day);
     let sql = format!(
         "SELECT toUInt16(day), sum(n) AS events FROM bigbrotr.relay_day FINAL WHERE relay = {id} AND ins <= {} \
