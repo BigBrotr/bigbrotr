@@ -1,6 +1,10 @@
 //! `stats zaps`: the amounts that zap receipts state, by month, and by receiver, zapped event or stated sender when a
 //! request names one, from `zap_month` and `zap_signer_month`. A receipt is a claim of its publisher, so each answer
-//! has the share of the receipts that the largest signers signed, of the whole period.
+//! has the share of the receipts that the largest signers signed, of the whole period. A receipt that is stored without
+//! its tags names nobody and states nothing: a month that has such ones alone, for what was asked, is an item with no
+//! number.
+
+use std::collections::BTreeSet;
 
 use bigbrotr_core::doc::{
     Missing, MissingWord, NoParams, Period, Question, Reference, Unverified, ZapClass, ZapTarget,
@@ -14,7 +18,7 @@ use serde::Deserialize;
 use super::ask::{Filter, Paging, Range};
 use super::cited::unknown;
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad};
-use super::months::{broken, list};
+use super::months::{Row as PageRow, broken, list};
 use crate::cost::{answered, costed};
 use crate::denominator::month_name;
 use crate::{Budget, Query, ReadError};
@@ -128,6 +132,18 @@ struct Signed {
     of_largest: u64,
 }
 
+impl Signed {
+    /// The receipts that say whom they name and what they state.
+    fn readable(&self) -> u64 {
+        self.receipts
+            + self.invalid
+            + self.repeated
+            + self.implausible
+            + self.own
+            + self.receiver_signed
+    }
+}
+
 /// What the receipts of one month state.
 #[derive(Clone, Copy, Default, Row, Deserialize)]
 struct Stated {
@@ -188,28 +204,24 @@ pub async fn zaps(
         let months = signed(r, &frame).await?;
         let receipts = months.iter().map(|m| m.receipts).sum();
         let of_largest = months.first().map_or(0, |m| m.of_largest);
-        let unknown_receipts = months.iter().any(|m| m.unknown > 0);
+        let has_unknown = months.iter().any(|m| m.unknown > 0);
         let (items, next) = match types {
-            Some(types) => named(r, &frame, (&types, ask.target), &months).await?,
+            Some(types) => named(r, &frame, ask, &types, &months).await?,
             None => by_month(r, &frame, &months).await?,
         };
 
         let of_kind = unknown(q, Reference::Zap);
         let share = share(of_largest, receipts).filter(|_| of_kind.is_none());
-        let has_none = items.is_empty() && unknown_receipts;
         let mut missing = Missing::default();
         let items = frame.known(q, items, ("items", Reference::Zap.kinds()), &mut missing);
         let of_list = missing.0.pop().map(|(_, word)| word);
-        let word = of_kind.or(of_list);
-        let word = word.or(has_none.then_some(MissingWord::NotMeasured));
-        if let Some(word) = word {
-            let fields = ["top10_signer_share", "items"];
-            let fields = fields.into_iter().skip(usize::from(share.is_some()));
-            missing
-                .0
-                .extend(fields.map(|field| (field.to_owned(), word)));
+        let of_items = of_kind.or(of_list);
+        let of_share = of_items.or(has_unknown.then_some(MissingWord::NotMeasured));
+        let of_share = of_share.filter(|_| share.is_none());
+        for (field, word) in [("top10_signer_share", of_share), ("items", of_items)] {
+            missing.0.extend(word.map(|word| (field.to_owned(), word)));
         }
-        let items = items.filter(|_| word.is_none());
+        let items = items.filter(|_| of_items.is_none());
 
         let params = NoParams {};
         let page = frame.page(next);
@@ -284,6 +296,9 @@ async fn by_month(
     let stated: Vec<Stated> = r.rows("amounts of zap receipts", &sql, &[]).await?;
     let next = has_next.then(|| frame.next([last.month.into(), 0, 0, 0, 0, 0, 0]));
     let item = |m: Signed| {
+        if m.readable() == 0 {
+            return Zaps::not_measured(month_name(m.month), (None, None), m.unknown);
+        }
         let of = stated.iter().find(|s| s.month == m.month);
         let of = of.copied().unwrap_or_default();
         let class = |count, msat| ZapClass { count, msat };
@@ -291,15 +306,16 @@ async fn by_month(
             month: month_name(m.month),
             target_type: None,
             target: None,
-            receipts: m.receipts,
-            msat: of.msat,
+            receipts: Some(m.receipts),
+            msat: Some(of.msat),
             p50_msat: of.p50_msat,
-            invalid: m.invalid,
-            repeated: m.repeated,
-            implausible: m.implausible,
-            own: class(m.own, of.own_msat),
-            receiver_signed: class(m.receiver_signed, of.receiver_signed_msat),
+            invalid: Some(m.invalid),
+            repeated: Some(m.repeated),
+            implausible: Some(m.implausible),
+            own: Some(class(m.own, of.own_msat)),
+            receiver_signed: Some(class(m.receiver_signed, of.receiver_signed_msat)),
             unknown: m.unknown,
+            missing: Missing::default(),
         }
     };
     Ok((page.into_iter().map(item).collect(), next))
@@ -308,22 +324,26 @@ async fn by_month(
 /// The nearest-rank median of the amounts of a group.
 const MEDIAN: &str = "if(sum(length(t.amounts)) = 0, NULL, quantileExactLowArray(0.5)(t.amounts))";
 
-/// The page of the targets of `types`, of `target` alone when there is one, and the cursor of the next one.
+/// The page of the targets of `types`, of the asked one alone when there is one, and the cursor of the next one. A month
+/// with `unknown` receipts and no such target is one item: one of them can name it.
 async fn named(
     r: Reads<'_>,
     frame: &Frame<7>,
-    (types, target): (&[ZapTarget], Option<Zapped>),
+    ask: &ZapsAsk,
+    types: &[ZapTarget],
     months: &[Signed],
 ) -> Result<(Vec<Zaps>, Option<String>), ReadError> {
     let types: Vec<String> = types.iter().map(|t| format!("'{}'", t.word())).collect();
     let types = types.join(", ");
-    let of_target = target.map(|t| format!(" AND t.target = unhex('{}')", hex::encode(t.bytes())));
+    let of_target = ask
+        .target
+        .map(|t| format!(" AND t.target = unhex('{}')", hex::encode(t.bytes())));
     let of_target = of_target.unwrap_or_default();
     let (from, after) = frame.key.map(after).unwrap_or_default();
-    let left = months.iter().map(|m| m.month);
+    let left = months.iter().filter(|m| m.readable() > 0).map(|m| m.month);
     let left: Vec<u32> = left.filter(|month| u64::from(*month) >= from).collect();
     // the rows of one target lie together; those of every target of a type are many, and a page ends in its first months
-    let whole = if target.is_some() { left.len() } else { 1 };
+    let whole = if ask.target.is_some() { left.len() } else { 1 };
     let mut found: Vec<Named> = Vec::new();
     for span in left.chunks(whole.max(1)) {
         let (Some(first), Some(last)) = (span.first(), span.last()) else {
@@ -346,11 +366,25 @@ async fn named(
             break;
         }
     }
-    let has_next = found.len() > frame.limit;
-    found.truncate(frame.limit);
-    let last = found.last().filter(|_| has_next);
-    let next = last.map(|n| frame.next(n.place()));
-    let items = found.into_iter().map(|n| n.item(months));
+    let unknown = |month: u32| {
+        let of = months.iter().find(|m| m.month == month);
+        of.map_or(0, |m| m.unknown)
+    };
+    let with_target: BTreeSet<u32> = found.iter().map(|n| n.month).collect();
+    let others = months.iter().filter(|m| m.unknown > 0).map(|m| m.month);
+    let others = others.filter(|month| !with_target.contains(month));
+    let (rows, next) = frame.with_unknown(&others.collect(), found, frame.limit, Named::place);
+    let asked = ask.target.map(|t| hex::encode(t.bytes()));
+    let items = rows.into_iter().map(|row| match row {
+        PageRow::Counted(n) => {
+            let unknown = unknown(n.month);
+            n.item(unknown)
+        }
+        PageRow::Unknown(month) => {
+            let asked = (ask.target_type, asked.clone());
+            Zaps::not_measured(month_name(month), asked, unknown(month))
+        }
+    });
     Ok((items.collect(), next))
 }
 
@@ -382,8 +416,7 @@ impl Named {
         ]
     }
 
-    fn item(self, months: &[Signed]) -> Zaps {
-        let of = months.iter().find(|m| m.month == self.month);
+    fn item(self, unknown: u64) -> Zaps {
         let target_type = match self.target_type {
             1 => ZapTarget::Receiver,
             2 => ZapTarget::Event,
@@ -394,15 +427,16 @@ impl Named {
             month: month_name(self.month),
             target_type: Some(target_type),
             target: Some(self.target),
-            receipts: self.receipts,
-            msat: self.msat,
+            receipts: Some(self.receipts),
+            msat: Some(self.msat),
             p50_msat: self.p50_msat,
-            invalid: self.invalid,
-            repeated: self.repeated,
-            implausible: self.implausible,
-            own: class(self.own),
-            receiver_signed: class(self.receiver_signed),
-            unknown: of.map_or(0, |m| m.unknown),
+            invalid: Some(self.invalid),
+            repeated: Some(self.repeated),
+            implausible: Some(self.implausible),
+            own: Some(class(self.own)),
+            receiver_signed: Some(class(self.receiver_signed)),
+            unknown,
+            missing: Missing::default(),
         }
     }
 }

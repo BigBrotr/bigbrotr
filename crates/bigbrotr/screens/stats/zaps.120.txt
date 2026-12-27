@@ -1,12 +1,13 @@
-$ bigbrotr stats zaps --since 2026-10
+$ bigbrotr stats zaps --since 2026-09
 Receipt amounts (unverified):
 - a receipt is a claim of its publisher: it proves no payment
-- the 10 largest signers signed 87 % of the receipts that count
+- the 10 largest signers signed 87 % of all receipts that count in the period
 
 MONTH    RECEIPTS  SATS            MEDIAN  INVALID  REPEATED  IMPLAUSIBLE  SELF
+2026-09         —               —       —        —         —            —      —
 2026-10    51,227      14,123,858     100    3,402     1,204           18  1,207
 2026-11    49,926  14,778,495.021     100    3,402     1,204           18  1,207
 
-unknown    2026-10: 4,118 receipts stored without the tags: what they state is
-           not known
+unknown    receipts stored without their tags: whom they name and what they
+           state is not known (2026-09 812, 2026-10 4,118)
 complete   to 2026-12-09

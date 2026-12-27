@@ -2,7 +2,7 @@
 //! receipt proves a payment (docs/spec/statistics.md#zap-month).
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::ZapTarget;
@@ -208,13 +208,23 @@ fn direct(written: &[Written]) -> (Vec<String>, Vec<String>) {
     (months.collect(), signers.collect())
 }
 
-/// The items of `stats zaps` over `receipts`, counted one by one: of each month whole, or of each target of a type of
-/// `types` that `target` takes.
+/// The items of `stats zaps` over `receipts`, counted one by one: of each month whole, or of each target of the type
+/// `target_type` that `target` takes. Of a month with receipts without their tags and no such target the item has no number.
 fn items(
     receipts: &[(&Written, &'static str)],
-    types: Option<&[&str]>,
+    target_type: Option<&str>,
     target: Option<&str>,
 ) -> Value {
+    const NUMBERS: [&str; 8] = [
+        "receipts",
+        "msat",
+        "p50_msat",
+        "invalid",
+        "repeated",
+        "implausible",
+        "self",
+        "receiver_signed",
+    ];
     let unknown = |month: u32| {
         let of = receipts.iter().filter(|(w, _)| month_of(w.ev.at) == month);
         of.filter(|(_, class)| *class == "unknown").count()
@@ -222,21 +232,35 @@ fn items(
     let mut groups: BTreeMap<_, Vec<(&str, u64)>> = BTreeMap::new();
     for (w, class) in receipts {
         let month = month_of(w.ev.at);
-        let Some(types) = types else {
-            groups
-                .entry((month, 0, None))
-                .or_default()
-                .push((class, w.msat));
+        if target_type.is_none() && target.is_none() {
+            let group = groups.entry((month, 0, None));
+            group.or_default().push((class, w.msat));
             continue;
-        };
+        }
         for (kind, named) in &w.targets {
-            if types.contains(kind) && target.is_none_or(|t| t == named) {
+            if target_type.is_none_or(|t| t == *kind) && target.is_none_or(|t| t == named) {
                 let place = ["p", "e", "P"].iter().position(|k| k == kind).unwrap();
                 let group = groups.entry((month, place, Some(named.clone())));
                 group.or_default().push((class, w.msat));
             }
         }
     }
+    let month_name = |month: u32| format!("{}-{:02}", month / 100, month % 100);
+    let others: BTreeSet<u32> = receipts.iter().map(|(w, _)| month_of(w.ev.at)).collect();
+    let others = others
+        .into_iter()
+        .filter(|month| unknown(*month) > 0 && !groups.keys().any(|(of, _, _)| of == month));
+    let others = others.map(|month| {
+        let mut item = json!({
+            "month": month_name(month), "target_type": target_type, "target": target, "unknown": unknown(month)
+        });
+        for number in NUMBERS {
+            item[number] = Value::Null;
+            item["missing"][number] = json!("not_measured");
+        }
+        ((month, 0, Reverse(0), None), item)
+    });
+    let others: Vec<_> = others.collect();
     let mut items: Vec<_> = groups
         .into_iter()
         .map(|((month, place, target), of)| {
@@ -249,7 +273,7 @@ fn items(
             counted.sort_unstable();
             let msat: u64 = counted.iter().sum();
             let item = json!({
-                "month": format!("{}-{:02}", month / 100, month % 100),
+                "month": month_name(month),
                 "target_type": target.as_ref().map(|_| ["p", "e", "P"][place]),
                 "target": target,
                 "receipts": counted.len(),
@@ -261,9 +285,11 @@ fn items(
                 "self": class("self"),
                 "receiver_signed": class("receiver_signed"),
                 "unknown": unknown(month),
+                "missing": {},
             });
             ((month, place, Reverse(msat), target), item)
         })
+        .chain(others)
         .collect();
     items.sort_by(|(a, _), (b, _)| a.cmp(b));
     items.into_iter().map(|(_, item)| item).collect()
@@ -509,13 +535,13 @@ async fn zaps_document() {
     let (key, event) = (target("self", "p"), target("counts", "e"));
     let id = |hex: &str| Zapped::parse(hex).unwrap();
     let asks = [
-        (None, None, None),
-        (Some(ZapTarget::Receiver), None, Some(vec!["p"])),
-        (Some(ZapTarget::Event), None, Some(vec!["e"])),
-        (Some(ZapTarget::Sender), None, Some(vec!["P"])),
-        (None, Some(&key), Some(vec!["p", "e", "P"])),
-        (Some(ZapTarget::Sender), Some(&key), Some(vec!["P"])),
-        (None, Some(&event), Some(vec!["p", "e", "P"])),
+        (None, None),
+        (Some(ZapTarget::Receiver), None),
+        (Some(ZapTarget::Event), None),
+        (Some(ZapTarget::Sender), None),
+        (None, Some(&key)),
+        (Some(ZapTarget::Sender), Some(&key)),
+        (None, Some(&event)),
     ];
     for day in [D, D + 1, D + 2] {
         let receipts: Vec<_> = of
@@ -523,7 +549,7 @@ async fn zaps_document() {
             .filter(|(w, _)| w.ev.ins <= day)
             .copied()
             .collect();
-        for (target_type, target, types) in &asks {
+        for (target_type, target) in &asks {
             let ask = ZapsAsk {
                 range: Range::default(),
                 target_type: *target_type,
@@ -536,7 +562,8 @@ async fn zaps_document() {
             };
             let doc = stats::zaps(&q, &ask, page, ANSWER).await.unwrap();
             let doc = serde_json::to_value(doc).unwrap();
-            let want = items(&receipts, types.as_deref(), target.map(String::as_str));
+            let of_type = target_type.map(ZapTarget::word);
+            let want = items(&receipts, of_type, target.map(String::as_str));
             assert!(!want.as_array().unwrap().is_empty(), "{ask:?}");
             assert_eq!(doc["items"], want, "{ask:?}");
             assert_eq!(

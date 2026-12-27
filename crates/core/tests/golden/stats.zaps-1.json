@@ -28,7 +28,8 @@
         "count": 0,
         "msat": 0
       },
-      "unknown": 0
+      "unknown": 0,
+      "missing": {}
     },
     {
       "month": "2026-11",
@@ -48,7 +49,8 @@
         "count": 6118,
         "msat": 902330000
       },
-      "unknown": 0
+      "unknown": 0,
+      "missing": {}
     },
     {
       "month": "2026-11",
@@ -68,7 +70,8 @@
         "count": 0,
         "msat": 0
       },
-      "unknown": 0
+      "unknown": 0,
+      "missing": {}
     }
   ],
   "missing": {},

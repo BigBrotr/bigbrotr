@@ -152,8 +152,9 @@ async fn a_removed_event_is_gone() {
     assert_eq!(authors().await, 1);
     let receivers = async || {
         let doc = document(addr, "/v1/stats/zaps?target_type=p").await;
-        // null when none is left beside the receipts without their tags
-        doc["items"].as_array().map_or(0, Vec::len)
+        // the month stays for its receipts without their tags, with no target
+        let items = doc["items"].as_array().unwrap().iter();
+        items.filter(|item| item["target"].is_string()).count()
     };
     assert_eq!(receivers().await, 1);
     for gone in [

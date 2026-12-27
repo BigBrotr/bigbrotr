@@ -9,7 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{AnalyticsError, Items, NoParams, PageItem, ZapsMeaning};
 use crate::doc::page::costed;
-use crate::doc::{AnswerRange, Citation, Complete, Missing, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, Missing, MissingWord, StatsPage};
 
 format_word!(ZapsFormat, "bigbrotr.stats.zaps/1");
 
@@ -29,7 +29,7 @@ pub struct ZapsDocFields {
     /// Always false: no receipt proves a payment.
     pub verified: Unverified,
     /// Null with its word in `missing` when kind 9735 is stored at `skip` (`not_collected`) or `meta`
-    /// (`not_measured`), and `not_measured` too when it has no item and the period has `unknown` receipts.
+    /// (`not_measured`) now.
     pub items: Option<Items<Zaps>>,
     pub missing: Missing,
     #[serde(flatten)]
@@ -64,18 +64,12 @@ impl TryFrom<ZapsDocFields> for ZapsDoc {
 
     fn try_from(f: ZapsDocFields) -> Result<ZapsDoc, AnalyticsError> {
         let items = || f.items.iter().flat_map(|items| items.iter());
-        let is_of_months = items().next().is_some_and(|item| item.target.is_none());
+        let is_of_months = items().next().is_some_and(Zaps::is_of_month);
         for item in items() {
-            let has_its_median = match item.p50_msat {
-                None => item.receipts == 0 && item.msat == 0,
-                Some(median) => item.receipts > 0 && median <= item.msat,
-            };
-            let is_of_the_list =
-                item.target.is_none() == is_of_months && item.target_type.is_none() == is_of_months;
-            let rule = if !has_its_median {
-                "p50_msat is null when no receipt counts, and at most msat otherwise"
-            } else if !is_of_the_list {
-                "every item has a target and its type, or none has"
+            let rule = if item.is_of_month() != is_of_months {
+                "every item is of a target or a type, or none is"
+            } else if let Some(rule) = item.broken() {
+                rule
             } else {
                 continue;
             };
@@ -145,45 +139,133 @@ impl ZapTarget {
     }
 }
 
+/// The numbers of an item: a month that has none of them names each in `missing`.
+const NUMBERS: [&str; 8] = [
+    "receipts",
+    "msat",
+    "p50_msat",
+    "invalid",
+    "repeated",
+    "implausible",
+    "self",
+    "receiver_signed",
+];
+
 /// The receipts of one month, or those of the month that name one target. Only `receipts`, `msat` and `p50_msat` count
 /// amounts; the other classes are apart and in no sum. A receipt names a receiver, and often an event and a sender, so the
-/// items of two target types count it twice.
+/// items of two target types count it twice. A month that has receipts stored without their tags, and no other one that
+/// the answer asks for, is one item with no number, never a 0 and never left out.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Zaps {
     /// `YYYY-MM` of `created_at` of the receipt.
     pub month: String,
-    /// Null when the item is of every receipt of the month.
+    /// Null when the item is of every receipt of the month. In an item with no number: the type that was asked.
     pub target_type: Option<ZapTarget>,
-    /// Hex, lower case; null when the item is of every receipt of the month.
+    /// Hex, lower case; null when the item is of every receipt of the month. In an item with no number: the target that
+    /// was asked.
     pub target: Option<String>,
-    /// The receipts whose amount is counted.
-    pub receipts: u64,
+    /// The receipts whose amount is counted. This number and those after it are null, with `not_measured` in `missing`,
+    /// when each receipt that could be one of them is `unknown`.
+    pub receipts: Option<u64>,
     /// The sum of the amounts that the receipts state, in millisatoshi.
     #[schemars(title = "Stated amount")]
-    pub msat: u64,
+    pub msat: Option<u64>,
     /// The nearest-rank median of the same amounts; null when no receipt counts.
     pub p50_msat: Option<u64>,
     /// No valid amount, or a request that does not match the receipt.
-    pub invalid: u64,
+    pub invalid: Option<u64>,
     /// An invoice counted before.
-    pub repeated: u64,
+    pub repeated: Option<u64>,
     /// An invoice above 1,000,000 sats.
-    pub implausible: u64,
+    pub implausible: Option<u64>,
     /// The stated sender is the receiver.
     #[serde(rename = "self")]
-    pub own: ZapClass,
+    pub own: Option<ZapClass>,
     /// The receiver signed the receipt.
-    pub receiver_signed: ZapClass,
-    /// The receipts of the month, whoever they name, that are stored without their tags: what they state is not known,
-    /// and they are in no other number.
+    pub receiver_signed: Option<ZapClass>,
+    /// The receipts of the month that are stored without their tags: whom they name and what they state is not known, and
+    /// they are in no other number.
     pub unknown: u64,
+    /// Each number of an item that has none; empty in every other item.
+    pub missing: Missing,
+}
+
+impl Zaps {
+    /// The item of a month whose receipts are all `unknown` ones, for the type and the target that were asked.
+    pub fn not_measured(
+        month: String,
+        (target_type, target): (Option<ZapTarget>, Option<String>),
+        unknown: u64,
+    ) -> Zaps {
+        Zaps {
+            month,
+            target_type,
+            target,
+            receipts: None,
+            msat: None,
+            p50_msat: None,
+            invalid: None,
+            repeated: None,
+            implausible: None,
+            own: None,
+            receiver_signed: None,
+            unknown,
+            missing: Zaps::missing(),
+        }
+    }
+
+    fn missing() -> Missing {
+        let word = |number: &str| (number.to_owned(), MissingWord::NotMeasured);
+        Missing(NUMBERS.map(word).into())
+    }
+
+    /// Whether the item is of every receipt of its month.
+    fn is_of_month(&self) -> bool {
+        self.target_type.is_none() && self.target.is_none()
+    }
+
+    /// The rule that the item breaks.
+    fn broken(&self) -> Option<&'static str> {
+        let others = [
+            self.msat,
+            self.invalid,
+            self.repeated,
+            self.implausible,
+            self.own.map(|c| c.count),
+            self.receiver_signed.map(|c| c.count),
+        ];
+        let Some(receipts) = self.receipts else {
+            let has_none = self.p50_msat.is_none() && others.iter().all(Option::is_none);
+            let is_told = |number: &&str| {
+                let mut told = self.missing.0.iter();
+                told.any(|(path, word)| path == *number && *word == MissingWord::NotMeasured)
+            };
+            let names_each = self.missing.0.len() == NUMBERS.len() && NUMBERS.iter().all(is_told);
+            let rule = "a month with no number has unknown receipts, and names each number";
+            return (!has_none || !names_each || self.unknown == 0).then_some(rule);
+        };
+        let has_its_median = match self.p50_msat {
+            None => receipts == 0 && self.msat == Some(0),
+            Some(median) => receipts > 0 && Some(median) <= self.msat,
+        };
+        if others.contains(&None) || !self.missing.0.is_empty() {
+            Some("an item with receipts has each number, and misses none")
+        } else if !has_its_median {
+            Some("p50_msat is null when no receipt counts, and at most msat otherwise")
+        } else if self.target.is_none() != self.target_type.is_none() {
+            Some("an item with numbers has a target and its type, or neither")
+        } else {
+            None
+        }
+    }
 }
 
 impl PageItem for Zaps {
     type Key = (Option<ZapTarget>, Option<String>);
 
     fn key(&self) -> (&str, Option<Self::Key>) {
-        (&self.month, Some((self.target_type, self.target.clone())))
+        let of = (self.target_type, self.target.clone());
+        (&self.month, self.receipts.is_some().then_some(of))
     }
 }
 

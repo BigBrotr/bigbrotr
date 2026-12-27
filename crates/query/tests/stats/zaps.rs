@@ -275,7 +275,7 @@ async fn zaps_order_and_pages() {
     let november = json!({
         "month": "2026-11", "target_type": null, "target": null, "receipts": 4, "msat": 14999, "p50_msat": 2999,
         "invalid": 1, "repeated": 0, "implausible": 1, "self": {"count": 0, "msat": 0},
-        "receiver_signed": {"count": 0, "msat": 0}, "unknown": 1,
+        "receiver_signed": {"count": 0, "msat": 0}, "unknown": 1, "missing": {},
     });
     assert_eq!(months["items"][1], november);
 
@@ -407,10 +407,142 @@ async fn zaps_refusals() {
     assert_eq!(refused(other).0, "cursor-filter-mismatch");
 }
 
+// Property: a month with receipts that are stored without their tags is in every answer, with their number: whole, by
+// type, and of one target, on pages of any size. Where none of its other receipts is what was asked, it is one item with
+// the type and the target that were asked, and each number is null and `not_measured`, never a 0; beside a number it is in
+// the items of that number. A month with none of them that has no such target has no item. Source of truth: the receipts
+// written here, and docs/spec/api.md#res-stats.
+#[tokio::test]
+async fn zaps_name_the_unknown_month() {
+    let bare = |month| Receipt {
+        names: [None; 3],
+        ..of_class("unknown", paid(month, D, 1, 0, 0))
+    };
+    let db = with(&[
+        paid(202_607, D, 1, 0xb2, 1_000),
+        bare(202_608),
+        bare(202_608),
+        paid(202_609, D, 1, 0xb1, 2_000),
+        bare(202_610),
+        paid(202_610, D, 1, 0xb2, 3_000),
+        bare(202_610),
+        bare(202_610),
+        paid(202_611, D, 1, 0xb1, 4_000),
+        bare(202_612),
+    ])
+    .await;
+    let q = query(&db).await;
+    let [one, two] = [hex(0xb1), hex(0xb2)];
+    let not = Value::Null;
+    let of_two = format!("zaps --target {two}");
+    let of_type = format!("zaps --target-type p --target {one}");
+    let cases = [
+        (
+            "zaps",
+            json!([
+                ["2026-07", not, not, 1, 1_000, 0],
+                ["2026-08", not, not, not, not, 2],
+                ["2026-09", not, not, 1, 2_000, 0],
+                ["2026-10", not, not, 1, 3_000, 3],
+                ["2026-11", not, not, 1, 4_000, 0],
+                ["2026-12", not, not, not, not, 1]
+            ]),
+        ),
+        (
+            "zaps --target-type p",
+            json!([
+                ["2026-07", "p", two, 1, 1_000, 0],
+                ["2026-08", "p", not, not, not, 2],
+                ["2026-09", "p", one, 1, 2_000, 0],
+                ["2026-10", "p", two, 1, 3_000, 3],
+                ["2026-11", "p", one, 1, 4_000, 0],
+                ["2026-12", "p", not, not, not, 1]
+            ]),
+        ),
+        // no receipt here names an event
+        (
+            "zaps --target-type e",
+            json!([
+                ["2026-08", "e", not, not, not, 2],
+                ["2026-10", "e", not, not, not, 3],
+                ["2026-12", "e", not, not, not, 1]
+            ]),
+        ),
+        (
+            &of_type,
+            json!([
+                ["2026-08", "p", one, not, not, 2],
+                ["2026-09", "p", one, 1, 2_000, 0],
+                ["2026-10", "p", one, not, not, 3],
+                ["2026-11", "p", one, 1, 4_000, 0],
+                ["2026-12", "p", one, not, not, 1]
+            ]),
+        ),
+        (
+            &of_two,
+            json!([
+                ["2026-07", "p", two, 1, 1_000, 0],
+                ["2026-08", not, two, not, not, 2],
+                ["2026-10", "p", two, 1, 3_000, 3],
+                ["2026-12", not, two, not, not, 1]
+            ]),
+        ),
+    ];
+    let fields = [
+        "month",
+        "target_type",
+        "target",
+        "receipts",
+        "msat",
+        "unknown",
+    ];
+    let numbers = [
+        "receipts",
+        "msat",
+        "p50_msat",
+        "invalid",
+        "repeated",
+        "implausible",
+        "self",
+        "receiver_signed",
+    ];
+    for (command, want) in cases {
+        let doc = whole(&db, &q, command).await;
+        assert_eq!(items(&doc, &fields), want, "{command}");
+        assert_eq!(doc["missing"], json!({}), "{command}");
+        for item in doc["items"].as_array().unwrap() {
+            let is_told = item["missing"].as_object().unwrap();
+            if item["receipts"].is_null() {
+                assert!(numbers.iter().all(|n| item[n].is_null()), "{item}");
+                assert_eq!(is_told.len(), numbers.len(), "{item}");
+                assert!(
+                    numbers.iter().all(|n| is_told[*n] == "not_measured"),
+                    "{item}"
+                );
+            } else {
+                assert!(is_told.is_empty(), "{item}");
+            }
+        }
+        for limit in 1..=6 {
+            let mut walked = Vec::new();
+            let mut next: Option<String> = None;
+            loop {
+                let doc = ask(&db, &q, command, page(limit, next.as_deref()));
+                let doc = doc.await.unwrap();
+                walked.extend(doc["items"].as_array().unwrap().clone());
+                next = doc["next"].as_str().map(str::to_owned);
+                if next.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(json!(walked), doc["items"], "{command} by {limit}");
+        }
+    }
+}
+
 // Property: what is not known is a word and never a 0: with kind 9735 at `skip` the list and the share are
-// `not_collected`, at `meta` `not_measured`; a target with no receipt in a period that has some without their tags is
-// `not_measured`, and in a period that has none of them an empty list; the months whole say how many there are. Source of
-// truth: docs/spec/api.md#res-stats.
+// `not_collected`, at `meta` `not_measured`; a period whose receipts are all stored without their tags has no share, with
+// the word; a period with none of them and none of the target is an empty list. Source of truth: docs/spec/api.md#res-stats.
 #[tokio::test]
 async fn zaps_not_known() {
     let bare = Receipt {
@@ -419,19 +551,19 @@ async fn zaps_not_known() {
     };
     let db = with(&[bare, bare, paid(202_611, D, 1, 0xb1, 1_000)]).await;
     let q = query(&db).await;
-    let months = whole(&db, &q, "zaps").await;
-    let want = json!([["2026-10", 0, null, 2], ["2026-11", 1, 1000, 0]]);
-    let fields = ["month", "receipts", "p50_msat", "unknown"];
-    assert_eq!(items(&months, &fields), want);
     let nobody = format!("zaps --target {}", hex(0xb2));
+    let doc = whole(&db, &q, &format!("{nobody} --month 2026-10")).await;
+    let share = json!({"top10_signer_share": "not_measured"});
+    assert_eq!(
+        (&doc["items"][0]["unknown"], &doc["missing"]),
+        (&json!(2), &share)
+    );
+    assert_eq!(doc["top10_signer_share"], Value::Null);
     let doc = whole(&db, &q, &nobody).await;
     assert_eq!(
-        (&doc["items"], &doc["top10_signer_share"], &doc["missing"]),
-        (&Value::Null, &json!(1.0), &json!({"items": "not_measured"}))
+        (&doc["top10_signer_share"], &doc["missing"]),
+        (&json!(1.0), &json!({}))
     );
-    let both = json!({"top10_signer_share": "not_measured", "items": "not_measured"});
-    let doc = whole(&db, &q, &format!("{nobody} --month 2026-10")).await;
-    assert_eq!((&doc["items"], &doc["missing"]), (&Value::Null, &both));
     let doc = whole(&db, &q, &format!("{nobody} --month 2026-11")).await;
     assert_eq!((&doc["items"], &doc["missing"]), (&json!([]), &json!({})));
 
