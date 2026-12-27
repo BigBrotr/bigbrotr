@@ -24,9 +24,6 @@ const PAGES: [&str; 7] = [
     "/about",
 ];
 
-/// The page of one relay.
-const RELAY: &str = "/relays/{relay}";
-
 /// The most addresses of one sitemap (sitemaps.org).
 const MAX_ADDRESSES: usize = 50_000;
 
@@ -84,11 +81,7 @@ pub(super) async fn sitemap(visit: Visit) -> Result<Response, Problem> {
     let Some(origin) = origin.filter(|_| context.reader.in_public()) else {
         return Err(Problem::no_route("this installation has no sitemap"));
     };
-    let relays = if context.leads(RELAY) {
-        visit.query().collected_relays().await?
-    } else {
-        Vec::new()
-    };
+    let relays = visit.query().collected_relays().await?;
     let relays = relays.iter().map(|relay| link("/relays", relay, None));
     let paths = PAGES.iter().filter(|page| context.leads(page));
     let paths = paths.map(|page| (*page).to_owned());

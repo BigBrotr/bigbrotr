@@ -8,8 +8,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
-    CheckStatus, CheckType, Health, Missing, MissingWord, Network, RelayDoc, RelayState, RelaysBy,
-    RelaysDoc,
+    CheckStatus, CheckType, Health, Missing, MissingWord, Network, RelayDoc, RelayScope,
+    RelayState, RelaysBy, RelaysDoc,
 };
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::relay_state::{self, CheckReason, Failing};
@@ -157,6 +157,14 @@ async fn relay_twin_and_counts() {
         ],
     )
     .await;
+    pg(
+        &db,
+        &format!(
+            "UPDATE relay SET alias_at = to_timestamp({}) WHERE id = 4",
+            (NOW - DAY) / 1000
+        ),
+    )
+    .await;
     // a run of refusals of 2 days on 2 and of 9 days on 3
     for (relay, days) in [(2, 2), (3, 9)] {
         status(
@@ -185,6 +193,7 @@ async fn relay_twin_and_counts() {
         .unwrap();
     assert_eq!(a.twin, None);
     assert_eq!(a.aliases, ["ws://a.example", "wss://a.example/inbox"]);
+    assert_eq!((a.alias_of, a.alias_at_ms), (None, None));
     let alias = lookup::relay(&store, &url("ws://a.example"), &collect, NOW)
         .await
         .unwrap();
@@ -192,11 +201,13 @@ async fn relay_twin_and_counts() {
         (
             alias.state,
             alias.alias_of.as_deref(),
+            alias.alias_at_ms,
             alias.twin.as_deref()
         ),
         (
             RelayState::Alias,
             Some("wss://a.example"),
+            Some((NOW - DAY) / 1000 * 1000),
             Some("wss://a.example")
         )
     );
@@ -2141,7 +2152,8 @@ async fn relay_links_follow_the_relay_path() {
 // Property: `failing` counts the checks of an `up` relay from its first failed one of the last 24 h, the same in the list
 // and in the document of the relay: an answered and a failed check count, a refused, a skipped and an `unknown` one do
 // not; it is null with no failed check in 24 h, and for a relay that is not `up`. `down_since_ms` is the first failed
-// round after the last answered one, whatever the health of the rounds between, and null for an `up` relay. Source of
+// round after the last answered one, whatever the health of the rounds between, of a `down` and of a `dormant` relay, and
+// null for an `up` one. Source of
 // truth: docs/spec/census.md#failing, docs/spec/api.md#res-relays (`down_since_ms`), the rows below.
 #[tokio::test]
 async fn failed_checks_and_silence() {
@@ -2152,6 +2164,7 @@ async fn failed_checks_and_silence() {
         up(2, "none"),
         up(3, "old"),
         R::active(4, "wss://down.example", 4, "down"),
+        R::active(5, "wss://asleep.example", 5, "unknown").state("dormant"),
     ];
     registry(&db, &relays).await;
     rounds(&db, NOW - 2 * DAY, NOW, &[]).await;
@@ -2188,20 +2201,20 @@ async fn failed_checks_and_silence() {
         (4, 90 * MIN, "up", "failed"),
         (4, 60 * MIN, "up", "unknown"),
         (4, 30 * MIN, "down", "failed"),
+        (5, 9 * HOUR, "up", "answered"),
+        (5, 7 * HOUR, "down", "failed"),
+        (5, 5 * HOUR, "down", "failed"),
     ] {
         round_log(&db, relay, NOW - ago, health, outcome).await;
     }
     let store = reader(&db).await;
-    let list = lookup::relays(
-        &store,
-        &discovered(),
-        &RelayFilter::default(),
-        100,
-        None,
-        NOW,
-    )
-    .await
-    .unwrap();
+    let every = RelayFilter {
+        scope: RelayScope::Known,
+        ..RelayFilter::default()
+    };
+    let list = lookup::relays(&store, &discovered(), &every, 100, None, NOW)
+        .await
+        .unwrap();
     let some = Failing {
         failed: 2,
         checks: 4,
@@ -2212,6 +2225,7 @@ async fn failed_checks_and_silence() {
         (&relays[1], None, None),
         (&relays[2], None, None),
         (&relays[3], None, Some(NOW - 90 * MIN)),
+        (&relays[4], None, Some(NOW - 7 * HOUR)),
     ] {
         let item = list.items.iter().find(|i| i.url == r.url).unwrap();
         assert_eq!((item.failing, item.down_since_ms), (failing, down_since_ms));
