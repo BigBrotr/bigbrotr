@@ -39,6 +39,9 @@ mod relay_list;
 mod restore;
 #[path = "read/seeds.rs"]
 mod seeds;
+#[allow(dead_code, reason = "the tests of `net` use the rest of it")]
+#[path = "../../net/tests/common/socks.rs"]
+mod socks;
 #[path = "read/statistics.rs"]
 mod statistics;
 #[path = "read/upgrade.rs"]

@@ -82,7 +82,7 @@ impl Line {
     }
 
     /// An answer of the `refused` class (docs/spec/census.md#refused): a refused upgrade
-    /// (`Refusal::from_upgrade`), or a `read` that failed with `rate-limited`.
+    /// (`Refusal::from_upgrade`), or a `read` that failed with `rate-limited` or `blocked`.
     fn refused(&self) -> bool {
         match (
             self.kind.as_str(),
@@ -93,7 +93,7 @@ impl Line {
                 .http_status
                 .and_then(|s| Refusal::from_upgrade(s, self.retry_after.is_some()))
                 .is_some(),
-            ("read", "fail", "rate-limited") => true,
+            ("read", "fail", "rate-limited" | "blocked") => true,
             _ => false,
         }
     }
@@ -430,7 +430,7 @@ fn refused_sql() -> String {
         format!("waits = {waits} AND http_status IN ({})", no.join(", "))
     };
     format!(
-        "(type = 'open' AND reason = 'http' AND ifNull({} OR {}, 0) OR type = 'read' AND reason = 'rate-limited')",
+        "(type = 'open' AND reason = 'http' AND ifNull({} OR {}, 0) OR type = 'read' AND reason IN ('rate-limited', 'blocked'))",
         with(false),
         with(true)
     )
@@ -710,6 +710,7 @@ pub(super) fn refused(lines: &[Line], now_ms: i64) -> (u64, Option<i64>, Option<
         newest = Some(l);
     }
     let answer = newest.map(|l| RefusedAnswer {
+        blocked: l.reason == "blocked",
         http_status: l.http_status,
         retry_after: l.retry_after.clone(),
         server: l.server.clone(),

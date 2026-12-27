@@ -173,6 +173,8 @@ pub(super) struct Tally(Arc<Mutex<Inner>>);
 struct Inner {
     since_ms: i64,
     loaded: String,
+    /// `Collect::auth_clock_off_s`.
+    clock_off_s: Option<i64>,
     /// `since` as the file writes it.
     since: String,
     share: u64,
@@ -416,6 +418,7 @@ impl Tally {
         Tally(Arc::new(Mutex::new(Inner {
             since_ms,
             loaded,
+            clock_off_s: None,
             since: since.to_owned(),
             share,
             gap,
@@ -576,6 +579,11 @@ impl Tally {
         t.refused.retain(|_, at| at_ms - *at < DAY_MS);
     }
 
+    /// The clock of the host is off by `off_s`, which keeps collect from signing; `None`: nothing does.
+    pub(super) fn clock(&self, off_s: Option<i64>) {
+        self.inner().clock_off_s = off_s;
+    }
+
     /// The summary of the tick at `at_ms`, from the tally and the `reading` of the same instant. The counters of the
     /// reading are kept, so the next ticks take their differences.
     pub(super) fn collect(&self, at_ms: i64, reading: &Reading) -> Collect {
@@ -649,6 +657,7 @@ impl Tally {
             started_ms: None,
             config_loaded: t.loaded.clone(),
             no_other: reading.seen.no_other,
+            auth_clock_off_s: t.clock_off_s,
             relays: CollectRelays {
                 live: s.connected,
                 beyond_live_budget: s.revisit,

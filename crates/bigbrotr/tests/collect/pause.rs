@@ -450,6 +450,7 @@ async fn neg_session_open_across_the_pause() {
     let list = [format!("ws://r0.replay.test:{}", b.addr(0).port())];
     let relay = relay_of(&db, &list[0]).await;
     let probe = Probe {
+        history_filter: None,
         class: Some(Class::Nip77),
         probed_at: Some(SystemTime::now()),
         auth_required: Some(false),

@@ -2582,6 +2582,7 @@ async fn six_months(db: &bigbrotr_store::testkit::TempDb) {
                 relay,
                 session: SessionId(1),
                 method: Method::Req,
+                access: bigbrotr_core::Access::Anon,
                 raw: raw.into(),
                 recv_ms: w - 1_000,
                 permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),

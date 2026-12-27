@@ -941,6 +941,7 @@ async fn renders_from_document() {
         relay: crate::render::examples::golden("relay"),
         now,
         collect,
+        auth: false,
     };
     for style in [PIPE, TTY] {
         let out = saved(&doc, |doc| crate::render::relay::relay(doc, &style));
@@ -1005,6 +1006,7 @@ async fn an_own_host_shows_no_limit() {
             relay: crate::render::examples::golden("relay"),
             now,
             collect: None,
+            auth: false,
         };
         let text = crate::render::relay::relay(
             &doc,
@@ -1105,6 +1107,7 @@ async fn seen_days() {
                 relay,
                 session: SessionId(1),
                 method: Method::Req,
+                access: bigbrotr_core::Access::Anon,
                 raw: raw.into(),
                 recv_ms: at_ms - 1_000,
                 permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),

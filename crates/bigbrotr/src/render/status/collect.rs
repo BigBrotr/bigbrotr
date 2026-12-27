@@ -176,10 +176,9 @@ fn head(s: &mut Screen<'_>, doc: &CollectDoc) {
     let facts = if down(doc) || c.state == RoleState::Late {
         vec![tick, "the numbers below are of that tick".to_owned()]
     } else {
-        vec![
-            format!("up {}", age_between(c.since_ms, doc.as_of_ms)),
-            tick,
-        ]
+        let up = format!("up {}", age_between(c.since_ms, doc.as_of_ms));
+        let clock = c.auth_clock_off_s.map(super::unsigned);
+        [up, tick].into_iter().chain(clock).collect()
     };
     s.state("collect", state_mark(c.state), &word(&c.state), &[facts]);
 }

@@ -15,6 +15,7 @@ pub(super) async fn write_class(db: &TempDb, relay: RelayId, class: Class) {
 pub(super) async fn write_class_at(db: &TempDb, relay: RelayId, class: Class, at: u64) {
     let start = UNIX_EPOCH + Duration::from_secs(at);
     let probe = bigbrotr_store::pg::Probe {
+        history_filter: None,
         class: Some(class),
         probed_at: Some(start),
         auth_required: Some(false),
@@ -794,6 +795,20 @@ pub(super) async fn runner_alone(
     since: Option<u64>,
 ) -> (Runner, mpsc::Receiver<Report>, Vec<RelayId>) {
     let relays = super::relays(db, net).await;
+    let (runner, reports) = runner_over(db, &relays, since, Guard::default(), None).await;
+    let relays = relays.into_iter().map(|(id, _)| id).collect();
+    (runner, reports, relays)
+}
+
+/// `runner_alone` on `relays`, reached by `guard`, whose challenges `auth` answers.
+pub(super) async fn runner_over(
+    db: &TempDb,
+    relays: &[(RelayId, RelayUrl)],
+    since: Option<u64>,
+    guard: Guard,
+    auth: Option<Identity>,
+) -> (Runner, mpsc::Receiver<Report>) {
+    let has_key = auth.is_some();
     let map = admit::SharedMap::default();
     let (hub, toward, _) = Hub::new();
     let ids: Arc<dyn Ids> = Arc::new(StoreIds {
@@ -803,7 +818,7 @@ pub(super) async fn runner_alone(
         Arc::new(Loopback {
             down: BTreeSet::new(),
         }),
-        Guard::default(),
+        guard,
         Arc::clone(&ids),
         (
             (
@@ -811,6 +826,7 @@ pub(super) async fn runner_alone(
                 Arc::new(KindPolicy::all(Level::Full)),
             ),
             None,
+            auth,
         ),
         admit::fingerprints(&map),
         // No stage reads the reports, so no NIP-77 session waits for samples that nobody gives.
@@ -838,7 +854,7 @@ pub(super) async fn runner_alone(
             .collect(),
     ));
     let board = Board::default();
-    for (id, url) in &relays {
+    for (id, url) in relays {
         board.add(*id, url.clone(), 0);
     }
     let mut registry = Registry::default();
@@ -877,7 +893,7 @@ pub(super) async fn runner_alone(
             keep: Keep::default(),
             logged: no_file(),
             provenance: true,
-            kinds: None,
+            auth: has_key,
             every: Duration::from_millis(200),
             visit: Duration::MAX,
             slow: Duration::MAX,
@@ -885,11 +901,7 @@ pub(super) async fn runner_alone(
             wanted: WantedRows::of(u64::MAX),
         },
     );
-    (
-        runner,
-        reports,
-        relays.into_iter().map(|(id, _)| id).collect(),
-    )
+    (runner, reports)
 }
 
 /// A NIP-11 document of `relay` that the census stored at `at_ms`, which states `max_limit`.

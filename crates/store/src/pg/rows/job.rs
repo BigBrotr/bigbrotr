@@ -37,6 +37,8 @@ pub(crate) const WAITS_SINCE: &str = "waits_since";
 /// The job of `restore`: its row, `done` with `args.id` = the backup, is the mark that `migrate` reads
 /// (docs/spec/deploy.md#upgrade).
 pub const RESTORE: &str = "restore";
+/// The job row whose checkpoint is `Headlines`.
+pub const HEADLINE: &str = "headline";
 /// What a restore found when it counted the events: one `done` row with `args.events` = the events of the record less
 /// those counted before (`seen::counted`), which has the rows of earlier restores; no row when they are equal. And one
 /// row for each `prune --import` whose import had counted another number than the events that went (`uncount`).
@@ -907,6 +909,15 @@ pub async fn lacks_refetched(
     get(&row, 0, at)
 }
 
+/// The newest insert day whose job began, and the headlines that had their turn on it, by name: their tables were done,
+/// and each period with a value has its row in `headline_log` (docs/spec/statistics.md#headline-log).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Headlines {
+    /// 0: no job of a day began.
+    pub day: i32,
+    pub written: BTreeSet<String>,
+}
+
 async fn raises(c: &impl GenericClient, kinds: &[u16], imports: &[u16]) -> Result<Raises, Error> {
     let at = "read the ends of the raises and of the imports";
     let names: Vec<String> = kinds
@@ -1277,6 +1288,19 @@ impl Coordination {
             Some((month.parse().ok()?, day.as_u64()?.try_into().ok()?))
         };
         Ok(runs.into_iter().flatten().filter_map(run).collect())
+    }
+
+    /// The headlines of the newest insert day that had their turn.
+    pub async fn headlines(&self) -> Result<Headlines, Error> {
+        let mark = self
+            .run(Again::Always, |c| async move {
+                let mark = position(&c, HEADLINE).await;
+                (c, mark)
+            })
+            .await?;
+        Ok(mark
+            .and_then(|mark| serde_json::from_value(mark).ok())
+            .unwrap_or_default())
     }
 
     /// What the job rows say of the kinds `kinds` and of the import runs `imports`.

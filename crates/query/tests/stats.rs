@@ -103,6 +103,16 @@ async fn close(db: &TempDb, tables: &[&str], day: u16) {
     }
 }
 
+/// The headlines of the day `D` that had their turn, as the job marks them.
+async fn turns(db: &TempDb, names: &[Headline]) {
+    let names = names.iter().map(|name| name.as_str());
+    let mark = json!({ "day": D, "written": names.collect::<Vec<_>>() });
+    let sql =
+        "INSERT INTO job (name, state, checkpoint) VALUES ('headline', 'done', $1::text::jsonb)";
+    let written = db.postgres().execute(sql, &[&mark.to_string()]).await;
+    assert_eq!(written.unwrap(), 1);
+}
+
 /// Four insert days of a small installation, all closed.
 async fn world() -> TempDb {
     let db = database().await;

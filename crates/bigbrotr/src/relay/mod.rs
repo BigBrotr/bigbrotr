@@ -227,6 +227,8 @@ pub(crate) struct RelayShown {
     /// The state of collect: `live` and `now` are of its last tick. Null for a relay that is not collected, and while no
     /// collect has given a tick.
     pub(crate) collect: Option<CollectNow>,
+    /// `[collect] auth` of the file: collect answers a relay that asks for a login with the identity key.
+    pub(crate) auth: bool,
 }
 
 /// What `relay show` read: the relay document, or a page of its sessions, of its checks or of its NIP-11 versions.
@@ -253,6 +255,7 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         let (config, derived) = crate::file_to_read(global);
         let of_file = OfFile {
             cold_per_relay: derived.collect.cold_per_relay,
+            auth: config.auth,
             own_hosts: config.own_hosts.clone(),
             postgres_url: match crate::postgres_url() {
                 Ok(url) => url,
@@ -307,6 +310,7 @@ impl Shown {
 /// What the relay document takes from the file of `-c`, and the address of its status row.
 pub(crate) struct OfFile {
     cold_per_relay: u64,
+    auth: bool,
     own_hosts: OwnHosts,
     postgres_url: String,
 }
@@ -338,6 +342,7 @@ pub(crate) async fn shown(
             relay,
             now,
             collect,
+            auth: file.auth,
         })));
     }
     let shown = if args.sessions {

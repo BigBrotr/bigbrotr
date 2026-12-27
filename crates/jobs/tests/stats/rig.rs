@@ -31,14 +31,14 @@ pub(crate) const TABLES: [&str; 32] = [
     "relay_day",
     "relay_kind_month",
     "seen_day",
-    "relay_span",
     "replication",
-    "author_kind",
-    "coverage_span",
     "coverage_month",
-    "id_checks",
     "author_day",
     "active_authors",
+    "relay_span",
+    "author_kind",
+    "coverage_span",
+    "id_checks",
     "current",
     "deletion",
     "list_span",
@@ -318,9 +318,9 @@ impl Rig {
     pub(crate) async fn run_k(&self, day: i32, limits: impl Into<Limits>) -> Report {
         let limits = limits.into();
         let mut all = Report::default();
-        let logs = async || -> (i32, bool) {
+        let logs = async || -> (i32, String) {
             let sql = "SELECT coalesce((SELECT 1000 * done_ins + epoch FROM derived WHERE tbl = 'deletion_log'), 0), \
-                       coalesce((SELECT (checkpoint->>'open')::bool FROM job WHERE name = 'headline'), false)";
+                       coalesce((SELECT checkpoint::text FROM job WHERE name = 'headline'), '')";
             let row = self.db.postgres().query_one(sql, &[]).await.unwrap();
             (row.get(0), row.get(1))
         };

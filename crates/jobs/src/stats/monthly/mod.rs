@@ -27,8 +27,8 @@ use crate::stats::day::step::{OF_DATE, STEPS};
 use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
-    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Params, Session, Slice, Sliced, count, removed, sliced,
-    slices,
+    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Params, Session, Slice, Sliced, copied, count, pieces,
+    removed, sliced, slices,
 };
 use crate::stats::sql;
 use marks::Marks;
@@ -505,8 +505,8 @@ async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pas
         days: (0, d),
     };
     let of_month = seconds(month)?;
-    let whole = Slice::new(*of_month.start(), *of_month.end());
-    sliced(job, session, copy, whole).await?;
+    let pieces = pieces(job, "events", (0, d), of_month.clone(), k).await?;
+    copied(job, session, copy, &pieces).await?;
     let k = (k / ROWS_OF_AN_EVENT).max(1);
     let counts = count(job, SLICED_BY, (0, d), of_month, k).await?;
     let pass = Pass {
