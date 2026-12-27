@@ -299,7 +299,9 @@ async fn directory_missing_columns() {
     let with = list(&with);
     let columns = labels(&with);
     assert!(columns.contains(&"reachable, 30 d") && !columns.contains(&"events seen, 30 d"));
-    for field in ["access", "writes", "keeps", "declared by"] {
+    // the checks read these relays; nothing wrote to them, no audit compared them and no day of the relay lists is closed
+    assert!(columns.contains(&"access"));
+    for field in ["writes", "keeps", "declared by, authors"] {
         assert!(!columns.contains(&field), "{field}");
     }
     crate::world::ch(&db, "TRUNCATE TABLE relay_reach").await;
