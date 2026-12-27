@@ -8,6 +8,8 @@
 
 <p class="lede">Nostr has no centre, so nobody sees all of it. BigBrotr finds the relays, keeps the public events that they serve, and records which relay had each event, and when. Then you ask it.</p>
 
+<p class="small">For people who run relays, build clients, or study Nostr.</p>
+
 <p class="go"><a class="btn primary" href="#try">Run your own</a><a class="btn" href="docs/dev/index.html">Read the guide</a></p>
 
 <p class="small">Free and open source. No account, and no telemetry. The first release, 0.1.0, is in preparation.</p>
@@ -22,8 +24,6 @@
 
 ## What you can ask { #what }
 
-One record of the network answers questions that no single relay can.
-
 <div class="cells"><div>
 
 ### Where is this note?
@@ -34,19 +34,19 @@ Which relays had it, which one first, which ones did not have it, and for which 
 
 ### Can I rely on this relay?
 
-Whether it is up, how fast it answers, what it accepts, and how much of its past it still serves.
+Whether it is up, how fast it answers, what it accepts, and how much of the time your machine could reach it.
 
 </div><div>
 
 ### How far does a note travel?
 
-On how many relays the events of a month are, and how long they took to get there.
+On how many relays the events of a month are, and how long after the first relay the last one gave them.
 
 </div><div>
 
 ### Was it really deleted?
 
-What each relay did after the author asked for an event to go away.
+What the relays that got the author's deletion request did with the event.
 
 </div><div>
 
@@ -68,7 +68,7 @@ A ranking of authors that starts from the keys that you choose, not from ours.
 
 ## How it works { #how }
 
-One program and two databases, on one machine, in one folder.
+One program and two databases, on one machine, with all data in one folder.
 
 <div class="cells steps3"><div>
 
@@ -80,7 +80,7 @@ It starts from a list of relays, follows the addresses that people publish, and 
 
 ### Keep
 
-It listens to what is new and reads the past, month by month. It checks every signature, and notes each relay that had the event.
+It listens to what is new, and reads the past from the newest day backwards. It checks the signatures, and notes each relay that had the event.
 
 </div><div>
 
@@ -120,14 +120,15 @@ apart, for each relay and each month, so you know what a number proves.
 
 <div class="two"><div>
 
-This small installation reads 20 relays and their last 7 days, on Linux with Docker. When you like it, two lines in one
-file open it to the whole network and all of its history, and nothing starts again.
+**Until the first release,** one step comes before these: [build the image from the source](docs/dev/source.html), once.
+
+This small installation reads 20 relays and their last 7 days, on Linux with Docker. It needs 3 GB of memory and about 13 to
+18 GB of disk for the 7 days (estimates). When you like it, two lines in one file open it to the whole network and all of
+its history, and nothing starts again.
 
 - [What it needs and what it costs](docs/dev/requirements.html)
 - [The installation, step by step](docs/dev/install.html)
 - [How to remove it](docs/dev/try.html#leave), with two commands
-
-**Until the first release,** one step comes before these: [build the image from the source](docs/dev/source.html), once.
 
 </div><div>
 
@@ -170,21 +171,23 @@ What we find in the network, with the numbers and the way to check them. [All po
 
 <div class="cells"><div>
 
-### [Source](https://github.com/BigBrotr/bigbrotr)
+### Source
 
-One Rust program, under the MIT or the Apache 2.0 license. The code, the specification and the plan are public.
-
-</div><div>
-
-### [You run a relay?](operators/index.html)
-
-What BigBrotr asks of your relay, how to know it in your log, and how to slow it down or block it.
+One Rust program, under the MIT or the Apache 2.0 license. The code, the specification and the plan are
+[public](https://github.com/BigBrotr/bigbrotr).
 
 </div><div>
 
-### [A question or an error](https://github.com/BigBrotr/bigbrotr/issues)
+### You run a relay?
 
-Open an issue. On Nostr the project is `hello@bigbrotr.com`.
+What BigBrotr asks of your relay, how to know it in your log, and how to slow it down or block it:
+[for relay operators](operators/index.html).
+
+</div><div>
+
+### A question or an error?
+
+[Open an issue](https://github.com/BigBrotr/bigbrotr/issues). On Nostr the project is `hello@bigbrotr.com`.
 
 </div></div>
 

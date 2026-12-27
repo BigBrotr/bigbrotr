@@ -3,13 +3,13 @@
 .docs .dbody h1 a.header, .docs .dbody h2 a.header, .docs .dbody h3 a.header, .docs .dbody h4 a.header { color: inherit; text-decoration: none; }
 .docs .dbody > pre:not(.code) { background: var(--well); color: var(--ink); padding: var(--s-3) var(--s-4); border-radius: var(--radius); overflow-x: auto; }
 .docs .dbody .to-right { text-align: right; }
-.docs .dbody .to-center { text-align: center; }
 
 /* ---------- one column: a text, a code block, a table and the line over a head end at the same edge ---------- */
 .docs { --measure: 100%; }
 .docs .dbody { font-size: 17px; line-height: 28px; }
 .docs .dbody pre { font-size: 14px; line-height: 22px; }
 .docs .dbody :not(pre) > code { white-space: normal; overflow-wrap: anywhere; }
+.docs .dbody :is(th, td) code { overflow-wrap: break-word; }   /* a column is as wide as its longest name */
 .docs .dbody > table, .docs .dbody > .table-wrapper { display: block; max-width: 100%; overflow-x: auto; }
 .docs .dsite { grid-template-columns: 224px minmax(0, 800px); grid-template-areas: "nav body"; grid-template-rows: auto; column-gap: 64px; }
 @media (max-width: 860px) {
@@ -26,16 +26,15 @@
 .docs .front .dbody { padding-top: 0; }
 .docs .front .dbody img { max-width: 100%; height: auto; }
 .docs .front .when { color: var(--muted); font-size: var(--text-md); margin-top: var(--s-2); }
-.docs .front .dbody blockquote { margin-left: 0; margin-right: 0; padding: var(--s-3) var(--s-4); max-width: var(--measure); background: var(--well); border-radius: var(--radius); }
-.docs .front .dbody blockquote > p { margin: 0; }
+.docs .dbody blockquote { margin-left: 0; margin-right: 0; padding: var(--s-3) var(--s-4); background: var(--well); border-radius: var(--radius); }
+.docs .dbody blockquote > p { margin: 0; }
 .docs .front table { border-collapse: collapse; }
 .docs .front .dbody > .table-wrapper :is(th, td):not([class]) { text-align: left; }
 .docs .front .dbody > .table-wrapper :is(th, td) { vertical-align: top; padding: var(--cell) var(--s-4) var(--cell) 0; border-bottom: var(--hair) solid var(--line); font-size: var(--text-md); line-height: var(--lh-md); }
-.docs .front .dbody hr { display: none; }   /* a head of a part has its line */
 
 /* a list of posts */
-.docs .posts { list-style: none; padding: 0; max-width: none; }
-.docs .dbody ol.posts { padding-left: 0; max-width: none; }
+.docs .posts { list-style: none; }
+.docs .dbody ol.posts { padding-left: 0; }
 .docs .posts > li { display: grid; grid-template-columns: 7em minmax(0, 1fr); gap: 0 var(--s-4); padding: var(--s-4) 0; border-top: var(--hair) solid var(--line); }
 .docs .posts > li + li { margin-top: 0; }
 .docs .posts time { grid-row: span 2; font: 400 var(--text-md)/var(--lh-lg) var(--font-mono); color: var(--muted); }
@@ -53,7 +52,8 @@
 .docs .land.hero h1 { font-size: var(--text-display); line-height: var(--lh-display); margin-top: var(--s-2); }
 .docs .land.hero > div > * + * { margin-top: var(--s-4); }
 .docs .land .lede { font-size: 18px; line-height: 28px; }
-.docs .land .go { display: flex; flex-wrap: wrap; gap: var(--s-3); margin-top: var(--s-5); }
+.docs .land .go { display: flex; flex-wrap: wrap; gap: var(--s-3); }
+.docs .land.hero > div > .go { margin-top: var(--s-5); }
 .docs .land .btn { height: auto; padding: var(--s-2) var(--s-4); font-size: var(--text-lg); line-height: var(--lh-lg); }
 .docs .land .small { font-size: var(--text-md); line-height: var(--lh-md); color: var(--muted); }
 .docs .front .dbody > .land + .land { margin-top: 0; padding-top: var(--s-7); padding-bottom: var(--s-7); border-top: var(--hair) solid var(--line); }
@@ -64,7 +64,7 @@
 .docs .land .cells p { font-size: var(--text-lg); line-height: var(--lh-read); color: var(--ink-2); margin-top: var(--s-1); }
 .docs .land .cells code { font-size: var(--text-sm); }
 .docs .land pre { overflow-x: auto; }
-.docs .land pre:not(.term) { background: var(--term-bg); color: var(--term-ink); padding: var(--s-4) var(--s-5); border-radius: var(--radius); font-size: var(--text-md); line-height: var(--lh-lg); }
+.docs .land pre { background: var(--term-bg); color: var(--term-ink); padding: var(--s-4) var(--s-5); border-radius: var(--radius); font-size: var(--text-md); line-height: var(--lh-lg); }
 .docs .land .cells h3 { font-size: 18px; line-height: 26px; }
 .docs .land .cells + .shot { margin-top: var(--s-6); }
 .docs .land .shot { display: block; }
@@ -91,13 +91,14 @@
 
 @media (max-width: 900px) {
   .docs .land.hero, .docs .land .two { grid-template-columns: minmax(0, 1fr); gap: var(--s-6); }
-  .docs .land .cells, }
+  .docs .land .cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 @media (max-width: 560px) {
   .docs .front { padding-top: var(--s-5); }
   .docs .land.hero h1 { font-size: 34px; line-height: 38px; }
   .docs .land h2 { font-size: 26px; line-height: 32px; }
     .docs .land .cells { grid-template-columns: minmax(0, 1fr); gap: var(--s-5); }
-  .docs .land pre:not(.term) { padding: var(--s-3); font-size: var(--text-sm); }
+  .docs .land pre { padding: var(--s-3); font-size: var(--text-sm); }
   .docs .example { padding: var(--s-3) var(--s-4) var(--s-4); }
   .docs .example tbody td:nth-child(2) { width: 26%; }
   .docs .example dl { gap: var(--s-3); }
