@@ -559,8 +559,8 @@ mod tests {
     use bigbrotr_store::dedupe::{KnownId, Recent};
 
     use super::{
-        Arc, Asked, AskedKinds, CheckedId, Claims, Ended, IdOutcome, Known, Named, Sampled,
-        Stretch, Verdict,
+        Arc, Asked, AskedKinds, BuildHasher, CheckedId, Claims, IdOutcome, Known, Named,
+        RandomState, Sampled, Stretch,
     };
     use crate::metrics::{SpotKind, SpotResult};
 
@@ -747,9 +747,14 @@ mod tests {
         };
         let walk =
             |ns: &[usize]| Named::walked(ns.iter().map(|n| (events[*n].id, events[*n].created_at)));
-        let neg = |need: &[usize], arrived: &[usize]| {
-            let list = |ns: &[usize]| Arc::new(ns.iter().map(|n| of_event[*n]).collect());
-            Named::Announced([list(need), list(arrived)])
+        let neg = |need: &[usize], asked: &[usize]| {
+            let hash = RandomState::new();
+            let asked = asked.iter().map(|n| hash.hash_one(events[*n].id));
+            Named::Announced {
+                known: Arc::new(need.iter().map(|n| of_event[*n]).collect()),
+                bodies: Arc::new(asked.collect()),
+                hash,
+            }
         };
         let all = [
             (100, 1),
@@ -822,10 +827,8 @@ mod tests {
     // Property: how the need sample goes on. With each id served, or none checkable, the session is done; 10 of 20 not
     // served give the verdict at once, 1 to 9 only when there is no other known id, else the session asks at most 5,000
     // more, none of the sample and none of a restricted kind, and is done with what came of them. A sample that the
-    // session cannot go on from says nothing on its own. The ids not served get no sighting at the end, whether the
-    // relay announced them or their body came later.
-    // Hostile: a relay that serves one id of the 20 and closes. Restricted: kind 1059 among the known ids. Race: a body
-    // that came between the sample and its answer is one of those asked after it.
+    // session cannot go on from says nothing on its own. The ids not served get no sighting at the end.
+    // Hostile: a relay that serves one id of the 20 and closes. Restricted: kind 1059 among the known ids.
     // Source of truth: the numbers of docs/spec/collect.md#nip77, "Unserved ids", by hand.
     #[test]
     fn need_sample_case_table() {
@@ -853,7 +856,7 @@ mod tests {
         ];
         for (n, [served, not, no_answer], more, want) in cases {
             let case = format!("{n} known: {served} served, {not} not, {no_answer} no answer");
-            let mut c = Claims::new(3, AskedKinds::default());
+            let mut c = claims(3, AskedKinds::default());
             c.need(held[..n].to_vec(), false);
             let (sampled, ..) = c.samples();
             let outcomes = [
@@ -891,12 +894,12 @@ mod tests {
             }
         }
 
-        // 30 known ids and 10 of kind 1059; 1 of the sample is not served; a body comes; of the 11 asked then 2 are not.
+        // 31 known ids and 10 of kind 1059; 1 of the sample is not served; of the 11 asked then 2 are not.
         let keys = fixtures::keys();
         let sealed = |at| fixtures::signed(&keys[0], at, Kind(1059), Vec::new(), String::new());
         let sealed = known(&(1..11).map(sealed).collect::<Vec<_>>());
-        let mut c = Claims::new(4, AskedKinds::default());
-        c.need([&held[..30], &sealed[..]].concat(), false);
+        let mut c = claims(4, AskedKinds::default());
+        c.need([&held[..31], &sealed[..]].concat(), false);
         let (sampled, ..) = c.samples();
         c.answered();
         let answer = |ids: &[EventId], not: usize| -> Vec<CheckedId> {
@@ -908,21 +911,16 @@ mod tests {
             ids.iter().enumerate().map(of).collect()
         };
         let sample = sampled.ids(SpotKind::Need);
-        c.hold(held[30]);
         let Asked::More(more) = c.answered_needs(&sampled, &answer(&sample, 1), true) else {
             panic!("one of 20 says too little");
         };
         assert_eq!(more.len(), 11);
-        assert!(more.contains(&held[30].id()));
         let sealed: HashSet<EventId> = sealed.iter().map(KnownId::id).collect();
         assert!(more.iter().chain(&sample).all(|id| !sealed.contains(id)));
         let asked = c.more().unwrap();
         assert_eq!(asked.ids(SpotKind::Need), more);
         assert!(c.more().is_none(), "once");
-        // The body that came is one of the two.
-        let mut last = more.clone();
-        let at = last.iter().position(|id| *id == held[30].id()).unwrap();
-        last.swap(0, at);
+        let last = more.clone();
         let done = c.answered_needs(&asked, &answer(&last, 2), true);
         let Asked::Done {
             known,
@@ -938,12 +936,9 @@ mod tests {
         want.sort_unstable();
         failed.sort_unstable();
         assert_eq!(failed, want);
-        let (verdict, ended) = c.verdict(Status::Ok).unwrap();
-        assert_eq!(verdict, Verdict::Passed);
-        assert_eq!(ended.sightings.len(), 38, "but for the two announced ones");
-        assert!(ended.sightings.iter().all(|k| !want.contains(&k.id())));
-        assert_eq!(ended.arrived, [held[30]], "its row goes");
-        assert!(ended.unserved.contains(&held[30].id()));
+        let sightings = c.sightings(Status::Ok);
+        assert_eq!(sightings.len(), 38);
+        assert!(sightings.iter().all(|k| !want.contains(&k.id())));
     }
 
     // Property: what each claim of a check but the need sample counts, from what came of its ids. It fails with one
@@ -1020,17 +1015,21 @@ mod tests {
         }
     }
 
-    // Property: the need sample is taken from the held need ids and the held arrivals, the have sample from the have
-    // ids, both without an id of a restricted kind, of one that the session did not ask or of one at `skip`, though the
-    // relay announced it, the have sample also without one of a kind with versions. The end decides once:
-    // `ok` after the actor got its samples gives every held need id its `neg` sighting; `inconsistent` and `violation`
-    // fail and give none; any other end, and `ok` with no samples asked, proves nothing and gives none. On every end
-    // the held arrivals are handed on, so their rows can go (race: a body before the end; the end decides what it
-    // gives). Source of truth: docs/spec/collect.md#nip77 ("Announced is not served", "When a body arrives"),
+    /// The claims of a session with the seed `seed`.
+    fn claims(seed: u64, kinds: AskedKinds) -> Claims {
+        Claims::new(seed, RandomState::new(), kinds)
+    }
+
+    // Property: the need sample is taken from the need ids whose body is known, the have sample from the have ids, both
+    // without an id of a restricted kind, of one that the session did not ask or of one at `skip`, though the relay
+    // announced it, the have sample also without one of a kind with versions. A session that goes on for another one can
+    // ask for them again. The end decides once: `ok` after the actor got its samples gives every such need id its `neg`
+    // sighting; any other end, and `ok` with no samples asked, gives none. An id whose body the session asked its relay
+    // for is no id held elsewhere only. Source of truth: docs/spec/collect.md#nip77 ("Announced is not served"),
     // #spot-checks (the NIP-77 rows, "What a failed check does"), #restricted (rule 1); the kinds of the events made
     // here.
     #[test]
-    fn claims_sample_and_verdict() {
+    fn claims_sample_and_sightings() {
         let keys = fixtures::keys();
         let events: Vec<Event> = (1_000_u64..)
             .zip([1_u16, 4, 1059, 78, 30078, 7, 0, 10002, 30023])
@@ -1050,25 +1049,31 @@ mod tests {
             .iter()
             .flat_map(|(kinds, kept)| Status::ALL.map(|status| (kinds, kept, status)));
         for (kinds, kept, status) in every {
-            let mut c = Claims::new(9, kinds.clone());
+            let mut c = claims(9, kinds.clone());
             for k in &held[..5] {
                 c.need(vec![*k], false);
             }
             for k in &held {
                 c.have(k.created_at(), k.id());
             }
-            assert!(c.waits());
-            c.hold(held[5]);
+            c.asks(&[held[5].id()]);
+            let _ = c.samples();
             let (s, have, named) = c.samples();
             let all: Vec<_> = held.iter().map(|k| (k.created_at(), k.id())).collect();
             assert_eq!(have, all);
-            let Named::Announced([need, arrived]) = &named else {
+            let Named::Announced {
+                known,
+                bodies,
+                hash,
+            } = &named
+            else {
                 panic!("a NIP-77 session names what it announced");
             };
-            assert_eq!(
-                (need.as_slice(), arrived.as_slice()),
-                (&held[..5], &held[5..6])
-            );
+            assert_eq!(known.as_slice(), &held[..5]);
+            assert_eq!(bodies.as_slice(), [hash.hash_one(held[5].id())]);
+            let mut asked = vec![held[4].id(), held[5].id()];
+            c.not_asked(&mut asked);
+            assert_eq!(asked, [held[4].id()]);
             c.answered();
             let have = super::have_sample(held.iter().map(super::of_map).collect(), kinds, 9);
             let have = have.iter().map(|k| k.id).collect();
@@ -1079,48 +1084,23 @@ mod tests {
                 assert_eq!(got, want, "{status:?}");
             }
             assert!(s.ids(SpotKind::Elsewhere).is_empty());
-            let (verdict, ended) = c.verdict(status).unwrap();
-            let want = match status {
-                Status::Ok => Verdict::Passed,
-                Status::Inconsistent | Status::Violation => Verdict::Failed,
-                _ => Verdict::Unproved,
-            };
-            assert_eq!(verdict, want, "{status:?}");
-            let sightings = if status == Status::Ok {
-                held[..5].to_vec()
+            let want = if status == Status::Ok {
+                &held[..5]
             } else {
-                Vec::new()
+                &[]
             };
-            assert_eq!(
-                ended,
-                Ended {
-                    sightings,
-                    arrived: vec![held[5]],
-                    unserved: HashSet::new(),
-                },
-                "{status:?}"
-            );
-            assert!(!c.waits());
-            assert_eq!(c.verdict(Status::Ok), None, "once");
+            assert_eq!(c.sightings(status), want, "{status:?}");
+            assert_eq!(c.bytes(), 0);
+            assert!(c.sightings(Status::Ok).is_empty(), "once");
         }
-        // Asked, and the runner stopped before anybody answered.
-        let mut c = Claims::new(9, AskedKinds::default());
-        c.need(vec![held[0]], false);
-        let _ = c.samples();
-        assert_eq!(c.verdict(Status::Ok).unwrap().0, Verdict::Unproved);
-        // With provenance `off`: no samples, so an `ok` end proves nothing.
-        let mut c = Claims::new(9, AskedKinds::default());
-        c.need(vec![held[0]], false);
-        c.hold(held[5]);
-        let (verdict, ended) = c.verdict(Status::Ok).unwrap();
-        assert_eq!(verdict, Verdict::Unproved);
-        assert_eq!(
-            ended,
-            Ended {
-                sightings: Vec::new(),
-                arrived: vec![held[5]],
-                unserved: HashSet::new(),
+        // Asked, and the runner stopped before anybody answered; or `provenance = "off"`, with no samples.
+        for asks in [true, false] {
+            let mut c = claims(9, AskedKinds::default());
+            c.need(vec![held[0]], false);
+            if asks {
+                let _ = c.samples();
             }
-        );
+            assert!(c.sightings(Status::Ok).is_empty());
+        }
     }
 }

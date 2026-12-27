@@ -1048,7 +1048,7 @@ mod tests {
 
     // Property: a run of the role after a pause starts with none of what the parts of the run before told of their
     // own state, on the one tally of the process: the live copies that no acknowledgement of that run covered count in
-    // no lag of the next one; the copies that waited in the stage, the plan counts and the wait of the wanted ids are
+    // no lag of the next one; the copies that waited in the stage, the plan counts and the wait of the ids without a body are
     // gone. What is since the start of the process stays: its start and its copies. Source of truth: the
     // receive times and the acknowledgement of the second run written here, each lag by hand (the acknowledgement at
     // 191 s less the receipt), rank 95 of 100; a tally that no run told anything, for the values of no state. Race: the
@@ -1082,7 +1082,7 @@ mod tests {
             BTreeSet::from(["a.example".to_owned()]),
             Months { all: 85, done: 3 },
         );
-        t.wanted_since(Some(base + 57_000));
+        t.waiting_since(Some(base + 57_000));
 
         // The pause, then the next run: 100 live copies that one acknowledgement covers.
         let next = t.next_run();

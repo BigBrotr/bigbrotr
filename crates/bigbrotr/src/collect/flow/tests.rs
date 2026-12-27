@@ -196,14 +196,10 @@ async fn guard_closes_subscriptions() {
         SAMPLE,
     );
     let mut registry = Registry::default();
-    let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
     let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
     let admission = Admission {
         read,
         listed,
-        want,
-        announcers,
-        bounds: admit::Bounds::default(),
         metrics: metrics::register(&mut registry),
         queue_max: fallback::BATCH,
         map: Arc::clone(&map),
@@ -281,7 +277,7 @@ async fn guard_closes_subscriptions() {
     let mut steer = Steer::new(
         pool.credit(),
         Pool::new(0, 1, 0).credit(),
-        watch::channel(governor::State::START.neg).0,
+        watch::channel(()).0,
         Arc::clone(&actors),
         shares.clone(),
         config::COLD_PER_RELAY,
@@ -429,16 +425,16 @@ fn cold_hold_keeps_the_governor_credit() {
     let steer = Steer::new(
         pool.credit(),
         wanted.clone(),
-        watch::channel(governor::State::START.neg).0,
+        watch::channel(()).0,
         Arc::default(),
         Shares::default(),
         config::COLD_PER_RELAY,
     );
     wanted.set(800);
-    steer.credit(false, None);
+    steer.credit(false);
     let before = pool.try_take(PoolKind::History, 300).unwrap();
 
-    steer.credit(true, None);
+    steer.credit(true);
     assert_eq!(pool.credit().get(), 0);
     assert!(pool.try_take(PoolKind::History, 1).is_none());
     assert_eq!(
@@ -448,11 +444,11 @@ fn cold_hold_keeps_the_governor_credit() {
     );
     // A tick during the hold: the governor raises its credit, the pool stays at 0.
     wanted.set(1_000);
-    steer.credit(true, None);
+    steer.credit(true);
     assert!(pool.try_take(PoolKind::History, 1).is_none());
     assert_eq!(wanted.get(), 1_000);
 
-    steer.credit(false, None);
+    steer.credit(false);
     assert_eq!(
         pool.credit().get(),
         1_000,
@@ -463,86 +459,43 @@ fn cold_hold_keeps_the_governor_credit() {
 }
 
 // Property: the history runner is woken exactly when it may start what it could not before: the credit of the pool
-// rises from 0, or `neg` goes to `may_start`; the credit is set by then. Race: a credit that comes, goes and comes
-// before the runner looks wakes it once. Restricted: `wanted` above its bound, so the credit comes and `neg` stays
-// `hold`; a first tick that is not calm, so `neg` comes and the credit stays 0. Hostile: a cold hold that ends gives
-// the credit back between two ticks. Source of truth: docs/spec/flow.md#history-start and #cold-quota (item 1), each
-// case worked by hand.
+// rises from 0; the credit is set by then. Race: a credit that comes, goes and comes before the runner looks wakes it
+// once. Hostile: a cold hold that ends gives the credit back between two ticks. Source of truth:
+// docs/spec/flow.md#history-start and #cold-quota (item 1), each case worked by hand.
 #[test]
 fn history_is_woken_when_it_may_start_more() {
-    use governor::Neg::{Hold, MayStart};
     let pool = Pool::new(1, 1_000, 1);
     let wanted = Pool::new(0, 1_000, 0).credit();
-    let (neg, mut runner) = watch::channel(governor::State::START.neg);
+    let (wake, mut runner) = watch::channel(());
     let steer = Steer::new(
         pool.credit(),
         wanted.clone(),
-        neg,
+        wake,
         Arc::default(),
         Shares::default(),
         config::COLD_PER_RELAY,
     );
-    // What comes before the runner looks, each as the governor's credit, whether the cold total holds, and the `neg` of
-    // a tick; then whether the runner is woken, and the credit that it finds.
-    type Change = (u64, bool, Option<governor::Neg>);
-    let cases: [(&str, &[Change], bool, u64); 12] = [
-        (
-            "no read of the engines",
-            &[(0, false, Some(Hold))],
-            false,
-            0,
-        ),
-        (
-            "a first tick that is not calm",
-            &[(0, false, Some(MayStart))],
-            true,
-            0,
-        ),
-        ("the credit comes", &[(50, false, Some(MayStart))], true, 50),
-        (
-            "the credit grows",
-            &[(100, false, Some(MayStart))],
-            false,
-            100,
-        ),
-        ("both go", &[(0, false, Some(Hold))], false, 0),
-        (
-            "the credit comes, `wanted` holds",
-            &[(50, false, Some(Hold))],
-            true,
-            50,
-        ),
-        (
-            "`wanted` is under its bound",
-            &[(50, false, Some(MayStart))],
-            true,
-            50,
-        ),
-        ("a cold hold", &[(50, true, None)], false, 0),
-        (
-            "a tick in the hold",
-            &[(100, true, Some(MayStart))],
-            false,
-            0,
-        ),
-        ("the hold ends", &[(100, false, None)], true, 100),
+    // What comes before the runner looks, each as the governor's credit, and whether the cold total holds; then whether
+    // the runner is woken, and the credit that it finds.
+    let cases: [(&str, &[(u64, bool)], bool, u64); 8] = [
+        ("no read of the engines", &[(0, false)], false, 0),
+        ("the credit comes", &[(50, false)], true, 50),
+        ("the credit grows", &[(100, false)], false, 100),
+        ("the credit goes", &[(0, false)], false, 0),
+        ("a credit in a cold hold", &[(50, true)], false, 0),
+        ("a tick in the hold", &[(100, true)], false, 0),
+        ("the hold ends", &[(100, false)], true, 100),
         (
             "the credit goes, comes, goes and comes",
-            &[
-                (0, false, Some(Hold)),
-                (50, false, Some(MayStart)),
-                (50, true, None),
-                (50, false, None),
-            ],
+            &[(0, false), (50, false), (50, true), (50, false)],
             true,
             50,
         ),
-        ("`neg` stops", &[(50, false, Some(Hold))], false, 50),
     ];
     for (case, changes, woken, credit) in cases {
-        for &(credit, hold, neg) in changes {
+        for &(credit, hold) in changes {
             wanted.set(credit);
-            steer.credit(hold, neg);
+            steer.credit(hold);
         }
         assert_eq!(runner.has_changed().unwrap(), woken, "{case}");
         assert_eq!(pool.credit().get(), credit, "{case}");
@@ -1034,8 +987,6 @@ struct Role {
     store_metrics: StoreMetrics,
     /// The gauges that the tick sets, as the role serves them.
     gauges: CollectMetrics,
-    /// The governor's `neg`, as the flow gives it to the history runner.
-    neg: watch::Receiver<governor::Neg>,
     stopping: oneshot::Sender<()>,
     forward: tokio::task::JoinHandle<()>,
     stage: tokio::task::JoinHandle<()>,
@@ -1149,14 +1100,10 @@ impl Role {
         if let Some((table, clock)) = wiring.table {
             (shared.table, shared.clock) = (table, clock);
         }
-        let (want, announcers) = admit::wanted_of(db.store_on("collect", pg).await);
         let (read, listed) = admit::reads_at_start(db.store_on("collect", pg).await);
         let admission = Admission {
             read,
             listed,
-            want,
-            announcers,
-            bounds: admit::Bounds::default(),
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
@@ -1202,14 +1149,13 @@ impl Role {
             out.cold.clone(),
         )
         .await;
-        let (neg_tx, neg) = watch::channel(governor::State::START.neg);
         let store_metrics = StoreMetrics::default();
         let gauges = CollectMetrics::default();
         let flow = super::super::governed_flow(
-            (limits, governor::WANTED_MAX),
+            (limits, board.clone()),
             Arc::clone(&actors),
             shares,
-            (out, neg_tx),
+            (out, watch::channel(()).0),
             (rows, refused_rx),
             &store_metrics,
             Summary {
@@ -1254,7 +1200,6 @@ impl Role {
             tally,
             store_metrics,
             gauges,
-            neg,
             stopping,
             forward,
             stage,
@@ -1554,14 +1499,8 @@ async fn governor_row_after_a_postgres_restart() {
     let base = wall_s();
     let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
 
-    assert_eq!(
-        *role.neg.borrow(),
-        governor::Neg::Hold,
-        "before the first tick"
-    );
     role.tick(at(0)).await;
     assert_eq!(row_at().await, Some((at(0), Live::Closed)));
-    assert_eq!(*role.neg.borrow(), governor::Neg::MayStart);
     role.live(*relay, Status::Interrupted).await;
 
     // PostgreSQL ends every connection of the database but the test's, and takes no new one for two ticks.
@@ -1575,7 +1514,6 @@ async fn governor_row_after_a_postgres_restart() {
         .await
         .unwrap();
     role.tick(at(10)).await;
-    assert_eq!(*role.neg.borrow(), governor::Neg::Hold, "no read of wanted");
     role.tick(at(20)).await;
     db.allow_connections(true).await;
     assert_eq!(
@@ -1590,7 +1528,6 @@ async fn governor_row_after_a_postgres_restart() {
     role.tick(at(30)).await;
     assert_eq!(role.asked.try_recv(), Err(TryRecvError::Empty));
     assert_eq!(row_at().await, Some((at(30), Live::Closed)));
-    assert_eq!(*role.neg.borrow(), governor::Neg::MayStart);
     role.stop().await;
 }
 
@@ -2202,7 +2139,7 @@ async fn status_rows_tick() {
             .is_some_and(|&b| b > 0)
     })
     .await;
-    role.board.wanted(first, 7);
+    role.board.waiting(HashMap::from([(first, 7)]));
 
     // Two ticks between two equal snapshots: the first wrote exactly them, the second had nothing to write. The live
     // rate of an actor changes with no event, at the end of its span of 10 s, so the pair is tried again until no

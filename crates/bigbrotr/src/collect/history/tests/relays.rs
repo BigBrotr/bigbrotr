@@ -634,7 +634,7 @@ async fn stored_events_sent_again_keep_live_open() {
     let mut steer = Steer::new(
         role.pool.credit(),
         Pool::new(0, 1, 0).credit(),
-        watch::channel(governor::State::START.neg).0,
+        watch::channel(()).0,
         Arc::clone(&role.actors),
         shares,
         u64::MAX,

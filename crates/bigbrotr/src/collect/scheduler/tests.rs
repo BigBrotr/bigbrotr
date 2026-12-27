@@ -95,7 +95,6 @@ async fn overflow_window_covers() {
                 class,
                 top: covered.iter().map(|c| c.t_to).max(),
                 served: 0,
-                room: true,
                 depth_limit: None,
                 covered,
                 revisited: None,
@@ -115,7 +114,6 @@ async fn overflow_window_covers() {
             busy: HashSet::new(),
             credit: 1,
             ways,
-            nip77: true,
         });
         if starts.is_empty() {
             break;
@@ -129,7 +127,7 @@ async fn overflow_window_covers() {
             let i = relays.iter().position(|(id, _)| *id == relay).unwrap();
             let before = net.counters(i).reqs.len();
             let status = match class {
-                Class::Nip77 => run.nip77(&handles[i], relay, window).await.0,
+                Class::Nip77 => run.nip77(&handles[i], window).await.0,
                 _ => run.paged(&handles[i], window, &held).await,
             };
             assert_eq!(status, bigbrotr_core::session::Status::Ok, "{window:?}");

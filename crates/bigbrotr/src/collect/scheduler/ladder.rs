@@ -368,7 +368,6 @@ mod tests {
             class: Class::Paged,
             top: Some(to),
             served,
-            room: true,
             depth_limit: Some(from),
             covered: Vec::new(),
             revisited: None,
@@ -440,7 +439,6 @@ mod tests {
                 busy: HashSet::new(),
                 credit: 1 << 30,
                 ways: Ways::open(slots, state.iter().map(|r| r.id)),
-                nip77: true,
             };
             if let Some(l) = ladder.as_deref_mut() {
                 for r in &mut planned {
@@ -600,7 +598,6 @@ mod tests {
                 busy: HashSet::new(),
                 credit: 1,
                 ways: Ways::open(1, [RelayId(1)]),
-                nip77: true,
             };
             plan::left(r, &input)
         };
@@ -699,7 +696,6 @@ mod tests {
                 busy: HashSet::new(),
                 credit: 1,
                 ways: Ways::open(1, [RelayId(1)]),
-                nip77: true,
             };
             let mut relay = month_relay(1, 0, JUL, NOV);
             relay.class = class;
@@ -818,7 +814,6 @@ mod tests {
             busy: HashSet::new(),
             credit: 1,
             ways: Ways::open(1, [RelayId(1)]),
-            nip77: true,
         };
         assert!(plan::next(&input).iter().any(|s| s.relay == a));
 

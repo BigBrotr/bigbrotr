@@ -1666,7 +1666,7 @@ async fn ids_of_each_month_from_its_pool() {
         check.stretch.window.t_from = OCT_1;
         let window = check.stretch.window;
         let of = (&check.stretch, window);
-        let got = c.pools.sample(relay, of, |_| false, (3, at)).await.unwrap();
+        let got = c.pools.sample(relay, of, (3, at)).await.unwrap();
         let (of_oct, of_nov) = got
             .iter()
             .partition::<Vec<Known>, _>(|k| k.created_at < NOV_1);
@@ -1720,6 +1720,7 @@ fn end_of_november(c: &Checker, relay: RelayId) -> (Status, u64) {
         asked: true,
         gap_from_ms: None,
         cause: None,
+        parked: false,
     };
     c.hub.cut_unproved(&mut e);
     (e.status, e.window.t_from)
@@ -1752,7 +1753,7 @@ async fn closed_window_kinds_of_the_record() {
     sightings_given(&db, &held, Method::Live).await;
     let checked = async |relay, named| {
         let mut c = checker(&db).await;
-        c.hub.run(SessionId(7), relay, None);
+        c.hub.run(SessionId(7));
         let mut check = november(relay, named, full);
         check.stretch.started = started;
         let (known, _) = c.ids(&check).await.unwrap();

@@ -366,12 +366,12 @@ async fn few_copies_wait_for_the_next_read() {
 }
 
 // Property: a body that a refetch asked, of an id whose body is stored no more, writes nothing and gives the map no
-// entry: only its rows go. Source of truth: docs/spec/collect.md#refetch ("An id with no stored body any more, as after
+// entry: only its row in `refetch` goes. Source of truth: docs/spec/collect.md#refetch ("An id with no stored body any more, as after
 // a prune, writes nothing").
 #[tokio::test]
 async fn refetched_body_of_no_stored_id_writes_nothing() {
     let map: SharedMap = Arc::default();
-    let (mut s, mut chain, hub, _toward) = hub_stage(&map, Vec::new());
+    let (mut s, mut chain, hub, _toward) = hub_stage(&map);
     hub.refetch(SessionId(3));
     let pruned = &synthetic(1)[0];
     let body = copy(pruned, RelayId(1), 3, Method::Req, now_ms());
@@ -380,8 +380,7 @@ async fn refetched_body_of_no_stored_id_writes_nothing() {
     assert_eq!(ids_of(&s.asked), [pruned.id]);
     s.answered(Default::default()).await.ok().unwrap();
     assert!(!known_in(&map, pruned));
-    let came: Vec<EventId> = hub.state().came.iter().map(|b| b.id).collect();
-    assert_eq!(came, [pruned.id]);
+    assert_eq!(hub.take_stored(), [pruned.id]);
     while let Some(item) = chain.try_recv() {
         assert!(!matches!(item, Item::Copy(..) | Item::Raised(..)));
     }

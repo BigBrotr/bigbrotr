@@ -329,7 +329,7 @@ pub(super) mod tests {
         }
     }
 
-    // Property: a local set takes a quarter of the part of the NIP-77 sessions at most, and the 250,000 B of `FIRST` in
+    // Property: a local set takes a quarter of the part of the NIP-77 sessions at most, and the 256,000 B of `FIRST` in
     // any case; a charge takes only what it adds, and stops at what a session may start with. A set whose quarter has
     // no room gets a half of it, and again, down to the ids of `FIRST` and no lower; one that is alone gets it whole. In a
     // hold none gets any, also when it is alone. Source of truth: docs/spec/flow.md#history-memory; a part of
@@ -354,12 +354,12 @@ pub(super) mod tests {
         drop(set);
         for (others, alone, most) in [
             (0, false, Some(75_000)),
-            (5_750_000, false, Some(75_000)),
-            (5_750_001, false, Some(37_500)),
-            (8_375_000, false, Some(9_375)),
-            (8_500_000, false, Some(6_250)),
-            (8_500_001, false, None),
-            (8_500_001, true, Some(75_000)),
+            (5_744_000, false, Some(75_000)),
+            (5_744_001, false, Some(37_500)),
+            (8_369_000, false, Some(9_375)),
+            (8_488_000, false, Some(6_400)),
+            (8_488_001, false, None),
+            (8_488_001, true, Some(75_000)),
         ] {
             other.set(others);
             let mut set = account.charge(Lists::Neg);
@@ -373,40 +373,29 @@ pub(super) mod tests {
         assert!(!set.starts(1, true));
     }
 
-    // Property: a NIP-77 session wants ids until they take a fifth of what the others leave of the part, whatever the
-    // number of its need lists, and `FIRST` (500 ids of 500 B) in any case. So eight relays that give no body, one after
-    // the other, never fill the part, and each of them wants some ids. Source of truth: docs/spec/flow.md#history-memory;
-    // the part of 12,000,000 B, by hand.
+    // Property: the next piece of a session has room for a fifth of what the sessions leave of the part, and for 4,000 ids
+    // in any case. So relays that give no body, one after the other, never fill the part, and each of them has a piece.
+    // Source of truth: docs/spec/flow.md#history-memory; the part of 12,000,000 B, by hand.
     #[test]
-    fn wanted_case_table() {
+    fn piece_case_table() {
         let account = Account::new(16_000_000);
-        assert_eq!(FIRST, 250_000);
-        assert_eq!(account.for_wanted(0), 2_400_000 / 500);
+        assert_eq!(FIRST, 256_000);
+        assert_eq!((account.of_piece(), account.ids_free()), (37_500, 187_500));
         let mut slow = Vec::new();
         let mut before = u64::MAX;
-        for n in 0..8 {
+        for n in 0..12 {
+            let piece = account.of_piece();
+            assert!(piece >= 4_000 && piece <= before, "{n}: {piece} after {before}");
+            before = piece;
             let mut charge = account.charge(Lists::Neg);
-            charge.set(FIRST);
-            let mut own = 0;
-            // Need lists of 300 ids, until the session has no room.
-            loop {
-                let more = account.for_wanted(own).min(300);
-                if more == 0 {
-                    break;
-                }
-                own += more * 500;
-                charge.set(own.max(FIRST));
-            }
-            assert!(own >= FIRST && own <= before, "{n}: {own} after {before}");
-            before = own;
+            charge.set(piece * WAITING);
             slow.push(charge);
         }
         let held = account.lists(Lists::Neg);
-        assert!((9_000_000..10_500_000).contains(&held), "{held}");
+        assert!((10_000_000..12_000_000).contains(&held), "{held}");
         let mut rest = account.charge(Lists::Neg);
-        rest.set(12_000_000 - held);
-        assert_eq!(account.for_wanted(FIRST), 0);
-        assert_eq!(account.for_wanted(FIRST - 500), 1);
+        rest.set(16_000_000);
+        assert_eq!((account.of_piece(), account.ids_free()), (4_000, 4_000));
     }
 
     /// A folder with the files of a cgroup, gone with its value.

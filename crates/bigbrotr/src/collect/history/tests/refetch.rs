@@ -119,11 +119,9 @@ pub(super) async fn refetch_rows(db: &TempDb, relay: RelayId) -> i64 {
 /// A job asks the bodies of `events` of `relay`: their rows in `refetch`.
 pub(super) async fn ask(db: &TempDb, relay: RelayId, events: &[Event]) {
     let ids: Vec<Vec<u8>> = events.iter().map(|e| e.id.0.to_vec()).collect();
+    let rows = "INSERT INTO refetch (job, id, relays) SELECT $1::int4, id, ARRAY[$1::int4] FROM unnest($2::bytea[]) AS id";
     let relay = i32::try_from(relay.0).unwrap();
-    let rows = "INSERT INTO refetch (job, id, relays) SELECT $1::int8, id, ARRAY[$1::int4] FROM unnest($2::bytea[]) AS id";
-    let rows = rows.replace("$1::int4", "$3::int4");
-    let of: [&(dyn tokio_postgres::types::ToSql + Sync); 3] = [&i64::from(relay), &ids, &relay];
-    db.postgres().execute(rows.as_str(), &of).await.unwrap();
+    db.postgres().execute(rows, &[&relay, &ids]).await.unwrap();
 }
 
 /// A wiring in which nothing but the refetch has work.

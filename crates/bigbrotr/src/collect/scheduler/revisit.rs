@@ -296,7 +296,6 @@ mod tests {
             class: Class::Paged,
             top: covered.last().map(|w| w.t_to),
             served: 0,
-            room: true,
             depth_limit: None,
             covered,
             revisited: None,

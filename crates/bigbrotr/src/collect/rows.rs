@@ -1258,7 +1258,7 @@ pub(super) mod tests {
                 invalid: None,
                 spots: None,
                 judged: None,
-                wanted: None,
+                wanted: 0,
                 revisit: None,
                 no_other: None,
             };
@@ -1631,7 +1631,7 @@ pub(super) mod tests {
                 invalid: None,
                 spots: None,
                 judged: None,
-                wanted: None,
+                wanted: 0,
                 revisit: reason,
                 no_other: None,
             };
@@ -1680,7 +1680,7 @@ pub(super) mod tests {
                 invalid: None,
                 spots: Some(serde_json::json!({"walk": {"failed": 1}})),
                 judged: Some(After { class, depth_limit }),
-                wanted: None,
+                wanted: 0,
                 revisit: None,
                 no_other: None,
             };
