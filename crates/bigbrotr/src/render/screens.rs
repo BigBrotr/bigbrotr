@@ -722,6 +722,12 @@ const SILENT: &[(&str, &str, &str)] = &[
          /items/*/marks",
     ),
     (
+        "bigbrotr.stats.cited/1",
+        "the line names the run that counts, `rank` says over which graph and whose opinion a ranking is",
+        "/ranking/converged /ranking/dangling /ranking/edges /ranking/listed /ranking/nodes /ranking/passes \
+         /ranking/seeds /ranking/seeds_hash",
+    ),
+    (
         "bigbrotr.stats.delay/1",
         "the parser takes only the edges of the buckets, and the text has them as spans",
         "/items/*/buckets/*/from_s /items/*/buckets/*/to_s /items/*/p50_s /items/*/p95_s",

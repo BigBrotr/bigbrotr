@@ -501,13 +501,13 @@ impl Paged for CitedDoc {
     fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
         let n = |n: Option<u64>| or_dash(n, |n| count(style, n));
         let items = self.items.iter().flatten();
-        // a pipe has every column, always
-        let has_ranked = self.ranking.is_some() || !style.tty;
         let rows: Vec<Vec<String>> = items
             .map(|i| {
                 let event = i.event.as_ref();
                 let mut row = vec![count(style, i.authors)];
-                row.extend(has_ranked.then(|| n(i.ranked)));
+                if !style.tty {
+                    row.push(n(i.ranked));
+                }
                 row.extend([i.replies, i.quotes, i.reactions, i.reposts, i.zaps].map(n));
                 row.push(or_dash(event, |e| e.kind.to_string()));
                 row.push(if style.tty {
@@ -518,33 +518,33 @@ impl Paged for CitedDoc {
                 let author = event.map(|e| npub(&e.pubkey));
                 let text =
                     event.map(|e| or_dash(e.content.as_deref(), |text| content(text, style)));
+                // beside the event: 80 columns have no room for one more
+                let ranked = i.ranked.map(|n| format!("{} ranked{DOT}", count(style, n)));
+                let ranked = ranked.unwrap_or_default();
                 match (author, text) {
                     (Some(author), Some(text)) if style.tty => {
-                        row.push(format!("{}: {text}", short(&author)));
+                        row.push(format!("{ranked}{}: {text}", short(&author)));
                     }
-                    (None, _) if style.tty => row.push("not in this record".to_owned()),
+                    (None, _) if style.tty => row.push(format!("{ranked}not in this record")),
                     // a pipe has a field for each
                     (author, text) => row.extend([or_dash(author, |a| a), or_dash(text, |t| t)]),
                 }
                 row
             })
             .collect();
-        let mut header = vec!["AUTHORS"];
-        header.extend(has_ranked.then_some("RANKED"));
-        header.extend([
-            "REPLIES",
-            "QUOTES",
-            "REACTIONS",
-            "REPOSTS",
-            "ZAPS",
-            "KIND",
-            "EVENT",
-        ]);
-        let event = header.len() - 1;
         let columns = Columns {
-            header: &header,
-            right: &Vec::from_iter(0..event),
-            cut: Some(event),
+            header: &[
+                "AUTHORS",
+                "REPLIES",
+                "QUOTES",
+                "REACTIONS",
+                "REPOSTS",
+                "ZAPS",
+                "KIND",
+                "EVENT",
+            ],
+            right: &[0, 1, 2, 3, 4, 5, 6],
+            cut: Some(7),
             ..PLAIN
         };
         table(s, style, &columns, &rows, listing);
