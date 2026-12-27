@@ -107,7 +107,10 @@ async fn relays_of_each_day() {
         "{cite}"
     );
     let month = whole(&db, &q, "relay-census --month 2026-11").await;
-    assert_eq!(items(&month, &["day", "relays"]), json!([["2026-11-09", 2]]));
+    assert_eq!(
+        items(&month, &["day", "relays"]),
+        json!([["2026-11-09", 2]])
+    );
 
     let software = whole(&db, &q, "relay-census --by software").await;
     assert_eq!(
@@ -179,7 +182,7 @@ async fn events_in_one_group() {
         items(&doc, &["share"]),
         json!([[1.0], [0.0], [0.0], [0.5], [1.0], [0.0], [0.25]])
     );
-    assert_eq!(rows(&doc["coverage"], &["period"]), json!([["2026-11"]]));
+    assert_eq!(rows(&doc["coverage"], &["month"]), json!([["2026-11"]]));
 
     let countries = whole(&db, &q, "one-group --by country").await;
     assert_eq!(countries["params"], json!({"by": "country"}));
@@ -196,7 +199,10 @@ async fn events_in_one_group() {
         ])
     );
     let hosts = whole(&db, &q, "one-group --month 2026-11 --by host").await;
-    assert_eq!(items(&hosts, &["name", "events"]), json!([["example.com", 32]]));
+    assert_eq!(
+        items(&hosts, &["name", "events"]),
+        json!([["example.com", 32]])
+    );
     let addresses = whole(&db, &q, "one-group --by address").await;
     assert_eq!(
         (&addresses["items"], &addresses["missing"]),

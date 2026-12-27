@@ -4,8 +4,8 @@
 use super::stats::Items;
 use super::{
     AuthorDoc, ChecksDoc, CoverageItems, DeletionComplianceDoc, EventRelay, EventRelaysDoc,
-    EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, OneGroupDoc, OneGroupItem, OverlapDoc, RelayDoc, RelayReachDoc, RelaysDoc,
-    SelectiveAbsenceDoc, SessionsDoc, SpotChecksDoc, StatsRelayDoc,
+    EventsDoc, Nip11VersionDoc, Nip11VersionsDoc, OneGroupDoc, OneGroupItem, OverlapDoc, RelayDoc,
+    RelayReachDoc, RelaysDoc, SelectiveAbsenceDoc, SessionsDoc, SpotChecksDoc, StatsRelayDoc,
 };
 use crate::url::canonical;
 

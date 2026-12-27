@@ -577,7 +577,10 @@ async fn deletions_and_what_followed() {
     let draft = format!("30023:{}:draft:1", hex::encode(A));
     let names = |ids: &[String]| {
         let ids = ids.iter().map(|id| format!("['e', '{id}']"));
-        format!("[{}, ['a', '{draft}'], ['k', '1']]", ids.collect::<Vec<_>>().join(", "))
+        format!(
+            "[{}, ['a', '{draft}'], ['k', '1']]",
+            ids.collect::<Vec<_>>().join(", ")
+        )
     };
     event(&db, 5, A, 5, ago(10), &names(&[id(1), id(4), id(9)])).await;
     insert(&db, 6, A, 5, ago(11), TAGS, "meta", D).await;
@@ -618,7 +621,9 @@ async fn deletions_and_what_followed() {
     }
     close(&db, D).await;
     let doc = author(&query(&db).await, A).await;
-    let of = |target: &str, found: Option<(u8, u16)>, [not_returned, still_served, not_known]: [u64; 3]| {
+    let of = |target: &str,
+              found: Option<(u8, u16)>,
+              [not_returned, still_served, not_known]: [u64; 3]| {
         DeletionTarget {
             target: target.to_owned(),
             event: found.map(|(n, _)| id(n)),
@@ -1877,14 +1882,12 @@ async fn months_over_the_budget() {
     let mut cut = q.author(&PubKey(A), budget(100_000)).await.unwrap();
     assert_eq!(cut.months, None);
     assert_eq!(cut.marked, None);
-    let over = ["months", "marked", "relays_per_event"];
-    let over = over.map(|field| (field, MissingWord::OverBudget));
+    let over = ["months", "marked"].map(|field| (field, MissingWord::OverBudget));
     assert_eq!(missing(&cut), over);
     assert_eq!(outbox(&cut), ["r1 1/2"]);
     assert_eq!(whole.marked.map(|m| (m.expired, m.replaced)), Some((0, 0)));
     whole.months = None;
     whole.marked = None;
-    whole.relays_per_event = None;
     whole.missing = cut.missing.clone();
     cut.as_of_ms = whole.as_of_ms;
     assert_eq!(cut, whole);

@@ -366,7 +366,10 @@ async fn unblock_says_who_asks() {
         );
         db.postgres().batch_execute(&sql).await.unwrap();
         let doc = document(&["relay", "unblock", &id.to_string()], &env);
-        assert_eq!((&doc["state"], &doc["changed"]), (&json!(was), &json!(true)));
+        assert_eq!(
+            (&doc["state"], &doc["changed"]),
+            (&json!(was), &json!(true))
+        );
         doc["next"].clone()
     };
     assert_eq!(unblocked(18, "active").await, "not_running");
@@ -387,9 +390,15 @@ async fn unblock_says_who_asks() {
     assert_eq!(unblocked(19, "active").await, "not_listed");
 
     let again = document(&["relay", "unblock", "18"], &env);
-    assert_eq!((&again["changed"], &again["next"]), (&json!(false), &Value::Null));
+    assert_eq!(
+        (&again["changed"], &again["next"]),
+        (&json!(false), &Value::Null)
+    );
     let text = pages::printed(&["relay", "unblock", "18"], &env);
-    assert!(text.contains("dormant, not blocked: nothing changed"), "{text}");
+    assert!(
+        text.contains("dormant, not blocked: nothing changed"),
+        "{text}"
+    );
 }
 
 // Property: `relay show` of a relay that collect does not read says why in its first sentence and exits 0; a URL that a
@@ -418,6 +427,13 @@ async fn show_says_why_a_relay_is_not_read() {
             "{answer}"
         );
     }
+    // A user took it back, and no census measures it: it was checked before, for months.
+    let back = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
+                VALUES (20, now() - interval '1 hour', 'blocked', 'dormant', 'unknown', 'relay-unblock')";
+    db.postgres().batch_execute(back).await.unwrap();
+    let show = text(&bigbrotr(&["relay", "show", "20"], &env, "").stdout);
+    let answer = "answer\tThis relay is not checked by this installation.\n";
+    assert!(show.starts_with(answer), "{show}");
     let url = "wss://added.example.org/e";
     let waits = "INSERT INTO candidate \
                    (url, network, discovered_at, discovered_source, last_mentioned_at, status) \

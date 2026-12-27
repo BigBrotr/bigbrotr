@@ -467,6 +467,9 @@ client accepts a value that it does not know.
 | kind class | `class` of `bigbrotr.kinds/1` | `regular`, `replaceable`, `addressable`, `ephemeral` | no |
 | kind family | `family` | the list of families of [data.md#kind-registry](data.md#kind-registry), its one home | yes |
 | key of an item | `by` of `events` and `author-volume`, `params.by` | `kind`, `nip`, `family`, `all` | yes |
+| fact of the census | `params.by` of `relay-census` | `all`, `state`, `health`, `network`, `source`, `country`, `asn`, `cdn`, `ipv6`, `software`, `version`, `nip_declared`, `nip_tested`, `requires`, `retention_declared`, `read`, `write`, `tls_verify`, `tls_issuer`, `operator` | yes |
+| scope of the census | `params.scope` of `relay-census` | `answered`, `known` | no |
+| property in common | `by` of `one-group`, `params.by` | `host`, `address`, `asn`, `country`, `network`, `operator`, `software` | yes |
 | axis of a question | the field axis of `bigbrotr.stats/1` | `created_at`, `insert_day`, `asked_at`, `census_day` | yes |
 | counted events | `counts` of `bigbrotr.stats/1` | `published`, `standing`, `no_events` | no |
 | earlier cut of a question | the field as_of of `bigbrotr.stats/1` | `per_insert_day`, `last_state` | no |

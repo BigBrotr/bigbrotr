@@ -14,7 +14,8 @@ use super::frame::{Origin, Reads, Tables, first_off, runs, states, written};
 use super::headline::Log;
 use super::{
     arrival_spread, author_volume, authors, cited, delay, deletion_compliance, deletions, events,
-    no_holder_left, one_group, overlap, relay, relay_census, relay_reach, replication, selective_absence, spot_checks, zaps,
+    no_holder_left, one_group, overlap, relay, relay_census, relay_reach, replication,
+    selective_absence, spot_checks, zaps,
 };
 use crate::error::date;
 use crate::kept::Rests;

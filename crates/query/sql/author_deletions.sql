@@ -49,7 +49,7 @@ WITH
 SELECT toUInt32(f.n) AS at, lower(hex(any(f.id))) AS event, any(f.kind) AS kind,
        countIf(h.r > 0 AND m.last >= f.ms AND m.state = 'gone') AS not_returned,
        countIf(h.r > 0 AND if(m.last >= f.ms, m.state = 'back', h.seen >= f.ms)) AS still_served,
-       countIf(h.r > 0) - not_returned - still_served AS not_known
+       toUInt64(countIf(h.r > 0) - not_returned - still_served) AS not_known
 FROM found AS f
 LEFT JOIN held AS h ON h.created_at = f.created_at AND h.id = f.id
 LEFT JOIN moves AS m ON m.created_at = h.created_at AND m.id = h.id AND m.r = h.r

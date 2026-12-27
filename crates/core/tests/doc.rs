@@ -19,18 +19,19 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::{
     AnnouncedAnswers, ArrivalSpread, ArrivalSpreadDoc, AuthorCell, AuthorDoc, AuthorVolumeDoc,
-    AuthorsDoc, CensusFact, CensusScope, CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, CitedDoc,
-    ClaimedAbsentAnswers, Complete, CountBy, CountDoc, CountError, Counted, CoverageDoc, Cut,
-    DOCUMENTS, Delay, DelayBounds, DelayBucket, DeletionCompliance, DeletionComplianceDoc,
-    DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc, EventsDoc, GoneByCause,
-    IndexDoc, KBand, KindItem, KindsDoc, Late, Limited, LimitedRounds, MetaDoc, MonthRelayCounts,
-    MonthRelays, MonthRow, Network, Nip11VersionDoc, Nip11VersionsDoc, Nip85Surface, NoHolderLeft,
-    NoHolderLeftDoc, NoParams, NotRecorded, OneGroup, OneGroupDoc, OverlapDoc, Pace, PaceFields, Page, Phases, Presence,
-    PresenceCounts, ProblemDoc, ProblemField, ProblemType, Proof, QUESTIONS, Question, RankDoc,
-    RankEstimateDoc, RankState, RankSurface, RelayCensusDoc, RelayCensusParams, RelayCountsDoc, RelayDoc, RelayReachDoc,
-    RelayReachParams, RelaysDoc, RemovalCause, Removals, ReplicationDoc, ReplicationNumbers,
-    ResolveDoc, SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams,
-    SessionsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
+    AuthorsDoc, CensusFact, CensusScope, CheckItem, CheckStatus, CheckType, ChecksDoc, Citation,
+    Cited, CitedDoc, ClaimedAbsentAnswers, Complete, CountBy, CountDoc, CountError, Counted,
+    CoverageDoc, Cut, DOCUMENTS, Delay, DelayBounds, DelayBucket, DeletionCompliance,
+    DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc,
+    EventsDoc, GoneByCause, IndexDoc, KBand, KindItem, KindsDoc, Late, Limited, LimitedRounds,
+    MetaDoc, MonthRelayCounts, MonthRelays, MonthRow, Network, Nip11VersionDoc, Nip11VersionsDoc,
+    Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded, OneGroup, OneGroupDoc,
+    OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc, ProblemField,
+    ProblemType, Proof, QUESTIONS, Question, RankDoc, RankEstimateDoc, RankState, RankSurface,
+    RelayCensusDoc, RelayCensusParams, RelayCountsDoc, RelayDoc, RelayReachDoc, RelayReachParams,
+    RelaysDoc, RemovalCause, Removals, ReplicationDoc, ReplicationNumbers, ResolveDoc,
+    SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
+    Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
     StatsEventsDoc, StatsIndexDoc, StatsPage, StatsRelayDoc, StatsSummaryDoc, StatusDoc,
     StatusHoursDoc, Theme, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc, keys,
     kinds_named, kinds_of_registry, params_slot, quoted,
@@ -421,7 +422,7 @@ fn v04_documents() -> Vec<&'static str> {
                 || n.starts_with("stats.")
         })
         .collect();
-    assert_eq!(names.len(), 23, "{names:?}");
+    assert_eq!(names.len(), 25, "{names:?}");
     names
 }
 
@@ -5164,7 +5165,7 @@ fn v08_keys_of_api_md() {
         "`kept` is on the questions that read a table of the monthly job (",
         ")",
     ));
-    assert_eq!(kept.len(), 7, "{kept:?}");
+    assert_eq!(kept.len(), 8, "{kept:?}");
     for doc in DOCUMENTS.iter().filter(|d| d.name.starts_with("stats.")) {
         let word = doc.name["stats.".len()..].replace('_', "-");
         let keys = keys_in_order(&golden(doc.name));

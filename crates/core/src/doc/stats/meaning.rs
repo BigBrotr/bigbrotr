@@ -2,9 +2,9 @@
 //! numbers count, its sentence, the value of `meaning` of its document (what is counted, on which axis and among what),
 //! and, for a question of this build, what a reader can ask of it and which number stands for it.
 
-use crate::doc::{CensusFact, Common};
 use super::headline::Headline;
 use super::{Axis, Period};
+use crate::doc::{CensusFact, Common};
 use crate::doc::{CountBy, Question};
 
 // The tokens of docs/spec/web.md#stats-index.

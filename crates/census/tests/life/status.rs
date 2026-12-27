@@ -563,6 +563,9 @@ async fn census_not_announced() {
     assert_eq!(doc["publish"]["not_announced"], 0, "a host of the user");
     let list = Relays::List(vec![canonical("wss://many.example/7").unwrap()]);
     let doc = document_of(&db, &mine, &list).await;
-    assert_eq!(doc["publish"]["not_announced"], 100, "one of the 101 is in the list");
+    assert_eq!(
+        doc["publish"]["not_announced"], 100,
+        "one of the 101 is in the list"
+    );
     assert!(document(&db, &Outward::default()).await["publish"]["not_announced"].is_null());
 }

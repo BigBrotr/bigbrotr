@@ -70,8 +70,7 @@ pub async fn relay_census(
 
         let r = Reads::new(q, budget).with_fix(&["fewer days", USE_SQL]);
         let start = Start::Page(ask.as_of, page);
-        let frame: Frame<3> =
-            Frame::open(r, Question::RelayCensus, filter, &TABLES, start).await?;
+        let frame: Frame<3> = Frame::open(r, Question::RelayCensus, filter, &TABLES, start).await?;
         // with the census off there is no list, so no page of one
         let mut found = if frame.is_off {
             Vec::new()

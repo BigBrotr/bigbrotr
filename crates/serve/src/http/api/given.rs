@@ -4,10 +4,10 @@
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    AUTHOR_SHARE, Asks, By, CensusFact, CensusScope, CheckType, Common, Compare, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED,
-    GroupBy, Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Only, Period, PresenceWord,
-    REACH_DAYS, RELAY_SHARE, Reference, RelayScope, RelayState, RelaysBy, Written, ZapTarget,
-    words,
+    AUTHOR_SHARE, Asks, By, CensusFact, CensusScope, CheckType, Common, Compare, CountBy,
+    GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy, Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS,
+    Network, Only, Period, PresenceWord, REACH_DAYS, RELAY_SHARE, Reference, RelayScope,
+    RelayState, RelaysBy, Written, ZapTarget, words,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;

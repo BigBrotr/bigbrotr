@@ -114,7 +114,7 @@ pub(crate) enum Budget {
     Dial,
     /// The pause of the host runs to this time: no dial.
     Paused(SystemTime),
-    /// No dial: the budget of the host is spent, or was not read or counted.
+    /// No dial: the budget of the host is spent, or was not read or counted, or nothing counts it beside a check by hand.
     Late,
 }
 
@@ -145,6 +145,7 @@ pub(crate) async fn budget_beside<R>(
     net.parts
         .count(url.host(), share, bigbrotr_core::unix_ms(at));
     match net.coordination.count_url(url, at).await {
+        Ok(false) if !net.asks_uncounted() => Budget::Late,
         Ok(_) => Budget::Dial,
         Err(e) => {
             tracing::warn!(error = %e, "a connection is not counted: the dial waits");

@@ -6,8 +6,9 @@
 use bigbrotr_core::csv::Items;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, DeletionComplianceDoc, DeletionsDoc,
-    NoHolderLeftDoc, OneGroupDoc, OverlapDoc, RelayCensusDoc, RelayReachDoc, RelaysDoc, ReplicationDoc, SelectiveAbsenceDoc,
-    SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsSummaryDoc, ZapTarget, Zaps, ZapsDoc,
+    NoHolderLeftDoc, OneGroupDoc, OverlapDoc, RelayCensusDoc, RelayReachDoc, RelaysDoc,
+    ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc,
+    StatsSummaryDoc, ZapTarget, Zaps, ZapsDoc,
 };
 use schemars::JsonSchema;
 use serde::Serialize;

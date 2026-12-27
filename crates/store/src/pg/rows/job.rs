@@ -340,20 +340,23 @@ pub async fn forget_import(c: &impl GenericClient, id: u64, run: NonZeroU16) -> 
     Ok(())
 }
 
-/// A delete of `n` events of the partition `p` by the prune of an import, with `absent` of its keys not here before it.
+/// A delete of `n` events of the partition `p` by the prune of an import, with `absent` of its keys not here before it and
+/// no part of a data version above `top`.
 pub struct Going {
     pub p: u32,
     pub n: u64,
     pub absent: u64,
+    pub top: u64,
 }
 
 /// Before the delete `going`: when the prune `id` stops in it, the next start knows by these numbers whether it ran.
 pub async fn goes(c: &impl GenericClient, id: u64, going: Going) -> Result<(), Error> {
-    let [n, absent] = [going.n, going.absent].map(|n| i64::try_from(n).unwrap_or(i64::MAX));
+    let of = [u64::from(going.p), going.n, going.absent, going.top];
+    let of = of.map(|n| i64::try_from(n).unwrap_or(i64::MAX));
     c.execute(
-        "UPDATE job SET args = args || jsonb_build_object('going', jsonb_build_array($3::bigint, $4::bigint, $5::bigint)) \
+        "UPDATE job SET args = args || jsonb_build_object('going', to_jsonb($3::bigint[])) \
          WHERE name = $1 AND args ->> 'prune' = $2",
-        &[&RECOUNT, &id.to_string(), &i64::from(going.p), &n, &absent],
+        &[&RECOUNT, &id.to_string(), &of.as_slice()],
     )
     .await
     .map_err(pg_error("name the events that go with an import"))?;
@@ -365,17 +368,22 @@ pub async fn going(c: &impl GenericClient, id: u64) -> Result<Option<Going>, Err
     let at = "read the events that go with an import";
     let row = c
         .query_opt(
-            "SELECT (args -> 'going' ->> 0)::bigint, (args -> 'going' ->> 1)::bigint, (args -> 'going' ->> 2)::bigint \
-             FROM job WHERE name = $1 AND args ->> 'prune' = $2 AND args ? 'going'",
+            "SELECT (args -> 'going' ->> 0)::bigint, (args -> 'going' ->> 1)::bigint, (args -> 'going' ->> 2)::bigint, \
+               (args -> 'going' ->> 3)::bigint FROM job WHERE name = $1 AND args ->> 'prune' = $2 AND args ? 'going'",
             &[&RECOUNT, &id.to_string()],
         )
         .await
         .map_err(pg_error(at))?;
     row.map(|r| {
-        let of: [i64; 3] = [get(&r, 0, at)?, get(&r, 1, at)?, get(&r, 2, at)?];
-        let [p, n, absent] = of.map(|n| u64::try_from(n).unwrap_or(0));
+        let of: [i64; 4] = [
+            get(&r, 0, at)?,
+            get(&r, 1, at)?,
+            get(&r, 2, at)?,
+            get(&r, 3, at)?,
+        ];
+        let [p, n, absent, top] = of.map(|n| u64::try_from(n).unwrap_or(0));
         let p = u32::try_from(p).unwrap_or(0);
-        Ok(Going { p, n, absent })
+        Ok(Going { p, n, absent, top })
     })
     .transpose()
 }
@@ -490,6 +498,12 @@ pub async fn backup_of(c: &impl GenericClient, id: i64, backup: &str) -> Result<
     .await
     .map_err(pg_error("name the backup of a job row"))?;
     Ok(())
+}
+
+/// The row `id` of a `backup run` that goes on: it moved at `at` (`BackupFacts::moved_ms`). Its end writes another
+/// checkpoint.
+pub async fn backup_moved(c: &impl GenericClient, id: i64, at: SystemTime) -> Result<(), Error> {
+    save(c, id, &serde_json::json!({ "moved_ms": unix_ms(at) })).await
 }
 
 /// The rows of `name` that a run starting at `at` answers: each `queued` one, and each `running` one, whose process is
@@ -842,6 +856,10 @@ pub struct BackupFacts {
     pub done_at: Option<SystemTime>,
     /// When maintain first saw a backup target with no backup yet (`Coordination::backup_target_seen`).
     pub target_at: Option<SystemTime>,
+    /// When the `backup run` that has no end yet began, Unix ms. The row of a dead process stays until the next run.
+    pub began_ms: Option<i64>,
+    /// When that run moved last, Unix ms: its start, then each `backup_moved`.
+    pub moved_ms: Option<i64>,
     /// The partitions and PostgreSQL files that a failed verify marked bad, until the next backup.
     pub bad_chains: u64,
     /// The partitions of the record that a verify found damaged on the data disk of this host.
@@ -877,7 +895,11 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
                     (SELECT count(*) FROM backup_proof WHERE chain_bad), \
                     (SELECT checkpoint -> 'cycle' FROM job WHERE name = $1 \
                        AND jsonb_typeof(checkpoint -> 'cycle') = 'object' ORDER BY id DESC LIMIT 1), \
-                    (SELECT count(*) FROM backup_proof WHERE record_bad) \
+                    (SELECT count(*) FROM backup_proof WHERE record_bad), \
+                    max(coalesce((checkpoint ->> 'moved_ms')::bigint, floor(extract(epoch FROM started) * 1000)::bigint)) \
+                      FILTER (WHERE state = 'running' AND args ->> 'by' = $2), \
+                    max(floor(extract(epoch FROM started) * 1000)::bigint) \
+                      FILTER (WHERE state = 'running' AND args ->> 'by' = $2) \
              FROM job WHERE name = $1",
             &[&BACKUP, &BACKUP_RUN, &now],
         )
@@ -888,6 +910,8 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
     Ok(BackupFacts {
         done_at: get(&row, 0, at)?,
         target_at: get(&row, 1, at)?,
+        began_ms: get(&row, 6, at)?,
+        moved_ms: get(&row, 5, at)?,
         bad_chains: count(2)?,
         record_bad: count(4)?,
         cycle: json(&row, 3, at)?.and_then(|v| serde_json::from_value(v).ok()),

@@ -450,7 +450,9 @@ mod tests {
         let address = Address(Vec::new());
         let (base, tables) = (Page::default(), Tables::Closed);
         let per_day = PerDay::default();
-        let page = MapPage::new(base, &address, &networks, countries, per_day, has_geo, tables);
+        let page = MapPage::new(
+            base, &address, &networks, countries, per_day, has_geo, tables,
+        );
         let html = Html::of(&page).to_string();
         words(html.split("<main").nth(1).unwrap())
     }
@@ -547,7 +549,7 @@ mod tests {
             "clearnet, relays tor, relays",
             "2026-12-05 900 40",
             "2026-12-06 910 0",
-            "2026-12-07 not measured 2026-12-08",
+            "2026-12-07 not measured by this installation 2026-12-08",
             "2026-12-08 920 41",
         ] {
             assert!(numbers.contains(row), "{row}: {numbers}");

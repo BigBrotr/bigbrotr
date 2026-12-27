@@ -70,11 +70,16 @@ impl Ids {
         query.with_setting("query_id", self.next(kind))
     }
 
+    /// What each id of `kind` begins with.
+    pub(crate) fn each(&self, kind: &str) -> String {
+        format!("{}{kind}.", self.prefix())
+    }
+
     /// A new id of `kind`.
     fn next(&self, kind: &str) -> String {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = RandomState::new().hash_one(NEXT.fetch_add(1, Ordering::Relaxed));
-        format!("{}{kind}.{n:016x}", self.prefix())
+        format!("{}{n:016x}", self.each(kind))
     }
 }
 

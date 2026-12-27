@@ -411,7 +411,8 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     if let Some(now) = shown.now.as_ref().filter(|_| style.detail) {
         sockets_now(&mut s, now, style);
     }
-    let has_received = |c: &Received| c.total + c.announced.total + c.rejected + c.open_sessions > 0;
+    let has_received =
+        |c: &Received| c.total + c.announced.total + c.rejected + c.open_sessions > 0;
     if has_every_row || has_received(&doc.received) {
         s.row("received", &received(style, &doc.received));
     }
@@ -651,6 +652,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         }
         RelayState::Dormant if doc.state_reason.starts_with("down") => "gave no answer for days",
         RelayState::Dormant if doc.down_since_ms.is_some() => "does not answer",
+        RelayState::Dormant if doc.health.is_none() => "is not checked by this installation",
         RelayState::Dormant => "was not checked yet",
         RelayState::Active if refusing => "refuses this installation",
         RelayState::Active if in_run => "refuses this installation for now",

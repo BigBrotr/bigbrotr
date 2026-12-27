@@ -797,7 +797,7 @@ fn activity(months: &[MonthEvents], as_of_ms: i64) -> Option<Activity> {
             .map_or(0, |(_, n)| *n);
         let events = fmt::float(events);
         if month == now {
-            Value::Part(events, "so far".to_owned())
+            Value::so_far(events)
         } else {
             Value::Whole(events)
         }
@@ -939,14 +939,20 @@ mod tests {
         says(
             &doc,
             "held",
-            &["on no relay that the author declared: 1 of 61", "to 2026-12-09"],
+            &[
+                "on no relay that the author declared: 1 of 61",
+                "to 2026-12-09",
+            ],
         );
         let held = doc.relays_per_event.as_mut().unwrap();
         (held.of_events, held.not_recorded, held.declared) = (3_000, 7, 0);
         says(
             &doc,
             "held",
-            &["The newest 61 of 3,000 events.", "Of 7 more the record names no relay."],
+            &[
+                "The newest 61 of 3,000 events.",
+                "Of 7 more the record names no relay.",
+            ],
         );
         assert!(!text(&doc, Some("held"), Operator::default()).contains("declared"));
 
@@ -955,7 +961,10 @@ mod tests {
         doc.missing.0.push(word);
         let all = text(&doc, None, Operator::default());
         assert!(!all.contains("Relays per event"), "{all}");
-        assert!(all.contains("Not here: the relays of each of its events ("), "{all}");
+        assert!(
+            all.contains("Not here: the relays of each of its events ("),
+            "{all}"
+        );
     }
 
     // Property: each target of a deletion request stands with its three numbers of relays; one that this installation
@@ -981,7 +990,10 @@ mod tests {
         says(
             &doc,
             "deletions",
-            &["the newest 2 of 31 requests", "11 more targets in the JSON."],
+            &[
+                "the newest 2 of 31 requests",
+                "11 more targets in the JSON.",
+            ],
         );
         let page = html(&doc, Some("deletions"), Operator::default());
         assert_eq!(page.matches("<tr><td").count(), 30);
@@ -1086,7 +1098,8 @@ mod tests {
         let mut doc = golden();
         let page = text(&doc, None, Operator::default());
         let line = "1,840 events seen, 1 January 2023 to 8 December 2026 2 relays had one or more \
-                    2 write relays declared Events per month";
+                    2 write relays declared 4 events of 90 days on one relay only \
+                    1 of them on no relay that it declared Events per month";
         let (answer, blocks) = (page.find(line), page.find("Declared relays"));
         assert!(answer.is_some() && answer < blocks, "{page}");
         says(

@@ -8,8 +8,9 @@ use bigbrotr_core::session::Status;
 
 use bigbrotr_serve::http::{Pages, Routes};
 use bigbrotr_serve::web::chart::{
-    self, Arrival, Axis, Band, Chart, Compared, Cover, Curve, Day, Frame, Health, Part, Period,
-    Plot, Rank, Ranking, Series, Share, Tables, Value, Whole, band_lines, meter_bar, sparklines,
+    self, Arrival, Axis, Band, Chart, Compared, Cover, Curve, Day, Frame, Health, Part, PartOf,
+    Period, Plot, Rank, Ranking, Series, Share, Tables, Value, Whole, band_lines, meter_bar,
+    sparklines,
 };
 use bigbrotr_serve::web::{Html, fmt};
 use bigbrotr_store::testkit::TempDb;
@@ -488,7 +489,10 @@ fn table_twin_equals_marks() {
     let mut values = whole(&given);
     values.insert(3, Value::None("not recorded"));
     values.insert(5, Value::Low(5_000_000.0));
-    values.push(Value::Part(3_712_408.0, "until 09:14 UTC".to_owned()));
+    values.push(Value::Part(
+        3_712_408.0,
+        PartOf::Running("until 09:14 UTC".to_owned()),
+    ));
     let n = 10.0;
 
     // columns: each height is its value on one scale
@@ -737,7 +741,7 @@ fn twins() -> Vec<(&'static str, Vec<(String, String)>)> {
         Value::Whole(0.0),
         Value::None("not recorded"),
         Value::Low(3_000.0),
-        Value::Part(2_000.0, "until 09:14 UTC".to_owned()),
+        Value::Part(2_000.0, PartOf::Running("until 09:14 UTC".to_owned())),
     ];
     let two = [one("a", values), one("b", whole(&[7.0; 5]))];
     let note = |row: &[String]| match row.last().unwrap().as_str() {
@@ -1002,11 +1006,13 @@ fn same_marks_as_reference() {
     }
 
     let mut given = values(&reference["ins-days"]["values"]);
-    for (k, words) in [(0, "from 14:20 UTC"), (given.len() - 1, "until 09:14 UTC")] {
+    let ended = PartOf::Ended("from 14:20 UTC".to_owned());
+    let running = PartOf::Running("until 09:14 UTC".to_owned());
+    for (k, of) in [(0, ended), (given.len() - 1, running)] {
         let Value::Whole(v) = given[k] else {
             panic!("no value")
         };
-        given[k] = Value::Part(v, words.to_owned());
+        given[k] = Value::Part(v, of);
     }
     let drawn = columns(
         &frame("i"),
@@ -1508,7 +1514,7 @@ fn columns_of_many_periods() {
 fn a_running_stack_is_an_outline() {
     let part = |name, last| Series {
         name,
-        values: vec![Value::Whole(30.0), Value::Part(last, "so far".to_owned())],
+        values: vec![Value::Whole(30.0), Value::so_far(last)],
     };
     let parts = [part("covered", 10.0), part("refused", 5.0)];
     let found = tags(stacked(&frame("s"), &days(20_795), &parts).as_str());
@@ -1593,7 +1599,7 @@ fn every_form() -> Vec<(&'static str, String)> {
         Value::Whole(5.0),
         Value::None("not recorded"),
         Value::Low(3.0),
-        Value::Part(2.0, "so far".to_owned()),
+        Value::so_far(2.0),
     ];
     let nan = whole(&[1.0, f64::NAN, f64::INFINITY, -4.0, 2.0]);
     let all_gaps = vec![Value::None("not measured by this installation"); 3];
@@ -2254,22 +2260,26 @@ fn bands_of_odd_windows() {
     assert_eq!(seen_at(&marks, 20.0).class, "cell-halffill");
     assert_eq!(seen_at(&marks, 75.0).class, "cell-full");
 
-    let (marks, rows, title) = draw(
-        axis,
-        &[
-            window(at(0), at(1000), Status::Ok),
-            window(at(1000) + 1, at(2000), Status::Ok),
-        ],
-    );
-    assert_eq!(rows[1][4], NEVER);
-    assert!(title.ends_with(" · never asked: 1 second"), "{title}");
-    assert_eq!(seen_at(&marks, 80.0).class, "hatchbox");
-    // the covered time leaves 2 px free, and the ground under it 12 px of the hatch
-    for (class, wide) in [("cell-full", 2.0), ("plate", 12.0)] {
-        let own: Vec<&Mark> = marks.iter().filter(|m| m.class == class).collect();
-        assert_eq!(own.len(), 2, "{class}");
-        let free = own[1].at[0].0 - own[0].at[1].0;
-        assert!(near(free, wide, 0.2), "{class}: {free}");
+    // a hole of a second, and one of 1.2 px, which has a piece of its own
+    for (until, words) in [(at(1000) + 1, "1 second"), (at(1015), "15 days")] {
+        let (marks, rows, title) = draw(
+            axis,
+            &[
+                window(at(0), at(1000), Status::Ok),
+                window(until, at(2000), Status::Ok),
+            ],
+        );
+        assert_eq!(rows[1][4], NEVER);
+        let words = format!(" · never asked: {words}");
+        assert!(title.ends_with(&words), "{title}");
+        assert_eq!(seen_at(&marks, 80.5).class, "hatchbox", "{words}");
+        // the covered time leaves 2 px free, and the ground under it 12 px of the hatch
+        for (class, wide) in [("cell-full", 2.0), ("plate", 12.0)] {
+            let own: Vec<&Mark> = marks.iter().filter(|m| m.class == class).collect();
+            assert_eq!(own.len(), 2, "{class}");
+            let free = own[1].at[0].0 - own[0].at[1].0;
+            assert!(near(free, wide, 0.2), "{words}, {class}: {free}");
+        }
     }
 
     // 40 days are 3.2 px, between a hole of one second and the rest of the last day; one day is under a pixel
@@ -3527,7 +3537,7 @@ fn stacked_of_odd_parts() {
     let mut parts: Vec<Series<'_>> = names.iter().map(|n| one(n, whole(&[10.0; 5]))).collect();
     parts[0].values[1] = Value::None("not audited");
     parts[8].values[2] = Value::Low(10.0);
-    parts[8].values[4] = Value::Part(5.0, "so far".to_owned());
+    parts[8].values[4] = Value::so_far(5.0);
     let found = tags(stacked(&frame("s"), &months(), &parts).as_str());
     let rows = table(&found);
     assert_eq!(

@@ -162,7 +162,11 @@ impl Author<'_> {
             of.map(move |(t, (name, value))| {
                 // In hex, as it is text of a stranger inside a statement.
                 let value = hex::encode(value);
-                format!("({}, '{name}', '{value}', {})", n * TARGETS + t, r.created_at)
+                format!(
+                    "({}, '{name}', '{value}', {})",
+                    n * TARGETS + t,
+                    r.created_at
+                )
             })
         });
         let tags: Vec<String> = tags.collect();
@@ -175,7 +179,10 @@ impl Author<'_> {
             .replace("{RESTRICTED}", &restricted());
         let look = async || {
             let coordination = self.q.coordination.lock().await;
-            coordination.look(Locator::IdIndex).await.map_err(LookupError::Store)
+            coordination
+                .look(Locator::IdIndex)
+                .await
+                .map_err(LookupError::Store)
         };
         let before = look().await?;
         let rows: Vec<Since> = self
@@ -200,7 +207,11 @@ fn per_event(rows: &[Held]) -> RelaysPerEvent {
     RelaysPerEvent {
         events: rows.iter().map(|r| r.events).sum(),
         of_events: rows.iter().map(|r| r.of_events).max().unwrap_or(0),
-        not_recorded: rows.iter().filter(|r| r.relays == 0).map(|r| r.events).sum(),
+        not_recorded: rows
+            .iter()
+            .filter(|r| r.relays == 0)
+            .map(|r| r.events)
+            .sum(),
         buckets: recorded()
             .map(|r| RelaysBucket {
                 relays_min: r.relays,

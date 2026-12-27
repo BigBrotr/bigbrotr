@@ -4,9 +4,9 @@ use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
     DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindsDoc, NoHolderLeftDoc,
-    OneGroupDoc, OverlapDoc, RankDoc, RankEstimateDoc, RelayCensusDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
-    SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
-    Zaps, ZapsDoc,
+    OneGroupDoc, OverlapDoc, RankDoc, RankEstimateDoc, RelayCensusDoc, RelayReachDoc,
+    ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc,
+    StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_query::ReadError;
@@ -593,7 +593,10 @@ pub(crate) fn references() -> Vec<Reference> {
             item["value"] = Value::Null;
             (item["relays"], item["share"]) = (item["counted"].clone(), json!(1.0));
         }
-        let cite = doc["cite"].as_str().unwrap().replace("by software", "by all");
+        let cite = doc["cite"]
+            .as_str()
+            .unwrap()
+            .replace("by software", "by all");
         doc["cite"] = cite.replace(" --by software", "").into();
     });
     let one_country: OneGroupDoc = changed("stats.one_group", |doc| {
@@ -610,8 +613,13 @@ pub(crate) fn references() -> Vec<Reference> {
         unknown["share"] = json!(0.0000024);
         items.push(unknown);
         let cite = doc["cite"].as_str().unwrap();
-        let cite = cite.replace("--since 2026-10 --until 2026-11", "--month 2026-11 --by country");
-        doc["cite"] = cite.replace("2026-10..2026-11", "2026-11, by country").into();
+        let cite = cite.replace(
+            "--since 2026-10 --until 2026-11",
+            "--month 2026-11 --by country",
+        );
+        doc["cite"] = cite
+            .replace("2026-10..2026-11", "2026-11, by country")
+            .into();
     });
     // an installation that runs no census
     let no_census: RelayReachDoc = changed("stats.relay_reach", |doc| {

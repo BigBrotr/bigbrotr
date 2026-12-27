@@ -309,6 +309,10 @@ async fn an_import_keeps_what_another_one_holds() {
     }
 }
 
+/// The number that the row `recount` names before a delete of October, by which the prune sees that it ran.
+const TOP: &str = "SELECT toString(max(data_version)) FROM system.parts WHERE active AND rows > 0 \
+                   AND database = currentDatabase() AND table = 'events' AND partition_id = '202610'";
+
 // Property (docs/spec/data.md#recount): the number of `status` is that of the record when a `prune --import 1` goes on
 // after a stop and other imports brought its events of October back meanwhile: a folder that has not written its sightings
 // yet, whose events go again, or a file. The stop is between the two months, in the delete of October, or just before it.
@@ -332,6 +336,7 @@ async fn an_undone_import_beside_another_one_counts_once() {
         (Some(202_610), "folder", 1),
         (Some(202_610), "file", 2),
         (None, "file", 1),
+        (None, "file", 2),
     ];
     for (month, by, back) in cases {
         let here = Here::new().await;
@@ -356,8 +361,11 @@ async fn an_undone_import_beside_another_one_counts_once() {
             prune::apply_with(here.db.store(), run, Hooks::killed(2))
                 .await
                 .unwrap();
-            let goes = "UPDATE job SET args = args || '{\"going\": [202610, 2, 0]}' WHERE name = 'recount'";
-            assert_eq!(pg.execute(goes, &[]).await.unwrap(), 1);
+            let top = here.ch(TOP).await.concat();
+            let goes = format!(
+                "UPDATE job SET args = args || '{{\"going\": [202610, 2, 0, {top}]}}' WHERE name = 'recount'"
+            );
+            assert_eq!(pg.execute(&goes, &[]).await.unwrap(), 1);
         }
 
         let october = &october[..back];

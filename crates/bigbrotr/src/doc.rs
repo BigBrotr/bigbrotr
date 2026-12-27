@@ -877,7 +877,9 @@ mod tests {
             let schema = (document.schema)();
             let found = bigbrotr_core::doc::keys(schema.as_value()).into_keys();
             for path in found.map(|path| path.replace("[]", "")) {
-                let ends = path.match_indices('.').map(|(i, _)| path[i + 1..].to_owned());
+                let ends = path
+                    .match_indices('.')
+                    .map(|(i, _)| path[i + 1..].to_owned());
                 paths.extend(ends.collect::<Vec<_>>());
                 paths.insert(path);
             }
@@ -887,9 +889,11 @@ mod tests {
         let mut read = 0;
         for (file, text) in [("web.md", web), ("cli.md", cli)] {
             assert!(!text.contains("provisional"), "{file}");
-            let dotted = names(text).map(|name| name.replace("[]", "")).filter(|name| {
-                name.contains('.') && name.split('.').all(is_name) && !is_of_another(name)
-            });
+            let dotted = names(text)
+                .map(|name| name.replace("[]", ""))
+                .filter(|name| {
+                    name.contains('.') && name.split('.').all(is_name) && !is_of_another(name)
+                });
             for name in dotted {
                 assert!(paths.contains(&name), "{file} names the field {name}");
                 read += 1;
@@ -919,14 +923,14 @@ mod tests {
                 Some(Some(at)) => {
                     let cell = cells.nth(at).unwrap_or_default();
                     // a bracket opens and closes inside one cell
-                    let outside = cell
-                        .split('(')
-                        .enumerate()
-                        .map(|(i, part)| match part.rsplit_once(')') {
-                            Some((_, after)) if i > 0 => after,
-                            None if i > 0 => "",
-                            _ => part,
-                        });
+                    let outside =
+                        cell.split('(')
+                            .enumerate()
+                            .map(|(i, part)| match part.rsplit_once(')') {
+                                Some((_, after)) if i > 0 => after,
+                                None if i > 0 => "",
+                                _ => part,
+                            });
                     found.extend(outside.flat_map(names).filter(|name| is_name(name)));
                 }
             }

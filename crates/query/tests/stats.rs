@@ -27,9 +27,9 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
-    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range, RelayAsk,
-    RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, Sort, SpotChecksAsk, SummaryAsk,
-    When, Zapped, ZapsAsk,
+    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range,
+    RelayAsk, RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, Sort,
+    SpotChecksAsk, SummaryAsk, When, Zapped, ZapsAsk,
 };
 use bigbrotr_query::{Budget, By as CoverageBy, Collect, CoverageFilter, Query, ReadError, Relays};
 use bigbrotr_store::migrations::Target;
@@ -3552,7 +3552,10 @@ async fn hostile_requests() {
         ("arrival-spread --month 2026-13", "since"),
         ("relay-reach --days 0", "days"),
         ("relay-reach --days 367", "days"),
-        ("relay-census --since 2026-12-09 --until 2026-12-08", "since"),
+        (
+            "relay-census --since 2026-12-09 --until 2026-12-08",
+            "since",
+        ),
         ("one-group --month 2026-13", "since"),
         ("events --month 2026-13", "since"),
         ("replication --until 2026-00", "until"),

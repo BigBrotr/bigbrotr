@@ -243,7 +243,10 @@ fn deletions(asked: &DeletionRequests, style: &Style) -> Vec<Vec<String>> {
             match t.event {
                 None => facts.push("not stored here".to_owned()),
                 Some(_) => facts.extend([
-                    format!("{} did not return it when asked", count(style, t.not_returned)),
+                    format!(
+                        "{} did not return it when asked",
+                        count(style, t.not_returned)
+                    ),
                     format!("{} still served it", count(style, t.still_served)),
                     format!("{} not known", count(style, t.not_known)),
                 ]),

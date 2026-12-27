@@ -585,7 +585,11 @@ impl Paged for RelayCensusDoc {
         let items = self.items.iter().flat_map(|items| items.iter());
         let rows: Vec<Vec<String>> = items.map(row).collect();
         let name = word(&by).replace('_', " ").to_uppercase();
-        let name: &str = if by == CensusFact::All { "VALUE" } else { &name };
+        let name: &str = if by == CensusFact::All {
+            "VALUE"
+        } else {
+            &name
+        };
         let numbers = ["RELAYS", "OF", "SHARE", "ADDRESSES", "BEHIND A CDN"];
         let header: Vec<&str> = ["DAY"]
             .into_iter()

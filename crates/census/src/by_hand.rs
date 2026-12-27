@@ -21,6 +21,7 @@ use crate::canary::tor::Tor;
 use crate::canary::{self, Canary, Probe};
 pub use crate::checks::Counts;
 use crate::checks::{Checks, GETS, NO_ROW, PARALLEL};
+use crate::monitor;
 
 /// The checks in the order in which they are shown.
 const SHOWN: [CheckKind; 9] = [
@@ -57,8 +58,8 @@ pub struct ByHand {
     pub certs: Vec<CertRow>,
     pub infos: Vec<IpInfoRow>,
     /// What the probe of this host's own network found; `None`: the relay answered over each address family that it was
-    /// tried on, which shows the same, and no other relay was asked. After one that failed, no failure of `rows` is one
-    /// of the relay: it is `unknown`.
+    /// tried on, which shows the same, and no other relay was asked. After one that failed, a failure of `rows` with no
+    /// answer of the relay is none of the relay: it is `unknown`.
     pub canary: Option<Probe>,
     /// What the checks say of Tor; `None` for a relay that is not on Tor, or to which no connection went.
     pub tor: Option<OnTor>,
@@ -130,7 +131,8 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         checked.rows.extend(looked.rows);
         let is_lost = probe.as_ref().is_some_and(|p| !p.passed());
         if is_lost || tor.as_ref().is_some_and(|t| !t.lost.is_empty()) {
-            checked.rows.iter_mut().for_each(canary::unknown);
+            let silent = checked.rows.iter_mut().filter(|r| !is_answer(r));
+            silent.for_each(canary::unknown);
         } else if let Some(lost) = probe.as_ref().and_then(Probe::lost) {
             let rows = &mut checked.rows;
             rows.iter_mut().for_each(|r| canary::without(lost, r));
@@ -152,14 +154,22 @@ impl<R: Resolve + Sync> Checks<'_, R> {
     }
 }
 
-/// Whether each `open` among `rows` was made, and no address family of it failed.
+/// Whether the relay answered each `open` among `rows`, and over each address family that it was tried on.
 fn is_reached(rows: &[CheckRow]) -> bool {
     let mut opens = rows.iter().filter(|r| r.kind == CheckKind::Open).peekable();
     let is_made = |r: &CheckRow| {
         let mut tried = [r.tcp_v4, r.tcp_v6].into_iter().flatten();
-        r.status == CheckStatus::Ok && tried.all(|t| !canary::is_failure(t))
+        let answered = r.status == CheckStatus::Ok || is_answer(r);
+        answered && tried.all(|t| !canary::is_failure(t))
     };
     opens.peek().is_some() && opens.all(is_made)
+}
+
+/// Whether the relay itself gave the result `r`, an HTTP status or an answer to the `REQ`: that is no fault of this host,
+/// whatever the canary found.
+fn is_answer(r: &CheckRow) -> bool {
+    let answered = monitor::answered(r.status, r.reason, r.auth_challenge);
+    r.http_status.is_some() || (r.kind == CheckKind::Read && answered)
 }
 
 /// `rows` in the order of `SHOWN`, of one check by address, with a `skip` for each check that has none.

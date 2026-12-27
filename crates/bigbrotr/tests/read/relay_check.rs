@@ -395,6 +395,25 @@ async fn the_well_known_relays_keep_their_connections() {
     }
 }
 
+// Property: checks by hand of a silent relay, one after the other, open no connection to a well-known relay that the
+// registry does not hold: no row counts it, so nothing would bound them, and no row keeps its pause. The document says
+// that no relay was asked.
+// Source of truth: the requests that the well-known relay counted, and docs/spec/census.md#checks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_well_known_relay_that_nothing_counts_is_not_asked() {
+    let db = record::database().await;
+    let net = relay(old(5), Class::Paged, None).await;
+    let (url, mut env) = command_env(&db, &net, "no-count", &[OTHER]).await;
+    let (_, asked) = well_known(&mut env).await;
+    drop(net);
+    for _ in 0..2 {
+        let doc = check(&url, &env, 1).await;
+        assert_eq!(doc["canary"]["asked"], 0, "{doc}");
+        assert_eq!(doc["checks"][0]["status"], "unknown", "{doc}");
+    }
+    assert!(asked.counters(0).http.is_empty());
+}
+
 // Property: with `relays = []` the command asks the relay that it names and no other one, and says that it does not know
 // whose fault a failure is. Source of truth: the requests that a well-known relay of the file counted, and
 // docs/spec/census.md#scope (no probe of the canary, which is a connection to a relay too).
@@ -403,7 +422,9 @@ async fn no_other_relay_is_asked_with_no_relays() {
     let db = record::database().await;
     let net = relay(old(5), Class::Paged, None).await;
     let (url, mut env) = command_env(&db, &net, "import-only", &[]).await;
-    let (_, asked) = well_known(&mut env).await;
+    let (known, asked) = well_known(&mut env).await;
+    // a relay that the budget would let it ask
+    record::registry(&db, &[R::active(1, &known, 1, "up")], record::now_ms()).await;
     let doc = check(&url, &env, 0).await;
     assert_eq!(doc["class"], "paged", "{doc}");
     let canary = |doc: &Value| ["ok", "asked", "dns"].map(|key| doc["canary"][key].clone());
@@ -437,6 +458,32 @@ async fn a_relay_that_refused_is_not_asked_again() {
     assert_eq!(why["type"], "/docs/problems#relay-refused", "{doc}");
     let detail = why["detail"].as_str().unwrap();
     assert!(detail.contains("CLOSED rate-limited"), "{detail}");
+}
+
+// Property: a relay that answers the upgrade with an HTTP status answered, so the network of this host works: no other
+// relay is asked, and the failure is one of the relay. Source of truth: the requests that the well-known relay counted,
+// and docs/spec/census.md#checks, "One relay by hand".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refusal_is_an_answer() {
+    let db = record::database().await;
+    let refusal = Refusal::Upgrade {
+        status: 403,
+        retry_after_s: None,
+        headers: Vec::new(),
+    };
+    let net = relay(old(5), Class::Paged, Some(Hostile::Refuse(refusal))).await;
+    let (url, mut env) = command_env(&db, &net, "http-status", &[OTHER]).await;
+    let (known, asked) = well_known(&mut env).await;
+    record::registry(&db, &[R::active(1, &known, 1, "up")], record::now_ms()).await;
+    let doc = check(&url, &env, 1).await;
+    let canary = &doc["canary"];
+    assert_eq!((&canary["ok"], &canary["asked"]), (&json!(true), &json!(0)));
+    let open = &doc["checks"][0];
+    assert_eq!(
+        (&open["type"], &open["status"]),
+        (&json!("open"), &json!("fail"))
+    );
+    assert!(asked.counters(0).http.is_empty(), "{doc}");
 }
 
 // Property: Ctrl-C in the middle of the checks ends the command with exit 130, and the `REQ` that went out is counted,
@@ -683,8 +730,8 @@ async fn no_write_while_collect_uses() {
         rested().await;
         let doc = check("7", env, 0).await;
         assert_eq!(
-            (&doc["class"], &doc["stored"]),
-            (&json!("paged"), &json!(true))
+            (&doc["class"], &doc["stored"], &doc["next_probe_ms"]),
+            (&json!("paged"), &json!(true), &Value::Null)
         );
         assert_eq!(class().await, "paged");
     }
@@ -841,6 +888,14 @@ async fn refused_steps_are_asked_again() {
             "{doc}"
         );
         assert_eq!(of(&doc, "access").last(), Some(&json!(last)), "{doc}");
+        // the relay answered, so its refusal is no fault of this host
+        let read = &doc["checks"][1];
+        assert_eq!(doc["canary"]["ok"], true, "{doc}");
+        assert_eq!(
+            (&read["type"], &read["status"], &read["reason"]),
+            (&json!("read"), &json!("fail"), &json!("auth-required")),
+            "{doc}"
+        );
         let auths = net.counters(0).auths.len();
         assert_eq!(auths, usize::from(auth == "on"));
         assert!(!doc.to_string().contains(SECRET), "the secret key is shown");

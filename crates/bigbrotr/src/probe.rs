@@ -112,7 +112,7 @@ pub(crate) struct ProbeDoc {
     pub(crate) network: String,
     /// Every check of the census, made once now and not stored: `open`, `read`, `write`, `nip11`, `http`, `dns`, `ssl`,
     /// `net`, `geo`, in this order. `round` is 0. A check that did not run is a `skip`; after a canary that failed a
-    /// failure is `unknown`.
+    /// failure with no answer of the relay is `unknown`.
     pub(crate) checks: Vec<CheckItem>,
     /// Since when each check that the census stored got this NIP-11 document; null when the last one got another one, or
     /// one between them did, or none is stored.
@@ -131,7 +131,8 @@ pub(crate) struct ProbeDoc {
     /// False for an `active` relay while a collect runs that can use it (it probes the relay itself), and for a URL that
     /// is no relay of the registry.
     pub(crate) stored: bool,
-    /// When a collect probes the relay again; null when nothing was written.
+    /// When a collect probes the relay again; null when nothing was written, and for a relay that is not `active`, which
+    /// no collect reads.
     pub(crate) next_probe_ms: Option<i64>,
     /// Step 1 got `CLOSED auth-required:` or `restricted:`; null with no class.
     pub(crate) auth_required: Option<bool>,
@@ -147,11 +148,11 @@ pub(crate) struct ProbeDoc {
 #[cfg_attr(test, derive(serde::Deserialize))]
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub(crate) struct CanaryDoc {
-    /// The network of this host works. False: it does not, or that is not known, and no failure of `checks` says anything
-    /// of the relay.
+    /// The network of this host works. False: it does not, or that is not known, and a failure of `checks` with no answer
+    /// of the relay says nothing of it.
     pub(crate) ok: bool,
-    /// The other relays asked. 0 where the relay itself answered, where each other one is blocked, paused or has no
-    /// connection left, and with `relays = []`.
+    /// The other relays asked. 0 where the relay itself answered, where each other one is blocked, paused, has no
+    /// connection left or is no relay of the registry, and with `relays = []`.
     pub(crate) asked: u32,
     /// Those of them that answered.
     pub(crate) answered: u32,
@@ -539,7 +540,9 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
             }
             _ => None,
         };
-        Ok(Ok(document(&url, &probed, of, written)))
+        let mut doc = document(&url, &probed, of, written);
+        doc.next_probe_ms = doc.next_probe_ms.filter(|_| is_active);
+        Ok(Ok(doc))
     });
     match result {
         Ok(Ok(doc)) => {

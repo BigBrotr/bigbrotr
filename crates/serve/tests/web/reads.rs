@@ -39,7 +39,7 @@ async fn no_chart_reads_raw_events() {
     let doors = [
         ("/", 17),
         ("/coverage", 13),
-        ("/map", 3),
+        ("/map", 6),
         ("/relays?view=collection", 11),
         ("/relays?view=directory", 11),
         ("/relays/wss/r1.example", 31),
@@ -55,8 +55,8 @@ async fn no_chart_reads_raw_events() {
         ("/stats/events", 22),
         ("/stats/events?period=month", 22),
         ("/stats/events?kinds=1", 22),
-        (author.as_str(), 11),
-        (document.as_str(), 7),
+        (author.as_str(), 12),
+        (document.as_str(), 8),
         (latest.as_str(), 4),
     ];
     let mark = "SELECT 'the next page'";

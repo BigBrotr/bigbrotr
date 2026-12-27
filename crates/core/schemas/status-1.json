@@ -1148,6 +1148,26 @@
         "repeated_bodies_share"
       ]
     },
+    "JobWait": {
+      "description": "A heavy job that gives way, before its start or between two of its steps.",
+      "type": "object",
+      "properties": {
+        "for": {
+          "title": "For",
+          "description": "`live`: the live lag is past its target; else the name of the job that runs now.",
+          "type": "string"
+        },
+        "job": {
+          "title": "Job",
+          "description": "Its name, as in `next`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "job",
+        "for"
+      ]
+    },
     "KeepNext": {
       "description": "The month that `keep` removes next: `status` prints \"keep removes 2025-06 in 23 h (keep = 18 months)\".",
       "type": "object",
@@ -1371,6 +1391,14 @@
             }
           ]
         },
+        "waiting": {
+          "title": "Waiting",
+          "description": "The heavy jobs that give way, each with what it waits for; empty when none does.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/JobWait"
+          }
+        },
         "waits_for_space": {
           "title": "Waits for space",
           "description": "The run of the statistics that waits for free space; null when there is none.",
@@ -1394,6 +1422,7 @@
         "text_index",
         "rank",
         "migration",
+        "waiting",
         "waits_for_space",
         "statistics_held_by",
         "refetch"

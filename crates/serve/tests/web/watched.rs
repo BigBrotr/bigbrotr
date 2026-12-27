@@ -27,7 +27,7 @@ pub(crate) const NOW: &str =
 
 /// What each of the first relays is, beside the healthy others:
 /// 1 is watched in every way; 2 has two of three checks failed in 24 h; 3 refuses since 3 days and 4 since 10; 5 is
-/// behind a CDN; 6 was not checked for longer than its evidence holds; 7 is down; 21 is on Tor.
+/// behind a CDN; 6 was not checked for longer than its evidence holds; 7 is down; 19 is dormant since 3 days; 21 is on Tor.
 pub(crate) async fn watched() -> TempDb {
     let db = world().await;
     canon_loader(&db).await;
@@ -50,6 +50,9 @@ pub(crate) async fn watched() -> TempDb {
                  UPDATE relay SET health_until = now() - interval '1 hour' WHERE id = 6; \
                  UPDATE relay SET health = 'down' WHERE id = 7";
     pg(&db, words).await;
+    let asleep = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+                  VALUES (19, now() - interval '3 days', 'active', 'dormant', 'unknown', 'failed', 'down-7d', 1)";
+    pg(&db, asleep).await;
 
     let since = |days: i64| now - days * DAY;
     world::rounds(&db, since(12), now, &[]).await;

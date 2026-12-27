@@ -79,7 +79,9 @@ async fn installed() -> (TempDb, Env, Ev) {
             "INSERT INTO selective_absence_author VALUES (202611, 1, {key}, 1, 20, 5, 17, 0, 20, {day})"
         ),
         format!("INSERT INTO relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
-        format!("INSERT INTO relay_census_day VALUES ({day}, 'known', 'software', 'strfry', 1, 2, 1, 0)"),
+        format!(
+            "INSERT INTO relay_census_day VALUES ({day}, 'known', 'software', 'strfry', 1, 2, 1, 0)"
+        ),
         format!(
             "INSERT INTO holder_month VALUES ('2026-11-01', 'cover', '1', 1, 3, 2, 3, {day}), \
              ('2026-11-01', 'no_other_country', 'DE', 0, 2, 1, 2, {day})"

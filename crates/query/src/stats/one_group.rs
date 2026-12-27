@@ -186,8 +186,10 @@ async fn properties(
         of_frame(frame)
     );
     let found: Vec<Held> = r.rows("events in one group", &sql, &[]).await?;
-    let mut found: BTreeMap<(u32, String), Held> =
-        found.into_iter().map(|h| ((h.month, h.dim.clone()), h)).collect();
+    let mut found: BTreeMap<(u32, String), Held> = found
+        .into_iter()
+        .map(|h| ((h.month, h.dim.clone()), h))
+        .collect();
     let after = frame.key.map_or((0, 0), |[month, place, _]| (month, place));
     let mut rows = Vec::new();
     for month in totals.keys() {
@@ -216,7 +218,7 @@ async fn properties(
 async fn groups(r: Reads<'_>, frame: &Frame<3>, by: Common) -> Result<Vec<Held>, ReadError> {
     let after = frame.key.map(|[month, events, place]| {
         format!(
-            "HAVING month > {month} OR month = {month} AND (events < {events} OR events = {events} AND place > {place})"
+            "WHERE month > {month} OR month = {month} AND (events < {events} OR events = {events} AND place > {place})"
         )
     });
     let sql = format!(
@@ -225,10 +227,11 @@ async fn groups(r: Reads<'_>, frame: &Frame<3>, by: Common) -> Result<Vec<Held>,
                         g.key) AS name, \
                 g.events AS events, g.notes AS notes, g.on_one_relay AS on_one_relay, g.not_known AS not_known, \
                 g.place AS place \
-         FROM (SELECT toYYYYMM(h.month) AS month, toString(h.dim) AS dim, h.key AS key, {COLUMNS}, \
-                      cityHash64(h.key) AS place \
-               FROM bigbrotr.{TABLE} AS h WHERE {of} AND h.dim = '{dim}' GROUP BY month, dim, key {after} \
-               ORDER BY month, events DESC, place LIMIT {limit}) AS g \
+         FROM (SELECT * \
+               FROM (SELECT toYYYYMM(h.month) AS month, toString(h.dim) AS dim, h.key AS key, {COLUMNS}, \
+                            cityHash64(h.key) AS place \
+                     FROM bigbrotr.{TABLE} AS h WHERE {of} AND h.dim = '{dim}' GROUP BY month, dim, key) \
+               {after} ORDER BY month, events DESC, place LIMIT {limit}) AS g \
          LEFT JOIN (SELECT toString(id) AS id, toNullable(argMax(url, discovered_at)) AS url FROM bigbrotr.relays \
                     GROUP BY id) AS u ON u.id = if(startsWith(g.key, 'relay:'), substring(g.key, 7), '') \
          LEFT JOIN (SELECT toString(id) AS id, toNullable(any(name)) AS name FROM bigbrotr.hosts GROUP BY id) AS n \

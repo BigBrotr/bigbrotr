@@ -720,6 +720,8 @@ mod cadence {
         let net = Server::spawn(config(3, Vec::new())).await.unwrap();
         let clock = Manual::new(T0);
         let user = Coordination::connect(&db.postgres_url()).await.unwrap();
+        // the clock of the person: the block was before the round
+        let hand = Manual::new(T0 - SLICE);
         let (mut hosts, mut relays) = (Fixed::default(), Vec::new());
         for (i, state) in [(0, "active"), (1, "dormant"), (2, "active")] {
             let name = format!("b{i}.test");
@@ -728,7 +730,7 @@ mod cadence {
             let url = format!("ws://{name}:{}", net.addr(i).port());
             let id = relay(&db, &url, state, "unknown").await;
             let url = bigbrotr_core::url::canonical(&url).unwrap();
-            user.relay_block(&url, &clock).await.unwrap();
+            user.relay_block(&url, &hand).await.unwrap();
             relays.push((id, url));
         }
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
@@ -740,8 +742,9 @@ mod cadence {
             // The round read the registry: it has nothing to check, and waits for its end.
             let mut asked = clock.deadline();
             asked.wait_for(|at| *at == Some(end)).await.unwrap();
+            hand.set(T0 + 1_000);
             for (_, url) in &relays[..2] {
-                user.relay_unblock(url, &clock).await.unwrap();
+                user.relay_unblock(url, &hand).await.unwrap();
             }
             while (0..2).any(|i| net.counters(i).reqs.is_empty()) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
