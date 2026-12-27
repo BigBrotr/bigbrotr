@@ -4,7 +4,7 @@ slow disk or too little memory. Full speed comes back below 150 parts, 70 % of
 the merge threads and 25 % of the time of a write.
 fix: bigbrotr config check
 history   1,211 of 1,812 relays done
-          since all · open months 2026-11 → 2027-05
+          since all · 98,204 of 152,208 months done
 speed     0 % for 41 min · credit 0.0 MB of 640 MB
   parts       412 in sightings/202705 (half speed above 300, none above 600) !
   merges      94 % of their threads busy (half speed above 90 %) !

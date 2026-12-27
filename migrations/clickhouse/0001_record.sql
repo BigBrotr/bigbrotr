@@ -1688,8 +1688,9 @@ CREATE DATABASE IF NOT EXISTS bb;
 -- both wait for a slot, the operator takes two turns and the anonymous reads one. Never a lower priority for them: a
 -- priority is strict, and one long scan of the operator would end each anonymous read by its time.
 -- The writers have no workload: a query with none is not scheduled, so a writer never waits for a CPU slot.
--- Replaced at each run, so a server with other values takes these: the engine has no ALTER WORKLOAD, a replaced
--- workload keeps its children, and no read sees the replace (docs/spec/data.md#global-objects).
+-- Replaced, so a server with other values takes these: the engine has no ALTER WORKLOAD, and a replaced workload keeps
+-- its children. migrate skips each one that the server holds like this: a replace and the reads in flight wait for each
+-- other (docs/spec/data.md#global-objects).
 CREATE OR REPLACE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
 CREATE OR REPLACE WORKLOAD all;
 CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = {reads_threads:UInt64};

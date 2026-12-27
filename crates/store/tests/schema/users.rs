@@ -13,6 +13,7 @@ use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::governor::{ChainTimes, Governor, Limits};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
+use bigbrotr_store::migrations::{self, Machine};
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
@@ -919,12 +920,93 @@ async fn login_at(url: &str, user: &str, password: &str) -> Option<String> {
 /// `migrate` and its user step, as `bigbrotr migrate` runs them at a start: the store of the admin user of the server
 /// at `url`, its database `bigbrotr`.
 async fn migrate_and_users(url: &str, db: &TempDb, dir: &Path) {
+    start_on(url, db, dir, None).await;
+}
+
+/// `migrate_and_users` on `machine`; with none, no share comes from the binary.
+async fn start_on(url: &str, db: &TempDb, dir: &Path, machine: Option<Machine>) {
     let ch = url.replace("http://", "http://bigbrotr:bigbrotr@") + "/bigbrotr";
     let store = Store::connect(&ch, &db.postgres_url()).await.unwrap();
-    bigbrotr_store::migrations::run(&store, &bigbrotr_store::migrations::Options::new())
+    migrations::run(&store, &migrations::Options::new())
         .await
         .unwrap();
-    set_users(&store, dir, &USERS, None).await.unwrap();
+    set_users(&store, dir, &USERS, machine).await.unwrap();
+}
+
+/// `migrate` of a new database `second` on the server at `url`, as a test database comes to the shared engines.
+async fn migrate_second(url: &str) {
+    let ch = admin(url);
+    ch.query("CREATE DATABASE second").execute().await.unwrap();
+    let pair = TempDb::unmigrated().await;
+    let store = Store::connect(
+        &(url.replace("http://", "http://bigbrotr:bigbrotr@") + "/second"),
+        &pair.postgres_url(),
+    )
+    .await
+    .unwrap();
+    migrations::migrate(&store, migrations::Mode::Apply)
+        .await
+        .unwrap();
+}
+
+/// Takes the database `second` and the grants on it away again.
+async fn drop_second(url: &str) {
+    for sql in [
+        "DROP DATABASE IF EXISTS second SYNC",
+        "REVOKE ALL ON second.* FROM collect, census, reader, reader_public",
+    ] {
+        admin(url).query(sql).execute().await.unwrap();
+    }
+}
+
+/// The statements that made or replaced the CPU resource or a workload since the start of the server.
+async fn replaces(url: &str) -> usize {
+    let ch = admin(url);
+    ch.query("SYSTEM FLUSH LOGS query_log")
+        .execute()
+        .await
+        .unwrap();
+    let ran: u64 = ch
+        .query(
+            "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Create' \
+             AND match(query, 'CREATE OR REPLACE (RESOURCE|WORKLOAD)')",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    usize::try_from(ran).unwrap()
+}
+
+// Property: a server that holds the CPU resource and the workloads of a start keeps them as they are: a second start
+// and the `migrate` of another database send no statement that replaces one, because a replace and the reads in flight
+// wait for each other, also when nothing changes (docs/spec/data.md#global-objects). A machine with other cores replaces
+// the three workloads that follow them, once: its next start replaces none. Source of truth: the statements of the
+// schema file, each run once by the first start, and `system.query_log`.
+async fn same_definitions_are_not_replaced(url: &str, db: &TempDb, dir: &Path) {
+    let made = migrations::statements(migrations::CLICKHOUSE[0].sql)
+        .iter()
+        .filter(|s| {
+            ["CREATE OR REPLACE RESOURCE", "CREATE OR REPLACE WORKLOAD"]
+                .iter()
+                .any(|r| s.contains(r))
+        })
+        .count();
+    assert_eq!((replaces(url).await, made), (6, 6), "the first start");
+    migrate_and_users(url, db, dir).await;
+    assert_eq!(replaces(url).await, made, "the second start");
+    migrate_second(url).await;
+    assert_eq!(replaces(url).await, made, "the second database");
+    drop_second(url).await;
+
+    let machine = Some(Machine {
+        clickhouse_share: 8_000_000_000,
+        cores: 1_000,
+    });
+    for start in ["the first start", "the second start"] {
+        start_on(url, db, dir, machine).await;
+        assert_eq!(replaces(url).await, made + 3, "{start} on 1,000 cores");
+    }
+    migrate_and_users(url, db, dir).await;
 }
 
 /// Gives each object of the whole server another definition, as an earlier content of the schema file could have:
@@ -1030,17 +1112,7 @@ async fn other_definitions_take_the_file(url: &str, first: &TempDb, dir: &Path, 
     assert_eq!(access_state(&ch).await, file, "after the user step");
 
     other_definitions(&ch, file).await;
-    ch.query("CREATE DATABASE second").execute().await.unwrap();
-    let second = TempDb::unmigrated().await;
-    let store = Store::connect(
-        &(url.replace("http://", "http://bigbrotr:bigbrotr@") + "/second"),
-        &second.postgres_url(),
-    )
-    .await
-    .unwrap();
-    bigbrotr_store::migrations::migrate(&store, bigbrotr_store::migrations::Mode::Apply)
-        .await
-        .unwrap();
+    migrate_second(url).await;
     // The grants on the second database come beside those of the first. A row policy belongs to its table, so those of
     // the first database stay as they are.
     let is_policy = |l: &String| l.starts_with("restricted ON ");
@@ -1127,7 +1199,7 @@ async fn user_step_repairs_after_a_power_loss(
     }
 }
 
-// Property: the three cases below, each on the objects of the whole server (users, settings profiles, the CPU resource,
+// Property: the cases below, each on the objects of the whole server (users, settings profiles, the CPU resource,
 // the workloads), which every test of the shared server reads through. They share one server of their own
 // (docs/spec/code.md#own-engine, case 1). Each leaves it as the first start made it but the power loss, which comes
 // last: it changes a password.
@@ -1149,17 +1221,16 @@ async fn earlier_objects_take_the_file() {
     let file = access_state(&admin(&url)).await;
 
     let mut cases = Cases::default();
+    let same = same_definitions_are_not_replaced(&url, &db, &dir);
     // Boxed: a future of this size is not held by value (clippy::large_futures).
+    cases
+        .wait("same_definitions_are_not_replaced", Box::pin(same))
+        .await;
     let other = other_definitions_take_the_file(&url, &db, &dir, &file);
     cases
         .wait("other_definitions_take_the_file", Box::pin(other))
         .await;
-    for sql in [
-        "DROP DATABASE IF EXISTS second SYNC",
-        "REVOKE ALL ON second.* FROM collect, census, reader, reader_public",
-    ] {
-        admin(&url).query(sql).execute().await.unwrap();
-    }
+    drop_second(&url).await;
     let limits = crate::reader::limits_follow_the_machine(&url, &db, &dir);
     cases.wait("limits_follow_the_machine", limits).await;
     let loss = user_step_repairs_after_a_power_loss(&own, &db, &dir, &file);
