@@ -39,6 +39,7 @@ use super::bulk::{self, Ids};
 use super::page::Page;
 use super::{APPLY, Begin, Facts, Hooks, Plan, restore};
 use crate::client::Client;
+use crate::governor;
 use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::job::{BackupEnd, BackupError, TargetRoom};
@@ -1481,6 +1482,8 @@ async fn copy_clickhouse(
                 },
                 Choice::Base => (None, Vec::new()),
             };
+            // A copy reads a whole partition from the disk that live writes to.
+            governor::after_live(store).await;
             let copied = match copy_piece(store, to, ids, of, &piece, base.as_deref(), hooks).await
             {
                 // The named base is gone at the target: a piece that cannot chain starts a new base.

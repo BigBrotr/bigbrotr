@@ -140,6 +140,9 @@
 {%- if let Some(g) = m.migration -%}
 <dt>migration</dt><dd class="w"><code>{{ fmt::visible(g.name) }}</code> {{ self.word(g.state) }}&nbsp;· {{ fmt::number(g.partitions_done) }} of {{ fmt::number(g.partitions) }} partitions&nbsp;· {{ self.size(g.bytes) }}{% if let Some(more) = g.missing_free_bytes %}<span class="note">needs {{ self.size(more) }} more free space</span>{% endif %}{% if self.asks(g.state) %}<span class="note">fix: <code class="sel">bigbrotr migrate --confirm={{ fmt::visible(g.name) }}</code></span>{% endif %}</dd>
 {%- endif -%}
+{%- for w in m.waiting -%}
+<dt>waits</dt><dd class="w"><code>{{ fmt::visible(w.job) }}</code> for {% if w.of == "live" %}live, which is late{% else %}the end of <code>{{ fmt::visible(w.of) }}</code>{% endif %}</dd>
+{%- endfor -%}
 {%- if let Some(w) = m.waits_for_space -%}
 <dt>waits for space</dt><dd class="w"><code>{{ fmt::visible(w.table) }}</code> {{ self.size(w.need_bytes) }}<span class="note">needs {{ self.size(w.missing_free_bytes) }} more free space</span></dd>
 {%- endif -%}

@@ -980,6 +980,76 @@ async fn a_disk_guard_in_a_pass_holds_back_no_backup() {
     s3.clean().await;
 }
 
+// Property: one heavy job works at a time: a daily backup that is due while the statistics of the day run waits for their
+// end, up to 25 h after the last backup, an hour before `BackupLate` can fire; then it starts beside them. A wait for
+// live names the job that runs and the first one that is due, and no other. `waiting` of the status row says each wait.
+// Source of truth: docs/spec/flow.md#live-first, `BackupLate` of docs/spec/flow.md#alerts (26 h), the last run and the
+// `governor` row written here.
+#[tokio::test]
+async fn a_due_backup_waits_for_the_day() {
+    let db = TempDb::new().await;
+    let s3 = s3(&db).await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let of_day = [seen(&synthetic_at(5, JANUARY), relay)];
+    Box::pin(import_at(&db, NOW - DAY_MS, of_day)).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    clean_stop(&db).await;
+    let mut m = with_table(&db, &s3.facts, &TABLE, 1).await;
+    let with = Arc::clone(&m.jobs.with);
+    let waiting = async || status(&db).await.fields["waiting"].clone();
+    let done = Last {
+        started_ms: NOW - DAY_MS,
+        again_at_ms: None,
+        bad: None,
+        no_room: None,
+    };
+    m.jobs.last.insert("backup", done);
+    // No light job is due, and the statistics wait for their first block.
+    for name in ["relay_map", "keep"] {
+        let ran = Last {
+            started_ms: NOW,
+            ..done
+        };
+        m.jobs.last.insert(name, ran);
+    }
+    let turn = with.turns.take().await;
+    let live_is_late = async |late: bool| {
+        let mut g = governor(unix_ms(SystemTime::now()), Some(part(NOW)));
+        g.bulk = if late { Bulk::Pause } else { Bulk::MayStart };
+        g.stages["store"]["gives_way"] = late.into();
+        row::upsert(db.postgres(), &g).await.unwrap();
+    };
+    live_is_late(true).await;
+    m.tick(at(NOW)).await;
+    assert_eq!(running(&m), Vec::<&str>::new());
+    assert_eq!(
+        waiting().await,
+        json!([{ "job": "statistics", "for": "live" }])
+    );
+    live_is_late(false).await;
+    m.tick(at(NOW)).await;
+    assert_eq!(running(&m), ["statistics"]);
+    let for_day = json!([{ "job": "backup", "for": "statistics" }]);
+    for now in [NOW + TICK_MS, NOW + HOUR_MS - 1] {
+        live_is_late(false).await;
+        m.tick(at(now)).await;
+        assert_eq!(running(&m), ["statistics"], "{now}");
+        assert_eq!(waiting().await, for_day, "{now}");
+    }
+    live_is_late(true).await;
+    m.tick(at(NOW + HOUR_MS - 1)).await;
+    let both = json!([{ "job": "statistics", "for": "live" }, { "job": "backup", "for": "statistics" }]);
+    assert_eq!(waiting().await, both);
+    live_is_late(false).await;
+    m.tick(at(NOW + HOUR_MS)).await;
+    assert_eq!(running(&m), ["statistics", "backup"]);
+    assert_eq!(waiting().await, json!([]));
+    drop(turn);
+    m.stop(at(NOW + HOUR_MS)).await;
+    s3.clean().await;
+}
+
 // Property: the daily backup of a running maintain holds the two files of the installation as they are at its time: the
 // one of the next day, those that were renamed into their places after the first. Sources of truth: the bytes that the
 // test wrote, the objects of the target, docs/spec/deploy.md#install-files.

@@ -38,6 +38,16 @@ const CHAIN_CALM: f64 = 0.25;
 /// above the bound no new NIP-77 session starts (`Neg::Hold`). collect takes a lower one from a small PostgreSQL share
 /// (`Governor::with_wanted_max`).
 pub const WANTED_MAX: u64 = 5_000_000;
+/// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`): past it the jobs give way to live.
+pub const LIVE_LAG_S: f64 = 5.0;
+/// The longest wait of the jobs for live at a stretch, and the part of it for which they then go on whatever live does
+/// (start values, docs/spec/flow.md#live-first): so the jobs have a third of the time at least.
+const GIVE_WAY: Duration = Duration::from_mins(10);
+const GO_ON: u32 = 2;
+/// Short beside the 10 s between two rows, so a job that waits starts soon after the row that lets it go.
+const POLL: Duration = Duration::from_secs(1);
+/// The key of the part `store` of the row that says so while the jobs give way to live.
+const GIVES_WAY: &str = "gives_way";
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
 pub(crate) const ROW_FRESH: Duration = Duration::from_secs(30);
 /// L reads the median of the chain times of this many epochs of the bulk lane, the last ones: 1 min. Fewer have no
@@ -232,6 +242,39 @@ pub fn decide(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -
 }
 
 const DAY_SPENT: &str = "day quota of transfer_per_month used, credit 0 until 00:00 UTC";
+
+/// Whether the jobs give way to live (docs/spec/flow.md#live-first). `decide` has no part in it: a live that is late
+/// for good must not stop the jobs for good, so their wait has a bound that a pause for the engine has not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GiveWay {
+    /// The time that the jobs waited and have not had back: a wait adds to it, and any other time takes `GO_ON` times
+    /// itself off. A short moment of a live in time therefore starts no new wait of the full length.
+    waited: Duration,
+    /// The bound was reached: the jobs go until `waited` is 0.
+    over: bool,
+    waits: bool,
+    at: Option<SystemTime>,
+}
+
+impl GiveWay {
+    /// Whether the jobs wait from the tick at `at` to the next one, with a live that is `late` or not.
+    pub fn tick(&mut self, at: SystemTime, late: bool) -> bool {
+        let last = self.at.replace(at);
+        let since = last
+            .and_then(|last| at.duration_since(last).ok())
+            .unwrap_or_default();
+        self.waited = match self.waits {
+            true => self.waited + since,
+            false => self.waited.saturating_sub(since * GO_ON),
+        };
+        self.over = match self.over {
+            true => !self.waited.is_zero(),
+            false => self.waited >= GIVE_WAY,
+        };
+        self.waits = late && !self.over;
+        self.waits
+    }
+}
 
 /// The outcome of one tick.
 #[derive(Clone, Debug, PartialEq)]
@@ -494,6 +537,32 @@ pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
     })
 }
 
+/// Whether the jobs give way to live now. The go-ahead of a job that asks for one says so already; this is for the one
+/// that asks for none between its steps, and for `status`. With no collect, and with a row that cannot be read or is
+/// old, there is no live to wait for.
+pub async fn gives_way(store: &Store) -> bool {
+    let read = async {
+        if !store.collect_locked().await? {
+            return Ok(false);
+        }
+        let row = store.postgres_run(Again::Always, row::read).await?;
+        Ok(row.is_some_and(|row| {
+            fresh(&row, SystemTime::now()) && row.stages["store"][GIVES_WAY] == true
+        }))
+    };
+    read.await.unwrap_or_else(|e: Error| {
+        tracing::warn!(error = %e, "governor: the wait for live was not read");
+        false
+    })
+}
+
+/// Waits until the jobs give no way to live.
+pub async fn after_live(store: &Store) {
+    while gives_way(store).await {
+        tokio::time::sleep(POLL).await;
+    }
+}
+
 /// The go-ahead of the last tick, with no tick here: of collect, or of the job that asks for its own go-ahead now. The
 /// tick of a prune tells nothing: the engine refusal can be above the value that the others go by.
 pub(crate) async fn told(store: &Store) -> Result<Bulk, Error> {
@@ -629,6 +698,8 @@ pub struct Governor {
     chains_ended: u64,
     metrics: StoreMetrics,
     state: State,
+    /// The wait of the jobs for live, beside `state`: the rule of the engine goes on where it was.
+    give_way: GiveWay,
     reason: String,
     /// The state of the last line at `info`; that of the row in the tick of a job, which starts with no state.
     said: Option<State>,
@@ -675,6 +746,7 @@ impl Governor {
             chains_ended: 0,
             metrics,
             state: State::START,
+            give_way: GiveWay::default(),
             reason: "start".to_owned(),
             said: None,
             zero_since: None,
@@ -837,6 +909,18 @@ impl Governor {
             }
             self.reason = reason;
         }
+        let live_lag_s = self.live_lag_s();
+        let gave_way = self.give_way.waits;
+        let gives_way = self
+            .give_way
+            .tick(at, live_lag_s.is_some_and(|s| s > LIVE_LAG_S));
+        if gives_way != gave_way {
+            let live_lag_s = live_lag_s.unwrap_or_default();
+            match gives_way {
+                true => tracing::info!(live_lag_s, "the jobs wait for live"),
+                false => tracing::info!(live_lag_s, "the jobs go on"),
+            }
+        }
         self.credit.set(next.credit);
         self.zero_since = (max > 0 && next.credit == 0).then(|| self.zero_since.unwrap_or(at));
         self.state = next;
@@ -864,6 +948,9 @@ impl Governor {
         });
         // `status` judges `wanted` against the bound of this tick (docs/spec/flow.md#status).
         stages["store"]["wanted_max"] = self.wanted_max.into();
+        if gives_way {
+            stages["store"][GIVES_WAY] = true.into();
+        }
         if let Some((delayed_tick, rejected_tick)) = tick_counts {
             stages["store"]["delayed_inserts"] = delayed_tick.into();
             stages["store"]["rejected_inserts"] = rejected_tick.into();
@@ -891,7 +978,11 @@ impl Governor {
             credit: int(next.credit),
             cap: int(max),
             live: next.live,
-            bulk: next.bulk,
+            // `stop` is stronger: past the collection guard live is closed, and no job goes on.
+            bulk: match next.bulk {
+                Bulk::MayStart | Bulk::Days if gives_way => Bulk::Pause,
+                bulk => bulk,
+            },
             guard: next.disk,
             p: known.then(|| real(float(s.parts))),
             m: known.then(|| real(s.merge_pool)),
@@ -918,6 +1009,11 @@ impl Governor {
     fn collect_part(&self) -> Option<serde_json::Value> {
         let part = self.collect.borrow().clone();
         (!part.is_null()).then_some(part)
+    }
+
+    /// The live lag that collect told last, seconds; `None` with no collect, and before its first part.
+    fn live_lag_s(&self) -> Option<f64> {
+        self.collect.borrow()["lag"]["live_p95_s"].as_f64()
     }
 
     /// The thresholds of this tick on `volume`; sets the disk metrics.

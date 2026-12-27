@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
-    HeavyMigration, NextJob, RankOver, RankRun, RankStatus, RankSurface, SearchSurface, SpaceWait,
-    TextIndex,
+    HeavyMigration, JobWait, NextJob, RankOver, RankRun, RankStatus, RankSurface, SearchSurface,
+    SpaceWait, TextIndex,
 };
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_jobs::graph::{self, Due, Outcome, Standing, View};
@@ -38,6 +38,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::search::{Built, Search};
+use crate::alerts::BACKUP_LATE_MS;
 use crate::config::QuietHour;
 use crate::date::{Date, unix_ms};
 use crate::rebuild::slice_rows;
@@ -61,6 +62,10 @@ const TAKEN_MS: i64 = MINUTE_MS;
 /// The wait after a run of `marked_days` (start value). Under load the chain marks the day of now again and again, and
 /// with no wait the heavy jobs after it in the table would never start.
 const MARKED_EVERY_MS: i64 = MINUTE_MS;
+/// What is left of the time to the alert of a late backup when one that waits for a job starts beside it (start value).
+const BACKUP_SPARE_MS: i64 = 60 * MINUTE_MS;
+/// What a job waits for that gives way to live, in `waiting` of the status row.
+const LIVE: &str = "live";
 /// The wait before the cancel of the bulk statements is sent again after an error, and how often it is sent: over the
 /// 300 s that a `migrate` waits for the schema lock (docs/spec/deploy.md#upgrade). With the lock no alert is evaluated.
 const CANCEL_AGAIN: Duration = Duration::from_secs(10);
@@ -80,8 +85,8 @@ pub(crate) struct Job {
     /// Compaction asks by itself before each rewrite, because it writes the daily part snapshot also in a pause.
     go_ahead: bool,
     /// The job can run for hours, or waits in a run for the go-ahead, and it takes a turn (`With::turns`) for each of its
-    /// steps: a due backup starts beside it and goes between two of them. At the history guard its run ends, but that of
-    /// `statistics`.
+    /// steps: a due backup that waited for its end as long as it can (`Jobs::backup_waits`) starts beside it and goes
+    /// between two of them. At the history guard its run ends, but that of `statistics`.
     turns: bool,
 }
 
@@ -149,7 +154,8 @@ impl Job {
 /// hour, minutes at most, which reads the last of these days, and the seconds in which its assertions are signed; then
 /// the backup,
 /// before the jobs that can run for hours, and its verify after it. A backup that is due while a job with `turns` runs
-/// goes between two steps of it. The marked days, seconds each, are before the whole rebuilds, so the marks of a whole
+/// waits for its end, so that one heavy job works on the disk; shortly before the backup would be late it goes between
+/// two steps of the job. The marked days, seconds each, are before the whole rebuilds, so the marks of a whole
 /// locator wait for no more than the run of `locators` that goes on. `keep` waits for the go-ahead itself, but not
 /// under a disk guard, which only a removal ends: so it never waits behind a heavy job that the guard holds. The
 /// compaction, the rewrite of a heavy migration and the build of the text index each run one partition at a time, for
@@ -414,6 +420,8 @@ pub(crate) struct Jobs {
     ranking: Option<Standing>,
     /// How far the clock of the host is off, as a census that runs measured it.
     clock_offset_s: Option<i64>,
+    /// The heavy jobs that gave way at the last `start`.
+    waiting: Vec<JobWait>,
     /// The text index at the last `start` that read it; `None` before the first.
     index: Option<Option<TextIndex>>,
     /// The cancel that `give_way` or `stop` started: until it ends the engine can work for a stopped job.
@@ -459,6 +467,7 @@ impl Jobs {
             refetch: false,
             ranking: None,
             clock_offset_s: None,
+            waiting: Vec::new(),
             index: None,
             cancel: None,
         }
@@ -517,6 +526,11 @@ impl Jobs {
             need_bytes: n.need,
             missing_free_bytes: n.missing,
         })
+    }
+
+    /// `maintain.waiting` of `bigbrotr.status/1`.
+    pub(crate) fn waiting(&self) -> &[JobWait] {
+        &self.waiting
     }
 
     /// Whether the file has `[rank] seeds`.
@@ -703,12 +717,26 @@ impl Jobs {
                 }
             }
         }
+        let for_live = governor::gives_way(store).await;
+        let wait = |job: &Job, of: &str| JobWait {
+            job: job.name.to_owned(),
+            of: of.to_owned(),
+        };
+        // The one that runs is at its next step at the latest.
+        let steps = |job: &Job| job.turns || job.work == Work::Backup;
+        let running = self.running.iter().filter(|r| for_live && steps(r.job));
+        self.waiting = running.map(|r| wait(r.job, LIVE)).collect();
         let mut bulk = None;
         for job in self.table {
             let mut same = self.running.iter().filter(|r| r.job.heavy == job.heavy);
             let beside = job.work == Work::Backup && same.clone().any(|r| r.job.turns);
             let busy = same.any(|r| !(beside && r.job.turns));
             if !self.loaded || busy || !self.exists(job) || self.due(job, now_ms) > now_ms {
+                continue;
+            }
+            if beside && self.backup_waits(job, now_ms) {
+                let of = self.running.iter().find(|r| r.job.turns);
+                self.waiting.extend(of.map(|r| wait(job, r.job.name)));
                 continue;
             }
             if job.go_ahead {
@@ -723,6 +751,10 @@ impl Jobs {
                     _ => false,
                 };
                 if !starts {
+                    // The first one is that which starts when live is in time again.
+                    if for_live && self.waiting.is_empty() && self.wanted(job, store, now).await {
+                        self.waiting.push(wait(job, LIVE));
+                    }
                     continue;
                 }
             }
@@ -738,6 +770,15 @@ impl Jobs {
             self.running.push(Running { job, task });
             return;
         }
+    }
+
+    /// Whether a due backup still waits for the end of the job that runs: up to an hour before the alert of a late one,
+    /// which counts from the last good backup. The first backup, and one that failed, wait for nothing.
+    fn backup_waits(&self, job: &Job, now_ms: i64) -> bool {
+        self.last.get(job.name).is_some_and(|last| {
+            last.again_at_ms.is_none()
+                && now_ms < last.started_ms + BACKUP_LATE_MS - BACKUP_SPARE_MS
+        })
     }
 
     /// Whether a disk guard holds: then no go-ahead comes until space is free. The backup does not wait for that: it

@@ -39,8 +39,8 @@ use crate::heartbeat::silent;
 use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
 use crate::status::{
-    self, BACKUP_TARGET, EVALUATED, KEEP, MIGRATION, PENDING, RANK, SETUP, STALE_MS, WAITS,
-    WAITS_FOR_SPACE, setup_gaps,
+    self, BACKUP_TARGET, EVALUATED, KEEP, MIGRATION, PENDING, RANK, SETUP, STALE_MS, WAITING,
+    WAITS, WAITS_FOR_SPACE, setup_gaps,
 };
 
 /// The name of maintain on the connection of its schema lock.
@@ -703,6 +703,7 @@ impl Maintain<'_> {
         fields.insert(BACKUP_TARGET.into(), serde_json::json!(self.target));
         let migration = self.jobs.migration().flatten();
         fields.insert(MIGRATION.into(), serde_json::json!(migration));
+        fields.insert(WAITING.into(), serde_json::json!(self.jobs.waiting()));
         let space = self.jobs.waits_for_space();
         fields.insert(WAITS_FOR_SPACE.into(), serde_json::json!(space));
         fields.insert(RANK.into(), serde_json::json!(self.jobs.ranking()));

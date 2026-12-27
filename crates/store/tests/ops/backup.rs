@@ -23,6 +23,7 @@ use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
 use bigbrotr_store::ops::restore;
 use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsReport};
+use bigbrotr_store::pg::rows::governor;
 use bigbrotr_store::pg::rows::job::{self, State};
 use bigbrotr_store::pg::rows::repeats::{self, Table};
 use bigbrotr_store::testkit::TempDb;
@@ -926,6 +927,62 @@ async fn backup_lock_single_writer() {
         .collect();
     // The dead holder's row, the refused run's row (it never took the lock: no row), the run that waited.
     assert_eq!(states, ["failed", "done"]);
+    clean(&target).await;
+}
+
+// Property: between two pieces a backup waits while live is late, and goes on and ends whole once the row of collect says
+// that live is in time. Source of truth: docs/spec/flow.md#live-first, the `governor` row written here, the files of the
+// target, and the rows of the manifest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_backup_waits_for_live_between_two_pieces() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 5, 0).await;
+    let _collect = db.store().collect_lock().await.unwrap();
+    let live_is_late = async |late: bool| {
+        let stages = serde_json::json!({ "store": { "gives_way": late } });
+        let row = governor::Governor {
+            at: SystemTime::now(),
+            credit: 0,
+            cap: 1,
+            live: governor::Live::Reading,
+            bulk: governor::Bulk::MayStart,
+            guard: governor::Guard::None,
+            p: None,
+            m: None,
+            l: None,
+            delayed: 0,
+            rejected: 0,
+            disk_free: 0,
+            wanted: 0,
+            reason: "test".to_owned(),
+            stages,
+        };
+        governor::upsert(db.postgres(), &row).await.unwrap();
+    };
+    live_is_late(true).await;
+    let (listed, at_the_events) = tokio::sync::oneshot::channel();
+    let reached = Hooks::awaiting(Point::Listed("events"), async {
+        listed.send(()).unwrap();
+    });
+    let copy = run_with(db.store(), &target, plan(start()), reached);
+    let of_events = async || {
+        let all = files(&target).await;
+        let of = |path: &str| path.starts_with("pieces/events/");
+        all.iter().filter(|(path, _)| of(path)).count()
+    };
+    let live = async {
+        at_the_events.await.unwrap();
+        for _ in 0..20 {
+            live_is_late(true).await;
+            assert_eq!(of_events().await, 0);
+        }
+        live_is_late(false).await;
+    };
+    let (done, ()) = tokio::join!(copy, live);
+    let m = manifest(&target, &done.unwrap().id).await;
+    assert_eq!(entry(&m, "events", "202412").rows, 5);
+    assert!(of_events().await > 0);
     clean(&target).await;
 }
 
