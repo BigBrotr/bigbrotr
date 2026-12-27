@@ -32,6 +32,7 @@ pub(super) enum Owned {
 
 /// One own event.
 pub(super) struct Own {
+    publication: Publication,
     pub(super) key: Key,
     pubkey: String,
     pub(super) id: String,
@@ -74,6 +75,7 @@ impl Own {
             id: event.id,
         };
         let own = f.matches(&event).then(|| Own {
+            publication: row.publication,
             key,
             pubkey: body.pubkey,
             id: body.id,
@@ -84,8 +86,15 @@ impl Own {
         Ok((key, own))
     }
 
+    /// Which version it is of its address, to hold it against those of the record; `None` where the table alone says which
+    /// one stands: of a service key, and of a kind that has no versions.
     pub(super) fn version(&self) -> Option<Versioned<'_>> {
-        Versioned::new(self.kind, &self.pubkey, || &self.d, self.key.at, &self.id)
+        match self.publication {
+            Publication::Nip66 => {
+                Versioned::new(self.kind, &self.pubkey, || &self.d, self.key.at, &self.id)
+            }
+            Publication::Nip85 => None,
+        }
     }
 }
 
@@ -116,7 +125,7 @@ impl Query {
         Ok(pg.own_signers(publication, &authors).await?)
     }
 
-    /// The service keys among the authors of `f`, sorted as they are there.
+    /// The service keys among the authors of `f`, in their order.
     pub(crate) async fn service_keys(&self, f: &Filter) -> Result<Vec<PubKey>, ReadError> {
         let keys = self.signers(Publication::Nip85, f).await?;
         let is_one = |key: &PubKey| keys.contains(&key.0);

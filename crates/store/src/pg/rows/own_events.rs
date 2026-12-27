@@ -546,9 +546,10 @@ pub struct Wanted {
     pub limit: i64,
 }
 
-/// One of them: its address and its exact bytes.
+/// One of them: its publication, its address and its exact bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stored {
+    pub publication: Publication,
     pub addr: String,
     pub event: Vec<u8>,
 }
@@ -614,12 +615,13 @@ impl Wanted {
 /// The own events that `w` names, in the order of an answer.
 pub async fn wanted(c: &impl GenericClient, w: &Wanted) -> Result<Vec<Stored>, Error> {
     let at = "read the own events";
-    let rows = w.page(c, "o.addr, o.event").await?;
+    let rows = w.page(c, "o.publication, o.addr, o.event").await?;
     rows.iter()
         .map(|r| {
             Ok(Stored {
-                addr: get(r, 0, at)?,
-                event: get(r, 1, at)?,
+                publication: get(r, 0, at)?,
+                addr: get(r, 1, at)?,
+                event: get(r, 2, at)?,
             })
         })
         .collect()

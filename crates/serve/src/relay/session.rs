@@ -53,9 +53,11 @@ const SLOW: &str = "error: slow consumer";
 /// An event that history gave can come with an epoch that was open then, whose number is the millisecond of its seal: the
 /// ids are kept until the walk of each lane is this long past the end of history (start value).
 const SEAM_MS: u64 = 10_000;
-/// The most distinct events of a `COUNT` of several filters: serve holds their ids to count each once (start value). They
-/// take three times this from the memory of the NIP-77 sessions, for the set and for the rows of the read that adds to it.
+/// The most distinct events of a `COUNT` of several filters: serve holds their ids to count each once (start value).
 const COUNTED: usize = 100_000;
+/// Each of them takes this many records of the memory of the NIP-77 sessions: the set, and the rows of the read that adds
+/// to it.
+const COUNTED_ROOM: usize = 3;
 
 /// What waits for the client.
 struct Item {
@@ -279,7 +281,9 @@ async fn counted(
             reader.ask(async |core, budget| core.served_count(one, &reader.party, budget).await);
         return read.await.map_err(|e| reason(&e));
     }
-    let room = reader.app.relay().syncs.room(3 * COUNTED);
+    let relay = reader.app.relay();
+    let most = COUNTED.min(relay.limits.sessions.in_memory / COUNTED_ROOM);
+    let room = relay.syncs.room(most * COUNTED_ROOM);
     let _room = room.map_err(|e| Reason::new(&e.to_string()))?;
     let mut ids = HashSet::new();
     let mut open = None;
@@ -287,13 +291,13 @@ async fn counted(
         drop(open.take());
         let party = &reader.party;
         let read =
-            reader.ask(async |core, budget| core.served_ids(filter, party, COUNTED, budget).await);
+            reader.ask(async |core, budget| core.served_ids(filter, party, most, budget).await);
         let (more, place) = read.await.map_err(|e| reason(&e))?;
         open = place;
         ids.extend(more.into_iter().map(|(_, id)| id));
-        if ids.len() > COUNTED {
+        if ids.len() > most {
             let why = format!(
-                "blocked: the filters have more than {COUNTED} events together; count them one by one"
+                "blocked: the filters have more than {most} events together; count them one by one"
             );
             return Err(Reason::new(&why));
         }

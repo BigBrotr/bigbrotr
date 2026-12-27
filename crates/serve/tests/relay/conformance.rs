@@ -513,7 +513,7 @@ mod relay_equals_http {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn of_authors_and_kinds_two() {
-        equal("authors and kinds", (1, 2), &["level", "version"]).await;
+        equal("authors and kinds", (1, 2), &ALL).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -523,7 +523,7 @@ mod relay_equals_http {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn of_kinds_and_time() {
-        equal("kinds and time", (0, 1), &["level", "version"]).await;
+        equal("kinds and time", (0, 1), &ALL).await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

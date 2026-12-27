@@ -447,17 +447,15 @@ impl Query {
         party: &Party,
     ) -> Result<(Vec<Part>, Option<Filter>), ReadError> {
         let keys = self.service_keys(f).await?;
-        let of = |is_one: bool| Filter {
-            authors: Vec::from_iter(
-                f.authors
-                    .iter()
-                    .copied()
-                    .filter(|a| keys.contains(a) == is_one),
-            ),
+        let others = f.authors.iter().copied().filter(|a| !keys.contains(a));
+        let rest = Filter {
+            authors: others.collect(),
             ..f.clone()
         };
-        let ranks = (!keys.is_empty()).then(|| of(true));
-        let rest = of(false);
+        let ranks = (!keys.is_empty()).then(|| Filter {
+            authors: keys,
+            ..f.clone()
+        });
         // with no author left the filter would be of everybody
         if ranks.is_some() && rest.authors.is_empty() {
             return Ok((Vec::new(), ranks));

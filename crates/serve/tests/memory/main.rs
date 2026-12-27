@@ -216,12 +216,12 @@ async fn read(client: &mut Client, sub: &str) -> usize {
     }
 }
 
-// Property: serve holds no floor set in memory for a reader: with the whole set in subscriptions that stay open, with both
-// places of its answers taken by clients that do not read, with every session of NIP-77 on it, and with a `COUNT` of it on
-// each of 12 more connections, 4 of them with a filter beside it, serve grows by less than half of its default memory, of
-// which the other half is for the rest. Each answer has the whole set. Source of truth: docs/spec/config.md#shares (256
-// MiB, half of them for the sessions), the memory that the system gives this process, and the 82,000 assertions of this
-// test with their copies in the record.
+// Property: serve holds no floor set in memory for a reader. A subscription that got the whole set and stays open takes
+// less than 2 MiB more, where the ids alone are 3. With 6 of them open, both places of the answers taken by clients that do
+// not read, every session of NIP-77 on the set and a `COUNT` of it on each of 12 more connections at once, 4 of them with a
+// filter beside it, serve grows by less than 160 MiB. Each answer has the whole set. Source of truth:
+// docs/spec/config.md#shares (serve has 256 MiB), the memory that the system gives this process, and the 82,000
+// assertions of this test with their copies in the record.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_floor_set_is_in_no_memory() {
     let db = floor_set().await;
@@ -248,17 +248,19 @@ async fn a_floor_set_is_in_no_memory() {
     assert_eq!(next(&mut reads).await[2]["count"], SUBJECTS);
     forget_peak();
     let before = resident();
-    let readers = [2, 3].map(|host| async move {
-        let mut client = open_from(host, addr).await;
-        for sub in ["a", "b"] {
-            let words = json!(["REQ", sub, { "authors": [SERVICE], "kinds": [30382] }]);
+    let mut readers = [open_from(2, addr).await, open_from(3, addr).await];
+    // the memory once the first sets are read, and after two more for each reader
+    let mut after = Vec::new();
+    for sub in ["a", "b", "c"] {
+        let words = &json!(["REQ", sub, set]);
+        let reads = readers.iter_mut().map(|client| async move {
             client.send(Message::text(words.to_string())).await.unwrap();
-            assert_eq!(read(&mut client, sub).await, SUBJECTS);
-        }
-        client
-    });
-    let open_sets = join_all(readers).await;
-    let of_open = resident().saturating_sub(before);
+            assert_eq!(read(client, sub).await, SUBJECTS);
+        });
+        join_all(reads).await;
+        after.push(resident());
+    }
+    let of_open = after[2].saturating_sub(after[0]);
 
     let mut slow = Vec::new();
     for host in [4, 5] {
@@ -267,17 +269,22 @@ async fn a_floor_set_is_in_no_memory() {
         assert_eq!(next(&mut client).await[0], "EVENT");
         slow.push(client);
     }
-    let mut sessions = Vec::new();
-    for host in [6, 7, 8, 9] {
+    // four at a time: one that opens holds half of the free memory until its set is read
+    let sessions = [6, 7, 8, 9].map(|host| async move {
+        let mut clients = Vec::new();
         for _ in 0..2 {
-            sessions.push(open_from(host, addr).await);
+            let mut client = open_from(host, addr).await;
+            for sub in ["m", "n"] {
+                let set = json!({ "authors": [SERVICE], "kinds": [30382] });
+                let words = json!(["NEG-OPEN", sub, set, "6100000200"]);
+                client.send(Message::text(words.to_string())).await.unwrap();
+                assert_eq!(next(&mut client).await[0], "NEG-MSG");
+            }
+            clients.push(client);
         }
-    }
-    for client in &mut sessions {
-        for sub in ["m", "n"] {
-            ask(client, json!(["NEG-OPEN", sub, set, "6100000200"])).await;
-        }
-    }
+        clients
+    });
+    let sessions = join_all(sessions).await;
     let mut counts = Vec::new();
     for (n, host) in (0..12).zip([10, 11, 12].into_iter().cycle()) {
         let mut client = open_from(host, addr).await;
@@ -295,15 +302,10 @@ async fn a_floor_set_is_in_no_memory() {
             json!(["COUNT", "s", { "count": SUBJECTS }])
         );
     }
-    for client in &mut sessions {
-        for _ in 0..2 {
-            assert_eq!(next(client).await[0], "NEG-MSG");
-        }
-    }
     let grown = peak().saturating_sub(before);
-    println!("{of_open} bytes with the sets open, {grown} bytes at the peak");
-    let (of_sets, most) = (8 << 20, 128 << 20);
+    println!("{of_open} bytes for 4 open sets, {grown} bytes at the peak");
+    let (of_sets, most) = (8 << 20, 160 << 20);
     assert!(of_open < of_sets, "{of_open} bytes, at most {of_sets}");
     assert!(grown < most, "{grown} bytes, at most {most}");
-    drop((open_sets, slow));
+    drop((readers, slow, sessions));
 }

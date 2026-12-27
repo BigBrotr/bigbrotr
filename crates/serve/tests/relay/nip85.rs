@@ -250,6 +250,10 @@ async fn no_event_below_floor() {
     let (got, _) = client.req(&[of(&asked.map(String::as_str))]).await;
     let [three, sixty, seventy] = [3, 60, 70].map(|n| &w.floor[n]);
     assert_eq!(got, answer(vec![three, sixty, seventy]));
+    // each id of the set is served by its id
+    let by_id = json!({ "ids": [hex_id(sixty), hex_id(seventy)] });
+    let (got, _) = client.req(std::slice::from_ref(&by_id)).await;
+    assert_eq!(got, answer(vec![sixty, seventy]));
 
     let whole = json!({ "authors": [key(SERVICE)] });
     let beside = json!({ "authors": [key(SERVICE), hex::encode(of_another.pubkey.0)] });
