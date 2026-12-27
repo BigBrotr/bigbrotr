@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use bigbrotr_core::doc::{MissingWord, Sought};
+use bigbrotr_store::coverage::CoverageAt;
 use bigbrotr_store::lookup::LookupError;
 use serde::Serialize;
 use tokio::sync::OnceCell;
@@ -28,6 +29,11 @@ pub const LOOK: Duration = Duration::from_secs(10);
 /// a kind that the file leaves out from now on, shows after it.
 const LONGEST: Duration = Duration::from_secs(600);
 
+/// The windows of the history (`CoverageAt`) that one memory holds, in bytes (start value): about 9,000 relays.
+const WINDOWS: usize = 4 << 20;
+/// How long they are given again at most (start value).
+const MINUTE: Duration = Duration::from_secs(60);
+
 /// What an answer rests on, which says how long it is given again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Rests {
@@ -43,26 +49,38 @@ type Answer = Arc<dyn Any + Send + Sync>;
 pub(crate) struct Kept {
     /// How old a look is at most.
     good_for: Duration,
-    answers: Mutex<HashMap<String, Entry>>,
+    answers: Places<Answer>,
+    /// What says how complete the history of any time is (docs/spec/api.md#count-windows); `None`: over `WINDOWS`.
+    windows: Places<Option<Arc<CoverageAt>>>,
     /// When the state of the tables was read, and its hash.
     look: tokio::sync::Mutex<Option<(Instant, u64)>>,
 }
 
-struct Entry {
+/// The answers of one kind.
+struct Places<A> {
+    /// The bytes of all together, and of one.
+    most: (usize, usize),
+    /// How long one is given again.
+    longest: Duration,
+    held: Mutex<HashMap<String, Entry<A>>>,
+}
+
+struct Entry<A> {
     /// The state of the tables before its read; `None` for an answer of now.
     state: Option<u64>,
     since: Instant,
     used: Instant,
     /// 0 until its read has ended.
     bytes: usize,
-    answer: Arc<OnceCell<Answer>>,
+    answer: Arc<OnceCell<A>>,
 }
 
 impl Kept {
     pub(crate) fn new(good_for: Duration) -> Kept {
         Kept {
             good_for,
-            answers: Mutex::default(),
+            answers: Places::new((BYTES, BYTES / 4), LONGEST),
+            windows: Places::new((WINDOWS, WINDOWS), MINUTE),
             look: tokio::sync::Mutex::default(),
         }
     }
@@ -72,16 +90,47 @@ impl Kept {
         Kept::new(self.good_for)
     }
 
-    fn answers(&self) -> MutexGuard<'_, HashMap<String, Entry>> {
-        self.answers.lock().unwrap_or_else(PoisonError::into_inner)
+    /// The windows of the whole history while the record is in `state`: the ones that are here, or those that `read` gives
+    /// with this most bytes. Two callers at one time share one read; one that fails is kept for nobody. `None`: they take
+    /// more.
+    pub(crate) async fn windows<E, F>(
+        &self,
+        state: u64,
+        read: impl FnOnce(usize) -> F,
+    ) -> Result<Option<Arc<CoverageAt>>, E>
+    where
+        F: Future<Output = Result<Option<CoverageAt>, E>>,
+    {
+        let place = self.windows.place("", Some(state), Instant::now());
+        let windows = place.get_or_try_init(|| async {
+            let windows = read(WINDOWS).await?;
+            let bytes = windows.as_ref().map_or(0, CoverageAt::bytes);
+            self.windows.keep("", &place, Some(bytes));
+            Ok(windows.map(Arc::new))
+        });
+        windows.await.cloned()
+    }
+}
+
+impl<A> Places<A> {
+    fn new(most: (usize, usize), longest: Duration) -> Places<A> {
+        Places {
+            most,
+            longest,
+            held: Mutex::default(),
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, HashMap<String, Entry<A>>> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The place of the answer to `question` with the tables in `state`: the one that is there, with its answer or with
     /// the read of another caller on its way, or a new one.
-    fn place(&self, question: &str, state: Option<u64>, now: Instant) -> Arc<OnceCell<Answer>> {
-        let mut answers = self.answers();
-        let is_good = |e: &Entry| {
-            let is_new = now.saturating_duration_since(e.since) < LONGEST;
+    fn place(&self, question: &str, state: Option<u64>, now: Instant) -> Arc<OnceCell<A>> {
+        let mut answers = self.held();
+        let is_good = |e: &Entry<A>| {
+            let is_new = now.saturating_duration_since(e.since) < self.longest;
             // a read that failed, or whose client went away, left its place empty
             let is_on_its_way = !e.answer.initialized() && Arc::strong_count(&e.answer) > 1;
             is_new && (is_on_its_way || e.answer.initialized() && e.state.is_some())
@@ -91,7 +140,7 @@ impl Kept {
             entry.used = now;
             return Arc::clone(&entry.answer);
         }
-        let is_of_now = |e: &Entry| state.is_none() || e.state.is_none() || e.state == state;
+        let is_of_now = |e: &Entry<A>| state.is_none() || e.state.is_none() || e.state == state;
         answers.retain(|_, e| is_good(e) && is_of_now(e));
         let answer = Arc::default();
         let entry = Entry {
@@ -106,21 +155,21 @@ impl Kept {
     }
 
     /// Keeps the answer of `place`, of `bytes`, and lets those go that nobody asked for the longest; `None`: it goes.
-    fn keep(&self, question: &str, place: &Arc<OnceCell<Answer>>, bytes: Option<usize>) {
-        let mut answers = self.answers();
-        let is_its = |e: &&mut Entry| Arc::ptr_eq(&e.answer, place);
+    fn keep(&self, question: &str, place: &Arc<OnceCell<A>>, bytes: Option<usize>) {
+        let mut answers = self.held();
+        let is_its = |e: &&mut Entry<A>| Arc::ptr_eq(&e.answer, place);
         let Some(entry) = answers.get_mut(question).filter(is_its) else {
             return;
         };
         match bytes {
             // one answer never takes the place of all the others
-            Some(bytes) if bytes <= BYTES / 4 => entry.bytes = bytes,
+            Some(bytes) if bytes <= self.most.1 => entry.bytes = bytes,
             _ => {
                 answers.remove(question);
                 return;
             }
         }
-        while answers.values().map(|e| e.bytes).sum::<usize>() > BYTES {
+        while answers.values().map(|e| e.bytes).sum::<usize>() > self.most.0 {
             let oldest = answers.iter().filter(|(_, e)| e.bytes > 0);
             let oldest = oldest.min_by_key(|(_, e)| e.used);
             let Some(oldest) = oldest.map(|(question, _)| question.clone()) else {
@@ -197,11 +246,11 @@ impl Query {
                 },
             };
             let question = format!("{question:?} {}", type_name::<T>());
-            let place = kept.place(&question, state, Instant::now());
+            let place = kept.answers.place(&question, state, Instant::now());
             let answer = place.get_or_try_init(|| async {
                 let answer = read.await?;
                 let bytes = state.and_then(|_| bytes(&question, &answer));
-                kept.keep(&question, &place, bytes);
+                kept.answers.keep(&question, &place, bytes);
                 Ok::<Answer, ReadError>(Arc::new(answer))
             });
             let answer = Arc::clone(answer.await?);
@@ -218,7 +267,7 @@ impl Query {
     /// A hash of the state of every table of the statistics, at most `Kept::good_for` old; `None`: it cannot be read. The
     /// job of a table writes its state after its rows (docs/spec/statistics.md#checkpoint), so an answer that was read
     /// after a state has at least the rows of that state. The headline log has no state and gets its rows after those of
-    /// the tables, in one insert: its last day stands for it.
+    /// the tables, those of one day in several inserts: its last day and the number of its rows stand for it.
     async fn state_of_tables(&self, kept: &Kept, budget: Budget) -> Option<u64> {
         let mut look = kept.look.lock().await;
         if let Some((_, state)) = look.filter(|(at, _)| at.elapsed() < kept.good_for) {
@@ -226,7 +275,7 @@ impl Query {
         }
         let sql = "SELECT sipHash64(arraySort(groupArray((toString(tbl), done_ins, epoch, canon, \
                    ifNull(canon_removed, 0), kept_months, toString(state), toUnixTimestamp64Milli(updated)))), \
-                   assumeNotNull((SELECT max(insert_day) FROM bigbrotr.headline_log))) \
+                   assumeNotNull((SELECT sipHash64(max(insert_day), count()) FROM bigbrotr.headline_log))) \
                    FROM bigbrotr.derived_state FINAL";
         let at = Instant::now();
         let read = self.read::<u64>(sql, "state of every table", Rest::of(budget));
@@ -238,16 +287,20 @@ impl Query {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use futures_util::FutureExt;
+
     use super::*;
 
     fn filled(kept: &Kept, question: &str, now: Instant, bytes: usize) {
-        let place = kept.place(question, Some(1), now);
+        let place = kept.answers.place(question, Some(1), now);
         place.set(Arc::new(())).unwrap();
-        kept.keep(question, &place, Some(bytes));
+        kept.answers.keep(question, &place, Some(bytes));
     }
 
     fn held(kept: &Kept) -> Vec<String> {
-        let mut held: Vec<String> = kept.answers().keys().cloned().collect();
+        let mut held: Vec<String> = kept.answers.held().keys().cloned().collect();
         held.sort_unstable();
         held
     }
@@ -265,7 +318,7 @@ mod tests {
             filled(&kept, question, at(s), MIB);
         }
         assert_eq!(held(&kept), ["a", "b", "c", "d"]);
-        assert!(kept.place("a", Some(1), at(5)).initialized());
+        assert!(kept.answers.place("a", Some(1), at(5)).initialized());
         filled(&kept, "e", at(6), 1);
         assert_eq!(held(&kept), ["a", "c", "d", "e"]);
         filled(&kept, "large", at(7), MIB + 1);
@@ -313,21 +366,61 @@ mod tests {
         const LAST: Duration = Duration::from_secs(600);
         let kept = Kept::new(LOOK);
         let now = Instant::now();
-        let is_there = |question: &str, state, at| kept.place(question, state, at).initialized();
+        let is_there =
+            |question: &str, state, at| kept.answers.place(question, state, at).initialized();
         filled(&kept, "a", now, 1);
         assert!(is_there("a", Some(1), now + LAST - Duration::from_nanos(1)));
         assert!(!is_there("a", Some(1), now + LAST));
         filled(&kept, "a", now, 1);
         assert!(!is_there("a", Some(2), now));
 
-        let first = kept.place("relays", None, now);
-        let second = kept.place("relays", None, now);
+        let first = kept.answers.place("relays", None, now);
+        let second = kept.answers.place("relays", None, now);
         assert!(Arc::ptr_eq(&first, &second));
-        drop(kept.place("b", Some(3), now));
-        drop(kept.place("c", Some(3), now));
+        drop(kept.answers.place("b", Some(3), now));
+        drop(kept.answers.place("c", Some(3), now));
         assert_eq!(held(&kept), ["c", "relays"]);
         first.set(Arc::new(())).unwrap();
         assert!(second.initialized());
         assert!(!is_there("relays", None, now));
+    }
+    // Property (`query::kept_windows`): the windows of the history are given again for less than a minute and with one
+    // state of the record; two callers at one time make one read; one that fails or goes away is kept for nobody, and the
+    // next caller reads; that they take too much is known too, so that nobody reads them twice. Source of truth:
+    // docs/spec/api.md#count-windows.
+    #[tokio::test]
+    async fn kept_windows() {
+        let kept = Kept::new(LOOK);
+        let reads = AtomicUsize::new(0);
+        let ask = |state, found: Result<Option<CoverageAt>, &'static str>| {
+            kept.windows(state, |_| async {
+                reads.fetch_add(1, Ordering::Relaxed);
+                tokio::task::yield_now().await;
+                found
+            })
+        };
+        let empty = || Ok(Some(CoverageAt::default()));
+        let (one, other) = tokio::join!(ask(1, empty()), ask(1, Err("a second read")));
+        assert!(Arc::ptr_eq(
+            &one.unwrap().unwrap(),
+            &other.unwrap().unwrap()
+        ));
+        assert!(ask(1, Err("again")).await.unwrap().is_some());
+        assert_eq!(reads.load(Ordering::Relaxed), 1);
+
+        // the first one fails and the second one, which waits for it, reads
+        let (one, other) = tokio::join!(ask(2, Err("failed")), ask(2, empty()));
+        assert_eq!((one.err(), other.is_ok()), (Some("failed"), true));
+        assert_eq!(reads.load(Ordering::Relaxed), 3);
+        // one that goes away in the middle of its read
+        assert!(ask(3, empty()).now_or_never().is_none());
+        assert!(ask(3, Ok(None)).await.unwrap().is_none());
+        assert!(ask(3, Err("again")).await.unwrap().is_none());
+        assert_eq!(reads.load(Ordering::Relaxed), 5);
+
+        let now = Instant::now();
+        let is_there = |at| kept.windows.place("", Some(3), at).initialized();
+        assert!(is_there(now + Duration::from_secs(59)));
+        assert!(!is_there(now + Duration::from_secs(60)));
     }
 }

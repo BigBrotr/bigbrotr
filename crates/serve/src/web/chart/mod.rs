@@ -33,7 +33,7 @@ use axis::index;
 use draw::{Drawing, Form, HATCH};
 
 pub use axis::Axis;
-pub use bands::{Band, Bands, band_lines, bands};
+pub use bands::{Band, Bands, Period, band_lines, bands};
 pub use columns::columns;
 pub use cumulative::{Cover, Curve, cumulative};
 pub use health::{Day, Health, health_strip};
