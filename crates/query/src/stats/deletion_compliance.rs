@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use bigbrotr_core::doc::{
     Cost, DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields,
     DeletionComplianceFormat, DeletionComplianceItem, DeletionComplianceMeaning, Missing,
-    MissingWord, NoParams, Question, StatsPage,
+    MissingWord, NoParams, Period, Question, StatsPage,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row as ChRow;
@@ -71,7 +71,7 @@ pub async fn deletion_compliance(
     costed(q, budget, async {
         ask.range.check()?;
         let kinds = unrestricted(&ask.kinds)?;
-        let mut filter = Filter::default();
+        let mut filter = Filter::new(Period::Month);
         filter.range(&ask.range);
         if let Some(url) = &ask.relay {
             filter.relay("relay", url);
@@ -80,9 +80,8 @@ pub async fn deletion_compliance(
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
-        let asked = (filter, &ask.range);
         let question = Question::DeletionCompliance;
-        let mut frame: Frame<3> = Frame::open(r, question, asked, &TABLES, start).await?;
+        let mut frame: Frame<3> = Frame::open(r, question, filter, &TABLES, start).await?;
         let relay = match &ask.relay {
             Some(url) => Some(canonical(r, url).await?.0),
             None => None,
@@ -134,6 +133,7 @@ pub async fn deletion_compliance(
             format: DeletionComplianceFormat::V1,
             meaning: DeletionComplianceMeaning::Sentence,
             params,
+            range: frame.range(),
             items: list(VIEW, items)?,
             missing,
             complete: frame.complete(),

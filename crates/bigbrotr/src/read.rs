@@ -28,8 +28,8 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use schemars::JsonSchema;
 
 use crate::cli::read::{
-    self as args, AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, Range, RankArgs, StatsArgs,
-    StatsCmd,
+    self as args, AuthorArgs, CoverageArgs, First, KindsArgs, Periods, QueryArgs, Range, RankArgs,
+    StatsArgs, StatsCmd,
 };
 use crate::cli::{self, Class, Failure, Global, Out, relay_named};
 use crate::config::Config;
@@ -117,6 +117,7 @@ async fn estimate(
     let run = *runs.first().ok_or(ReadError::RankUnavailable {
         last: None,
         over: None,
+        first: None,
     })?;
     let need = run.need_bytes(1);
     if need > bound {
@@ -617,17 +618,23 @@ fn under(out: &Out, doc: &impl render::stats::Answer, said: &mut Vec<String>) {
 fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
     let (question, range, as_of) = cmd.asked();
     let command = format!("stats {}", question.word());
-    if let Some(range) = range {
-        range_in_order(range)?;
-    }
+    let (since, until) = range.map_or((None, None), Periods::ends);
+    let named = match since {
+        Some(First::At(since)) => Some(since),
+        _ => None,
+    };
+    let (first, last) = (named.map(DayOrMonth::first), until.map(DayOrMonth::last));
+    in_order(first, last, ["since", "until"])?;
     kept_per_insert_day(question, as_of, &command)?;
-    let (since, until) = range.map_or((None, None), ends);
     let when = |end: Option<DayOrMonth>, field: &str| {
         end.map(|end| When::of(end).map_err(|e| out_of_range(e, end.first(), field)))
             .transpose()
     };
     let range = stats::Range {
-        since: when(since, "since")?,
+        since: match (since, when(named, "since")?) {
+            (Some(First::All), _) => stats::Since::All,
+            (_, named) => named.map_or(stats::Since::Recent, stats::Since::At),
+        },
         until: when(until, "until")?,
     };
     let as_of = as_of

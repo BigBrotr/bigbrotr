@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bigbrotr_core::doc::{
     ContentGroups, Cost, Denominator, Form, GROUP_CONTAINMENT, GROUP_MIN_SHARED, Missing,
     MonthGroups, NotStored, OverlapDoc, OverlapFormat, OverlapMeaning, OverlapPair, OverlapParams,
-    Question, StatsPage, share,
+    Period, Question, StatsPage, share,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row;
@@ -128,8 +128,8 @@ pub async fn overlap(
         }
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
-        let asked = (filter(ask), &ask.range);
-        let mut frame: Frame<3> = Frame::open(r, Question::Overlap, asked, &TABLES, start).await?;
+        let filter = filter(ask);
+        let mut frame: Frame<3> = Frame::open(r, Question::Overlap, filter, &TABLES, start).await?;
         let key = frame.key.map(narrow).transpose()?;
         let end = End {
             pairs: frame.limit,
@@ -141,7 +141,7 @@ pub async fn overlap(
                 if a.0 == b.0 {
                     return Err(bad("relay_b", "the same relay as relay_a"));
                 }
-                one_pair(r, (a, b), &frame, key, ask.range.since.is_some()).await?
+                one_pair(r, (a, b), &frame, key, ask.range.since.is_named()).await?
             }
             (None, relay) => {
                 let relay = match relay {
@@ -192,6 +192,7 @@ pub async fn overlap(
                 group_containment: ask.group_containment,
                 group_min_shared: ask.group_min_shared,
             },
+            range: frame.range(),
             groups: ContentGroups {
                 group_containment: ask.group_containment,
                 group_min_shared: ask.group_min_shared,
@@ -269,7 +270,7 @@ impl End {
 }
 
 fn filter(ask: &OverlapAsk) -> Filter {
-    let mut filter = Filter::default();
+    let mut filter = Filter::new(Period::Month);
     filter.range(&ask.range);
     let pair = ask.pair.as_ref();
     for (name, url) in [

@@ -29,7 +29,7 @@ mod selective_absence;
 mod spot_checks;
 
 pub use arrival_spread::{ArrivalSpreadAsk, arrival_spread};
-pub use ask::{Paging, Range, When, day_number, insert_day};
+pub use ask::{Paging, Range, Since, When, day_number, insert_day};
 pub use author_volume::{AuthorVolumeAsk, author_volume};
 pub use authors::{AuthorsAsk, authors};
 pub use cited::{CitedAsk, cited};

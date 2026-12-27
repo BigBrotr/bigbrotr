@@ -391,6 +391,7 @@ impl Query {
         match status {
             Ok(status) => ReadError::RankUnavailable {
                 last: status.and_then(|s| s.last),
+                first: None,
                 over: Some(RankOver {
                     as_of: date(run.as_of.into()),
                     nodes: run.nodes.into(),
@@ -416,7 +417,15 @@ impl Query {
         if runs.is_empty() {
             let status: Option<RankStatus> = self.of_maintain(RANK).await?;
             let (last, over) = status.map_or((None, None), |s| (s.last, s.over));
-            return Err(ReadError::RankUnavailable { last, over });
+            let first = async {
+                Ok(match self.last_day(&["kind_day"], rest).await? {
+                    Ok(_) => None,
+                    Err(_) => Some(self.first_count(rest).await?),
+                })
+            };
+            let first = rest.within(first).await;
+            let first = first.map_err(|e: LookupError| of_rank(e, rest.budget))?;
+            return Err(ReadError::RankUnavailable { last, over, first });
         }
         Ok(runs)
     }

@@ -2,9 +2,9 @@
 //! ids that a relay announced and those that it said not to have are two shares, never one.
 
 use bigbrotr_core::doc::{
-    AnnouncedAnswers, ClaimedAbsentAnswers, Cost, MIN_ANSWERS, Missing, Question, SpotChecks,
-    SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning, SpotChecksParams,
-    StatsPage,
+    AnnouncedAnswers, ClaimedAbsentAnswers, Cost, MIN_ANSWERS, Missing, Period, Question,
+    SpotChecks, SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning,
+    SpotChecksParams, StatsPage,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row;
@@ -88,7 +88,7 @@ pub async fn spot_checks(
 ) -> Result<SpotChecksDoc, ReadError> {
     costed(q, budget, async {
         ask.range.check()?;
-        let mut filter = Filter::default();
+        let mut filter = Filter::new(Period::Month);
         filter.range(&ask.range);
         if let Some(url) = &ask.relay {
             filter.relay("relay", url);
@@ -106,9 +106,8 @@ pub async fn spot_checks(
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
-        let asked = (filter, &ask.range);
         let mut frame: Frame<3> =
-            Frame::open(r, Question::SpotChecks, asked, &TABLES, start).await?;
+            Frame::open(r, Question::SpotChecks, filter, &TABLES, start).await?;
         let relay = match &ask.relay {
             Some(url) => Some(canonical(r, url).await?.0),
             None => None,
@@ -140,6 +139,7 @@ pub async fn spot_checks(
             format: SpotChecksFormat::V1,
             meaning: SpotChecksMeaning::Sentence,
             params,
+            range: frame.range(),
             items: list(VIEW, items)?,
             missing,
             complete: frame.complete(),

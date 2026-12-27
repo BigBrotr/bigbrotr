@@ -12,7 +12,7 @@ use super::{
     PageItem, sum,
 };
 use crate::doc::page::costed;
-use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, KeptMonth, Missing, StatsPage};
 
 format_word!(NoHolderLeftFormat, "bigbrotr.stats.no_holder_left/1");
 costed!(NoHolderLeftDoc: page.cost);
@@ -25,6 +25,7 @@ pub struct NoHolderLeftDoc {
     pub meaning: NoHolderLeftMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
+    pub range: AnswerRange,
     /// The oldest month first, then by kind. Null with its word in `missing` when none is known.
     pub items: Option<Items<NoHolderLeftItem>>,
     pub missing: Missing,

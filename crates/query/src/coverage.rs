@@ -222,10 +222,15 @@ impl Query {
                     (CoverageItems::Months(items), next)
                 }
             };
+            let first_count = match day {
+                Some(_) => None,
+                None => Some(rest.within(self.first_count(rest)).await.map_err(broad)?),
+            };
             Ok(self.give(CoverageDoc {
                 format: CoverageFormat::V1,
                 items,
                 complete_to: day.map(|day| date(day.into())),
+                first_count,
                 page: Page {
                     next,
                     plan: "coverage".to_owned(),

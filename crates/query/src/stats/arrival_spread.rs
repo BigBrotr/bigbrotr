@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
     ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFormat, ArrivalSpreadItem, ArrivalSpreadMeaning,
-    Cost, KBand, Missing, NoParams, Question, StatsPage,
+    Cost, KBand, Missing, NoParams, Period, Question, StatsPage,
 };
 use clickhouse::Row as ChRow;
 use serde::Deserialize;
@@ -55,15 +55,14 @@ pub async fn arrival_spread(
     costed(q, budget, async {
         ask.range.check()?;
         let kinds = kinds(&ask.kinds)?;
-        let mut filter = Filter::default();
+        let mut filter = Filter::new(Period::Month);
         filter.range(&ask.range);
         filter.kinds(&kinds);
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
-        let asked = (filter, &ask.range);
         let frame: Frame<3> =
-            Frame::open(r, Question::ArrivalSpread, asked, &TABLES, start).await?;
+            Frame::open(r, Question::ArrivalSpread, filter, &TABLES, start).await?;
         let (from, to) = frame.months;
         let after = frame
             .key
@@ -109,6 +108,7 @@ pub async fn arrival_spread(
             format: ArrivalSpreadFormat::V1,
             meaning: ArrivalSpreadMeaning::Sentence,
             params,
+            range: frame.range(),
             items: list(VIEW, items)?,
             missing,
             complete: frame.complete(),

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
     Cost, Missing, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat,
-    NoHolderLeftItem, NoHolderLeftMeaning, NoParams, Question, StatsPage,
+    NoHolderLeftItem, NoHolderLeftMeaning, NoParams, Period, Question, StatsPage,
 };
 use clickhouse::Row as ChRow;
 use serde::Deserialize;
@@ -59,14 +59,13 @@ pub async fn no_holder_left(
     costed(q, budget, async {
     ask.range.check()?;
     let kinds = unrestricted(&ask.kinds)?;
-    let mut filter = Filter::default();
+    let mut filter = Filter::new(Period::Month);
     filter.range(&ask.range);
     filter.kinds(&kinds);
 
     let r = Reads::new(q, budget);
     let start = Start::Page(ask.as_of, page);
-    let asked = (filter, &ask.range);
-    let frame: Frame<2> = Frame::open(r, Question::NoHolderLeft, asked, &TABLES, start).await?;
+    let frame: Frame<2> = Frame::open(r, Question::NoHolderLeft, filter, &TABLES, start).await?;
     let (from, to) = frame.months;
     let after = frame
         .key
@@ -112,6 +111,7 @@ pub async fn no_holder_left(
         format: NoHolderLeftFormat::V1,
         meaning: NoHolderLeftMeaning::Sentence,
         params,
+        range: frame.range(),
         items: list(VIEW, items)?,
         missing,
         complete: frame.complete(),

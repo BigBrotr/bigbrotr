@@ -11,7 +11,7 @@ use super::{
     sum,
 };
 use crate::doc::page::costed;
-use crate::doc::{Citation, Complete, KeptMonth, Missing, MissingWord, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, KeptMonth, Missing, MissingWord, StatsPage};
 
 format_word!(
     DeletionComplianceFormat,
@@ -27,6 +27,7 @@ pub struct DeletionComplianceDoc {
     pub meaning: DeletionComplianceMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
+    pub range: AnswerRange,
     /// The oldest month first, then by relay and kind. Null with its word in `missing` when none is known.
     pub items: Option<Items<DeletionComplianceItem>>,
     pub missing: Missing,

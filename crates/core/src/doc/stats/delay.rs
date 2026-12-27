@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{DelayMeaning, NoParams, sum};
-use crate::doc::{Citation, Complete, Missing, RuleError, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, Missing, RuleError, StatsPage};
 
 use crate::doc::page::costed;
 format_word!(StatsDelayFormat, "bigbrotr.stats.delay/1");
@@ -20,6 +20,7 @@ pub struct StatsDelayDoc {
     pub meaning: DelayMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
+    pub range: AnswerRange,
     // docs/spec/statistics.md#rules, rule 7.
     /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
     /// month, so no number of it is in the answer; `[]` when none.

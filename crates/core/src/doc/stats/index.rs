@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::Period;
 use super::headline::{Number, Unit};
 use super::meaning::{Counted, Param, Theme, Value};
-use crate::doc::Missing;
+use crate::doc::{FirstCount, Missing};
 
 format_word!(StatsIndexFormat, "bigbrotr.stats/1");
 
@@ -19,6 +19,8 @@ pub struct StatsIndexDoc {
     /// The questions that this installation cannot answer, each by its `question` with its word; and `<question>.now` of
     /// an answered one whose number the log of the headlines does not have yet.
     pub missing: Missing,
+    /// Null once a day is counted.
+    pub first_count: Option<FirstCount>,
     pub links: IndexOfStatsLinks,
 }
 
@@ -29,6 +31,8 @@ pub struct IndexItem {
     pub question: String,
     /// The group of the question on a page.
     pub theme: Theme,
+    /// The question in words: `How many events were published?`.
+    pub asks: String,
     /// The `meaning` of its document: what is counted, on which axis and among what.
     pub meaning: String,
     /// Which events its counts take.

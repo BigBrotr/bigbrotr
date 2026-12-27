@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{RankOver, RankRun, RankSurface, present};
+use super::{FirstCount, RankOver, RankRun, RankSurface, present};
 use crate::visible_json;
 
 format_word!(ProblemFormat, "bigbrotr.problem/1");
@@ -364,6 +364,14 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "Quota")]
     pub quota: Option<Quota>,
+    /// `statistics-unavailable`, `rank-unavailable`: with no counted day, when the first one is counted.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "FirstCount")]
+    pub first_count: Option<FirstCount>,
     /// `search-building`: the share of the text index that is built, 0 to 100.
     #[serde(
         default,
@@ -434,6 +442,7 @@ impl ProblemDoc {
             address: None,
             needs: None,
             quota: None,
+            first_count: None,
             progress: None,
             state: None,
             last: None,

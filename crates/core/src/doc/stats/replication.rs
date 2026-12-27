@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Against, CompareParams, MonthKindCoverage, ReplicationMeaning, share, sum};
-use crate::doc::{Citation, Complete, CountBy, KeptMonth, Missing, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, CountBy, KeptMonth, Missing, StatsPage};
 
 use crate::doc::page::costed;
 format_word!(ReplicationFormat, "bigbrotr.stats.replication/1");
@@ -20,6 +20,7 @@ pub struct ReplicationDoc {
     pub meaning: ReplicationMeaning,
     /// `{}` without `compare`.
     pub params: CompareParams,
+    pub range: AnswerRange,
     pub count_by: CountBy,
     // docs/spec/statistics.md#rules, rule 7.
     /// The months of the filter, and with `compare` those that they stand against, that are not recorded: provenance was

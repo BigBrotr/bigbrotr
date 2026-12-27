@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::OverlapMeaning;
-use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, KeptMonth, Missing, StatsPage};
 
 use crate::doc::page::costed;
 format_word!(OverlapFormat, "bigbrotr.stats.overlap/1");
@@ -17,6 +17,7 @@ pub struct OverlapDoc {
     pub format: OverlapFormat,
     pub meaning: OverlapMeaning,
     pub params: OverlapParams,
+    pub range: AnswerRange,
     pub groups: ContentGroups,
     /// The months of the filter with no item because a relay that was asked for is outside the stored set: of the pair
     /// `a`, `b`, and of one relay when the direct count did not fit the budget. `[]` when none.

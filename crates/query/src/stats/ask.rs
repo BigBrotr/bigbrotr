@@ -2,7 +2,7 @@
 //! as the `cite` line prints it.
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::doc::{Compare, ProblemField};
+use bigbrotr_core::doc::{AnswerRange, Compare, Period, ProblemField, Question};
 use bigbrotr_core::shell_word;
 use bigbrotr_core::time::{Date, DayOrMonth};
 use bigbrotr_core::url::RelayUrl;
@@ -71,10 +71,56 @@ impl When {
     }
 }
 
+/// Where the periods of an answer begin.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Since {
+    /// Not given: the last `RECENT_DAYS` days, or the last `RECENT_MONTHS` months of an answer by week or month.
+    #[default]
+    Recent,
+    /// `all`: at the first period that there is.
+    All,
+    At(When),
+}
+
+/// The word of `Since::All`.
+const ALL: &str = "all";
+const RECENT_DAYS: u16 = 30;
+const RECENT_MONTHS: u32 = 12;
+
+impl Since {
+    /// The form of `When`, or `all`.
+    pub fn parse(text: &str) -> Result<Since, String> {
+        if text == ALL {
+            return Ok(Since::All);
+        }
+        let when = When::parse(text);
+        when.map(Since::At).map_err(|e| format!("{e}, or all"))
+    }
+
+    pub(super) fn is_named(self) -> bool {
+        self.at().is_some()
+    }
+
+    pub fn at(self) -> Option<When> {
+        match self {
+            Since::At(when) => Some(when),
+            Since::Recent | Since::All => None,
+        }
+    }
+
+    fn text(self) -> Option<String> {
+        match self {
+            Since::Recent => None,
+            Since::All => Some(ALL.to_owned()),
+            Since::At(when) => Some(when.text()),
+        }
+    }
+}
+
 /// The periods of an answer: those whose first day is from `since` to `until`, both included.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Range {
-    pub since: Option<When>,
+    pub since: Since,
     /// `None`: the day of the cut.
     pub until: Option<When>,
 }
@@ -83,19 +129,50 @@ impl Range {
     /// One month, YYYYMM: `month=2026-11`.
     pub fn month(month: u32) -> Range {
         Range {
-            since: Some(When::Month(month)),
+            since: Since::At(When::Month(month)),
             until: Some(When::Month(month)),
         }
     }
 
+    /// The range of an answer by `period` with its start written out, for an answer at the end of the insert day `cut`.
+    pub(super) fn from_its_start(self, period: Period, cut: u16) -> Range {
+        if self.since != Since::Recent {
+            return self;
+        }
+        let to = self.until.map_or(cut, When::last);
+        let first_month = months_before(month_of(to), RECENT_MONTHS - 1).max(FIRST_MONTH);
+        let (since, until) = match period {
+            Period::Day => {
+                let first = to.saturating_sub(RECENT_DAYS - 1);
+                (When::Day(first), When::Day(to))
+            }
+            Period::Week => (When::Day(first_day(first_month)), When::Day(to)),
+            Period::Month => (When::Month(first_month), When::Month(month_of(to))),
+        };
+        Range {
+            since: Since::At(since),
+            until: self.until.or(Some(until)),
+        }
+    }
+
+    /// The first and the last period, for a document of the insert day `cut`; `None`: the first one that there is.
+    pub(super) fn ends(&self, period: Period, cut: u16) -> (Option<String>, String) {
+        let of_cut = || match period {
+            Period::Month => When::Month(month_of(cut)),
+            Period::Day | Period::Week => When::Day(cut),
+        };
+        let until = self.until.unwrap_or_else(of_cut);
+        (self.since.at().map(When::text), until.text())
+    }
+
     pub(super) fn check(&self) -> Result<(), ReadError> {
-        for (field, end) in [("since", self.since), ("until", self.until)] {
+        for (field, end) in [("since", self.since.at()), ("until", self.until)] {
             if end.is_some_and(|w| !w.is_valid()) {
                 let reason = "not a month from 1970-01 to 2149-05".to_owned();
                 return Err(invalid(vec![ProblemField::new(field, reason)]));
             }
         }
-        match (self.since, self.until) {
+        match (self.since.at(), self.until) {
             (Some(since), Some(until)) if since.first() > until.last() => {
                 Err(invalid(vec![ProblemField::new(
                     "since",
@@ -109,7 +186,7 @@ impl Range {
     /// The first days that a period of the answer can have, for an answer at the end of the insert day `cut`.
     pub(super) fn days(&self, cut: u16) -> (u16, u16) {
         (
-            self.since.map_or(0, When::first),
+            self.since.at().map_or(0, When::first),
             self.until.map_or(cut, When::last),
         )
     }
@@ -173,50 +250,115 @@ pub(super) fn unrestricted(asked: &[u16]) -> Result<Vec<u16>, ReadError> {
 
 /// The filter of an answer as its `cite` line prints it: in words, and as the arguments of the command that repeats
 /// it. The arguments are one text for one filter, so the cursor is bound to them.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub(super) struct Filter {
     object: Option<String>,
-    words: Vec<String>,
-    args: Vec<String>,
+    words: Vec<Part>,
+    args: Vec<Part>,
+    /// What was asked for; the period is that of the answer.
+    pub(super) range: Range,
+    pub(super) period: Period,
     /// The answer has numbers of the months that `compare` names too.
     pub(super) compare: Option<Compare>,
 }
 
+/// A part of the filter, in its place.
+#[derive(Clone, Debug)]
+enum Part {
+    Text(String),
+    /// That of `Filter::range`: only the day of the answer says where a range with no start begins.
+    Range,
+}
+
 impl Filter {
+    pub(super) fn new(period: Period) -> Filter {
+        Filter {
+            object: None,
+            words: Vec::new(),
+            args: Vec::new(),
+            range: Range::default(),
+            period,
+            compare: None,
+        }
+    }
+
     pub(super) fn word(&mut self, word: String) {
-        self.words.push(word);
+        self.words.push(Part::Text(word));
     }
 
     /// `value` is one word of a shell.
     pub(super) fn arg(&mut self, flag: &str, value: &str) {
-        self.args.push(format!("{flag} {value}"));
+        self.args.push(Part::Text(format!("{flag} {value}")));
     }
 
     /// The one thing that the question is about, before its filter: `url`, and the same as one word of a shell.
     pub(super) fn object(&mut self, url: &str, word: &str) {
         self.object = Some(url.to_owned());
-        self.args.push(word.to_owned());
+        self.args.push(Part::Text(word.to_owned()));
     }
 
     pub(super) fn range(&mut self, range: &Range) {
-        let (since, until) = (range.since.map(When::text), range.until.map(When::text));
+        self.range = *range;
+        self.words.push(Part::Range);
+        self.args.push(Part::Range);
+    }
+
+    /// The range in words, and as the arguments of the command.
+    fn of_range(&self) -> (String, String) {
+        let (since, until) = (self.range.since.text(), self.range.until.map(When::text));
         match (since, until) {
-            (None, None) => {}
+            (None, None) => (String::new(), String::new()),
+            (Some(all), None) if self.range.since == Since::All => {
+                ("all periods".to_owned(), format!("--since {all}"))
+            }
             (Some(month), Some(until))
-                if month == until && matches!(range.since, Some(When::Month(_))) =>
+                if month == until && matches!(self.range.since, Since::At(When::Month(_))) =>
             {
-                self.arg("--month", &month);
-                self.word(month);
+                let arg = format!("--month {month}");
+                (month, arg)
             }
             (since, until) => {
-                for (flag, end) in [("--since", &since), ("--until", &until)] {
-                    if let Some(end) = end {
-                        self.arg(flag, end);
-                    }
-                }
+                let flags = [("--since", &since), ("--until", &until)].into_iter();
+                let args =
+                    flags.filter_map(|(flag, end)| Some(format!("{flag} {}", end.as_ref()?)));
+                let args: Vec<String> = args.collect();
+                let since = since.filter(|_| self.range.since != Since::All);
                 let [since, until] = [since, until].map(Option::unwrap_or_default);
-                self.word(format!("{since}..{until}"));
+                (format!("{since}..{until}"), args.join(" "))
             }
+        }
+    }
+
+    /// The periods of the answer to `question`, `range` being this one with its start written out, and the command that
+    /// gives all of them when the request named no start. `day`: the last insert day of the answer, and whether the
+    /// request names it.
+    pub(super) fn answer_range(
+        &self,
+        question: Question,
+        range: Range,
+        (day, is_as_of): (u16, bool),
+    ) -> AnswerRange {
+        let wider = Range {
+            since: Since::All,
+            ..self.range
+        };
+        let wider = (self.range.since == Since::Recent).then(|| {
+            let as_of = is_as_of.then(|| date(day.into()));
+            question.command(&self.with(wider).args(), as_of.as_deref())
+        });
+        let (since, until) = range.ends(self.period, day);
+        AnswerRange {
+            since,
+            until,
+            wider,
+        }
+    }
+
+    /// The same filter with `range` in place of its own.
+    pub(super) fn with(&self, range: Range) -> Filter {
+        Filter {
+            range,
+            ..self.clone()
         }
     }
 
@@ -253,7 +395,7 @@ impl Filter {
     }
 
     pub(super) fn words(&self) -> String {
-        let words = self.words.join(", ");
+        let words = self.of(&self.words, self.of_range().0).join(", ");
         let parts = self
             .object
             .iter()
@@ -262,7 +404,16 @@ impl Filter {
     }
 
     pub(super) fn args(&self) -> String {
-        self.args.join(" ")
+        self.of(&self.args, self.of_range().1).join(" ")
+    }
+
+    fn of(&self, parts: &[Part], range: String) -> Vec<String> {
+        let text = |part: &Part| match part {
+            Part::Text(text) => text.clone(),
+            Part::Range => range.clone(),
+        };
+        let parts = parts.iter().map(text);
+        parts.filter(|part| !part.is_empty()).collect()
     }
 }
 
@@ -272,6 +423,11 @@ pub(super) fn next_month(month: u32) -> u32 {
     } else {
         month + 1
     }
+}
+
+fn months_before(month: u32, n: u32) -> u32 {
+    let months = (month / 100 * 12 + month % 100 - 1).saturating_sub(n);
+    months / 12 * 100 + months % 12 + 1
 }
 
 /// The first day (days since 1970-01-01) of a month, YYYYMM, from `FIRST_MONTH` on; the last day number for a month

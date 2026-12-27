@@ -13,7 +13,7 @@ use super::{
     share, sum,
 };
 use crate::doc::page::costed;
-use crate::doc::{Citation, Complete, KeptMonth, Missing, MissingWord, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, KeptMonth, Missing, MissingWord, StatsPage};
 
 format_word!(SelectiveAbsenceFormat, "bigbrotr.stats.selective_absence/1");
 costed!(SelectiveAbsenceDoc: page.cost);
@@ -25,6 +25,7 @@ pub struct SelectiveAbsenceDoc {
     pub format: SelectiveAbsenceFormat,
     pub meaning: SelectiveAbsenceMeaning,
     pub params: SelectiveAbsenceParams,
+    pub range: AnswerRange,
     /// The cells of the items of this page with at least 20 expected events on at least 5 distinct `created_at`
     /// days whose missing share is at least `params.author_share` while the share of their item is below
     /// `params.relay_share`: of each item the 1,000 with the most missing events at most, and `authors_standing_out` of the

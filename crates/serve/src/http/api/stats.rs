@@ -8,9 +8,11 @@ use bigbrotr_core::doc::{
 use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
-    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, SpotChecksAsk, SummaryAsk, When,
+    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, SpotChecksAsk, SummaryAsk, When,
     insert_day,
 };
+
+use bigbrotr_core::time::End;
 
 use super::Answer;
 use super::given::{
@@ -351,8 +353,14 @@ async fn relay_reach(caller: Caller, mut p: Params) -> Answer<RelayReachDoc> {
 }
 
 fn range(p: &mut Params) -> Range {
-    let (since, until) = p.range(|text, _| When::parse(text));
-    Range { since, until }
+    let (since, until) = p.range(|text, end| match end {
+        End::First => Since::parse(text),
+        End::Last => When::parse(text).map(Since::At),
+    });
+    Range {
+        since: since.unwrap_or_default(),
+        until: until.and_then(Since::at),
+    }
 }
 
 fn groups(p: &mut Params) -> GroupsAsk {
