@@ -206,9 +206,9 @@ async fn applied_states() {
     f.says("no edit", &[], true);
 
     f.write("bigbrotr.toml", &since);
-    f.says("an edit, no command", &["collect", "serve"], false);
+    f.says("an edit, no command", &["collect"], false);
     f.config_env();
-    f.says("an edit, config env alone", &["collect", "serve"], true);
+    f.says("an edit, config env alone", &["collect"], true);
     f.write("bigbrotr.toml", TOML);
     f.says("taken back after config env", &[], false);
     f.config_env();
@@ -218,7 +218,7 @@ async fn applied_states() {
     f.says("taken back before config env", &[], true);
 
     f.write("bigbrotr.toml", &canary);
-    f.says("a key of the census", &["census", "serve"], false);
+    f.says("a key of the census", &["census"], false);
     f.write("bigbrotr.toml", &TOML.replace("11GB", "12GB"));
     f.says(
         "a key of three roles",
@@ -233,11 +233,7 @@ async fn applied_states() {
     f.runs(&f.load("")).await;
     f.says("an edit, both commands", &[], true);
     f.write("bigbrotr.toml", TOML);
-    f.says(
-        "both commands, then taken back",
-        &["collect", "serve"],
-        false,
-    );
+    f.says("both commands, then taken back", &["collect"], false);
     f.config_env();
     f.runs(&a).await;
 
@@ -356,13 +352,10 @@ async fn apply_line_is_the_one_way() {
     f.config_env();
     let text = shown();
     let file = text.lines().find(|l| l.starts_with("file "));
-    assert!(
-        file.unwrap().ends_with(" · not applied: collect, serve"),
-        "{text}"
-    );
+    assert!(file.unwrap().ends_with(" · not applied: collect"), "{text}");
     let apply = format!(
-        "\napply       {WAY}\n            it restarts collect and serve: live sockets close for a few seconds,\n            \
-         and the gap is fetched again as req\n"
+        "\napply       {WAY}\n            it restarts collect: live sockets close for a few seconds, and the\n            \
+         gap is fetched again as req\n"
     );
     assert!(text.contains(&apply), "{text}");
 }
@@ -415,11 +408,7 @@ async fn config_not_applied_is_a_warning() {
 
     let since = TOML.replace("[resources]", "since = \"3 days\"\n\n[resources]");
     for (toml, applied, words) in [
-        (
-            since,
-            false,
-            "not applied: collect, serve · generated files stale",
-        ),
+        (since, false, "not applied: collect · generated files stale"),
         (format!("# mine\n{TOML}"), true, "generated files stale"),
     ] {
         f.write("bigbrotr.toml", &toml);
@@ -430,7 +419,7 @@ async fn config_not_applied_is_a_warning() {
             findings,
             [json!({ "key": "config", "severity": "warning", "detail": words, "fix": STEPS })]
         );
-        let named = "config\tapplied\tfalse\tnot applied: collect, serve".to_owned();
+        let named = "config\tapplied\tfalse\tnot applied: collect".to_owned();
         assert_eq!(lines().contains(&named), !applied);
         assert_eq!(doctor(&["--strict"]).status.code(), Some(3));
     }

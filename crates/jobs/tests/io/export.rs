@@ -2567,8 +2567,8 @@ async fn delta_reads_as_one() {
         ))
         .await;
         rig.ch(&format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
-             VALUES (5, {at}, {session}, 'anon', {DEC} - 9, {DEC}, {session})"
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+             VALUES (5, {at}, {session}, 'anon', {DEC} - 9, {DEC}, {session}, [(4, 4)])"
         ))
         .await;
     };
@@ -2611,7 +2611,7 @@ async fn delta_reads_as_one() {
         ),
         (
             "retention",
-            "relay, access, {ms}(observed_at), session, t_from, t_min, gone_events",
+            "relay, access, {ms}(observed_at), session, t_from, t_min, gone_events, length(kinds_skipped)",
         ),
     ];
     let mut audited = Vec::new();

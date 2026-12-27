@@ -681,9 +681,9 @@ pub(crate) async fn record() -> TempDb {
         ),
         // a horizon in October found at the alias address, one in November, and one after the cut
         format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
-             (2, {}, 4, 'anon', {OCT}, {OCT} + 5, 2), (3, {}, 3, 'auth', {OCT}, {NOV} + 1, 0), \
-             (1, {}, 6, 'anon', {OCT}, {NOV}, 1)",
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
+             (2, {}, 4, 'anon', {OCT}, {OCT} + 5, 2, [(4, 4), (20000, 29999)]), \
+             (3, {}, 3, 'auth', {OCT}, {NOV} + 1, 0, []), (1, {}, 6, 'anon', {OCT}, {NOV}, 1, [])",
             at(CUT, 8),
             at(CUT, 9),
             at(TODAY, 8)
