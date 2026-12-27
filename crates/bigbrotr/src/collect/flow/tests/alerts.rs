@@ -1,5 +1,6 @@
 //! The alert rules on the rows that the flow of collect writes (docs/spec/flow.md#alerts).
 
+use bigbrotr_store::coordination::Ledger;
 use bigbrotr_store::pg::rows::alert_state::State;
 
 use super::stages::{lag_gone, received_by_sql};
@@ -26,7 +27,7 @@ async fn evaluated(db: &TempDb, prev: &mut Previous, at: SystemTime) -> Option<S
         governor: rows::governor::read(db.postgres()).await.unwrap(),
         epochs: Vec::new(),
         marked_days: 0,
-        postgres_schema: None,
+        ledger: Ledger::default(),
         roles: Vec::new(),
         sessions: rows::role_status::Sessions::new(),
         open_epoch: bigbrotr_store::writer::Lanes::default(),
