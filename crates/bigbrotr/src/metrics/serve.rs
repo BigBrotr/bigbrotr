@@ -42,8 +42,9 @@ const DRAIN_MAX: u64 = 64 * 1024;
 const CLIENT_WAIT: Duration = Duration::from_secs(5);
 /// Connections served at once; one more is closed at once, unanswered.
 const CONNECTIONS: usize = 32;
-/// The longest line of a role that `health` reads.
+/// The longest line of a role that `health` reads, and the characters of a reason that fit in it, of 4 bytes at most.
 const LINE_MAX: usize = 4 * 1024;
+const REASON_MAX: usize = 1_000;
 /// The line of `/readyz` when the role is ready.
 const READY: &str = "ready";
 /// At the stop, the connections in flight get this long to end.
@@ -376,7 +377,10 @@ fn route(head: &Head, state: &State) -> Answer {
         "/healthz" => Answer::text(200, "alive"),
         "/readyz" => match state.engines.answer() {
             Ok(()) => Answer::text(200, READY),
-            Err(why) => Answer::text(503, &not_ready(state.role, &why)),
+            Err(why) => {
+                let why: String = why.chars().take(REASON_MAX).collect();
+                Answer::text(503, &not_ready(state.role, &why))
+            }
         },
         _ => Answer::text(404, "the paths: /metrics, /healthz, /readyz"),
     }

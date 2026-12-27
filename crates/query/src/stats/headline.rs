@@ -16,7 +16,7 @@ use super::ask::{Filter, Paging, Range, When};
 use super::compare::other;
 use super::cursor::Cursor;
 use super::frame::{Reads, cite, cut, links, states};
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::doors::rows;
 use crate::error::date;
@@ -50,7 +50,7 @@ pub async fn summary(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<StatsSummaryDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let limit = rows(page.limit)?;
         let mut names = ask.names.clone();
