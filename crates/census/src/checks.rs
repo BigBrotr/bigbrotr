@@ -252,6 +252,12 @@ impl<R> Net<R> {
         }
     }
 
+    /// Whether a relay that no row counts may be asked: the rounds of the census bound its connections. Nothing bounds
+    /// those of the checks by hand, each a process of its own, nor keeps a pause for the next one.
+    pub(crate) fn asks_uncounted(&self) -> bool {
+        !self.by_hand
+    }
+
     /// The refused answer of the relay of a check by hand that no row counts, with its own wait in seconds.
     pub(crate) fn refused_unseen(&self) -> Option<(Refusal, Option<u32>)> {
         *self.refused.lock().unwrap_or_else(PoisonError::into_inner)

@@ -634,6 +634,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         }
         RelayState::Dormant if doc.state_reason.starts_with("down") => "gave no answer for days",
         RelayState::Dormant if doc.down_since_ms.is_some() => "does not answer",
+        RelayState::Dormant if doc.health.is_none() => "is not checked by this installation",
         RelayState::Dormant => "was not checked yet",
         RelayState::Active if refusing => "refuses this installation",
         RelayState::Active if in_run => "refuses this installation for now",

@@ -348,6 +348,13 @@ async fn show_says_why_a_relay_is_not_read() {
             "{answer}"
         );
     }
+    // A user took it back, and no census measures it: it was checked before, for months.
+    let back = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
+                VALUES (20, now() - interval '1 hour', 'blocked', 'dormant', 'unknown', 'relay-unblock')";
+    db.postgres().batch_execute(back).await.unwrap();
+    let show = text(&bigbrotr(&["relay", "show", "20"], &env, "").stdout);
+    let answer = "answer\tThis relay is not checked by this installation.\n";
+    assert!(show.starts_with(answer), "{show}");
     let url = "wss://added.example.org/e";
     let waits = "INSERT INTO candidate \
                    (url, network, discovered_at, discovered_source, last_mentioned_at, status) \

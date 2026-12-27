@@ -21,6 +21,7 @@ use crate::canary::tor::Tor;
 use crate::canary::{self, Canary, Probe};
 pub use crate::checks::Counts;
 use crate::checks::{Checks, GETS, NO_ROW, PARALLEL};
+use crate::monitor;
 
 /// The checks in the order in which they are shown.
 const SHOWN: [CheckKind; 9] = [
@@ -56,8 +57,8 @@ pub struct ByHand {
     pub docs: Vec<DocRow>,
     pub certs: Vec<CertRow>,
     pub infos: Vec<IpInfoRow>,
-    /// What the probe of this host's own network found. After one that failed, no failure of `rows` is one of the
-    /// relay: it is `unknown`.
+    /// What the probe of this host's own network found. After one that failed, a failure of `rows` with no answer of the
+    /// relay is none of the relay: it is `unknown`.
     pub canary: Probe,
     /// What the checks say of Tor; `None` for a relay that is not on Tor, or to which no connection went.
     pub tor: Option<OnTor>,
@@ -130,7 +131,8 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         let looked = self.look_all(&checked.rows).await?;
         checked.rows.extend(looked.rows);
         if !probe.passed() || tor.as_ref().is_some_and(|t| !t.lost.is_empty()) {
-            checked.rows.iter_mut().for_each(canary::unknown);
+            let silent = checked.rows.iter_mut().filter(|r| !is_answer(r));
+            silent.for_each(canary::unknown);
         } else if let Some(lost) = probe.lost() {
             let rows = &mut checked.rows;
             rows.iter_mut().for_each(|r| canary::without(lost, r));
@@ -150,6 +152,13 @@ impl<R: Resolve + Sync> Checks<'_, R> {
             refused: self.net().refused_unseen(),
         })
     }
+}
+
+/// Whether the relay itself gave the result `r`, an HTTP status or an answer to the `REQ`: that is no fault of this host,
+/// whatever the canary found.
+fn is_answer(r: &CheckRow) -> bool {
+    let answered = monitor::answered(r.status, r.reason, r.auth_challenge);
+    r.http_status.is_some() || (r.kind == CheckKind::Read && answered)
 }
 
 /// `rows` in the order of `SHOWN`, of one check by address, with a `skip` for each check that has none.
