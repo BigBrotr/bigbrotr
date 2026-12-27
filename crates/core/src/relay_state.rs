@@ -165,6 +165,7 @@ pub struct Standing<'a> {
 }
 
 /// Whether `relay unblock` gave the relay its state and nothing has checked it since. `silent_since_ms`: as in `Standing`.
+// Not a parser: `reason` is a word that this program wrote, compared with one constant.
 pub fn waits_for_its_check(
     state: RelayState,
     reason: &str,

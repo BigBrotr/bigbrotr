@@ -500,9 +500,18 @@ async fn relay_list_pages() {
     let known = page(&asked(addr, "/relays?scope=known&limit=100", OPS).await);
     let known = list(&known);
     assert_eq!(cell(row(&known, ALIAS), "state"), "alias");
+    let since: String = db
+        .postgres()
+        .query_one(
+            "SELECT to_char(at AT TIME ZONE 'UTC', 'YYYY-MM-DD') FROM relay_state_log WHERE relay = 19",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
     assert_eq!(
         cell(row(&known, "wss://r19.example"), "state"),
-        "dormant down"
+        format!("dormant down since {since}")
     );
 
     let part = page(&asked(addr, "/relays?q=r1.example", OPS).await);
