@@ -50,7 +50,7 @@ pub async fn authors(
         Period::Week => "week",
         Period::Month => "month",
     };
-    let mut filter = Filter::default();
+    let mut filter = Filter::new(period);
     filter.arg("period", word);
     filter.range(&ask.range);
     if period != Period::Day {
@@ -60,9 +60,8 @@ pub async fn authors(
 
     let r = Reads::new(q, budget);
     let start = Start::Page(ask.as_of, page);
-    let asked = (filter, &ask.range);
-    let frame: Frame<1> = Frame::open(r, Question::Authors, asked, &TABLES, start).await?;
-    let days = ask.range.days(frame.day);
+    let frame: Frame<1> = Frame::open(r, Question::Authors, filter, &TABLES, start).await?;
+    let days = frame.days;
     let read = async |(from, to): (u16, u16), key: String, order: &str, limit: usize| {
         let sql = format!(
             "SELECT toUInt16(start), n FROM bigbrotr.active_authors FINAL WHERE period = '{word}' AND n > 0 \
@@ -150,6 +149,7 @@ pub async fn authors(
             period,
             compare: ask.compare,
         },
+        range: frame.range(),
         one_time_keys,
         items: frame.known(q, items.collect(), ("items", &[]), &mut missing),
         coverage: coverage.months,

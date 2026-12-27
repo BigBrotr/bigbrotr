@@ -49,6 +49,7 @@ const PIPE: Style = Style {
     color: false,
     quiet: false,
     detail: false,
+    cite: false,
     width: 80,
 };
 const TTY: Style = Style {
@@ -56,6 +57,7 @@ const TTY: Style = Style {
     color: false,
     quiet: false,
     detail: false,
+    cite: false,
     width: 80,
 };
 

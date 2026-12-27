@@ -3,11 +3,12 @@
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
-    DeletionComplianceDoc, DeletionsDoc, EventsDoc, KindsDoc, NoHolderLeftDoc, OverlapDoc, RankDoc,
-    RankEstimateDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc,
-    StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
+    DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindsDoc, NoHolderLeftDoc,
+    OverlapDoc, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
+    SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
+use bigbrotr_query::ReadError;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -15,10 +16,12 @@ use serde_json::{Value, json};
 use super::examples::golden;
 use super::form::Listing;
 use super::screen::{WIDTH, width};
-use super::screens::{PIPE, Reference, TTY};
+use super::screens::{DETAIL, PIPE, Reference, TTY};
 use super::stats::Paged;
 use super::{author, coverage, kinds, query, rank, stats};
 use crate::cli::Style;
+
+const CITE: Style = Style { cite: true, ..TTY };
 
 fn of_author(doc: &AuthorDoc, style: &Style) -> String {
     // The command makes the npub from the key that it asked for. The rules of every screen spoil the key of the document.
@@ -411,6 +414,81 @@ pub(crate) fn references() -> Vec<Reference> {
         }
         doc["missing"] = missing;
     });
+    // 11 h 20 min before the first count
+    let count = FirstCount {
+        at_ms: Some(1_794_789_000_000),
+        in_s: 40_800,
+        meanwhile: "bigbrotr query '{}' --count --by kind".into(),
+    };
+    let no_rank = ReadError::RankUnavailable {
+        last: None,
+        over: None,
+        first: Some(Box::new(count.clone())),
+    };
+    let no_rank = no_rank.problem().detail;
+    let index: StatsIndexDoc = golden("stats");
+    let none: StatsIndexDoc = changed("stats", |doc| {
+        let mut missing = json!({});
+        for item in doc["items"].as_array_mut().unwrap() {
+            (item["available"], item["now"]) = (false.into(), Value::Null);
+            item["complete_to"] = Value::Null;
+            missing[item["question"].as_str().unwrap()] = "not_yet".into();
+        }
+        doc["missing"] = missing;
+        doc["first_count"] = json!(count);
+    });
+    let uncovered: CoverageDoc = changed("coverage", |doc| {
+        (doc["items"], doc["complete_to"]) = (json!([]), Value::Null);
+        doc["first_count"] = json!(count);
+    });
+    // twelve months, the fourth and the last of them with few of the relays
+    let recent: StatsEventsDoc = changed("stats.events", |doc| {
+        let month = |m: u32| format!("2026-{m:02}");
+        let covered = |m: u32| if m == 4 || m == 12 { 703 } else { 1_290 + m };
+        doc["items"] = (1..=12)
+            .map(|m| {
+                let events = 41_204_118 + 1_350_207 * u64::from(m);
+                let events = if m == 12 { events / 4 } else { events };
+                json!({
+                    "start": format!("{}-01", month(m)), "events": events,
+                    "received_bytes": events * 281, "disk_bytes": events * 187
+                })
+            })
+            .collect();
+        doc["coverage"] = (1..=12)
+            .map(|m| {
+                json!({
+                    "month": month(m), "relays_covered": covered(m), "relays_collected": 1_482,
+                    "weighted_share": if covered(m) == 703 { 0.71 } else { 0.91 },
+                    "low_coverage": covered(m) == 703
+                })
+            })
+            .collect();
+        doc["params"] = json!({ "by": "all", "period": "month" });
+        doc["range"] = json!({
+            "since": "2026-01", "until": "2026-12",
+            "wider": "bigbrotr stats events --period month --since all --by all --as-of 2026-12-09"
+        });
+    });
+    let ranked: StatsEventsDoc = changed("stats.events", |doc| {
+        doc["items"] = [
+            ("note", 30_118_204_u64),
+            ("reaction", 14_004_118),
+            ("message", 8_204_377),
+            ("list", 1_204_004),
+            ("payment", 310_022),
+        ]
+        .into_iter()
+        .map(|(family, events)| {
+            json!({
+                "start": "2026-11-01", "family": family, "events": events,
+                "received_bytes": events * 281, "disk_bytes": events * 187
+            })
+        })
+        .collect();
+        doc["params"] = json!({ "by": "family", "period": "month" });
+        doc["range"] = json!({ "since": "2026-11", "until": "2026-11", "wider": null });
+    });
     let one_time: AuthorDoc = changed("author", |doc| {
         for key in [
             "counts",
@@ -572,6 +650,18 @@ pub(crate) fn references() -> Vec<Reference> {
             of_coverage,
         ),
         Reference::new(
+            "coverage/month-detail",
+            format!("{month} -v"),
+            &golden::<CoverageDoc>("coverage"),
+            of_coverage,
+        ),
+        Reference::new(
+            "coverage/first-day",
+            "bigbrotr coverage --by month",
+            &uncovered,
+            of_coverage,
+        ),
+        Reference::new(
             "coverage/relay",
             "bigbrotr coverage",
             &by_relay(),
@@ -589,13 +679,45 @@ pub(crate) fn references() -> Vec<Reference> {
             &golden::<KindsDoc>("kinds"),
             kinds::kinds,
         ),
+        Reference::new("stats/stats", "bigbrotr stats", &index, stats::index),
         Reference::new(
-            "stats/stats",
-            "bigbrotr stats",
-            &golden::<StatsIndexDoc>("stats"),
+            "stats/stats-detail",
+            "bigbrotr stats -v",
+            &index,
             stats::index,
         ),
         Reference::new("stats/first", "bigbrotr stats", &first, stats::index),
+        Reference::new("stats/first-day", "bigbrotr stats", &none, stats::index),
+        Reference::fixed(
+            "stats/question-first-day",
+            "bigbrotr stats events",
+            move |style| stats::first_day(&count, style),
+        ),
+        Reference::fixed("rank/first-day", "bigbrotr rank", move |_| {
+            rank::first_day(&no_rank)
+        }),
+        Reference::new(
+            "stats/events-recent",
+            "bigbrotr stats events --period month --by all",
+            &recent,
+            page::<StatsEventsDoc>,
+        ),
+        Reference::new(
+            "stats/events-ranked",
+            "bigbrotr stats events --period month --month 2026-11 --by family --sort events",
+            &ranked,
+            page::<StatsEventsDoc>,
+        ),
+        of::<StatsEventsDoc>(
+            "stats/events-detail",
+            "stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1 -v",
+            "stats.events",
+        ),
+        of::<StatsEventsDoc>(
+            "stats/events-cite",
+            "stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1 --cite",
+            "stats.events",
+        ),
         of::<StatsEventsDoc>(
             "stats/events",
             "stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
@@ -1126,54 +1248,67 @@ fn first_screen_fits() {
     fits("stats relay-reach", &page(&doc, &TTY));
 }
 
-// Property: `stats` has a line for each question with its number now, the unit in words, and under it what it counts; a
-// number that is not there is a dash with its reason, never a zero, and a change over two coverages says so. `stats
-// summary` prints the first value where it is another one, what changed, and the names that this build does not know. A pipe has the bare values, and no unit in
-// them. Source of truth: the golden documents, whose numbers are by hand; docs/spec/web.md#states.
+// Property: `stats` has one line for each question, with the question in words: those with a number first, with the
+// number of the last month; one that is not there is under them with its reason, never a zero, and a change over two
+// coverages says so. The names of both parts are one column, however long. With `-v` each has what it counts. `stats
+// summary` prints the first value where it is another one, what changed, and the names that this build does not know. A
+// pipe has the bare values, and no unit in them. Source of truth: the golden documents, whose numbers are by hand;
+// docs/spec/web.md#states.
 #[test]
 fn headlines_in_words() {
     let index: StatsIndexDoc = changed("stats", |doc| {
         doc["items"][0]["now"]["coverage_changed"] = true.into();
         doc["items"][2]["now"] = Value::Null;
         doc["missing"]["authors.now"] = "not_yet".into();
+        let lists = doc["items"].as_array_mut().unwrap();
+        lists.last_mut().unwrap()["question"] = "deletion-compliance".into();
     });
     let text = stats::index(&index, &TTY);
-    let line = |start: &str| text.lines().find(|l| l.starts_with(start)).unwrap();
-    let cells = |start: &str| line(start).split_whitespace().collect::<Vec<_>>().join(" ");
-    assert_eq!(
-        cells("events "),
-        "events 2026-11-01 56,204,118 events +7.7 % 2026-12-09"
-    );
-    assert_eq!(
-        cells("replication "),
-        "replication 2026-11-01 46.6 % one relay share -3.0 % 2026-12-09"
-    );
-    assert_eq!(cells("authors "), "authors — — — 2026-12-09");
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert_eq!(
-        words
-            .matches("so the change can be that of the collector")
-            .count(),
-        1,
-        "{text}"
-    );
     for item in &index.items {
-        assert!(words.contains(&item.meaning), "{}", item.meaning);
+        let line = text.lines().find(|line| line.contains(&item.asks)).unwrap();
+        assert_eq!(line.find(&item.asks), Some(21), "{text}");
+    }
+    let of = |start: &str| {
+        let line = text.lines().find(|l| l.starts_with(start)).unwrap();
+        line.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    assert_eq!(
+        of("events "),
+        "events How many events were published? 56,204,118 +7.7 %"
+    );
+    assert_eq!(
+        of("replication "),
+        "replication How many notes are on one relay? 46.6 % -3.0 %"
+    );
+    assert_eq!(of("authors "), "authors How many keys published?");
+    assert!(text.starts_with("                "), "{text}");
+    assert_eq!(text.lines().next().unwrap().trim(), "NOVEMBER 2026  CHANGE");
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let other = words.matches("so the change can be that of the collector");
+    assert_eq!(other.count(), 1, "{text}");
+    let detail = stats::index(&index, &DETAIL);
+    let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
+    for item in &index.items {
+        assert_eq!(words.matches(&item.asks).count(), 1, "{}", item.asks);
+        assert!(!words.contains(&item.meaning), "{}", item.meaning);
+        assert!(detail.contains(&item.meaning), "{}", item.meaning);
     }
     assert_eq!(
         text.lines()
             .skip_while(|l| !l.starts_with("missing"))
             .collect::<Vec<_>>(),
         [
-            "missing    authors.now: not yet: after the next closed day",
-            "           delay: not recorded"
+            "missing    delay: not recorded",
+            "           the number of authors: not yet: after the next closed day",
+            "complete   to 2026-12-09",
+            "more       bigbrotr stats <question>"
         ]
     );
     assert_eq!(
         stats::no_answer(&index),
         [
-            "missing\tauthors.now: not yet: after the next closed day",
-            "missing\tdelay: not recorded"
+            "missing\tdelay: not recorded",
+            "missing\tthe number of authors: not yet: after the next closed day"
         ]
     );
     let piped = stats::index(&index, &PIPE);
@@ -1215,7 +1350,7 @@ fn headlines_in_words() {
     assert_eq!(last, want);
 }
 
-// Property: the lines of the citation, joined by a space, are the `cite` of the document, a name of many words and a
+// Property: an answer says how to cite it with `--cite` and with `-v`, and else not. The lines of the citation, joined by a space, are the `cite` of the document, a name of many words and a
 // relay longer than a line included; in a pipe it is one line, for stderr. Source of truth: the field.
 #[test]
 fn cite_is_whole() {
@@ -1227,7 +1362,11 @@ fn cite_is_whole() {
         "one".to_owned(),
     ] {
         let doc: StatsEventsDoc = changed("stats.events", |doc| doc["cite"] = cite.clone().into());
-        let text = page(&doc, &TTY);
+        for plain in [page(&doc, &TTY), stats::notes(&doc, &PIPE).join("\n")] {
+            assert!(!plain.contains(&cite) && !plain.contains("cite"), "{plain}");
+        }
+        assert!(page(&doc, &DETAIL).contains("\ncite\n"));
+        let text = page(&doc, &CITE);
         let (_, lines) = text.split_once("\ncite\n").unwrap();
         assert_eq!(
             lines.lines().collect::<Vec<&str>>().join(" "),
@@ -1238,7 +1377,7 @@ fn cite_is_whole() {
         assert!(over.clone().all(|line| line == long), "{text}");
         assert!(!page(&doc, &PIPE).contains("cite"));
         assert_eq!(
-            stats::notes(&doc, &PIPE).last(),
+            stats::notes(&doc, &Style { cite: true, ..PIPE }).last(),
             Some(&format!("cite\t{cite}"))
         );
     }
@@ -1263,11 +1402,11 @@ fn rows_of_a_pipe() {
     listing.more = false;
     let last = stats::answer(&doc, &TTY, &mut listing);
     assert!(
-        first.contains("DAY") && !first.contains("coverage"),
+        first.contains("DAY") && !first.contains("relays covered"),
         "{first}"
     );
     assert!(
-        !last.contains("DAY") && last.matches("coverage ").count() == 1,
+        !last.contains("DAY") && last.matches("relays covered ").count() == 1,
         "{last}"
     );
     let relay = stats::relay(&golden("stats.relay"), &PIPE);
@@ -1312,7 +1451,7 @@ fn words_of_what_is_missing() {
     });
     let text = page(&doc, &TTY);
     for line in [
-        "\n—  no rows\n",
+        "—  no rows\n",
         "\nmissing    marked, targets: not kept per insert day\n",
         "rebuilding since 2026-12-09 10:42:17 UTC; numbers as of 2026-12-08\n",
     ] {
@@ -1365,4 +1504,151 @@ fn profile_is_inert() {
         text.contains("\nprofile    kind 0 of 2026-11-18 · 4 versions\n"),
         "{text}"
     );
+}
+
+/// The text of `pages` on a terminal with `--all`: one table and one footer.
+fn walk<D: Paged>(pages: &[D], style: &Style) -> String {
+    let mut listing = Listing::default();
+    listing.all = true;
+    let mut s = String::new();
+    for (i, page) in pages.iter().enumerate() {
+        listing.more = i + 1 < pages.len();
+        s.push_str(&stats::answer(page, style, &mut listing));
+    }
+    s
+}
+
+/// The cells of the bar on each line that has one.
+fn bars(text: &str) -> Vec<usize> {
+    let bar = |line: &str| line.chars().filter(|c| *c == '█').count();
+    text.lines().map(bar).filter(|cells| *cells > 0).collect()
+}
+
+// Property: the pages of a walk are one table: the first one says for all whether a row has a bar, and the longest bar is
+// that of its largest number; so no later page has another number of columns or another scale, and a bar never cuts a
+// name. Source of truth: docs/spec/cli.md#stats; the lengths by hand, 20 cells for the first number.
+#[test]
+fn bars_of_a_walk_are_of_one_table() {
+    const WIDE: Style = Style { width: 120, ..TTY };
+    const LESS: Style = Style { width: 100, ..TTY };
+    let of = |authors: &[u64]| -> CitedDoc {
+        changed("stats.cited", |doc| {
+            let item = doc["items"][1].clone();
+            let items = authors.iter().map(|n| {
+                let mut item = item.clone();
+                item["authors"] = json!(n);
+                item
+            });
+            doc["items"] = items.collect();
+        })
+    };
+    let text = walk(&[of(&[8_000, 4_000]), of(&[400, 300]), of(&[200])], &WIDE);
+    assert_eq!(bars(&text), [20, 10, 1, 1, 1], "{text}");
+    let rows = text.lines().filter(|line| line.contains("5c83da77"));
+    let ends: Vec<usize> = rows.map(|line| line.chars().count()).collect();
+    assert_eq!(ends.len(), 5, "{text}");
+    assert!(ends.iter().all(|end| *end == ends[0]), "{text}");
+
+    let of = |events: &[u64]| -> StatsEventsDoc {
+        changed("stats.events", |doc| {
+            let item = doc["items"][0].clone();
+            let items = events.iter().map(|n| {
+                let mut item = item.clone();
+                item["events"] = json!(n);
+                item
+            });
+            doc["items"] = items.collect();
+        })
+    };
+    let text = walk(&[of(&[5, 900, 7]), of(&[90, 4])], &WIDE);
+    assert!(bars(&text).is_empty(), "{text}");
+    assert_eq!(text.matches("short text note").count(), 5, "{text}");
+
+    let doc: AuthorVolumeDoc = changed("stats.author_volume", |doc| {
+        let mut most = doc["items"][0].clone();
+        (most["authors"], most["events"]) = (1_412_806.into(), 114_809_521.into());
+        doc["items"] = json!([most, doc["items"][0]]);
+    });
+    for (style, rows) in [(&LESS, 0), (&WIDE, 2)] {
+        let text = page(&doc, style);
+        assert_eq!(bars(&text).len(), rows, "{text}");
+        assert_eq!(text.matches("short text note").count(), 2, "{text}");
+    }
+}
+
+// Property: an answer says which periods its rows are of: an answer by week with no start has 12 months, that of a relay
+// 30 days beside its months, `cited` one insert day, on a terminal and in a pipe; a walk names the last month of all,
+// once. Source of truth: docs/spec/api.md#res-stats, "Which periods an answer holds"; the ends by hand.
+#[test]
+fn an_answer_names_its_periods() {
+    let said = |text: &str, notes: Vec<String>, want: &str| {
+        assert!(text.contains(want), "{text}");
+        let notes = notes.join("\n").replace('\t', " · ");
+        assert!(notes.contains(want), "{notes}");
+    };
+    for (since, until, want) in [
+        (
+            "2026-01-01",
+            "2026-12-09",
+            "the last 12 months · 2026-01-01 to",
+        ),
+        (
+            "2025-11-01",
+            "2026-10",
+            "the last 12 months · 2025-11-01 to",
+        ),
+        ("2026-01", "2026-12", "the last 12 months · 2026-01 to"),
+        (
+            "2026-11-10",
+            "2026-12-09",
+            "the last 30 days · 2026-11-10 to",
+        ),
+        ("2026-10-02", "2026-10", "the last 30 days · 2026-10-02 to"),
+    ] {
+        let doc: AuthorsDoc = changed("stats.authors", |doc| {
+            doc["range"] = json!({ "since": since, "until": until, "wider": "bigbrotr stats authors --since all" });
+        });
+        said(&page(&doc, &TTY), stats::notes(&doc, &PIPE), want);
+    }
+    // the command for every period has the insert day of the answer only where it is not the newest one
+    for (newest, want) in [
+        ("2026-12-09", "--since all"),
+        ("2026-12-10", "--since all --as-of 2026-12-09"),
+    ] {
+        let doc: StatsEventsDoc = changed("stats.events", |doc| {
+            let wider = "bigbrotr stats events --since all --as-of 2026-12-09";
+            doc["range"] = json!({ "since": "2026-01", "until": "2026-12", "wider": wider });
+            doc["complete_to"] = newest.into();
+        });
+        let want = format!("bigbrotr stats events {want}");
+        let text = page(&doc, &TTY);
+        assert!(text.lines().any(|line| line.ends_with(&want)), "{text}");
+        let notes = stats::notes(&doc, &PIPE);
+        assert!(notes.contains(&format!("all\t{want}")), "{notes:?}");
+    }
+    let doc: StatsRelayDoc = changed("stats.relay", |doc| {
+        doc["range"] = json!({ "since": "2026-01", "until": "2026-12", "wider": "bigbrotr stats relay wss://relay.example.com --since all" });
+    });
+    let notes = stats::notes(&doc, &PIPE);
+    said(&stats::relay(&doc, &TTY), notes, "by day: the last 30 days");
+    let named = golden::<StatsRelayDoc>("stats.relay");
+    assert!(!stats::relay(&named, &TTY).contains("30 days"));
+    let doc: CitedDoc = golden("stats.cited");
+    let notes = stats::notes(&doc, &PIPE);
+    said(
+        &page(&doc, &TTY),
+        notes,
+        "what arrived here on 2026-12-09 alone",
+    );
+
+    let of = |month: &str, relays: u64| -> StatsEventsDoc {
+        changed("stats.events", |doc| {
+            let coverage = &mut doc["coverage"][0];
+            (coverage["month"], coverage["relays_covered"]) = (month.into(), relays.into());
+        })
+    };
+    let text = walk(&[of("2026-10", 10), of("2026-11", 11)], &TTY);
+    assert_eq!(text.matches("complete").count(), 1, "{text}");
+    assert_eq!(text.matches("relays covered").count(), 1, "{text}");
+    assert!(text.contains("covered 11 of 1,482 in 2026-11"), "{text}");
 }
