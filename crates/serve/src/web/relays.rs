@@ -494,6 +494,7 @@ fn state_of(item: &RelayItem) -> Html {
             let since = item.live.as_ref().and_then(|live| live.refused_since_ms);
             Some(day(since).map_or("refused".to_owned(), |day| format!("refused since {day}")))
         }
+        RelayState::Dormant if is_unblocked(item) => None,
         RelayState::Dormant => Some(
             day(item.down_since_ms).map_or("down".to_owned(), |day| format!("down since {day}")),
         ),
@@ -511,6 +512,16 @@ fn state_of(item: &RelayItem) -> Html {
     }
 }
 
+/// Whether a user unblocked the relay and nothing has checked it since.
+fn is_unblocked(item: &RelayItem) -> bool {
+    relay_state::waits_for_its_check(
+        item.state,
+        &item.state_reason,
+        item.health,
+        item.down_since_ms,
+    )
+}
+
 /// The first refused round of a run of refusals that goes on.
 fn refused_since(item: &RelayItem) -> Option<i64> {
     let live = item
@@ -524,6 +535,9 @@ fn refused_since(item: &RelayItem) -> Option<i64> {
 /// (docs/spec/census.md#refusals).
 fn health(item: &RelayItem, now_ms: i64) -> Option<Html> {
     let health = item.health?;
+    if is_unblocked(item) {
+        return Some(state::unknown(relay_state::BEING_CHECKED));
+    }
     if let Some(since) = refused_since(item).filter(|since| relay_state::refuses(*since, now_ms)) {
         let words = format!("refuses this installation since {}", fmt::day_of(since));
         return Some(state::unknown(&words));

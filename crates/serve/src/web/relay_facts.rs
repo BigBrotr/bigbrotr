@@ -5,7 +5,7 @@ use bigbrotr_core::doc::{
     Asks, Limitation, MissingWord, Nip11Check, RelayAccess, RelayDoc, StatsRelayDoc,
 };
 use bigbrotr_core::relay_lines;
-use bigbrotr_core::relay_state::Words;
+use bigbrotr_core::relay_state::{BEING_CHECKED, Words, waits_for_its_check};
 
 use super::fmt;
 use super::html::Html;
@@ -37,9 +37,17 @@ pub(super) fn is_measured(doc: &RelayDoc) -> bool {
     state::word("health", &doc.missing) != Some(MissingWord::NotMeasured)
 }
 
-/// The health word of a relay, and in its place the line of its refusal from the seventh day of a run on
+/// Whether a user unblocked the relay and nothing has checked it since.
+pub(super) fn is_unblocked(doc: &RelayDoc) -> bool {
+    waits_for_its_check(doc.state, &doc.state_reason, doc.health, doc.down_since_ms)
+}
+
+/// The health word of a relay, and in its place that it was unblocked and waits for its check, or the line of its refusal from the seventh day of a run on
 /// (docs/spec/census.md#refusals); `None` when it is not measured.
 pub(super) fn health(doc: &RelayDoc) -> Option<Html> {
+    if is_unblocked(doc) {
+        return Some(state::unknown(BEING_CHECKED));
+    }
     let refuses = doc.refused.words.is_some_and(Words::refuses);
     let line = relay_lines::refused(&doc.refused, &cells::lines()).filter(|_| refuses);
     match line {

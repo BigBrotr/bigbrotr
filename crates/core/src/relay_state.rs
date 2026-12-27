@@ -138,6 +138,9 @@ impl Failing {
 /// The reason of the state that `relay unblock` gives a relay.
 pub const UNBLOCKED: &str = "relay-unblock";
 
+/// What every surface says of a relay that a user unblocked, until a check (`waits_for_its_check`).
+pub const BEING_CHECKED: &str = "unblocked, being checked";
+
 /// What a surface knows of a relay for its `sentence`.
 #[derive(Clone, Copy, Debug)]
 pub struct Standing<'a> {
@@ -189,7 +192,7 @@ pub fn sentence(s: &Standing<'_>) -> String {
         _ => {}
     }
     if waits_for_its_check(s.state, s.reason, s.health, s.silent_since_ms) {
-        return "unblocked, being checked".to_owned();
+        return BEING_CHECKED.to_owned();
     }
     match (s.state, s.health) {
         (RelayState::Active, Some(Health::Up)) => s.failing.map_or_else(

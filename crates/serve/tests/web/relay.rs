@@ -4,7 +4,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use bigbrotr_core::doc::thousands;
+use bigbrotr_core::url::canonical;
 use bigbrotr_serve::{http, web};
+use bigbrotr_store::chain::Wall;
+use bigbrotr_store::coordination::Coordination;
 use serde_json::Value;
 
 use crate::common::{AGENT, OPS, app, asked, get, start};
@@ -391,6 +394,33 @@ async fn relay_page_of_each_state() {
         ("/relays/no-relay", 404),
     ] {
         assert_eq!(asked(addr, target, OPS).await.status, status, "{target}");
+    }
+}
+
+// Property (`web::relay_unblocked`): a relay that a user blocked and unblocked is "unblocked, being checked" on its page
+// and in the list until a check, with the state that it had, and no page says that it is down or checked once a day.
+// Source of truth: docs/spec/census.md#sentence; 10 was active and 19 dormant.
+#[tokio::test]
+async fn relay_unblocked() {
+    let db = watched().await;
+    let user = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let urls = ["wss://r10.example", "wss://r19.example"];
+    for url in urls {
+        let url = canonical(url).unwrap();
+        user.relay_block(&url, &Wall).await.unwrap();
+        user.relay_unblock(&url, &Wall).await.unwrap();
+    }
+    let addr = serve(&db).await;
+    let of = async |target: &str| words(within(&shown(addr, target).await, "main"));
+    let list = of("/relays?view=directory&scope=known&state=active,dormant&limit=100").await;
+    for (url, state) in urls.iter().zip(["active", "dormant"]) {
+        let page = of(&format!("/relays/{}", url.replacen("://", "/", 1))).await;
+        let said = format!("{state}unblocked, being checked");
+        assert!(page.contains(&said), "{said}: {page}");
+        assert!(!page.contains("once a day"), "{page}");
+        let host = url.strip_prefix("wss://").unwrap();
+        let row = list.rsplit(host).next().unwrap();
+        assert!(row.starts_with(&said), "{host}: {row}");
     }
 }
 

@@ -272,6 +272,7 @@ fn head(context: &Context, doc: &RelayDoc, now_ms: i64) -> Vec<Html> {
         RelayState::Dormant if doc.state_reason.starts_with("refused") => {
             "dormant (refused), checked once a day"
         }
+        RelayState::Dormant if relay_facts::is_unblocked(doc) => "dormant",
         RelayState::Dormant => "dormant (down), checked once a day",
         RelayState::Alias => "alias",
         RelayState::Blocked => "blocked by the operator of this installation",
