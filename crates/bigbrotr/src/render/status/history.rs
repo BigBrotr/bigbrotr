@@ -149,8 +149,14 @@ fn not_known(c: &CollectStatus, now_ms: i64) -> &'static str {
 }
 
 /// How fast history is and why no faster, by the limit that holds it, with the key that changes it or that none does
-/// (docs/spec/flow.md#history-limit). `bandwidth`: the limit of the configuration, bytes a second.
-pub(super) fn why_no_faster(c: &CollectStatus, bandwidth: Option<u64>, style: &Style) -> String {
+/// (docs/spec/flow.md#history-limit). `bandwidth`: the limit of the configuration, bytes a second; `chain`: the time of
+/// the chain of history as a share of its epoch.
+pub(super) fn why_no_faster(
+    c: &CollectStatus,
+    bandwidth: Option<u64>,
+    chain: Option<f64>,
+    style: &Style,
+) -> String {
     const NO_KEY: &str = "No setting makes it faster.";
     const MEMORY: &str = "A higher memory in bigbrotr.toml makes it faster.";
     let w = &c.history.waits;
@@ -169,10 +175,17 @@ pub(super) fn why_no_faster(c: &CollectStatus, bandwidth: Option<u64>, style: &S
             format!("History is as fast as the database writes. A faster disk helps. {MEMORY}")
         }
         Some("credit") => match c.governor.credit_share.filter(|share| *share > 0.0) {
-            Some(share) => format!(
-                "History goes on at {} of its full speed and gets faster.",
-                percent_whole(share)
-            ),
+            Some(share) => {
+                let share = percent_whole(share);
+                match not_calm(c, chain, style) {
+                    None => {
+                        format!("History goes on at {share} of its full speed and gets faster.")
+                    }
+                    Some(why) => format!(
+                        "History is held at {share} of its full speed until the database is calmer: {why}."
+                    ),
+                }
+            }
             None => "History waits until the database is calm, and then goes on.".to_owned(),
         },
         Some("processor") => {
@@ -222,6 +235,30 @@ pub(super) fn why_no_faster(c: &CollectStatus, bandwidth: Option<u64>, style: &S
             format!("Most of the history that is left waits for this host: {left}. {why}")
         }
         Some(_) => format!("History is as fast as the relays answer. {NO_KEY}"),
+    }
+}
+
+/// The first signal of the governor that is not calm, with its value: the credit does not rise, though none is past its
+/// limit (docs/spec/flow.md#governor). `None`: it rises.
+fn not_calm(c: &CollectStatus, chain: Option<f64>, style: &Style) -> Option<String> {
+    let g = &c.governor;
+    let (Some(parts), Some(merges), Some(chain)) = (g.parts_max, g.merge_pool_share, chain) else {
+        return Some("it did not answer the last tick".to_owned());
+    };
+    let share = percent_whole;
+    if f64::from(parts) >= PARTS_CALM {
+        let parts = count(style, parts.into());
+        Some(format!("{parts} parts, not under {PARTS_CALM:.0}"))
+    } else if merges >= MERGES_CALM {
+        let (now, calm) = (share(merges), share(MERGES_CALM));
+        Some(format!("{now} of its merge threads work, not under {calm}"))
+    } else if chain >= CHAIN_CALM {
+        let (now, calm) = (share(chain), share(CHAIN_CALM));
+        Some(format!(
+            "its writes take {now} of the time, not under {calm}"
+        ))
+    } else {
+        None
     }
 }
 
@@ -482,6 +519,6 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
     } else {
         ""
     };
-    let speed = why_no_faster(c, doc.bandwidth_bytes_per_s, style);
+    let speed = why_no_faster(c, doc.bandwidth_bytes_per_s, doc.chain_share, style);
     (format!("{speed}{wanted}"), way_on(c))
 }

@@ -112,7 +112,7 @@ fn limit(doc: &CollectDoc, c: &CollectStatus, style: &Style) -> (String, String,
     const TABLE: &str = "bigbrotr status collect -v";
     const CHECK: &str = "bigbrotr config check";
     let bandwidth = doc.limits.bandwidth_bytes_per_s;
-    let speed = why_no_faster(c, bandwidth, style);
+    let speed = why_no_faster(c, bandwidth, doc.history_chain_share, style);
     if let Some(b) = bandwidth.filter(|_| c.history.held_by.as_deref() == Some("bandwidth")) {
         let cause = format!(
             "History takes all of your limit: bandwidth, {}/s.",

@@ -432,6 +432,23 @@ pub enum Limit {
     Answers,
 }
 
+/// What all relays share: one that ends gives its part to the others (docs/spec/flow.md#history-days).
+const SHARED: [Limit; 8] = [
+    Limit::Disk,
+    Limit::Transfer,
+    Limit::Memory,
+    Limit::Database,
+    Limit::Processor,
+    Limit::Credit,
+    Limit::Bandwidth,
+    Limit::Sockets,
+];
+
+/// Whether `end`, `HistoryLeft::end`, is such a limit and no host: then the days are the least that it takes.
+pub fn end_is_shared(end: &str) -> bool {
+    SHARED.iter().any(|l| l.as_str() == end)
+}
+
 impl Limit {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -451,23 +468,8 @@ impl Limit {
         }
     }
 
-    /// Whether all relays share it: one that ends gives its part to the others (docs/spec/flow.md#history-days).
     pub fn is_shared(self) -> bool {
-        match self {
-            Limit::Disk
-            | Limit::Transfer
-            | Limit::Memory
-            | Limit::Database
-            | Limit::Processor
-            | Limit::Credit
-            | Limit::Bandwidth
-            | Limit::Sockets => true,
-            Limit::HostPace
-            | Limit::HourlyConnections
-            | Limit::RelayWait
-            | Limit::OwnFault
-            | Limit::Answers => false,
-        }
+        SHARED.contains(&self)
     }
 
     /// What most of the relays of `waits` wait for. Of two that hold as many, the one that a person can change less.

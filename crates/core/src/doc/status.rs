@@ -273,7 +273,7 @@ pub struct HistoryLeft {
     /// `memory`, `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.
     pub held_by: Option<String>,
     pub waits: HistoryWaits,
-    /// At the pace of the last 24 h; null while collect has run for less than an hour, while too little came to have a
+    /// At the pace of the last 24 h: the least that it takes when `end` is the word of a limit. Null while collect has run for less than an hour, while too little came to have a
     /// pace, while the disk stops history, and when no history is left.
     pub days_left: Option<u32>,
     /// What sets the end: the host that takes longest, or the word of `held_by` when all relays share that limit; null

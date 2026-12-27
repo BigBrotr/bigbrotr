@@ -36,7 +36,7 @@ use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
-use crate::status::stages::LIVE_LAG_S;
+use crate::status::stages::{LIVE_LAG_S, end_is_shared};
 use crate::status::{PRUNE, index_stopped};
 
 /// The column of the text of the first screen and of each part.
@@ -864,7 +864,7 @@ fn imported(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     s.row("import", &[run, vec![when]]);
 }
 
-/// `1,211 of 1,812 relays done · about 9 days left`, or that the disk stops it.
+/// `1,211 of 1,812 relays done · at least 9 days left`, or that the disk stops it.
 pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) -> Vec<String> {
     if doc
         .disk
@@ -880,11 +880,15 @@ pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) ->
     facts
 }
 
-/// `about 9 days left`, while it is known.
+/// `about 9 days left`, while it is known; `at least` under a limit that all relays share, where the slowest host can take
+/// far longer than all at the pace of all (docs/spec/flow.md#history-days).
 pub(super) fn days_left(c: &CollectStatus) -> Option<String> {
-    c.history.days_left.map(|days| match days {
-        0 => "less than a day left".to_owned(),
-        days => format!("about {} left", days_words(days)),
+    let shared = c.history.end.as_deref().is_some_and(end_is_shared);
+    c.history.days_left.map(|days| match (days, shared) {
+        (0, false) => "less than a day left".to_owned(),
+        (0, true) => "at least some hours left".to_owned(),
+        (days, false) => format!("about {} left", days_words(days)),
+        (days, true) => format!("at least {} left", days_words(days)),
     })
 }
 

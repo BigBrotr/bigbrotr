@@ -2034,7 +2034,52 @@ fn a_rising_credit_blames_no_database() {
     }
 }
 
-// Property: beside the days stands what sets the end, a host or the limit that all relays share; and with no days stands
+// Property: a credit below its cap that no signal lets rise is said to stand, on both screens, with the first signal that
+// keeps it there: between the calm and the hot limit of each, and while the engine is not read. At a calm tick it gets
+// faster. Source of truth: the dead band of docs/spec/flow.md#governor.
+#[test]
+fn a_credit_that_stands_gets_no_faster() {
+    type Signals = (Option<f32>, Option<f32>, Option<f32>);
+    let says = |(p, m, l): Signals, sentence: &str| {
+        let mut c = part(NOW);
+        c["stages"]["permits"]["history_bytes"] = json!(190_000_000);
+        let mut g = governor(NOW, Some(c));
+        g.credit = g.cap / 20 * 6;
+        (g.p, g.m, g.l) = (p, m, l);
+        let v = build(&rows(g), &derived().limits(), NOW).unwrap();
+        for screen in [
+            collect(&v.collect_part().unwrap(), &PIPE),
+            super::history::history(&v.history_part().unwrap(), &PIPE),
+        ] {
+            assert!(screen.contains(sentence), "{sentence}: {screen}");
+        }
+    };
+    says(
+        (Some(149.0), Some(0.69), Some(0.24)),
+        "History goes on at 30 % of its full speed and gets faster.",
+    );
+    let stays = "History is held at 30 % of its full speed until the database is calmer: ";
+    for (signals, why) in [
+        (
+            (Some(150.0), Some(0.9), Some(0.5)),
+            "150 parts, not under 150.",
+        ),
+        (
+            (Some(149.0), Some(0.71), Some(0.5)),
+            "71 % of its merge threads work, not under 70 %.",
+        ),
+        (
+            (Some(149.0), Some(0.69), Some(0.25)),
+            "its writes take 25 % of the time, not under 25 %.",
+        ),
+        ((None, None, Some(0.1)), "it did not answer the last tick."),
+    ] {
+        says(signals, &format!("{stays}{why}"));
+    }
+}
+
+// Property: beside the days stands what sets the end, a host or the limit that all relays share, and under such a limit
+// they are the least that it takes: the slowest host can take longer than all at the pace of all; and with no days stands
 // why: the first hour, a full disk, or too little that came. Source of truth: docs/spec/flow.md#history-days.
 #[test]
 fn the_end_has_its_limit_or_its_reason() {
@@ -2063,9 +2108,11 @@ fn the_end_has_its_limit_or_its_reason() {
     ] {
         assert_eq!(
             set_by(word),
-            format!("about 4 days left\t{limit} sets the end")
+            format!("at least 4 days left\t{limit} sets the end")
         );
     }
+    let hours = row(&|c| (c.history.days_left, c.history.end) = (Some(0), Some("sockets".into())));
+    assert!(hours.starts_with("at least some hours left\t"), "{hours}");
     let why = |change: &dyn Fn(&mut CollectStatus)| {
         row(&|c| {
             (c.history.days_left, c.history.end) = (None, None);
