@@ -24,6 +24,7 @@ mod lists;
 mod memory;
 pub(crate) mod metrics;
 mod relays;
+mod removals;
 mod rows;
 mod scheduler;
 mod spot;
@@ -281,10 +282,10 @@ type Pools = (
 );
 
 /// What every start of one process uses again: the engine URLs and the listed relays; `admitting`, what each actor
-/// admits its copies with beside the map, the limits and the kind policy; and the `Pools`, which count
-/// on the handles of `/metrics`, so one set lives as long as the process; so does `tally`, which every part tells what
-/// it sees for the stage summary, and each start takes it as its next run. The runner reads `setup`; each start writes
-/// `logged` (`start`).
+/// admits its copies with beside the map and what a person removed, the limits and the kind policy; and the `Pools`,
+/// which count on the handles of `/metrics`, so one set lives as long as the process; so does `tally`, which every
+/// part tells what it sees for the stage summary, and each start takes it as its next run. The runner reads `setup`;
+/// each start writes `logged` (`start`).
 struct Inputs<'a> {
     ch: &'a str,
     pg: &'a str,
@@ -397,11 +398,14 @@ impl Inputs<'_> {
             );
             // After `start`, so only the holder of the collect lock writes the rows of the lists.
             let live_lists = lists::read(&started.store, &self.admitting.1).await?;
+            // After `start` too: a prune that removes events pauses collect, so each one that ran since is there.
+            let policy = admitting(&started.store, &self.admitting.1).await?;
             // After `start`: the engines answered, so a name of the Compose network has its address now.
             let engines = engines(ch, pg, &self.resolver).await?;
-            Ok::<_, Ended>((started, of_governor, of_stage, engines, live_lists))
+            let of_record = (live_lists, policy);
+            Ok::<_, Ended>((started, of_governor, of_stage, engines, of_record))
         };
-        let (started, (of_governor, of_rows, of_budget), of_stage, engines, live_lists) = tokio::select! {
+        let (started, (of_governor, of_rows, of_budget), of_stage, engines, of_record) = tokio::select! {
             begun = begun => begun?,
             how = signals.next() => {
                 tracing::info!(reason = how.signal(), "collect stopped before its start ended");
@@ -420,6 +424,7 @@ impl Inputs<'_> {
         let guard = self.identity.guard(engines);
         // Ends with this run of the role: a paused role writes no row.
         let mut listing = JoinSet::new();
+        let (live_lists, policy) = of_record;
         let live_lists = live_lists.map(|l| {
             let (lists, now) = watch::channel(Arc::new(l));
             let (store, policy) = (Arc::clone(&store), Arc::clone(&self.admitting.1));
@@ -432,7 +437,7 @@ impl Inputs<'_> {
             Arc::new(StoreIds {
                 block: Mutex::new(writers.live.session_ids()),
             }),
-            (self.admitting.clone(), live_lists),
+            ((self.admitting.0, policy), live_lists),
             admit::fingerprints(&map),
             (bandwidth, gap, provenance, lists),
             (Arc::new(TokioClock::default()), &handles.net),
@@ -885,6 +890,17 @@ fn tick_of(test_build: bool, seconds: Option<&str>) -> Duration {
         .and_then(|s| s.parse().ok())
         .filter(|s| *s > 0)
         .map_or(governor::TICK, Duration::from_secs)
+}
+
+/// `policy` where nothing that a person removed by name is stored (docs/spec/data.md#stays-removed), by the record now.
+/// The role reads it here at each start, and the tests too.
+pub(super) async fn admitting(
+    store: &Store,
+    policy: &KindPolicy,
+) -> Result<Arc<KindPolicy>, bigbrotr_store::Error> {
+    Ok(Arc::new(
+        policy.clone().with_removed(store.removed().await?),
+    ))
 }
 
 /// What the actors of the role share (`net::actor::Shared`), on `clock`. History: the bandwidth budget of `bandwidth`,

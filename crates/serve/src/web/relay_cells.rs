@@ -400,6 +400,8 @@ mod tests {
         assert_eq!(text(strfry), "strfry 1.0.4");
         assert_eq!(text(shown("khatru", None)), "khatru");
         assert_eq!(text(shown("https://example.org/", None)), "example.org");
+        let nameless = "https://example.org/.git";
+        assert_eq!(text(shown(nameless, Some("1"))), format!("{nameless} 1"));
         let long = text(shown(&"x".repeat(500), None));
         assert_eq!(long.chars().count(), 49);
         assert!(!shown("<b>", None).contains("<b>"));

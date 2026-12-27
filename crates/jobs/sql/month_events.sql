@@ -13,18 +13,22 @@ WITH
     FROM transitions
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND ins <= {d:UInt16}
     GROUP BY created_at, id, r),
-  -- per relay the newest horizon above created_at, as steps: it holds from t_from up to the next step
+  -- per relay the newest horizon above created_at of each access and list of kinds not asked, as steps: they hold from
+  -- t_from up to the next step
   steps AS (
-    SELECT r, p.1 AS t_from, p.2 AS below_at
-    FROM (SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, groupArray((t_from, t_min, at)) AS rows
+    SELECT r, p.1 AS t_from, p.2 AS below
+    FROM (SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
+                 groupArray((t_from, t_min, (access = 'auth', skipped), at)) AS rows
           FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND ins <= {d:UInt16} GROUP BY r)
-    ARRAY JOIN arrayMap(t -> (t, arrayMax(arrayMap(x -> if(x.1 <= t AND t < x.2, x.3, never), rows))),
+    ARRAY JOIN arrayMap(t -> (t, arrayMap(o -> (o.1, o.2, arrayMax(arrayMap(x -> if(x.3 = o AND x.1 <= t AND t < x.2, x.4, never),
+                                                                            rows))),
+                                          arrayDistinct(rows.3))),
                         arraySort(arrayDistinct(arrayConcat(rows.1, rows.2)))) AS p),
   audits AS (
-    SELECT r, groupArray((t_from, t_to, skipped, last)) AS rows
-    FROM (SELECT relay AS r, t_from, t_to, skipped, max(ended) AS last
+    SELECT r, groupArray((t_from, t_to, skipped, last, auth)) AS rows
+    FROM (SELECT relay AS r, t_from, t_to, skipped, auth, max(ended) AS last
           FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16})
-          WHERE audit GROUP BY r, t_from, t_to, skipped)
+          WHERE audit GROUP BY r, t_from, t_to, skipped, auth)
     GROUP BY r),
   -- the write relays of each version of a list that held for some time; none for a version that is stored with no tags
   lists AS (
@@ -39,18 +43,22 @@ WITH
     SELECT p.created_at AS created_at, p.id AS id, any(p.k) AS kind, min(p.since) AS first,
            has({restricted:Array(UInt16)}, kind) AS restricted,
            groupArray((p.r, p.given, p.served,
-                       -- an audit of the event: its window holds it, it asked the kind, and it ended after the first
-                       -- sighting
-                       arrayExists(w -> w.1 <= p.created_at AND p.created_at < w.2 AND w.4 > p.since
+                       -- an audit of the event: its window holds it, it asked the kind, it ended after the first
+                       -- sighting, and it was authenticated when only such sessions got the event
+                       arrayExists(w -> w.1 <= p.created_at AND p.created_at < w.2 AND w.4 > p.since AND (w.5 OR p.open)
                                         AND NOT arrayExists(s -> s.1 <= p.k AND p.k <= s.2, w.3), audits.rows),
-                       p.since, p.own,
-                       multiIf(s.below_at > p.last_seen AND s.below_at >= m.back_at, 2,
-                               m.gone_at > p.last_seen AND m.gone_at >= m.back_at, 1, 0),
+                       p.since, p.own, p.open,
+                       -- a horizon counts for the kinds that its audit asked, and an anonymous one for no event that only
+                       -- authenticated sessions got
+                       arrayExists(x -> x.3 > p.last_seen AND x.3 >= m.back_at AND (x.1 OR p.open)
+                                        AND NOT arrayExists(k -> k.1 <= p.k AND p.k <= k.2, x.2), s.below),
+                       m.gone_at > p.last_seen AND m.gone_at >= m.back_at,
                        m.gone_at)) AS copies
     FROM (
       SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, any(kind) AS k,
              max(method NOT IN ('neg', 'neg_auth')) AS given,
              max(src = 0 AND method NOT IN ('neg', 'neg_auth', 'import')) AS served,
+             max(NOT endsWith(toString(method), '_auth')) AS open,
              min(at) AS since, max(at) AS last_seen, groupArrayIf(at, src = 0) AS own
       FROM (SELECT created_at, id, relay, method, src, any(s.kind) AS kind, min(first_seen) AS at
             FROM sightings AS s
@@ -66,10 +74,12 @@ WITH
 SELECT c.created_at, c.id, c.kind, e.pubkey, e.content_len, e.d, c.restricted,
        e.superseded OR e.unplaced AND c.created_at > toUInt64(toUnixTimestamp(c.first)) + 86400 AS is_superseded,
        e.deleted, e.vanished, e.expires, l.known, l.relays, c.first,
-       arrayMap(x -> (x.1, x.2, x.3, x.4, x.5, x.6,
-                      multiIf(c.restricted OR x.7 = 0, '', x.7 = 2, 'retention', is_superseded, 'superseded',
+       arrayMap(x -> (x.1, x.2, x.3, x.4, x.5, x.6, x.7,
+                      -- below a horizon a replaced version is not proven gone (docs/spec/data.md#silence)
+                      multiIf(c.restricted, '', x.8 AND NOT is_superseded, 'retention', NOT x.9, '',
+                              is_superseded, 'superseded',
                               e.deleted OR hasAny(e.vanished, [0, x.1]), 'deleted',
-                              e.expires > 0 AND e.expires <= toUnixTimestamp(x.8), 'expired', 'unexplained')), c.copies)
+                              e.expires > 0 AND e.expires <= toUnixTimestamp(x.10), 'expired', 'unexplained')), c.copies)
 FROM seen AS c
 LEFT JOIN event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String}, d1 = 1, d2 = 0,
                        gone = 0, source = '^month_bodies$') AS e ON e.created_at = c.created_at AND e.id = c.id

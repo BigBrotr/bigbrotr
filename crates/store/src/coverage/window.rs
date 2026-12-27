@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::Window;
+use bigbrotr_core::{Kind, Window};
 use clickhouse::Row;
 use serde::Deserialize;
 
@@ -42,7 +42,8 @@ struct Part {
 #[derive(Default)]
 struct Relay {
     is_read: bool,
-    is_gone: bool,
+    /// The seconds of the window below its horizons.
+    gone: u64,
     has_found: bool,
     oldest: Option<u64>,
     /// Of each access and method: the seconds of the window that its sessions covered, and the kinds that one of them did
@@ -54,14 +55,15 @@ impl Relay {
     /// Its sessions gave the history of `asked`: those of one access and method covered 90% of it for every kind that is
     /// asked for. `is_let_out`: whether the count does not ask for a kind of the run. A relay whose oldest event is
     /// younger than the window held nothing of it; one that `relay_span` does not have yet held what the sessions since
-    /// then found.
+    /// then found. A relay that lost what is below a horizon still gave the window when that is at most 10% of it.
     fn gave(&self, asked: Window, is_let_out: impl Fn(Run) -> bool) -> bool {
         let held = self.oldest.map_or(self.has_found, |o| o < asked.t_to);
         let is_whole = |(covered, skipped): &(u64, Vec<Run>)| {
             u128::from(*covered) * 10 >= u128::from(asked.t_to - asked.t_from) * 9
                 && skipped.iter().all(|&run| is_let_out(run))
         };
-        held && !self.is_gone && self.spans.iter().any(is_whole)
+        let kept = u128::from(self.gone) * 10 <= u128::from(asked.t_to - asked.t_from);
+        held && kept && self.spans.iter().any(is_whole)
     }
 }
 
@@ -72,7 +74,7 @@ fn relays(parts: Vec<Part>) -> BTreeMap<u32, Relay> {
         let relay = relays.entry(p.canonical).or_default();
         match p.part.as_str() {
             "read" => relay.is_read = true,
-            "gone" => relay.is_gone = true,
+            "gone" => relay.gone = p.covered,
             "held" => relay.oldest = Some(p.n),
             _ => {
                 relay.has_found |= p.n > 0;
@@ -127,9 +129,11 @@ pub async fn window(
             .map_err(ch_error("read how complete the history of a window is"))?;
         let relays = relays(parts);
         let (mut relays_collected, mut relays_covered) = (0, 0);
+        // No session gives every event of a restricted kind (docs/spec/data.md#silence).
+        let is_provable = !of.iter().any(|kind| Kind(*kind).is_restricted());
         for relay in relays.values().filter(|r| r.is_read) {
             relays_collected += 1;
-            relays_covered += u64::from(relay.gave(asked_for, is_let_out));
+            relays_covered += u64::from(is_provable && relay.gave(asked_for, is_let_out));
         }
         Ok(Some(Covered {
             since: from,
