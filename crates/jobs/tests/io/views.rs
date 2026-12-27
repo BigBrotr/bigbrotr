@@ -1406,9 +1406,6 @@ async fn coverage_view_from_spans() {
         "no run yet"
     );
     let answers = presence().await;
-    // the table follows the relay map of now: a read may leave out what its spans tell
-    rig.pg("UPDATE derived SET canon = 1 WHERE tbl = 'coverage_span'")
-        .await;
     rig.run(D).await;
     every(D).await;
     assert_eq!(

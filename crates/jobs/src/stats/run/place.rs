@@ -9,6 +9,7 @@ use bigbrotr_store::Store;
 
 use super::{Session, failed, open};
 use crate::Error;
+use crate::stats::sql;
 
 /// Every statement that can remove a partition or a table passes the engine's drop limits
 /// (docs/spec/data.md#drop-limits).
@@ -166,7 +167,7 @@ pub(crate) async fn drop_partitions(
     run(store, &sql, table, "drop_partitions").await
 }
 
-/// The dictionary of `canon_was`.
+/// The dictionary of `canon_was`, and the file that makes it.
 pub(in crate::stats) const CANON_WAS: &str = "canon_was";
 
 /// Makes the relay map of the version `version` a dictionary beside the loaded one.
@@ -175,13 +176,9 @@ pub(in crate::stats) async fn canon_was(store: &Store, version: i32) -> Result<(
         .fetch_one()
         .await
         .map_err(failed(CANON_WAS))?;
-    // As `canon` in migrations/clickhouse/0001_record.sql.
-    let create = format!(
-        "CREATE OR REPLACE DICTIONARY {CANON_WAS} (relay UInt64, canonical UInt32) PRIMARY KEY relay \
-         SOURCE(CLICKHOUSE(USER 'canon_loader' QUERY 'SELECT toUInt64(relay), argMax(canonical, version) \
-           FROM `{database}`.relay_canon WHERE version <= {version} GROUP BY relay')) \
-         LAYOUT(HASHED()) LIFETIME(0)"
-    );
+    let create = sql::load(CANON_WAS)?
+        .replace("{{database}}", &format!("`{database}`"))
+        .replace("{{version}}", &version.to_string());
     run(store, &create, CANON_WAS, "create").await
 }
 

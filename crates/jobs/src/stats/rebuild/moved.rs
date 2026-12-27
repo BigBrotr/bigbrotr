@@ -390,9 +390,7 @@ impl Group<'_> {
         Ok(())
     }
 
-    /// Fills `<table>_next` with the rows of `table`, less those of `<table>_was`, and those of `<table>_now`. The three
-    /// have one key, so one statement reads them side by side in its order, and its memory does not follow the table
-    /// (measured, 26.8.73, 24 M rows: 163 MiB, 3.4 s).
+    /// Fills `<table>_next` with the rows of `table`, less those of `<table>_was`, and those of `<table>_now`.
     async fn difference(&self, table: &str) -> Result<(), Error> {
         let columns = self.columns(table).await?;
         let of = |is_key: bool| {
@@ -400,7 +398,7 @@ impl Group<'_> {
             of.map(|column| column.name.as_str())
         };
         let keys = of(true).collect::<Vec<_>>().join(", ");
-        let names = of(false).collect::<Vec<_>>().join(", ");
+        let numbers = of(false).collect::<Vec<_>>().join(", ");
         let each = |form: &dyn Fn(&str) -> String| of(false).map(form).collect::<Vec<_>>();
         let sums = each(&|name| {
             format!("sum(if(_table = '{table}_was', -1, 1) * toInt64({name})) AS sum_{name}")
@@ -409,15 +407,13 @@ impl Group<'_> {
         let casts = (columns.iter().filter(|column| !column.is_key))
             .map(|column| format!("CAST(sum_{}, '{}')", column.name, column.kind))
             .collect::<Vec<_>>();
-        let sql = format!(
-            "INSERT INTO {table}_next ({keys}, {names}) SELECT {keys}, {} FROM ( \
-               SELECT {keys}, {} FROM merge(currentDatabase(), '^{table}(_was|_now)?$') FINAL \
-               GROUP BY {keys} HAVING {}) \
-             SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 8000000, max_threads = 2",
-            casts.join(", "),
-            sums.join(", "),
-            any.join(" OR "),
-        );
+        let sql = sql::load("moved_difference")?
+            .replace("{{table}}", table)
+            .replace("{{keys}}", &keys)
+            .replace("{{numbers}}", &numbers)
+            .replace("{{casts}}", &casts.join(", "))
+            .replace("{{sums}}", &sums.join(", "))
+            .replace("{{any}}", &any.join(" OR "));
         let kind = format!("{table}.difference");
         run::statement(self.job, self.session, &sql, &[], &kind).await
     }
