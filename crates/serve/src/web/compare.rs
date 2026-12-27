@@ -8,7 +8,7 @@ use axum::extract::RawQuery;
 use bigbrotr_core::doc::{MissingWord, Network, OverlapDoc, RelayDoc, RelayState, StatsRelayDoc};
 use bigbrotr_core::url::{RelayUrl, UrlError, reference};
 use bigbrotr_query::ReadError;
-use bigbrotr_query::stats::{self, OverlapAsk, Paging, Range, When};
+use bigbrotr_query::stats::{self, OverlapAsk, Paging, Range, Since, When};
 
 use super::address::Address;
 use super::blocks::{Source, Title};
@@ -189,7 +189,7 @@ async fn overlaps(visit: &Visit, columns: &[Column]) -> Result<Vec<Overlap>, Pro
             let ask = OverlapAsk {
                 pair: Some((first.url.clone(), second.url.clone())),
                 range: Range {
-                    since: Some(when),
+                    since: Since::At(when),
                     until: Some(when),
                 },
                 ..OverlapAsk::default()
