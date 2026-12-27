@@ -350,7 +350,10 @@ async fn notes_of_a_walk_that_ends_early() {
     assert_eq!(out.status.code(), Some(2), "{said}");
     assert!(notes(&said) && said.contains("cursor"), "{said}");
     let n = rows.lines().count();
-    assert!(rows.ends_with('\n') && n % 50 == 0 && n < 4_000, "{n}");
+    assert!(
+        rows.ends_with('\n') && n.is_multiple_of(50) && n < 4_000,
+        "{n}"
+    );
 }
 
 // Property (`read::analytics_flags_exit`): a flag of another question exits 2 on its name with no engine known, so no
