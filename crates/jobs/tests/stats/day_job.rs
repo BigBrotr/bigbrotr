@@ -672,8 +672,8 @@ async fn a_killed_day_goes_on() {
 // Property: a step that failed costs the next run that step and those that read its table, and no second pass: the
 // working tables are the ones of the run before. Once they or the record are not as that pass left them, a pass is made
 // again, and it fills only what the tables left need: after a loss of rows, a removal, a rebuild that filled them for
-// its months. Source of truth: the report, the content of the tables after the first two runs, and the rows of the
-// working tables.
+// its months, under another relay map, with other statements, and after a pass that ended half way. Source of truth: the
+// report, the content of the tables after the first two runs, and the rows of the working tables.
 #[tokio::test]
 async fn a_failed_step_needs_no_second_pass() {
     let rig = Rig::new().await;
@@ -715,6 +715,27 @@ async fn a_failed_step_needs_no_second_pass() {
     let rebuilt = rebuild::run(rig.job(), &["kind_day"], Removed::Keep, after(D), ONE).await;
     assert!(rebuilt.unwrap().unwrap().failed.is_empty());
     assert!(kind_day().await, "after a rebuild");
+
+    rig.map(&[(77, 78)], 8).await;
+    assert!(kind_day().await, "by another relay map");
+    assert!(!kind_day().await);
+    rig.pg(
+        "UPDATE job SET checkpoint = jsonb_set(checkpoint, '{by,statements}', '\"\"') WHERE name = 'day_pass'",
+    )
+    .await;
+    assert!(kind_day().await, "by other statements");
+
+    // a pass that ends half way leaves the bodies and no new event
+    rig.ch("ALTER TABLE day_new ADD CONSTRAINT held CHECK kind > 60000")
+        .await;
+    rig.ch("TRUNCATE TABLE day_bodies").await;
+    rig.checkpoint("kind_day", D - 1, "ok").await;
+    let report = rig.run_k(D, ONE).await;
+    assert!(!report.failed.is_empty(), "{report:?}");
+    let left = "SELECT (SELECT count() > 0 FROM day_bodies), (SELECT count() FROM day_new)";
+    assert_eq!(rig.read(left).await, ["1 0"]);
+    rig.ch("ALTER TABLE day_new DROP CONSTRAINT held").await;
+    assert!(kind_day().await, "after a pass that failed");
 }
 
 async fn queued(rig: &Rig) -> Vec<String> {

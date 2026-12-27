@@ -16,7 +16,7 @@ use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{Next, Target};
 use crate::stats::run::{
     self, Cut, FROM_SIGHTINGS, Job, Keys, Limits, Params, Session, Slice, Sliced, Statement, count,
-    in_parts, place, sliced, slices,
+    each_sliced, in_parts, place, sliced, slices,
 };
 use crate::stats::sql;
 
@@ -785,10 +785,7 @@ pub(in crate::stats) async fn fill(
                 tables: &rows.source.counted(),
                 days: rows.days,
             };
-            for &slice in rows.slices {
-                sliced(job, session, fill, slice).await?;
-            }
-            Ok(())
+            each_sliced(job, session, &[fill], rows.slices, rows.limits.k).await
         }
         Fill::Cut(file) => {
             let fill = Sliced {

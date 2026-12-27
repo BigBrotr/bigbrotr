@@ -136,7 +136,7 @@ CREATE TABLE bigbrotr.day_new (
   tags Array(Array(String)),   -- only for kinds 5 and 62; else []
   d String,                    -- the value of the first d tag, only for kinds 30000-39999; else ''
   fi UInt16,                   -- the first insert day of the event
-  arrival DateTime64(3),       -- first sighting among the pairs with mi <= fi, or the end of day fi when there is none
+  arrival DateTime64(3),       -- first sighting among the pairs with mi <= fi, when one of them is new on day fi; else the end of that day
   readded UInt8,               -- 1: the created_at month of the key is in {removed_ev}
   facets Array(Tuple(String, String)),  -- the (facet, value) pairs of the event (#day-tags); [] at meta, in a rebuild whose tables read none, and for every event before v0.8
   receipt Array(Tuple(          -- as in day_bodies

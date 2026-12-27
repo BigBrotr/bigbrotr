@@ -185,6 +185,37 @@ async fn slice_over_the_limit_is_cut() {
     );
 }
 
+// Property: after a slice that had to be cut the next one begins with the rows that fitted: the statements that found too
+// little memory all name rows of the first slice, and the working tables are those of the pass with no limit. Source of
+// truth: that pass, the days of the events written here, and `system.query_log`.
+#[tokio::test]
+async fn a_slice_begins_with_what_fitted() {
+    const EVENTS: u64 = 40_000;
+    let rig = Rig::new().await;
+    let second = format!("{T} + 86400 * intDiv(number, {EVENTS}) + number % 3600");
+    heavy(&rig, 4 * EVENTS, &second, "number % 200 + 1").await;
+    pass(&rig, rig.db.store()).await.unwrap();
+    let whole = sums(&rig).await;
+    let uncut = sent(&rig, "day_pairs", 1).await.len();
+
+    // a slice of the pairs takes four times this number: the rows of one day of `created_at`, a body and two sightings for each event
+    let store = limited(&rig, &memory(20_000_000)).await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let day = u16::try_from(D).unwrap();
+    let k = 3 * EVENTS / 4;
+    let ran = day::pass(rig.job_on(&store), &session, &WORKING, (day, day), k).await;
+    ran.unwrap();
+    assert_eq!(sums(&rig).await, whole);
+
+    let sent = sent(&rig, "day_pairs", uncut + 9).await;
+    let (done, refused): (Vec<&Sent>, Vec<_>) = sent[uncut..].iter().partition(|s| s.code == 0);
+    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 8 * EVENTS);
+    apart(&done.iter().map(|s| slice(&s.query)).collect::<Vec<_>>());
+    assert!(!refused.is_empty() && refused.iter().all(|s| s.whole_or_cut()));
+    let last = refused.iter().map(|s| slice(&s.query).b).max();
+    assert!(last < Some(T + 86_400), "{refused:?}");
+}
+
 // Property: a day whose authors do not fit one statement ends in one pass: the steps that hold them are cut, the spill
 // that would hide it off, and their tables are those of a run with no limit. Source of truth: that run, and
 // `system.query_log`, where the two with the longest rows were refused their memory.

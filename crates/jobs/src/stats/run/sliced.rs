@@ -63,6 +63,17 @@ pub async fn sliced(
     fill: Sliced<'_>,
     slice: Slice,
 ) -> Result<(), Error> {
+    cut_to_fit(job, session, fill, slice).await?;
+    Ok(())
+}
+
+/// `sliced`; returns how many parts the slice took.
+async fn cut_to_fit(
+    job: Job<'_>,
+    session: &Session,
+    fill: Sliced<'_>,
+    slice: Slice,
+) -> Result<usize, Error> {
     in_parts(
         job,
         session,
@@ -71,7 +82,32 @@ pub async fn sliced(
         Slice::bounds,
         |part| Box::pin(cut(job, fill, part)),
     )
-    .await?;
+    .await
+}
+
+/// Puts the rows of `slices`, each of at most `rows` rows, in the targets of `fills`, slice by slice. After a slice that
+/// had to be cut the next one of that fill begins with as many rows as fitted there: a statement that finds too little
+/// memory has read most of its rows before it fails.
+pub(in crate::stats) async fn each_sliced(
+    job: Job<'_>,
+    session: &Session,
+    fills: &[Sliced<'_>],
+    slices: &[Slice],
+    rows: u64,
+) -> Result<(), Error> {
+    let mut fitting = vec![rows; fills.len()];
+    for &slice in slices {
+        for (&fill, fits) in fills.iter().zip(&mut fitting) {
+            let parts = match *fits < rows {
+                true => packed_again(job, fill, slice, *fits).await?,
+                false => vec![slice],
+            };
+            for part in parts {
+                let taken = cut_to_fit(job, session, fill, part).await?;
+                *fits = (*fits / u64::try_from(taken).unwrap_or(u64::MAX)).max(1);
+            }
+        }
+    }
     Ok(())
 }
 
@@ -228,15 +264,9 @@ pub(crate) async fn in_parts<'a, P: Copy>(
 /// None: one event cannot be cut.
 async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>, Error> {
     if slice.a < slice.b {
-        let of = async |k| count(job, fill.tables, fill.days, slice.a..=slice.b, k).await;
-        let half = of(u64::MAX).await?.hours.values().sum::<u64>() / 2;
-        let mut parts = slices(&of(half).await?, half);
-        for part in &mut parts {
-            // A cell at an end of the slice can begin before it or end after it.
-            part.a = part.a.max(slice.a);
-            part.b = part.b.min(slice.b);
-        }
-        return Ok(parts);
+        let range = slice.a..=slice.b;
+        let whole = count(job, fill.tables, fill.days, range, u64::MAX).await?;
+        return packed_again(job, fill, slice, whole.hours.values().sum::<u64>() / 2).await;
     }
     const FILE: &str = "id_ends";
     let mut found = Vec::new();
@@ -259,6 +289,23 @@ async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>,
     Ok(halves.map_or_else(Vec::new, |(j, i)| {
         vec![Slice { j, ..slice }, Slice { i, ..slice }]
     }))
+}
+
+/// `slice`, which has every id of its seconds, in slices of at most `k` rows.
+async fn packed_again(
+    job: Job<'_>,
+    fill: Sliced<'_>,
+    slice: Slice,
+    k: u64,
+) -> Result<Vec<Slice>, Error> {
+    let counts = count(job, fill.tables, fill.days, slice.a..=slice.b, k).await?;
+    let mut parts = slices(&counts, k);
+    for part in &mut parts {
+        // A cell at an end of the slice can begin before it or end after it.
+        part.a = part.a.max(slice.a);
+        part.b = part.b.min(slice.b);
+    }
+    Ok(parts)
 }
 
 /// Where the keys that `file` finds are cut in two: the last key of the one part and the first of the other. `None`: they

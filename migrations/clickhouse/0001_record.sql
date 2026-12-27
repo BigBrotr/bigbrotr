@@ -738,7 +738,7 @@ CREATE TABLE IF NOT EXISTS day_new (
   tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 5 and 62; else [].',
   d           String                                       COMMENT 'Value of the first d tag, only for kinds 30000-39999; else empty.',
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
-  arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, or the end of day fi when there is none.',
+  arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, when one of them is new on day fi; else the end of that day.',
   readded     UInt8                                        COMMENT '1: the created_at month of the event was removed from events as a whole.',
   facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] at meta, for the kinds of one-time keys, and in the rebuild of a table that reads none.',
   receipt     Array(Tuple(
