@@ -316,17 +316,14 @@ impl Group<'_> {
         steps: &[&'static Step],
         touches: Touches,
     ) -> Result<Option<Vec<Next>>, Error> {
+        const FILE: &str = "moved_share";
         let store = self.job.store;
         place::part(store, MOVED.0, MOVED.1).await?;
         let of_lists = steps.iter().any(|step| OF_LISTS.contains(&step.table));
         let lists = [("lists", (of_lists && touches.authors > 0).into())];
         self.send("moved_events", &lists).await?;
-        let share = "SELECT assumeNotNull((SELECT count() FROM moved_part)), assumeNotNull((SELECT count() FROM events))";
-        let share: Vec<(u64, u64)> = run::read(self.job, share, &[], "moved_share").await?;
-        if share
-            .iter()
-            .any(|&(moved, all)| moved.saturating_mul(SHARE) > all)
-        {
+        let share: Vec<(u64, u64)> = run::rows(self.job, sql::load(FILE)?, &[], FILE).await?;
+        if (share.iter()).any(|&(moved, all)| moved.saturating_mul(SHARE) > all) {
             return Ok(None);
         }
         self.copy().await?;
