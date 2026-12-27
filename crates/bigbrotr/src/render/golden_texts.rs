@@ -1382,7 +1382,7 @@ fn event_gone() {
 
 /// Property: `event --relays --presence absent` prints for each absent relay its instant and its proof, in the words of
 /// the specification: a removal that an audit found, a session that covered the time without the event, and a horizon
-/// over a relay that served the event and over one that never did. Source of truth: the items of
+/// over a relay that served the event and, of its kind alone, over one that never did. Source of truth: the items of
 /// docs/spec/api.md#res-event-relays, and the texts of docs/spec/cli.md#event.
 #[test]
 fn absence_proofs() {
@@ -1401,7 +1401,7 @@ fn absence_proofs() {
         "wss://relay.example.org   ○ absent  2026-12-05 14:20",
         "  served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)",
         "wss://relay.example.net   ○ absent  2026-12-05 14:20",
-        "  below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)",
+        "  below the kind 1 horizon 2026-11-29 00:00:00 of session 81711502 (retention)",
     ];
     let expected = content(&expected.join("\n")).join(" ");
     assert_eq!(content(&text).join(" "), expected, "{text}");
@@ -1435,7 +1435,7 @@ fn relays_of_every_word() {
         ),
         (
             "○",
-            "wss://relay.example.net\tabsent\t2026-12-05 14:20\tbelow the horizon 2026-11-29 00:00:00 of session 81711502 \
+            "wss://relay.example.net\tabsent\t2026-12-05 14:20\tbelow the kind 1 horizon 2026-11-29 00:00:00 of session 81711502 \
          (retention)",
         ),
     ] {

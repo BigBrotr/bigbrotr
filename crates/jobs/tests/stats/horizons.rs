@@ -43,7 +43,7 @@ async fn the_views_say_the_rows() {
     let h = |of: &str| format!("cityHash64('{of}', number)");
     rig.ch(&format!(
         "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
-         SELECT 1 + {} % 5, toDateTime64({T} + {} % (20 * {DAY}), 3, 'UTC'), number, if({} % 3 = 0, 'auth', 'anon'), \
+         SELECT 1 + {} % 5, toDateTime64({T} + {} % (20 * {DAY}), 3, 'UTC'), number, if({} % 12 = 0, 'auth', 'anon'), \
                 {START} + [0, 0, 0, 5, 9][1 + {} % 5] * {DAY} AS t_from, t_from + 1 + {} % (15 * {DAY}), 1, \
                 CAST([{}], 'Array(Array(Tuple(UInt16, UInt16)))')[1 + {} % {}] \
          FROM numbers(300)",
@@ -92,13 +92,13 @@ async fn the_views_say_the_rows() {
                         WHERE if(h.relay = 3, 1, h.relay) = p.r AND h.t_from <= p.ca AND p.ca < h.t_min \
                           AND h.ins <= {day} AND NOT arrayExists(x -> x.1 <= p.k AND p.k <= x.2, h.skipped) \
                         GROUP BY r, k, ca) \
-             SELECT count() > 5000, countIf(d.last > 0) > 1000, countIf(d.last > 0 AND d.last_auth = 0) > 100, \
+             SELECT count() > 5000, countIf(d.last > 0) > 1000, countIf(d.last > 0 AND d.last_auth = 0) > 1000, countIf(d.last_auth > 0) > 1000, \
                     countIf(length(d.times) > 1) > 1000, countIf((s.last, s.last_auth, s.times) != (d.last, d.last_auth, d.times)) \
              FROM said AS s LEFT JOIN direct AS d ON d.r = s.r AND d.k = s.k AND d.ca = s.ca",
             day = D + 15
         ))
         .await;
-    assert_eq!(found, ["1 1 1 1 0"]);
+    assert_eq!(found, ["1 1 1 1 1 0"]);
 }
 
 /// The relays, the kinds that each drops and the audits of a month of the test below.

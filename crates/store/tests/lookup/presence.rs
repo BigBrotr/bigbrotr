@@ -847,8 +847,8 @@ async fn restricted_is_unknown() {
 }
 
 // Property: an event that an audit found gone is `absent` with the `gone` row as its proof and its cause, and one below
-// the horizon of a relay with the `retention` row, also on a relay that never gave the event; the sighting before the
-// removal is among those of the relay. The page of the relays without the event and the page of one relay agree, and
+// the horizon of a relay with the `retention` row, which names the kind of the event when the horizon is of that kind
+// alone, also on a relay that never gave the event; the sighting before the removal is among those of the relay. The page of the relays without the event and the page of one relay agree, and
 // before the audit the relay is `served`. The words of the summary add up. Source of truth: the rows written here and
 // docs/spec/api.md#res-event-relays (the three proofs).
 #[tokio::test]
@@ -878,8 +878,9 @@ async fn removal_is_its_proof() {
             S0 + 5 * HOUR
         ),
         format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
-             SELECT number, fromUnixTimestamp64Milli({}), 80 + number, 'auth', {C0}, {C0} + 1, 1 FROM numbers(2, 2)",
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+             SELECT number, fromUnixTimestamp64Milli({}), 80 + number, 'auth', {C0}, {C0} + 1, 1, \
+                    if(number = 3, [(0, 0), (2, 65535)], []) FROM numbers(2, 2)",
             S0 + 6 * HOUR
         ),
     ] {
@@ -887,10 +888,10 @@ async fn removal_is_its_proof() {
     }
     let store = db.store_as(&db.reader().await).await;
     let id = event_id(&event.id);
-    let retention = |session: u64| {
+    let retention = |session: u64, kind: Option<u16>| {
         serde_json::json!({"retention": {
             "at_ms": S0 + 6 * HOUR, "session": session, "access": "auth", "t_from": C0, "t_min": C0 + 1,
-            "cause": "retention"
+            "kind": kind, "cause": "retention"
         }})
     };
     let gone = serde_json::json!({"transition": {
@@ -898,8 +899,8 @@ async fn removal_is_its_proof() {
     }});
     let want = [
         (S0 + 5 * HOUR, gone, Some(S0)),
-        (S0 + 6 * HOUR, retention(82), Some(S0)),
-        (S0 + 6 * HOUR, retention(83), None),
+        (S0 + 6 * HOUR, retention(82, None), Some(S0)),
+        (S0 + 6 * HOUR, retention(83, Some(1)), None),
     ];
     let proven = |item: &EventRelay| {
         assert_eq!(item.presence, PresenceWord::Absent, "{item:?}");

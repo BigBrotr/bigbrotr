@@ -324,9 +324,8 @@ fn proof(item: &EventRelay, style: &Style) -> String {
         (Some(Proof::Retention(r)), _) => removed(
             r.at_ms,
             format!(
-                "below the horizon {}{} of session {} ({})",
-                r.kind
-                    .map_or_else(String::new, |k| format!("of kind {k}, ")),
+                "below the {}horizon {} of session {} ({})",
+                r.kind.map_or_else(String::new, |k| format!("kind {k} ")),
                 second(secs_ms(r.t_min)),
                 r.session,
                 word(&r.cause)

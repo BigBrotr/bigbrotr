@@ -908,7 +908,8 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.relay/1",
         "the facts of a choice, the reach and the first arrivals: no line of the text yet (#2670)",
         "/access/asks /access/seen /access/stated /writes /dm_without_auth \
-         /keeps/audited_ms /keeps/horizon_s /keeps/observed_ms /keeps/declared/*/kinds/* /keeps/declared/*/time \
+         /keeps/audited_ms /keeps/horizon_s /keeps/observed_ms /keeps/kinds/*/kind /keeps/kinds/*/horizon_s \
+         /keeps/kinds/*/observed_ms /keeps/declared/*/kinds/* /keeps/declared/*/time \
          /declared_by/as_of /declared_by/authors /declared_by/events_share \
          /reach/measured_s /reach/place /reach/places /reach/reachable_share /reach/unknown_s \
          /collection/arrived_first/as_of /collection/arrived_first/events /collection/arrived_first/first \

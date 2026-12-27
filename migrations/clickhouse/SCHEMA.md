@@ -1664,6 +1664,7 @@ SELECT relay, observed_at, t_min, gone_events FROM bb.retention ORDER BY observe
 | t_from | UInt64 | Start of the audited window of created_at, Unix seconds. |
 | t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside kinds_skipped. |
 | gone_events | UInt64 | Known events of the relay in [t_from, t_min): gone since the horizon before. |
+| kind | Nullable(UInt16) | The kind that the relay drops sooner than the rest; NULL: the horizon of every kind outside kinds_skipped. |
 | kinds_skipped | Array(Tuple(first UInt16, last UInt16)) | Kinds of which the row says nothing, as runs (first, last), both included: the audit did not ask for them, or they have a horizon of their own. |
 
 ## bb.retention_horizon
