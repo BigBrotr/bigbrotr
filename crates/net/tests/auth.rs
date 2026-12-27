@@ -558,6 +558,111 @@ mod auth {
         }
     }
 
+    /// The next frame of the actor is a `REQ`, refused with a request to log in; the `AUTH` that answers it.
+    async fn refused(conn: &mut Conn) -> String {
+        let req = hear(conn).await;
+        let sub = req.split('"').nth(3).unwrap();
+        say(
+            conn,
+            &format!(r#"["CLOSED","{sub}","auth-required: members"]"#),
+        )
+        .await;
+        hear(conn).await
+    }
+
+    /// `relay` serves one old event, on `conn` and on each connection after it, and knows no NIP-77.
+    async fn serves(relay: Raw, mut conn: Conn) {
+        loop {
+            while let Some(text) = heard(&mut conn).await {
+                let Some(sub) = text.strip_prefix(r#"["REQ",""#) else {
+                    continue;
+                };
+                let sub = sub.split('"').next().unwrap();
+                if !text.contains(r#""limit":0"#) {
+                    let old = synthetic_at(1, unix_s(BASE_MS) - 7_200);
+                    say_event(&mut conn, sub, &old[0]).await;
+                }
+                say(&mut conn, &format!(r#"["EOSE","{sub}"]"#)).await;
+            }
+            conn = relay.accept().await;
+        }
+    }
+
+    /// Property: a probe whose login ends before its last step leaves nothing of that login behind: the next one asks on a
+    /// new socket and finds the class. The first one gives no result as the credit falls to 0 before the `OK`, and as the
+    /// relay closes the socket at step 1 behind the login, the class of a step that did not pass. Source of truth: the
+    /// connections that the relay got; docs/spec/collect.md#own-fault, #class.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_leaves_no_login_behind() {
+        for (unread, class) in [(true, None), (false, Some(Class::Live))] {
+            let relay = Raw::bind().await;
+            let run = spawn_history_identity(relay.addr, Some(identity(signer(), None)));
+            let first = run.actor.probe(Vec::new());
+            let mut conn = challenged(&relay, "c").await;
+            let auth = refused(&mut conn).await;
+            if unread {
+                run.pool.credit().set(0);
+            }
+            say(&mut conn, &ok(&auth, true, "")).await;
+            if !unread {
+                hear(&mut conn).await;
+            }
+            drop(conn);
+            let got = first.await.ok().map(|p| p.probe);
+            assert_eq!(got.as_ref().map(|p| p.class), class, "unread {unread}");
+            assert!(got.is_none_or(|p| p.auth_required));
+            run.pool.credit().set(1 << 30);
+            let next = run.actor.probe(Vec::new());
+            let conn = tokio::time::timeout(Duration::from_secs(3_600), relay.accept()).await;
+            let conn = conn.unwrap_or_else(|_| panic!("unread {unread}: no later connection"));
+            tokio::spawn(serves(relay, conn));
+            let class = next.await.map(|p| p.probe.class);
+            assert_eq!(class.ok(), Some(Class::Paged), "unread {unread}");
+        }
+    }
+
+    /// Property: what the relay serves to the key only is never an anonymous copy, also after a probe that ended with no
+    /// result behind its login (a `CLOSED` with `rate-limited:`): the next window reads anonymously on a socket that sent
+    /// no `AUTH`. Source of truth: the frames of each connection; docs/spec/collect.md#auth.
+    #[tokio::test(start_paused = true)]
+    async fn a_login_of_a_probe_is_not_read_as_anonymous() {
+        let relay = Raw::bind().await;
+        let mut run = spawn_history_identity(relay.addr, Some(identity(signer(), None)));
+        let probe = run.actor.probe(Vec::new());
+        let mut conn = challenged(&relay, "c").await;
+        let auth = refused(&mut conn).await;
+        say(&mut conn, &ok(&auth, true, "")).await;
+        // Step 1 behind the login passes, step 3 is too much for the relay.
+        for answer in [
+            r#"["EOSE","{}"]"#,
+            r#"["CLOSED","{}","rate-limited: slow down"]"#,
+        ] {
+            let req = loop {
+                let text = hear(&mut conn).await;
+                if text.starts_with(r#"["REQ""#) {
+                    break text;
+                }
+            };
+            let sub = req.split('"').nth(3).unwrap();
+            say(&mut conn, &answer.replace("{}", sub)).await;
+        }
+        assert!(probe.await.is_err());
+        while run.table.paused(&run.url).is_some() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        run.actor
+            .history(WINDOW, Class::Paged, SessionId(100), None);
+        let on_the_login = tokio::time::timeout(Duration::from_secs(5), heard(&mut conn)).await;
+        if let Ok(Some(text)) = on_the_login {
+            let access = loop {
+                if let Report::SessionOpen(open) = run.next().await {
+                    break open.access;
+                }
+            };
+            panic!("on the socket of the login, as {access:?}: {text}");
+        }
+    }
+
     /// With `auth = "on"` a list of kinds that the relay closes with `auth-required:` goes out once more after an
     /// accepted `AUTH`, and gives way to the next filter on the same socket when the relay does not accept it: by an
     /// `OK false` at once, by silence after `OK_WAIT`. Then the live session is anonymous. Source of truth: the frames;

@@ -67,7 +67,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// cut of the pages, so the next walk asks for more again; without one, `reply` drops and the actor keeps what it
     /// had. The live part comes back when a step 1 passed: the relay refuses it no more.
     pub(super) async fn probe(&mut self, ids: &[EventId], reply: oneshot::Sender<Probed>) {
-        let Ok((steps, stored)) = self.steps(ids).await else {
+        let measured = self.steps(ids).await;
+        // Also with no result: the next request reads anonymously.
+        self.leave_auth().await;
+        let Ok((steps, stored)) = measured else {
             return;
         };
         if let Some(stored) = stored {
@@ -168,7 +171,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Authenticated::Yes => {
                 let mut tries = self.ctx.history.tries();
                 stored = Some(self.live(&mut tries, Access::Auth, steps).await?);
-                self.history(&mut tries, Access::Auth, now, steps).await?;
+                // A new socket reads anonymously, so step 3 goes out on this one or not at all.
+                if self.socket.is_some() {
+                    self.history(&mut tries, Access::Auth, now, steps).await?;
+                }
             }
             // What the relay lets the key read is not known.
             Authenticated::Unsigned | Authenticated::Unread => return Err(NoResult),
