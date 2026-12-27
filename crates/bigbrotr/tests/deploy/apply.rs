@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+use std::process::{Command, Stdio};
 
 use bigbrotr_replay::cases::Cases;
 use serde_json::{Value, json};
@@ -257,10 +258,25 @@ fn up_alone_keeps_the_applied_file(release: &Release) {
         assert_eq!(reader_limit(release), limit, "{key}");
     }
 
+    let [collect, census] = ["collect", "census"].map(|role| release.container(role));
+    // The exit code of the container that goes.
+    let stopped = Command::new("docker")
+        .args(["wait", &collect])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
     one_way(release);
     assert_ne!(files_of_roles(release), applied);
     assert_ne!(reader_limit(release), limit);
     assert_ne!(release.inspect("collect")["HostConfig"]["Memory"], memory);
+    // `memory` makes ClickHouse again. The roles stop before it goes, so collect stores its newest rows, and start after
+    // the new one, also the census, which has no `memory`.
+    let code = text(&stopped.wait_with_output().unwrap(), "docker wait");
+    assert_eq!(code.trim(), "0", "collect had no clean stop");
+    assert_eq!(release.container("census"), census);
+    let started = |service| release.inspect(service)["State"]["StartedAt"].to_string();
+    assert!(started("clickhouse") < started("census"));
 }
 
 fn missing_role_file(release: &Release) {

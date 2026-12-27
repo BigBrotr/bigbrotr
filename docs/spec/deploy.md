@@ -183,6 +183,8 @@ x-bigbrotr: &bb
   logging: &log {driver: local, options: {max-size: "50m", max-file: "5"}}
   depends_on:
     migrate: {condition: service_completed_successfully}
+    clickhouse: &engine {condition: service_healthy, restart: true}   # an engine that is made again: the roles stop before it and start after it
+    postgres: *engine
 x-disk: &disk ${BIGBROTR_DATA:?run bigbrotr init}/disk:/disk:ro   # an empty folder of the data disk: a role reads its free space there
 services:
   clickhouse:                       # v0.1
