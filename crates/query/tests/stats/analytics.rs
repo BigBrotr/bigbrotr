@@ -471,7 +471,8 @@ async fn analytics_read_parameters() {
 
 // Property: an author with no stored event, because `keep` took the months, is removed by name all the same: the dry run
 // and the removal say that no event is stored, `prune_log` has the row, and from then on the answer does not name the
-// author. The same removal again writes nothing and says when the first was. Source of truth: docs/spec/data.md#stays-removed; the cell of the author that `fill` writes.
+// author. The same removal again has its own row and says when the first was. Source of truth:
+// docs/spec/data.md#stays-removed; the cell of the author that `fill` writes.
 #[tokio::test]
 async fn an_author_whose_months_went_is_removed() {
     let db = world().await;
@@ -506,10 +507,12 @@ async fn an_author_whose_months_went_is_removed() {
     assert_eq!((done.events, done.rows, done.id), (Some(0), 0, Some(2)));
     assert_eq!(named().await, (json!([]), json!(0)));
     let again = removal(false).await;
-    let at = "SELECT toUnixTimestamp64Milli(at) FROM prune_log FINAL WHERE what = 'author'";
+    let at =
+        "SELECT toUnixTimestamp64Milli(at) FROM prune_log FINAL WHERE what = 'author' ORDER BY id";
     let at: Vec<i64> = db.clickhouse().query(at).fetch_all().await.unwrap();
-    assert_eq!((again.id, again.removed_at_ms), (None, Some(at[0])));
-    assert_eq!(at.len(), 1);
+    assert_eq!((again.id, again.removed_at_ms), (Some(3), Some(at[0])));
+    assert_eq!(at.len(), 2);
+    assert_eq!(named().await, (json!([]), json!(0)));
 }
 
 // Property: a page of selective absence holds 1,000 cells of authors at most: it ends before the item whose cells do not

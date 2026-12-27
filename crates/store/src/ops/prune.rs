@@ -424,8 +424,8 @@ pub struct PruneDoc {
     pub import: Option<ImportDoc>,
     /// The author of `--author`, `npub1…`.
     pub author: Option<String>,
-    /// Of an author with no stored event: the start of the last action that removed the author, in Unix milliseconds, and
-    /// then this one does nothing; `null` when there was none, and then this one keeps the author out from now on.
+    /// Of `--author`: the start of the last action before this one that removed the author, in Unix milliseconds, up to
+    /// which the author was out until now; `null` when there was none.
     pub removed_at_ms: Option<i64>,
     /// The event of `--id`, lower-case hex.
     pub event: Option<String>,

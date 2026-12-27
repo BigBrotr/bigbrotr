@@ -632,6 +632,8 @@ fn prunes() -> Vec<Reference> {
         dry.clone(),
         json!({ "not_counted_by": ["kind_day", "relay_day", "author_day"] }),
     );
+    // 2027-05-20 12:00:00 UTC
+    let before_that = json!({ "removed_at_ms": 1_810_814_400_000_i64 });
     vec![
         of(
             "prune/before",
@@ -676,11 +678,12 @@ fn prunes() -> Vec<Reference> {
         of(
             "prune/author-again",
             "bigbrotr prune --author npub1sg6…63m",
-            // 2027-05-20 12:00:00 UTC
-            with(
-                of_no_event(),
-                json!({ "id": null, "free_bytes": null, "removed_at_ms": 1_810_814_400_000_i64 }),
-            ),
+            with(of_no_event(), before_that.clone()),
+        ),
+        of(
+            "prune/author-again-stored",
+            "bigbrotr prune --author npub1sg6…63m",
+            with(of_an_author(), before_that),
         ),
         of(
             "prune/id",

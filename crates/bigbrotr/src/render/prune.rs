@@ -4,7 +4,7 @@
 use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, MarkedDoc, PruneDoc, named_kinds};
 use bigbrotr_store::ops::{LOCATORS, OpsReport};
 
-use super::form::{count, counted, disk_size, few, span};
+use super::form::{count, counted, disk_size, few, minute, span};
 use super::inert::inert;
 use super::ops::ops;
 use super::screen::Screen;
@@ -119,10 +119,10 @@ fn result(doc: &PruneDoc, style: &Style) -> String {
     match doc.what.as_str() {
         "months" | "provenance" => dropped(&mut s, doc, free, style),
         "import" => undone(&mut s, doc, style),
-        "author" if keeps_out(doc) => s.done(
-            true,
-            "no event was stored; the author stays out from now on",
-        ),
+        "author" if keeps_out(doc) => {
+            let out = moved(doc).unwrap_or_else(|| "the author stays out from now on".to_owned());
+            s.done(true, &format!("no event was stored; {out}"));
+        }
         _ => rewritten(&mut s, doc, style),
     }
     s.end()
@@ -136,7 +136,16 @@ fn found(doc: &PruneDoc) -> bool {
 
 /// Whether the removal is that of an author with no stored event, for what comes later.
 fn keeps_out(doc: &PruneDoc) -> bool {
-    doc.author.is_some() && doc.months.is_empty() && doc.removed_at_ms.is_none()
+    doc.author.is_some() && doc.months.is_empty()
+}
+
+/// Of an author who was removed before: up to when that held, and that the end is now this removal.
+fn moved(doc: &PruneDoc) -> Option<String> {
+    let ms = doc.removed_at_ms?;
+    Some(format!(
+        "the author was out up to {} UTC, now up to this removal",
+        minute(ms)
+    ))
 }
 
 fn nothing(doc: &PruneDoc) -> String {
@@ -161,15 +170,6 @@ fn nothing(doc: &PruneDoc) -> String {
     match (doc.what.as_str(), &doc.to, &doc.author, &doc.event) {
         ("months", ..) => format!("nothing to drop before {before}"),
         ("provenance", ..) => format!("no sightings and no transitions to drop before {before}"),
-        ("author", _, Some(npub), _) => {
-            let on = doc.removed_at_ms.map_or_else(String::new, |ms| {
-                format!(" on {}", Date::from_days(ms.div_euclid(86_400_000)))
-            });
-            format!(
-                "nothing to remove: author {} was removed{on}, and what it dated up to then stays away",
-                inert(npub)
-            )
-        }
         ("id", _, _, Some(id)) => format!("nothing to remove: no stored event {}", inert(id)),
         (_, Some(to), ..) => format!(
             "nothing to rewrite: no row of {} above {}",
@@ -411,6 +411,7 @@ fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
                 "what the author dates later is collected as before",
             ],
         };
+        lines.extend(moved(doc).map(|out| vec![out + ";"]));
         lines.extend(away.iter().map(|&line| vec![line.to_owned()]));
     }
     s.row("plan", &lines);
@@ -436,14 +437,21 @@ fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
 /// `--author` of a key with no stored event (docs/spec/data.md#stays-removed).
 fn keep_out_plan(s: &mut Screen<'_>, doc: &PruneDoc) {
     let npub = inert(doc.author.as_deref().unwrap_or_default());
-    let lines = [
+    let mut lines = vec![
         format!("author {npub}"),
         "no event of the author is stored;".to_owned(),
-        "from now on no relay and no import brings one in, and".to_owned(),
-        "stats selective-absence does not name the author;".to_owned(),
-        "what the author dates later is collected as before".to_owned(),
     ];
-    s.row("plan", &lines.map(|line| vec![line]));
+    lines.extend(moved(doc).map(|out| out + ";"));
+    lines.extend(
+        [
+            "from now on no relay and no import brings one in, and",
+            "stats selective-absence does not name the author;",
+            "what the author dates later is collected as before",
+        ]
+        .map(str::to_owned),
+    );
+    let lines: Vec<Vec<String>> = lines.into_iter().map(|line| vec![line]).collect();
+    s.row("plan", &lines);
 }
 
 /// What maintain writes in a second when it compacts a partition, measured on the full-density month
@@ -604,10 +612,11 @@ fn rewritten(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
                 inert(to)
             ),
         ),
-        _ if doc.kinds.is_empty() => s.done(
-            true,
-            &format!("removed {}", counted(style, doc.rows, "row", "rows")),
-        ),
+        _ if doc.kinds.is_empty() => {
+            let out = moved(doc).map_or_else(String::new, |out| format!("; {out}"));
+            let rows = counted(style, doc.rows, "row", "rows");
+            s.done(true, &format!("removed {rows}{out}"));
+        }
         _ => {}
     }
     s.row(

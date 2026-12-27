@@ -139,6 +139,14 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         .fetch_all()
         .await
         .map_err(ch_error("read the events to remove"))?;
+    // An author is removed for the time to come too (docs/spec/data.md#stays-removed): the row of each action moves that
+    // time on, also with no stored event.
+    let is_author = matches!(select, Select::Author(_));
+    let removed_at_ms = if is_author {
+        last_start(store, select).await?
+    } else {
+        None
+    };
     if events.is_empty() {
         if let Some(lacks) = is_hidden(store, before).await? {
             return Err(Error::PruneIndexIncomplete {
@@ -150,14 +158,8 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
                 progress: lacks.progress,
             });
         }
-        let removed_at_ms = match select {
-            Select::Author(_) => last_start(store, select).await?,
-            Select::Kind { .. } | Select::Id(_) => None,
-        };
-        // An author is removed for the time to come too (docs/spec/data.md#stays-removed), so the action has its row.
-        let is_first = matches!(select, Select::Author(_)) && removed_at_ms.is_none();
         return Ok(Plan {
-            form: is_first.then_some(Form::Keys(select)),
+            form: is_author.then_some(Form::Keys(select)),
             events: Some(0),
             removed_at_ms,
             ..Plan::default()
@@ -185,6 +187,7 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         rows,
         bytes,
         events: Some(n),
+        removed_at_ms,
         ..Plan::default()
     })
 }

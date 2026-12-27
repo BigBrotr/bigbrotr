@@ -3541,16 +3541,24 @@ async fn author_and_id_exact() {
     );
     assert!(kept_out.rebuilds.is_empty(), "{kept_out:?}");
     let started = "SELECT toUnixTimestamp64Milli(at) FROM prune_log FINAL WHERE id = ?";
-    for (author, id) in [(stranger, 5), (Action::Author(a0), 1)] {
-        let again = confirmed(db.store(), author).await;
-        let at: i64 = db
-            .clickhouse()
-            .query(started)
-            .bind(id)
-            .fetch_one()
-            .await
-            .unwrap();
-        assert_eq!((again.id, again.removed_at_ms), (None, Some(at)));
+    let at = async |id: u64| -> i64 {
+        let row = db.clickhouse().query(started).bind(id).fetch_one();
+        row.await.unwrap()
+    };
+    for (author, id, again) in [
+        (stranger.clone(), 5, 6),
+        (Action::Author(a0), 1, 7),
+        (stranger, 6, 8),
+    ] {
+        let dry = prune::apply(db.store(), author.clone(), None, true).await;
+        let dry = dry.unwrap();
+        assert_eq!((dry.id, dry.removed_at_ms), (None, Some(at(id).await)));
+        let doc = confirmed(db.store(), author).await;
+        assert_eq!(
+            (doc.id, doc.events, doc.removed_at_ms),
+            (Some(again), Some(0), dry.removed_at_ms)
+        );
+        assert!(at(again).await > at(id).await);
     }
 
     let author0 = format!("\"{hex0}\"");
@@ -3563,6 +3571,16 @@ async fn author_and_id_exact() {
             3u8,
         )
     };
+    let of_no_event = |hex: &str| {
+        let arg = format!("\"{hex}\"");
+        (
+            "author".to_owned(),
+            arg,
+            String::new(),
+            "done".to_owned(),
+            3,
+        )
+    };
     assert_eq!(
         forms_logged(&db).await,
         vec![
@@ -3570,18 +3588,15 @@ async fn author_and_id_exact() {
             rows("author", &format!("\"{}\"", hex::encode(a1.0))),
             rows("id", &format!("[\"{hex_id}\"]")),
             rows("id", &format!("[\"{nevent_hex}\"]")),
-            (
-                "author".to_owned(),
-                format!("\"{unknown}\""),
-                String::new(),
-                "done".to_owned(),
-                3,
-            ),
+            of_no_event(&unknown),
+            of_no_event(&unknown),
+            of_no_event(&hex0),
+            of_no_event(&unknown),
         ]
     );
     assert_eq!(
         log(&db).await.iter().map(|r| r.5).collect::<Vec<_>>(),
-        vec![28, 24, 3, 6, 0]
+        vec![28, 24, 3, 6, 0, 0, 0, 0]
     );
     assert_eq!(keys_left(&db).await, 0);
     assert_eq!(
