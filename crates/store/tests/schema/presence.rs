@@ -982,8 +982,8 @@ async fn presence_of_an_id_with_a_stored_prefix() {
 
 // presence::replaced_version_is_unknown. Property: an `ok` session that covered an old version of a replaceable or
 // addressable event, with no sighting of it on that relay, leaves it `unknown`, `not_provable`, with that session as
-// its proof; the newest version is `absent` by the same session; an old version with a sighting is `served`; and one
-// that the relay lost, by a horizon, is `absent`. A newer version counts from the day it came: `current` knows that of
+// its proof; the newest version is `absent` by the same session; an old version with a sighting is `served`; and a horizon
+// above both says `absent` of the newest one alone. A newer version counts from the day it came: `current` knows that of
 // the kind 10002 and not yet that of the kind 30023. A version of another `d` tag, and one dated 3 days after it came,
 // replace nothing. Source of truth: docs/spec/data.md#silence and the rows written here.
 #[tokio::test]
@@ -1077,7 +1077,7 @@ async fn replaced_version_is_unknown() {
             [&answer(holder, "served", "", None, &sighting("req", F1))],
             "{name}"
         );
-        assert_eq!(of(cut)[0].1, "absent", "{name}: below a horizon");
+        assert_eq!(of(cut)[0].1, want.1, "{name}: below a horizon");
     }
 }
 
@@ -1124,11 +1124,13 @@ async fn a_horizon_keeps_the_rule() {
             "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, missing, unserved, status, compared) VALUES \
              (96, 21, 'anon', 'neg', '{{\"kinds\":[1],\"kept\":[[1,1]],\"revisit\":true,\"audit\":true}}', {0}, {1}, \
               fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 0, [], 'ok', 5), \
-             (97, 22, 'anon', 'neg', '{{\"revisit\":true,\"audit\":true}}', {0}, {1}, \
+             (97, 22, 'anon', 'neg', '{{\"since\":{0},\"until\":{2},\"revisit\":true,\"audit\":true}}', {0}, {1}, \
               fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 1, [unhex('{id}')], 'ok', 5), \
              (98, 23, 'anon', 'neg', '{{\"revisit\":true,\"audit\":true}}', {0}, {1}, \
               fromUnixTimestamp64Milli({S0}), fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 0, [], 'ok', 5)",
-            WINDOW.0, WINDOW.1
+            WINDOW.0,
+            WINDOW.1,
+            WINDOW.1 - 1
         ),
         format!(
             "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \

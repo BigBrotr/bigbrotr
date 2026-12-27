@@ -469,6 +469,51 @@ async fn an_audit_goes_before_the_backlog() {
     assert_eq!(order[..2], [(true, DEC_1), (false, NOV_1)], "{order:?}");
 }
 
+// Property: while history has a backlog on some relay, the audits of all relays together take at most half of the history
+// pool, those that run already too, and the backlog gets its place in the same step; with no backlog they take the whole
+// pool. Every month of 6 relays is due, as after the first start of a version that audits: walks covered them. Source of
+// truth: docs/spec/collect.md#audit-schedule; the pool of 4 places, set here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn audits_leave_half_of_the_pool() {
+    for (from, audits, history) in [(NOV_1, 2, 1), (OCT_1, 4, 0)] {
+        let db = TempDb::new().await;
+        let net = bigbrotr_replay::Server::spawn(Config {
+            corpus: one_a_month(),
+            relays: 7,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: vec![ReplayClass::Nip77(Nip77::default()); 7],
+            served_log: None,
+        })
+        .await
+        .unwrap();
+        let (mut runner, _reports, relays) = asks::runner_alone(&db, &net, Some(OCT_1)).await;
+        for (n, relay) in (1..).zip(&relays) {
+            asks::write_class(&db, *relay, Class::Nip77).await;
+            let from = if n == 7 { from } else { OCT_1 };
+            asks::covered_by(&db, n, *relay, from, SessionMethod::Req).await;
+        }
+        runner.setup.sockets = Sockets {
+            live: 0,
+            history: 4,
+        };
+        runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+        runner.parts.credit.set(64 << 20);
+        for step in 1..=2 {
+            asks::whole_step(&mut runner).await;
+            let of = |audit: bool| {
+                let runs = runner.runs.values();
+                runs.filter(|r| r.revisit.as_ref().is_some_and(|r| r.audit) == audit)
+                    .count()
+            };
+            assert_eq!((of(true), of(false)), (audits, history), "step {step}");
+        }
+        for a in read_actors(&runner.parts.actors).values() {
+            a.stop(Stop::Removed);
+        }
+    }
+}
+
 // Property: an audit whose check of the have ids got no answer about them (`CLOSED auth-required:`) writes no `gone` row
 // and no horizon, and has `compared` 0: the relay hides one id that it holds and lost another one, and nothing tells the
 // two apart. Hostile: the relay. Oracles: the events that it holds; docs/spec/collect.md#audit, #spot-checks ("Not

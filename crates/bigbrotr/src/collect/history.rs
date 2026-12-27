@@ -2285,8 +2285,8 @@ impl Runner {
         }
     }
 
-    /// A NIP-77 session of the history of `relay` that ended `ok` compared `window`: it is a pass over each month down to
-    /// whose bottom it went.
+    /// A NIP-77 session of the history of `relay` compared `window`, or the relay refused it: it is a pass over each month
+    /// down to whose bottom it went.
     fn compared(&mut self, relay: RelayId, window: Window, started: u64) {
         let now = unix_s(self.now);
         let mut months: Vec<Window> = plan::months(window).map(plan::month).collect();
@@ -2597,9 +2597,16 @@ impl Runner {
             } else {
                 self.revisited(run.relay, &revisit, e.status, e.window);
             }
-        } else if e.method == Method::Neg && e.status == Status::Ok {
+        } else if e.method == Method::Neg {
             let started = u64::try_from(e.started_ms.div_euclid(1_000)).unwrap_or(0);
-            self.compared(run.relay, e.window, started);
+            match e.status {
+                Status::Ok => self.compared(run.relay, e.window, started),
+                // It would refuse the audit of a month that a walk then covers too.
+                Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize => {
+                    self.compared(run.relay, run.window, started);
+                }
+                _ => {}
+            }
         }
         let (status, written, asked) = (e.status, e.window, e.asked);
         if matches!(status, Status::Violation | Status::Inconsistent) {

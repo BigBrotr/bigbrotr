@@ -37,6 +37,10 @@ WITH
     INNER JOIN relays AS u ON if(u.id = 3, 1, u.id) = s.r
     WHERE n.by != 'v' OR hasAny(n.asks, ['ALL_RELAYS', u.url])
     GROUP BY created_at, id, r),
+  open AS (SELECT created_at, id, r FROM copies WHERE NOT endsWith(toString(method), '_auth')),
+  old AS (
+    SELECT o.created_at AS created_at, o.id AS id FROM ev AS o INNER JOIN ev AS n ON n.kind = o.kind AND n.pubkey = o.pubkey
+    WHERE o.kind = 30023 AND n.tags[1][2] = o.tags[1][2] AND (n.created_at, bitNot(n.id)) > (o.created_at, bitNot(o.id))),
   held AS (
     SELECT a.created_at AS created_at, a.id AS id, any(a.kind) AS kind, a.r AS r, any(a.t_req) AS t_req, max(c.at) AS last_seen
     FROM asked AS a INNER JOIN copies AS c ON c.created_at = a.created_at AND c.id = a.id AND c.r = a.r
@@ -47,14 +51,17 @@ WITH
     SELECT created_at, id, if(relay = 3, 1, relay), at, if(state = 'gone', 1, 0) FROM transitions
     UNION ALL
     SELECT h.created_at, h.id, h.r, t.at, 1 FROM held AS h INNER JOIN retention AS t ON if(t.relay = 3, 1, t.relay) = h.r
-    WHERE t.t_from <= h.created_at AND h.created_at < t.t_min),
+    WHERE t.t_from <= h.created_at AND h.created_at < t.t_min AND NOT arrayExists(k -> k.1 <= h.kind AND h.kind <= k.2, t.skipped)
+      AND (h.created_at, h.id) NOT IN (SELECT created_at, id FROM old)
+      AND (t.access = 'auth' OR (h.created_at, h.id, h.r) IN (SELECT created_at, id, r FROM open))),
   moments AS (
     SELECT created_at, id, r, t_req AS at, 0 AS audit FROM held
     UNION ALL
     SELECT h.created_at, h.id, h.r, s.ended, 1
     FROM held AS h INNER JOIN sessions AS s ON if(s.relay = 3, 1, s.relay) = h.r
     WHERE s.method = 'neg' AND s.status = 'ok' AND s.compared > 0 AND s.t_from <= h.created_at AND h.created_at < s.t_to
-      AND s.filter != concat('{\"skipped\":[[', toString(h.kind), ',', toString(h.kind), ']]}')),
+      AND s.filter != concat('{\"skipped\":[[', toString(h.kind), ',', toString(h.kind), ']]}')
+      AND (s.access = 'auth' OR (h.created_at, h.id, h.r) IN (SELECT created_at, id, r FROM open))),
   states AS (
     SELECT t.created_at AS created_at, t.id AS id, t.r AS r, t.at AS at, t.audit AS audit, argMax(m.p, (m.at, m.p)) = 1 AS gone
     FROM moments AS t INNER JOIN marks AS m ON m.created_at = t.created_at AND m.id = t.id AND m.r = t.r
@@ -69,9 +76,7 @@ WITH
     FROM transitions AS t INNER JOIN sessions AS s ON s.id = t.session AND s.relay = t.relay WHERE t.state = 'back'
     UNION ALL
     SELECT created_at, id, r, at, if(gone, 'removed', 'announced') FROM states
-    WHERE audit AND (gone OR (created_at, id) NOT IN (
-      SELECT o.created_at, o.id FROM ev AS o INNER JOIN ev AS n ON n.kind = o.kind AND n.pubkey = o.pubkey
-      WHERE o.kind = 30023 AND n.tags[1][2] = o.tags[1][2] AND (n.created_at, bitNot(n.id)) > (o.created_at, bitNot(o.id))))),
+    WHERE audit AND (gone OR (created_at, id) NOT IN (SELECT created_at, id FROM old))),
   latest AS (
     SELECT h.created_at AS created_at, h.id AS id, h.r AS r, argMax(s.v, (s.at, s.v = 'removed')) AS v
     FROM held AS h INNER JOIN said AS s ON s.created_at = h.created_at AND s.id = h.id AND s.r = h.r
@@ -92,12 +97,14 @@ pub(crate) enum Says {
     Back(&'static str, u64),
     /// A horizon above the target.
     Horizon(u64),
+    /// One of an audit with this access that did not ask these runs of kinds.
+    Below(&'static str, &'static str, u64),
     /// An `ok` audit of the month, whose filter is this note.
     Audit(&'static str, u64),
     /// A sighting of a method that had not given the target.
     Given(&'static str, u64),
 }
-pub(crate) use Says::{Audit, Back, Check, Given, Gone, Horizon};
+pub(crate) use Says::{Audit, Back, Below, Check, Given, Gone, Horizon};
 
 /// Writes what `address` says of the event `of`.
 pub(crate) async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
@@ -116,6 +123,13 @@ pub(crate) async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
             time(at)
         )
     };
+    let horizon = |access: &str, skipped: &str, at: u64| {
+        format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
+             ({address}, {}, {at}, '{access}', 0, {ca} + 1, 1, {skipped})",
+            time(at)
+        )
+    };
     let rows = match says {
         Check(outcome, at) => vec![format!(
             "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) VALUES \
@@ -125,11 +139,8 @@ pub(crate) async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
         )],
         Gone(at) => vec![change("gone", at)],
         Back(method, at) => vec![change("back", at), session(method, at, "")],
-        Horizon(at) => vec![format!(
-            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
-             ({address}, {}, {at}, 'anon', 0, {ca} + 1, 1)",
-            time(at)
-        )],
+        Horizon(at) => vec![horizon("anon", "[]", at)],
+        Below(access, skipped, at) => vec![horizon(access, skipped, at)],
         Audit(filter, at) => vec![session("neg", at, filter)],
         Given(method, at) => vec![format!(
             "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
@@ -180,7 +191,7 @@ async fn deletion_compliance_equals_direct() {
     let before = T - 5 * DAY;
 
     // One note, one request of its author, and what each relay said after it.
-    let cases: [(u32, &str, Vec<Says>); 21] = [
+    let cases: [(u32, &str, Vec<Says>); 23] = [
         (10, "unknown", vec![]),
         (11, "served", vec![Check("served", LATER)]),
         (12, "removed", vec![Check("not_served", LATER)]),
@@ -221,6 +232,9 @@ async fn deletion_compliance_equals_direct() {
         ),
         // An audit that did not ask the kind says nothing of the note.
         (27, "unknown", vec![Audit("{\"skipped\":[[1,1]]}", LATER)]),
+        (32, "unknown", vec![Below("anon", "[(1, 1)]", LATER)]),
+        // Only an authenticated session got the note.
+        (33, "unknown", vec![Horizon(LATER), Audit("", LATER + DAY)]),
         // Gone when the request came; and gone, given again and then asked.
         (28, NONE, vec![Gone(ASKED - 60), Audit("", LATER)]),
         (
@@ -234,8 +248,10 @@ async fn deletion_compliance_equals_direct() {
     let note = given(Ev::new(1, &author(1), START + 5, &id(1), D), &[], 0);
     let on: Vec<u32> = cases.iter().map(|c| c.0).filter(|&r| r != 3).collect();
     // 30 never had the request, and 31 got the note after it.
-    let held: Vec<u32> = on.iter().copied().chain([1, 30]).collect();
+    let held = on.iter().copied().filter(|&r| r != 33).chain([1, 30]);
+    let held: Vec<u32> = held.collect();
     let note = given(note, &held, before).seen(31, "live", ASKED + 60, D);
+    let note = note.seen(33, "live_auth", before, D);
     let had: Vec<u32> = on.iter().copied().chain([1, 31]).collect();
     let named = [["e", &id(1)], ["e", &id(9)], ["e", &id(5)]];
     let request = named
@@ -361,6 +377,8 @@ async fn deletion_compliance_equals_direct() {
     say(&rig, 40, &versions[1], Check("served", LATER)).await;
     say(&rig, 40, &versions[2], Check("served", LATER)).await;
     say(&rig, 41, &alone, Audit("", LATER)).await;
+    // A horizon proves nothing of a replaced version.
+    say(&rig, 41, &versions[0], Horizon(LATER)).await;
     // The horizon is above every event of the month on 50, the restricted ones too.
     say(&rig, 50, &gone_from_50[0], Horizon(LATER)).await;
     say(&rig, 60, &twice, Check("served", LATER)).await;

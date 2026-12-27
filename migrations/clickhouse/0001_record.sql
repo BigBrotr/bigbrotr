@@ -1337,9 +1337,9 @@ CREATE TABLE IF NOT EXISTS month_events (
   write_relays Array(UInt32) COMMENT 'The canonical relays that this list names to write.',
   first      DateTime64(3, 'UTC') COMMENT 'Its first sighting anywhere.',
   copies     Array(Tuple(relay UInt32, given UInt8, served UInt8, audited UInt8, since DateTime64(3, 'UTC'),
-                         own Array(DateTime64(3, 'UTC')),
+                         own Array(DateTime64(3, 'UTC')), open UInt8,
                          removed Enum8('' = 0, 'retention' = 1, 'superseded' = 2, 'deleted' = 3, 'expired' = 4, 'unexplained' = 5)))
-    COMMENT 'One per canonical relay seen holding it: given, a copy came from there, by any source; served, to this installation; audited, an ok audit of the relay asked for it after its first sighting there; since, that sighting; own, the first time of each method that gave it to this installation; removed, the cause of a removal in force, empty for none.'
+    COMMENT 'One per canonical relay seen holding it: given, a copy came from there, by any source; served, to this installation; audited, an ok audit of the relay asked for it after its first sighting there; since, that sighting; own, the first time of each method that gave it to this installation; open, an anonymous session got it there; removed, the cause of a removal in force, empty for none.'
 ) ENGINE = MergeTree ORDER BY (created_at, id)
 SETTINGS storage_policy = 'derived';
 
@@ -3952,10 +3952,11 @@ WHERE ev.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restrict
 -- Not a view of bb: what the month tables of v0.8 share. The ok history sessions of the insert days up to {d} with a
 -- written window [t_from, t_to) that holds a part of [a, b], on the canonical relay. `skipped`: the runs of kinds that
 -- the session did not ask, so it says nothing of them. `audit`: it compared the ids of the relay with a local set.
+-- `auth`: it was authenticated; an anonymous one says nothing of what only such sessions got (docs/spec/data.md#silence).
 CREATE OR REPLACE VIEW ok_windows AS
 WITH JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept
 SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS relay,
-       method = 'neg' AND compared > 0 AS audit, ended, t_from, t_to,
+       method = 'neg' AND compared > 0 AS audit, access = 'auth' AS auth, ended, t_from, t_to,
        -- with a list of kept kinds, the skipped ones are the kinds between its runs
        if(JSONHas(filter, 'kept'),
           arrayFilter(r -> r.1 <= r.2, arrayZip(arrayPushFront(arrayMap(r -> r.2 + 1, kept), 0),

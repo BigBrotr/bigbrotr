@@ -379,7 +379,7 @@ impl Store {
         let rows: Vec<(u32, u64, u32)> = self
             .clickhouse()
             .query(&format!(
-                "SELECT relay, arrayJoin(arrayFilter(b -> t_from <= b AND b < t_to, ?)) AS bottom, \
+                "SELECT relay, arrayJoin(arrayFilter(b -> t_from <= b AND b < t_to, CAST(? AS Array(UInt64)))) AS bottom, \
                    toUnixTimestamp(max(started)) \
                  FROM sessions FINAL \
                  WHERE method = 'neg' AND status = 'ok' AND t_from < t_to \

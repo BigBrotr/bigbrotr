@@ -464,6 +464,7 @@ These tables need the whole set of relays of each event of a month, so one job b
       audited UInt8,                       -- 1: an ok audit of the relay asked for it after its first sighting there
       since DateTime64(3, 'UTC'),          -- that sighting
       own Array(DateTime64(3, 'UTC')),     -- the first time of each method that gave it to this installation
+      open UInt8,                          -- 1: an anonymous session got it there; else only an authenticated audit speaks of it
       removed Enum8('' = 0, 'retention' = 1, 'superseded' = 2, 'deleted' = 3, 'expired' = 4, 'unexplained' = 5)))  -- the cause of a removal in force
   ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
   ```
@@ -2185,9 +2186,9 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 ```
 
-The month step is the job file `crates/jobs/sql/no_holder_left.sql`, one statement over the copies of `month_events` ([#month-events](#month-events)): whether an audit of the relay asked for the event (`audited`), and the cause of a removal in force (`removed`). A removal of a horizon has the cause `retention`.
+The month step is the job file `crates/jobs/sql/no_holder_left.sql`, one statement over the copies of `month_events` ([#month-events](#month-events)): whether an audit of the relay asked for the event (`audited`; an anonymous one says nothing of a copy that only authenticated sessions got, [data.md#silence](data.md#silence)), and the cause of a removal in force (`removed`). A removal of a horizon has the cause `retention`.
 
-Restricted kinds are out: no `gone` row is written for them. Questions: q-69. Needs: provenance `all` and the audit (v0.5). Test: `no_holder_left_equals_direct` (a fixture with an event gone with the cause unexplained on every audited holder, an event back on one holder, an event that one holder gave again by another method after its `gone` with no `back`, an event with an unaudited holder, an event below a horizon, and a superseded version).
+Restricted kinds are out: no `gone` row is written for them. Questions: q-69. Needs: provenance `all` and the audit (v0.5). Test: `no_holder_left_equals_direct` (a fixture with an event gone with the cause unexplained on every audited holder, an event back on one holder, an event that one holder gave again by another method after its `gone` with no `back`, an event with an unaudited holder, an event below a horizon, one below a horizon whose audit did not ask its kind, one that only an authenticated session got, and a superseded version).
 
 Release: v0.8
 

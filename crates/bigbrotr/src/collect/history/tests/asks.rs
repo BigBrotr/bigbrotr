@@ -1128,8 +1128,20 @@ async fn fetch_at_credit_0_is_no_credit() {
 /// 2024-01-01 00:00 UTC: after the plan's clock.
 const JAN_1: u64 = 1_704_067_200;
 
-/// A `neg` row of `relay` that covers `[t_from, JAN_1)`, in the epoch `n`, so the plan asks nothing of it there.
+/// A `neg` row of `relay` that covers `[t_from, JAN_1)`, in the epoch `n`, so the plan asks nothing of it there, and no
+/// audit of a month of it is due: the session compared them all.
 pub(super) async fn covered_from(db: &TempDb, n: u64, relay: RelayId, t_from: u64) {
+    covered_by(db, n, relay, t_from, SessionMethod::Neg).await;
+}
+
+/// The row of `covered_from` by `method`: after a walk every month of it is due for an audit.
+pub(super) async fn covered_by(
+    db: &TempDb,
+    n: u64,
+    relay: RelayId,
+    t_from: u64,
+    method: SessionMethod,
+) {
     let start_ms = i64::try_from(START_S * 1000).unwrap();
     let jan_ms = i64::try_from(JAN_1 * 1000).unwrap();
     let mut epoch = testkit::epoch(n);
@@ -1137,7 +1149,7 @@ pub(super) async fn covered_from(db: &TempDb, n: u64, relay: RelayId, t_from: u6
         id: SessionId(1 << 40),
         relay,
         access: bigbrotr_core::Access::Anon,
-        method: SessionMethod::Neg,
+        method,
         filter: "{}".into(),
         t_from,
         // A history row starts at its `t_to` or later (`Store::covered`).
