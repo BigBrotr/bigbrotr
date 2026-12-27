@@ -105,6 +105,7 @@ macro_rules! frame {
 
 // after the macro that it takes
 mod analytics;
+mod zaps;
 
 pub(crate) type Fact = (String, Vec<String>);
 

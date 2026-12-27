@@ -550,6 +550,43 @@ pub(crate) enum StatsCmd {
         #[command(flatten)]
         file: AsFile,
     },
+    /// How much zap receipts state, by month, and by receiver, event or sender; no receipt proves a payment
+    Zaps {
+        #[command(flatten)]
+        asked: Asked,
+        /// One row a month for each target of this type: p the receivers, e the zapped events, P the stated senders
+        #[arg(long, value_enum, value_name = "TYPE")]
+        target_type: Option<ZapTarget>,
+        /// The rows of one key or one event: hex, npub1…, nprofile1…, note1… or nevent1…
+        // Text, not a parsed value, as in `EventArgs`: it can be an nsec1… key.
+        #[arg(long, value_name = "REF")]
+        target: Option<String>,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
+}
+
+/// What a target of `stats zaps` is, by the name of its tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ZapTarget {
+    #[value(name = "p")]
+    Receiver,
+    #[value(name = "e")]
+    Event,
+    #[value(name = "P")]
+    Sender,
+}
+
+impl From<ZapTarget> for doc::ZapTarget {
+    fn from(target: ZapTarget) -> doc::ZapTarget {
+        match target {
+            ZapTarget::Receiver => doc::ZapTarget::Receiver,
+            ZapTarget::Event => doc::ZapTarget::Event,
+            ZapTarget::Sender => doc::ZapTarget::Sender,
+        }
+    }
 }
 
 /// One relay, of a question that is about one or about every one.
@@ -587,7 +624,8 @@ impl StatsCmd {
             | StatsCmd::DeletionCompliance { file, .. }
             | StatsCmd::NoHolderLeft { file, .. }
             | StatsCmd::SelectiveAbsence { file, .. }
-            | StatsCmd::RelayReach { file, .. } => Some(file),
+            | StatsCmd::RelayReach { file, .. }
+            | StatsCmd::Zaps { file, .. } => Some(file),
             StatsCmd::Relay { .. } => None,
         }
     }
@@ -612,6 +650,7 @@ impl StatsCmd {
             StatsCmd::DeletionCompliance { asked, .. } => (Question::DeletionCompliance, asked),
             StatsCmd::NoHolderLeft { asked, .. } => (Question::NoHolderLeft, asked),
             StatsCmd::SelectiveAbsence { asked, .. } => (Question::SelectiveAbsence, asked),
+            StatsCmd::Zaps { asked, .. } => (Question::Zaps, asked),
             StatsCmd::RelayReach { as_of, .. } => {
                 return (Question::RelayReach, None, as_of.as_of);
             }

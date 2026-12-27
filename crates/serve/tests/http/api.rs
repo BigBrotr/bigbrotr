@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
     By as CountedPer, CheckType, Compare, CountBy, GroupBy, Headline, Network, Period,
-    PresenceWord, Reference, RelayState, RelaysBy,
+    PresenceWord, Reference, RelayState, RelaysBy, ZapTarget,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19::Input;
@@ -18,6 +18,7 @@ use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
     RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, SpotCheckSort, SpotChecksAsk, SummaryAsk,
+    Zapped, ZapsAsk,
 };
 use bigbrotr_query::{
     By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, KindsAsk, Newest, ReadError,
@@ -493,6 +494,19 @@ async fn analytics_routes_equal_query() {
     )
     .await;
 
+    let ask = ZapsAsk {
+        range,
+        target_type: Some(ZapTarget::Sender),
+        target: Some(Zapped::parse(AUTHOR).unwrap()),
+        as_of: Some(20_796),
+    };
+    let doc = stats::zaps(q, &ask, page, ANSWER).await;
+    let target =
+        format!("/v1/stats/zaps?month=2026-11&target_type=P&target={AUTHOR}&as_of=2026-12-09");
+    same(addr, &target, doc, "\"msat\":24000").await;
+    let doc = stats::zaps(q, &ZapsAsk::default(), page, ANSWER).await;
+    same(addr, "/v1/stats/zaps", doc, "\"verified\":false").await;
+
     for question in [
         "deletion-compliance",
         "no-holder-left",
@@ -756,6 +770,14 @@ async fn refused_by_name() {
             json!(["network", "month"]),
         ),
         ("/v1/stats/relay-reach?days=367".to_owned(), json!(["days"])),
+        (
+            "/v1/stats/zaps?target=marker&target_type=r&kinds=9735".to_owned(),
+            json!(["target_type", "target", "kinds"]),
+        ),
+        (
+            format!("/v1/stats/zaps?target=nsec1{}", "marker".repeat(10)),
+            json!(["target"]),
+        ),
         (
             "/v1/stats/events?as_of=2026-12".to_owned(),
             json!(["as_of"]),

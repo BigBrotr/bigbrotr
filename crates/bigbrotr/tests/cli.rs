@@ -1480,6 +1480,7 @@ fn stats_flags() {
             None,
         ),
         ("stats relay-reach", "bigbrotr stats relay-reach", None),
+        ("stats zaps", "bigbrotr stats zaps", None),
     ] {
         let args: Vec<&str> = line.split_whitespace().collect();
         reads_its_arguments(&args);

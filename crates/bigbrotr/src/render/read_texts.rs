@@ -6,6 +6,7 @@ use bigbrotr_core::doc::{
     DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindsDoc, NoHolderLeftDoc,
     OverlapDoc, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
     SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
+    ZapsDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_query::ReadError;
@@ -176,6 +177,7 @@ fn text_renders_from_document() {
         &golden::<RelayReachDoc>("stats.relay_reach"),
         page,
     );
+    same("stats zaps", &golden::<ZapsDoc>("stats.zaps"), page);
 }
 
 fn by_relay() -> CoverageDoc {
@@ -780,6 +782,17 @@ pub(crate) fn references() -> Vec<Reference> {
             &no_census,
             page,
         ),
+        Reference::new(
+            "stats/zaps",
+            "bigbrotr stats zaps --since 2026-10",
+            &zaps_by_month(),
+            page,
+        ),
+        of::<ZapsDoc>(
+            "stats/zaps-receivers",
+            "stats zaps --month 2026-11 --target-type p",
+            "stats.zaps",
+        ),
     ]
 }
 
@@ -969,6 +982,70 @@ fn stats_words_v08() {
             assert!(!text.to_lowercase().contains(word), "{word}: {text}");
         }
     }
+}
+
+/// The receipts of two months whole; those of a part of the first one are stored without their tags.
+fn zaps_by_month() -> ZapsDoc {
+    changed("stats.zaps", |doc| {
+        let class = |count: u64, msat: u64| json!({ "count": count, "msat": msat });
+        let month = |month: &str, receipts: u64, msat: u64, unknown: u64| {
+            json!({ "month": month, "target_type": null, "target": null, "receipts": receipts, "msat": msat,
+                    "p50_msat": 100_000, "invalid": 3_402, "repeated": 1_204, "implausible": 18, "self": class(1_207, 96_500_100),
+                    "receiver_signed": class(3_118, 402_330_000), "unknown": unknown })
+        };
+        doc["items"] = json!([
+            month("2026-10", 51_227, 14_123_858_000, 4_118),
+            month("2026-11", 49_926, 14_778_495_021, 0),
+        ]);
+        doc["range"] = json!({ "since": "2026-10", "until": "2026-11", "wider": null });
+        doc["cite"] = doc["cite"]
+            .as_str()
+            .unwrap()
+            .replace("2026-11, target_type p", "2026-10..2026-11")
+            .replace(
+                "--month 2026-11 --target-type p",
+                "--since 2026-10 --until 2026-11",
+            )
+            .into();
+    })
+}
+
+// Property: the words before the first amount say that a receipt is a claim, and how much of the receipts the largest
+// signers signed, on a terminal and on stderr in a pipe, and no share when there is none; no word says that a receipt is
+// checked or paid. An amount is in sats on a terminal, to the last millisatoshi, and in a pipe the number of the document,
+// which does not read as another one; a month with receipts without their tags says how many. Source of truth: the
+// document, 14,778,495,021 / 1,000 by hand, and docs/spec/statistics.md#zap-month.
+#[test]
+fn zap_words() {
+    let doc = zaps_by_month();
+    let shown = page(&doc, &TTY);
+    let head = "Receipt amounts (unverified):\n- a receipt is a claim of its publisher: it proves no payment\n\
+                - the 10 largest signers signed 87 % of the receipts that count\n";
+    assert!(shown.starts_with(head), "{shown}");
+    assert!(shown.contains(" 14,778,495.021 "), "{shown}");
+    assert!(shown.contains(" 14,123,858 "), "{shown}");
+    let unknown = "2026-10: 4,118 receipts stored without the tags: what they state is not known";
+    assert!(shown.contains(unknown), "{shown}");
+    let piped = page(&doc, &PIPE);
+    let row =
+        "2026-11\t49926\t14778495021\t100000\t3402\t1204\t18\t1207\t96500100\t3118\t402330000\t0";
+    assert_eq!(piped.lines().nth(1), Some(row));
+    let notes = stats::notes(&doc, &PIPE).join("\n");
+    assert!(
+        notes.starts_with("Receipt amounts (unverified)\t"),
+        "{notes}"
+    );
+    for text in [&shown, &notes] {
+        for word in ["volume", "zaps sent", "paid", "verified payment"] {
+            assert!(!text.to_lowercase().contains(word), "{word}: {text}");
+        }
+    }
+    let quiet: ZapsDoc = changed("stats.zaps", |doc| {
+        doc["items"] = json!([]);
+        doc["top10_signer_share"] = Value::Null;
+    });
+    let shown = page(&quiet, &TTY);
+    assert!(!shown.contains('%') && shown.contains("no rows"), "{shown}");
 }
 
 // Property (`render::v010_words`): with no census the reach of the relays has no share and no 0: the text says that this

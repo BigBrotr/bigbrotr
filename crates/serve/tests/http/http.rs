@@ -1247,6 +1247,11 @@ async fn csv_file_names_differ() {
             "/v1/relays?relay=wss://a-b.example",
             "relays-relay-wss-a-b-example-",
         ),
+        (
+            "/v1/stats/zaps?target_type=p",
+            "/v1/stats/zaps?target_type=P",
+            "zaps-target-type-p",
+        ),
     ] {
         let [one, other] = [named(path).await, named(alike).await];
         assert!(

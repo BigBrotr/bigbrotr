@@ -4,19 +4,20 @@ use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CountBy, DeletionComplianceDoc,
     DeletionsDoc, NoHolderLeftDoc, OverlapDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
     SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
+    ZapsDoc,
 };
 use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
     RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, SpotChecksAsk, SummaryAsk, When,
-    insert_day,
+    Zapped, ZapsAsk, insert_day,
 };
 
 use bigbrotr_core::time::End;
 
 use super::given::{
     Against, Answered, AsOf, AskedPeriods, CitedBy, CountedBy, Grouped, Headlines, Kinds, Measured,
-    OfKinds, OfRelay, OneRelay, Overlap, PagedOrFile, Periods, StandingOut,
+    OfKinds, OfRelay, OneRelay, Overlap, PagedOrFile, Periods, StandingOut, ZappedOnes,
 };
 use super::{Answer, Listed};
 use crate::http::params::{self, Page, Params};
@@ -41,6 +42,7 @@ pub(super) fn routes(routes: Routes) -> Routes {
         .public(__path_no_holder_left, no_holder_left)
         .public(__path_selective_absence, selective_absence)
         .public(__path_relay_reach, relay_reach)
+        .public(__path_zaps, zaps)
 }
 
 /// Every question with its meaning, its parameters and its number now
@@ -388,6 +390,26 @@ async fn relay_reach(caller: Caller, mut p: Params) -> Listed<RelayReachDoc> {
     let page = p.page_or_file();
     p.done()?;
     let doc = stats::relay_reach(caller.query(), &ask, paging(&page), caller.budget());
+    let doc = doc.await?;
+    Ok(List::of(page, caller.query().source(), doc))
+}
+
+/// How much zap receipts state by month, and by receiver, zapped event or stated sender; no receipt proves a payment
+#[utoipa::path(
+    get,
+    path = "/v1/stats/zaps",
+    params(Periods, ZappedOnes, AsOf, PagedOrFile)
+)]
+async fn zaps(caller: Caller, mut p: Params) -> Listed<ZapsDoc> {
+    let ask = ZapsAsk {
+        range: range(&mut p),
+        target_type: p.one("target_type", params::word),
+        target: p.one("target", Zapped::parse),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page_or_file();
+    p.done()?;
+    let doc = stats::zaps(caller.query(), &ask, paging(&page), caller.budget());
     let doc = doc.await?;
     Ok(List::of(page, caller.query().source(), doc))
 }
