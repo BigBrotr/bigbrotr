@@ -403,7 +403,7 @@ SELECT from_s, to_s, sum(events) AS events FROM bb.delay_first WHERE kind = 1 GR
 | kind | UInt16 | Event kind; a gift wrap (1059) has no row: its created_at is no time of publication. |
 | from_s | Nullable(UInt64) | Start of the delay bucket, included, seconds; NULL: the event arrived before its created_at. |
 | to_s | UInt64 | End of the bucket, excluded, seconds. |
-| late | Enum8('no' = 0, 'unclassified' = 1, 'sync' = 2, 'backdated' = 3) | Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified. |
+| late | Enum8('no' = 0, 'unclassified' = 1, 'sync' = 2, 'backdated' = 3) | Class of an arrival an hour late or more: sync in a burst of old events, backdated when another address was asked before and had no such event, else unclassified. |
 | events | UInt64 | Events whose first live arrival has this delay after created_at. |
 | as_of | Nullable(Date) | The last insert day in the counts, UTC. |
 

@@ -1151,21 +1151,11 @@ async fn invariants(
     // A writer can commit while doctor reads. It writes the ClickHouse rows of an epoch, then moves W and the
     // cursors in one PostgreSQL transaction, and an id leaves its sequence before its row reaches ClickHouse. So
     // each ClickHouse read that a PostgreSQL value bounds comes before that value, and W, the cursors and the
-    // sequences come from one snapshot: an epoch that commits between two reads is never a fault. A session of an
-    // epoch whose transaction is still open when W is read counts: that window is one epoch transaction.
+    // sequences come from one snapshot: an epoch that commits between two reads is never a fault. The epoch of a
+    // session after W can still be in flight, so W is read again once that epoch is over.
     let pg = store.postgres();
     // Each W only grows: a session after that of the snapshot below is after this one too.
-    let w_before = pg
-        .query_one(
-            &format!("SELECT {}, {}", w_ms(Lane::Live), w_ms(Lane::Bulk)),
-            &[],
-        )
-        .await
-        .map_err(pg_error("read W"))?;
-    let w_before = Lanes {
-        live: w_before.get(0),
-        bulk: w_before.get(1),
-    };
+    let w_before = w_now(pg).await?;
     let ended: Vec<(String, i64)> = ch
         .query(
             "SELECT toString(method) AS m, toUnixTimestamp64Milli(ended) FROM sessions FINAL WHERE status != 'open' \
@@ -1191,10 +1181,17 @@ async fn invariants(
     };
 
     let progress = Progress::read(store).await?;
-    let sessions_beyond_data = ended
-        .iter()
-        .filter(|(method, ended)| *ended > written(&progress.w, method))
-        .count();
+    let beyond = |w: &Lanes<i64>| {
+        let after = |(method, ended): &&(String, i64)| *ended > written(w, method);
+        ended.iter().filter(after).count()
+    };
+    let sessions_beyond_data = match beyond(&progress.w) {
+        0 => 0,
+        _ => {
+            settle(store, wait).await?;
+            beyond(&w_now(pg).await?)
+        }
+    };
     // The value n of `session_id` gives the ids 1000 n to 1000 n + 999 (crate::pg::SessionIds).
     let behind = [
         i128::from(progress.relay_next) <= i128::from(relay_max),
@@ -1599,6 +1596,21 @@ fn w_ms(lane: Lane) -> String {
         "(SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = '{}')",
         lane.as_str()
     )
+}
+
+/// The W of each lane now.
+async fn w_now(pg: &tokio_postgres::Client) -> Result<Lanes<i64>, Error> {
+    let row = pg
+        .query_one(
+            &format!("SELECT {}, {}", w_ms(Lane::Live), w_ms(Lane::Bulk)),
+            &[],
+        )
+        .await
+        .map_err(pg_error("read W"))?;
+    Ok(Lanes {
+        live: row.get(0),
+        bulk: row.get(1),
+    })
 }
 
 /// The time up to which the rows of a session with `method` are written: the W of the lane that writes it. A `req`

@@ -40,8 +40,10 @@ Choose a backup. `./bigbrotr` starts the two databases for it, and nothing else:
 The list marks the one to take: the last one made. When it says that backups are later than the clock of this host, look at
 `date -u` first: a clock that is behind also gives a wrong date to what this host collects.
 
-Then restore, by the id of the list or by a tag. The dry run shows the plan, with each month that lacks a file. The real one
-asks for the id, or takes it from `--confirm`:
+Then restore, by the id of the list or by a tag. The dry run shows the plan, with each month that lacks a file and the room
+on the disk: a restore needs the size of the backup and 1.1 times its largest month, and with less it is refused before
+anything is written. PostgreSQL is not in that sum: on the same disk, leave a few GB more for it. The real restore asks
+for the id, or takes it from `--confirm`:
 
 <!-- test: run:restore -->
 ```sh
@@ -83,6 +85,20 @@ target.
 
 If the installation published its measurements (NIP-66) or its ranking (NIP-85), that is off after a restore, so that two
 installations never publish under one name. Turn it on again in `bigbrotr.toml` when the old host is gone.
+
+## Rehearse it once { #rehearsal }
+
+`backup verify` proves the data of your backups every day. It cannot know whether *you* can restore them. So try it once on
+another computer, and again after each change of a key or of the backup target. Do the steps of
+[On a new host](#new-host) up to the dry run, and leave the old installation running:
+
+- `./bigbrotr key show` prints the `npub` of the key that you kept: it is the one of your installation.
+- `./bigbrotr backup list` opens the target with the credentials that you kept.
+- `./bigbrotr restore <id> --dry-run` says whether the disk of that computer has the room.
+
+Then `docker compose down`. It takes some minutes, brings no data back and changes nothing at the target. A whole restore
+needs a disk with about 1.3 times the size of the backup free, and the free space that BigBrotr always keeps. When you have
+no second disk of that size, the rehearsal is still worth its minutes.
 
 ## When a part of the backup is damaged { #damaged }
 

@@ -38,9 +38,10 @@ use super::scrub::{self, ScrubDoc};
 use super::stop::Stop;
 use super::view_tables;
 use super::{
-    Begin, Facts, LOCATORS, OFF_DAYS, OpsReport, PER_PARTITION, Plan, REBUILT, doctor, sighted,
-    thousands,
+    Begin, Facts, LOCATORS, OFF_DAYS, OpsReport, PER_PARTITION, Plan, REBUILT, doctor, gigabytes,
+    gigabytes_to_free, sighted, thousands,
 };
+use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
@@ -194,6 +195,8 @@ pub struct PlanDoc {
     pub partitions: u64,
     /// The bytes that the restore will write.
     pub bytes: u64,
+    /// The disk of ClickHouse, which holds more than these bytes.
+    pub room: Room,
     /// The PostgreSQL tables that the restore will fill.
     pub postgres_tables: u64,
     /// The parts of the backup that lack a file at the target, and the older backup that each one will come from. A changed
@@ -201,6 +204,83 @@ pub struct PlanDoc {
     pub damaged: Vec<Damaged>,
     /// The engines that the restore writes into.
     pub engines: doctor::Engines,
+}
+
+/// The room on the disk of ClickHouse for a restored record and what comes after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Room {
+    /// The free space now.
+    pub free_bytes: u64,
+    /// What the locators and the statistics took when the backup was made: they are built again after the restore.
+    pub rebuilt_bytes: u64,
+    /// The free space at which history stops, with `disk_free_min = "auto"` and the largest month of the backup.
+    pub history_guard_bytes: u64,
+    /// What the disk lacks for the backup, the tables that are built again and that free space; 0 with room for all.
+    pub missing_bytes: u64,
+}
+
+impl Room {
+    /// The room on a disk with `volume` for the tables of a backup and for `rebuilt` bytes that are built again; `None`
+    /// when a restore would not come to its end there (`needs`).
+    fn of(tables: &[TableEntry], rebuilt: u64, volume: Volume) -> Option<Room> {
+        volume.free.checked_sub(needs(tables))?;
+        let parts: Vec<PartitionSize> = tables
+            .iter()
+            .map(|e| PartitionSize {
+                table: e.table.clone(),
+                partition: e.partition.clone(),
+                parts: 1,
+                bytes: e.bytes,
+                record: e.partition != WHOLE,
+            })
+            .collect();
+        let history = disk::thresholds(DiskFreeMin::Auto.value(volume, &parts)).history;
+        let left = volume.free - bytes(tables);
+        Some(Room {
+            free_bytes: volume.free,
+            rebuilt_bytes: rebuilt,
+            history_guard_bytes: history,
+            missing_bytes: history.saturating_add(rebuilt).saturating_sub(left),
+        })
+    }
+}
+
+/// What a restore of `tables` writes into ClickHouse.
+fn bytes(tables: &[TableEntry]) -> u64 {
+    let each = tables.iter().map(|e| e.bytes);
+    each.fold(0, u64::saturating_add)
+}
+
+/// What a restore of `tables` needs on the disk of ClickHouse: their bytes, and 1.1 times the largest month. It ends with a
+/// `DELETE` of the events that the backup has with no sighting (`orphans`), and ClickHouse starts one only with that much
+/// free for a part: with less it waits, with no error (measured on 26.8.73: a part of 143 MB, 146 MB free).
+fn needs(tables: &[TableEntry]) -> u64 {
+    let months = tables.iter().filter(|e| e.partition != WHOLE);
+    let largest = months.map(|e| e.bytes).max().unwrap_or(0);
+    [largest, largest.div_ceil(10)]
+        .into_iter()
+        .fold(bytes(tables), u64::saturating_add)
+}
+
+/// The refusal of a disk that the restore of the backup `m` would fill: it would stop after hours and start again at zero,
+/// or never end.
+fn too_small(m: &Manifest, volume: Volume, from: Option<&str>) -> Error {
+    let (takes, needs) = (bytes(&m.tables), needs(&m.tables));
+    Error::RestoreRefused {
+        reason: format!(
+            "backup {} takes {} on the disk and its restore needs {} more to end, and the disk of ClickHouse has {} free",
+            m.id,
+            gigabytes(takes),
+            gigabytes(needs.saturating_sub(takes)),
+            gigabytes(volume.free)
+        ),
+        fix: format!(
+            "free {} there, or name a folder on a larger disk in BIGBROTR_DATA of .env and start the engines there: \
+             bigbrotr config env && docker compose up -d clickhouse postgres; then {}",
+            gigabytes_to_free(needs.saturating_sub(volume.free)),
+            command(&m.id, from)
+        ),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
@@ -1197,7 +1277,7 @@ async fn orphans(store: &Store, cut: i32) -> Result<(u64, u64), Error> {
 
 impl PlanDoc {
     /// The plan of the restore `of`. A backup whose tables with no month, or whose PostgreSQL files, are not all at the
-    /// target is refused as the restore of it is (`hopeless`).
+    /// target is refused as the restore of it is (`hopeless`), and so is one that the disk has no room for.
     async fn of(
         store: &Store,
         target: &Target,
@@ -1208,6 +1288,9 @@ impl PlanDoc {
         if let Some((table, what)) = missing_whole(target, m, there).await? {
             return Err(hopeless(target, (of.all, there), (m, from), (&table, &what)).await?);
         }
+        let volume = disk::volume(store).await?;
+        let room = Room::of(&m.tables, m.rebuilt_bytes, volume)
+            .ok_or_else(|| too_small(m, volume, from))?;
         let damaged: Vec<Damaged> = m
             .tables
             .iter()
@@ -1226,10 +1309,56 @@ impl PlanDoc {
             schema_clickhouse: m.schema.clickhouse,
             schema_postgres: m.schema.postgres,
             partitions: count(m.tables.len()),
-            bytes: m.tables.iter().map(|e| e.bytes).sum(),
+            bytes: bytes(&m.tables),
+            room,
             postgres_tables: count(m.postgres.len()),
             damaged,
             engines: doctor::engines(store).await?,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Room, TableEntry, Volume, WHOLE};
+
+    const GB: u64 = 1_000_000_000;
+
+    // Property (docs/spec/deploy.md#restore-room): a backup that leaves 1.1 times its largest month free has a plan, and with
+    // one byte less it has none; what is missing is the free space at which history stops, 5/3 of 10 GB or of 1.2 times the
+    // largest month, with the tables that are built again, down to 0. A table with no month is no month. Source of truth:
+    // the sums done here by hand.
+    #[test]
+    fn the_room_of_a_backup() {
+        let entry = |partition: &str, gb: u64| TableEntry {
+            table: "events".to_owned(),
+            partition: partition.to_owned(),
+            rows: 1,
+            bytes: gb * GB,
+            content: String::new(),
+            compacted_ms: None,
+            piece: String::new(),
+            chain: Vec::new(),
+        };
+        let tables = [entry("202501", 60), entry("202502", 100), entry(WHOLE, 300)];
+        let of = |tables: &[TableEntry], rebuilt: u64, free: u64| {
+            let total = 4_000 * GB;
+            let room = Room::of(tables, rebuilt, Volume { free, total })?;
+            assert_eq!((room.free_bytes, room.rebuilt_bytes), (free, rebuilt));
+            Some((room.history_guard_bytes, room.missing_bytes))
+        };
+        // 1.2 x 100 GB x 5/3.
+        let guard = 200 * GB;
+        for (free, want) in [
+            (570 * GB - 1, None),
+            (570 * GB, Some((guard, 240 * GB))),
+            (810 * GB - 1, Some((guard, 1))),
+            (810 * GB, Some((guard, 0))),
+            (4_000 * GB, Some((guard, 0))),
+        ] {
+            assert_eq!(of(&tables, 150 * GB, free), want, "{free}");
+        }
+        let floor = 16_666_666_666;
+        assert_eq!(of(&[], 0, 0), Some((floor, floor)));
     }
 }
