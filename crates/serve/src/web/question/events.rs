@@ -91,10 +91,11 @@ impl Asks for Events {
         };
         let is_part = !ask.groups.kinds.is_empty() || !ask.groups.families.is_empty();
         let parts = p.one("by", |text| match params::word(text)? {
-            By::All => Err("one of family, nip, kind".to_owned()),
-            by if is_part && by != By::Kind => Err("only by=kind with a filter".to_owned()),
+            By::Family | By::Nip if is_part => Err("only kind with a filter".to_owned()),
             by => Ok(by),
         });
+        // the chart is of all of them together, which is no list of what they are
+        let parts = parts.filter(|by| *by != By::All);
         let start = if is_part { By::Kind } else { By::Family };
         Events {
             own,

@@ -1,0 +1,308 @@
+//! `/stats/summary`: the headline numbers of each month, as they were shown first and as they were shown last
+//! (`bigbrotr.stats.summary/1`, docs/spec/web.md#stats-summary).
+
+use askama::Template;
+use bigbrotr_core::doc::{
+    Grain, Headline, Period, Question as Of, StatsSummaryDoc, SummaryItem, Theme,
+};
+use bigbrotr_core::time::Date;
+use bigbrotr_query::ReadError;
+use bigbrotr_query::stats::{self, SummaryAsk, insert_day};
+
+use super::index::number;
+use super::own::Own;
+use super::{Asks, Block, Body, Counted, Question, Words};
+use crate::http::api::stats::range;
+use crate::http::params::{self, Params};
+use crate::web::blocks::{Choices, Source};
+use crate::web::chart::{Axis, Frame, Plot, Series, Value, sparklines};
+use crate::web::fmt;
+use crate::web::head::{Context, Visit};
+use crate::web::home::{all, month_before};
+use crate::web::html::Html;
+
+const HOW: [&str; 4] = [
+    "After each closed day this installation writes its headline numbers into a log, which is never counted again. So a \
+     number that somebody read here can be read again later.",
+    "First: the first value that was shown for the month, at the end of it. Last: the newest one that was shown for it. The \
+     log follows a month for about two months; the link of a month leads to its number of today.",
+    "The two differ by what arrived between them, mostly events that history brought.",
+    "Low coverage: fewer than 0.8 of the collected relays gave the month, by their number or weighted by their events.",
+];
+
+/// The headlines that have a value for each month, with their words.
+const MONTHLY: [(Headline, &str); 10] = [
+    (Headline::EventsMonth, "Events seen"),
+    (Headline::AuthorsMonth, "Keys that signed an event"),
+    (Headline::AuthorsNewMonth, "Keys seen for the first time"),
+    (
+        Headline::AuthorsTwoDaysMonth,
+        "Keys that signed on two days or more",
+    ),
+    (Headline::AuthorsNoteMonth, "Keys that published a note"),
+    (Headline::RelaysMonth, "Relays with an event of the month"),
+    (Headline::RelaysHalf, "Relays that hold half of the events"),
+    (Headline::Relays90, "Relays that hold 90 % of the events"),
+    (Headline::OneRelayShare, "Notes on one relay only"),
+    (Headline::RelaysP50, "Relays of the median note"),
+];
+
+pub(super) struct Summary {
+    own: Own,
+    ask: SummaryAsk,
+}
+
+/// One headline: its small line, and a cell for each month.
+struct Row {
+    words: &'static str,
+    line: Html,
+    cells: Vec<Option<Month>>,
+}
+
+struct Month {
+    last: Shown,
+    /// Where it is another value than the last one.
+    first: Option<Shown>,
+    /// The page that has the number of today.
+    href: Option<String>,
+    is_low: bool,
+}
+
+struct Shown {
+    value: Html,
+    /// The insert day of its cut: `9 Dec`.
+    day: String,
+}
+
+#[derive(Template)]
+#[template(
+    source = r#"<div class="scroll-x" tabindex="0" role="region" aria-label="The headline numbers of each month"><table class="tbl dense"><thead><tr><th>Number</th><th>By month</th>{% for month in months %}<th class="num">{{ month }}</th>{% endfor %}</tr></thead><tbody>
+{%- for row in rows -%}
+<tr><td class="wrap">{{ row.words }}</td><td>{{ row.line }}</td>
+{%- for cell in row.cells -%}
+<td class="num">{% if let Some(m) = cell %}{% if let Some(href) = m.href %}<a href="{{ href }}">{{ m.last.value }}</a>{% else %}{{ m.last.value }}{% endif %}<span class="cap">{{ m.last.day }}{% if m.is_low %}, low coverage{% endif %}</span>{% if let Some(first) = m.first %}<span class="cap">first {{ first.value }}, {{ first.day }}{% if m.is_low %}, low coverage{% endif %}</span>{% endif %}{% endif %}</td>
+{%- endfor -%}
+</tr>
+{%- endfor -%}
+</tbody></table></div>"#,
+    ext = "html"
+)]
+struct Numbers {
+    months: Vec<String>,
+    rows: Vec<Row>,
+}
+
+impl Asks for Summary {
+    const NAME: &'static str = "summary";
+    const PATH: &'static str = "/stats/summary";
+    const NUMBERS: &'static str = "The headline numbers";
+    type Read = StatsSummaryDoc;
+
+    fn words() -> Words {
+        Words {
+            asks: "How did the headline numbers change?",
+            theme: Theme::Size,
+            meaning: "The headline numbers as this installation showed them: for each month the first and the last value that \
+                      its log holds, each with the day of its count.",
+            question: Some(Of::Summary),
+        }
+    }
+
+    fn of(own: Own, p: &mut Params) -> Summary {
+        let names: Vec<Headline> = p.list("name", params::word);
+        if names.iter().any(|name| name.grain() != Grain::Month) {
+            p.refuse(
+                "name",
+                "not a number of a month: the document of the API has each one",
+            );
+        }
+        let ask = SummaryAsk {
+            names,
+            range: range(p),
+            as_of: p.one("as_of", insert_day),
+        };
+        Summary { own, ask }
+    }
+
+    fn own(&self) -> &Own {
+        &self.own
+    }
+
+    fn own_mut(&mut self) -> &mut Own {
+        &mut self.own
+    }
+
+    async fn read(&self, visit: &Visit) -> Result<StatsSummaryDoc, ReadError> {
+        let ask = SummaryAsk {
+            names: self.names(),
+            ..self.ask.clone()
+        };
+        let paging = self.own.paging(all().limit);
+        stats::summary(visit.query(), &ask, paging, visit.budget()).await
+    }
+
+    fn question(&self) -> Question {
+        let own = &self.own;
+        let mut fields = own.time_fields(true);
+        fields.push(own.field("name", "Only the numbers", "events_month, authors_month"));
+        Question {
+            choices: Choices {
+                groups: vec![("Period", own.spans(Period::Month))],
+            },
+            fields,
+            ..Question::default()
+        }
+    }
+
+    fn shown<'a>(&'a self, context: &Context, doc: &'a StatsSummaryDoc) -> (Question, Counted<'a>) {
+        let counted = Counted {
+            complete: &doc.complete,
+            citation: &doc.citation,
+        };
+        let (table, numbers) = self.table(context, doc);
+        let limit = self.own.limit(all().limit).to_string();
+        let names: Vec<&str> = self.names().iter().map(|name| name.as_str()).collect();
+        let document = self
+            .own
+            .document(&[], &[("name", &*names.join(",")), ("limit", &*limit)]);
+        let question = Question {
+            how: HOW.map(fmt::said).into(),
+            next: doc
+                .page
+                .next
+                .as_deref()
+                .map(|next| self.own.to(&[], &[("cursor", next)])),
+            numbers: numbers.into_iter().collect(),
+            parts: vec![Block {
+                id: "months",
+                head: "Each month, as it was shown last and first".to_owned(),
+                body: Body::Html(table),
+                is_wide: true,
+            }],
+            sources: vec![
+                Source::new(&["bb.headline_log"], counted.as_of_ms())
+                    .of_list(context.json(document)),
+            ],
+            ..self.question()
+        };
+        (question, counted)
+    }
+}
+
+fn month_of(item: &SummaryItem) -> Option<i64> {
+    Some(Date::parse_day(item.start.as_deref()?)?.days())
+}
+
+impl Summary {
+    /// Those of the request, else every one that has a value for each month.
+    fn names(&self) -> Vec<Headline> {
+        if self.ask.names.is_empty() {
+            MONTHLY.map(|(name, _)| name).into()
+        } else {
+            self.ask.names.clone()
+        }
+    }
+
+    /// The table of the page, and the numbers of its small lines.
+    fn table(&self, context: &Context, doc: &StatsSummaryDoc) -> (Html, Option<Html>) {
+        let starts = || doc.items.iter().filter_map(month_of);
+        let Some((first, last)) = starts().min().zip(starts().max()) else {
+            let words = "The log has no month of this time.";
+            return (Html::text(words), None);
+        };
+        let mut months: Vec<i64> = (0..)
+            .map(|back| month_before(last, back))
+            .take_while(|month| *month >= first)
+            .collect();
+        months.reverse();
+        let names = self.names();
+        let of: Vec<(&str, Vec<Option<&SummaryItem>>)> = MONTHLY
+            .iter()
+            .filter(|(name, _)| names.contains(name))
+            .map(|(name, words)| {
+                let own = || doc.items.iter().filter(|item| item.name == *name);
+                let item = |month: &i64| own().find(|item| month_of(item) == Some(*month));
+                (*words, months.iter().map(item).collect())
+            })
+            .collect();
+        let series: Vec<Series<'_>> = of
+            .iter()
+            .map(|(name, items)| Series {
+                name,
+                values: items.iter().map(|item| value(*item)).collect(),
+            })
+            .collect();
+        let (year, month, _) = fmt::civil(first);
+        let frame = Frame {
+            id: "headlines",
+            what: "The headline numbers by month",
+            is_narrow: true,
+        };
+        let plot = Plot {
+            x: Axis::Months { year, month },
+            period: "Month",
+            unit: "",
+        };
+        let lines = sparklines(&frame, &plot, &series);
+        let rows = of
+            .into_iter()
+            .zip(lines.lines)
+            .map(|((words, items), line)| Row {
+                words: MONTHLY
+                    .iter()
+                    .map(|(_, of)| *of)
+                    .find(|of| *of == words)
+                    .unwrap_or_default(),
+                line,
+                cells: items
+                    .into_iter()
+                    .map(|item| Some(shown(context, item?)))
+                    .collect(),
+            });
+        let table = Numbers {
+            months: months
+                .iter()
+                .map(|month| super::own::month_of(*month))
+                .collect(),
+            rows: rows.collect(),
+        };
+        (Html::of(&table), Some(lines.numbers))
+    }
+}
+
+/// A value of the log as a chart draws it.
+fn value(item: Option<&SummaryItem>) -> Value {
+    let Some(item) = item else {
+        return Value::None("not shown");
+    };
+    let last = item.last.value.0;
+    let last = if item.unit == bigbrotr_core::doc::Unit::Share {
+        last * 100.0
+    } else {
+        last
+    };
+    if item.coverage.as_ref().is_some_and(|of| of.low_coverage) {
+        Value::Low(last)
+    } else {
+        Value::Whole(last)
+    }
+}
+
+fn shown(context: &Context, item: &SummaryItem) -> Month {
+    let of = |shown: &bigbrotr_core::doc::Shown| Shown {
+        value: number(item.unit, shown.value.0),
+        day: Date::parse_day(&shown.as_of)
+            .map_or(shown.as_of.clone(), |day| fmt::day_short(day.days())),
+    };
+    let href = item.links.now.as_deref().and_then(|now| {
+        let page = now.strip_prefix("/v1")?;
+        let (path, query) = page.split_once('?').unwrap_or((page, ""));
+        context.to(path, &format!("?{query}"))
+    });
+    Month {
+        first: (item.first != item.last).then(|| of(&item.first)),
+        last: of(&item.last),
+        href,
+        is_low: item.coverage.as_ref().is_some_and(|of| of.low_coverage),
+    }
+}

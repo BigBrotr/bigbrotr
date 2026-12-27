@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block main %}
+{{ title }}
+{%- if let Some(notice) = notice %}
+{{ notice }}
+{%- endif %}
+<nav class="jump" aria-label="Themes">{% for group in groups %}<a href="#{{ group.token }}">{{ group.name }}</a>{% endfor %}</nav>
+{%- for group in groups %}
+<section class="block" id="{{ group.token }}" aria-labelledby="h-{{ group.token }}"><div class="head"><h2 id="h-{{ group.token }}">{{ group.name }}</h2></div>
+<table class="tbl catalogue"><thead class="sr"><tr><th>Question</th><th>The answer now</th><th>By month</th><th>Change</th></tr></thead><tbody>
+{%- for row in group.rows -%}
+<tr><td class="wrap">{% if let Some(href) = row.href %}<a href="{{ href }}">{{ row.asks }}</a>{% else %}{{ row.asks }}{% endif %}</td><td class="wrap">{{ row.now }}{% if let Some(why) = row.why %}<span class="cap">{{ why }}</span>{% endif %}{% if let Some(day) = row.complete %}<span class="cap">complete to {{ day }}</span>{% endif %}</td><td>{{ row.line }}</td><td class="wrap muted">{{ row.change }}</td></tr>
+{%- endfor -%}
+</tbody></table></section>
+{%- endfor %}
+{% endblock %}

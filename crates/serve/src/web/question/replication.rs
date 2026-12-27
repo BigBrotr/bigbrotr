@@ -133,11 +133,6 @@ impl Asks for OnRelays {
         fields.push(own.field("kinds", "Only the kinds", "1, 30023"));
         let count_by = [
             ("seen at any time", "", CountBy::SeenAtAnyTime),
-            (
-                "held at the last audit",
-                "held_at_last_audit",
-                CountBy::HeldAtLastAudit,
-            ),
             ("distinct contents", CONTENTS, CountBy::ContentGroups),
         ];
         let count_by = count_by.map(|(text, value, by)| {

@@ -9,10 +9,12 @@ mod count;
 mod delay;
 mod deletions;
 mod events;
+mod index;
 mod kinds;
 mod over_time;
 mod own;
 mod replication;
+mod summary;
 mod table;
 
 use std::time::SystemTime;
@@ -23,8 +25,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use bigbrotr_core::doc::{
-    Citation, Complete, METHODS, MissingWord, ProblemField, QUESTIONS, Rebuilding, StatsQuestion,
-    Theme,
+    self, Citation, Complete, METHODS, MissingWord, ProblemField, QUESTIONS, Rebuilding,
+    StatsQuestion, Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
@@ -52,6 +54,8 @@ const LATE_MS: i64 = 6 * 60 * 60 * 1000;
 
 /// The pages of the questions.
 pub(super) fn pages(pages: Pages) -> Pages {
+    let pages = pages.public(INDEX, get(index::index));
+    let pages = of::<summary::Summary>(pages);
     let pages = of::<events::Events>(pages);
     let pages = of::<authors::Authors>(pages);
     let pages = of::<author_volume::Volume>(pages);
@@ -75,6 +79,17 @@ trait Asks: Sized + Send + Sync + 'static {
     const NUMBERS: &'static str;
     type Read: Send + Sync;
 
+    /// What it asks, as the list of the questions says it.
+    fn words() -> Words {
+        let of = named(Self::NAME);
+        Words {
+            asks: of.map_or(Self::NAME, |of| of.asks),
+            theme: of.map_or(Theme::Size, |of| of.theme),
+            meaning: of.map_or("", |of| of.meaning),
+            question: of.and_then(|of| Some(of.built.as_ref()?.question)),
+        }
+    }
+
     /// The parameters that the question has beside `limit`, `cursor` and `tables`.
     fn of(own: Own, p: &mut Params) -> Self;
     fn own(&self) -> &Own;
@@ -84,6 +99,15 @@ trait Asks: Sized + Send + Sync + 'static {
     fn question(&self) -> Question;
     /// The question with its numbers, and how old they are.
     fn shown<'a>(&'a self, context: &Context, read: &'a Self::Read) -> (Question, Counted<'a>);
+}
+
+/// What a question asks, in words.
+struct Words {
+    asks: &'static str,
+    theme: Theme,
+    meaning: &'static str,
+    /// The question of the core.
+    question: Option<doc::Question>,
 }
 
 /// What a question has of its own on its page.
@@ -100,6 +124,8 @@ struct Question {
     /// What stands in the place of numbers that are not there.
     notices: Vec<Html>,
     chart: Option<Chart>,
+    /// The numbers of small lines, which stand in a table.
+    numbers: Vec<Html>,
     /// The periods that the chart has no room for.
     earlier: Option<Earlier>,
     /// The page of the periods after those of the chart.
@@ -312,10 +338,13 @@ fn page<Q: Asks>(
     counted: Option<&Counted<'_>>,
     errors: &[ProblemField],
 ) -> Html {
-    let of = named(Q::NAME);
+    let Words {
+        asks,
+        theme,
+        meaning,
+        question: of,
+    } = Q::words();
     let context = visit.context();
-    let asks = of.map_or(Q::NAME, |of| of.asks);
-    let theme = of.map_or(Theme::Size, |of| of.theme);
     let (token, theme) = words(theme);
     let asked_at = own.given("as_of");
     let now_ms = unix_ms(SystemTime::now());
@@ -353,18 +382,17 @@ fn page<Q: Asks>(
             link: is_kept.then(|| own.to(&["tables"], &with)),
         });
     }
-    if let Some(built) = of.and_then(|of| of.built.as_ref())
+    if let Some(of) = of
         && context.to(METHODS, "").is_some()
     {
-        how.push(Html::of(&Method {
-            href: built.question.methods(),
-        }));
+        how.push(Html::of(&Method { href: of.methods() }));
     }
     notices.extend(question.notices);
     if !errors.is_empty() {
         notices.push(wrong(errors));
     }
-    let mut numbers: Vec<Html> = question.chart.iter().map(|c| c.numbers.clone()).collect();
+    let own_numbers = question.chart.iter().map(|chart| chart.numbers.clone());
+    let mut numbers: Vec<Html> = own_numbers.chain(question.numbers).collect();
     let (mut wide, mut parts) = (Vec::new(), Vec::new());
     for block in question.parts {
         let body = match block.body {
@@ -395,7 +423,7 @@ fn page<Q: Asks>(
         cited,
         share: Some(Share {
             path: Q::PATH.to_owned(),
-            description: of.map_or(String::new(), |of| of.meaning.to_owned()),
+            description: meaning.to_owned(),
         }),
         sources: question.sources,
         ..base
@@ -411,14 +439,14 @@ fn page<Q: Asks>(
         token,
         title: Title {
             kind: asks.to_owned(),
-            info: of.map(|of| {
+            info: Some(
                 Info {
                     id: "question",
                     of: asks.to_owned(),
-                    text: of.meaning.to_owned(),
+                    text: meaning.to_owned(),
                 }
-                .into()
-            }),
+                .into(),
+            ),
             facts,
             ..Title::default()
         }
@@ -496,6 +524,11 @@ impl Go {
 /// Three pages that a reader of the question `name` goes on to.
 fn related(name: &str) -> &'static [Go] {
     match name {
+        "summary" => &[
+            Go::Question("events"),
+            Go::Question("authors"),
+            Go::Question("replication"),
+        ],
         "events" => &[
             Go::Question("authors"),
             Go::Page("/kinds", "Which kinds are in use?"),
