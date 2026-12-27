@@ -91,6 +91,7 @@ enum Rule {
     Hex,
     Url,
     Legacy,
+    Long,
 }
 
 impl Rule {
@@ -100,6 +101,7 @@ impl Rule {
             Rule::Hex => "hex",
             Rule::Url => "url",
             Rule::Legacy => "legacy",
+            Rule::Long => "long",
         }
     }
 }
@@ -187,15 +189,19 @@ impl Doc {
         value.0
     }
 
-    /// `typed` for a field that `docs.facts` holds: one over `LONGEST` breaks the rule too.
+    /// `typed` for a field that `docs.facts` holds: one over `LONGEST` is not kept, and has a code of its own.
     fn held<T: Serialize>(
         &mut self,
         field: &'static str,
         rule: Rule,
         value: Stated<T>,
     ) -> Option<T> {
-        let fits = |v: &T| serde_json::to_string(v).is_ok_and(|json| json.len() <= LONGEST);
-        self.typed(field, rule, Stated(value.0.filter(fits)))
+        let value = self.typed(field, rule, value)?;
+        let fits = serde_json::to_string(&value).is_ok_and(|json| json.len() <= LONGEST);
+        if !fits {
+            self.judge(field.into(), Some(Rule::Long));
+        }
+        fits.then_some(value)
     }
 
     /// A public key: 64 lower-case hex characters.
@@ -957,7 +963,7 @@ mod tests {
         assert_eq!(facts.limitation.and_then(|l| l.max_limit), Some(7));
     }
 
-    // Property: a field over 4,096 bytes as JSON is absent with the code of its type, one of 4,096 stays, and the fields
+    // Property: a field over 4,096 bytes as JSON is absent with the code `long`, one of 4,096 stays, and the fields
     // beside it stay, so a document of 1 MiB leaves facts of a few KB. Source of truth: the paragraph under the table of
     // docs/spec/census.md#nip11-rules; the lengths are counted by hand, with the two quotes of a text.
     #[test]
@@ -973,14 +979,14 @@ mod tests {
             )
         };
         let small = doc(&body(4094, 1));
-        assert_eq!(conformance(&small, true), ["type:software"]);
+        assert_eq!(conformance(&small, true), ["long:software"]);
         assert_eq!(extract(small).version, Some(long(4094)));
         let large = doc(&body(4095, 2048));
         let codes = [
-            "legacy:retention",
-            "type:software",
-            "type:supported_nips",
-            "type:version",
+            "long:retention",
+            "long:software",
+            "long:supported_nips",
+            "long:version",
         ];
         assert_eq!(conformance(&large, true), codes);
         let facts = extract(large);
@@ -1069,7 +1075,7 @@ mod tests {
         let limit = bigbrotr_net::fetch::DOCUMENT_MAX;
         let long = format!(r#"{{"software":"{}"}}"#, "s".repeat(limit - 15));
         assert_eq!(long.len(), limit);
-        assert_eq!(codes(&long), ["type:software"]);
+        assert_eq!(codes(&long), ["long:software"]);
         for item in ["0", "[]", "{}", r#""""#] {
             let list = vec![item; limit / 4].join(",");
             let body = format!(r#"{{"x":[{list}],"supported_nips":[{list}],"version":"1"}}"#);

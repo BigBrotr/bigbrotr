@@ -21,7 +21,7 @@ use super::addresses::{self, Newest};
 use super::choice::Choice;
 use super::collection::Collections;
 use super::cursor::RelayPlace;
-use super::evidence::{self, Facts, Rows};
+use super::evidence::{self, Facts};
 use super::registry::{self, Collect, Registered};
 use super::relay::relay_path;
 use super::{Door, LookupError, Reads, cursor};
@@ -245,7 +245,7 @@ async fn matching(
     let reads = Reads::of(door).await?;
     let registry = registry::all(door.store, &collect.relays, now_ms).await?;
     let candidates = registry::candidates(door.store).await?;
-    let facts: HashMap<u32, Facts> = evidence::facts(&reads, &Rows::List, now_ms)
+    let facts: HashMap<u32, Facts> = evidence::facts(&reads, None, now_ms)
         .await?
         .into_iter()
         .map(|f| (f.relay, f))

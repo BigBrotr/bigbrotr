@@ -21,7 +21,7 @@ use serde::Deserialize;
 use super::check;
 use super::choice::Choice;
 use super::collection::Collections;
-use super::evidence::{self, DAY_MS, Facts, Rows, WEEK_MS};
+use super::evidence::{self, DAY_MS, Facts, WEEK_MS};
 use super::others;
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
@@ -223,9 +223,7 @@ impl Measured {
         now_ms: i64,
     ) -> Result<Measured, LookupError> {
         let key = (r.id, r.host.0);
-        let facts = evidence::facts(reads, &Rows::Relay(r.id, r.host.0), now_ms)
-            .await?
-            .pop();
+        let facts = evidence::facts(reads, Some(r.id), now_ms).await?.pop();
         let latest = check::latest(reads, key, host.0).await?;
         // the rows from the last answered round that the 503 rule reads in the 7 days, and from the run of refusals
         let from = (now_ms - WEEK_MS - LIMITED_503_MS).min(r.refused_since_ms.unwrap_or(i64::MAX));

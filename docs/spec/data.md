@@ -84,6 +84,8 @@ Release: v0.1
 | `relay_health_day` | ClickHouse | derived | health per relay and day | — | — | v0.5 |
 | `collect_span` | ClickHouse | derived | the first and the last time that collect read one address, and its newest sessions ([#collect-span](#collect-span)) | — | — | v0.6 |
 | `session_span` | ClickHouse | derived | the windows that the history sessions of one day covered ([#session-span](#session-span)) | — | 0.6 M rows, 9 MB for 2.4 M sessions of a year (synthetic, measured) | v0.6 |
+| `tried_day` | ClickHouse | derived | the days on which collect tried a connection to one address ([#tried-day](#tried-day)) | — | — | v0.10 |
+| `check_day` | ClickHouse | derived | what the checks of one day say of a relay ([#check-day](#check-day)) | — | 155,000 rows, 81 MB for 5,000 relays and 30 days (synthetic, measured) | v0.10 |
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
 | `rank_runs`, `rank`, `rank_edges` | ClickHouse | record | one computation of the ranking; one key, and one follow, of one of the two newest converged runs ([statistics.md#rank](statistics.md#rank)): no rebuild gives them again, so a backup holds them | — | — | v0.10 |
 | `derived_state` | ClickHouse | derived | a copy of the checkpoint of one derived table, for SQL readers ([statistics.md#checkpoint](statistics.md#checkpoint)) | — | — | v0.3 |
@@ -1184,6 +1186,84 @@ GROUP BY day, relay, access, method;
 
 Release: v0.6
 
+<a id="tried-day"></a>
+## tried_day: on which days collect tried an address
+
+One row per address and UTC day on which collect opened a connection to it, also one that failed. The denominators of a month ask which relays collect read from its start on ([statistics.md#coverage](statistics.md#coverage)), and the sessions do not say it of a relay that never connected. In `checks` the few rows of collect lie between those of the census, so the question read every `open` and `read` row since that month: for a visitor it was over the budget of a statement above some 3,000 to 6,000 relays.
+
+```sql
+CREATE TABLE bigbrotr.tried_day (
+  day   Date   CODEC(LZ4),
+  relay UInt32 CODEC(LZ4)                                                   -- the address, as checks.relay
+) ENGINE = ReplacingMergeTree ORDER BY (day, relay)
+SETTINGS storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW bigbrotr.tried_day_of_checks TO bigbrotr.tried_day SQL SECURITY NONE AS
+SELECT toDate(at, 'UTC') AS day, relay FROM bigbrotr.checks
+WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY day, relay;
+```
+
+- **Kept at insert, computed again** by the same rules as [#collect-span](#collect-span): a day that comes twice is there once.
+- **A read** takes the days from the first of a month up to the day of the cut. It needs no `FINAL`: it asks for the last day of an address.
+
+Release: v0.10
+
+<a id="check-day"></a>
+## check_day: what the checks of a day say of a relay
+
+One row per relay and UTC day, with the newest check of each kind and the runs of that day. The relay list and the document of a relay need the newest check of 30 days, and the median and the failures of 24 h; `checks` has a hundred rows for each relay and day, in the order of the relays, so a read of the newest ones reads them all.
+
+```sql
+CREATE TABLE bigbrotr.check_day (
+  day   Date   CODEC(LZ4),
+  relay UInt32 CODEC(LZ4),                                                  -- the address, as checks.relay
+  -- the newest open or read of the census that ran, of two at one time the read; http_status 0: none
+  last  SimpleAggregateFunction(max, Tuple(at DateTime64(3), type Int8, status String, reason String,
+          http_status UInt16)) CODEC(ZSTD(3)),
+  -- the newest open of the census that is ok or fail; ip ::: it reached no address
+  address    SimpleAggregateFunction(max, Tuple(at DateTime64(3), ip IPv6, cdn String)) CODEC(ZSTD(3)),
+  challenged SimpleAggregateFunction(max, DateTime64(3)) CODEC(LZ4),        -- the newest read with an AUTH challenge, also of collect
+  -- the newest nip11 that ran; doc of zeros: it gave no document
+  nip11 SimpleAggregateFunction(max, Tuple(at DateTime64(3), status String, doc FixedString(32))) CODEC(ZSTD(3)),
+  write SimpleAggregateFunction(max, Tuple(at DateTime64(3), status String, reason String)) CODEC(ZSTD(3)), -- the newest that is ok or fail
+  -- the stored and retained checks that say whether the relay gave the event of the write probe
+  read_backs SimpleAggregateFunction(groupUniqArrayArray,
+               Array(Tuple(at DateTime64(3), type String, event FixedString(32), found Bool))) CODEC(ZSTD(3)),
+  -- the open and read checks of the census that ran; waits: the answer had a retry-after
+  runs  SimpleAggregateFunction(groupUniqArrayArray,
+          Array(Tuple(at DateTime64(3), type String, status String, reason String, http_status Nullable(UInt16),
+                      waits Bool, challenged Bool, ms Nullable(UInt32)))) CODEC(ZSTD(3))
+) ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, relay)
+SETTINGS index_granularity = 256, storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW bigbrotr.check_day_of_checks TO bigbrotr.check_day SQL SECURITY NONE AS
+SELECT toDate(at, 'UTC') AS day, relay,
+       maxIf((at, toInt8(type), toString(status), toString(reason), ifNull(http_status, 0)), census) AS last,
+       maxIf((at, ifNull(ip, toIPv6('::')), toString(cdn)), type = 'open' AND ended) AS address,
+       maxIf(at, type = 'read' AND auth_challenge = 1) AS challenged,
+       maxIf((at, toString(status), ifNull(doc, toFixedString('', 32))), type = 'nip11' AND method < 128 AND status != 'skip') AS nip11,
+       maxIf((at, toString(status), toString(reason)), type = 'write' AND ended) AS write,
+       groupUniqArrayIf((at, toString(type), assumeNotNull(probe_event), status = 'ok'),
+                        type IN ('stored', 'retained') AND method < 128 AND probe_event IS NOT NULL
+                          AND (status = 'ok' OR reason = 'missing')) AS read_backs,
+       groupUniqArrayIf((at, toString(type), toString(status), toString(reason), http_status, retry_after IS NOT NULL,
+                         auth_challenge = 1, ms), census) AS runs
+FROM (SELECT *, method < 128 AND type IN ('open', 'read') AND status != 'skip' AS census,
+             method < 128 AND status IN ('ok', 'fail') AS ended
+      FROM bigbrotr.checks WHERE relay != 0 AND type IN ('open', 'read', 'write', 'nip11', 'stored', 'retained')
+                    AND (method < 128 OR auth_challenge = 1))
+GROUP BY day, relay;
+```
+
+- **Kept at insert.** Its view `check_day_of_checks` writes it at each insert into `checks`, by the census and by collect. Of a check of collect it takes one thing, the AUTH challenge of a `read`; a `skip` says nothing. Each value is the greatest one or a set, so rows in another order, a row that comes twice, or unmerged rows change no answer. What [#collect-span](#collect-span) says of the writers and of a view that fails holds here too.
+- **It keeps the rows and not the rules.** Which answer refuses, asks for a login or fails is judged by the reader, with the functions of the census ([census.md#failing](census.md#failing)): a changed rule needs no new table.
+- **A read** takes the days of its window, `max` of the newest checks and the union of the sets, and leaves out what is older than its first millisecond: the greatest row of a day is in the window, or no row of that day is.
+- **What it costs.** Measured on 26.8.77 with 5,000 relays, 30 days of `open` and `read` rows (14.4 M), 1.05 M rows of the other checks and 20,000 documents: the statement of the relay list reads 0.34 M rows, and 0.99 M before a merge, 89 MB, in 0.5 s with 2 threads; from `checks` it read 15.5 M rows, 1.67 GB, in 1.7 s. A visitor has 20 M rows a statement ([api.md#sql-limits](api.md#sql-limits)), so the list ends at about 100,000 relays in place of 6,500. One relay takes 28,000 to 63,000 rows. An insert of 200 checks takes 21 ms in place of 17.
+- **It has a window.** `maintain` drops, once a day, each month that ended 40 days ago or earlier ([code.md#maintain-jobs](code.md#maintain-jobs), `keep`): no reader looks back further than 30 days. So it does not grow with the record. `checks` keeps every row.
+- **Computed again** by `maintain` at the start of ClickHouse or of the host ([#unclean-stop](#unclean-stop)), and by `restore` before it ends, from the checks of the last 40 days: a backup does not hold the table.
+
+Release: v0.10
+
 <a id="postgresql"></a>
 ## PostgreSQL: registry, cursors, epochs, jobs
 
@@ -1738,7 +1818,7 @@ The locators other than `by_arrival` are not synced, but the epoch that wrote th
 
 1. writes a `marked_day` row for each insert day of the last 24 h for each locator, so those days are rebuilt from `events` (seconds per day; an open mark answers "index incomplete", never "not found", [#locators](#locators));
 2. reads `system.detached_parts`: a broken part of a derived table starts a rebuild of that table ([statistics.md#rebuild](statistics.md#rebuild)) and writes its state `rebuilding` in the same transaction, because the part can hold rows of any insert day: until the whole rebuild ends, a miss in a locator answers "index incomplete", and a statistics table gets no day ([statistics.md#lost-rows](statistics.md#lost-rows)); a broken part of a record table makes `doctor` fail and raises the alert `RecordPartBroken`, because a record row cannot be rebuilt ([flow.md#alerts](flow.md#alerts));
-3. fills `collect_span` and `session_span` again from the rows of `sessions` and `checks` ([#collect-span](#collect-span), [#session-span](#session-span)).
+3. fills `collect_span`, `session_span`, `tried_day` and `check_day` again from the rows of `sessions` and `checks` ([#collect-span](#collect-span), [#session-span](#session-span), [#tried-day](#tried-day), [#check-day](#check-day)).
 
 The steps are idempotent, and they cost seconds. No statistics table is rebuilt for a restart alone: a `sum` table whose step was cut is found by its mark at the next run of the day job, and rebuilt then ([statistics.md#sum-once](statistics.md#sum-once), with the cost of that rebuild). The engine keeps the source parts of a merge for 480 s (the 26.8 default of the MergeTree setting for the lifetime of merged-away parts) because a merged part may not be synced yet (engine documentation; not tested on a real power loss).
 

@@ -162,6 +162,13 @@ async fn relay_counts_from_rows() {
         ..actor::Stored::default()
     };
     role.spawn_from(ids[n + 4], &urls[n + 4], 0, flagged);
+    // The refusal is counted before its pause is written, and the socket says it before both.
+    reached("the pause of the refusing host is written", || async {
+        let sql = "SELECT refused_until IS NOT NULL FROM relay_status WHERE relay = $1";
+        let id = i32::try_from(refusing.0).unwrap();
+        db.postgres().query_one(sql, &[&id]).await.unwrap().get(0)
+    })
+    .await;
     let at = SystemTime::now();
     role.tick(at).await;
 

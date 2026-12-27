@@ -1088,12 +1088,17 @@ async fn list_is_one_read_a_table() {
         );
         db.query_log(&sql, 1).await
     };
-    // Three sets of rows, each read once: the checks of the relays, the countries of the addresses, and the months that
-    // collect read, for `seen_on_no_other`.
-    let checks = lookups("checks").await;
-    assert_eq!(checks.len(), 3, "{checks:#?}");
-    let docs = lookups("docs").await;
-    assert_eq!(docs.len(), 1, "{docs:#?}");
+    // What the checks say of the relays, with their documents; the months that collect read, for `seen_on_no_other`; and
+    // of `checks` itself the countries of the addresses alone.
+    for (table, reads) in [
+        ("check_day", 1),
+        ("docs", 1),
+        ("tried_day", 1),
+        ("checks", 1),
+    ] {
+        let sent = lookups(table).await;
+        assert_eq!(sent.len(), reads, "{table}: {sent:#?}");
+    }
     let texts = |reads: &[common::Read]| -> Vec<String> {
         // the instants of the request are in the text
         let digits = |sql: &str| sql.chars().filter(|c| !c.is_ascii_digit()).collect();

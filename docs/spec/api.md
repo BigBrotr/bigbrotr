@@ -557,9 +557,9 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 | `GET /v1/events?…` | page of events, newest first or by arrival | by filter | v0.4 |
 | `POST /v1/events/query` | the same, with a NIP-01 filter in the body | by filter | v0.4 |
 | `GET /v1/events/count?…` | exact count of the events of a filter, and its basis | by filter | v0.4 |
-| `GET /v1/relays?…` | page of relays with filters, and the counts of the registry | registry, `candidate`, `relay_status`, `relay_latest`, `checks` (the addresses of `counts`), statistics | v0.3 (state, health, collection, `counts`); v0.4 (`events_30d`, `seen_on_no_other`); v0.5 (checks, `removals`, `sort=unexplained_share`) |
-| `GET /v1/relays/count?by=…` | number of relays per state, health, network or country | registry, `relay_latest`, `checks` (the addresses) | v0.3 (`state`, `health`, `network`); v0.5 (`country`) |
-| `GET /v1/relays/{relay}` | one relay | registry, `relay_status`, `sessions`, `alert_state`, checks, statistics | v0.3; v0.4 statistics; v0.5 checks and removals |
+| `GET /v1/relays?…` | page of relays with filters, and the counts of the registry | registry, `candidate`, `relay_status`, `check_day`, `docs`, `checks` (the countries), statistics | v0.3 (state, health, collection, `counts`); v0.4 (`events_30d`, `seen_on_no_other`); v0.5 (checks, `removals`, `sort=unexplained_share`) |
+| `GET /v1/relays/count?by=…` | number of relays per state, health, network or country | registry, `check_day`, `docs`, `checks` (the countries) | v0.3 (`state`, `health`, `network`); v0.5 (`country`) |
+| `GET /v1/relays/{relay}` | one relay | registry, `relay_status`, `sessions`, `alert_state`, `check_day`, `docs`, checks, statistics | v0.3; v0.4 statistics; v0.5 checks and removals |
 | `GET /v1/relays/{relay}/-/sessions` | sessions of the relay | `sessions` | v0.3 |
 | `GET /v1/relays/{relay}/-/checks` | checks of the relay over time | `checks` | v0.3 (`open`, `read`); v0.5 (every check) |
 | `GET /v1/relays/{relay}/-/nip11`, `…/-/nip11/{sha256}` | NIP-11 document versions (`bigbrotr.nip11/1`), one version (`bigbrotr.nip11_doc/1`) | `docs` | v0.5 |

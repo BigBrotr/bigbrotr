@@ -31,10 +31,9 @@ pub(super) const HOUR_MS: i64 = 3_600_000;
 pub(super) const DAY_MS: i64 = 24 * HOUR_MS;
 /// The window of `open_success` and of `refused` (docs/spec/api.md#res-relay).
 pub(super) const WEEK_MS: i64 = 7 * DAY_MS;
-/// The window of the AUTH challenge that puts 42 in `tested_nips` (start value, docs/spec/census.md#checks).
-const TESTED_42_MS: i64 = 30 * DAY_MS;
-/// The checks that the relay list reads (docs/spec/api.md#res-relays): those of the longest window of its items.
-const LIST_MS: i64 = TESTED_42_MS;
+/// The window of the newest check of each type and of the AUTH challenge that puts 42 in `tested_nips` (start value,
+/// docs/spec/census.md#checks).
+const MONTH_MS: i64 = 30 * DAY_MS;
 /// A `live` row starts at most one bucket before a slice that it overlaps (docs/spec/census.md#health-evidence).
 const LIVE_BUCKET_MS: i64 = 300_000;
 
@@ -144,43 +143,10 @@ pub(super) fn delivers(rounds: &[census_reads::Round], lines: &[Line]) -> bool {
     since.peek().is_some() && since.all(live)
 }
 
-/// The checks that `facts` reads.
-const FACTS: &str = "type IN ('open', 'read', 'write', 'stored', 'retained', 'nip11')";
 /// So many read-backs of the write probe are looked at, the newest ones: a probe is made once a day.
 const READ_BACKS: usize = 40;
 
-/// The rows of `checks` that `facts` reads: those of `LIST_MS`, so that the document of a relay and the list say the same.
-pub(super) enum Rows {
-    /// Those of one relay (id, host).
-    Relay(u32, u32),
-    /// Those of every relay.
-    List,
-}
-
-impl Rows {
-    /// The condition on the rows, on the key of `checks` (type, host, relay, at).
-    fn sql(&self, now_ms: i64) -> String {
-        let of = match self {
-            Rows::Relay(relay, host) => format!("host = {host} AND relay = {relay}"),
-            Rows::List => "relay != 0".to_owned(),
-        };
-        let from = now_ms - LIST_MS;
-        format!("{FACTS} AND {of} AND at >= fromUnixTimestamp64Milli({from})")
-    }
-
-    /// The condition on `docs`: a relay reads the documents of its own checks, and not those of every relay.
-    fn documents(&self, now_ms: i64) -> String {
-        match self {
-            Rows::Relay(..) => format!(
-                " AND sha256 IN (SELECT assumeNotNull(doc) FROM checks WHERE {} AND type = 'nip11' AND doc IS NOT NULL)",
-                self.sql(now_ms)
-            ),
-            Rows::List => String::new(),
-        }
-    }
-}
-
-/// What the rows of both writers say of one relay, from one read of `checks` (`facts`): of the rows that it read.
+/// What the checks of both writers say of one relay (`facts`).
 #[derive(Clone, Debug, Default, clickhouse::Row, Deserialize)]
 pub(super) struct Facts {
     pub(super) relay: u32,
@@ -315,61 +281,69 @@ pub(super) fn tested_nips(facts: Option<&Facts>, class: Option<Class>) -> Vec<u1
     out
 }
 
-/// The `Facts` of every relay with a row in `rows`, at `now_ms`, from one read of `checks`. The
-/// medians are of the nearest rank (`quantileExactLow`), so a median is a measured `ms`. The documents are read beside it,
-/// once for all the relays.
+/// The `Facts` of the relay `of`, or of every relay, at `now_ms`, from the days of `check_day` in `MONTH_MS`: the document
+/// of a relay and the list say the same. The medians are of the nearest rank (`quantileExactLow`), so a median is a
+/// measured `ms`. Of `docs` only the newest documents of these relays are read, and not every one ever stored.
 pub(super) async fn facts(
     reads: &Reads<'_>,
-    rows: &Rows,
+    of: Option<u32>,
     now_ms: i64,
 ) -> Result<Vec<Facts>, Error> {
-    let day = format!("at >= fromUnixTimestamp64Milli({})", now_ms - DAY_MS);
-    // `argMax` of a tuple: `argMax(ip, at)` alone skips a NULL `ip` and would give an older address
-    let open = "census AND type = 'open' AND status IN ('ok', 'fail')";
-    let ok_open =
-        format!("census AND type = 'open' AND status = 'ok' AND ms IS NOT NULL AND {day}");
-    let ok_read =
-        format!("census AND type = 'read' AND status = 'ok' AND ms IS NOT NULL AND {day}");
+    let of = of.map_or(String::new(), |relay| format!(" AND relay = {relay}"));
+    let days = |from_ms: i64| {
+        format!(
+            "FROM check_day WHERE day >= toDate(fromUnixTimestamp64Milli({from_ms}), 'UTC'){of}"
+        )
+    };
+    let month_ms = now_ms - MONTH_MS;
+    let month = format!("fromUnixTimestamp64Milli({month_ms})");
+    let day = format!("fromUnixTimestamp64Milli({})", now_ms - DAY_MS);
+    let ok = |kind: &str| format!("type = '{kind}' AND status = 'ok' AND ms IS NOT NULL");
+    let (ok_open, ok_read) = (ok("open"), ok("read"));
     let failed = "status = 'fail' AND NOT refused AND NOT answers";
-    let tried =
-        format!("census AND {day} AND (type = 'read' AND status = 'ok' OR answers OR {failed})");
+    let tried = format!("type = 'read' AND status = 'ok' OR answers OR {failed}");
     let read_back = |kind: &str| {
         format!(
-            "arraySlice(arrayReverseSort(x -> x.2, groupArrayIf(\
-               (assumeNotNull(probe_event), toUnixTimestamp64Milli(at), toBool(status = 'ok')), \
-               own AND type = '{kind}' AND probe_event IS NOT NULL AND (status = 'ok' OR reason = 'missing'))), \
+            "arraySlice(arrayMap(r -> (r.event, toUnixTimestamp64Milli(r.at), r.found), \
+               arrayReverseSort(r -> r.at, arrayFilter(r -> r.type = '{kind}' AND r.at >= {month}, f.backs))), \
              1, {READ_BACKS}) AS {kind}"
         )
     };
     let (stored, retained) = (read_back("stored"), read_back("retained"));
+    let newest = format!("maxIf(nip11, nip11.at >= {month})");
     reads
         .query(&format!(
-            "SELECT f.* EXCEPT (sha256), d.facts AS document FROM (SELECT relay, \
-               toUnixTimestamp64Milli(maxIfOrNull(at, census AND status != 'skip')) AS last_ms, \
-               argMaxIf(tuple(toString(status), toString(reason), http_status), tuple(at, toInt8(type)), \
-                        census AND status != 'skip') AS last, \
-               countIf({ok_open}) AS opens, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_open}) AS open_p50, \
-               countIf({ok_read}) AS reads, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_read}) AS read_p50, \
-               maxIf(auth_challenge, type = 'read' AND at >= fromUnixTimestamp64Milli({tested})) AS auth, \
-               toUnixTimestamp64Milli(maxIfOrNull(at, {open})) AS open_ms, \
-               argMaxIf(tuple(ip, CAST(cdn AS String)), at, {open}) AS address, \
-               if(countIf(census AND {day} AND {failed}) = 0, [], \
-                  arraySort(groupArrayIf(tuple(toUnixTimestamp64Milli(at), {failed}), {tried}))) AS tried, \
-               argMaxIf(tuple(toUnixTimestamp64Milli(at), toString(status), toString(reason)), at, \
-                        own AND type = 'write' AND status IN ('ok', 'fail')) AS write, \
+            "SELECT f.relay AS relay, \
+               if(f.l.status = '', NULL, toUnixTimestamp64Milli(f.l.at)) AS last_ms, \
+               (f.l.status, f.l.reason, nullIf(f.l.http_status, 0)) AS last, \
+               t.opens AS opens, t.open_p50 AS open_p50, t.reads AS reads, t.read_p50 AS read_p50, \
+               toUInt8(f.asked >= {month}) AS auth, \
+               if(toUnixTimestamp64Milli(f.a.at) = 0, NULL, toUnixTimestamp64Milli(f.a.at)) AS open_ms, \
+               (if(f.a.ip = toIPv6('::'), NULL, f.a.ip), f.a.cdn) AS address, \
+               t.tried AS tried, \
+               (toUnixTimestamp64Milli(f.w.at), f.w.status, f.w.reason) AS write, \
                {stored}, {retained}, \
-               argMaxIf(tuple(toString(status), doc), at, own AND type = 'nip11' AND status != 'skip') AS nip11, \
-               ifNull(nip11.2, toFixedString('', 32)) AS sha256 \
-             FROM (SELECT relay, type, at, status, reason, ms, http_status, auth_challenge, ip, cdn, probe_event, doc, \
-                          {refused} AS refused, type = 'read' AND (auth_challenge OR reason IN ({answers})) AS answers, \
-                          method < {COLLECT_METHOD} AS own, own AND type IN ('open', 'read') AS census \
-                   FROM checks WHERE {rows}) \
-             GROUP BY relay) AS f \
-             LEFT JOIN (SELECT sha256, facts FROM docs FINAL WHERE facts != ''{documents}) AS d ON d.sha256 = f.sha256 \
+               (f.n.status, nullIf(f.n.doc, toFixedString('', 32))) AS nip11, \
+               d.facts AS document \
+             FROM (SELECT relay, maxIf(last, last.at >= {month}) AS l, maxIf(address, address.at >= {month}) AS a, \
+                     max(challenged) AS asked, maxIf(write, write.at >= {month}) AS w, {newest} AS n, \
+                     groupUniqArrayArray(read_backs) AS backs {month_days} GROUP BY relay) AS f \
+             LEFT JOIN (SELECT relay, countIf({ok_open}) AS opens, countIf({ok_read}) AS reads, \
+                          quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_open}) AS open_p50, \
+                          quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_read}) AS read_p50, \
+                          if(countIf({failed}) = 0, [], \
+                             arraySort(groupArrayIf(tuple(toUnixTimestamp64Milli(at), {failed}), {tried}))) AS tried \
+                        FROM (SELECT relay, r.at AS at, r.type AS type, r.status AS status, r.reason AS reason, r.ms AS ms, \
+                                r.http_status AS http_status, r.waits AS waits, {refused} AS refused, \
+                                type = 'read' AND (r.challenged OR reason IN ({answers})) AS answers \
+                              FROM (SELECT relay, arrayJoin(groupUniqArrayArray(runs)) AS r {last_days} GROUP BY relay) \
+                              WHERE r.at >= {day}) \
+                        GROUP BY relay) AS t ON t.relay = f.relay \
+             LEFT JOIN (SELECT sha256, facts FROM docs FINAL WHERE facts != '' \
+                          AND sha256 IN (SELECT {newest}.doc {month_days} GROUP BY relay)) AS d ON d.sha256 = f.n.doc \
              ORDER BY f.relay",
-            tested = now_ms - TESTED_42_MS,
-            rows = rows.sql(now_ms),
-            documents = rows.documents(now_ms),
+            month_days = days(month_ms),
+            last_days = days(now_ms - DAY_MS),
             refused = refused_sql(),
             answers = CheckReason::ANSWERS
                 .map(|r| serde_json::to_string(&r).unwrap_or_default().replace('"', "'"))
@@ -448,16 +422,12 @@ pub(super) async fn countries(reads: &Reads<'_>) -> Result<HashMap<[u8; 16], Str
     Ok(rows.into_iter().map(|r| (r.address, r.country)).collect())
 }
 
-/// `Line::refused` in SQL, from the same rule.
+/// `Line::refused` in SQL, from the same rule; `waits`: the answer had a `retry-after`.
 fn refused_sql() -> String {
-    let with = |retry_after| {
-        let no = (100..600).filter(|s| Refusal::from_upgrade(*s, retry_after).is_some());
+    let with = |waits| {
+        let no = (100..600).filter(|s| Refusal::from_upgrade(*s, waits).is_some());
         let no: Vec<String> = no.map(|s| s.to_string()).collect();
-        format!(
-            "retry_after IS {}NULL AND http_status IN ({})",
-            if retry_after { "NOT " } else { "" },
-            no.join(", ")
-        )
+        format!("waits = {waits} AND http_status IN ({})", no.join(", "))
     };
     format!(
         "(type = 'open' AND reason = 'http' AND ifNull({} OR {}, 0) OR type = 'read' AND reason = 'rate-limited')",

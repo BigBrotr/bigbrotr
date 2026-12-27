@@ -18,7 +18,7 @@ pub mod restore;
 pub mod scrub;
 pub mod stop;
 pub mod text_index;
-mod view_tables;
+pub mod view_tables;
 
 use std::future::Future;
 use std::path::PathBuf;
