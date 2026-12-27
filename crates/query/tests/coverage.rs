@@ -666,7 +666,7 @@ async fn day_closes_beside_the_page() {
     );
     let doc = page(&q, By::Relay, &CoverageFilter::default(), 10, None).await;
     for item in items(&doc) {
-        assert_eq!(windows(item), [(NOVEMBER * DAY, END, "ok")]);
+        assert_eq!(windows(&item.windows), [(NOVEMBER * DAY, END, "ok")]);
         assert_eq!(item.covered_share, Some(1.0));
     }
 }
