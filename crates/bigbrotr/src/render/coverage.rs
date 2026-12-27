@@ -58,9 +58,18 @@ pub(crate) fn coverage(doc: &CoverageDoc, style: &Style, listing: &mut Listing) 
             if let ([one], true) = (items.as_slice(), style.tty) {
                 rows.extend(one.methods.iter().map(|of| method(of, style)));
             }
+            // the words of the history are a sentence, which leaves no room for the relay in 80 columns
+            let (header, right): (&[_], &[_]) = if style.tty {
+                (&["RELAY", "COVERED OF ASKED", "REFUSED"], &[1, 2])
+            } else {
+                (
+                    &["RELAY", "HISTORY", "COVERED OF ASKED", "REFUSED"],
+                    &[2, 3],
+                )
+            };
             let columns = Columns {
-                header: &["RELAY", "HISTORY", "COVERED OF ASKED", "REFUSED"],
-                right: &[2, 3],
+                header,
+                right,
                 from: &[],
                 cut: Some(0),
             };
@@ -137,7 +146,8 @@ fn month(m: &MonthRelays, style: &Style) -> Vec<String> {
 
 fn relay(r: &RelayCoverage, style: &Style) -> Vec<String> {
     line(
-        [inert(&r.relay), r.history.to_string()],
+        inert(&r.relay),
+        Some(r.history.to_string()),
         (r.covered_of_asked, r.refused),
         &r.windows,
         style,
@@ -148,18 +158,22 @@ fn relay(r: &RelayCoverage, style: &Style) -> Vec<String> {
 fn method(of: &MethodCoverage, style: &Style) -> Vec<String> {
     let name = format!("  by {}", word(&of.method));
     let of_method = (of.covered_of_asked, of.refused);
-    line([name, String::new()], of_method, &of.windows, style)
+    line(name, None, of_method, &of.windows, style)
 }
 
+/// The cells of a row; on a terminal the words of the history go before the windows, on the line under it.
 fn line(
-    [name, history]: [String; 2],
+    name: String,
+    mut history: Option<String>,
     (covered, refused): (Option<f64>, u64),
     windows: &[Window],
     style: &Style,
 ) -> Vec<String> {
-    let mut row = vec![
-        name,
-        history,
+    let mut row = vec![name];
+    if !style.tty {
+        row.extend(history.take());
+    }
+    row.extend([
         or_dash(covered, |share| {
             if style.tty {
                 percent(share)
@@ -168,7 +182,7 @@ fn line(
             }
         }),
         count(style, refused),
-    ];
+    ]);
     let window = |w: &Window| {
         let (from, to) = (day(secs_ms(w.t_from)), day(secs_ms(w.t_to)));
         format!("{from} to {to} {}", word(&w.status).replace('_', " "))
@@ -180,8 +194,14 @@ fn line(
         let things = if more == 1 { "window" } else { "windows" };
         windows.push(format!("{more} more {things}"));
     }
-    if !(style.tty && windows.is_empty()) {
-        row.push(windows.join(", "));
+    let windows = (!windows.is_empty()).then(|| windows.join(", "));
+    if style.tty {
+        let under: Vec<String> = history.into_iter().chain(windows).collect();
+        if !under.is_empty() {
+            row.push(under.join(" · "));
+        }
+    } else {
+        row.push(windows.unwrap_or_default());
     }
     row
 }

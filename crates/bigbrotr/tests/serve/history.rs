@@ -89,6 +89,11 @@ async fn a_history_that_goes_on_is_complete_nowhere() {
         first / 86_400
     ))
     .await;
+    ch(&format!(
+        "INSERT INTO kind_day VALUES ({}, 1, {yesterday}, 5, 50, 0)",
+        first / 86_400
+    ))
+    .await;
     let month = |second: u64| record::date(i64::try_from(second).unwrap() * 1000)[..7].to_owned();
     let of_span = format!("[({from}, {to}, [])], [], []");
     ch(&format!(
