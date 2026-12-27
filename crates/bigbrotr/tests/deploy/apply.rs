@@ -23,8 +23,16 @@ const SERVICES: [&str; 7] = [
 ];
 const ROLES: [&str; 4] = ["collect", "census", "maintain", "serve"];
 
+/// The container of each service, by one look at the project: `docker compose ps` for each is a program that starts.
 fn containers(release: &Release) -> BTreeMap<&'static str, String> {
-    SERVICES.map(|s| (s, release.container(s))).into()
+    let of_project = format!("label=com.docker.compose.project={}", release.project);
+    let service = "{{.Label \"com.docker.compose.service\"}} {{.ID}}";
+    let no_run = "label=com.docker.compose.oneoff=False";
+    let filters = ["--filter", &of_project, "--filter", no_run];
+    let args = ["ps", "--all", "--no-trunc", "--format", service];
+    let list = docker(&[&args[..], &filters].concat());
+    let ids: BTreeMap<&str, &str> = list.lines().filter_map(|l| l.split_once(' ')).collect();
+    SERVICES.map(|s| (s, ids[s].to_owned())).into()
 }
 
 /// The services whose container `act` made again.
@@ -48,21 +56,27 @@ fn up_alone(release: &Release) {
 
 /// Starts the roles again, as after a crash or a reboot, and waits until each one is healthy.
 fn restart(release: &Release) {
+    let containers = containers(release);
     text(
         &release.compose(&[&["restart"], &ROLES[..]].concat()),
         "restart",
     );
-    for role in ROLES {
-        until(&format!("{role} is healthy again"), || {
-            release.inspect(role)["State"]["Health"]["Status"] == "healthy"
-        });
-    }
+    let ids = ROLES.map(|role| containers[role].as_str());
+    let health = ["inspect", "--format", "{{.State.Health.Status}}"];
+    until("each role is healthy again", || {
+        let health = docker(&[&health[..], &ids].concat());
+        health.lines().filter(|l| *l == "healthy").count() == ROLES.len()
+    });
 }
 
 /// The file on the host that `service` has as its configuration.
 fn file_of(release: &Release, service: &str) -> String {
-    let of = release.inspect(service);
-    let mounts = of["Mounts"].as_array().unwrap();
+    file_in(&release.inspect(service))
+}
+
+/// The file on the host that a container has as its configuration, by its `docker inspect`.
+fn file_in(container: &Value) -> String {
+    let mounts = container["Mounts"].as_array().unwrap();
     let file = mounts
         .iter()
         .find(|m| m["Destination"] == "/etc/bigbrotr/bigbrotr.toml");
@@ -190,10 +204,16 @@ fn up_recreates_only_changed_roles(release: &Release) {
 
 /// The file that each role has as its configuration.
 fn files_of_roles(release: &Release) -> [String; ROLES.len()] {
-    ROLES.map(|role| file_of(release, role))
+    let containers = containers(release);
+    let ids = ROLES.map(|role| containers[role].as_str());
+    let roles = docker(&[&["inspect"], &ids[..]].concat());
+    let roles: Vec<Value> = serde_json::from_str(&roles).unwrap();
+    std::array::from_fn(|n| file_in(&roles[n]))
 }
 
-fn role_files_stay(release: &Release) {
+/// At the restart two changes that no role runs yet stand beside its files: the files of three runs of `config env`, and an
+/// edit that no `config env` has seen.
+fn restart_keeps_the_applied_file(release: &Release) {
     let (before, applied) = (role_files(release), files_of_roles(release));
     for since in ["\"4 days\"", "\"5 days\"", "\"6 days\""] {
         set(release, "since", since);
@@ -201,30 +221,31 @@ fn role_files_stay(release: &Release) {
     }
     let after = role_files(release);
     assert_eq!(after.len(), before.len() + 3, "those of collect");
-    restart(release);
-    assert_eq!(files_of_roles(release), applied, "config env alone");
     for (name, file) in &before {
         assert_eq!(after.get(name), Some(file), "{name}");
     }
-    assert_eq!(role_files(release), after);
-    one_way(release);
-}
-
-fn restart_keeps_the_applied_file(release: &Release) {
-    let (applied, limit) = (files_of_roles(release), reader_limit(release));
-    let memory = release.inspect("collect")["HostConfig"]["Memory"].clone();
+    let limit = reader_limit(release);
     let toml = fs::read(release.dir.join("bigbrotr.toml")).unwrap();
-    let nothing_changed = |case: &str| {
-        assert_eq!(files_of_roles(release), applied, "{case}");
-        assert_eq!(reader_limit(release), limit, "{case}");
-    };
-    let edits = [("since", "\"7 potatoes\""), ("memory", "\"9GB\"")];
-    for (key, value) in edits {
+    for (key, value) in EDITS {
         set(release, key, value);
     }
     restart(release);
-    nothing_changed("a restart");
-    for (key, value) in edits {
+    assert_eq!(files_of_roles(release), applied);
+    assert_eq!(reader_limit(release), limit);
+    assert_eq!(role_files(release), after);
+    fs::write(release.dir.join("bigbrotr.toml"), toml).unwrap();
+    release.up();
+    assert_ne!(files_of_roles(release), applied);
+}
+
+/// Edits of `bigbrotr.toml` that wait for `config env`: a value with an error, and another `memory`.
+const EDITS: [(&str, &str); 2] = [("since", "\"7 potatoes\""), ("memory", "\"9GB\"")];
+
+fn up_alone_keeps_the_applied_file(release: &Release) {
+    let (applied, limit) = (files_of_roles(release), reader_limit(release));
+    let memory = release.inspect("collect")["HostConfig"]["Memory"].clone();
+    let toml = fs::read(release.dir.join("bigbrotr.toml")).unwrap();
+    for (key, value) in EDITS {
         fs::write(release.dir.join("bigbrotr.toml"), &toml).unwrap();
         set(release, key, value);
         let made = made_by(release, || up_alone(release));
@@ -232,7 +253,8 @@ fn restart_keeps_the_applied_file(release: &Release) {
         until("migrate ended", || {
             release.inspect("migrate")["State"]["Running"] == false
         });
-        nothing_changed(key);
+        assert_eq!(files_of_roles(release), applied, "{key}");
+        assert_eq!(reader_limit(release), limit, "{key}");
     }
 
     one_way(release);
@@ -366,10 +388,13 @@ fn only_the_one_way_applies_a_change() {
     let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
     release.up();
     let all: [Case; 3] = [
-        ("role_files_stay", role_files_stay),
         (
             "restart_keeps_the_applied_file",
             restart_keeps_the_applied_file,
+        ),
+        (
+            "up_alone_keeps_the_applied_file",
+            up_alone_keeps_the_applied_file,
         ),
         ("missing_role_file", missing_role_file),
     ];
