@@ -573,7 +573,7 @@ Almost everything that goes wrong comes from outside, and it must never become a
 | Class | Examples | Behaviour | Where it shows |
 |---|---|---|---|
 | Caused by the relay | wrong signature, `CLOSED`, timeout, message over the limit, broken JSON, a refusal | never an `Err` to the caller: a session state, a gap marker, a counter, a pause | `bigbrotr relay show`, `bb_collect_admitted_total{result="bad_sig"}` |
-| Engine, transient | network, timeout, too many parts, ClickHouse down | the epoch is not acknowledged; retry with growing wait; the governor lowers the credit; sockets stop reading | alerts `LiveLagHigh`, `InsertRejected` |
+| Engine, transient | network, timeout, too many parts, ClickHouse down | the epoch is not acknowledged; retry with growing wait; the governor lowers the credit; sockets stop reading | alerts `LiveLagHigh`, `LiveStopped`, `InsertRejected` |
 | Fatal | unknown key in the TOML, migration fingerprint changed, invariant broken | log, exit with code 1 (2 for usage, configuration or schema); Compose restarts; the alert fires | `RoleDown`, `doctor` |
 
 ```rust
@@ -919,6 +919,7 @@ The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz
 | `nip19` | core | no panic; decode then encode gives the input; a coordinate with any `d` value round-trips | v0.3 |
 | `time_value` | core | no panic at any request time; the first instant of a value is never after its last one; a span keeps its number and its unit, a day and a month their text | v0.3 |
 | `link_text` | core | no panic; the path of a document (`links.self`) is no longer than a request may be, has only the characters of a URL, and reads back as the names and the values that it was written with | v0.10 |
+| `slug_text` | core | no panic; a name or a filter in the name of a file has only `a-z0-9-`, never two `-` together or one at an end, and is no longer than its limit | v0.10 |
 | `folder_text` | core | no panic; the name of a level is one of the four; a signature of a manifest holds for the bytes, the key and the signature as they were made, and for none with one bit changed | v0.4 |
 | `parquet_pages` | jobs | no panic; the walk over the pages of a foreign Parquet file ends, with the same answer from a reader that gives one byte at a time | v0.4 |
 | `filter_json` | query | no panic; every accepted JSON filter becomes a `Filter` inside the limits | v0.4 |
