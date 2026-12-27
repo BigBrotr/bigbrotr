@@ -119,8 +119,8 @@ pub(crate) fn part(at_ms: i64) -> Value {
                      "received": { "events": 8_604_118_000u64, "bytes": 9_104_000_000_000u64 },
                      "bytes_per_s_1h": 2.1e6, "reached": "2024-03-01",
                      "waits": { "asked": 214, "host_pace": 96, "host_pace_at_key": 41, "hourly_connections": 12,
-                                "relay_wait": 138, "memory": 0, "sockets": 141, "own_fault": 0 },
-                     "ends": { "host": "relay.example.com", "host_days": 19.2, "all_days": 6.4 } },
+                                "relay_wait": 138, "memory": 0, "sockets": 141, "credit": 0, "own_fault": 0 },
+                     "ends": { "slowest": { "host": "relay.example.com", "days": 19.2 }, "all_days": 6.4 } },
         "stages": {
             "sockets": { "live": 1744, "live_bytes_per_s": 10.2e6, "read_pause_s": 0.0, "out_of_live": 0,
                          "history_requests": 214, "history_bytes_per_s": 2.0e6, "history_bytes_60s": 120_000_000u64 },
@@ -401,8 +401,12 @@ fn wanted_against_the_memory_of_the_row() {
     const HOLDS: &str =
         " It fetches the ids that it knows before it asks for more. Nothing to do.\n";
     let d = derived();
+    let full = governor(NOW, None).credit;
     let at = |most: Option<u64>, wanted: i64, credit: i64| {
-        let mut g = governor(NOW, Some(part(NOW)));
+        let mut p = part(NOW);
+        // Below its cap history uses all of the credit.
+        p["stages"]["permits"]["history_bytes"] = json!(if credit < full { credit } else { 0 });
+        let mut g = governor(NOW, Some(p));
         (g.wanted, g.credit) = (wanted, credit);
         let store = g.stages["store"].as_object_mut().unwrap();
         match most {
@@ -414,7 +418,6 @@ fn wanted_against_the_memory_of_the_row() {
         let credit = text::history(&v.history_part().unwrap(), &PIPE);
         (v.doc.roles.collect.unwrap().bottleneck, stages, credit)
     };
-    let full = governor(NOW, None).credit;
     let full_speed = "answer\tHistory is as fast as the relays answer. No setting makes it faster.";
     let (bottleneck, stages, credit) = at(Some(1_000_000), 900_000, full);
     assert_eq!(bottleneck, "wanted");

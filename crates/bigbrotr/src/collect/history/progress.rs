@@ -42,20 +42,23 @@ impl Runner {
         (!can).then_some(Wait::Connection)
     }
 
-    /// What `relay` waits for once the plan gave its sessions out: `runs` are the relays with one, and `waits` what
-    /// `wait_of` said before.
+    /// What `relay` waits for once the plan gave its sessions out at `credit`: `runs` are the relays with one, and `waits`
+    /// what `wait_of` said before.
     pub(super) fn wait(
         &self,
         relay: RelayId,
         runs: &HashSet<RelayId>,
         waits: &HashMap<RelayId, Wait>,
         class: Option<Class>,
+        credit: u64,
     ) -> Wait {
         if self.coming.contains_key(&relay) || runs.contains(&relay) {
             return Wait::Asked;
         }
         waits.get(&relay).copied().unwrap_or_else(|| {
-            if class.is_some_and(|c| self.lacks.contains(&c)) {
+            if credit == 0 {
+                Wait::Credit
+            } else if class.is_some_and(|c| self.lacks.contains(&c)) {
                 Wait::Memory
             } else {
                 Wait::Place
@@ -74,7 +77,7 @@ impl Runner {
         let since_ms = self.parts.tally.paced_since_ms(now_ms);
         let paced = coverage
             .zip(since_ms)
-            .map(|(coverage, since_ms)| coverage.events_since(since_ms))
+            .map(|(coverage, since_ms)| coverage.pace_since(since_ms))
             .unwrap_or_default();
         let mut months = Months::default();
         let relays: Vec<ends::Relay> = (inputs.relays.iter())
@@ -85,7 +88,7 @@ impl Runner {
                     host: self.parts.board.url(r.id)?.host().to_owned(),
                     months: own,
                     events: coverage.map_or(0, |c| c.events(r.id)),
-                    of_span: paced.get(&r.id).copied().unwrap_or(0),
+                    pace: paced.get(&r.id).copied().unwrap_or_default(),
                 })
             })
             .collect();
@@ -106,10 +109,10 @@ impl Runner {
     }
 }
 
-/// The day down to which half of the relays of `inputs`, or more, have given their history; `None` when half of them are
-/// done, or with none.
+/// The day down to which half of the relays of `inputs`, or more, have given the range of their history; `None` when half
+/// of them are done with it, or with none.
 fn reached(inputs: &Inputs) -> Option<String> {
-    let next = inputs.relays.iter().map(|r| plan::left(r, inputs));
+    let next = inputs.relays.iter().map(|r| plan::left_of_range(r, inputs));
     let mut tops: Vec<u64> = next.map(|w| w.map_or(0, |w| w.t_to)).collect();
     tops.sort_unstable();
     let half = tops.len().checked_sub(1)? / 2;

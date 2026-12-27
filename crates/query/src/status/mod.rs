@@ -1336,18 +1336,18 @@ fn inputs(
 fn history(h: &stages::History, rule: &Inputs) -> HistoryLeft {
     let held_by = rule.held_by();
     // The pace of the last 24 h says nothing of the time that a full disk takes.
-    let ends = h
-        .ends
-        .as_ref()
-        .filter(|_| held_by.is_some_and(|l| l != Limit::Disk));
-    // At `bandwidth` a host that ends gives its part to the others: the end is that of all together.
-    let (days, end) = ends
-        .map(|e| {
-            if at_bandwidth(whole(h.bytes_per_s_1h * 60.0), rule.bandwidth) {
-                (e.all_days, Limit::Bandwidth.as_str().to_owned())
-            } else {
-                (e.host_days, e.host.clone())
+    let limit = held_by.filter(|l| *l != Limit::Disk).map(|l| {
+        // One slow minute in an hour at `bandwidth` changes no end.
+        let at_bandwidth = at_bandwidth(whole(h.bytes_per_s_1h * 60.0), rule.bandwidth);
+        if at_bandwidth { Limit::Bandwidth } else { l }
+    });
+    let (days, end) = limit
+        .zip(h.ends.as_ref())
+        .and_then(|(limit, ends)| {
+            if limit.is_shared() {
+                return Some((ends.all_days, limit.as_str().to_owned()));
             }
+            ends.slowest.as_ref().map(|s| (s.days, s.host.clone()))
         })
         .unzip();
     HistoryLeft {

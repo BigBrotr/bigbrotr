@@ -32,7 +32,7 @@ use crate::{Error, Store, ch_error};
 
 pub use deletion::Target;
 pub use denominators::{Count, Denominators, denominators, weighed};
-pub use history::{Closed, Coverage, History, Received, Refused};
+pub use history::{Closed, Coverage, History, Pace, Received, Refused};
 pub(crate) use history::{Note, Row};
 pub use window::{CoverageAt, Covered};
 

@@ -247,12 +247,14 @@ async fn history_received() {
 }
 
 // status::history_days_left. Property: `days_left` and `end` of the document are those of the host that takes longest at
-// its pace; at `bandwidth` they are those of all hosts together; both are null with no pace (the first hour), with no
-// history left and while a disk guard stops history, and never one without the other; 0 is less than a day. Source of truth:
-// docs/spec/flow.md#history-days, the days worked by hand from the months and the events of each relay here.
+// its pace; under a limit that all relays share they are those of all hosts together, with that limit; both are null with
+// no pace (the first hour, and a limit of each host when none has one), with no history left and while a disk guard stops
+// history, and never one without the other; 0 is less than a day. Source of truth: docs/spec/flow.md#history-days, the
+// days worked by hand from the months and the events of each relay here.
 #[test]
 fn history_days_left() {
     use bigbrotr_core::doc::HistoryLeft;
+    use bigbrotr_store::coverage::Pace;
     use bigbrotr_store::pg::rows::governor::{Governor, Guard};
 
     use crate::collect::scheduler::ends::{Relay, ends};
@@ -265,7 +267,10 @@ fn history_days_left() {
         host: host.to_owned(),
         months: Months { all, done },
         events,
-        of_span: of_day,
+        pace: Pace {
+            events: of_day,
+            hours: 0x3f,
+        },
     };
     let relays = [
         // 10 months left of 100 events each, at 50 a day: 20 days.
@@ -305,6 +310,17 @@ fn history_days_left() {
     assert_eq!(said(engine), of_all("database"));
     let verify = left(&|p, _| p["stages"]["admission"]["verify_busy_share"] = 0.95.into());
     assert_eq!(said(verify), of_all("processor"));
+    // 1,799 hosts with 20,000 events left and one with 36 million, which gave as much as each of them: its own pace says
+    // 3,600 days, and all that is left, 71,980,000 at 18,000,000 a day, takes 3.999.
+    let mut many: Vec<Relay> = (1..1_800)
+        .map(|n| relay(&format!("relay{n}.example"), 2, 4, 20_000, 10_000))
+        .collect();
+    many.push(relay("large.example", 1, 61, 600_000, 10_000));
+    let behind = left(&|p, g| {
+        p["history"]["ends"] = serde_json::to_value(ends(&many, day)).unwrap();
+        waits("sockets")(p, g);
+    });
+    assert_eq!(said(behind), of_all("sockets"));
     // The limits of each host alone.
     for word in ["asked", "host_pace", "hourly_connections", "relay_wait"] {
         assert_eq!(said(left(&waits(word))), of_host, "{word}");
@@ -324,6 +340,15 @@ fn history_days_left() {
     let stopped = left(&|_, g| g.guard = Guard::History);
     assert_eq!(stopped.held_by.as_deref(), Some("disk"));
     assert_eq!(said(stopped), not_known);
-    let soon = left(&|p, _| p["history"]["ends"]["host_days"] = 0.4.into());
+    // With no pace of a host, the limits of each host alone give no end, and those that all share do.
+    let no_pace = |word: &'static str| {
+        move |p: &mut serde_json::Value, _: &mut Governor| {
+            p["history"]["ends"]["slowest"] = serde_json::Value::Null;
+            p["history"]["waits"][word] = 1_700.into();
+        }
+    };
+    assert_eq!(said(left(&no_pace("relay_wait"))), not_known);
+    assert_eq!(said(left(&no_pace("sockets"))), of_all("sockets"));
+    let soon = left(&|p, _| p["history"]["ends"]["slowest"]["days"] = 0.4.into());
     assert_eq!(soon.days_left, Some(0));
 }

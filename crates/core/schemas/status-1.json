@@ -1022,7 +1022,7 @@
         },
         "days_left": {
           "title": "Days left",
-          "description": "At the pace of the last 24 h; null while collect has run for less than an hour, while the disk stops history, and when no history is left.",
+          "description": "At the pace of the last 24 h; null while collect has run for less than an hour, while too little came to have a pace, while the disk stops history, and when no history is left.",
           "type": [
             "integer",
             "null"
@@ -1032,7 +1032,7 @@
         },
         "end": {
           "title": "End",
-          "description": "The host that sets the end, or `bandwidth`; null with `days_left`.",
+          "description": "What sets the end: the host that takes longest, or the word of `held_by` when all relays share that limit; null with `days_left`.",
           "type": [
             "string",
             "null"
@@ -1040,7 +1040,7 @@
         },
         "held_by": {
           "title": "Held by",
-          "description": "What holds history now: `disk`, `transfer`, `memory`, `database`, `processor` or `bandwidth`, which hold all of it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`, `memory`, `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.",
+          "description": "What holds history now: `disk`, `transfer`, `memory`, `database`, `processor`, `credit` or `bandwidth`, which hold all of it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`, `memory`, `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.",
           "type": [
             "string",
             "null"
@@ -1102,6 +1102,13 @@
           "format": "uint32",
           "minimum": 0
         },
+        "credit": {
+          "title": "Credit",
+          "description": "Nothing starts now: history has no credit.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
         "host_pace": {
           "title": "Host pace",
           "description": "Its host had its requests of this minute, or asked for a pause.",
@@ -1111,7 +1118,7 @@
         },
         "host_pace_at_key": {
           "title": "Host pace at key",
-          "description": "Of `host_pace`, the relays whose host showed no limit below `requests_per_minute`.",
+          "description": "Of `host_pace`, the relays whose host showed no limit below `requests_per_minute`, while that key can be higher.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -1160,6 +1167,7 @@
         "relay_wait",
         "memory",
         "sockets",
+        "credit",
         "own_fault"
       ]
     },

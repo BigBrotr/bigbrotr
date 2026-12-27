@@ -1379,10 +1379,11 @@ impl Table {
         })
     }
 
-    /// Whether the pace of the host of `relay` is the most that the configuration allows: it showed no limit below.
-    pub fn at_most_pace(&self, relay: &RelayUrl) -> bool {
+    /// Whether a higher key gives the host of `relay` more pace: it has all of the configured one, so it showed no limit
+    /// below, and that is under `largest`, the most that the key takes.
+    pub fn held_by_key(&self, relay: &RelayUrl, largest: u32) -> bool {
         let most = self.inner.state().part.requests_per_minute_max;
-        self.pace_of(relay) >= most
+        most < largest && self.pace_of(relay) >= most
     }
 
     /// The paces that changed since the last call, by the name of the host, for the role to keep.

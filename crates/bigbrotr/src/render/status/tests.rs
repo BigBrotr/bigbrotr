@@ -407,7 +407,8 @@ fn full_memory(is_late: bool) -> HistoryDoc {
     let mut doc = history_with_credit();
     doc.memory_bytes = doc.memory_limit_bytes.map(|limit| limit / 100 * 93);
     doc.held_by = vec![Input::Memory];
-    doc.collect.as_mut().unwrap().history.held_by = Some("memory".to_owned());
+    let h = &mut doc.collect.as_mut().unwrap().history;
+    (h.held_by, h.end) = (Some("memory".to_owned()), Some("memory".to_owned()));
     if is_late {
         late(&mut doc.collect);
         doc.verdict = late_verdict();
@@ -421,6 +422,7 @@ fn first_history() -> HistoryDoc {
     doc.credit_bytes = doc.credit_cap_bytes;
     let c = doc.collect.as_mut().unwrap();
     c.relays.history_done = 0;
+    c.since_ms = NOW - 40 * 60_000;
     let h = &mut c.history;
     (h.days_left, h.end, h.received_events) = (None, None, Some(1_204_113));
     h.reached = Some("2027-05-18".to_owned());
@@ -454,15 +456,19 @@ fn history_at_the_pace() -> HistoryDoc {
     full_speed(|p| {
         p["history"]["waits"] = json!({
             "asked": 38, "host_pace": 412, "host_pace_at_key": 390, "hourly_connections": 12,
-            "relay_wait": 138, "memory": 0, "sockets": 1, "own_fault": 0
+            "relay_wait": 138, "memory": 0, "sockets": 1, "credit": 0, "own_fault": 0
         });
     })
 }
 
 /// History under way: the credit is half its cap and no input holds it.
 fn history_with_credit() -> HistoryDoc {
-    let mut g = governor(NOW, Some(part(NOW)));
+    let mut g = governor(NOW, None);
     g.credit = g.cap / 2;
+    // History uses all of what it has.
+    let mut p = part(NOW);
+    p["stages"]["permits"]["history_bytes"] = json!(g.credit);
+    g.stages["collect"] = p;
     let mut doc = build(&rows(g), &derived().limits(), NOW)
         .unwrap()
         .history_part()
@@ -1216,6 +1222,7 @@ fn what_holds_history_and_the_key() {
         ("hourly_connections", 0, &[]),
         ("relay_wait", 0, &[]),
         ("sockets", 0, &["bandwidth", "memory", "connections"]),
+        ("credit", 0, &[]),
         ("own_fault", 0, &[]),
     ] {
         let said = of(Some(word), at_key);
@@ -1259,6 +1266,7 @@ fn largest_history() -> HistoryDoc {
         relay_wait: u32::MAX,
         memory: u32::MAX,
         sockets: u32::MAX,
+        credit: u32::MAX,
         own_fault: u32::MAX,
     };
     // Live alone uses the rest of the month: the longest sentence.
@@ -1998,4 +2006,51 @@ fn a_rising_credit_blames_no_database() {
         assert!(screen.contains(says), "{screen}");
         assert!(!screen.contains("database writes"), "{screen}");
     }
+}
+
+// Property: beside the days stands what sets the end, a host or the limit that all relays share; and with no days stands
+// why: the first hour, a full disk, or too little that came. Source of truth: docs/spec/flow.md#history-days.
+#[test]
+fn the_end_has_its_limit_or_its_reason() {
+    let row = |change: &dyn Fn(&mut CollectStatus)| {
+        let mut doc = history_with_credit();
+        change(doc.collect.as_mut().unwrap());
+        let screen = super::history::history(&doc, &PIPE);
+        let row = screen.lines().find_map(|l| l.strip_prefix("end\t"));
+        row.unwrap().to_owned()
+    };
+    let set_by = |word: &str| {
+        row(&|c| (c.history.days_left, c.history.end) = (Some(4), Some(word.to_owned())))
+    };
+    assert_eq!(
+        set_by("slow.example"),
+        "about 4 days left\tslow.example sets the end"
+    );
+    for (word, limit) in [
+        ("bandwidth", "bandwidth"),
+        ("memory", "memory"),
+        ("transfer", "transfer_per_month"),
+        ("sockets", "the number of its places"),
+        ("database", "the database"),
+        ("processor", "the processor"),
+        ("credit", "its speed"),
+    ] {
+        assert_eq!(
+            set_by(word),
+            format!("about 4 days left\t{limit} sets the end")
+        );
+    }
+    let why = |change: &dyn Fn(&mut CollectStatus)| {
+        row(&|c| {
+            (c.history.days_left, c.history.end) = (None, None);
+            c.since_ms = NOW - 3_600_000;
+            change(c);
+        })
+    };
+    let little = "not known yet: too little came in the last 24 h to tell";
+    assert_eq!(why(&|_| {}), little);
+    let hour = "not known yet: collect has run for less than an hour";
+    assert_eq!(why(&|c| c.since_ms += 1), hour);
+    let disk = "not known: the disk is almost full";
+    assert_eq!(why(&|c| c.history.held_by = Some("disk".to_owned())), disk);
 }

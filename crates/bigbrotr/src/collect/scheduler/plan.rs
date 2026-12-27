@@ -132,6 +132,11 @@ pub(crate) fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
     gaps(&asks(relay, inputs), &relay.covered).pop()
 }
 
+/// `left` without the recovery windows: how far down the relay has given its range.
+pub(crate) fn left_of_range(relay: &Relay, inputs: &Inputs) -> Option<Window> {
+    gaps(&merged(range(relay, inputs).into_iter()), &relay.covered).pop()
+}
+
 /// The months of `created_at` that history asks, and those of them with no second left to ask. Each relay counts its
 /// own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -170,15 +175,28 @@ pub(crate) fn months(relay: &Relay, inputs: &Inputs) -> Months {
 }
 
 /// What history asks `relay`, asked or not: its range and each of its recovery windows, sorted, each run that overlaps
-/// or touches as one. The range goes from `top`, the start of its first history session, down to `since`, the depth
-/// limit and the highest top of a refused window that stops history; a recovery window is clipped to the same bottom
-/// and to the clock, and on a NIP-77 relay it waits until its end is settled (`newest`): asked up to there, the rest
-/// would be one more session at each step. A `refused_auth` or `refused_size` window that started before `probed_at`
-/// stops nothing: a new probe asks it once more. Nothing is asked of a relay that walks no history
-/// (`Relay::walks_history`).
+/// or touches as one. A recovery window is clipped to the bottom of the range and to the clock, and on a NIP-77 relay it
+/// waits until its end is settled (`newest`): asked up to there, the rest would be one more session at each step.
 fn asks(relay: &Relay, inputs: &Inputs) -> Vec<Window> {
-    if !relay.walks_history {
+    let Some(range) = range(relay, inputs) else {
         return Vec::new();
+    };
+    let newest = newest(relay.class, inputs.clock);
+    let settled = |w: &&Window| relay.class != Class::Nip77 || w.t_to <= newest;
+    let recovered = relay.recovered.iter().filter(settled).map(|w| Window {
+        t_from: w.t_from.max(range.t_from),
+        t_to: w.t_to.min(newest),
+    });
+    merged(std::iter::once(range).chain(recovered))
+}
+
+/// The range of `relay`, from `top`, the start of its first history session, down to `since`, the depth limit and the
+/// highest top of a refused window that stops history; empty when these are above `top`. A `refused_auth` or
+/// `refused_size` window that started before `probed_at` stops nothing: a new probe asks it once more. `None`: the relay
+/// walks no history (`Relay::walks_history`).
+fn range(relay: &Relay, inputs: &Inputs) -> Option<Window> {
+    if !relay.walks_history {
+        return None;
     }
     let stop = relay
         .refused
@@ -187,19 +205,12 @@ fn asks(relay: &Relay, inputs: &Inputs) -> Vec<Window> {
         .map(|r| r.top)
         .max()
         .unwrap_or(0);
-    let bottom = inputs.since.max(relay.depth_limit.unwrap_or(0)).max(stop);
     let newest = newest(relay.class, inputs.clock);
-    let range = Window {
-        t_from: bottom,
+    Some(Window {
+        t_from: inputs.since.max(relay.depth_limit.unwrap_or(0)).max(stop),
         // Never above the clock.
         t_to: relay.top.map_or(newest, |t| t.min(newest)),
-    };
-    let settled = |w: &&Window| relay.class != Class::Nip77 || w.t_to <= newest;
-    let recovered = relay.recovered.iter().filter(settled).map(|w| Window {
-        t_from: w.t_from.max(bottom),
-        t_to: w.t_to.min(newest),
-    });
-    merged(std::iter::once(range).chain(recovered))
+    })
 }
 
 /// The `active` path relays of `registry` whose history the reference of their endpoint walks
