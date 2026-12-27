@@ -813,17 +813,17 @@ async fn drawn_months() {
     for day in [D, D + 1] {
         rig.write(&drawn.day(day)).await;
     }
-    rig.run(D + 1).await;
-    // The rows written after the last midnight are of a day that is not closed.
+    // With the rows written after the last midnight: counted later, they would have the months run again without a map.
+    rig.run(D + 2).await;
     months().await;
     map(&rig, &[(5, 5), (6, 2), (8, 1)], 2).await;
-    repaired(&rig, D + 1).await;
+    repaired(&rig, D + 2).await;
     prune_before(&rig, "2026-11").await;
     map(&rig, &[(6, 6), (7, 2), (9, 1)], 3).await;
-    repaired(&rig, D + 1).await;
-    let day = D + 31;
+    repaired(&rig, D + 2).await;
+    let day = D + 32;
     // No event of November: that month runs again by the maps alone.
-    let mut last = drawn.day(D + 2);
+    let mut last = drawn.day(D + 3);
     last.retain(|event| event.at >= T - 8 * DAY);
     rig.write(&last).await;
     rig.run(day).await;
