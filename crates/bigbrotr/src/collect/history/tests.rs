@@ -348,6 +348,8 @@ struct Tapped {
     /// The history sessions (`req`, `neg`) that the actors opened, each with the plan step at which the tap passed it
     /// (`Role::steps`).
     opened: Vec<(RelayId, u64)>,
+    /// Those of them by NIP-77, in the order of their start.
+    neg: BTreeSet<SessionId>,
     /// The questions for the bodies of a piece (`Report::Bodies`) of each relay so far.
     asked_bodies: HashMap<RelayId, usize>,
     /// The end of each walk (`req`) that the tap gives the stage: its relay and the window that it covers.
@@ -661,6 +663,9 @@ impl Role {
                         t.relay_of.insert(o.session, o.relay);
                         if matches!(o.method, Method::Req | Method::Neg) {
                             t.opened.push((o.relay, step));
+                        }
+                        if o.method == Method::Neg {
+                            t.neg.insert(o.session);
                         }
                     }
                     {
@@ -2041,18 +2046,13 @@ async fn rate_limited_bodies_end() {
         );
         let compares: Vec<bool> = {
             let t = tapped.lock().unwrap();
-            let mut of_it: Vec<SessionId> = (t.relay_of.iter())
-                .filter_map(|(session, of)| (*of == relay).then_some(*session))
-                .collect();
-            of_it.sort_unstable();
-            // The live session comes first.
-            let compares = of_it.iter().map(|s| t.need.contains_key(s));
-            compares.skip_while(|named| !named).collect()
+            let of_it = t.neg.iter().filter(|s| t.relay_of[*s] == relay);
+            of_it.map(|s| t.need.contains_key(s)).collect()
         };
         assert_eq!(
             compares[..PAUSES],
             [true, false, true],
-            "{relay:?}: need lists"
+            "{relay:?}: need lists, {starts:?} {ends:?}"
         );
     }
     assert!(
