@@ -876,7 +876,7 @@ $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
             "host_active_relays": 2, "host_ceiling_per_h": 10 },
   "live": { "socket": "connected", "revisit_reason": null, "sockets": { "live": 1, "history": 1 }, "session": 4118022, "since_ms": 1796790000000 },
   "received": { "last_24h": 544918, "total": 1733207, "rejected": 0, "announced": { "last_24h": 0, "total": 9104331 },
-                "open_sessions": 1 },
+                "open_sessions": 0 },
   "alerts": [],
   "latest": {
     "open":  { "at_ms": 1796825112000, "status": "ok", "ms": 187, "family": "v4", "ip": "203.0.113.45", "cdn": null,
