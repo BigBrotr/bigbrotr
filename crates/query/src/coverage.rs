@@ -189,7 +189,7 @@ impl Query {
             let limit = rows(limit)?;
             let as_of_ms = self.as_of().await?;
             // the rest is of closed days alone, where `as_of_ms` moves with each epoch
-            let read = self.closed_coverage(by, f, limit, after, budget);
+            let read = Box::pin(self.closed_coverage(by, f, limit, after, budget));
             let asked = (by, f, limit, after);
             let read = self.kept(asked, Rests::OnClosedDays, budget, read);
             let (items, next, complete_to) = read.await?;

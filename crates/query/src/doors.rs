@@ -146,7 +146,8 @@ impl Query {
                 .await
                 .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
         };
-        self.kept((filter, by), Rests::OnNow, budget, read).await
+        self.kept((filter, by), Rests::OnNow, budget, Box::pin(read))
+            .await
     }
 
     /// The page of the versions of the NIP-11 document of the relay of `url`, the one it gave last first (`-/nip11`,
