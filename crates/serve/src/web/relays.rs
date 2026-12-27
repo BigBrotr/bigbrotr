@@ -902,16 +902,15 @@ struct Find {
     given: Html,
 }
 
-/// The relays of the registry with the state and the health that the page prints; `None` for a list that `bb.relay` does
-/// not give.
+/// The relays of the registry with the state that the page prints; `None` for a list that `bb.relay` does not give.
 fn sql(asked: &Asked) -> Option<String> {
     // every field by name: a new filter does not compile before it has its place here
     let RelayFilter {
         scope,
         state: _,
-        health: _,
         network: _,
         sort: _,
+        health,
         socket,
         nip,
         software,
@@ -920,7 +919,8 @@ fn sql(asked: &Asked) -> Option<String> {
         url,
         q,
     } = &asked.filter;
-    let has_other = !(socket.is_empty() && country.is_empty())
+    // the view has the word of the last judged round, also of a relay that refuses or whose check is too old
+    let has_other = !(health.is_empty() && socket.is_empty() && country.is_empty())
         || nip.is_some()
         || software.is_some()
         || requires.is_some()
@@ -945,14 +945,14 @@ fn sql(asked: &Asked) -> Option<String> {
     if collected {
         conditions.push("state = 'active'".to_owned());
     }
-    for name in ["state", "network", "health"] {
+    for name in ["state", "network"] {
         let given = of(name);
         if !given.is_empty() {
             conditions.push(format!("{name} IN ({})", words(given)));
         }
     }
     Some(format!(
-        "SELECT url, network, state, state_reason, health\nFROM bb.relay\nWHERE {}\nORDER BY url",
+        "SELECT url, network, state, state_reason\nFROM bb.relay\nWHERE {}\nORDER BY url",
         conditions.join(" AND ")
     ))
 }

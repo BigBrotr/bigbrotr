@@ -8,7 +8,7 @@ use crate::common::{OPS, asked};
 use crate::markup::{Tag, within};
 use crate::recorded::D;
 use crate::watched::{ALIAS, ONION, hrefs, page, percent, serve, watched, words};
-use crate::world::ch;
+use crate::world::{R, ch};
 
 async fn json(addr: SocketAddr, target: &str) -> Value {
     asked(addr, target, OPS).await.ok()
@@ -265,6 +265,27 @@ async fn an_alias_beside_its_relay_is_one() {
         "{said}"
     );
     let found = compared(addr, &["wss://r1.example", ALIAS, "wss://r2.example"]).await;
+    let rows = facts(&found);
+    assert_eq!(rows[0], ["Fact", "wss://r1.example", "wss://r2.example"]);
+}
+
+// Property: an address whose target became an alias later is compared as the relay at the end. Source of truth:
+// docs/spec/web.md#compare ("An alias is compared as its relay") and docs/spec/data.md#canonical.
+#[tokio::test]
+async fn an_alias_of_an_alias_is_its_relay() {
+    let db = watched().await;
+    let far = "wss://far.example/inbox";
+    crate::world::registry(&db, &[R::active(24, far, 24, "up")]).await;
+    let alias = "UPDATE relay SET state = 'alias', alias_of = 22 WHERE id = 24";
+    crate::world::pg(&db, alias).await;
+    let addr = serve(&db).await;
+    let found = compared(addr, &[far, "wss://r1.example"]).await;
+    assert!(
+        main(&found).contains("One relay is given."),
+        "{}",
+        main(&found)
+    );
+    let found = compared(addr, &[far, "wss://r2.example"]).await;
     let rows = facts(&found);
     assert_eq!(rows[0], ["Fact", "wss://r1.example", "wss://r2.example"]);
 }

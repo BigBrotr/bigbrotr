@@ -363,7 +363,7 @@ Release: v0.6; the blocks of v0.8 with their data; reach v0.10.
 - Under the table, per pair, the overlap of the last complete month in words: "70.8 % of the events of relay.damus.io are also on nos.lol; 79.3 % the other way", from the stored pair (`relay_a` and `relay_b` of `/v1/stats/overlap`). A pair outside the stored set says "not in the stored set" and names SQL recipe 13. Before the first monthly run of `overlap` the page has no such lines.
 - The health strips of 30 days, one under the other on one time axis. In "The numbers" the address of a relay stands once, beside all its days.
 - A latency row is shown only when every relay is on one network; else the row says "not compared across networks".
-- A relay that is not in the registry has its column with "not known here" and the URL rules that applied. An alias is compared as its relay. With fewer than two relays, or more than four, the page says how many it takes, with the list link and four fields to write the addresses in.
+- A relay that is not in the registry has its column with "not known here" and the URL rules that applied. An alias is compared as its relay, the one at the end when its target is an alias too. With fewer than two relays, or more than four, the page says how many it takes, with the list link and four fields to write the addresses in.
 - The page reads, per relay, `/v1/relays/{relay}` and `/v1/stats/relays/{relay}`: the documents of `bigbrotr relay show` and `bigbrotr stats relay`. It has no document of its own.
 - On a phone the table scrolls sideways with its first column fixed; two relays fit.
 

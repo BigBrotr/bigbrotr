@@ -28,6 +28,8 @@ use crate::http::params::{self, Params};
 pub(super) const PATH: &str = "/relays/compare";
 const LEAST: usize = 2;
 const MOST: usize = 4;
+/// The most steps from an alias to its relay (docs/spec/data.md#canonical).
+const ALIAS_STEPS: usize = 8;
 /// The closed UTC days of the strips.
 const DAYS: usize = 30;
 
@@ -137,10 +139,12 @@ async fn column(
         }
         Err(e) => return Err(e.into()),
     };
-    // the facts are those of the relay that the address is another name of
-    if doc.state == RelayState::Alias
-        && let Some(target) = doc.alias_of.as_deref().and_then(relay::whole)
-    {
+    // the facts are those of the relay that the address is another name of; a target can be an alias itself by now
+    for _ in 0..ALIAS_STEPS {
+        let target = doc.alias_of.as_deref().and_then(relay::whole);
+        let Some(target) = target.filter(|_| doc.state == RelayState::Alias) else {
+            break;
+        };
         doc = q.relay(&target, budget).await?;
         url = target;
     }

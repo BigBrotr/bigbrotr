@@ -428,7 +428,7 @@ async fn relay_list_sql_is_the_list() {
     let db = watched().await;
     // the import has a pseudo relay, which is no relay of the registry
     let logged = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
-        SELECT id, now64(3), 'active', multiIf(id = 22, 'alias', id IN (19, 20), 'dormant', 'active'), 'up', 'x' \
+        SELECT id, now64(3), 'active', multiIf(id = 22, 'alias', id IN (19, 20), 'dormant', 'active'), if(id = 7, 'down', 'up'), 'x' \
         FROM relays FINAL WHERE network != 'import'";
     crate::world::ch(&db, logged).await;
     let addr = serve(&db).await;
@@ -463,6 +463,8 @@ async fn relay_list_sql_is_the_list() {
     let pages = web::with_api(web::pages());
     let off = start(private(&db, core).await, http::api(), pages).await;
     for (addr, query) in [
+        // the view says `up` of r4, which refuses, and of r6, whose check is too old
+        (addr, "health=up"),
         (addr, "nip=77"),
         (addr, "q=r1"),
         (addr, "requires=auth"),
