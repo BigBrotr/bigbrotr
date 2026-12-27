@@ -1,14 +1,15 @@
-//! How complete the history of a window of `created_at` is now (docs/spec/api.md#counts): the rule of the denominators of
-//! a month (docs/spec/statistics.md#coverage), for the time that a count asks for. The rule is here and not in the
-//! statement, as the engine takes longer to plan it than to read the rows.
+//! How complete the history of a window of `created_at` is (docs/spec/api.md#counts): the rule of the denominators of a
+//! month (docs/spec/statistics.md#coverage), for the time that a count asks for. The rule is here and not in the
+//! statement, as the engine takes longer to plan it than to read the rows, and `serve` answers many counts from one read.
 
 use std::collections::BTreeMap;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use bigbrotr_core::Window;
 use clickhouse::Row;
 use serde::Deserialize;
 
+use crate::config_log::Asked;
 use crate::lookup::{Door, LookupError};
 use crate::{ch_error, config_log};
 
@@ -27,27 +28,70 @@ pub struct Covered {
 
 /// A run of kinds, both ends included.
 type Run = (u16, u16);
+/// `[from, to)` of `created_at`.
+type Range = (u64, u64);
 
 /// A row of `covered_window.sql`, which says what each `part` has.
 #[derive(Row, Deserialize)]
 struct Part {
     part: String,
     canonical: u32,
-    covered: u64,
+    access: u8,
+    method: u8,
     skipped: Vec<Run>,
+    starts: Vec<u64>,
+    ends: Vec<u64>,
     n: u64,
 }
 
+impl Part {
+    /// About what it takes in memory: with its share of the entry of its relay.
+    fn bytes(&self) -> usize {
+        128 + self.skipped.len() * size_of::<Run>() + self.starts.len() * size_of::<Range>()
+    }
+}
+
+/// The windows that the sessions of one access and method covered, sorted and apart, all of which did not ask for the
+/// kinds of `skipped`.
+#[derive(Debug)]
+struct Spans {
+    way: (u8, u8),
+    skipped: Vec<Run>,
+    windows: Vec<Range>,
+}
+
 /// What the rows say of one relay.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Relay {
-    is_read: bool,
-    is_gone: bool,
-    has_found: bool,
+    /// When collect read it last, Unix ms: `u64::MAX` while it reads it, `None` for never.
+    read_ms: Option<u64>,
+    /// The `created_at` of its oldest event; `None` for one that `relay_span` does not have yet.
     oldest: Option<u64>,
-    /// Of each access and method: the seconds of the window that its sessions covered, and the kinds that one of them did
-    /// not ask for.
-    spans: Vec<(u64, Vec<Run>)>,
+    /// The start of the first window since then whose session found an event.
+    found: Option<u64>,
+    /// Below its horizons.
+    gone: Vec<Range>,
+    /// By their way.
+    spans: Vec<Spans>,
+}
+
+/// The part of `windows` inside `asked`.
+fn inside(windows: &[Range], asked: Window) -> impl Iterator<Item = Range> {
+    let first = windows.partition_point(|w| w.1 <= asked.t_from);
+    let rest = windows.iter().skip(first);
+    rest.take_while(move |w| w.0 < asked.t_to)
+        .map(move |w| (w.0.max(asked.t_from), w.1.min(asked.t_to)))
+}
+
+/// The seconds of the union of `windows`.
+fn seconds(mut windows: Vec<Range>) -> u64 {
+    windows.sort_unstable();
+    let (mut sum, mut top) = (0, 0);
+    for (from, to) in windows {
+        sum += to.saturating_sub(from.max(top));
+        top = top.max(to);
+    }
+    sum
 }
 
 impl Relay {
@@ -56,88 +100,151 @@ impl Relay {
     /// younger than the window held nothing of it; one that `relay_span` does not have yet held what the sessions since
     /// then found.
     fn gave(&self, asked: Window, is_let_out: impl Fn(Run) -> bool) -> bool {
-        let held = self.oldest.map_or(self.has_found, |o| o < asked.t_to);
-        let is_whole = |(covered, skipped): &(u64, Vec<Run>)| {
-            u128::from(*covered) * 10 >= u128::from(asked.t_to - asked.t_from) * 9
-                && skipped.iter().all(|&run| is_let_out(run))
+        let is_whole = |of_way: &[Spans]| {
+            let mut covered = Vec::new();
+            for spans in of_way {
+                let before = covered.len();
+                covered.extend(inside(&spans.windows, asked));
+                if covered.len() > before && !spans.skipped.iter().all(|&run| is_let_out(run)) {
+                    return false;
+                }
+            }
+            u128::from(seconds(covered)) * 10 >= u128::from(asked.t_to - asked.t_from) * 9
         };
-        held && !self.is_gone && self.spans.iter().any(is_whole)
+        let held = self.oldest.or(self.found).is_some_and(|at| at < asked.t_to);
+        held && inside(&self.gone, asked).next().is_none()
+            && self.spans.chunk_by(|a, b| a.way == b.way).any(is_whole)
     }
-}
 
-/// The relays that `parts` name, each once.
-fn relays(parts: Vec<Part>) -> BTreeMap<u32, Relay> {
-    let mut relays = BTreeMap::<u32, Relay>::new();
-    for p in parts {
-        let relay = relays.entry(p.canonical).or_default();
-        match p.part.as_str() {
-            "read" => relay.is_read = true,
-            "gone" => relay.is_gone = true,
-            "held" => relay.oldest = Some(p.n),
+    fn add(&mut self, part: Part) {
+        let windows = part.starts.into_iter().zip(part.ends).collect();
+        match part.part.as_str() {
+            "read" => self.read_ms = Some(part.n),
+            "held" => self.oldest = Some(part.n),
+            "gone" => self.gone = windows,
             _ => {
-                relay.has_found |= p.n > 0;
-                relay.spans.push((p.covered, p.skipped));
+                if part.n < u64::MAX {
+                    self.found = Some(self.found.map_or(part.n, |found| found.min(part.n)));
+                }
+                let way = (part.access, part.method);
+                let at = self.spans.partition_point(|s| s.way < way);
+                let skipped = part.skipped;
+                self.spans.insert(
+                    at,
+                    Spans {
+                        way,
+                        skipped,
+                        windows,
+                    },
+                );
             }
         }
     }
-    relays
 }
 
-/// The history of `kinds`, none for every kind, from `since` to `until`, both included, on every relay or on the
-/// canonical relay `relay`, at the time `now`. `None`: history asks for nothing of that time.
-pub async fn window(
-    door: impl Into<Door<'_>>,
-    (since, until): (u64, u64),
-    kinds: &[u16],
-    relay: Option<u32>,
-    now: SystemTime,
-) -> Result<Option<Covered>, LookupError> {
-    let door = door.into();
-    door.within(async {
-        let now = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
-        let today = u16::try_from(now / 86_400).unwrap_or(u16::MAX);
-        let Some(asked) = config_log::asked_at(&door.clickhouse(), today).await? else {
-            return Ok(None);
+/// What says how complete the history of any time is, as it was at one instant.
+#[derive(Debug, Default)]
+pub struct CoverageAt {
+    /// When its read began, Unix ms.
+    at_ms: i64,
+    /// What history asks for; `None`: collect never started.
+    asked: Option<Asked>,
+    relays: BTreeMap<u32, Relay>,
+    bytes: usize,
+}
+
+impl CoverageAt {
+    /// Reads what a question about the time from `since` to `until`, both included, needs, on every relay or on the
+    /// canonical relay `relay`, at the time `now`; with 0 and `u64::MAX` what every question needs. `None`: it takes more
+    /// than `most` bytes.
+    pub async fn read(
+        door: impl Into<Door<'_>>,
+        (since, until): (u64, u64),
+        relay: Option<u32>,
+        now: SystemTime,
+        most: usize,
+    ) -> Result<Option<CoverageAt>, LookupError> {
+        let door = door.into();
+        door.within(async {
+            let mut of = CoverageAt {
+                at_ms: crate::coverage::unix_ms(now),
+                ..CoverageAt::default()
+            };
+            let today = u16::try_from(of.now() / 86_400).unwrap_or(u16::MAX);
+            of.asked = config_log::asked_at(&door.clickhouse(), today).await?;
+            let Some(window) = of.window((since, until)) else {
+                return Ok(Some(of));
+            };
+            let read = door
+                .clickhouse()
+                .query(include_str!("../../sql/covered_window.sql"))
+                .param("from", window.t_from)
+                .param("to", window.t_to)
+                .param("relay", relay.unwrap_or(0))
+                .fetch_each(|part: Part| {
+                    of.bytes += part.bytes();
+                    of.relays.entry(part.canonical).or_default().add(part);
+                    of.bytes <= most
+                });
+            read.await
+                .map_err(ch_error("read how complete the history of a window is"))?;
+            Ok((of.bytes <= most).then_some(of))
+        })
+        .await
+    }
+
+    /// The instant up to which it is true, Unix ms.
+    pub fn as_of_ms(&self) -> i64 {
+        self.at_ms
+    }
+
+    /// About what it takes in memory.
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Unix seconds.
+    fn now(&self) -> u64 {
+        u64::try_from(self.at_ms / 1000).unwrap_or(0)
+    }
+
+    /// The part of the time from `since` to `until`, both included, that history asks for.
+    fn window(&self, (since, until): (u64, u64)) -> Option<Window> {
+        let window = Window {
+            t_from: since.max(self.asked.as_ref()?.since),
+            t_to: until.saturating_add(1).min(self.now()),
         };
-        let (from, to) = (since.max(asked.since), until.saturating_add(1).min(now));
-        if from >= to {
-            return Ok(None);
-        }
+        (!window.is_empty()).then_some(window)
+    }
+
+    /// The history of `kinds`, none for every kind, from `since` to `until`, both included, on every relay or on the
+    /// canonical relay `relay`. `None`: history asks for nothing of that time.
+    pub fn covered(&self, time: (u64, u64), kinds: &[u16], relay: Option<u32>) -> Option<Covered> {
+        let (asked, window) = (self.asked.as_ref()?, self.window(time)?);
         let is_read = |kind: &u16| !asked.skipped.iter().any(|(a, b)| (a..=b).contains(&kind));
         let of: Vec<u16> = kinds.iter().copied().filter(is_read).collect();
         if of.is_empty() && !kinds.is_empty() {
-            return Ok(None);
+            return None;
         }
-        let asked_for = Window {
-            t_from: from,
-            t_to: to,
-        };
         let is_let_out = |(a, b): Run| match &of[..] {
             [] => asked.skipped.iter().any(|&(c, d)| c <= a && b <= d),
             kinds => !kinds.iter().any(|k| (a..=b).contains(k)),
         };
-        let parts: Vec<Part> = door
-            .clickhouse()
-            .query(include_str!("../../sql/covered_window.sql"))
-            .param("from", from)
-            .param("to", to)
-            .param("relay", relay.unwrap_or(0))
-            .fetch_all()
-            .await
-            .map_err(ch_error("read how complete the history of a window is"))?;
-        let relays = relays(parts);
+        let from_ms = window.t_from.saturating_mul(1000);
         let (mut relays_collected, mut relays_covered) = (0, 0);
-        for relay in relays.values().filter(|r| r.is_read) {
-            relays_collected += 1;
-            relays_covered += u64::from(relay.gave(asked_for, is_let_out));
+        let (first, last) = relay.map_or((0, u32::MAX), |relay| (relay, relay));
+        for (_, relay) in self.relays.range(first..=last) {
+            if relay.read_ms.is_some_and(|at| at >= from_ms) {
+                relays_collected += 1;
+                relays_covered += u64::from(relay.gave(window, is_let_out));
+            }
         }
-        Ok(Some(Covered {
-            since: from,
-            until: to - 1,
+        Some(Covered {
+            since: window.t_from,
+            until: window.t_to - 1,
             relays_collected,
             relays_covered,
             low_coverage: relays_collected == 0 || relays_covered * 10 < relays_collected * 8,
-        }))
-    })
-    .await
+        })
+    }
 }

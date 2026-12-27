@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use bigbrotr_core::doc::{
     Behind, Cost, CountBasis, CountCoverage, CountDoc, CountGroup, GroupBy, MissingWord,
 };
-use bigbrotr_query::{Budget, KindsSoFar, ReadError, in_a_slot};
+use bigbrotr_query::{Budget, KindsSoFar, LOOK, Query, ReadError, in_a_slot};
 use bigbrotr_store::pg::rows::marked_day;
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A4, Ev, fixture, insert_events};
@@ -373,6 +373,11 @@ mod problem {
     }
 }
 
+/// `of` without its instant.
+fn timeless(of: Option<CountCoverage>) -> Option<CountCoverage> {
+    of.map(|c| CountCoverage { as_of_ms: 0, ..c })
+}
+
 /// A history session of the relay `relay`, whose number it has, that asked November and wrote it up to `to`.
 async fn session(db: &TempDb, relay: u32, to: u64, found: u64, status: &str) {
     let (until, started) = (NOV + 30 * DAY - 1, NOV + 40 * DAY);
@@ -556,27 +561,33 @@ async fn says_how_complete() {
         let f = filter(json);
         let doc = q.count(&f, by, ANSWER).await.unwrap();
         // the two reads side by side say what they say in turn
-        let (number, behind) = q.count_parts(&f, by, ANSWER);
-        let parts = async { tokio::join!(number, in_a_slot(behind)) };
+        let (number, beside) = q.count_parts(&f, by, ANSWER);
+        let parts = async { tokio::join!(number, in_a_slot(beside)) };
         let beside = q.counted(ANSWER, parts).await.unwrap();
         let said = |doc: &CountDoc| {
             let mut doc = doc.clone();
             doc.cost = Cost::default();
+            doc.coverage = timeless(doc.coverage);
             doc
         };
         assert_eq!(said(&beside), said(&doc));
-        let shown = shown(json, by).await;
+        let (doc, shown) = (said(&doc), shown(json, by).await);
+        let shown = CountDoc {
+            coverage: timeless(shown.coverage),
+            ..shown
+        };
         assert_eq!(
             (shown.coverage, &shown.missing),
             (doc.coverage, &doc.missing)
         );
-        assert!(doc.cost.rows.is_some() && shown.cost.rows.is_none());
+        assert!(beside.cost.rows.is_some() && shown.cost.rows.is_none());
         if !f.kinds.is_empty() {
             assert_eq!((shown.count, &shown.cite), (doc.count, &doc.cite));
         }
         doc
     };
     let coverage = |since, (relays_covered, relays_collected), low_coverage| CountCoverage {
+        as_of_ms: 0,
         since,
         until: Some(end - 1),
         relays_covered,
@@ -697,6 +708,304 @@ async fn says_how_complete() {
     );
 }
 
+/// The answers of `q` and of a core that keeps nothing for one count, without their instants, and that of `q`.
+async fn beside_a_read(
+    q: &Query,
+    fresh: &Query,
+    json: &str,
+) -> ([Option<CountCoverage>; 2], Option<i64>) {
+    let of = async |q: &Query| q.count(&filter(json), None, ANSWER).await.unwrap().coverage;
+    let (kept, read) = (of(q).await, of(fresh).await);
+    ([timeless(kept), timeless(read)], kept.map(|c| c.as_of_ms))
+}
+
+// Property: a core that keeps the windows of the history says what a read of this second says at once after each change
+// that takes something from them: another name of a relay, a horizon that an audit found, a day that closed, a month that a
+// prune took, statistics that start anew as after a restore, another level. What only adds to them is not in them: until
+// they are read again they say less, and name the instant up to which they are true. It is so for the operator and for a
+// visitor, whose core has windows of its own. Source of truth: a core that keeps nothing beside each answer
+// (`says_how_complete` has it by hand), and docs/spec/api.md#count-windows.
+#[tokio::test]
+async fn kept_windows_never_say_more() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{NOV} + number");
+    bodies(&db, "a", 3, ["1", &author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    let end = NOV + 30 * DAY;
+    let config = |at: u8, level: &str| {
+        format!(
+            "INSERT INTO config_log (at, config_hash, provenance, levels, since) \
+             VALUES ({at}, unhex(repeat('0{at}', 32)), 'all', '{level}', {NOV})"
+        )
+    };
+    run(&db, "TRUNCATE TABLE config_log").await;
+    run(&db, &config(1, r#"{"default":"full"}"#)).await;
+    for relay in 1..=4 {
+        session(&db, relay, end, 1, "ok").await;
+    }
+    let cores = [
+        (query(&db).await.keeping(LOOK), query(&db).await),
+        (anonymous(&db).await.keeping(LOOK), anonymous(&db).await),
+    ];
+    let month = format!(r#"{{"kinds": [1], "since": {NOV}, "until": {}}}"#, end - 1);
+    let both = |c: [Option<CountCoverage>; 2]| {
+        c.map(|c| c.map(|c| (c.relays_covered, c.relays_collected)))
+    };
+    let mut before = Vec::new();
+    for (q, fresh) in &cores {
+        let (said, at) = beside_a_read(q, fresh, &month).await;
+        assert_eq!(both(said), [Some((4, 4)); 2]);
+        before.push(at.unwrap());
+    }
+    // a fifth relay gives the month: the windows are those of before, and say so
+    session(&db, 5, end, 1, "ok").await;
+    for ((q, fresh), before) in cores.iter().zip(&before) {
+        let (said, at) = beside_a_read(q, fresh, &month).await;
+        assert_eq!(both(said), [Some((4, 4)), Some((5, 5))]);
+        assert_eq!(at, Some(*before));
+    }
+
+    let day = NOV / DAY + 40;
+    let closed = u16::try_from(day).unwrap();
+    let spans = |relays: &[u32]| {
+        let row = |relay| format!("({relay}, 'anon', 'req', [({NOV}, {end}, [])], [], [], {day})");
+        let rows: Vec<String> = relays.iter().map(row).collect();
+        format!("INSERT INTO coverage_span VALUES {}", rows.join(", "))
+    };
+    let canon =
+        |at: &str| format!("INSERT INTO relay_canon VALUES (5, 1, {at}, now64(3), 'alias-test')");
+    let horizon = format!(
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES (4, now64(3), 1, 'anon', {NOV}, {}, 1)",
+        NOV + DAY
+    );
+    let level = config(2, r#"{"default":"full","1":"none"}"#);
+    let oldest = format!(
+        "INSERT INTO relay_span (relay, first_ca, last_ca) SELECT number + 1, {NOV}, {end} FROM numbers(4)"
+    );
+    let all = |sql: [&str; 2]| sql.map(ToOwned::to_owned).to_vec();
+    // what happens, the last day that the statistics have closed after it, where they write it, and the relays that gave
+    // the month then, of those that were read
+    type Step = (&'static str, Vec<String>, Option<u16>, Option<(u64, u64)>);
+    let steps: [Step; 8] = [
+        ("a new name that no read applies yet", vec![canon("1")], None, Some((5, 5))),
+        ("and that they apply", vec!["SYSTEM RELOAD DICTIONARY canon".to_owned()], None, Some((4, 4))),
+        ("a horizon", vec![horizon], None, Some((3, 4))),
+        ("a day closes", vec![spans(&[1, 2, 3]), oldest], Some(closed), Some((3, 4))),
+        (
+            "a month goes",
+            vec!["TRUNCATE TABLE coverage_span".to_owned(), spans(&[1])],
+            Some(closed),
+            Some((1, 4)),
+        ),
+        (
+            "the statistics start anew",
+            all(["TRUNCATE TABLE derived_state", "TRUNCATE TABLE coverage_span"]),
+            None,
+            Some((3, 4)),
+        ),
+        (
+            "a restore of a time before two relays gave it",
+            vec![
+                "ALTER TABLE session_span DELETE WHERE relay IN (1, 2, 5) SETTINGS mutations_sync = 2"
+                    .to_owned(),
+            ],
+            Some(1),
+            Some((1, 4)),
+        ),
+        ("another level", vec![level], None, None),
+    ];
+    for (name, sql, day, expected) in steps {
+        for sql in sql {
+            run(&db, &sql).await;
+        }
+        if let Some(day) = day {
+            done(&db, "coverage_span", day, "ok").await;
+        }
+        for (n, (q, fresh)) in cores.iter().enumerate() {
+            let (said, at) = beside_a_read(q, fresh, &month).await;
+            assert_eq!(both(said), [expected; 2], "{name}, core {n}");
+            assert_eq!(said[0], said[1], "{name}, core {n}");
+            assert!(at.is_none_or(|at| at > before[n]), "{name}, core {n}");
+            // the windows of this state are given again
+            let (_, again) = beside_a_read(q, fresh, &month).await;
+            assert_eq!(again, at, "{name}, core {n}");
+        }
+    }
+}
+
+/// The statements that read the windows of the history so far, as each user sent them.
+async fn window_reads(db: &TempDb, least: usize) -> Vec<String> {
+    db.query_log(
+        "SELECT user FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+         AND query_kind = 'Select' AND query LIKE '%FROM session_span%' AND query NOT LIKE '%query_log%'",
+        least,
+    )
+    .await
+}
+
+// Property: counts that come together, of any filter, share one read of the windows, and later ones read none; a visitor's
+// core reads its own. A read that does not fit the request leaves the number and a word, and the next count reads. A
+// question that begins after the windows were read is asked anew. Windows over the bound of the memory are not kept, and
+// a count reads those of its own time, with the same answer as a core that keeps nothing. Source of truth:
+// docs/spec/api.md#count-windows, the rows written here, and `system.query_log`.
+#[tokio::test]
+async fn one_read_of_the_windows_for_all() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{NOV} + number");
+    bodies(&db, "a", 3, ["1", &author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    run(&db, "TRUNCATE TABLE config_log").await;
+    run(
+        &db,
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)",
+    )
+    .await;
+    session(&db, 1, NOV + 30 * DAY, 1, "ok").await;
+    run(
+        &db,
+        "INSERT INTO collect_span (relay, first_at, last_at) SELECT 100 + number, now64(3), now64(3) FROM numbers(20000)",
+    )
+    .await;
+    let q = query(&db).await.keeping(LOOK);
+    let month = format!(
+        r#"{{"kinds": [1], "since": {NOV}, "until": {}}}"#,
+        NOV + 30 * DAY - 1
+    );
+    // the number fits this budget and the windows do not
+    let doc = q
+        .count(&filter(&month), None, budget(15_000))
+        .await
+        .unwrap();
+    let word = vec![("coverage".to_owned(), MissingWord::OverBudget)];
+    assert_eq!(
+        (doc.count, doc.coverage, doc.missing.0),
+        (Some(3), None, word)
+    );
+    assert_eq!(window_reads(&db, 1).await.len(), 1);
+
+    let (day, all) = (
+        format!(r#"{{"since": {NOV}, "until": {}}}"#, NOV + DAY),
+        "{}",
+    );
+    let of = async |q: &Query, json: &str| {
+        let doc = q.count(&filter(json), None, ANSWER).await.unwrap();
+        doc.coverage.unwrap()
+    };
+    let (a, b, c, d) = tokio::join!(of(&q, &month), of(&q, &day), of(&q, all), of(&q, &month));
+    assert_eq!((a, a.as_of_ms), (d, b.as_of_ms));
+    assert_eq!(c.as_of_ms, a.as_of_ms);
+    assert_eq!((a.relays_covered, a.relays_collected), (1, 20_001));
+    assert_eq!(of(&q, &day).await, b);
+    assert_eq!(window_reads(&db, 2).await.len(), 2);
+    let visitor = anonymous(&db).await.keeping(LOOK);
+    assert_eq!(
+        timeless(Some(of(&visitor, &month).await)),
+        timeless(Some(a))
+    );
+    let mut users = window_reads(&db, 3).await;
+    users.sort_unstable();
+    users.dedup();
+    assert_eq!(users.len(), 2, "{users:?}");
+
+    // a second that is still to come, whose own read says that history asks for nothing of it
+    let late = format!(r#"{{"kinds": [1], "since": {}}}"#, common::now() + 3_600);
+    let doc = q.count(&filter(&late), None, ANSWER).await.unwrap();
+    assert_eq!(doc.coverage, None);
+
+    // more relays than the memory has room for, and another state of the record
+    run(
+        &db,
+        "INSERT INTO collect_span (relay, first_at, last_at) SELECT 100 + number, now64(3), now64(3) FROM numbers(60000)",
+    )
+    .await;
+    done(&db, "relay_span", 0, "ok").await;
+    let reads = window_reads(&db, 3).await.len();
+    for more in [2, 3] {
+        let (said, _) = beside_a_read(&q, &query(&db).await, &month).await;
+        assert_eq!(said[0], said[1]);
+        assert_eq!(said[0].unwrap().relays_collected, 60_001);
+        // that of the memory once, its own, and that of the core beside it
+        assert_eq!(
+            window_reads(&db, reads + more).await.len(),
+            reads + 1 + 2 * (more - 1)
+        );
+    }
+}
+
+// Property: a count from the kept windows says to each class of callers, word for word, what a read of the same class says:
+// of a relay with a secret path nothing by its URL to those who may not see it, of a restricted kind no number and no
+// coverage to a visitor, of the other kinds the same coverage; and each class has read its own windows, so none learns
+// from another one. Source of truth: a core that keeps nothing, for each class; docs/spec/security.md#public-mode.
+#[tokio::test]
+async fn kept_windows_tell_no_class_more() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let at = format!("{NOV} + number");
+    bodies(&db, "a", 3, ["1", &author, &at, "[]"]).await;
+    bodies(&db, "b", 2, ["4", &author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    let secret = format!("wss://r1.example.com/{}", "f1e2d3c4b5a6f7e8".repeat(4));
+    for sql in [
+        "TRUNCATE TABLE config_log".to_owned(),
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)"
+            .to_owned(),
+        format!(
+            "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+             (1, '{secret}', 'clearnet', 1, now64(3), 'test'), \
+             (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')"
+        ),
+    ] {
+        run(&db, &sql).await;
+    }
+    session(&db, 1, NOV + 30 * DAY, 3, "ok").await;
+    session(&db, 2, NOV + 15 * DAY, 1, "ok").await;
+    let time = format!(r#""since": {NOV}, "until": {}"#, NOV + 30 * DAY - 1);
+    let filters = [
+        format!(r#"{{"kinds": [1], {time}}}"#),
+        format!(r#"{{"kinds": [4], {time}}}"#),
+        format!(r#"{{"kinds": [1, 4], {time}}}"#),
+        format!(r#"{{{time}}}"#),
+        format!(r#"{{"relay": "{secret}", {time}}}"#),
+        format!(r#"{{"relay": "wss://r2.example.com", {time}}}"#),
+    ];
+    let said = async |q: &Query, json: &str| {
+        let doc = q.count(&filter(json), None, ANSWER).await;
+        let doc = doc.map(|doc| CountDoc {
+            coverage: timeless(doc.coverage),
+            cost: Cost::default(),
+            ..doc
+        });
+        format!("{:?}", doc.map_err(|e| e.problem()))
+    };
+    let (kept, fresh) = (query(&db).await.keeping(LOOK), query(&db).await);
+    let classes = [
+        (kept.hiding_paths(), fresh.hiding_paths()),
+        (anonymous(&db).await.keeping(LOOK), anonymous(&db).await),
+        (kept, fresh),
+    ];
+    let mut of_secret = Vec::new();
+    for (n, (kept, fresh)) in classes.iter().enumerate() {
+        for json in &filters {
+            let want = said(fresh, json).await;
+            for _ in 0..2 {
+                assert_eq!(said(kept, json).await, want, "class {n}: {json}");
+            }
+            if json.contains(&secret) {
+                of_secret.push(want.contains("relays_covered: 1"));
+            }
+        }
+    }
+    assert_eq!(of_secret, [false, false, true]);
+    // each class once for its memory, and the core beside it for each count that has a coverage
+    let own = |json: &&String| !json.contains(&secret);
+    let seen = filters.iter().filter(own).count();
+    let of_fresh = seen + (seen - 1) + filters.len();
+    let reads = window_reads(&db, 3 + of_fresh).await;
+    assert_eq!(reads.len(), 3 + of_fresh, "{reads:?}");
+}
+
 // Property: nobody waits for how complete a number is that is not given: one that is refused, one of a kind that the
 // caller does not get. In one slot the second read then does not start, with a budget that would leave its own word.
 // Source of truth: docs/spec/api.md#counts.
@@ -706,17 +1015,17 @@ async fn no_number_no_coverage() {
     let kinds = |kinds: &str| filter(&format!(r#"{{"kinds": {kinds}, "since": 1}}"#));
     let (q, visitor) = (query(&db).await, anonymous(&db).await);
     let few = kinds("[1]");
-    let (number, behind) = q.count_parts(&few, None, budget(1));
+    let (number, beside) = q.count_parts(&few, None, budget(1));
     assert!(number.await.is_err());
-    assert_eq!(behind.await.unwrap(), Behind(Err(None)));
+    assert_eq!(beside.await.unwrap().behind, Behind(Err(None)));
     let hidden = kinds("[4]");
-    let (number, behind) = visitor.count_parts(&hidden, None, ANSWER);
+    let (number, beside) = visitor.count_parts(&hidden, None, ANSWER);
     assert!(number.await.is_ok());
-    assert_eq!(behind.await.unwrap(), Behind(Err(None)));
+    assert_eq!(beside.await.unwrap().behind, Behind(Err(None)));
     // of a number that is there
-    let (number, behind) = q.count_parts(&hidden, None, ANSWER);
+    let (number, beside) = q.count_parts(&hidden, None, ANSWER);
     assert!(number.await.is_ok());
-    assert_ne!(behind.await.unwrap(), Behind(Err(None)));
+    assert_ne!(beside.await.unwrap().behind, Behind(Err(None)));
 }
 
 // Property: a relay whose session began before the time of a count and went on into it was read in that time, also

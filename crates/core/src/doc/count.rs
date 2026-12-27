@@ -57,12 +57,15 @@ pub struct CountDoc {
     pub links: Links,
 }
 
-/// How complete the history of a count is: the rule of the denominators of a month, for the time of the filter, now.
+/// How complete the history of a count is: the rule of the denominators of a month, for the time of the filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CountCoverage {
+    /// The instant up to which it is true, Unix ms: that of its read, which `serve` gives again for a minute at most. What
+    /// a relay gave since then is not in it.
+    pub as_of_ms: i64,
     /// The first second of `created_at` of the filter that history asks for.
     pub since: u64,
-    /// The last one; null when the time goes on to the request.
+    /// The last one; null when the time goes on to `as_of_ms`.
     pub until: Option<u64>,
     /// Those of `relays_collected` that could have held events of that time and whose sessions covered 90% of it, for
     /// each kind of the filter.
