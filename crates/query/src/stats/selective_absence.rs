@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, unrestricted};
 use super::events::of_kinds;
-use super::frame::{Frame, Origin, Reads, Start, Tables, bad, canonical, kept_months};
+use super::frame::{Frame, OF_PAIRS, Origin, Reads, Start, Tables, bad, canonical, kept_months};
 use super::months::{Row, broken, list, not_recorded};
 use super::place::{after_relay, urls};
 use super::relay::{and_relay, is_collected};
@@ -29,7 +29,7 @@ pub(super) const TABLES: Tables = Tables {
     needed: &["selective_absence", "selective_absence_author"],
     daily: &[],
     monthly: &[],
-    by_run: Some("month"),
+    by_run: Some(OF_PAIRS),
     origin: Origin::Sightings,
 };
 const VIEW: &str = "bb.selective_absence";
@@ -197,7 +197,7 @@ pub async fn selective_absence(
         let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
         let items = items.map_err(broken(VIEW))?;
         let mut missing = Missing::default();
-        let items = frame.known(q, items, ("items", &kinds), &mut missing);
+        let items = frame.known(q, items, ("items", &kinds), &mut missing)?;
         let cells = items.is_some().then_some(cells);
         if let Some((_, word)) = missing.0.first().filter(|_| cells.is_none()) {
             missing.0.insert(0, ("authors".to_owned(), *word));

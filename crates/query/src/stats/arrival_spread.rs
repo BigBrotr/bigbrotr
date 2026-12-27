@@ -102,7 +102,7 @@ pub async fn arrival_spread(
         let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
         let items = items.map_err(broken(VIEW))?;
         let mut missing = Missing::default();
-        let items = frame.known(q, items, ("items", &kinds), &mut missing);
+        let items = frame.known(q, items, ("items", &kinds), &mut missing)?;
         let params = NoParams {};
         let page = frame.page(next);
         Ok(ArrivalSpreadDoc {

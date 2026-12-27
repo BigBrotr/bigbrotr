@@ -402,7 +402,8 @@ async fn one_window() {
 // first one. A caller who asks for events of any date gets every one, and so does a filter that starts after the end, that
 // names its events, or that follows the arrivals; an `until` of the filter is the end that the document has. A walk that
 // began with no end goes on so, also when its `since` is no longer after the end of a list. A count has each event of its
-// filter. Source of truth: docs/spec/api.md#newest, a clock given here, and the dates of the five events.
+// filter. Source of truth: docs/spec/api.md#newest, a clock given here, and the dates of the five events, one of them a
+// number of seconds that no calendar writes.
 #[tokio::test]
 async fn newest_ends_after_the_request() {
     let db = database().await;
@@ -411,7 +412,7 @@ async fn newest_ends_after_the_request() {
     let day = T0 / 86_400 * 86_400;
     let at = day + 10 * 3_600 + 7 * 60 + 30;
     let end = day + 10 * 3_600 + 22 * 60 + 59;
-    let dates = [at - 60, at, end, end + 1, at + 86_400 * 365];
+    let dates = [at - 60, at, end, end + 1, 1 << 60];
     let created = dates.map(|t| t.to_string()).join(", ");
     let created = format!("[{created}][number + 1]");
     bodies(&db, "n", 5, ["1", &author, &created, "[]"]).await;

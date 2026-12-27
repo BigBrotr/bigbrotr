@@ -165,10 +165,18 @@ async fn asks_on_terminal() {
         hosts.id, hosts.plan["partitions"]
     );
     assert!(plan.contains(&head), "{shown}");
-    assert!(
-        plan.contains(" MB)") && plan.contains("Both are empty"),
-        "{shown}"
-    );
+    let size = plan.split_once(&head).unwrap().1.split_once(')').unwrap().0;
+    let (number, unit) = size.split_once(' ').unwrap();
+    let unit = match unit {
+        "kB" => 1e3,
+        "MB" => 1e6,
+        _ => panic!("{shown}"),
+    };
+    let bytes = hosts.plan["bytes"].as_f64().unwrap();
+    // two digits at least say the size
+    let off = number.parse::<f64>().unwrap() * unit / bytes - 1.0;
+    assert!(off.abs() < 0.05, "{bytes}: {shown}");
+    assert!(plan.contains("Both are empty"), "{shown}");
     assert!(!result.contains("Restore backup"), "{shown}");
     assert!(result.contains("no event to check"), "{shown}");
     let done = format!(" backup {} ({TAG}) is restored; next:", hosts.id);
