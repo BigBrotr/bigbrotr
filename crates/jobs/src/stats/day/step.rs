@@ -8,11 +8,12 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::lists;
-use super::pass::{BODIES, COUNTED, EVENTS, FACETS, NEW, PAIRS, RECEIPTS, TAGS};
+use super::pass::{BODIES, EVENTS, FACETS, NEW, PAIRS, RECEIPTS, Source, TAGS};
 use super::urls;
 use crate::Error;
 use crate::stats::health;
-use crate::stats::run::place::Target;
+use crate::stats::rebuild::loaded;
+use crate::stats::run::place::{Next, Target};
 use crate::stats::run::{
     self, Cut, FROM_SIGHTINGS, Job, Keys, Limits, Params, Session, Slice, Sliced, Statement, count,
     in_parts, place, sliced, slices,
@@ -249,6 +250,7 @@ pub(in crate::stats) struct Rows<'a> {
     pub(in crate::stats) limits: Limits,
     /// The slices of the working tables.
     pub(in crate::stats) slices: &'a [Slice],
+    pub(in crate::stats) source: Source,
 }
 
 const OF_DAY: &str = "multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day))";
@@ -454,7 +456,8 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "delay_first",
         pass: &[PAIRS, EVENTS, NEW],
-        relays: true,
+        // A burst and a session are of an address, not of a canonical relay.
+        relays: false,
         month: Some(OF_MONTH),
         after: &[],
         place: Place::Attach,
@@ -645,24 +648,15 @@ async fn in_place(
     slices: &[Slice],
     limits: Limits,
 ) -> Result<(), Error> {
-    let next = place::next(job.store, step.table).await?;
-    let rows = Rows {
-        days,
-        seconds: (0, u64::MAX),
-        asked: (0, u32::MAX),
-        into: &format!("{}_next", step.table),
-        without: &[],
-        limits,
-        slices,
-    };
-    match (step.fill, step.part()) {
-        (Fill::Slices(_) | Fill::Cut(_) | Fill::Range { .. }, Some(form)) => {
-            place::part(job.store, step.table, form).await?;
-            fill(job, session, step, rows).await?;
-            sum(job, session, step, limits).await?;
-            place::drop_part(job.store, step.table).await?;
+    let next = made(job, session, step, days, slices, limits, Source::RECORD).await?;
+    if step.relays {
+        // Another map loaded meanwhile: some of these rows can count by it.
+        let row = derived::get(&session.pg, step.table).await?;
+        if row.map(|row| row.canon) != Some(loaded(job).await?) {
+            return Err(Error::MapMoved {
+                table: step.table.to_owned(),
+            });
         }
-        _ => fill(job, session, step, rows).await?,
     }
     // The rows go in place only while the locks are held: another run could fill the same `<table>_next`.
     match step.place {
@@ -689,6 +683,39 @@ async fn in_place(
         .await
 }
 
+/// Makes `<table>_next` of `step` new, with its rows for the insert days `days`, whose working tables have `slices`.
+pub(in crate::stats) async fn made(
+    job: Job<'_>,
+    session: &Session,
+    step: &Step,
+    days: (u16, u16),
+    slices: &[Slice],
+    limits: Limits,
+    source: Source,
+) -> Result<Next, Error> {
+    let next = place::next(job.store, step.table).await?;
+    let rows = Rows {
+        days,
+        seconds: (0, u64::MAX),
+        asked: (0, u32::MAX),
+        into: &format!("{}_next", step.table),
+        without: &[],
+        limits,
+        slices,
+        source,
+    };
+    match (step.fill, step.part()) {
+        (Fill::Slices(_) | Fill::Cut(_) | Fill::Range { .. }, Some(form)) => {
+            place::part(job.store, step.table, form).await?;
+            fill(job, session, step, rows).await?;
+            sum(job, session, step, limits).await?;
+            place::drop_part(job.store, step.table).await?;
+        }
+        _ => fill(job, session, step, rows).await?,
+    }
+    Ok(next)
+}
+
 /// Writes `rows` of the table of `step`.
 pub(in crate::stats) async fn fill(
     job: Job<'_>,
@@ -712,6 +739,7 @@ pub(in crate::stats) async fn fill(
             back,
             windows,
         } => {
+            let source = rows.source.params();
             let (a, b) = rows.seconds;
             let gone = run::removed(job, FROM_SIGHTINGS).await?;
             let gone: Vec<u32> = gone.iter().map(|r| r.0).collect();
@@ -719,8 +747,12 @@ pub(in crate::stats) async fn fill(
             let fill = Sliced {
                 target: Target::Part(step.table),
                 sql: sql::load(file)?,
-                params: &[&days[..], &every].concat(),
-                tables: &[of],
+                params: &[&days[..], &every, &source].concat(),
+                tables: &[if of == Source::RECORD.sightings {
+                    rows.source.sightings
+                } else {
+                    of
+                }],
                 days: (d1.saturating_sub(back.0), d2.saturating_sub(back.1)),
             };
             let k = rows.limits.k;
@@ -742,12 +774,13 @@ pub(in crate::stats) async fn fill(
             Ok(())
         }
         Fill::Slices(file) => {
+            let counted = rows.source.counted();
             for &slice in rows.slices {
                 let fill = Sliced {
                     target: Target::Part(step.table),
                     sql: sql::load(file)?,
                     params: &days,
-                    tables: COUNTED,
+                    tables: &counted,
                     days: rows.days,
                 };
                 sliced(job, session, fill, slice).await?;

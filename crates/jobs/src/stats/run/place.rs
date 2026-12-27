@@ -7,8 +7,9 @@
 
 use bigbrotr_store::Store;
 
-use super::{failed, open};
+use super::{Session, failed, open};
 use crate::Error;
+use crate::stats::sql;
 
 /// Every statement that can remove a partition or a table passes the engine's drop limits
 /// (docs/spec/data.md#drop-limits).
@@ -59,16 +60,30 @@ pub async fn next(store: &Store, table: &'static str) -> Result<Next, Error> {
     Ok(Next { table })
 }
 
-/// Makes `<table>_slice` new for one statement of a fill of `target`: a failed statement can leave whole blocks in it.
-pub(super) async fn slice(store: &Store, target: Target) -> Result<(), Error> {
-    empty_copy(store, &target.name(), target.table(), "slice").await
+/// Gives the next statement of a fill of `target` a `<table>_slice` with no row. The one of a statement of this session
+/// that ended well is emptied, because the engine writes each new table to the disk. Any other is made new: a failed
+/// statement can leave whole blocks in it, one whose client is gone can still write, and that of `<table>_part` can have
+/// other columns than that of `<table>_next`.
+pub(super) async fn slice(store: &Store, session: &Session, target: Target) -> Result<(), Error> {
+    let (table, name) = (target.table(), target.name());
+    if session.take_slice(table, &name) {
+        let empty = format!("TRUNCATE TABLE {table}_slice {NO_DROP_LIMIT}");
+        return run(store, &empty, table, "empty_slice").await;
+    }
+    empty_copy(store, &name, table, "slice").await
 }
 
-/// Adds the rows of `<table>_slice` to `target`, all at once.
-pub(super) async fn add_slice(store: &Store, target: Target) -> Result<(), Error> {
+/// Adds the rows of `<table>_slice`, whose statement ended well, to `target`, all at once.
+pub(super) async fn add_slice(
+    store: &Store,
+    session: &Session,
+    target: Target,
+) -> Result<(), Error> {
     let (table, name) = (target.table(), target.name());
     let add = format!("ALTER TABLE {name} ATTACH PARTITION ALL FROM {table}_slice");
-    run(store, &add, table, "add_slice").await
+    run(store, &add, table, "add_slice").await?;
+    session.free_slice(table, name);
+    Ok(())
 }
 
 /// The step of an insert day: adds the rows of `<table>_next` to the table, all at once. An empty `<table>_next` changes
@@ -128,7 +143,8 @@ pub(crate) async fn drop_part(store: &Store, table: &str) -> Result<(), Error> {
 }
 
 /// Drops the `<table>_slice` that the last fill of `table` left.
-pub(crate) async fn drop_slice(store: &Store, table: &str) -> Result<(), Error> {
+pub(crate) async fn drop_slice(store: &Store, session: &Session, table: &str) -> Result<(), Error> {
+    session.take_slice(table, table);
     let drop = format!("DROP TABLE IF EXISTS {table}_slice {NO_DROP_LIMIT}");
     run(store, &drop, table, "drop_slice").await
 }
@@ -148,6 +164,47 @@ pub(crate) async fn drop_partitions(
         .collect();
     let sql = format!("ALTER TABLE {table} {} {NO_DROP_LIMIT}", drops.join(", "));
     run(store, &sql, table, "drop_partitions").await
+}
+
+/// The dictionary of `canon_was`, and the file that makes it.
+pub(in crate::stats) const CANON_WAS: &str = "canon_was";
+
+/// Makes the relay map of the version `version` a dictionary beside the loaded one.
+pub(in crate::stats) async fn canon_was(store: &Store, version: i32) -> Result<(), Error> {
+    let database: String = open(store, "SELECT currentDatabase()", &[], CANON_WAS)?
+        .fetch_one()
+        .await
+        .map_err(failed(CANON_WAS))?;
+    let create = sql::load(CANON_WAS)?
+        .replace("{{database}}", &format!("`{database}`"))
+        .replace("{{version}}", &version.to_string());
+    run(store, &create, CANON_WAS, "create").await
+}
+
+pub(in crate::stats) async fn drop_canon_was(store: &Store) -> Result<(), Error> {
+    let drop = format!("DROP DICTIONARY IF EXISTS {CANON_WAS}");
+    run(store, &drop, CANON_WAS, "drop").await
+}
+
+/// Sets `<table>_next` aside as `<table>_<name>`.
+pub(in crate::stats) async fn aside(store: &Store, next: Next, name: &str) -> Result<(), Error> {
+    let table = next.table;
+    drop_aside(store, table, name).await?;
+    let rename = format!("RENAME TABLE {table}_next TO {table}_{name}");
+    run(store, &rename, table, &format!("set_{name}")).await
+}
+
+/// Drops what `aside` left of `table`.
+pub(in crate::stats) async fn drop_asides(store: &Store, table: &str) -> Result<(), Error> {
+    for name in ["was", "now"] {
+        drop_aside(store, table, name).await?;
+    }
+    Ok(())
+}
+
+async fn drop_aside(store: &Store, table: &str, name: &str) -> Result<(), Error> {
+    let drop = format!("DROP TABLE IF EXISTS {table}_{name} {NO_DROP_LIMIT}");
+    run(store, &drop, table, &format!("drop_{name}")).await
 }
 
 /// Makes the working table `table` new, with no row, before its first fill, and never truncates it: a statement whose
