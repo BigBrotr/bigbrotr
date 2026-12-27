@@ -1,17 +1,21 @@
+use std::time::SystemTime;
+
 use askama::Template;
 use axum::routing::get as on_get;
-use bigbrotr_core::PubKey;
 use bigbrotr_core::nip19::{self, Input};
+use bigbrotr_core::{PubKey, unix_ms};
 use bigbrotr_query::missing::{self, Reason};
 use bigbrotr_serve::http::{self, Asked, Mounted, Problem, Routes};
 use bigbrotr_serve::web::blocks::{Add, Info, Notice, Source, Title, Tone};
 use bigbrotr_serve::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use bigbrotr_serve::web::{self, Context, Html, Page, Place, Reader, avatar, fmt, state};
 use bigbrotr_store::testkit::TempDb;
+use serde_json::json;
 
 use crate::common::{Answer, OPS, app, asked, bare, get, send, start};
 use crate::markup::{Tag, tags};
 use crate::story::{WRITTEN, id, story};
+use crate::world::{self, Chk, MIN};
 
 /// What a stranger wrote: the texts of an event, of its author and of a relay.
 #[derive(Clone)]
@@ -167,9 +171,33 @@ fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
     Html::of(&page)
 }
 
-/// The pages of the record whose events hold the texts of strangers, and the ones whose address does.
+/// The relay 1 answers with the texts: a refused upgrade, a header, and two versions of its NIP-11 document.
+async fn said_by_a_relay(db: &TempDb, written: &Written) {
+    let now = unix_ms(SystemTime::now());
+    let leaked = |text: &str| -> &'static str { Box::leak(text.to_owned().into_boxed_str()) };
+    let check = Chk {
+        reason_text: leaked(&written.name),
+        server: Some(leaked(&written.url)),
+        ..Chk::census("open", 1, 1, now - MIN, "fail").http(403)
+    };
+    let http = Chk {
+        server: check.server,
+        ..Chk::census("http", 1, 1, now - MIN, "ok")
+    };
+    world::checks(db, &[check, http]).await;
+    for (version, ago) in [("1", 20), ("2", 10)] {
+        let doc = json!({
+            "name": written.name, "software": written.url, "version": format!("{}{version}", written.name),
+            written.name.as_str(): version, "supported_nips": [1],
+        });
+        world::fetched(db, 1, doc.to_string().as_bytes(), &[now - ago * MIN]).await;
+    }
+}
+
+/// The pages of the record whose events or relays hold the texts of strangers, and the ones whose address does.
 async fn recorded(written: &Written) -> Vec<(String, Answer)> {
     let db = story(&written.name, &written.content).await;
+    said_by_a_relay(&db, written).await;
     let addr = start(app(&db).await, http::api(), web::pages()).await;
     let encoded: String = written.name.bytes().map(|b| format!("%{b:02X}")).collect();
     let event = format!("/events/{}", id(WRITTEN));
@@ -194,6 +222,21 @@ async fn recorded(written: &Written) -> Vec<(String, Answer)> {
             format!("/stats/events?since={encoded}&kinds={encoded}&{encoded}=1"),
             400,
         ),
+        ("/relays?view=collection".to_owned(), 200),
+        ("/relays?view=directory".to_owned(), 200),
+        (format!("/relays?q={encoded}&network=tor"), 200),
+        (format!("/relays?country={encoded}"), 400),
+        ("/relays/wss/r1.example".to_owned(), 200),
+        ("/relays/wss/r1.example?view=checks".to_owned(), 200),
+        ("/relays/wss/r1.example?view=collection".to_owned(), 200),
+        ("/relays/wss/r1.example?view=sessions".to_owned(), 200),
+        ("/relays/wss/r1.example?view=docs".to_owned(), 200),
+        (format!("/relays/wss/r1.example/{encoded}"), 404),
+        (
+            format!("/relays/compare?r={encoded}&r=wss://r1.example"),
+            200,
+        ),
+        (format!("/relays/compare?r={encoded}"), 200),
     ] {
         let answer = asked(addr, &target, OPS).await;
         assert_eq!(answer.status, status, "{target:.60}: {}", answer.text());
@@ -325,9 +368,9 @@ async fn hostile_content_is_inert() {
         for tag in &found {
             for address in addresses(tag) {
                 // the address of the page itself, which another site shows, has the host of the request, and the contact
-                // of the operator is no text of a stranger
+                // of the operator and the page of the project for operators are no text of a stranger
                 let address = address.strip_prefix("http://serve").unwrap_or(address);
-                if address == "mailto:ops@example.org" {
+                if ["mailto:ops@example.org", "https://bigbrotr.com/operators"].contains(&address) {
                     continue;
                 }
                 assert!(

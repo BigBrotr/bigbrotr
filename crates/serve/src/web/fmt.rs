@@ -184,7 +184,7 @@ pub fn share(ratio: f64) -> Html {
 }
 
 /// The digits of a share.
-fn percent(ratio: f64) -> Option<String> {
+pub(super) fn percent(ratio: f64) -> Option<String> {
     let v = ratio * 100.0;
     if !v.is_finite() {
         return None;

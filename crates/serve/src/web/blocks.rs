@@ -189,6 +189,20 @@ impl Source {
     }
 }
 
+/// The end of a list: how many rows the page has, and the way to the others.
+#[derive(Clone, Debug, Template)]
+#[template(
+    source = r#"<div class="pager"><span>{{ fmt::number(rows) }} on this page{% if next.is_none() %}&nbsp;· the end of the list{% endif %}</span><span class="pager-r">{% if let Some(first) = first %}<a class="btn" href="{{ first }}">First page</a>{% endif %}{% if let Some(next) = next %}<a class="btn" href="{{ next }}">Next page</a>{% endif %}</span></div>"#,
+    ext = "html"
+)]
+pub struct Pager {
+    pub rows: usize,
+    /// `None` on the first page.
+    pub first: Option<String>,
+    /// `None` on the last page.
+    pub next: Option<String>,
+}
+
 macro_rules! as_html {
     ($($block:ty),+) => {$(
         impl From<$block> for Html {
@@ -198,4 +212,4 @@ macro_rules! as_html {
         }
     )+};
 }
-as_html!(Title, Notice, Source, Info, Answer, Choices, Field);
+as_html!(Title, Notice, Source, Info, Answer, Choices, Field, Pager);
