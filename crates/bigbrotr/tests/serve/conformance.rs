@@ -21,10 +21,6 @@ pub(super) struct Pair {
     holds: (&'static str, Value),
 }
 
-/// The documents whose command or route is not in this build. One that has both is compared: `cli_equals_http` is red
-/// until its name leaves this list.
-const LATER: [&str; 1] = ["stats.zaps"];
-
 const HOST: &str = "relay.example.com";
 /// A seed is a point of the curve, which the keys of the record here are not.
 const SEED: &str = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
@@ -157,6 +153,11 @@ pub(super) async fn world(db: &TempDb) -> [String; 2] {
             "selective_absence_author VALUES (202611, 1, unhex('{author}'), 1, 20, 5, 17, 0, 20, {day})"
         ),
         format!("relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
+        format!(
+            "zap_month VALUES (202611, 'p', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0), \
+             (202611, 'P', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0)"
+        ),
+        format!("zap_signer_month VALUES (202611, unhex('{author}'), {day}, 2, 1, 0, 0, 0, 0, 0)"),
     ] {
         record::ch(db, &format!("INSERT INTO {row}")).await;
     }
@@ -446,7 +447,13 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             "/items/0/last/value",
             40.into(),
         ),
-        stats("stats.zaps", "zaps"),
+        of(
+            "stats.zaps",
+            &format!("stats zaps --month 2026-11 --target-type P --target {author}"),
+            format!("/v1/stats/zaps?month=2026-11&target_type=P&target={author}"),
+            "/items/0/msat",
+            24_500.into(),
+        ),
     ]
 }
 
@@ -565,7 +572,6 @@ fn pair_list_complete() {
     let table = table();
     assert!(table.len() > 30, "{table:?}");
     assert_eq!(paired, table);
-    assert!(LATER.iter().all(|name| table.contains(*name)));
 }
 
 /// Property: a command with `--json` and its request with an `ops` token give one document, byte for byte but for the
@@ -656,20 +662,6 @@ async fn cli_equals_http() {
             path,
             holds: (at, value),
         } = pair;
-        if LATER.contains(&schema) {
-            // Any other refusal is of a surface that is there and does not take what its pair asks.
-            let (_, said, _) = shown(&folder, &args);
-            let refusal = parsed(&said);
-            let has_command = refusal["type"] != "/docs/problems#unbuilt"
-                && refusal["what"] != "question"
-                && !refusal["detail"].to_string().contains("subcommand");
-            let has_route = parsed(&page(addr, &path, &[&bearer]).2)["what"] != "route";
-            assert!(
-                !(has_command && has_route),
-                "{schema} has its two surfaces: take it from LATER. The command says {said}"
-            );
-            continue;
-        }
         let mut doc = same(schema, &args, &path);
         assert_eq!(doc.pointer(at), Some(&value), "{schema} {at}: {doc}");
         let mut pages = 1;
@@ -683,6 +675,14 @@ async fn cli_equals_http() {
         let has_more = ["checks", "events", "nip11", "rank", "relays"].contains(&schema);
         assert_eq!(pages > 1, has_more, "{schema}: {pages} pages");
     }
+
+    // with no target an item is a month
+    let whole = ["stats", "zaps"].map(str::to_owned);
+    let doc = same("stats.zaps", &whole, "/v1/stats/zaps");
+    assert_eq!(
+        (&doc["items"][0]["target"], &doc["items"][0]["invalid"]),
+        (&Value::Null, &1.into())
+    );
 
     // one key of the ranking, and the counts beside its rank
     let one = ["rank", &author].map(str::to_owned);
