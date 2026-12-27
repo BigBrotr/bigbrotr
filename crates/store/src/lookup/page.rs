@@ -58,11 +58,7 @@ pub(super) fn place(
     now_ms: i64,
 ) -> Result<Place<Key, 1>, LookupError> {
     let (name, asked) = match filter {
-        EventRelayFilter::Words(words) => {
-            let words: BTreeSet<PresenceWord> = words.iter().copied().collect();
-            let words: Vec<&str> = words.into_iter().map(PresenceWord::as_str).collect();
-            ("presence", words.into())
-        }
+        EventRelayFilter::Words(words) => ("presence", each_once(words).into()),
         // One item has no next page, so no page gives a cursor of this filter.
         EventRelayFilter::Relay(url) => ("relay", url.as_str().into()),
     };
@@ -79,11 +75,14 @@ pub(super) fn link(id: &str, filter: &EventRelayFilter, at: Option<Time>) -> Lin
     match filter {
         EventRelayFilter::Relay(url) => link.with("relay", url.as_str()),
         words if *words == EventRelayFilter::default() => link,
-        EventRelayFilter::Words(words) => {
-            let words: Vec<&str> = words.iter().map(|word| word.as_str()).collect();
-            link.with("presence", &words.join(","))
-        }
+        EventRelayFilter::Words(words) => link.with("presence", &each_once(words).join(",")),
     }
+}
+
+/// `words` in their one order.
+fn each_once(words: &[PresenceWord]) -> Vec<&'static str> {
+    let words: BTreeSet<PresenceWord> = words.iter().copied().collect();
+    words.into_iter().map(PresenceWord::as_str).collect()
 }
 
 /// One row of `bb.sightings_of`: a canonical relay, method, access and import run (`None`: this installation).

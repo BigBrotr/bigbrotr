@@ -57,6 +57,7 @@ async fn self_repeats() {
     for (path, _) in paths {
         let target = filled(path).replace("{sha256}", &sha256);
         let (doc, link) = repeated(addr, &target).await;
+        assert!(!link.contains("limit="), "{link}");
         linked += 1;
         if kept.iter().any(|question| path.contains(question)) {
             let as_of = doc["cut"]["as_of"].as_str().unwrap();
@@ -72,17 +73,22 @@ async fn self_repeats() {
             );
             counted += 1;
         }
+        if doc.get("next").is_none() {
+            continue;
+        }
+        let with = if target.contains('?') { '&' } else { '?' };
+        let (doc, link) = repeated(addr, &format!("{target}{with}limit=1")).await;
+        assert!(link.contains("limit=1"), "{link}");
         if let Some(next) = doc["next"].as_str() {
-            let with = if link.contains('?') { '&' } else { '?' };
-            let (page, own) = repeated(addr, &format!("{link}{with}cursor={next}")).await;
+            let (page, own) = repeated(addr, &format!("{link}&cursor={next}")).await;
             assert_ne!(page["items"], doc["items"], "{link}");
-            assert!(own.contains("cursor="), "{own}");
+            assert!(own.contains("limit=1&cursor="), "{own}");
             nexts += 1;
         }
     }
     assert!(linked > 30, "{linked} documents");
     assert!(
-        cuts > 10 && counted > 15 && nexts > 0,
+        cuts > 5 && counted > 15 && nexts > 10,
         "{cuts} {counted} {nexts}"
     );
 

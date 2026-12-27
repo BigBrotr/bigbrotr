@@ -7,9 +7,9 @@ use std::sync::LazyLock;
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Axis, Counted, IndexParam, ParamValue, ProblemType, RankDoc, SummaryMeaning,
-    questions_of_the_build, schema_of,
+    Axis, Counted, IndexParam, ParamValue, ProblemType, RankDoc, SummaryMeaning, schema_of,
 };
+use bigbrotr_query::stats;
 use serde_json::{Map, Value};
 
 use super::head::Context;
@@ -50,13 +50,16 @@ pub(super) async fn problems(context: Context) -> Html {
 /// `/docs/methods`: how each statistics question is counted, and what stands beside the questions.
 pub(super) async fn methods(context: Context) -> Html {
     static BODY: LazyLock<Html> = LazyLock::new(|| {
-        let questions = questions_of_the_build().map(|(question, built)| Method {
+        let questions = stats::questions().map(|(question, built)| Method {
             word: built.question.word(),
             path: match built.question.word() {
                 "relay" => "/v1/stats/relays/{relay}".to_owned(),
                 word => format!("/v1/stats/{word}"),
             },
-            command: format!("bigbrotr stats {}", built.question.word()),
+            command: match built.question.word() {
+                "relay" => "bigbrotr stats relay <url>".to_owned(),
+                word => format!("bigbrotr stats {word}"),
+            },
             meaning: question.meaning.to_owned(),
             counted: match question.counted {
                 Counted::Published => {

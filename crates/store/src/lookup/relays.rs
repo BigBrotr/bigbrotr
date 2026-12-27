@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    AddressCounts, Cost, Health, Link, LiveSocket, Missing, MissingWord, Network, RegistryCounts,
-    RelayCount, RelayCountsDoc, RelayCountsFormat, RelayItem, RelayScope as Scope, RelayState,
-    RelaysBy, RelaysDoc, RelaysFormat, ScopeCounts, SelfLink,
+    AddressCounts, Cost, Health, Link, Links, LiveSocket, Missing, MissingWord, Network,
+    RegistryCounts, RelayCount, RelayCountsDoc, RelayCountsFormat, RelayItem, RelayScope as Scope,
+    RelayState, RelaysBy, RelaysDoc, RelaysFormat, ScopeCounts, SelfLink,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -142,8 +142,12 @@ impl RelayFilter {
         cursor::hash(&f)
     }
 
-    /// The path `path` with this filter as its parameters.
-    fn link(&self, path: &str) -> Link {
+    /// The path `path` with this filter and what `more` adds as its parameters; none where the reader sees no secret path
+    /// and the filter names one.
+    fn links(&self, path: &str, hides_paths: bool, more: impl FnOnce(Link) -> Link) -> Links {
+        if hides_paths && self.url.as_ref().is_some_and(RelayUrl::secret_path) {
+            return Links::default();
+        }
         let mut link = Link::to(path).fields(&self.fields());
         // the relay of a URL is looked for in the whole registry
         let start = match self.url {
@@ -156,7 +160,7 @@ impl RelayFilter {
         if self.sort != Sort::default() {
             link = link.with("sort", &token(&self.sort));
         }
-        link
+        more(link).into()
     }
 
     /// Whether the item `i` of the relay `r` passes the filter. With `hides_paths` the `url` of a relay with
@@ -316,7 +320,9 @@ pub(super) async fn relays(
 ) -> Result<RelaysDoc, LookupError> {
     let limit = limit.max(1);
     let hash = filter.hash();
-    let link = filter.link("/v1/relays").page(limit, after);
+    let links = filter.links("/v1/relays", door.hides_paths, |link| {
+        link.page(limit, after)
+    });
     let after: Option<Key> = after.map(|c| cursor::key(c, &hash)).transpose()?;
     let found = matching(door, collect, filter, now_ms, collections).await?;
     let matching = count(found.relays.len());
@@ -342,7 +348,7 @@ pub(super) async fn relays(
         plan: "relays".to_owned(),
         cost: Cost::default(),
         as_of_ms: found.as_of_ms,
-        links: link.into(),
+        links,
     })
 }
 
@@ -399,10 +405,9 @@ pub(super) async fn relay_counts(
             known: found.counts.known,
         },
         as_of_ms: found.as_of_ms,
-        links: filter
-            .link("/v1/relays/count")
-            .with("by", &token(&by))
-            .into(),
+        links: filter.links("/v1/relays/count", door.hides_paths, |link| {
+            link.with("by", &token(&by))
+        }),
     })
 }
 
