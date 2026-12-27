@@ -252,7 +252,8 @@ async fn expected(r: Reads<'_>, frame: &Frame<3>, of: &str) -> Result<Vec<Expect
 }
 
 /// The condition of the cells of `items` that pass the thresholds of `ask`; `None` when no item can have one, as its own
-/// share is not below `relay_share`.
+/// share is not below `relay_share`. A cell of which nothing is known to be missing, and none was audited, has no share
+/// (`known_share`), so it passes none, also an `author_share` of 0.
 fn passing<'a>(
     ask: &SelectiveAbsenceAsk,
     items: impl Iterator<Item = &'a Expected>,
@@ -264,7 +265,8 @@ fn passing<'a>(
         .collect();
     (!of.is_empty()).then(|| {
         format!(
-            "(month, relay, kind) IN ({}) AND (refused_or_never + removed) / expected >= {}",
+            "(month, relay, kind) IN ({}) AND (audited > 0 OR refused_or_never > 0) \
+             AND (refused_or_never + removed) / expected >= {}",
             of.join(", "),
             ask.author_share
         )

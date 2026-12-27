@@ -5,15 +5,18 @@ mod common;
 
 use std::num::NonZeroUsize;
 
-use bigbrotr_core::doc::{Cost, RankDoc, RankedKey};
+use bigbrotr_core::doc::{Cost, MissingWord, RankDoc, RankedKey};
+use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::rank::{self, Edge, OutGraph, WALKS};
-use bigbrotr_core::{PubKey, nip19};
+use bigbrotr_core::{Kind, Level, PubKey, nip19};
 use bigbrotr_query::{Query, RankAsk, ReadError, walk};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{CUT, Ranked, Ranking};
 use serde_json::{Value, json};
 
-use common::{ANSWER, anonymous, budget, database, maintain_says, query, run, too_broad};
+use common::{
+    ANSWER, anonymous, budget, database, maintain_says, query, query_storing, run, too_broad,
+};
 
 /// A key of the second fixture: in another byte order than `key`.
 fn other(n: u8) -> [u8; 32] {
@@ -93,6 +96,34 @@ async fn refusal(q: &Query, ask: &RankAsk, after: Option<&str>) -> (u16, u8, Val
     let e = q.rank(ask, 5, after, ANSWER).await.unwrap_err();
     let problem = serde_json::to_value(e.problem()).unwrap();
     (e.problem().status, e.exit_code(), problem)
+}
+
+// Property (`rank::followers_that_are_not_known`): with the follow lists at `meta` or at `skip`, or stored at `meta` in an
+// earlier period, no key of the list has a number of followers, and the document has the word; the position, the rank and
+// the score stand. Source of truth: docs/spec/statistics.md#not-known, and the levels written here.
+#[tokio::test]
+async fn followers_that_are_not_known() {
+    let db = database().await;
+    let ranking = small(7);
+    ranking.write(&db).await;
+    let of = |level| KindPolicy::new(&[(Selector::Kind(Kind(3)), level)], Level::Full).unwrap();
+    let was_meta = "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+                    (1, 'all', '{\"default\":\"full\",\"3\":\"meta\"}', 0), (2, 'all', '{\"default\":\"full\"}', 0)";
+    for (level, period, word) in [
+        (Level::Meta, None, MissingWord::NotMeasured),
+        (Level::Skip, None, MissingWord::NotCollected),
+        (Level::Full, Some(was_meta), MissingWord::NotMeasured),
+    ] {
+        if let Some(period) = period {
+            run(&db, period).await;
+        }
+        let q = query_storing(&db, of(level)).await.ranking(true);
+        let doc = page(&q, &RankAsk::default(), 100, None).await;
+        assert_eq!(doc.missing.0, [("items.followers".to_owned(), word)]);
+        let mut want = items(&ranking);
+        want.iter_mut().for_each(|item| item.followers = None);
+        assert_eq!(doc.items, want, "{level:?}");
+    }
 }
 
 // Property (`rank::list_document`): with an older converged run and a newer one that did not converge, the document has

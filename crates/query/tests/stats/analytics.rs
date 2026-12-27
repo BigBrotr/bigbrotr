@@ -789,3 +789,46 @@ async fn secret_paths_are_hidden() {
         );
     }
 }
+
+// Property: with `author_share` 0 the answer names each author whose share is known, and leaves out one of whom no event
+// was audited and none refused: the job writes such a cell beside others of the item, and it has no share to compare. Source
+// of truth: docs/spec/statistics.md#selective-absence; the cells written here.
+#[tokio::test]
+async fn an_author_that_nobody_audited_does_not_stand_out() {
+    let db = world().await;
+    insert(
+        &db,
+        "selective_absence",
+        "month, relay, kind, expected, refused_or_never, removed, audited, as_of",
+        &["202611, 3, 1, 500, 5, 0, 30, 20796"],
+    )
+    .await;
+    let (unknown, refused, kept) = ("ab".repeat(32), "cd".repeat(32), "ef".repeat(32));
+    let cell = |author: &str, counts: &str| {
+        format!("202611, 3, unhex('{author}'), 1, 25, 6, {counts}, 20796")
+    };
+    insert(
+        &db,
+        "selective_absence_author",
+        "month, relay, author, kind, expected, days, refused_or_never, removed, audited, as_of",
+        &[
+            &cell(&unknown, "0, 0, 0"),
+            &cell(&refused, "5, 0, 0"),
+            &cell(&kept, "0, 0, 25"),
+        ],
+    )
+    .await;
+    let command = "selective-absence --month 2026-11 --kinds 1 --author-share 0";
+    let doc = whole(&db, &query(&db).await, command).await;
+    let of_c = doc["authors"].as_array().unwrap().iter();
+    let of_c: Vec<_> = of_c.filter(|cell| cell["relay"] == C).collect();
+    let shares: Vec<_> = of_c
+        .iter()
+        .map(|c| (&c["author"], &c["missing_share"]))
+        .collect();
+    assert_eq!(
+        shares,
+        [(&json!(refused), &json!(0.2)), (&json!(kept), &json!(0.0))]
+    );
+    assert_eq!(item(&doc, "2026-11", C, 1)["authors_standing_out"], 2);
+}

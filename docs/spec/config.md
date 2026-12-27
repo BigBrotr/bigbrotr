@@ -487,7 +487,7 @@ Release: v0.3 (the `User-Agent`), v0.4 (`name`, `licence`, `BIGBROTR_IDENTITY_NP
 <a id="census"></a>
 ## [census]
 
-Census reads `[collect] relays` and `networks` to know what to measure; there is no scope key, and no key turns the census off: the `census` service runs on every installation ([deploy.md#services](deploy.md#services)). `docker compose stop census` stops it; then `/v1/meta` says `census: "off"` and `docker compose up -d --no-recreate census` starts it again ([api.md#res-meta](api.md#res-meta)). Every key below has a default, so a file without `[census]` is valid. The mechanisms are in [census.md](census.md) and [nip66.md](nip66.md). How often each check runs is a constant, not a key: a fresh `open` + `read` every 30 minutes for every `active` relay (start value), and for relays that collect reads, the collect socket gives the fast signal ([census.md](census.md)).
+Census reads `[collect] relays` and `networks` to know what to measure; there is no scope key, and no key is a switch of the census: the `census` service runs where the file gives it a relay to check or an event to send ([deploy.md#services](deploy.md#services)). `docker compose stop census` stops it; then `/v1/meta` says `census: "off"` and `docker compose up -d --no-recreate census` starts it again ([api.md#res-meta](api.md#res-meta)). Every key below has a default, so a file without `[census]` is valid. The mechanisms are in [census.md](census.md) and [nip66.md](nip66.md). How often each check runs is a constant, not a key: a fresh `open` + `read` every 30 minutes for every `active` relay (start value), and for relays that collect reads, the collect socket gives the fast signal ([census.md](census.md)).
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
