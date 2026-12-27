@@ -59,8 +59,7 @@ async fn tables(rig: &Rig) -> BTreeMap<&'static str, Vec<String>> {
 #[tokio::test]
 async fn few_parts_are_not_merged() {
     let rig = Rig::new().await;
-    let one =
-        "max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1";
+    let one = "max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1";
     for (table, column) in [
         ("day_bodies", "created_at"),
         ("day_known", "created_at"),
@@ -71,7 +70,8 @@ async fn few_parts_are_not_merged() {
         ("day_faults", "created_at"),
     ] {
         let rows = format!("SELECT number FROM numbers(12) SETTINGS {one}");
-        rig.ch(&format!("INSERT INTO {table} ({column}) {rows}")).await;
+        rig.ch(&format!("INSERT INTO {table} ({column}) {rows}"))
+            .await;
         let merge = format!("OPTIMIZE TABLE {table} SETTINGS optimize_throw_if_noop = 1");
         let said = rig.db.clickhouse().query(&merge).execute().await;
         let said = said.expect_err(table).to_string();
