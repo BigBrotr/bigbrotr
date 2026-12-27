@@ -9,8 +9,7 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{RelayState, VerdictState};
+use bigbrotr_core::doc::VerdictState;
 use bigbrotr_core::num::whole;
 use bigbrotr_jobs::io::keep;
 use bigbrotr_query::search::TEXT_INDEX;
@@ -253,10 +252,16 @@ impl Maintain<'_> {
         }
         if let Some(boot_id) = &self.boot_id {
             match engine.of(repair::run(self.store, boot_id, now)).await {
-                Some(Ok(c)) if c.marked > 0 || !c.queued.is_empty() => {
-                    tracing::info!(marked = c.marked, queued = ?c.queued, "repair after an unclean stop");
+                Some(Ok(c)) => {
+                    if c.marked > 0 || !c.queued.is_empty() {
+                        tracing::info!(marked = c.marked, queued = ?c.queued, "repair after an unclean stop");
+                    }
+                    if !c.runs.is_empty() {
+                        tracing::warn!(runs = ?c.runs, "a part of a run of the ranking was broken: the run is dropped whole");
+                        self.jobs.lost_a_run();
+                    }
                 }
-                Some(Ok(_)) | None => {}
+                None => {}
                 Some(Err(e)) => {
                     tracing::warn!(error = %e, "the repair check did not run; the next tick runs it")
                 }
@@ -570,20 +575,18 @@ impl Maintain<'_> {
             .map_err(|e| e.to_string())?;
         let relays = self
             .coordination
-            .relay_statuses()
+            .relay_statuses_of_rules(now)
             .await
             .map_err(|e| e.to_string())?;
-        let mut registry = self
-            .store
-            .census_relays()
-            .await
-            .map_err(|e| e.to_string())?
-            .relays;
+        let urls: Option<Vec<&str>> = self
+            .listed
+            .as_ref()
+            .map(|urls| urls.iter().map(String::as_str).collect());
+        let asked = self.coordination.active_relays(urls.as_deref()).await;
+        let asked = asked.map_err(|e| e.to_string())?;
         let mut listed = Vec::new();
-        if let Some(urls) = &self.listed {
-            registry.retain(|r| urls.contains(r.url.as_str()));
-            let ids: Vec<RelayId> = registry.iter().map(|r| r.id).collect();
-            let silent = lookup::silent(self.store, &ids).await;
+        if urls.is_some() {
+            let silent = lookup::silent(self.store, &asked).await;
             let silent = silent.map_err(|e| e.to_string())?.into_iter();
             let word = lookup::silent_word;
             listed = silent
@@ -593,10 +596,9 @@ impl Maintain<'_> {
                 })
                 .collect();
         }
-        let collected = registry
+        let collected = asked
             .iter()
-            .filter(|r| r.state == RelayState::Active)
-            .filter_map(|r| i32::try_from(r.id.0).ok())
+            .filter_map(|r| i32::try_from(r.0).ok())
             .collect();
         let waits = self.coordination.statement_waits(now).await;
         let waits = waits.map_err(|e| e.to_string())?;
@@ -663,8 +665,8 @@ impl Maintain<'_> {
             .ok()
     }
 
-    /// The `migration` and the `text_index` of the last status row, once: until ClickHouse answers, the row of this
-    /// maintain keeps them (docs/spec/cli.md#migrate).
+    /// The `migration`, the `text_index` and the due time of the ranking of the last status row, once: until ClickHouse
+    /// answers, the row of this maintain keeps the first two (docs/spec/cli.md#migrate).
     async fn last_row(&mut self) {
         if self.jobs.migration().is_some() {
             return;
@@ -676,6 +678,8 @@ impl Maintain<'_> {
                 self.jobs.restore_migration(migration);
                 let index = last.and_then(|r| status::field(r, TEXT_INDEX));
                 self.jobs.restore_text_index(index);
+                let rank = last.and_then(|r| status::field(r, RANK));
+                self.jobs.restore_ranking(rank);
             }
             Err(e) => {
                 tracing::warn!(error = %e, "the last status row of maintain was not read; the next tick reads it");

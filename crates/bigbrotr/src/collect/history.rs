@@ -78,7 +78,7 @@ use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_net::walk::PAGE_START;
 use bigbrotr_store::Store;
-use bigbrotr_store::coverage::{Closed, Coverage, Cut, Held, HistoryEnd, Revisited};
+use bigbrotr_store::coverage::{Closed, Coverage, Cut, HistoryEnd, Revisited};
 use bigbrotr_store::dedupe::{self, NewestIds};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::pg;
@@ -90,7 +90,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 
 use super::admit::{Hub, NegCheck, SharedMap, SpotCheck, Toward};
-use super::elsewhere::{Elsewhere, OWN_S};
+use super::elsewhere::Elsewhere;
 use super::flow::{Acting, Actors, Shares, read_actors};
 use super::memory::{self, Charge, Lists};
 use super::relays::{self, Candidate, Given, Placement, Reason, Sockets, Standing};
@@ -3121,49 +3121,13 @@ impl Checker {
         if window.is_empty() {
             return Ok((known, Vec::new()));
         }
-        let elsewhere = if window.t_to - window.t_from > OWN_S {
-            let claimed = |id: &EventId| self.hub.open_in(check.session, id);
-            let stretch = (&check.stretch, window);
-            let pools = &mut self.pools;
-            pools
-                .sample(check.relay, stretch, claimed, (seed, now_ms()))
-                .await?
-        } else {
-            let held = self.near(check, window, seed).await?;
-            let mut ids = samples::elsewhere(&held, window, seed);
-            ids.truncate(samples::SAMPLE);
-            ids
-        };
+        let claimed = |id: &EventId| self.hub.open_in(check.session, id);
+        let stretch = (&check.stretch, window);
+        let elsewhere = self
+            .pools
+            .sample(check.relay, stretch, claimed, (seed, now_ms()))
+            .await?;
         Ok((known, elsewhere))
-    }
-
-    /// The ids of `window`, of at most `OWN_S`, that other relays gave and the relay of `check` did not. The store cuts
-    /// its answer at a limit, the most replicated first, before the ids that the session itself named leave it: those
-    /// are popular ids most of all, so each read asks for as many more, and for more again while fewer than a sample
-    /// are left of a cut answer.
-    async fn near(
-        &self,
-        check: &SpotCheck,
-        window: Window,
-        seed: u64,
-    ) -> Result<Vec<Held>, bigbrotr_store::Error> {
-        let stretch = &check.stretch;
-        let mut limit = stretch.named.within(window).saturating_add(samples::SAMPLE);
-        loop {
-            let asked = u32::try_from(limit).unwrap_or(u32::MAX);
-            let mut held = self
-                .store
-                .held_elsewhere(check.relay, window, asked, seed)
-                .await?;
-            let whole = held.len() < limit;
-            stretch.absent(&mut held);
-            // A wanted id of the session whose body another relay gave since: the relay announced it.
-            held.retain(|h| !self.hub.open_in(check.session, &h.id));
-            if whole || held.len() >= samples::SAMPLE {
-                return Ok(held);
-            }
-            limit = limit.saturating_mul(4);
-        }
     }
 }
 

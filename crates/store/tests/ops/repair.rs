@@ -450,6 +450,51 @@ async fn marked_day_of_tags_reads_the_winner() {
     assert_eq!(values, ["topic2"]);
 }
 
+// Property: a marked day of `tags` whose insert does not fit the memory of a job is cut and gets the same rows, and so
+// does the month of a rebuild of the whole locator. Source of truth: the rows of the repair with no such limit, and the
+// codes in `system.query_log`.
+#[tokio::test]
+async fn a_day_of_tags_that_does_not_fit_is_cut() {
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    let events = format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+         SELECT 1, toFixedString(unhex(hex(sipHash128(number, 1))), 32), {BASE} + number, \
+                toFixedString(unhex(hex(sipHash128(number))), 32), \
+                arrayMap(i -> ['p', lower(hex(sipHash128(number, i, 2)))], range(20)), 0, 'full', {D} FROM numbers(40000)"
+    );
+    ch.query(&events).execute().await.unwrap();
+    let rows = async || -> (u64, u64) {
+        let sql = "SELECT count(), sum(cityHash64(*)) FROM tags FINAL";
+        let rows = ch.query(sql).fetch_one().await.unwrap();
+        ch.query("TRUNCATE TABLE tags").execute().await.unwrap();
+        rows
+    };
+    let repair = async |store| {
+        mark(&db, Locator::Tags, D).await;
+        let done = repair::rebuild_marked_with(store, None, Hooks::default()).await;
+        assert_eq!(done.unwrap().len(), 1);
+    };
+    repair(db.store()).await;
+    let whole = rows().await;
+    assert_eq!(whole.0, 800_000);
+
+    let small = "max_threads = 2, max_untracked_memory = 0, max_memory_usage = 100000000";
+    let store = db.store_limited(small).await;
+    repair(&store).await;
+    assert_eq!(rows().await, whole);
+    whole::run(&store, Locator::Tags, ROOM, &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(rows().await, whole);
+    for kind in ["repair", "rebuild"] {
+        let refused = "SELECT exception_code FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+                       AND exception_code IN (241, 734)";
+        let sql = format!("{refused} AND match(query_id, '^bulk:[^:]+:{kind}[.]')");
+        assert!(!db.query_log::<i32>(&sql, 1).await.is_empty(), "{kind}");
+    }
+}
+
 /// Waits until a session of this database waits for a lock: the epoch transaction that marks a day whose mark another
 /// transaction has deleted and not committed.
 async fn until_a_session_waits(db: &TempDb) {
@@ -821,4 +866,48 @@ async fn broken_statistics_part() {
     let sql = "SELECT concat(toString(tbl), ' ', toString(done_ins), ' ', toString(state)) FROM derived_state FINAL";
     let copied: Vec<String> = db.clickhouse().query(sql).fetch_all().await.unwrap();
     assert_eq!(copied, ["kind_day 20000 rebuilding"]);
+}
+
+// Property: a run of the ranking that lost a part, in one table or in both, loses its keys and its follows whole and is
+// named once; its row in `rank_runs` and the other run stay, and no rebuild is queued, as none makes them. The next start
+// meets the same broken parts and does nothing. Source of truth: docs/spec/data.md#unclean-stop, step 2, the rows
+// written here.
+#[tokio::test]
+async fn broken_part_of_a_run() {
+    let db = TempDb::new().await;
+    let now = at(noon(D));
+    repair::run(db.store(), "boot-a", now).await.unwrap();
+    for run in [1, 2, 3] {
+        super::backup::ranking_run(&db, run, true).await;
+        let edge = format!("INSERT INTO rank_edges VALUES ({run}, 0, 1)");
+        db.clickhouse().query(&edge).execute().await.unwrap();
+    }
+    let runs = async |table: &str| -> Vec<u32> {
+        let sql = format!("SELECT DISTINCT run FROM {table} ORDER BY run");
+        db.clickhouse().query(&sql).fetch_all().await.unwrap()
+    };
+    let check = async || {
+        start_back(&db, 3).await;
+        let check = repair::run(db.store(), "boot-a", now).await.unwrap();
+        assert_eq!(check.queued, Vec::<String>::new());
+        check.runs.into_iter().collect::<Vec<String>>()
+    };
+    // The first part by name: that of the first run that is left.
+    for (tables, lost, left) in [
+        (&["rank", "rank_edges"][..], "1", vec![2, 3]),
+        (&["rank_edges"], "2", vec![3]),
+    ] {
+        for table in tables {
+            let reason = break_a_part(&db, table).await;
+            assert!(reason.starts_with("broken"), "{table}: {reason}");
+        }
+        assert_eq!(check().await, [lost]);
+        assert_eq!(
+            [runs("rank").await, runs("rank_edges").await],
+            [left.clone(), left]
+        );
+    }
+    assert_eq!(check().await, Vec::<String>::new());
+    assert_eq!(runs("rank_runs").await, [1, 2, 3]);
+    assert_eq!(runs("rank").await, [3]);
 }

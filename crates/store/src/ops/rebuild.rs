@@ -9,6 +9,7 @@ use tokio_postgres::{Client, GenericClient};
 
 use super::bulk::{self, Ids};
 use super::{Hooks, PER_PARTITION, REBUILT, open_postgres};
+use crate::client::{self, Query};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk, Turns};
 use crate::pg::Again;
@@ -90,7 +91,9 @@ impl Rows {
         };
         let own = match tbl {
             Locator::Tags => {
-                format!(" AND length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$') {PER_PARTITION}")
+                format!(
+                    " AND length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$') {PER_PARTITION}, {SMALL_BLOCKS}"
+                )
             }
             // The bodies of one month can have arrived in any week.
             Locator::ByArrival => format!(
@@ -115,6 +118,47 @@ impl Rows {
             _ => self.insert(filter),
         }
     }
+}
+
+/// The blocks of a statement that reads the tags of whole events: one granule of them can be 100 MB and more, and with the
+/// query condition cache the engine reads no smaller block; and the blocks that it writes, as those of the statements of a
+/// job (docs/spec/statistics.md#tag-blocks).
+const SMALL_BLOCKS: &str = "max_block_size = 128, use_query_condition_cache = 0, \
+                            min_insert_block_size_rows = 262144, min_insert_block_size_bytes = 33554432";
+
+/// The rows of `events` of one part of an insert: the last condition of its filter.
+pub(super) const OF_PART: &str = "id BETWEEN unhex(?) AND unhex(?)";
+
+/// Sends `insert`, a statement of `Rows` whose filter ends with `OF_PART`, for every id, and for each half of the ids of
+/// a part that finds too little memory: the tags of an event have no bound but its size, so no number of rows gives one
+/// for a day or a month of them. An id is a hash, so half of the ids is half of the rows. A part that failed can have
+/// written some of its rows, and they are the same rows again. `bind` binds the values before those of `OF_PART`.
+pub(super) async fn insert_in_parts(
+    ch: &client::Client,
+    ids: &Ids,
+    kind: &str,
+    insert: &str,
+    bind: impl Fn(Query) -> Query,
+    at: &str,
+) -> Result<(), Error> {
+    // By the first 8 bytes. The next part is the last one.
+    let mut parts = vec![(0, u64::MAX)];
+    while let Some((low, high)) = parts.pop() {
+        let sent = bind(ids.tag(ch.query(insert), kind))
+            .bind(format!("{low:016x}{}", "00".repeat(24)))
+            .bind(format!("{high:016x}{}", "ff".repeat(24)))
+            .execute()
+            .await
+            .map_err(ch_error(at));
+        match sent {
+            Err(error) if error.is_over_memory() && low < high => {
+                let middle = low.midpoint(high);
+                parts.extend([(middle + 1, high), (low, middle)]);
+            }
+            sent => sent?,
+        }
+    }
+    Ok(())
 }
 
 /// The epoch of each rebuilt row of `by_arrival`, as an expression over the `ins` of its body: `events` does not hold the
@@ -303,15 +347,14 @@ async fn steps(
         }
         lock.prove().await?;
         let start = Instant::now();
-        ids.tag(limited.query(&rows.insert("_partition_id = ?")), "rebuild")
-            .bind(month)
-            .execute()
-            .await
-            .map_err(ch_error(format!(
-                "rebuild {} from the events of {}",
-                tbl.as_str(),
-                shown(month)
-            )))?;
+        let of_month = rows.insert(&format!("_partition_id = ? AND {OF_PART}"));
+        let bind = |query: Query| query.bind(month);
+        let at = format!(
+            "rebuild {} from the events of {}",
+            tbl.as_str(),
+            shown(month)
+        );
+        insert_in_parts(&limited, &ids, "rebuild", &of_month, bind, &at).await?;
         let done = MonthDone {
             month: shown(month),
             ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),

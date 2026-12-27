@@ -24,14 +24,14 @@ serde.workspace = true
 serde_json.workspace = true
 # The one PostgreSQL connection of the marked days, shared by the requests; the time of a request; the threads of the
 # walks.
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 # TempDb and its reader (docs/spec/code.md#integration).
 bigbrotr-store = { workspace = true, features = ["testkit"] }
 futures-util.workspace = true
 proptest.workspace = true
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }
 
 [lints]
 workspace = true
