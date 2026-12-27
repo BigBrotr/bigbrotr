@@ -305,10 +305,10 @@ async fn a_question_ends_where_its_numbers_do() {
         "{text}"
     );
     // a request after the numbers has no period to draw
-    let late = asked(addr, "/stats/events?since=2027-01", OPS).await;
+    let late = asked(addr, "/stats/events?since=2027-01&kinds=12345", OPS).await;
     let text = words(within(&tags(late.text()), "main"));
     assert!(
-        text.contains("No events seenThe numbers end on 9 December 2026."),
+        text.contains("No events of kind 12345 seenThe numbers end on 9 December 2026."),
         "{text}"
     );
 
