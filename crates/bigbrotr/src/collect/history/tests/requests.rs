@@ -20,8 +20,9 @@ async fn rows(db: &TempDb, relay: RelayId) -> Vec<(String, String, u64, u64, u64
 
 // Property: the relay closes the history socket between two sessions; the next session ends `ok`, with one row, on one
 // new connection. A paged and a NIP-77 relay, each behind a tap that closes the connection at the first request of the
-// session of 2023-10, which the relay never gets: the actor found that socket open. Source of truth: `sessions FINAL`,
-// read with SQL of this test; the connections in the log of the taps.
+// second session, which the relay never gets: the actor found that socket open. The first session is that of 2023-12
+// and the second that of 2023-10 and 2023-11 (docs/spec/collect.md#ranges). Source of truth: `sessions FINAL`, read with
+// SQL of this test; the connections in the log of the taps.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn idle_socket_closed_by_relay() {
     let db = TempDb::new().await;
@@ -38,13 +39,13 @@ async fn idle_socket_closed_by_relay() {
     })
     .await
     .unwrap();
-    let october = format!(r#""until":{}"#, NOV_1 - 1);
+    let second = format!(r#""until":{}"#, DEC_1 - 1);
     let (mut relays, mut taps) = (Vec::new(), Vec::new());
     for (i, class) in [Class::Paged, Class::Nip77].into_iter().enumerate() {
-        let (october, closed) = (october.clone(), AtomicBool::new(false));
+        let (second, closed) = (second.clone(), AtomicBool::new(false));
         let play = Play {
             up: Box::new(move |text| {
-                if text.contains(&october) && !closed.swap(true, Ordering::SeqCst) {
+                if text.contains(&second) && !closed.swap(true, Ordering::SeqCst) {
                     return Up::Close;
                 }
                 Up::Pass(text.to_owned())
@@ -69,14 +70,13 @@ async fn idle_socket_closed_by_relay() {
     role.stop().await;
     for ((relay, url), tap) in relays.iter().zip(&taps) {
         let rows = rows(&db, *relay).await;
-        for month in [(OCT_1, NOV_1), (NOV_1, DEC_1)] {
-            let of: Vec<_> = rows
-                .iter()
-                .filter(|r| (r.2, r.3) == month || (r.2 == r.3 && r.3 == month.1))
-                .collect();
-            assert_eq!(of.len(), 1, "{url}: {rows:?}");
-            assert_eq!(of[0].1, "ok", "{url}: {rows:?}");
-        }
+        let of: Vec<_> = rows.iter().filter(|r| r.3 == DEC_1).collect();
+        assert_eq!(of.len(), 1, "{url}: {rows:?}");
+        assert_eq!(
+            (of[0].1.as_str(), of[0].2),
+            ("ok", OCT_1),
+            "{url}: {rows:?}"
+        );
         assert!(rows.iter().all(|r| r.4 > 0), "{url}: {rows:?}");
         let connections: BTreeSet<usize> = tap.history().iter().map(|f| f.conn).collect();
         assert_eq!(connections.len(), 2, "{url}");

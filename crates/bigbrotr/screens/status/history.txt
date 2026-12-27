@@ -3,7 +3,7 @@ History waits: the database cannot keep up with the writes, mostly because of a
 slow disk or too little memory.
 fix: bigbrotr config check
 history   1,211 of 1,812 relays done
-          since all · open months 2026-11 → 2027-05
+          since all · 98,204 of 152,208 months done
 speed     0 % for 41 min
   parts       412 in sightings/202705 (half speed above 300, none above 600) !
   merges      94 % of their threads busy (half speed above 90 %) !
