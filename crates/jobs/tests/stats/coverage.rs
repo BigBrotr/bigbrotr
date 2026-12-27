@@ -999,7 +999,7 @@ async fn denominators_at_cut() {
 // kind 0. Source of truth: the twin.
 #[tokio::test]
 async fn present_state_covers_no_count() {
-    const PRESENT: &str = r#""kept":[[0,0],[3,3],[10002,10002]],"present":true"#;
+    const PRESENT: &str = r#""kept":[[0,0],[3,3],[62,62],[10002,10002]],"present":true"#;
     let since = MARCH + 10 * DAY;
     let mut found = Vec::new();
     for is_asked in [false, true] {
@@ -1011,7 +1011,9 @@ async fn present_state_covers_no_count() {
             day,
             ..Walk::ok(relay, (since, APRIL))
         };
-        let mut all = vec![walk(1, "req", D), walk(2, "neg", D + 1)];
+        // The present state of relay 5 is refused below; that it was read is known from a session of the history.
+        let read = Walk::failed(5, "req", (0, 1), "interrupted");
+        let mut all = vec![walk(1, "req", D), walk(2, "neg", D + 1), read];
         if is_asked {
             let present = |w: Walk| Walk {
                 asked: (0, since),
@@ -1021,17 +1023,14 @@ async fn present_state_covers_no_count() {
             };
             let refused = Walk::failed(5, "req", (0, since), "refused_age");
             all.extend([present(all[0]), present(all[1]), present(refused)]);
-            all[4].written = (0, 0);
-        } else {
-            // The same relays are read.
-            all.push(Walk::failed(5, "req", (0, 1), "interrupted"));
+            all[5].written = (0, 0);
         }
         walks(&rig, 1, &all).await;
         rig.run(D).await;
         let reader = rig.db.store_as(&rig.db.reader().await).await;
         let mut of = Vec::new();
         for table in ["coverage_span", "coverage_month"] {
-            let rows = format!("SELECT * FROM {table} FINAL WHERE relay != 5 ORDER BY ALL");
+            let rows = format!("SELECT * FROM {table} FINAL ORDER BY ALL");
             of.push(rig.read(&rows).await);
         }
         let (from, to) = (MARCH, APRIL - 1);
@@ -1057,12 +1056,11 @@ async fn present_state_covers_no_count() {
     assert!(found[0].iter().all(|rows| !rows.is_empty()), "{found:?}");
 }
 
-// Property: collect read a relay when it asked it something. A session that asked no kind and the row that a restore
-// writes for a lost month sent no request, so of a relay with these rows alone no month says that it was read: not the
-// denominators, not the table `collect_span`. Failing input: the end of the lost month and the time of the session, which
-// counted. Source of truth: the rows written here, docs/spec/statistics.md#coverage.
+// Property: the row that a restore writes for a lost month sent no request, so of a relay with that row alone no month
+// says that it was read: not the denominators, not the table `collect_span`. Failing input: the end of the lost month,
+// which counted. Source of truth: the rows written here, docs/spec/statistics.md#coverage.
 #[tokio::test]
-async fn a_session_that_asked_nothing_is_no_read() {
+async fn a_lost_month_is_no_read() {
     let rig = Rig::new().await;
     config(&rig, T - DAY, 0, LEVELS).await;
     rig.write(&[on(D, 1, MARCH - 10 * DAY, &[1, 2, 5])]).await;
@@ -1071,11 +1069,7 @@ async fn a_session_that_asked_nothing_is_no_read() {
         note,
         ..Walk::ok(relay, march)
     };
-    let all = [
-        of(1, EPHEMERAL),
-        of(2, r#""kept":[]"#),
-        of(5, r#""lost":true"#),
-    ];
+    let all = [of(1, EPHEMERAL), of(5, r#""lost":true"#)];
     walks(&rig, 1, &all).await;
     rig.run(D).await;
     let spans = rig

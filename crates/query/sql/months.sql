@@ -9,8 +9,7 @@ WITH
     SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(address), address) AS relay, max(last) AS last
     FROM (
       SELECT relay AS address, max(started) AS last FROM bigbrotr.sessions
-      WHERE started >= first AND started < cut AND NOT JSONExtractBool(filter, 'lost')
-        AND NOT (method != 'live' AND JSONExtractRaw(filter, 'kept') = '[]') GROUP BY relay
+      WHERE started >= first AND started < cut AND NOT JSONExtractBool(filter, 'lost') GROUP BY relay
       UNION ALL
       SELECT relay AS address, max(at) AS last FROM bigbrotr.checks
       WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at >= first AND at < cut GROUP BY relay)

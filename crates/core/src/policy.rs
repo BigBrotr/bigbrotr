@@ -337,10 +337,13 @@ impl fmt::Debug for KindPolicy {
     }
 }
 
-/// The kinds whose newest version says how a person stands now: the profile, the contact list and the relay list. History
-/// asks them also below the bottom of the others (docs/spec/collect.md#present-state), and a removal by month leaves the
-/// newest version of each author (docs/spec/data.md#present-state).
+/// The kinds whose newest version says how a person stands now: the profile, the contact list and the relay list. A
+/// removal by month leaves the newest version of each author (docs/spec/data.md#present-state).
 pub const PRESENT: [Kind; 3] = [Kind(0), Kind(3), Kind(10002)];
+
+/// What history asks also below the bottom of the others (docs/spec/collect.md#present-state): `PRESENT`, and the requests
+/// to vanish, without which a profile whose author took everything back would show as live.
+pub const BELOW_SINCE: [Kind; 4] = [Kind(0), Kind(3), Kind(62), Kind(10002)];
 
 /// What a `REQ` asks for, by the kind policy (docs/spec/collect.md#live-filter), and the note of the `filter`
 /// column of each session, live, `req` or `neg` (docs/spec/collect.md#sessions): `of` for the requests of the live
@@ -384,9 +387,9 @@ impl Kinds {
         Self::Skipped(at_most(outside(&kept), RUNS_MAX))
     }
 
-    /// The kinds of `PRESENT` that a request of these asks, by name.
-    pub fn present(&self) -> Self {
-        let asked = PRESENT.into_iter().filter(|k| match self {
+    /// The kinds of `BELOW_SINCE` that a request of these asks, by name.
+    pub fn below_since(&self) -> Self {
+        let asked = BELOW_SINCE.into_iter().filter(|k| match self {
             Self::Kept(kinds) => kinds.contains(k),
             Self::Skipped(runs) => !runs.iter().any(|run| run.contains(&k.0)),
         });

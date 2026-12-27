@@ -987,6 +987,49 @@ async fn a_profile_stays() {
     );
 }
 
+// Property: a month below the bottom that holds only what history asks there is no removal: a profile, the one that it
+// replaced and a request to vanish come for 2025-03, and no round announces or takes that month, copies its statistics or
+// queues a rebuild. With one note it goes as any other, and leaves the newest profile and its request. Failing input: a
+// record whose `since` lies years above the oldest profile, and `keep` as a duration. Source of truth:
+// docs/spec/config.md#keep, and the events signed here.
+#[tokio::test]
+async fn a_month_of_the_present_state_is_no_removal() {
+    let mut rig = Rig::of(600).await;
+    let author = &keys()[0];
+    let at = month("2025-03").start_s();
+    let sign = |day: u64, kind: u16, tags: Vec<Vec<String>>| {
+        signed(
+            author,
+            at + day * DAY,
+            Kind(kind),
+            tags,
+            format!("day {day}"),
+        )
+    };
+    let newest = sign(4, 0, Vec::new());
+    let every = vec![vec!["relay".to_owned(), "ALL_RELAYS".to_owned()]];
+    let below = vec![newest, sign(5, 62, every)];
+    rig.arrive("stays", below, SEAL_MS).await;
+    rig.arrive("once", vec![sign(3, 0, Vec::new())], SEAL_MS)
+        .await;
+    let keep = months(6);
+    let plan = rig.quiet(&keep, JULY).await;
+    assert!(!plan.asked, "{plan:?}");
+    assert_eq!(rig.announced().await, None);
+    assert_eq!(rig.log().await, []);
+    let queued = "SELECT count(*) FROM job WHERE name LIKE 'rebuild:%' AND state <> 'done'";
+    let queued = rig.db.postgres().query_one(queued, &[]).await.unwrap();
+    assert_eq!(queued.get::<_, i64>(0), 0);
+
+    rig.arrive("once", synthetic_at(1, at + 6 * DAY), SEAL_MS)
+        .await;
+    rig.quiet(&keep, JULY + DAY).await;
+    let row = announced("2025-03", JULY + 2 * DAY, &keep);
+    assert_eq!(rig.announced().await, row);
+    rig.removes(&keep, JULY + 2 * DAY, "2025-03").await;
+    rig.holds_all_but(&["once"]).await;
+}
+
 // Property: with a size, a month below a tenth of a month stays and counts as not freed, whether a round removed it before
 // or not: with four small months of each kind before 2026-01, and the data above the size by half of what the eight hold,
 // the round takes 2026-01, and the next one none. A larger month goes in its order, the oldest first, also when it came

@@ -130,7 +130,7 @@ async fn refused(q: &Query, by: By, f: CoverageFilter) -> Vec<String> {
 #[tokio::test]
 async fn document_words() {
     let db = database().await;
-    relays(&db, 16).await;
+    relays(&db, 15).await;
     run(
         &db,
         "INSERT INTO relay_canon VALUES (11, 1, 1, now64(3), 'alias-test')",
@@ -155,18 +155,16 @@ async fn document_words() {
         session(&db, relay, relay, method, "ok", DECEMBER + 4).await;
     }
     session(&db, 14, 14, "live", "ok", NOVEMBER + 14).await;
-    // no request went to 15 and 16: the row of a month that a restore lost, and a session that asked no kind
-    for (relay, note) in [(15, r#""lost":true"#), (16, r#""until":1,"kept":[]"#)] {
-        run(
-            &db,
-            &format!(
-                "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
-                 VALUES ({relay}, {relay}, 'anon', 'req', '{{\"since\":0,{note}}}', 0, 0, {at}, {at}, 'ok')",
-                at = start(4)
-            ),
-        )
-        .await;
-    }
+    // no request went to 15: the row of a month that a restore lost
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             VALUES (15, 15, 'anon', 'req', '{{\"since\":0,\"lost\":true}}', 0, 0, {at}, {at}, 'ok')",
+            at = start(4)
+        ),
+    )
+    .await;
     for (relay, method) in [(10, 128), (12, 1)] {
         run(
             &db,
@@ -465,6 +463,16 @@ async fn one_row_per_relay() {
     ] {
         session(&db, id, relay, method, status, day).await;
     }
+    // One that asked the present state of people is in no coverage, so its refusal is none of the document.
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             VALUES (6, 1, 'anon', 'req', '{{\"present\":true}}', 0, 0, {0}, {0}, 'refused_age')",
+            day * DAY
+        ),
+    )
+    .await;
     close(&db).await;
 
     let doc = page(&q, By::Relay, &all, 10, None).await;

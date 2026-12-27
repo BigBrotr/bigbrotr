@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
+use bigbrotr_core::policy::BELOW_SINCE;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::{EventId, Kind, RelayId, SessionId, Window};
@@ -59,9 +60,12 @@ impl AskedKinds {
         runs
     }
 
-    /// Whether the session claims a kind of which a check asks an id (`samples::checked`): none of the present state.
+    /// Whether a check asks ids that other relays gave: of a session of the present state, which claims few kinds and
+    /// hardly one of which a check can ask an id (`samples::checked`), none.
     pub(super) fn has_checked(&self) -> bool {
-        let checked = |k: &u16| samples::checked(Kind(*k)) && self.claimed(Kind(*k));
+        let of_history = |k: &u16| !BELOW_SINCE.contains(&Kind(*k));
+        let checked =
+            |k: &u16| of_history(k) && samples::checked(Kind(*k)) && self.claimed(Kind(*k));
         self.asked.as_ref().is_none_or(|k| k.iter().any(checked))
     }
 

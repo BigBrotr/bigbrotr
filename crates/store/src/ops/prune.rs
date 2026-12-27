@@ -26,6 +26,7 @@ mod provenance;
 mod room;
 pub mod statistics;
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::num::NonZeroU16;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -438,12 +439,12 @@ pub struct PruneDoc {
     pub samples_months: Vec<u32>,
     /// The events that `import`, `kind`, `author` and `id` remove and `level` rewrites, each id once; `null` for a drop.
     pub events: Option<u64>,
-    /// Rows removed: of a drop those of its partitions before any merge, and a plan counts with them the newest profile,
-    /// contact list and relay list of each author, which stay; of the other forms each key once. `level`: the
+    /// Rows removed: of a drop those of its partitions before any merge, without what stays; its plan counts the events, and
+    /// the sightings and transitions in their proportion, an estimate; of the other forms each key once. `level`: the
     /// richer rows deleted, with `--marked` the lowered rows written.
     pub rows: u64,
-    /// A drop: bytes on disk of its partitions, with what stays of them. The other forms: the bytes that the compaction of their
-    /// partitions frees, an estimate.
+    /// A drop: bytes on disk of its partitions, in the proportion of the rows that go, an estimate where some stay. The
+    /// other forms: the bytes that the compaction of their partitions frees, an estimate.
     pub bytes: u64,
     /// The backup that still holds what goes; `null` with no complete backup: it is gone for good.
     pub held: Option<HeldDoc>,
@@ -725,6 +726,48 @@ async fn keep_hooked(store: &Store, month: Month, mut hooks: Hooks<'_, u8>) -> R
         bytes: plan.bytes,
         finished,
     })
+}
+
+/// What a removal takes of one month.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Goes {
+    /// The rows of `events` that go.
+    pub events: u64,
+    /// The bytes on disk that go, of every table of a month: an estimate where some rows stay (`present::goes`).
+    pub bytes: u64,
+    /// The month holds an event that history does not ask below its bottom (docs/spec/collect.md#present-state).
+    pub is_history: bool,
+}
+
+/// What `keep` would take of each of `months`, from one plan: a month of which nothing goes is not there.
+pub async fn goes(store: &Store, months: &[Month]) -> Result<BTreeMap<Month, Goes>, Error> {
+    let mut taken: BTreeMap<Month, Goes> = BTreeMap::new();
+    let values: Vec<u32> = months.iter().map(|m| m.value()).collect();
+    let mut of_months = parts(store, &TABLES).await?;
+    of_months.retain(|p| values.contains(&p.value));
+    if of_months.is_empty() {
+        return Ok(taken);
+    }
+    let history = present::with_history(store, &values).await?;
+    for part in present::goes(store, of_months).await? {
+        let month = taken.entry(Month::of_value(part.value)).or_default();
+        month.bytes += part.bytes;
+        month.events += if part.table == "events" { part.rows } else { 0 };
+        month.is_history |= history.contains(&part.value);
+    }
+    Ok(taken)
+}
+
+/// The bytes on disk of each month of the record, of every table that a removal takes whole months of. The partitions
+/// before 2020 and from 2040 are no months.
+pub async fn month_bytes(store: &Store) -> Result<BTreeMap<Month, u64>, Error> {
+    let mut months = BTreeMap::new();
+    for part in parts(store, &TABLES).await? {
+        if part.value != BEFORE_2020 && part.value != FROM_2040 {
+            *months.entry(Month::of_value(part.value)).or_default() += part.bytes;
+        }
+    }
+    Ok(months)
 }
 
 /// The first of the months that `keep` never removes, at the month `today`, with `stored` the partitions of the record:
@@ -1261,12 +1304,12 @@ impl Plan {
         Ok(plans)
     }
 
-    /// What `keep` of `month` removes: the partition of the month in `events` and `POINTERS`, and the `samples` asked
-    /// in it.
+    /// What `keep` of `month` removes: the partition of the month in `events` and `POINTERS`, but for what stays, and the
+    /// `samples` asked in it.
     async fn keep(store: &Store, month: Month) -> Result<Plan, Error> {
         let mut gone = parts(store, &TABLES).await?;
         gone.retain(|p| p.value == month.value());
-        let gone = present::again(store, gone).await?;
+        let gone = present::goes(store, gone).await?;
         let (samples, record): (Vec<&Part>, Vec<&Part>) =
             gone.iter().partition(|p| p.table == "samples");
         let months = |of: Vec<&Part>| of.first().map(|p| p.value).into_iter().collect();
@@ -1288,7 +1331,7 @@ impl Plan {
             "samples" => p.value < month.value(),
             _ => p.value == BEFORE_2020 || (p.value != FROM_2040 && p.value < month.value()),
         });
-        let gone = present::again(store, gone).await?;
+        let gone = present::goes(store, gone).await?;
         let mut samples_months: Vec<u32> = gone
             .iter()
             .filter(|p| p.table == "samples")

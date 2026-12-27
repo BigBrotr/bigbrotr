@@ -467,9 +467,8 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 -- The first and the last time that collect read each address, by its sessions and by the connections that it tried, and
 -- its newest session on each of its two sockets, which says whether collect reads it now. The row that a restore writes
--- for a lost month is no read, and neither is a session that asked no kind. The two views write it at each insert, with
--- the rights of no user, so no writer has INSERT on it; a repair computes it again with their SELECT
--- (docs/spec/data.md#collect-span). No fsync, as the locators.
+-- for a lost month is no read. The two views write it at each insert, with the rights of no user, so no writer has INSERT
+-- on it; a repair computes it again with their SELECT (docs/spec/data.md#collect-span). No fsync, as the locators.
 CREATE TABLE IF NOT EXISTS collect_span (
   relay    UInt32                                       CODEC(LZ4), -- the address asked, as sessions.relay
   first_at SimpleAggregateFunction(min, DateTime64(3))  CODEC(LZ4),
@@ -482,8 +481,7 @@ SETTINGS storage_policy = 'derived';
 CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_sessions TO collect_span SQL SECURITY NONE AS
 SELECT relay, min(started) AS first_at, max(greatest(started, ended)) AS last_at,
        maxIf((id, status != 'open'), method = 'live') AS live, maxIf((id, status != 'open'), method != 'live') AS history
-FROM sessions WHERE NOT JSONExtractBool(filter, 'lost') AND NOT (method != 'live' AND JSONExtractRaw(filter, 'kept') = '[]')
-GROUP BY relay;
+FROM sessions WHERE NOT JSONExtractBool(filter, 'lost') GROUP BY relay;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS collect_span_of_checks TO collect_span SQL SECURITY NONE AS
 SELECT relay, min(at) AS first_at, max(at) AS last_at, (0, 0) AS live, (0, 0) AS history FROM checks
@@ -2168,8 +2166,7 @@ WITH
   (SELECT groupArray((r, last)) FROM (
      SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(address), address) AS r, max(at) AS last
      FROM (SELECT relay AS address, max(started) AS at FROM bigbrotr.sessions
-           WHERE started < cut AND NOT JSONExtractBool(filter, 'lost')
-             AND NOT (method != 'live' AND JSONExtractRaw(filter, 'kept') = '[]') GROUP BY relay
+           WHERE started < cut AND NOT JSONExtractBool(filter, 'lost') GROUP BY relay
            UNION ALL
            SELECT relay, max(at) FROM bigbrotr.checks
            WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at < cut GROUP BY relay)

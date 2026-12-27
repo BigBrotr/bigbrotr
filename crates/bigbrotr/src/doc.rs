@@ -637,11 +637,11 @@ impl EstimateDoc {
         Some(self.on_disk(self.history_bytes_low, self.history_bytes?))
     }
 
-    /// What history takes beside the time from `since` on.
+    /// What history takes beside the time from `since` on: the present state of people from before it.
     pub(crate) fn present(&self) -> Option<String> {
         let bytes = self.history_present_bytes.filter(|bytes| *bytes > 0)?;
         Some(format!(
-            "of it {} are profiles, contact and relay lists of any age",
+            "of it {} are older profiles, contact and relay lists",
             disk_size(bytes)
         ))
     }

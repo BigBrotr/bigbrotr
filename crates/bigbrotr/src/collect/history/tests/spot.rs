@@ -3,6 +3,7 @@
 //! modes; the oracles are the request log of each replay relay and the record, read with SQL of these tests.
 
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::policy::BELOW_SINCE;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::{Access, Kind};
 use bigbrotr_net::actor::Fit;
@@ -1676,6 +1677,33 @@ async fn pool_read_past_unclaimed_ids() {
         let got: BTreeSet<EventId> = elsewhere.iter().map(|k| k.id).collect();
         assert_eq!(got, ids(&want.iter().collect::<Vec<_>>()), "{window:?}");
     }
+}
+
+// spot::the_present_state_reads_no_pool. Property: a session of the present state asks no id that other relays gave, so it
+// reads no pool of a month, and a session of every kind after it reads that pool as the first: it finds an event that came
+// between the two, which a pool read before would not hold for an hour. Failing input: 45 popular notes in a month below
+// `since`. Source of truth: docs/spec/collect.md#present-state, and the events by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_present_state_reads_no_pool() {
+    let db = TempDb::new().await;
+    let r = registered(&db, "wss://r.example").await;
+    let x = elsewhere(&db).await;
+    let y = registered(&db, "wss://y.example").await;
+    let dense = of_kinds(&[1; 45], NOV_1 + 86_400);
+    let held: Vec<(&Event, RelayId)> = dense.iter().flat_map(|e| [(e, x), (e, y)]).collect();
+    sightings_by_writer_as(&db, &held, Method::Live).await;
+    let mut c = checker(&db).await;
+    let mut check = november(r, HashMap::new(), DEC_1);
+    check.stretch.kinds.asked = Some(BELOW_SINCE.map(|k| k.0).to_vec());
+    let (known, found) = c.ids(&check).await.unwrap();
+    assert!(known.is_empty() && found.is_empty());
+
+    let new = of_kinds(&[1], NOV_1 + 9 * 86_400);
+    let w = registered(&db, "wss://w.example").await;
+    let by: Vec<(&Event, RelayId)> = [x, y, w].map(|relay| (&new[0], relay)).to_vec();
+    sightings_by_writer_as(&db, &by, Method::Live).await;
+    let (_, found) = c.ids(&november(r, HashMap::new(), DEC_1)).await.unwrap();
+    assert!(found.iter().any(|k| k.id == new[0].id));
 }
 
 // spot::ids_of_each_month_from_its_pool. Property: a stretch of two months gets 20 ids held elsewhere of each month,

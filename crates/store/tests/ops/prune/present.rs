@@ -1,5 +1,6 @@
 //! What a removal of whole months leaves (docs/spec/data.md#present-state): the newest profile, contact list and relay
-//! list of each author. The versions are signed here, and SQL of this module reads what stays.
+//! list of each author, and the requests that name one. The events are signed here, and SQL of this module reads what
+//! stays.
 
 use bigbrotr_core::Kind;
 use bigbrotr_replay::fixtures::{keys, signed};
@@ -95,7 +96,8 @@ async fn the_present_state_stays() {
     let before = count(&db).await;
     let done = prune_m(db.store()).await.unwrap();
     assert_eq!((done.id, done.rows), (Some(1), before - 16));
-    assert_eq!((done.months[0], done.months.last()), (0, Some(&202_412)));
+    // The partition before 2020 holds a version that stays, and nothing else.
+    assert_eq!(done.months, [202_411, 202_412]);
     holds(&db, "--before").await;
 
     let again = prune_m(db.store()).await.unwrap();
@@ -103,8 +105,12 @@ async fn the_present_state_stays() {
     let note = synthetic_at(1, month("2024-11").start_s() + 50_000).remove(0);
     let mut writer = db.writer().await;
     commit(&mut writer, 2, &[(&note, relays[0], Seen::New)]).await;
+    // Of the months before `M` only that of the note has a row that goes, and the months of a plan run without a hole up to
+    // `M`. What stays is not in its rows, an estimate: the 2 that go at least, and less than the 6 of the month.
     let plan = prune::before(db.store(), month(M), History::LiveOnly, None, true).await;
-    assert_eq!(plan.unwrap().rows, 2);
+    let plan = plan.unwrap();
+    assert_eq!(plan.months, [202_411, 202_412]);
+    assert!((2..6).contains(&plan.rows), "{}", plan.rows);
     let kept = prune::keep(db.store(), month("2024-11")).await.unwrap();
     assert_eq!((kept.id, kept.rows), (Some(2), 2));
     holds(&db, "keep of a month that came again").await;
@@ -228,4 +234,134 @@ async fn what_went_leaves_the_target() {
         of_old.is_empty(),
         "the pieces from before the prune stay for {of_old:?}"
     );
+}
+
+// Property: a version that a newer one replaced after its month went goes with the next prune, and a month in which every
+// row stays is in no plan. Failing input: `prune --before M`, a newer profile of the author after `M`, the same prune.
+#[tokio::test]
+async fn a_replaced_version_goes_with_the_next_prune() {
+    let db = TempDb::new().await;
+    let old = profile(0, month("2024-12").start_s() + 86_400, "old");
+    let stays = profile(1, month("2024-11").start_s() + 86_400, "stays");
+    let all: Vec<Event> = (events().into_iter())
+        .chain([old.clone(), stays.clone()])
+        .collect();
+    let (relays, _) = record(&db, &all).await;
+    prune_m(db.store()).await.unwrap();
+    let ids =
+        |of: &[&Event]| -> BTreeSet<String> { of.iter().map(|e| hex::encode(e.id.0)).collect() };
+    assert_eq!(profiles(&db).await, ids(&[&old, &stays]));
+
+    let newer = profile(0, m_start() + 40 * 86_400, "newer");
+    let mut writer = db.writer().await;
+    commit(&mut writer, 2, &[(&newer, relays[0], Seen::New)]).await;
+    drop(writer);
+    let again = prune_m(db.store()).await.unwrap();
+    // The event and its two sightings; `record` commits each event of two relays.
+    assert_eq!((again.months, again.rows), (vec![202_412], 3));
+    assert_eq!(profiles(&db).await, ids(&[&stays]));
+    assert_eq!(prune_m(db.store()).await.unwrap().id, None);
+}
+
+// Property: a request to delete or to vanish stays with a version that it names and that stays: by its id, by its address,
+// or as all events of its author up to a time, wherever the version is. It goes when it names none, when it is older than
+// what it names by address or as a whole, and when it is of another author. Without it a deleted profile would show as
+// live after the next rebuild of the marks. Source of truth: docs/spec/data.md#current-state (the rows "deletion" and
+// "vanish"), and the requests marked by hand.
+#[tokio::test]
+async fn the_requests_of_what_stays() {
+    let db = TempDb::new().await;
+    let day = |m: &str, d: u64| month(m).start_s() + d * 86_400;
+    let authors = keys();
+    let request = |author: usize, at: u64, kind: u16, tags: &[[&str; 2]]| {
+        let tags = tags.iter().map(|t| t.map(str::to_owned).to_vec()).collect();
+        signed(&authors[author], at, Kind(kind), tags, String::new())
+    };
+    let (deleted, vanished) = (
+        profile(0, day("2024-11", 2), "asked to delete"),
+        profile(1, day("2024-11", 2), "asked to vanish"),
+    );
+    let long_ago = profile(2, day("2023-05", 2), "asked long after");
+    let (of_deleted, of_long_ago) = (hex::encode(deleted.id.0), hex::encode(long_ago.id.0));
+    let address = format!("0:{}:", hex::encode(deleted.pubkey.0));
+    let another = "ab".repeat(32);
+    let requests = [
+        (
+            request(0, day("2024-12", 3), 5, &[["k", "0"], ["e", &of_deleted]]),
+            true,
+        ),
+        // no time cut for an id
+        (
+            request(
+                0,
+                day("2024-11", 1),
+                5,
+                &[["e", &another], ["e", &of_deleted]],
+            ),
+            true,
+        ),
+        (request(0, day("2024-12", 4), 5, &[["a", &address]]), true),
+        (request(0, day("2024-11", 1), 5, &[["a", &address]]), false),
+        (request(0, day("2024-12", 5), 5, &[["e", &another]]), false),
+        (
+            request(1, day("2024-12", 3), 5, &[["e", &of_deleted]]),
+            false,
+        ),
+        (
+            request(1, day("2024-12", 4), 62, &[["relay", "ALL_RELAYS"]]),
+            true,
+        ),
+        (
+            request(1, day("2024-12", 5), 62, &[["relay", "wss://a.example"]]),
+            true,
+        ),
+        (
+            request(1, day("2024-11", 1), 62, &[["relay", "ALL_RELAYS"]]),
+            false,
+        ),
+        (
+            request(2, day("2024-12", 6), 5, &[["e", &of_long_ago]]),
+            true,
+        ),
+    ];
+    let all: Vec<Event> = (events().into_iter())
+        .chain([deleted.clone(), vanished.clone(), long_ago.clone()])
+        .chain(requests.iter().map(|(e, _)| e.clone()))
+        .chain(synthetic_at(1, day("2023-05", 3)))
+        .collect();
+    let (relays, _) = record(&db, &all).await;
+    let held = async || -> BTreeSet<String> {
+        let sql = format!(
+            "SELECT DISTINCT lower(hex(id)) FROM events WHERE kind IN (5, 62) AND created_at < {}",
+            m_start()
+        );
+        let ids: Vec<String> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+        ids.into_iter().collect()
+    };
+    let want: BTreeSet<String> = (requests.iter().filter(|(_, stays)| *stays))
+        .map(|(e, _)| hex::encode(e.id.0))
+        .collect();
+    // The month of `long_ago` goes first, and that of its request later.
+    for before in ["2024-01", M] {
+        let since = History::LiveOnly;
+        let done = prune::before(db.store(), month(before), since, Some(before), false).await;
+        assert!(done.unwrap().id.is_some(), "{before}");
+    }
+    assert_eq!(held().await, want);
+    let kept = [&deleted, &vanished, &long_ago].map(|e| hex::encode(e.id.0));
+    assert_eq!(profiles(&db).await, BTreeSet::from(kept));
+    assert_eq!(prune_m(db.store()).await.unwrap().id, None);
+    doctor_clean(&db).await;
+
+    // A newer profile takes the place of the deleted one, so its requests name nothing that stays.
+    let newer = profile(0, m_start() + 86_400, "newer");
+    let mut writer = db.writer().await;
+    commit(&mut writer, 2, &[(&newer, relays[0], Seen::New)]).await;
+    drop(writer);
+    prune_m(db.store()).await.unwrap();
+    let of_others: BTreeSet<String> = (requests.iter())
+        .filter(|(e, stays)| *stays && e.pubkey != deleted.pubkey)
+        .map(|(e, _)| hex::encode(e.id.0))
+        .collect();
+    assert_eq!(held().await, of_others);
 }

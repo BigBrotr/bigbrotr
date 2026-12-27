@@ -12,7 +12,8 @@ const TWO_YEARS_AGO: u64 = 1_636_934_400;
 const NOV_20: u64 = 1_700_438_400;
 /// 30 days before the clock of the plan.
 const SINCE: u64 = START_S - 30 * 86_400;
-const PRESENT: [u16; 3] = [0, 3, 10_002];
+/// What history asks below `since`: the three kinds of the present state, and the requests to vanish.
+const BELOW: [u16; 4] = [0, 3, 62, 10_002];
 
 /// The session rows of history: the relay, the window asked and the window covered, whether the row says `present`, and
 /// the kinds of its `filter`.
@@ -26,9 +27,10 @@ async fn rows(db: &TempDb) -> Vec<(u32, u64, u64, u64, bool, String)> {
 }
 
 // since::present_state_goes_to_the_bottom. Property: with `since` 30 days ago the profile, the contact list and the relay
-// list that a person wrote two years ago come from each relay: paged, NIP-77, and one that refuses each filter with no
-// kinds. The profile is that of the author document. A note of two years ago is asked of no relay and is not in the
-// record. Below `since` each request names these three kinds alone, and each such row says so and covers every second once:
+// list that a person wrote two years ago come from each relay, and a request to vanish: paged, NIP-77, and one that
+// refuses each filter with no kinds. The profile is that of the author document. A note of two years ago is asked of no
+// relay and is not in the record. Below `since` each request names these four kinds alone, and each such row says so and
+// covers every second once:
 // a second run of the role asks nothing again. A policy that skips the three kinds asks nothing there, and with
 // `since = "none"` no history request leaves. Source of truth: the events that this test signs, the request logs of the
 // replay relays, `sessions FINAL` and `sightings` by SQL.
@@ -40,6 +42,10 @@ async fn present_state_goes_to_the_bottom() {
         let tags = match kind {
             3 => vec![vec!["p".to_owned(), hex::encode([7; 32])]],
             10_002 => vec![vec!["r".to_owned(), "wss://relay.example.com".to_owned()]],
+            62 => vec![vec![
+                "relay".to_owned(),
+                "wss://relay.example.com".to_owned(),
+            ]],
             _ => Vec::new(),
         };
         signed(author, TWO_YEARS_AGO + n, Kind(kind), tags, content.into())
@@ -48,8 +54,9 @@ async fn present_state_goes_to_the_bottom() {
     let corpus = vec![
         profile.clone(),
         old(1, 3, ""),
-        old(2, 10_002, ""),
-        old(3, 1, "a note of two years ago"),
+        old(2, 62, ""),
+        old(3, 10_002, ""),
+        old(4, 1, "a note of two years ago"),
         signed(author, NOV_20, Kind(1), Vec::new(), "a note of now".into()),
     ];
     let net = bigbrotr_replay::Server::spawn(Config {
@@ -102,7 +109,7 @@ async fn present_state_goes_to_the_bottom() {
     for (relay, since, _, t_to, present, kept) in &found {
         if *present {
             assert!(*t_to <= SINCE, "{relay}: {t_to}");
-            assert_eq!(kept, "[[0,0],[3,3],[10002,10002]]");
+            assert_eq!(kept, "[[0,0],[3,3],[62,62],[10002,10002]]");
         } else if *relay != refuses_open.0 {
             assert!(*since >= SINCE, "{relay} is asked every kind from {since}");
         }
@@ -115,7 +122,7 @@ async fn present_state_goes_to_the_bottom() {
     };
     for i in [0, 3] {
         let below = below(i);
-        assert!(!below.is_empty() && below.iter().all(|kinds| *kinds == PRESENT));
+        assert!(!below.is_empty() && below.iter().all(|kinds| *kinds == BELOW));
     }
     let given: Vec<(u32, u64, u16)> = db
         .clickhouse()
@@ -126,7 +133,7 @@ async fn present_state_goes_to_the_bottom() {
         .fetch_all()
         .await
         .unwrap();
-    let present: Vec<(u64, u16)> = (TWO_YEARS_AGO..).zip(PRESENT).collect();
+    let present: Vec<(u64, u16)> = (TWO_YEARS_AGO..).zip(BELOW).collect();
     let all = [&present[..], &[(NOV_20, 1)]].concat();
     let want = [(0, &all), (1, &all), (3, &present)]
         .into_iter()

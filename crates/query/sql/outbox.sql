@@ -38,7 +38,7 @@ WITH
     SELECT DISTINCT canonical AS relay FROM (
       SELECT relay AS id FROM bigbrotr.sessions FINAL
       WHERE relay IN (SELECT id FROM addr) AND started < cut AND (status = 'open' OR ended >= open_from)
-        AND NOT JSONExtractBool(filter, 'lost') AND NOT (method != 'live' AND JSONExtractRaw(filter, 'kept') = '[]')
+        AND NOT JSONExtractBool(filter, 'lost')
       UNION ALL
       SELECT relay AS id FROM bigbrotr.checks
       WHERE type IN ('open', 'read', 'live') AND host IN (SELECT host FROM addr) AND relay IN (SELECT id FROM addr)

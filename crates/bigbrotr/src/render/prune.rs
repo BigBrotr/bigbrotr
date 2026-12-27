@@ -193,9 +193,14 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             ],
         );
     }
+    // What stays of a month is counted, and its bytes are not.
+    let about = match doc.what == "months" && !doc.months.is_empty() {
+        true => "about ",
+        false => "",
+    };
     s.row(
         "frees",
-        &[vec![format!("{} at once", disk_size(doc.bytes))]],
+        &[vec![format!("{about}{} at once", disk_size(doc.bytes))]],
     );
     if !doc.months.is_empty() {
         let mut keeps = Vec::new();

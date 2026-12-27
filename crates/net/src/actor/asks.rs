@@ -63,7 +63,7 @@ impl HistoryFilter {
     /// so its row needs no list.
     pub(super) fn present(&self) -> HistoryAsks {
         HistoryAsks {
-            kinds: Arc::new(self.now().kinds.present()),
+            kinds: Arc::new(self.now().kinds.below_since()),
             listed: None,
         }
     }
