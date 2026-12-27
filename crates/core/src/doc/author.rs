@@ -68,18 +68,6 @@ pub struct AuthorDoc {
     pub links: Links,
 }
 
-impl AuthorDoc {
-    /// The items of `found_on` that a page or a text lists: no aggregator (docs/spec/api.md#res-author).
-    pub fn listed(&self) -> impl Iterator<Item = &FoundOn> {
-        let total = self.events.map_or(0, |e| e.total);
-        self.found_on.iter().flatten().filter(move |f| {
-            f.declared
-                || u128::from(f.events) * 10 < u128::from(total) * 9
-                || f.declared_share.is_some_and(|share| share >= 0.5)
-        })
-    }
-}
-
 /// The current kind 0; `content` is null at `lean` and `meta`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Profile {
@@ -194,6 +182,10 @@ pub enum RankState {
     /// The graph needs more than `memory` / 16, so the job does not run.
     #[serde(rename = "over_memory_bound")]
     OverTheMemoryBound,
+    /// The keys of the last run are gone, after a restore or a broken part: a new run follows when the statistics are
+    /// complete.
+    #[serde(rename = "computed_anew")]
+    ComputedAnew,
     /// The key follows no one and no one follows it, or it is a one-time key.
     #[serde(rename = "not_in_graph")]
     NotInTheGraph,
@@ -206,6 +198,9 @@ impl RankState {
             RankState::NoSeeds => "no ranking: set [rank] seeds, for example your own key",
             RankState::NoConvergedRun => "no converged run yet",
             RankState::OverTheMemoryBound => "the follow graph is over the memory bound",
+            RankState::ComputedAnew => {
+                "computed anew, back some minutes after the statistics are complete"
+            }
             RankState::NotInTheGraph => "not in the follow graph",
         }
     }

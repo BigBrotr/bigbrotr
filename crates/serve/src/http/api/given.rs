@@ -86,7 +86,8 @@ sets! {
     OfKinds = [
         query("by", "Per", "What one item counts together. Without it: `kind`.", one_of(words::<By>())),
         kinds(),
-        families("The families of kinds of the registry; only with `by=kind`, and not beside `kinds`."),
+        families("The families of kinds of the registry; only with `by=kind` or `by=all`, and not beside \
+            `kinds`."),
         query("sort", "Sort", "The order: `start`, the oldest period first, or `events`, the most events first, for one \
             period alone. Without it: `start`.", one_of(words::<StatsSort>())),
     ];

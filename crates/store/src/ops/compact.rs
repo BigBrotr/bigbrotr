@@ -383,6 +383,10 @@ pub async fn run_with(
                 round.waits(true);
                 // The error of the engine is the one to report.
                 let _ = round.save(store).await;
+                // A round with a partition that always fails has no end, and the snapshot of the others waits for none.
+                if targets.iter().all(|t| round.failed.contains(&t.name())) {
+                    let _ = snapshot(store).await;
+                }
                 return Err(e);
             }
         }
