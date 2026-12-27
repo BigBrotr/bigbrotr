@@ -959,7 +959,8 @@ async fn drop_second(url: &str) {
     }
 }
 
-/// The statements that made or replaced the CPU resource or a workload since the start of the server.
+/// The statements that made or replaced the CPU resource or a workload since the start of the server, by their start:
+/// ClickHouse writes that row before it answers, and the row of the end after it.
 async fn replaces(url: &str) -> usize {
     let ch = admin(url);
     ch.query("SYSTEM FLUSH LOGS query_log")
@@ -968,7 +969,7 @@ async fn replaces(url: &str) -> usize {
         .unwrap();
     let ran: u64 = ch
         .query(
-            "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Create' \
+            "SELECT count() FROM system.query_log WHERE type = 'QueryStart' AND query_kind = 'Create' \
              AND match(query, 'CREATE OR REPLACE (RESOURCE|WORKLOAD)')",
         )
         .fetch_one()

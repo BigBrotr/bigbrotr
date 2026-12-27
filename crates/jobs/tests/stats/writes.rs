@@ -1,9 +1,13 @@
 //! What authors declare: `write_relay_span` and its read, and `relay_declared`.
 
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::sql;
+use bigbrotr_store::Store;
 
-use crate::rebuild::trigger;
-use crate::rig::{A, ALIAS, B, D, DAY, Ev, Rig, T, hex32};
+use crate::moved::{Drawn, only, registry};
+use crate::rebuild::{prune_before, rig as whole_rig, rows, trigger};
+use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::run::{limited, sent};
 
 const NONE: u64 = u64::MAX;
 
@@ -233,10 +237,9 @@ async fn write_relay_span_swap() {
 }
 
 // Property: a list that comes again after its month was removed has its spans, whichever other authors the record
-// holds: `current` leaves such a version out, so an author with no other list is not in it. Between the prune and the
-// list `maintain` rebuilds the table, as after each prune that took lists: the day job leaves it out until then. Source
-// of truth: the rows written here, once with that author alone and once beside a list of another author with the same
-// first byte.
+// holds: `current` leaves such a version out, so an author with no other list is not in it. No rebuild of the table comes
+// between, because it keeps the lists of a removed month. Source of truth: the rows written here, once with that author
+// alone and once beside a list of another author with the same first byte.
 #[tokio::test]
 async fn a_list_that_came_again_has_its_spans() {
     let november = T - 20 * DAY;
@@ -252,7 +255,7 @@ async fn a_list_that_came_again_has_its_spans() {
         rig.write(&[Ev::new(1, &other, T - DAY, &hex32(0x41, 1), D - 1)])
             .await;
         let ended = trigger(&rig, D - 1).await.unwrap().ended;
-        assert!(ended.iter().any(|ended| ended.table == "write_relay_span"));
+        assert!(ended.iter().all(|ended| ended.table != "write_relay_span"));
         let list = |author: &str, at: u64, n: u64| {
             Ev::new(10_002, author, at, &hex32(0x40, n), D).tag(&["r", A])
         };
@@ -273,6 +276,39 @@ async fn a_list_that_came_again_has_its_spans() {
         }
         expected.extend([row(&a, "", november, 1), row(&a, A, november, 1)]);
         assert_eq!(rig.read(SPANS).await, expected, "beside: {beside}");
+    }
+}
+
+// Property: the lists of removed months end where the author's next one begins also after a rebuild that finds no list in
+// the record: the copy of a month was made before that next list came. Each author is in it, whatever the parts. Source of
+// truth: the two lists of each author written here, one of September and one of October.
+#[tokio::test]
+async fn the_lists_of_removed_months_alone_have_their_ends() {
+    let rig = whole_rig().await;
+    only(&rig, &[&["write_relay_span"]]).await;
+    let lists = |at: u64, ins: i32, url: &str| -> Vec<Ev> {
+        let list = |n: u8| Ev::new(10_002, &hex32(n * 60, 1), at, &hex32(n, at), ins);
+        (0..4).map(|n| list(n).tag(&["r", url])).collect()
+    };
+    let (september, october) = (T - 80 * DAY, T - 50 * DAY);
+    rig.write(&lists(september, D, A)).await;
+    rig.run(D).await;
+    prune_before(&rig, "2026-10").await;
+    rig.write(&lists(october, D + 1, B)).await;
+    rig.run(D + 1).await;
+    prune_before(&rig, "2026-11").await;
+    let ends = "SELECT t_from, t_to, url, count() FROM write_relay_span FINAL WHERE url != '' GROUP BY ALL ORDER BY ALL";
+    let expected = [
+        format!("{september} {october} {A} 4"),
+        format!("{october} {NONE} {B} 4"),
+    ];
+    assert_eq!(rig.read(ends).await, expected);
+    for k in [1_u64, 1_000] {
+        let tables = ["write_relay_span"];
+        let run = rebuild::run(rig.job(), &tables, Removed::Keep, after(D + 1), k);
+        let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        assert_eq!(rig.read(ends).await, expected, "{k}");
     }
 }
 
@@ -315,26 +351,176 @@ async fn relay_declared_equals_direct() {
     let expected = ["1 12 9 4 3", "2 12 3 4 1"];
     assert_eq!(rig.read(rows).await, expected);
     rig.ch("SYSTEM STOP MERGES author_relay").await;
-    for table in ["author_relay", "relay_declared"] {
-        rig.checkpoint(table, D - 1, "ok").await;
-    }
+    rig.checkpoint("author_relay", D - 1, "ok").await;
+    rig.checkpoint("relay_declared", D - 1, "failed").await;
     rig.run(D).await;
     let twice = "SELECT count(), uniqExact(pk8, relay, ins) FROM author_relay";
     assert_eq!(rig.read(twice).await, ["16 8"]);
     assert_eq!(rig.read(rows).await, expected);
-    let direct = "\
+    assert_eq!(rig.read(&declared_direct(D)).await, expected);
+}
+
+/// The numbers of `relay_declared` from the record up to the insert day `day`.
+fn declared_direct(day: i32) -> String {
+    format!(
+        "\
 WITH lists AS (
-  SELECT pubkey, tags FROM events WHERE kind = 10002 ORDER BY created_at DESC, id ASC LIMIT 1 BY pubkey),
+  SELECT pubkey, tags FROM events WHERE kind = 10002 AND ins <= {day}
+  ORDER BY created_at DESC, id ASC LIMIT 1 BY pubkey),
 lists_of AS (
   SELECT DISTINCT pubkey, if(r.id = 3, 1, r.id) AS relay
   FROM (SELECT pubkey, arrayJoin(tags) AS t FROM lists WHERE t[1] = 'r') AS l INNER JOIN relays AS r ON r.url = l.t[2]),
 pairs AS (
   SELECT DISTINCT e.pubkey AS pubkey, e.id AS id, if(s.relay = 3, 1, s.relay) AS relay
-  FROM events AS e INNER JOIN sightings AS s ON s.id = e.id WHERE e.kind NOT IN (445, 1059) AND s.relay != 4)
+  FROM events AS e INNER JOIN sightings AS s ON s.id = e.id
+  WHERE e.kind NOT IN (445, 1059) AND s.relay != 4 AND s.ins <= {day})
 SELECT relay, count(), countIf((pubkey, relay) IN lists_of), uniqExact(pubkey),
        uniqExactIf(pubkey, (pubkey, relay) IN lists_of)
-FROM pairs GROUP BY relay ORDER BY relay";
-    assert_eq!(rig.read(direct).await, expected);
+FROM pairs GROUP BY relay ORDER BY relay"
+    )
+}
+
+// Property: the count over all authors has the same rows when it does not fit: it goes in halves of the authors, in the
+// same run. Source of truth: the pairs and the lists written here, five relays for an author who lists four of them, and
+// the codes in `system.query_log`.
+#[tokio::test]
+async fn relay_declared_that_does_not_fit_is_cut() {
+    const AUTHORS: u64 = 100_000;
+    let rig = whole_rig().await;
+    rig.write(&[Ev::new(1, &hex32(1, 1), T, &hex32(2, 1), D)])
+        .await;
+    for sql in [
+        "INSERT INTO relays (id, url, network, host) SELECT number, concat('wss://r', toString(number), '.example'), \
+         'clearnet', number FROM numbers(5, 100)"
+            .to_owned(),
+        format!(
+            "INSERT INTO author_relay SELECT toFixedString(substring(SHA256(toString(number)), 1, 8), 8), \
+             5 + (number + r) % 100, {D}, 0, 1 + r FROM numbers({AUTHORS}) ARRAY JOIN range(5) AS r"
+        ),
+        format!(
+            "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known, ins) \
+             SELECT SHA256(toString(number)) AS author, \
+                    if(r = 4, '', concat('wss://r', toString(5 + (number + r) % 100), '.example')), '', {T}, author, \
+                    {NONE}, 1, {D} FROM numbers({AUTHORS}) ARRAY JOIN range(5) AS r"
+        ),
+        format!("SYSTEM RELOAD DICTIONARY {}.canon", rig.db.name()),
+    ] {
+        rig.ch(&sql).await;
+    }
+    rig.pg(&format!("UPDATE derived SET done_ins = {D}")).await;
+    let made = async |store: &Store| {
+        let run = rebuild::run(
+            rig.job_on(store),
+            &["relay_declared"],
+            Removed::Keep,
+            after(D),
+            ONE,
+        );
+        let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        let each = AUTHORS / 100;
+        // A relay is the first of a thousand authors, the second of another thousand, and the fifth, whom no list names.
+        let row = format!("100 {} {} {} {}", 15 * each, 10 * each, 5 * each, 4 * each);
+        let rows = "SELECT count(), events, declared, authors_seen, declared_authors FROM relay_declared GROUP BY ALL";
+        assert_eq!(rig.read(rows).await, [row]);
+    };
+    made(&limited(&rig, "max_memory_usage = 0").await).await;
+    let peak: Vec<u64> = (rig.db)
+        .query_log(
+            "SELECT max(memory_usage) AS peak FROM system.query_log WHERE type = 'QueryFinish' \
+             AND current_database = ? AND query_id LIKE 'bulk:%:relay_declared.%' HAVING peak > 0",
+            1,
+        )
+        .await;
+    made(&limited(&rig, &format!("max_memory_usage = {}", peak[0] / 4 * 3)).await).await;
+    let sent = sent(&rig, "relay_declared", 4).await;
+    assert!(sent.iter().any(|s| matches!(s.code, 241 | 734)), "{sent:?}");
+}
+
+// Property: a day adds to `relay_declared` what its authors change, and no more is read: after each of eight days it is
+// what the record says, with lists that come after a newer one, authors with two lists in a day, a list with no relay and
+// rows written after midnight. A run that stopped between the rows and their checkpoint counts them once, and so does the
+// first run after another count of a table that it reads. The lists of a removed month still count. Source of truth: the
+// direct query, `system.query_log`, and after the removal a rebuild.
+#[tokio::test]
+async fn relay_declared_by_the_authors_of_a_day() {
+    const ROWS: &str = "SELECT relay, events, declared, authors_seen, declared_authors FROM relay_declared ORDER BY relay";
+    let rig = whole_rig().await;
+    registry(&rig).await;
+    only(
+        &rig,
+        &[&["author_relay", "relay_declared", "write_relay_span"]],
+    )
+    .await;
+    let mut drawn = Drawn::new(3, 100);
+    let rebuilt = async |table: &'static str, day: i32| {
+        let tables = [table];
+        let run = rebuild::run(rig.job(), &tables, Removed::Keep, after(day), ONE);
+        let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+    };
+    for day in D..D + 8 {
+        rig.write(&drawn.day(day)).await;
+        if day == D + 6 {
+            rebuilt("author_relay", day - 1).await;
+        }
+        rig.run(day).await;
+        if day == D + 3 {
+            rig.checkpoint("relay_declared", day - 1, "failed").await;
+            rig.run(day).await;
+        }
+        let of_day = rig.read(ROWS).await;
+        assert_eq!(of_day, rig.read(&declared_direct(day)).await, "{day}");
+    }
+    let twice = "SELECT count() > 0 FROM (SELECT 1 FROM events WHERE kind = 10002 GROUP BY pubkey, ins HAVING count() > 1)";
+    assert_eq!(rig.read(twice).await, ["1"]);
+    let statements = sent(&rig, "relay_declared", 9).await;
+    let since: Vec<i32> = (statements.iter())
+        .map(|sent| {
+            let after = sent.query.split("ins > _CAST(").nth(1).unwrap();
+            after.split(',').next().unwrap().parse().unwrap()
+        })
+        .collect();
+    let expected = [0, D, D + 1, D + 2, 0, D + 3, D + 4, 0, D + 6];
+    assert_eq!(since, expected);
+
+    prune_before(&rig, "2026-11").await;
+    let day = D + 8;
+    rig.write(&drawn.day(day)).await;
+    rig.run(day).await;
+    let of_day = rig.read(ROWS).await;
+    rebuilt("relay_declared", day).await;
+    assert_eq!(of_day, rig.read(ROWS).await);
+}
+
+// Property: a day that a rebuild of `author_relay` counts beside itself has the pairs of before it, so the next day counts
+// every author again, and no pair stays that the rebuild left out. The run of that day had stopped before
+// `relay_declared`. Source of truth: a rebuild.
+#[tokio::test]
+async fn relay_declared_beside_the_rebuild_of_its_source() {
+    let rig = whole_rig().await;
+    registry(&rig).await;
+    let tables = ["author_relay", "relay_declared", "write_relay_span"];
+    only(&rig, &[&tables]).await;
+    let rebuilt = async |tables: &[&str], day: i32| {
+        let run = rebuild::run(rig.job(), tables, Removed::Keep, after(day), ONE);
+        let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+    };
+    let mut drawn = Drawn::new(3, 100);
+    rig.write(&drawn.day(D)).await;
+    rig.run(D).await;
+    rebuilt(&tables, D).await;
+    rig.checkpoint("relay_declared", D - 1, "failed").await;
+    prune_before(&rig, "2026-11").await;
+    rebuilt(&["author_relay"], D).await;
+    let beside = "SELECT done_ins, state FROM derived_state FINAL WHERE tbl = 'relay_declared'";
+    assert_eq!(rig.read(beside).await, [format!("{D} ok")]);
+    rig.write(&drawn.day(D + 1)).await;
+    rig.run(D + 1).await;
+    let of_day = rows(&rig, "relay_declared").await;
+    rebuilt(&["relay_declared"], D + 1).await;
+    assert_eq!(of_day, rows(&rig, "relay_declared").await);
 }
 
 // Property: `authors_seen` is the authors with an event seen on the relay, and `declared_authors` those of them whose

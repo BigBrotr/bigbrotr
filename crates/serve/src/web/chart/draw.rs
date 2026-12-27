@@ -133,6 +133,12 @@ pub(super) enum Mark {
         radius: Px,
         class: String,
     },
+    /// The starts of the years over a band. The drawings of a list share them, as they share the pattern of the hatch.
+    Years {
+        at: Vec<Pc>,
+        y0: Px,
+        y1: Px,
+    },
     /// The hatches of a drawing that has many, in one group, so that each writes only its place and its title.
     Hatches(Vec<Hatch>),
     /// Lines or areas in a field of `FIELD` by `FIELD` over the plot.
@@ -201,14 +207,11 @@ pub(super) struct Drawing {
     pub unnamed: Vec<&'static str>,
     /// What a letter of the y axis stands for: "M is a million".
     pub scale: &'static str,
+    /// What the whole drawing says beside its name, where its marks cannot.
+    pub title: String,
     /// The boxes of the texts so far, for the smallest box of the form: left, right, top, bottom.
     taken: Vec<[f64; 4]>,
-    /// The spans so far, from and to as fractions of the plot, in the smallest box.
-    spans: Vec<(f64, f64)>,
 }
-
-/// The widest box of a drawing: the page.
-const WIDEST: f64 = 1136.0;
 
 impl Drawing {
     /// A form with room for labels of `left` and `right` pixels beside its plot. Its smallest box is 236 px, a column of a
@@ -239,8 +242,8 @@ impl Drawing {
             hits: Vec::new(),
             unnamed: Vec::new(),
             scale: "",
+            title: String::new(),
             taken: Vec::new(),
-            spans: Vec::new(),
         }
     }
 
@@ -262,20 +265,20 @@ impl Drawing {
         self.drawn(Some(frame.id), (id, true), what)
     }
 
-    /// The SVG, with the numbers that the page has of it. `hatch`: the name of the pattern of its hatches, and whether it
-    /// brings the pattern: the drawings of a list share one.
-    pub(super) fn drawn(&self, numbers: Option<&str>, hatch: (&str, bool), what: &str) -> Html {
+    /// The SVG, with the numbers that the page has of it. `shared`: the name of what the drawings of a list have once, the
+    /// pattern of the hatches and the years, and whether this one brings it.
+    pub(super) fn drawn(&self, numbers: Option<&str>, shared: (&str, bool), what: &str) -> Html {
         #[derive(Template)]
         #[template(path = "chart-svg.html")]
         struct Svg<'a> {
             numbers: Option<&'a str>,
-            hatch: (&'a str, bool),
+            shared: (&'a str, bool),
             what: &'a str,
             drawing: &'a Drawing,
         }
         Html::of(&Svg {
             numbers,
-            hatch,
+            shared,
             what,
             drawing: self,
         })
@@ -296,6 +299,23 @@ impl Drawing {
     pub(super) fn write(&mut self, text: Text) {
         self.taken.push(self.place(&text));
         self.marks.push(Mark::Text(text));
+    }
+
+    /// The paths that draw something, in a field from the pixel `top` on.
+    pub(super) fn push_paths(
+        &mut self,
+        (top, height): (f64, f64),
+        paths: impl IntoIterator<Item = Path>,
+    ) {
+        let paths = paths.into_iter().filter(|path| !path.d.is_empty());
+        let paths: Vec<Path> = paths.collect();
+        if !paths.is_empty() {
+            self.marks.push(Mark::Paths {
+                y: Px(top),
+                height: Px(height),
+                paths,
+            });
+        }
     }
 
     /// Writes a text that meets no other one and stays in the figure; else gives false.
@@ -339,43 +359,6 @@ impl Drawing {
             _ => (middle, Anchor::Middle),
         };
         Some(Across::Pixels(Pc(at), Px(least), anchor))
-    }
-
-    /// A span of time in its form, `least` pixels wide at least in every box: where a box may give it fewer, the pixels
-    /// lie under the span itself. Over another span it stands on the ground of the page from `top` on, so that one does not
-    /// show through it.
-    pub(super) fn span(
-        &mut self,
-        (from, to): (f64, f64),
-        least: f64,
-        (top, height): (f64, f64),
-        form: &[(&'static str, f64, f64)],
-    ) {
-        let own = Across::Share(Pc(from), Pc(to - from));
-        let under = self.widened((from, to), least, (0.0, 1.0));
-        // no box shows the own width of a span that is under `least` in the widest one
-        let is_shown = under.is_none() || (to - from) * WIDEST > least;
-        let more = under.as_ref().map_or(0.0, |_| least / self.plot());
-        let place = (from - more, to + more);
-        let is_over = |other: &(f64, f64)| place.0 < other.1 && other.0 < place.1;
-        let plate = self.spans.iter().any(is_over).then_some("plate");
-        self.spans.push(place);
-        for x in under.into_iter().chain(is_shown.then_some(own)) {
-            self.marks.extend(plate.map(|class| Mark::Rect {
-                x,
-                y: Px(top),
-                height: Px(height),
-                class,
-            }));
-            for (class, y, height) in form {
-                self.marks.push(Mark::Rect {
-                    x,
-                    y: Px(*y),
-                    height: Px(*height),
-                    class,
-                });
-            }
-        }
     }
 
     /// The hatch over `from..to` (fractions of the plot) of a drawing with one form for boxes of many widths: it covers

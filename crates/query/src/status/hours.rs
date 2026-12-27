@@ -101,9 +101,14 @@ fn item<'a>(
     let end = to.and_then(|to| rows.iter().find(|row| hour_of(row.at) == to));
     let ends = own.clone().next().zip(end.or(last));
     let ends = ends.filter(|(start, end)| start.at < end.at);
-    let events = ends.and_then(|(start, end)| end.events?.checked_sub(start.events?));
+    let counted = ends.and_then(|(start, end)| {
+        let events = end.events?.checked_sub(start.events?)?;
+        let hours = u32::try_from(hour_of(end.at) - hour_of(start.at)).ok()?;
+        Some((events, hours))
+    });
     StatusHour {
-        events,
+        events: counted.map(|(events, _)| events),
+        events_hours: counted.map(|(_, hours)| hours),
         delay_p95_ms: own.clone().filter_map(|row| row.delay_ms).max(),
         disk_free_bytes: own.clone().filter_map(|row| row.disk_free).min(),
         tables_bytes: last.map(|row| row.tables),
@@ -177,6 +182,7 @@ mod tests {
             panic!("{doc:?}")
         };
         assert_eq!((day.events, today.events), (Some(300), Some(50)));
+        assert_eq!((day.events_hours, today.events_hours), (Some(24), Some(2)));
         assert_eq!(day.disk_free_bytes, Some(10_000 - 330));
         assert_eq!(day.tables_bytes, Some(430));
         let most = |of: fn(u64) -> u64| (0..24).map(|h| of(100 + 10 * h)).max();
@@ -189,7 +195,8 @@ mod tests {
     }
 
     // Property: the day on which an installation began has the events from its first row on, and a day whose next midnight
-    // has no row those up to its last one. Source of truth: the rows here, counted by hand.
+    // has no row those up to its last one; each says of how many hours they are. Source of truth: the rows here, counted by
+    // hand.
     #[test]
     fn the_first_day_has_its_events() {
         let first = MIDNIGHT - 24;
@@ -204,8 +211,12 @@ mod tests {
             row(MIDNIGHT + 27, 215),
         ];
         let doc = document(&rows, Last::Month, at(MIDNIGHT + 27));
-        let events: Vec<Option<u64>> = doc.items.iter().map(|item| item.events).collect();
-        assert_eq!(events, [Some(130), Some(70), Some(5)]);
+        let events = doc
+            .items
+            .iter()
+            .map(|item| item.events.zip(item.events_hours));
+        let events: Vec<Option<(u64, u32)>> = events.collect();
+        assert_eq!(events, [Some((130, 9)), Some((70, 20)), Some((5, 1))]);
     }
 
     // Property: with no row there is one item, that of now, and it is null; the longest answer has 28 times two weeks, each
