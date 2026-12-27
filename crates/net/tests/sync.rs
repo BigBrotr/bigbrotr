@@ -23,7 +23,7 @@ mod sync {
     };
     use bigbrotr_net::actor::status::ReqFilter;
     use bigbrotr_net::actor::{
-        HistoryAsks, Limits, LocalSet, Missed, Next, Report, SessionEnd, Stored, Took,
+        HistoryAsks, Limits, LocalSet, Missed, Next, OwnFault, Report, SessionEnd, Stored, Took,
     };
     use bigbrotr_net::addr::Clock;
     use bigbrotr_net::dial::Guard;
@@ -38,7 +38,7 @@ mod sync {
     use crate::common::actor::{
         Run, config, limits, replay, spawn_limits, spawn_onion, spawn_stored,
     };
-    use crate::common::socks::{self as fake, CONNECTED, NO_AUTH, Then};
+    use crate::common::socks::{self as fake, NO_AUTH, Then};
     use crate::common::tap::{DownHook, Play, Tap, Up};
 
     /// 2023-11-01 00:00 UTC.
@@ -798,18 +798,24 @@ mod sync {
         }
     }
 
-    /// Property: a session that a proxy that went down cut in its piece leaves nothing, and the next one compares the
-    /// window from the top; the same cut with the proxy up leaves the piece. Source of truth:
-    /// docs/spec/collect.md#own-fault; the tap, which closes the socket at the first request of bodies.
+    /// Property: a session whose socket is lost in its piece, while the proxy is down, leaves nothing, and the next one
+    /// compares the window from the top; when the relay itself takes no new connection, the piece stays. Source of truth:
+    /// docs/spec/collect.md#own-fault, #tor (the reasons of a proxy); the tap, which closes the socket at the first
+    /// request of bodies.
     #[tokio::test(start_paused = true)]
     async fn a_fault_of_our_own_leaves_nothing() {
         let (events, w) = signed(600);
         let mut cfg = config(events, 1, Vec::new());
         cfg.classes = vec![ReplayClass::Nip77(Nip77::default())];
         let net = replay(cfg).await;
-        for down in [false, true] {
-            let cuts = Arc::new(AtomicBool::new(true));
-            let cut = Arc::clone(&cuts);
+        let answers = |reason, then| fake::Play {
+            greeting: NO_AUTH.to_vec(),
+            reply: Some(vec![5, reason, 0, 1, 0, 0, 0, 0, 0, 0]),
+            then,
+        };
+        // "Connection refused" by the onion service, and "network unreachable", which only the proxy can say of itself.
+        for (reason, fault) in [(5, None), (3, Some(OwnFault::Proxy))] {
+            let cut = AtomicBool::new(true);
             let play = Play {
                 up: Box::new(move |text| {
                     let bodies = text.starts_with(r#"["REQ""#) && text.contains(r#""ids""#);
@@ -823,15 +829,13 @@ mod sync {
             let tap = Tap::play(net.addr(0), play).await;
             let proxy = fake::Proxy::to(tap.addr).await;
             let guard = Guard::default().with_tor(Proxy::parse(&proxy.url()).unwrap());
-            let onion = |c: &str| format!("{}d.onion", c.repeat(55));
-            let mut run = spawn_onion(&onion("a"), guard.clone(), tap.addr);
-            assert_eq!(run.open().await.method, Method::Live);
+            let mut run = spawn_onion(&format!("{}d.onion", "a".repeat(55)), guard, tap.addr);
+            // It reports its dials too.
+            while !matches!(run.reports.recv().await, Some(Report::SessionOpen(_))) {}
 
             let mut stage = Stage::new(u64::MAX);
             run.actor
                 .history(w, Class::Nip77, SESSION, Some(LocalSet::default()));
-            // The proxy goes down while the piece is open, and another relay finds that out.
-            let mut beside = None;
             let end = loop {
                 match run.reports.recv().await.unwrap() {
                     Report::Need {
@@ -840,46 +844,36 @@ mod sync {
                         most,
                         reply,
                         ..
-                    } => reply.send(stage.need(window, ids, most)).unwrap(),
+                    } => {
+                        proxy.switch(answers(reason, Then::Close));
+                        reply.send(stage.need(window, ids, most)).unwrap();
+                    }
                     Report::Bodies {
                         asked,
                         compared,
                         reply,
                         ..
                     } => {
-                        if down && beside.is_none() {
-                            proxy.switch(fake::Play {
-                                greeting: NO_AUTH.to_vec(),
-                                reply: Some(vec![5, 1, 0, 1, 0, 0, 0, 0, 0, 0]),
-                                then: Then::Close,
-                            });
-                            beside = Some(spawn_onion(&onion("b"), guard.clone(), tap.addr));
-                            while run.actor.own_fault().is_none() {
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-                            }
-                        }
                         if let Some(next) = stage.next(asked, compared, reply.is_closed()) {
                             reply.send(next).unwrap();
                         }
                     }
-                    Report::SessionEnd(end) if end.session == SESSION => break end,
+                    Report::SessionEnd(end) => break end,
                     _ => {}
                 }
             };
-            assert_eq!((end.status, end.parked), (Status::Interrupted, !down));
-            assert!(!cuts.load(Ordering::Relaxed) && end.window.is_empty());
+            let parks = fault.is_none();
+            assert_eq!(run.actor.own_fault(), fault);
+            assert_eq!((end.status, end.parked), (Status::Interrupted, parks));
+            assert!(end.window.is_empty());
 
-            proxy.switch(fake::Play {
-                greeting: NO_AUTH.to_vec(),
-                reply: Some(CONNECTED.to_vec()),
-                then: Then::To(tap.addr),
-            });
-            while run.actor.own_fault().is_some() {
+            proxy.switch(answers(0, Then::To(tap.addr)));
+            while run.actor.is_held() {
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
             let (end, resumes) = stage.session(&mut run, 102, w).await;
             assert_eq!((end.status, end.window), (Status::Ok, w));
-            assert_eq!((resumes, stage.again.len()), (!down, usize::from(down)));
+            assert_eq!((resumes, stage.again.len()), (parks, usize::from(!parks)));
         }
     }
 
