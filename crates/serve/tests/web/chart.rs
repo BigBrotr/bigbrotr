@@ -2337,6 +2337,14 @@ fn bands_of_many_windows() {
         assert_eq!(full, covered, "{n}");
     }
 
+    // 25 windows that were asked in vain, with a time that nobody asked for after each: nothing is covered in any part
+    let in_vain = |k: u64| window(at(k * 80), at(k * 80 + 40), Status::RefusedAuth);
+    let in_vain: Vec<Window> = (0..25).map(in_vain).collect();
+    let lines = band_lines(&frame("b"), axis, &vec![band(&in_vain); 20]).lines;
+    let drawn = marks(&tags(lines[0].as_str()), "", 160.0).into_iter();
+    let drawn: Vec<_> = drawn.map(form).collect();
+    assert_eq!(drawn, [("cell-ring".to_owned(), 0.0, 160.0)]);
+
     // 30 windows of one width, and 29 of which the last one is twice as wide
     let (one, even, odd) = (of(1, 30), of(30, 1), of(29, 2));
     let bands = [&one, &even, &odd, &even, &even].map(|windows| band(windows));

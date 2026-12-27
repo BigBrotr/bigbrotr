@@ -22,6 +22,8 @@ const PARTLY: Form = &[("cell-half", 0.5, 11.0), ("cell-halffill", 6.0, 6.0)];
 const NOTHING: Form = &[("cell-ring", 0.75, 10.5)];
 const RUNNING: Form = &[("band-out", 1.0, 10.0)];
 const GAP: Form = &[("hatchbox", 0.0, HEIGHT)];
+/// The forms of the windows in the order of what they say.
+const LAYERS: [Form; 4] = [RUNNING, NOTHING, PARTLY, COVERED];
 
 const HEIGHT: f64 = 12.0;
 /// The smallest band: the least width of its column in a table (`td.bandc` of the stylesheet).
@@ -305,7 +307,7 @@ impl Span {
 type Piece = (Form, (f64, f64));
 
 /// The pieces of a band: its windows in their forms. Where there are more than `most`, each of so many parts of the band has
-/// the form of the windows in it, and one with several forms is covered in part.
+/// the form that says the most of those in it; one that holds a covered and another time is covered in part.
 fn pieces(axis: (u64, u64), spans: &[Span], most: usize) -> Vec<Piece> {
     // the sessions of the last day ended before the day did: the rest of it is no hole
     let is_rest = |span: &Span| {
@@ -327,13 +329,13 @@ fn pieces(axis: (u64, u64), spans: &[Span], most: usize) -> Vec<Piece> {
                 .iter()
                 .filter(move |(_, at)| at.0 < to && from < at.1)
         };
-        let is_covered = of().any(|(form, at)| *form == COVERED && at.0 <= from && to <= at.1);
-        let mut forms = of().map(|(form, _)| *form);
-        let first = forms.next()?;
-        let form = match forms.all(|form| form == first) {
-            _ if is_covered => COVERED,
-            true => first,
-            false => PARTLY,
+        let is_covered = of().any(|(form, at)| *form == COVERED && at.0 <= from && to <= at.1)
+            || of().all(|(form, _)| *form == COVERED);
+        let has = |layer: &Form| of().any(|(form, _)| form == layer);
+        let form = match LAYERS.into_iter().rfind(has) {
+            Some(form) if form == COVERED && !is_covered => PARTLY,
+            Some(form) => form,
+            None => of().next()?.0,
         };
         Some((form, (from, to)))
     };
@@ -357,7 +359,7 @@ fn draw(pieces: &[Piece]) -> Drawing {
     hatch(&mut drawing, gaps.iter().copied().flat_map(never));
     let (thin, mut under): (Vec<_>, Vec<_>) = gaps.into_iter().partition(|at| is_thin(*at));
     let mut paths: Vec<Path> = Vec::new();
-    for layer in [RUNNING, NOTHING, PARTLY, COVERED] {
+    for layer in LAYERS {
         let places = pieces.iter().filter(|(form, _)| *form == layer);
         let places: Vec<(f64, f64)> = places.map(|(_, at)| seen(*at)).collect();
         // over another piece it stands on the ground of the page, so that this one does not show through it
