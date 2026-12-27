@@ -1485,7 +1485,8 @@ fn columns_of_many_periods() {
     for (height, value) in heights.iter().zip(&whole) {
         assert!(near(height / heights[8], value / 100.0, 0.002), "{value}");
     }
-    let from = found.iter().position(|t| t.is("hatchbox")).unwrap();
+    let is_group = |t: &Tag| t.name == "g" && t.is("hatchbox");
+    let from = found.iter().position(is_group).unwrap();
     let hatches = found[from + 1..].iter().take_while(|t| t.name == "rect");
     assert_eq!(hatches.count(), 12);
     assert!(words(&found).contains("low coverage"));
@@ -3343,7 +3344,11 @@ fn stacked_of_odd_parts() {
             marks.iter().filter(|m| m.title.contains(&month)).collect()
         };
         let high = |m: &Mark| m.at[1].1 - m.at[0].1;
-        let sum = |month: &str| of(month).iter().map(|m| high(m)).sum::<f64>();
+        // the outline of a month that still runs is no part of it
+        let sum = |month: &str| -> f64 {
+            let parts = of(month).into_iter().filter(|m| m.class != "bar-part");
+            parts.map(high).sum()
+        };
         let gap = of("2027-02");
         assert!(!gap.is_empty() && gap.iter().all(|m| m.class == "hatchbox"));
         assert_eq!(

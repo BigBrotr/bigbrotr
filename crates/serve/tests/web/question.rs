@@ -346,7 +346,7 @@ async fn a_question_ends_where_its_numbers_do() {
         assert!(!text.contains("seen in"), "{query}: {text}");
     }
     // a day after the numbers is in a month of which nothing says how it was read
-    let (text, _, _) = read("since=2027-01&kinds=1").await;
+    let (text, _, _) = read("since=2027-01&until=2027-01&kinds=1").await;
     assert!(
         text.contains("6 events of kind 1 seen on 22 January 2027"),
         "{text}"

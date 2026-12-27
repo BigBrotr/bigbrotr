@@ -163,7 +163,7 @@ fn drawn(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>], numbers: Optio
     let mut rows = Vec::new();
     let many = bands.iter().any(|band| band.relay.is_some());
     for (i, band) in bands.iter().enumerate() {
-        let spans = spans(axis, &band.windows);
+        let spans = spans(axis, band);
         let name = band.relay.map(fmt::visible).unwrap_or_default();
         let drawing = draw(axis, &spans, &ticks, &mut forms);
         let what = [frame.what, &name, band.method.map_or("", Method::as_str)]
@@ -178,12 +178,7 @@ fn drawn(frame: &Frame<'_>, axis: (u64, u64), bands: &[Band<'_>], numbers: Optio
                 row.push(Cell::Name(name.clone(), 1));
             }
             row.extend([
-                Cell::Text(
-                    span.method
-                        .or(band.method)
-                        .map_or("any", Method::as_str)
-                        .to_owned(),
-                ),
+                Cell::Text(span.method.map_or("any", Method::as_str).to_owned()),
                 Cell::Text(second(span.from)),
                 Cell::Text(second(span.to)),
                 match span.result {
@@ -229,8 +224,9 @@ fn form(method: Option<Method>, status: Status) -> Form {
 }
 
 /// The windows that meet the axis, and between them the times that none of them asked for, from the oldest on.
-fn spans((from, to): (u64, u64), windows: &[(Option<Method>, &Window)]) -> Vec<Span> {
-    let mut spans: Vec<Span> = windows
+fn spans((from, to): (u64, u64), band: &Band<'_>) -> Vec<Span> {
+    let mut spans: Vec<Span> = band
+        .windows
         .iter()
         .filter(|(_, w)| w.t_from < w.t_to && w.t_from < to && w.t_to > from)
         .map(|(method, w)| Span {
@@ -248,7 +244,7 @@ fn spans((from, to): (u64, u64), windows: &[(Option<Method>, &Window)]) -> Vec<S
             gaps.push(Span {
                 from: asked,
                 to: next.0,
-                method: None,
+                method: band.method,
                 result: None,
             });
         }

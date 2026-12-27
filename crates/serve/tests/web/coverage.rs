@@ -125,7 +125,7 @@ async fn one_row_per_relay() {
     let [row] = of[..] else {
         panic!("one row: {shown:?}");
     };
-    assert!(row.contains(&"100 %".to_owned()), "{row:?}");
+    assert!(row.contains(&"100.0\u{a0}%".to_owned()), "{row:?}");
     assert_eq!(row.last().unwrap(), "none");
 
     let neg = asked(addr, "/coverage?method=neg", OPS).await;

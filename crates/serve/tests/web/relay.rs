@@ -208,9 +208,9 @@ async fn relay_page_blocks() {
     assert!(words(within(&record, "removals")).contains("not audited"));
     let coverage = json(addr, "/v1/coverage?relay=wss://r1.example").await;
     let history = table(&record, "history");
-    let items = coverage["items"].as_array().unwrap();
-    assert_eq!(history.len(), items.len());
-    for (row, item) in history.iter().zip(items) {
+    let methods = coverage["items"][0]["methods"].as_array().unwrap();
+    assert_eq!(history.len(), methods.len());
+    for (row, item) in history.iter().zip(methods) {
         let covered = percent(item["covered_share"].as_f64().unwrap());
         assert!(
             row.starts_with(item["method"].as_str().unwrap()) && row.contains(&covered),
@@ -651,7 +651,8 @@ async fn relay_events_end_with_their_own_days() {
     assert!(days.last().unwrap()["day"].as_str().unwrap() < to);
     let numbers = table(&shown(addr, ONE).await, "numbers");
     let rows = numbers.iter().filter_map(|row| row.split_once(" | "));
-    let rows: Vec<(&str, &str)> = rows.filter(|(_, n)| !n.contains('|')).collect();
+    // those of the health have more cells, or words
+    let rows: Vec<(&str, &str)> = rows.filter(|(_, n)| n.parse::<u64>().is_ok()).collect();
     let last = rows.iter().position(|(day, _)| *day == to).unwrap();
     // the chart has its newest or its oldest day first
     assert!(last == 0 || last + 1 == rows.len(), "{rows:?}");
