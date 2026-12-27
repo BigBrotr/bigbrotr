@@ -14,8 +14,9 @@ HTTP, or in files that you export.
 - **No telemetry.** It talks to relays, to the DNS server of your host, to the backup and message addresses that you
   name, to GitHub when you upgrade, and to a certificate authority when you give its pages a public name.
 
-> **There is no release yet.** The first one is `0.1.0`, and the image in the commands below comes with it. Until `1.0.0` an
-> installation is for trying it: a later version may need new databases.
+> **There is no release yet.** The first one is `0.1.0`, and the image in the commands below comes with it. Until then
+> [one command builds it](docs/guide/source.md) from this source. Until `1.0.0` an installation is for trying it: a later
+> version may need new databases.
 
 ## What it looks like
 
@@ -96,7 +97,7 @@ One Rust binary, ClickHouse for the record, PostgreSQL for coordination, Docker 
 | How everything works | [`docs/spec/`](docs/spec/) |
 | What comes when | [`ROADMAP.md`](ROADMAP.md), with the proofs of each stage in [`docs/EXIT.md`](docs/EXIT.md) |
 | Why it is so | [`DECISIONS.md`](DECISIONS.md), [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) |
-| How it looks | [`design/`](design/README.md), published at https://bigbrotr.github.io/bigbrotr/design/ |
+| How it looks | [`design/`](design/README.md) |
 | Rules, set-up and commands | [`AGENTS.md`](AGENTS.md) |
 
 `tools/gate fast` checks the format and the lints, and `cargo test --workspace --locked` runs the tests on the engines of
