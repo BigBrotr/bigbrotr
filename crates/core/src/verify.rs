@@ -95,10 +95,9 @@ pub enum Reject {
     BadId,
     /// Step 7: the Schnorr check of `sig` fails, or `pubkey` is not a point.
     BadSig,
-    /// A kind at level `skip`, or an event that a person removed: counted before steps 5 to 7, so never verified. Not an
-    /// error. It carries the id and
-    /// `created_at` that steps 1 to 4 read: neither proves anything, as the id is not computed again (step 6), but a
-    /// REQ walk pages by them (docs/spec/collect.md#req-walk, rule 2).
+    /// A kind at level `skip`, or an event that a person removed: counted before steps 5 to 7, so never verified. Not
+    /// an error. It carries the id and `created_at` that steps 1 to 4 read: neither proves anything, as the id is not
+    /// computed again (step 6), but a REQ walk pages by them (docs/spec/collect.md#req-walk, rule 2).
     Skipped { id: EventId, created_at: u64 },
 }
 
@@ -121,10 +120,10 @@ impl Reject {
     }
 }
 
-/// Steps 1 to 4 (`parse`), then a kind at `skip` or an event that a person removed is `Reject::Skipped`, then the canonical size against
-/// `max_event_size` (step 5), the id computed again (step 6, also for copies) and the full Schnorr check of the
-/// signature (step 7), or for a known id the fingerprint of the signature (step 8). The level is that of the kind and
-/// the size of the content (`KindPolicy::level_for`).
+/// Steps 1 to 4 (`parse`), then a kind at `skip` or an event that a person removed is `Reject::Skipped`, then the
+/// canonical size against `max_event_size` (step 5), the id computed again (step 6, also for copies) and the full
+/// Schnorr check of the signature (step 7), or for a known id the fingerprint of the signature (step 8). The level is
+/// that of the kind and the size of the content (`KindPolicy::level_for`).
 ///
 /// `fingerprint` is the dedupe map lookup: the fingerprint of the verified signature of a known id. A copy with that
 /// fingerprint costs one SHA-256 of 64 bytes; an id with no fingerprint, or another one, gets the full check.

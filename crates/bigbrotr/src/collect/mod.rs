@@ -281,10 +281,10 @@ type Pools = (
 );
 
 /// What every start of one process uses again: the engine URLs and the listed relays; `admitting`, what each actor
-/// admits its copies with beside the map and what a person removed, the limits and the kind policy; and the `Pools`, which count
-/// on the handles of `/metrics`, so one set lives as long as the process; so does `tally`, which every part tells what
-/// it sees for the stage summary, and each start takes it as its next run. The runner reads `setup`; each start writes
-/// `logged` (`start`).
+/// admits its copies with beside the map and what a person removed, the limits and the kind policy; and the `Pools`,
+/// which count on the handles of `/metrics`, so one set lives as long as the process; so does `tally`, which every
+/// part tells what it sees for the stage summary, and each start takes it as its next run. The runner reads `setup`;
+/// each start writes `logged` (`start`).
 struct Inputs<'a> {
     ch: &'a str,
     pg: &'a str,
