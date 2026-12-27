@@ -861,6 +861,7 @@ pub(super) async fn runner_over(
     let runner = Runner::new(
         Parts {
             store: Arc::new(db.store_as("collect").await),
+            bottom: None,
             hub,
             toward,
             stage: mpsc::channel(512).0,
@@ -889,6 +890,8 @@ pub(super) async fn runner_over(
             seeds: Arc::default(),
             sockets: super::SOCKETS,
             since,
+            keep: Keep::default(),
+            logged: no_file(),
             provenance: true,
             auth: has_key,
             every: Duration::from_millis(200),

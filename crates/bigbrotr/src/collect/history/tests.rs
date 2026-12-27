@@ -123,6 +123,18 @@ impl chain::Clock for OneStatement {
 /// a test has many.
 const OWN_ADDRESS: &str = ".own.test";
 
+/// The `config_log` row of no file: this harness reads none.
+pub(super) fn no_file() -> ConfigStart {
+    ConfigStart {
+        at_ms: 0,
+        config_hash: [0; 32],
+        provenance: bigbrotr_core::doc::Provenance::All,
+        levels: serde_json::json!({ "default": "full" }),
+        since: 0,
+        networks: vec![Network::Clearnet],
+    }
+}
+
 /// The port of a tap before `relay`: each text frame of the role goes through `up`.
 async fn front(
     relay: std::net::SocketAddr,
@@ -259,6 +271,8 @@ struct Wiring {
     /// At most this many `wanted` keys wait in the writer (`Writer::with_wanted_limit`), and its chain runs on
     /// `OneStatement`.
     wanted_limit: Option<usize>,
+    /// The key `keep` of the file.
+    keep: Keep,
     /// The history credit from before the runner starts, in bytes (`Role::credit` changes it later).
     credit: u64,
     /// The history credit of each step of the plan, set at its read of the clock: a step reads the credit after that.
@@ -354,6 +368,7 @@ impl Default for Wiring {
             wanted_max: None,
             wanted: WantedRows::of(u64::MAX),
             wanted_limit: None,
+            keep: Keep::default(),
             credit: CREDIT,
             credit_at: None,
             policy: KindPolicy::all(Level::Full),
@@ -1082,6 +1097,7 @@ impl Role {
         let runner = Runner::new(
             Parts {
                 store: Arc::clone(&store),
+                bottom: None,
                 hub,
                 toward,
                 stage: finals,
@@ -1118,6 +1134,8 @@ impl Role {
                 ),
                 sockets: wiring.sockets,
                 since: Some(since),
+                keep: wiring.keep,
+                logged: no_file(),
                 provenance: wiring.provenance,
                 auth: wiring.auth.is_some(),
                 every: wiring.every,
@@ -2770,6 +2788,7 @@ mod counts;
 mod credit;
 mod endpoints;
 mod failed;
+mod keep;
 mod line;
 mod neg;
 mod own_fault;

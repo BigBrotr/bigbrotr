@@ -29,7 +29,7 @@ use std::net::IpAddr;
 use std::ops::{Deref, RangeInclusive};
 use std::path::Path;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::doc::SetupGap;
 use bigbrotr_core::pace::OwnHosts;
@@ -38,7 +38,7 @@ use bigbrotr_core::time::quantity;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_core::{Level, PubKey};
 use bigbrotr_jobs::io::in_cli_service;
-use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
+use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST, Stays};
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_query::status::Limits;
@@ -227,6 +227,20 @@ impl Config {
         }
     }
 
+    /// What history asks: from `since`, and nothing below the first month that a duration in `keep` keeps
+    /// (docs/spec/collect.md#history-asks). The months that `keep` removed are in the record alone.
+    pub(crate) fn asks(&self, today: Date) -> Window {
+        let window = self.since.resolve(today);
+        let Some(since) = window.first_s() else {
+            return window;
+        };
+        let now = Duration::from_secs(Window::From(today).first_s().unwrap_or(0));
+        match (self.keep).bottom(since, Stays::by_calendar(UNIX_EPOCH + now)) {
+            0 => Window::All,
+            s => i64::try_from(s / 86_400).map_or(window, |day| Window::From(Date::from_days(day))),
+        }
+    }
+
     /// The Tor proxy runs: `"tor"` is in `networks`.
     pub(crate) fn tor(&self) -> bool {
         self.networks.contains(&Network::Tor)
@@ -302,6 +316,17 @@ pub(crate) enum Window {
     From(Date),
 }
 
+impl Window {
+    /// The oldest `created_at` that history asks for; `None`: it asks nothing.
+    pub(crate) fn first_s(self) -> Option<u64> {
+        match self {
+            Window::All => Some(0),
+            Window::LiveOnly => None,
+            Window::From(d) => Some(u64::try_from(d.days()).unwrap_or(0) * 86_400),
+        }
+    }
+}
+
 impl fmt::Display for Window {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -365,6 +390,8 @@ pub(crate) struct FromKeys {
     pub(crate) collect_gap: Duration,
     pub(crate) census_gap: Duration,
     pub(crate) since: Window,
+    /// `Config::asks`.
+    pub(crate) asks: Window,
     pub(crate) filters: Filters,
 }
 
@@ -413,6 +440,7 @@ impl FromKeys {
             collect_gap: derived::collect_gap(config.new_connections_per_second),
             census_gap: derived::census_gap(config.new_connections_per_second),
             since: config.since.resolve(today),
+            asks: config.asks(today),
             filters: Filters::of(&config.kinds),
         }
     }
@@ -521,7 +549,7 @@ pub(crate) struct Finding {
     /// `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `seeds`, `collect-share`,
     /// `duplicate-relay`, `out-of-live`, `history-pool`, `registry-relays`, `transfer`, `provenance`, `skip-refetch`, `deletions`, `identity-name`,
     /// `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`, `bind-folder`, `generated-files`,
-    /// `relay-state`, `machine-memory`, `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`,
+    /// `relay-state`, `machine-memory`, `keep-floor`, `keep-size`, `secret-key`, `contact`, `nip05`,
     /// `directory`, `geohash`, `geo-places`, `network`, `publish-relays`, `key-file`, `key-separation`, `vantage`,
     /// `rank-seeds`, `service-key`, `not-own-relay`, `access`, `origin`, `proxy-address`, `surface`,
     /// `relay-url`, `own-host`, `tor-proxy`.
