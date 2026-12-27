@@ -1761,7 +1761,8 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrot
     SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
     SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
     SELECT ON bigbrotr.nip11_facts, SELECT ON bb.session, SELECT ON bigbrotr.stored_facts,
-    SELECT ON bigbrotr.session_span
+    SELECT ON bigbrotr.session_span, SELECT ON bigbrotr.relay_list_stats, SELECT ON bigbrotr.relay_removal_month,
+    SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served
   TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
 

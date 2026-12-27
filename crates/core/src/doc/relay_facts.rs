@@ -33,7 +33,7 @@ impl Asks {
 /// What the relay asks of a client before it serves: what its document states and what its answers asked, each apart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayAccess {
-    /// What the relay states or asked; empty for a relay that is open.
+    /// What the relay states or asked; empty for a relay that a check read with nothing asked.
     pub asks: Vec<Asks>,
     /// What its latest information document states; null with no document.
     pub stated: Option<Vec<Asks>>,
@@ -42,15 +42,12 @@ pub struct RelayAccess {
 }
 
 impl RelayAccess {
-    /// `None` when neither source says something.
+    /// `None` when nothing asks for something and no check read the relay: a document alone never says that it is open.
     pub fn new(stated: Option<Vec<Asks>>, seen: Option<Vec<Asks>>) -> Option<RelayAccess> {
-        if stated.is_none() && seen.is_none() {
-            return None;
-        }
         let mut asks: Vec<Asks> = stated.iter().chain(&seen).flatten().copied().collect();
         asks.sort_unstable();
         asks.dedup();
-        Some(RelayAccess { asks, stated, seen })
+        (seen.is_some() || !asks.is_empty()).then_some(RelayAccess { asks, stated, seen })
     }
 
     /// `open`, `auth`, `payment` or `auth, payment`.
@@ -158,7 +155,8 @@ impl RelayWrites {
             let age = later.at_ms.saturating_sub(at_once.at_ms) / 1000;
             return Some(fact(word, later.at_ms, u32::try_from(age).ok()));
         }
-        Some(match stored.first() {
+        // the read of an event before the newest one is no fact of the newest
+        Some(match stored.first().filter(|s| s.at_ms >= write.at_ms) {
             Some(s) if s.found => fact(Written::Stored, s.at_ms, None),
             Some(s) => fact(Written::NotReadableYet, s.at_ms, None),
             None => fact(Written::Accepted, write.at_ms, None),

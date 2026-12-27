@@ -149,25 +149,33 @@ const FACTS: &str = "type IN ('open', 'read', 'write', 'stored', 'retained', 'ni
 /// So many read-backs of the write probe are looked at, the newest ones: a probe is made once a day.
 const READ_BACKS: usize = 40;
 
-/// The rows of `checks` that `facts` reads.
+/// The rows of `checks` that `facts` reads: those of `LIST_MS`, so that the document of a relay and the list say the same.
 pub(super) enum Rows {
-    /// Every such row of one relay (id, host).
+    /// Those of one relay (id, host).
     Relay(u32, u32),
-    /// Those of every relay in `LIST_MS`.
+    /// Those of every relay.
     List,
 }
 
 impl Rows {
     /// The condition on the rows, on the key of `checks` (type, host, relay, at).
     fn sql(&self, now_ms: i64) -> String {
+        let of = match self {
+            Rows::Relay(relay, host) => format!("host = {host} AND relay = {relay}"),
+            Rows::List => "relay != 0".to_owned(),
+        };
+        let from = now_ms - LIST_MS;
+        format!("{FACTS} AND {of} AND at >= fromUnixTimestamp64Milli({from})")
+    }
+
+    /// The condition on `docs`: a relay reads the documents of its own checks, and not those of every relay.
+    fn documents(&self, now_ms: i64) -> String {
         match self {
-            Rows::Relay(relay, host) => {
-                format!("{FACTS} AND host = {host} AND relay = {relay}")
-            }
-            Rows::List => format!(
-                "{FACTS} AND relay != 0 AND at >= fromUnixTimestamp64Milli({})",
-                now_ms - LIST_MS
+            Rows::Relay(..) => format!(
+                " AND sha256 IN (SELECT assumeNotNull(doc) FROM checks WHERE {} AND type = 'nip11' AND doc IS NOT NULL)",
+                self.sql(now_ms)
             ),
+            Rows::List => String::new(),
         }
     }
 }
@@ -325,12 +333,11 @@ pub(super) async fn facts(
     let failed = "status = 'fail' AND NOT refused AND NOT answers";
     let tried =
         format!("census AND {day} AND (type = 'read' AND status = 'ok' OR answers OR {failed})");
-    let month = format!("at >= fromUnixTimestamp64Milli({})", now_ms - LIST_MS);
     let read_back = |kind: &str| {
         format!(
             "arraySlice(arrayReverseSort(x -> x.2, groupArrayIf(\
                (assumeNotNull(probe_event), toUnixTimestamp64Milli(at), toBool(status = 'ok')), \
-               own AND type = '{kind}' AND probe_event IS NOT NULL AND (status = 'ok' OR reason = 'missing') AND {month})), \
+               own AND type = '{kind}' AND probe_event IS NOT NULL AND (status = 'ok' OR reason = 'missing'))), \
              1, {READ_BACKS}) AS {kind}"
         )
     };
@@ -349,7 +356,7 @@ pub(super) async fn facts(
                if(countIf(census AND {day} AND {failed}) = 0, [], \
                   arraySort(groupArrayIf(tuple(toUnixTimestamp64Milli(at), {failed}), {tried}))) AS tried, \
                argMaxIf(tuple(toUnixTimestamp64Milli(at), toString(status), toString(reason)), at, \
-                        own AND type = 'write' AND status IN ('ok', 'fail') AND {month}) AS write, \
+                        own AND type = 'write' AND status IN ('ok', 'fail')) AS write, \
                {stored}, {retained}, \
                argMaxIf(tuple(toString(status), doc), at, own AND type = 'nip11' AND status != 'skip') AS nip11, \
                ifNull(nip11.2, toFixedString('', 32)) AS sha256 \
@@ -358,10 +365,11 @@ pub(super) async fn facts(
                           method < {COLLECT_METHOD} AS own, own AND type IN ('open', 'read') AS census \
                    FROM checks WHERE {rows}) \
              GROUP BY relay) AS f \
-             LEFT JOIN (SELECT sha256, facts FROM docs FINAL WHERE facts != '') AS d ON d.sha256 = f.sha256 \
+             LEFT JOIN (SELECT sha256, facts FROM docs FINAL WHERE facts != ''{documents}) AS d ON d.sha256 = f.sha256 \
              ORDER BY f.relay",
             tested = now_ms - TESTED_42_MS,
             rows = rows.sql(now_ms),
+            documents = rows.documents(now_ms),
             refused = refused_sql(),
             answers = CheckReason::ANSWERS
                 .map(|r| serde_json::to_string(&r).unwrap_or_default().replace('"', "'"))

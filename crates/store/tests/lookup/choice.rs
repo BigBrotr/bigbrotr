@@ -294,7 +294,7 @@ async fn write_probe_words() {
     const MISSING: (&str, &str) = ("fail", "missing");
     const SKIPPED: (&str, &str) = ("skip", "dependency");
     let db = fixture::database().await;
-    registry(&db, &(1..=13).map(relay).collect::<Vec<_>>()).await;
+    registry(&db, &(1..=14).map(relay).collect::<Vec<_>>()).await;
     let (first, second) = (NOW - DAY - HOUR, NOW - HOUR);
     // The two probes of a relay: the event 1 a day ago, and the event 2, whose write reads the event 1 again.
     let two = |stored: [(&'static str, &'static str); 2],
@@ -307,7 +307,7 @@ async fn write_probe_words() {
             ("stored", second + MIN, 2, stored[1]),
         ]
     };
-    let cases: [(u32, Vec<_>); 11] = [
+    let cases: [(u32, Vec<_>); 12] = [
         (1, two([OK, OK], OK).to_vec()),
         (2, two([OK, OK], MISSING).to_vec()),
         // not found at once, then found a day later: it does store events
@@ -337,6 +337,12 @@ async fn write_probe_words() {
         // the probe did not run, and one that ran 31 days ago
         (10, vec![("write", second, 2, ("skip", "disabled"))]),
         (11, vec![("write", NOW - 31 * DAY, 2, OK)]),
+        // the event before was found at once; the newest was taken, and no read of either ran after it
+        (14, {
+            let mut rows = two([OK, OK], SKIPPED).to_vec();
+            rows[4].3 = SKIPPED;
+            rows
+        }),
     ];
     for (id, rows) in &cases {
         for (kind, at, event, says) in rows {
@@ -426,6 +432,10 @@ async fn write_probe_words() {
             Some((Written::Stored, "stored", None, None, second + MIN)),
         ),
         (13, None),
+        (
+            14,
+            Some((Written::Accepted, "accepted", None, None, second)),
+        ),
     ] {
         let doc = document_of(&store, id).await.unwrap();
         let item = &list[usize::try_from(id).unwrap() - 1];
@@ -469,12 +479,18 @@ async fn access_states_and_asks() {
     const AUTH: &str = r#"{"limitation":{"auth_required":true}}"#;
     const OPEN: &str = r#"{"limitation":{"auth_required":false,"payment_required":false}}"#;
     let db = fixture::database().await;
-    registry(&db, &(1..=8).map(relay).collect::<Vec<_>>()).await;
+    registry(&db, &(1..=12).map(relay).collect::<Vec<_>>()).await;
     document(&db, 1, AUTH, 1).await;
     document(&db, 2, OPEN, 1).await;
+    document(&db, 3, ONE_KEY, 1).await;
+    document(&db, 4, "", 0).await;
     fetch(&db, 1, NOW - HOUR, "ok", Some(1)).await;
     fetch(&db, 2, NOW - HOUR, "ok", Some(2)).await;
     fetch(&db, 5, NOW - HOUR, "ok", Some(1)).await;
+    fetch(&db, 9, NOW - HOUR, "ok", Some(3)).await;
+    fetch(&db, 10, NOW - HOUR, "ok", Some(2)).await;
+    fetch(&db, 11, NOW - HOUR, "ok", Some(4)).await;
+    fetch(&db, 12, NOW - 40 * DAY, "ok", Some(1)).await;
     let census =
         |kind, id, status, reason| Chk::census(kind, id, id, NOW - HOUR, status).reason(reason);
     checks(
@@ -486,6 +502,8 @@ async fn access_states_and_asks() {
             census("read", 5, "ok", ""),
             census("read", 6, "ok", ""),
             census("read", 8, "fail", "timeout"),
+            census("read", 9, "fail", "restricted"),
+            census("read", 10, "fail", "timeout"),
         ],
     )
     .await;
@@ -523,10 +541,17 @@ async fn access_states_and_asks() {
             "{id}"
         );
     }
-    // 7 was never checked, and 8 gave no answer: neither is open
-    for id in [7, 8] {
+    // 7 was never checked, 8 gave no answer, 9 refuses a stranger and states nothing of it, 10 states that it is open and
+    // gave no answer, 11 has a document that no rule was read on, and the last answer of 12 is 40 days old: none is open
+    for id in 7..=12 {
         let doc = document_of(&store, id).await.unwrap();
         assert_eq!(doc.access, None, "{id}");
+        let item = &list[usize::try_from(id).unwrap() - 1].1;
+        assert_eq!(
+            (&item.access, &item.tested_nips),
+            (&doc.access, &doc.tested_nips),
+            "{id}"
+        );
         let word = ("access".to_owned(), MissingWord::NotMeasured);
         assert!(doc.missing.0.contains(&word), "{id}: {:?}", doc.missing);
     }

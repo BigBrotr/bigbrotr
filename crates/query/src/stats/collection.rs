@@ -61,6 +61,11 @@ pub(crate) async fn collections(
         Asked::One(relay, is_collected) => (Some(relay), is_collected),
     };
     let r = Reads::of_part(q, rest);
+    // a statement of the engine comes first: a client that goes away in it uses its quota
+    let closed = match q.collect.runs {
+        true => Some(Closed::of(r, &TABLES).await?),
+        false => None,
+    };
     let mut all = Collections {
         reach: match (reach(q, rest).await, relay) {
             // the place of one relay is a count of all: a document has every other field without it
@@ -69,10 +74,9 @@ pub(crate) async fn collections(
         },
         ..Collections::default()
     };
-    if !q.collect.runs {
+    let Some(closed) = closed else {
         return Ok(all);
-    }
-    let closed = Closed::of(r, &TABLES).await?;
+    };
     let (history, audited) = history(r, relay).await?;
     all.keeps = keeps(r, relay, &audited).await?;
     if q.never_collects(&[RELAY_LIST]) {
