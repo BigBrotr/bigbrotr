@@ -598,7 +598,7 @@ async fn denominators(rig: &Rig, view: &str, kind: &str) -> Vec<String> {
 // none for the pseudo relay of an import, NULL for no value, and the last insert day of the job as `as_of`; an event
 // and a sighting of a day that is not closed are in none. The denominators are those of the store for each
 // month and kind, and NULL in the row of every month before 2020. A day whose checkpoint is not written yet is in no
-// count. After a new relay map the views name the relays that the tables counted, up to the rebuild. Source of
+// count. After a new relay map the views name the relays that the tables counted, until they count by it. Source of
 // truth: the direct queries over `events` and `sightings`, the rows written here, and the sessions of the fixture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stats_views_exact_after_replay() {
@@ -1406,9 +1406,6 @@ async fn coverage_view_from_spans() {
         "no run yet"
     );
     let answers = presence().await;
-    // the table follows the relay map of now: a read may leave out what its spans tell
-    rig.pg("UPDATE derived SET canon = 1 WHERE tbl = 'coverage_span'")
-        .await;
     rig.run(D).await;
     every(D).await;
     assert_eq!(
