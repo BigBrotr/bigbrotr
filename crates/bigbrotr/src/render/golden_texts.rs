@@ -162,6 +162,7 @@ fn relay_references() -> Vec<Reference> {
         ),
         Reference::new("relay/show-login", show, &login_relay(false), relay),
         Reference::new("relay/show-login-refused", show, &login_relay(true), relay),
+        Reference::new("relay/show-login-clock", show, &unsigned_relay(), relay),
         Reference::new("relay/show-limited", show, &limited_relay(), relay),
         Reference::new(
             "relay/show-dormant",
@@ -221,6 +222,15 @@ fn login_relay(auth: bool) -> RelayShown {
         auth,
         ..shown(serde_json::from_value(relay).unwrap())
     }
+}
+
+/// `login_relay` while the clock of the host is wrong, so collect signs nothing.
+fn unsigned_relay() -> RelayShown {
+    let mut relay = login_relay(true);
+    if let Some(collect) = &mut relay.collect {
+        collect.auth_clock_off_s = Some(95);
+    }
+    relay
 }
 
 /// A relay that refuses this installation, with a failed check, an alert and the answer of its refusal.

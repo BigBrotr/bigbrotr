@@ -633,7 +633,12 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         return (format!("This relay {is}. {why}"), fix);
     }
     if asks_login && doc.state == RelayState::Active && doc.refused.words.is_none() {
-        return if shown.auth {
+        let off = shown.collect.as_ref().and_then(|c| c.auth_clock_off_s);
+        return if let Some(s) = off {
+            let clock = "so nothing is signed: collect answers this relay once the clock is right.";
+            let why = format!("The clock of this host is off by {s} s, {clock}");
+            (format!("This relay {is}. {why}"), Vec::new())
+        } else if shown.auth {
             let key = "Collect answers with the identity key of this installation (bigbrotr key show), which this relay \
                        does not let read: its operator has to admit that key.";
             (format!("This relay {is}. {key}"), Vec::new())

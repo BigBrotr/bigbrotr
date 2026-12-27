@@ -501,6 +501,7 @@ pub(in crate::render) fn collect_now() -> CollectNow {
         state: RoleState::Running,
         heartbeat_age_s: 2,
         held_by: None,
+        auth_clock_off_s: None,
     }
 }
 

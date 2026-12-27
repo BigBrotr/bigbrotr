@@ -927,12 +927,14 @@ pub fn collect_part(g: &Governor) -> Result<Option<Collect>, Unread> {
         .transpose()
 }
 
-/// The state of collect, the age of its last tick, and what holds it: a stage while it is late, or `PRUNE`.
+/// The state of collect, the age of its last tick, and what holds it: a stage while it is late, or `PRUNE`. And
+/// `CollectStatus::auth_clock_off_s`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CollectNow {
     pub state: RoleState,
     pub heartbeat_age_s: u64,
     pub held_by: Option<String>,
+    pub auth_clock_off_s: Option<i64>,
 }
 
 /// `role`: collect as the rules judge it; `live`: whether the row lets it read live.
@@ -949,6 +951,7 @@ pub fn collect_now(c: &Collect, role: Option<&RoleRow>, live: Live, now_ms: i64)
         state: state_of(role, own),
         heartbeat_age_s: unsigned(now_ms.saturating_sub(c.at_ms) / 1000),
         held_by: role.and_then(|r| r.held_by).map(str::to_owned),
+        auth_clock_off_s: c.auth_clock_off_s,
     }
 }
 
@@ -1046,6 +1049,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             state,
             heartbeat_age_s,
             held_by,
+            auth_clock_off_s,
         } = collect_now(c, judge("collect"), g.live, now_ms);
         let governor_doc = GovernorDoc {
             credit_share: governor.credit_share(),
@@ -1073,7 +1077,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
                 end: None,
             },
             bottleneck: bottleneck.as_str().to_owned(),
-            auth_clock_off_s: c.auth_clock_off_s,
+            auth_clock_off_s,
         }
     });
     let own = |role: Role| rows.roles.iter().find(|r| r.role == role);
