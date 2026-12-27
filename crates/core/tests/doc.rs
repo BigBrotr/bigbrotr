@@ -2468,14 +2468,21 @@ fn check_item_fields() {
         .map(|(k, t)| (k.as_str(), t.as_str()))
         .filter(|(k, _)| !CHECKS_BEFORE.iter().any(|(b, _)| b == k))
         .collect();
-    // Each added key is a field of a check type, or a key of its object.
+    // The page has its links, as every document of a GET (docs/spec/api.md#documents).
+    let (of_items, of_page): (Vec<(&str, &str)>, Vec<_>) =
+        added.iter().partition(|(k, _)| k.starts_with("items[]"));
+    assert_eq!(
+        of_page,
+        [("links", "object"), ("links.self", "null|string")]
+    );
+    // Each other added key is a field of a check type, or a key of its object.
     let fields: BTreeSet<(&str, &str)> = added
         .iter()
         .filter(|(k, _)| CHECKS_ADDED.iter().any(|(f, _)| f == k))
         .copied()
         .collect();
     assert_eq!(fields, CHECKS_ADDED.iter().copied().collect());
-    for (key, _) in &added {
+    for (key, _) in &of_items {
         let below = |(f, _): &&(&str, &str)| {
             key.starts_with(&format!("{f}.")) || key.starts_with(&format!("{f}["))
         };
