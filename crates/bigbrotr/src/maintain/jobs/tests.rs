@@ -1649,7 +1649,7 @@ async fn starts_end_with_their_work() {
     }
     let (started, _) = until_idle(&mut m, after + 5 * MINUTE_MS).await;
     for job in jobs.iter().flatten() {
-        assert!(!started.iter().any(|name| *name == job.name), "{started:?}");
+        assert!(!started.contains(&job.name), "{started:?}");
         let row = session.position(&job.row()).await.unwrap().unwrap();
         assert_eq!(row[STARTS], Value::Null, "{row}");
     }
