@@ -6,8 +6,11 @@ use std::time::{Duration, SystemTime};
 
 use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
-use bigbrotr_core::doc::{CountDoc, Instead, Sought};
+use bigbrotr_core::Level;
+use bigbrotr_core::doc::{CountDoc, Instead, Sought, Source};
 use bigbrotr_core::nip19::decode;
+use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_core::time::created_day;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::{Budget, Newest, ReadError};
 use bigbrotr_serve::http::{
@@ -23,7 +26,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::api::{answer, in_time};
-use crate::common::{ANSWER, Answer, HOUR, OPS, READ, app, bare, get, limited, send, start};
+use crate::common::{
+    ANSWER, Answer, HOUR, OPS, READ, app, bare, get, limited, private, query_of, send, start,
+};
 use crate::record::whole::Whole as _;
 
 /// The insert day of the fixture: 2026-11-28.
@@ -1108,6 +1113,211 @@ async fn openapi_names_the_routes() {
             (&"/v1/probe/events/{id}".to_owned(), vec![&"get".to_owned()]),
         ]
     );
+}
+
+// Property (`http::csv_file_name_is_safe`): the name of a file has the installation, the question, its filter and its cut,
+// each in the characters `a-z0-9-`, so neither the name that an operator wrote nor a value of the filter ends the header
+// or starts another one; with no name, or one with no such character, it has the 8 characters after `npub1`. A secret
+// path of a relay is not in it. A `#` here is a hash of the filter. Source of truth: docs/spec/api.md#res-stats ("As a
+// file, and against another period") and the cut of the JSON twin.
+#[tokio::test]
+async fn csv_file_name_is_safe() {
+    let db = crate::recorded::world().await;
+    let reader = db.reader().await;
+    let npub = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
+    let key = "f1e2d3c4b5a6f7e8d9c0b1a2f3e4d5c6b7a8f9e0d1c2b3a4f5e6d7c8b9a0f1e2";
+    let long = "x".repeat(40);
+    for (name, npub, slug) in [
+        (
+            Some("Obs \"1\"/x\r\nset-cookie: a"),
+            Some(npub),
+            "obs-1-x-set-cookie-a",
+        ),
+        (Some("Obs \"1\"/x\n"), None, "obs-1-x"),
+        (Some(&*long), None, &long[..32]),
+        (Some("\u{65e5}\u{672c}"), Some(npub), "80cvv07t"),
+        (None, Some(npub), "80cvv07t"),
+        (None, None, "unnamed"),
+    ] {
+        let source = Source {
+            name: name.map(str::to_owned),
+            npub: npub.map(str::to_owned),
+        };
+        let store = db.store_as(&reader).await;
+        let core = query_of(&db, store, KindPolicy::all(Level::Full), source).await;
+        let addr = start(private(&db, core).await, http::api(), Pages::default()).await;
+        for (path, says) in [
+            ("/v1/stats/replication?month=2026-11", "replication-2026-11"),
+            (
+                "/v1/stats/events?since=2026-10&until=2026-11&kinds=1,7",
+                "events-2026-10-2026-11-kinds-1-7",
+            ),
+            ("/v1/stats/delay", "delay"),
+            ("/v1/relays?q=a%22%0D%0Ax:%20y", "relays-q-a-x-y-#"),
+            (
+                &format!("/v1/relays?relay=wss://paid.example.com/{key}"),
+                "relays-relay-wss-paid-example-com-hidden-#",
+            ),
+        ] {
+            let doc = answer(addr, path).await.ok();
+            let as_of = match doc["cut"]["as_of"].as_str() {
+                Some(day) => day.to_owned(),
+                None => created_day(doc["as_of_ms"].as_u64().unwrap() / 1000),
+            };
+            let with = if path.contains('?') { '&' } else { '?' };
+            let file = answer(addr, &format!("{path}{with}format=csv")).await;
+            assert_eq!(file.status, 200, "{path}: {}", file.text());
+            let name = file.header("content-disposition").unwrap();
+            let start = format!("attachment; filename=\"bigbrotr-{slug}-{says}");
+            let rest = name.strip_prefix(start.trim_end_matches('#'));
+            let mut rest = rest.unwrap_or_else(|| panic!("{path}: {name}"));
+            if says.ends_with('#') {
+                let hash;
+                (hash, rest) = rest.split_at(8);
+                assert!(
+                    hash.bytes().all(|b| b"0123456789abcdef".contains(&b)),
+                    "{name}"
+                );
+            }
+            assert_eq!(rest, format!("-as-of-{as_of}.csv\""), "{path}: {name}");
+            assert_eq!(file.header("content-type"), Some("text/csv; charset=utf-8"));
+            assert_eq!(file.header("set-cookie"), None);
+        }
+    }
+}
+
+// Property (`http::csv_file_names_differ`): two filters of one question never have one name with no sign of it: a range
+// that is open at one end is no month, each parameter has its value, and a filter that is cut, or a text that these
+// characters cannot tell from another one, ends with a hash; the order of the parameters changes nothing. Two secret
+// paths of one host have one name, which says `hidden`: the hash is not of the path. Source of truth:
+// docs/spec/api.md#res-stats ("As a file, and against another period"), and the parameters of `/openapi.json`.
+#[tokio::test]
+async fn csv_file_names_differ() {
+    let db = crate::recorded::world().await;
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    let named = async |path: &str| {
+        let file = answer(addr, &format!("{path}&format=csv")).await;
+        assert_eq!(file.status, 200, "{path}: {}", file.text());
+        let name = file.header("content-disposition").unwrap();
+        let name = name.strip_prefix("attachment; filename=\"bigbrotr-unnamed-");
+        let (name, _) = name.unwrap().split_once("-as-of-").unwrap();
+        name.to_owned()
+    };
+    for (path, name) in [
+        ("/v1/stats/events?month=2026-11", "events-2026-11"),
+        ("/v1/stats/events?since=2026-11", "events-since-2026-11"),
+        ("/v1/stats/events?until=2026-11", "events-until-2026-11"),
+        (
+            "/v1/stats/events?until=2026-11&kinds=1&since=2026-10",
+            "events-2026-10-2026-11-kinds-1",
+        ),
+        (
+            "/v1/stats/selective-absence?relay_share=0.25",
+            "selective-absence-relay-share-0-25",
+        ),
+        (
+            "/v1/stats/selective-absence?relay_share=.1",
+            "selective-absence-relay-share-0-1",
+        ),
+        (
+            "/v1/stats/selective-absence?relay_share=1",
+            "selective-absence-relay-share-1",
+        ),
+        (
+            "/v1/stats/overlap?group_containment=1e-2",
+            "overlap-group-containment-0-01",
+        ),
+        ("/v1/relays?q=nostr", "relays-q-nostr"),
+    ] {
+        assert_eq!(named(path).await, name, "{path}");
+    }
+    for (path, alike, start) in [
+        ("/v1/relays?q=a.b", "/v1/relays?q=a-b", "relays-q-a-b-"),
+        (
+            "/v1/relays?q=%E6%97%A5",
+            "/v1/relays?q=%E6%9D%B1",
+            "relays-q-",
+        ),
+        (
+            "/v1/relays?q=a&sort=relay",
+            "/v1/relays?q=a-sort-relay",
+            "relays-q-a-sort-relay",
+        ),
+        (
+            "/v1/relays?relay=wss://a.b.example",
+            "/v1/relays?relay=wss://a-b.example",
+            "relays-relay-wss-a-b-example-",
+        ),
+    ] {
+        let [one, other] = [named(path).await, named(alike).await];
+        assert!(
+            one.starts_with(start) && other.starts_with(start),
+            "{one}, {other}"
+        );
+        assert_ne!(one, other);
+    }
+    let pair = "/v1/stats/overlap?relay_a=wss://r1.example&relay_b=wss://r2.example";
+    let start = "overlap-relay-a-wss-r1-example-relay-b-wss-r2-example-";
+    let pair = named(pair).await;
+    assert_eq!(pair.strip_prefix(start).map(str::len), Some(8), "{pair}");
+    assert_eq!(
+        named("/v1/relays?q=a.b&state=active").await,
+        named("/v1/relays?state=active&q=a.b").await
+    );
+    let secret = |digit: &str| format!("/v1/relays?relay=wss://paid.example/{}", digit.repeat(64));
+    let hidden = named(&secret("a")).await;
+    assert!(
+        hidden.starts_with("relays-relay-wss-paid-example-hidden-"),
+        "{hidden}"
+    );
+    assert_eq!(named(&secret("b")).await, hidden);
+    // the same URL in the field of a part of a host
+    let host = |digit: &str| secret(digit).replace("?relay=", "?q=");
+    let in_host = named(&host("a")).await;
+    assert!(
+        in_host.starts_with("relays-q-wss-paid-example-hidden-"),
+        "{in_host}"
+    );
+    assert_eq!(named(&host("b")).await, in_host);
+    let path = named("/v1/relays?relay=wss://paid.example/hidden").await;
+    assert_ne!(path, hidden);
+    // a new parameter that takes any text needs a pair above, and its place in `ANY_TEXT`
+    let document = crate::openapi::document();
+    let mut texts = BTreeSet::new();
+    for route in document["paths"].as_object().unwrap().values() {
+        let given = route["get"]["parameters"].as_array().into_iter().flatten();
+        let given: Vec<&Value> = given.collect();
+        if !given.iter().any(|p| p["name"] == "format") {
+            continue;
+        }
+        texts.extend(given.into_iter().filter_map(|p| {
+            let items = &p["schema"]["items"];
+            let schema = if items.is_object() {
+                items
+            } else {
+                &p["schema"]
+            };
+            let is_any = schema["type"] == "string"
+                && schema.get("enum").is_none()
+                && schema.get("pattern").is_none();
+            is_any.then(|| p["name"].as_str().unwrap().to_owned())
+        }));
+    }
+    // these have one form each: a country is two letters, an end of a range a day or a month; `cursor` is no filter
+    let closed = ["country", "cursor", "since", "until"];
+    texts.retain(|name| !closed.contains(&&**name));
+    let known = ["q", "relay", "relay_a", "relay_b", "software"];
+    assert_eq!(texts.iter().collect::<Vec<_>>(), known);
+    let kinds = |last: u16| {
+        let kinds: Vec<String> = (1000..1030).chain([last]).map(|k| k.to_string()).collect();
+        format!("/v1/stats/events?kinds={}", kinds.join(","))
+    };
+    let [one, other] = [named(&kinds(1)).await, named(&kinds(7)).await];
+    assert_ne!(one, other);
+    for name in [one, other] {
+        assert!(name.starts_with("events-kinds-1000-1001-"), "{name}");
+        assert!(name.len() <= "events-".len() + 64, "{name}");
+    }
 }
 
 // Property: a browser keeps an answer to a token and asks again with its tag, for a statistic also when a later day has

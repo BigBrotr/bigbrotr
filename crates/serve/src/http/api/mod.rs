@@ -16,10 +16,13 @@ use std::time::SystemTime;
 use bigbrotr_core::time::{self, Axis, End, Time};
 use bigbrotr_core::unix_ms;
 
-use super::{Document, Problem, Routes};
+use super::{Document, List, Problem, Routes};
 
 /// The answer of a handler; `?` turns an error of the query core into its problem.
 type Answer<T> = Result<Document<T>, Problem>;
+
+/// The answer of a handler whose page is a file too.
+type Listed<T> = Result<List<T>, Problem>;
 
 /// Every route of the API that this build serves.
 pub fn api() -> Routes {

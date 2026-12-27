@@ -35,6 +35,9 @@ relays = ["wss://relay.damus.io", "wss://nos.lol"]
 # enabled = true                     # the text index of the search: about 86 B an event with the kinds below, and memory
 # kinds = "text"                     # the kinds that people write to be read; "all", or a list: [1, "30000-30009"]
 
+# [alerts]
+# notify = "action"                  # the alerts that notify_url gets: those on which you must act; "all": every one
+
 [resources]
 # Required: the memory of the whole stack, engines included, with a unit ("GB" = 10^9 B, "GiB" = 2^30 B).
 # At least "3GB". Every memory limit comes from it: config check prints the part of each service, and why.
