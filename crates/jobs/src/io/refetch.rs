@@ -1,10 +1,10 @@
 //! `bigbrotr refetch` (docs/spec/cli.md#refetch, docs/spec/collect.md#refetch): the events of a kind that are stored
 //! below the level of the file are asked again of the relays that served them. The command prints its plan and queues
-//! one job a kind; `maintain` runs `step` at its ticks, which writes the ids and their relays into `wanted`, page by
+//! one job a kind; `maintain` runs `step` at its ticks, which writes the ids and their relays into `refetch`, page by
 //! page, as the pages before drain; collect asks them and writes the richer rows.
 //!
 //! The job row is all that a refetch keeps: a page and its position commit together, so a stop at any moment loses and
-//! repeats none, and a cancel, which ends the row and deletes its `wanted` rows in one transaction, waits for a page on
+//! repeats none, and a cancel, which ends the row and deletes its `refetch` rows in one transaction, waits for a page on
 //! its way and lets no later one through.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -18,7 +18,7 @@ use bigbrotr_store::config_log::policy;
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::ops::prune::KindList;
 use bigbrotr_store::pg::rows::job::State;
-use bigbrotr_store::pg::rows::wanted;
+use bigbrotr_store::pg::rows::refetch::{self, Row};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -33,10 +33,9 @@ const PREFIX: &str = "refetch:";
 const LOCK: &str = "refetch";
 /// The ids of a page: their hex is one query parameter, of at most 128 KiB.
 const PAGE: usize = 2_000;
-/// A job writes no page while it has more rows than this in `wanted` (start value).
+/// A job writes no page while it has more rows than this in `refetch` (start value). With `PAGE` it has at most 18,000.
 const ROOM: i64 = 16_000;
-/// The relays asked for an id, at most, those that served or announced it last (start value). With `PAGE` and `ROOM` a
-/// job has at most 32,000 rows.
+/// The relays that can be asked for an id, at most, those that served or announced it last (start value).
 const HOLDERS: usize = 8;
 /// The pages of one step, at most (start value): a kind whose events have no relay to ask fills no room, and the other
 /// light jobs of maintain start between two steps.
@@ -322,7 +321,7 @@ impl RefetchCmd {
         }
     }
 
-    /// Ends the refetches of the list, or all, and deletes their rows in `wanted`.
+    /// Ends the refetches of the list, or all, and deletes their rows in `refetch`.
     async fn cancel(&self, run: Run<'_>) -> Result<RefetchDoc, Error> {
         let mut session = Session::open(run.job).await?;
         let names: Option<Vec<String>> = self.kinds.as_ref().map(|list| {
@@ -346,7 +345,7 @@ impl RefetchCmd {
         let mut ended: Vec<(i64, KindPlan)> = Vec::new();
         for row in &rows {
             let (id, job, args): (i64, String, String) = (row.get(0), row.get(1), row.get(2));
-            wanted::delete_refetch(&tx, id).await?;
+            refetch::delete_job(&tx, id).await?;
             let target = read_job(&job, &args)?.0;
             let plan = KindPlan {
                 kind: target.kind.0,
@@ -548,7 +547,7 @@ struct Holders {
     relays: Vec<u32>,
 }
 
-/// One step of the oldest refetch: it starts it, writes at most `PAGES` pages while the job has room in `wanted`, and
+/// One step of the oldest refetch: it starts it, writes at most `PAGES` pages while the job has room in `refetch`, and
 /// ends it once every page is written and no row of it is left.
 pub async fn step(job: Job<'_>, now: SystemTime) -> Result<Step, crate::Error> {
     let mut session = Session::open(job).await?;
@@ -588,14 +587,13 @@ pub async fn step(job: Job<'_>, now: SystemTime) -> Result<Step, crate::Error> {
         let Some(part) = progress.parts.first().cloned() else {
             break;
         };
-        if wanted::count_refetch(&session.pg, id).await? > ROOM {
+        if refetch::count_job(&session.pg, id).await? > ROOM {
             return Ok(Step::Runs(kind));
         }
         let page = page(job, &target, since, &part, progress.after.as_ref()).await?;
-        let keys = holders(job, &page, &relays).await?;
-        let asked = keys.chunk_by(|a, b| a.id == b.id).count();
-        progress.asked += count(asked);
-        progress.no_holder += count(page.len() - asked);
+        let rows = holders(job, &page, &relays).await?;
+        progress.asked += count(rows.len());
+        progress.no_holder += count(page.len() - rows.len());
         progress.after = match page.last() {
             Some(e) if page.len() == PAGE => {
                 Some((hex::encode(e.pubkey), e.created_at, hex::encode(e.id)))
@@ -605,12 +603,12 @@ pub async fn step(job: Job<'_>, now: SystemTime) -> Result<Step, crate::Error> {
                 None
             }
         };
-        if !write(&mut session, id, &progress, State::Running, now, &keys).await? {
+        if !write(&mut session, id, &progress, State::Running, now, &rows).await? {
             // Cancelled since the row was read.
             return Ok(Step::Runs(kind));
         }
     }
-    if !progress.parts.is_empty() || wanted::count_refetch(&session.pg, id).await? > 0 {
+    if !progress.parts.is_empty() || refetch::count_job(&session.pg, id).await? > 0 {
         return Ok(Step::Runs(kind));
     }
     let end = end(job, &target, since, &progress).await?;
@@ -630,14 +628,14 @@ fn count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// Writes `progress` and the rows `keys` of the job `id`, whole or not at all; `false`: the job has ended, by a cancel.
+/// Writes `progress` and the rows `rows` of the job `id`, whole or not at all; `false`: the job has ended, by a cancel.
 async fn write(
     session: &mut Session,
     id: i64,
     progress: &Progress,
     state: State,
     now: SystemTime,
-    keys: &[wanted::Key],
+    rows: &[Row],
 ) -> Result<bool, crate::Error> {
     let at = "write a page of a refetch";
     let checkpoint = serde_json::to_string(progress).map_err(crate::Error::Json)?;
@@ -654,8 +652,8 @@ async fn write(
     if open == 0 {
         return Ok(false);
     }
-    if !keys.is_empty() {
-        wanted::insert_refetch(&tx, id, now, keys).await?;
+    if !rows.is_empty() {
+        refetch::insert(&tx, id, rows).await?;
     }
     tx.commit().await.map_err(pg_failed(at))?;
     Ok(true)
@@ -683,12 +681,13 @@ async fn page(
     run::read(job, sql::load(FILE)?, &params, FILE).await
 }
 
-/// The rows of `page`: each event with at most `HOLDERS` relays of `relays` that hold it, in key order.
+/// The rows of `page`: each event that a relay of `relays` holds, with at most `HOLDERS` of them, the last that gave it
+/// first.
 async fn holders(
     job: Job<'_>,
     page: &[Event],
     relays: &HashSet<u32>,
-) -> Result<Vec<wanted::Key>, crate::Error> {
+) -> Result<Vec<Row>, crate::Error> {
     const FILE: &str = "refetch_holders";
     if page.is_empty() {
         return Ok(Vec::new());
@@ -698,15 +697,19 @@ async fn holders(
     let params = [("ids", ids.into()), ("at", at.into())];
     let rows: Vec<Holders> = run::read(job, sql::load(FILE)?, &params, FILE).await?;
     let mut held: HashMap<_, _> = rows.into_iter().map(|h| (h.id, h.relays)).collect();
-    let mut keys = Vec::new();
+    let mut out = Vec::with_capacity(page.len());
     for e in page {
         let of = held.remove(&e.id).unwrap_or_default();
         let of = of.into_iter().filter(|r| relays.contains(r)).take(HOLDERS);
-        let relay = of.filter_map(|r| i32::try_from(r).ok());
-        keys.extend(relay.map(|relay| wanted::Key { id: e.id, relay }));
+        let of: Vec<i32> = of.filter_map(|r| i32::try_from(r).ok()).collect();
+        if !of.is_empty() {
+            out.push(Row {
+                id: e.id,
+                relays: of,
+            });
+        }
     }
-    keys.sort_unstable();
-    Ok(keys)
+    Ok(out)
 }
 
 /// What the refetch left, once collect has asked every row of it.

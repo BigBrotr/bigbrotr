@@ -633,21 +633,6 @@ impl Run {
     }
 }
 
-/// The `wanted` keys `(id, relay)` of `db`, the id as upper hex.
-pub(crate) async fn wanted_keys(db: &TempDb) -> BTreeSet<(String, u32)> {
-    db.postgres()
-        .query("SELECT id, relay FROM wanted", &[])
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|r| {
-            let id: Vec<u8> = r.get(0);
-            let relay: i32 = r.get(1);
-            (hex::encode_upper(id), u32::try_from(relay).unwrap())
-        })
-        .collect()
-}
-
 /// The copies of `cold_flush_and_session_order`: each of a new event of its month, received 1 ms after the one
 /// before.
 pub(crate) struct Feed {

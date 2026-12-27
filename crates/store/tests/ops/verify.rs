@@ -1911,9 +1911,9 @@ async fn requests(
 
 // Property (#2774): the copy of a PostgreSQL table, its proof and its restore hold a part of its text in memory, not the
 // whole table: maintain, which makes the first two, has 64 MiB, and PostgreSQL takes a message of rows whole into the
-// memory of its session. Of `wanted` with 150,000 rows, about 16 MB of text, each file at the target holds at most 4 MiB
+// memory of its session. Of `refetch` with 150,000 rows, about 13 MB of text, each file at the target holds at most 4 MiB
 // and one row, and so does the largest message that the proof and the restore send. Both load every row, and a changed
-// byte of the last file fails `wanted` alone, by its BLAKE3. Source of truth: the rows written here, the bytes at the
+// byte of the last file fails `refetch` alone, by its BLAKE3. Source of truth: the rows written here, the bytes at the
 // target, and the messages to PostgreSQL, whose form is that of its protocol, version 3.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_large_table_is_copied_in_parts() {
@@ -1922,21 +1922,21 @@ async fn a_large_table_is_copied_in_parts() {
     let target = target(&db).await;
     seed(&db).await;
     let rows = 150_000_i32;
-    let sql = "INSERT INTO wanted (id, relay, at) SELECT sha256(g::text::bytea), (SELECT min(id) FROM relay), now() \
+    let sql = "INSERT INTO refetch (job, id, relays) SELECT 1, sha256(g::text::bytea), ARRAY[1, 2, 3, 4, 5, 6, 7, 8] \
                FROM generate_series(1, $1) g";
     db.postgres().execute(sql, &[&rows]).await.unwrap();
 
     let backup = run(db.store(), &target, plan(start())).await.unwrap();
     let folder = format!("backups/{}/postgres", backup.id);
     let there = target.files(&folder).await.unwrap();
-    let mut wanted: Vec<_> = there
+    let mut files: Vec<_> = there
         .iter()
-        .filter(|(path, _)| path.contains("/wanted.copy.zst"))
+        .filter(|(path, _)| path.contains("/refetch.copy.zst"))
         .collect();
-    wanted.sort_by_key(|(path, _)| path.len());
-    assert!(wanted.len() > 3, "{wanted:?}");
+    files.sort_by_key(|(path, _)| path.len());
+    assert!(files.len() > 3, "{files:?}");
     let (mut text, mut row) = (Vec::new(), 0);
-    for (path, _) in &wanted {
+    for (path, _) in &files {
         let part = target.get(path).await.unwrap().unwrap();
         let part = zstd::decode_all(part.as_slice()).unwrap();
         row = row.max(
@@ -1965,7 +1965,7 @@ async fn a_large_table_is_copied_in_parts() {
         sent > 1 << 20 && sent <= most,
         "{sent} bytes in a message of the proof"
     );
-    let proof = doc.postgres.iter().find(|p| p.table == "wanted").unwrap();
+    let proof = doc.postgres.iter().find(|p| p.table == "refetch").unwrap();
     let rows = u64::try_from(rows).unwrap();
     assert_eq!((proof.rows, proof.loaded), (rows, Some(rows)), "{doc:?}");
     assert!(doc.ok, "{doc:?}");
@@ -1980,11 +1980,11 @@ async fn a_large_table_is_copied_in_parts() {
         sent > 1 << 20 && sent <= most,
         "{sent} bytes in a message of the restore"
     );
-    let sql = "SELECT count(*) FROM wanted";
+    let sql = "SELECT count(*) FROM refetch";
     let there: i64 = other.postgres().query_one(sql, &[]).await.unwrap().get(0);
     assert_eq!(u64::try_from(there).unwrap(), rows);
 
-    let (last, _) = wanted.last().unwrap();
+    let (last, _) = files.last().unwrap();
     damage(&target, last, |b| b.push(0)).await;
     let doc = done(&db, &collect, &target, Some(&backup.id), Scope::Next).await;
     let bad: Vec<_> = doc.postgres.iter().filter(|p| !p.ok).collect();
@@ -1993,7 +1993,7 @@ async fn a_large_table_is_copied_in_parts() {
     };
     let detail = bad.detail.as_deref().unwrap();
     assert!(
-        bad.table == "wanted" && detail.starts_with("blake3: "),
+        bad.table == "refetch" && detail.starts_with("blake3: "),
         "{bad:?}"
     );
     clean(&target).await;

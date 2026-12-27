@@ -83,7 +83,9 @@ async fn pg(rig: &Rig, sql: &str) -> Vec<String> {
 }
 
 const JOBS: &str = "SELECT name || ' ' || state || ' ' || args::text FROM job ORDER BY id";
-const WANTED: &str = "SELECT encode(id, 'hex') || ' ' || relay FROM wanted ORDER BY 1";
+/// The rows of the jobs, each its id and its relays in the order to ask them.
+const ROWS: &str =
+    "SELECT encode(id, 'hex') || ' ' || array_to_string(relays, ',') FROM refetch ORDER BY 1";
 
 fn event(n: u64, kind: u16, at: u64) -> Ev {
     Ev::new(kind, &hex32(1, n % 3), at, &hex32(2, n), D).level("lean")
@@ -177,7 +179,7 @@ async fn dry_run_writes_nothing() {
         doc.kinds,
         [plan(30_023, since), plan(30_078, app), plan(7, (0, 0))]
     );
-    for rows in ["SELECT name FROM job", WANTED] {
+    for rows in ["SELECT name FROM job", ROWS] {
         assert_eq!(pg(&rig, rows).await, Vec::<String>::new());
     }
 
@@ -231,7 +233,7 @@ async fn a_limited_content_is_not_asked() {
     run_with(&rig, "--kinds 30078", &limited).await.unwrap();
     step(&rig).await;
     let ids = [0, 1, 3].map(|n| format!("{} 1", hex32(2, n)));
-    assert_eq!(pg(&rig, WANTED).await, ids);
+    assert_eq!(pg(&rig, ROWS).await, ids);
 }
 
 // Property: a command that cannot do what it says starts nothing, says why with the exit code 2, and writes no row: a
@@ -289,11 +291,11 @@ async fn refusals_start_nothing() {
     assert_eq!(pg(&rig, JOBS).await, one);
 }
 
-// Property: the job of a kind writes one row for each event and each active relay that holds it, at most eight an
-// event, those that saw it last; it reads the kind page by page over all its months, each event once, and writes no
-// page while its rows are above the room; a second maintain that starts in the middle goes on from the last page. It
+// Property: the job of a kind writes one row for each event, with the active relays that hold it, at most eight, the
+// one that saw it last first; it reads the kind page by page over all its months, each event once, and writes no
+// page while its rows are above the room, 16,000; a second maintain that starts in the middle goes on from the last page. It
 // ends when no row is left, and the next kind starts after it, in the order typed. Its `job` row then says what is left
-// below the level. The kind has 5,000 events of two months with one author and one time each, so the pages cut among
+// below the level. The kind has 34,000 events of two months with one author and one time each, so the pages cut among
 // equal keys; ten relays hold each. Source of truth: the events and sightings of this test, by its SQL.
 #[tokio::test]
 async fn pages_go_out_in_the_room_of_the_job() {
@@ -305,7 +307,7 @@ async fn pages_go_out_in_the_room_of_the_job() {
     let at = format!("if(number % 2 = 0, {T}, {old})");
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
-         SELECT 30023, unhex('{}'), {at}, unhex(leftPad(hex(number), 64, '0')), 1, 'lean', {D} FROM numbers(5000)",
+         SELECT 30023, unhex('{}'), {at}, unhex(leftPad(hex(number), 64, '0')), 1, 'lean', {D} FROM numbers(34000)",
         hex32(1, 0)
     ))
     .await;
@@ -313,7 +315,7 @@ async fn pages_go_out_in_the_room_of_the_job() {
     rig.ch(&format!(
         "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
          SELECT {at}, unhex(leftPad(hex(number), 64, '0')), r, 'req', 0, toDateTime64({T} + 100 - r, 3, 'UTC'), {D}, 30023 \
-         FROM numbers(5000) ARRAY JOIN [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2] AS r"
+         FROM numbers(34000) ARRAY JOIN [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 2] AS r"
     ))
     .await;
     let doc = run(&rig, "--kinds 30023,1").await.unwrap();
@@ -340,9 +342,9 @@ async fn pages_go_out_in_the_room_of_the_job() {
             }
             Step::Idle => panic!("the job is gone"),
         }
-        let rows = pg(&rig, "SELECT encode(id, 'hex') || ' ' || string_agg(relay::text, ',' ORDER BY relay) FROM wanted GROUP BY id").await;
-        // The month whole, 20,000 rows: 16,000 are the room, and the page that goes over it goes whole.
-        assert_eq!(rows.len(), 2_500);
+        let rows = pg(&rig, ROWS).await;
+        // The month whole: 16,000 rows are the room, and the page that goes over it goes whole.
+        assert_eq!(rows.len(), 17_000);
         // collect brought every body.
         for row in rows {
             let (id, relays) = row.split_once(' ').unwrap();
@@ -351,14 +353,14 @@ async fn pages_go_out_in_the_room_of_the_job() {
                 "{id} twice"
             );
         }
-        rig.pg("DELETE FROM wanted").await;
+        rig.pg("DELETE FROM refetch").await;
         if steps == 1 {
             // Those of the first month, richer.
-            let ids: Vec<String> = asked.keys().map(|id| format!("unhex('{id}')")).collect();
+            let (id, _) = asked.first_key_value().unwrap();
             rig.ch(&format!(
                 "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
-                 SELECT kind, pubkey, created_at, id, content_len, 'full', ins FROM events WHERE id IN ({})",
-                ids.join(", ")
+                 SELECT kind, pubkey, created_at, id, content_len, 'full', ins FROM events \
+                 WHERE kind = 30023 AND created_at IN (SELECT created_at FROM events WHERE id = unhex('{id}'))"
             ))
             .await;
         }
@@ -368,22 +370,22 @@ async fn pages_go_out_in_the_room_of_the_job() {
         asked.values().collect::<BTreeSet<_>>(),
         BTreeSet::from([&last_eight.to_owned()])
     );
-    let ids: BTreeSet<String> = (0..5_000).map(|n| format!("{n:064x}")).collect();
+    let ids: BTreeSet<String> = (0..34_000).map(|n| format!("{n:064x}")).collect();
     assert_eq!(asked.into_keys().collect::<BTreeSet<_>>(), ids);
     let (kind, events, no_holder, end) = end;
-    assert_eq!((kind, events, no_holder), (30_023, 5_000, 0));
-    assert_eq!((end.raised, end.not_served), (2_500, 2_500));
-    assert_eq!(end.left, BTreeMap::from([("lean".to_owned(), 2_500)]));
+    assert_eq!((kind, events, no_holder), (30_023, 34_000, 0));
+    assert_eq!((end.raised, end.not_served), (17_000, 17_000));
+    assert_eq!(end.left, BTreeMap::from([("lean".to_owned(), 17_000)]));
 
     let sign = "SELECT name || ' ' || state || ' ' || coalesce((checkpoint->'end'->'left')::text, '') FROM job ORDER BY id";
     assert_eq!(
         pg(&rig, sign).await,
-        [r#"refetch:30023 done {"lean": 2500}"#, "refetch:1 queued "]
+        [r#"refetch:30023 done {"lean": 17000}"#, "refetch:1 queued "]
     );
     assert_eq!(step(&rig).await, Step::Runs(Kind(1)));
-    assert_eq!(pg(&rig, WANTED).await, [format!("{} 1", hex32(2, 0))]);
-    // It served nothing: the row of the kind goes at the third failure of its id.
-    rig.pg("DELETE FROM wanted").await;
+    assert_eq!(pg(&rig, ROWS).await, [format!("{} 1", hex32(2, 0))]);
+    // It served nothing: collect deletes the row once it asked for its id three times.
+    rig.pg("DELETE FROM refetch").await;
     assert!(matches!(step(&rig).await, Step::Ended { kind: 1, .. }));
     assert_eq!(step(&rig).await, Step::Idle);
 }
@@ -410,14 +412,14 @@ async fn a_lowered_event_is_not_left() {
 }
 
 // Property: a cancel ends the jobs of the kinds of its list, or all, the waiting ones too, and deletes their rows and
-// no other: the row of a NIP-77 id stays, as does a refetch that is not in the list. With none open it says so. Race: a
-// cancel beside the step that writes a page leaves no row, whichever is first. Source of truth: `job` and `wanted`.
+// no other: the row of another job stays, as does a refetch that is not in the list. With none open it says so. Race: a
+// cancel beside the step that writes a page leaves no row, whichever is first. Source of truth: `job` and `refetch`.
 #[tokio::test]
 async fn cancel_leaves_no_row() {
     let rig = raised().await;
     record(&rig).await;
     rig.pg(&format!(
-        "INSERT INTO wanted (id, relay, at) VALUES (decode('{}', 'hex'), 1, now())",
+        "INSERT INTO refetch (job, id, relays) VALUES (0, decode('{}', 'hex'), ARRAY[1])",
         hex32(9, 9)
     ))
     .await;
@@ -425,14 +427,14 @@ async fn cancel_leaves_no_row() {
     let states = "SELECT name || ' ' || state FROM job ORDER BY id";
     run(&rig, "--kinds 30023,30078").await.unwrap();
     assert_eq!(step(&rig).await, Step::Runs(Kind(30_023)));
-    assert!(pg(&rig, WANTED).await.len() > 1);
+    assert!(pg(&rig, ROWS).await.len() > 1);
     let doc = run(&rig, "--cancel --kinds 30023").await.unwrap();
     assert_eq!(doc.action, Action::Cancelled);
     assert_eq!(
         doc.kinds.iter().map(|k| k.kind).collect::<Vec<_>>(),
         [30_023]
     );
-    assert_eq!(pg(&rig, WANTED).await, other);
+    assert_eq!(pg(&rig, ROWS).await, other);
     assert_eq!(
         pg(&rig, states).await,
         ["refetch:30023 failed", "refetch:30078 queued"]
@@ -451,7 +453,7 @@ async fn cancel_leaves_no_row() {
         let (_, doc) = tokio::join!(step(&rig), run(&rig, "--cancel"));
         assert_eq!(doc.unwrap().kinds.len(), 1);
         assert_eq!(step(&rig).await, Step::Idle);
-        assert_eq!(pg(&rig, WANTED).await, other);
+        assert_eq!(pg(&rig, ROWS).await, other);
     }
 }
 
@@ -482,5 +484,5 @@ async fn events_with_no_holder_are_read_in_steps() {
     };
     assert_eq!((events, no_holder), (101_000, 101_000));
     assert_eq!((end.raised, end.not_served), (0, 0));
-    assert_eq!(pg(&rig, WANTED).await, Vec::<String>::new());
+    assert_eq!(pg(&rig, ROWS).await, Vec::<String>::new());
 }

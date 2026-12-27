@@ -121,15 +121,13 @@ impl Rows {
 }
 
 /// The lane of the stream that the session of `item` belongs to (docs/spec/flow.md#lanes). A copy has it in the pool of
-/// its permit. What no session of the live part sends is of history. So is a delete of `wanted` rows, which goes
-/// behind the `neg` sighting that takes the place of such a row, and so are the `checks` rows of collect, which can
+/// its permit. What no session of the live part sends is of history, and so are the `checks` rows of collect, which can
 /// wait.
 fn lane_of(item: &Item) -> Lane {
     match item {
         Item::Copy(.., permit) | Item::Raised(.., permit) => Lane::of_pool(permit.kind()),
         Item::Session(_, stream, _) => stream.lane(),
         Item::Announced { .. }
-        | Item::Arrived(..)
         | Item::Check(_)
         | Item::Sample(_)
         | Item::Transition(_)

@@ -2,7 +2,7 @@
 //! or writes these tables (docs/spec/code.md#lanes, docs/spec/data.md#postgresql).
 //!
 //! Each function takes any `GenericClient`: a plain connection, or the transaction of the caller (the epoch
-//! transaction of docs/spec/data.md#postgresql deletes `wanted` rows with the cursors and the batch row). A write that
+//! transaction of docs/spec/data.md#postgresql writes the cursors with the batch row). A write that
 //! changes more than one row is one statement, so it is whole or absent on a plain connection too. Times are
 //! arguments, never the clock of the database, so a test injects them. No business rule lives here: the census decides
 //! relay state, maintain decides compaction; a function writes what its caller decided.
@@ -28,6 +28,7 @@ pub mod open_epoch;
 pub mod own_events;
 pub mod part_snapshot;
 pub mod rank_run;
+pub mod refetch;
 pub mod registry;
 pub mod relay_state;
 pub mod relay_status;
@@ -36,7 +37,6 @@ pub mod role_status;
 pub mod seen;
 pub mod statement_wait;
 pub mod status_hour;
-pub mod wanted;
 
 use std::error::Error as StdError;
 

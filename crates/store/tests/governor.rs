@@ -10,13 +10,12 @@ use bigbrotr_store::Store;
 use bigbrotr_store::chain::Inputs;
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards};
 use bigbrotr_store::governor::{
-    self as gov, Bulk, ChainTimes, Disk, Governor, Limits, Live, Neg, Signals, State, WANTED_MAX,
-    step,
+    self as gov, Bulk, ChainTimes, Disk, Governor, InMemory, Limits, Live, Signals, State, step,
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::pg::rows::wanted;
+use bigbrotr_store::pg::rows::refetch;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::transfer::{MonthCount, Received};
 use bigbrotr_store::writer::Lane;
@@ -49,32 +48,21 @@ fn sig(parts: u64, merge_pool: f64, chain_ratio: f64) -> Signals {
         delayed_inserts: 0,
         rejected_inserts: 0,
         disk_free: 1_000 * GB,
-        wanted: 0,
     }
 }
 
-/// A state after a read of `wanted` under its bound.
+/// A state of the rule.
 fn state(credit: u64, bulk: Bulk) -> State {
     State {
         credit,
         bulk,
-        neg: Neg::MayStart,
         ..State::START
-    }
-}
-
-/// `now` with new NIP-77 sessions held.
-fn held(now: State) -> State {
-    State {
-        neg: Neg::Hold,
-        ..now
     }
 }
 
 // Property: each branch of the rule gives the state the spec names for it: calm adds 5% of the cap (up to the cap)
 // and lets bulk start, the dead band changes nothing, each hot signal alone halves, P > 600 stops history and bulk,
-// a halving below 1% of the cap is 0 and pauses bulk. The first read after the start lets NIP-77 sessions start when
-// `wanted` is under its bound. Source of truth: the sketch and the credit law of docs/spec/flow.md#governor; thresholds
+// a halving below 1% of the cap is 0 and pauses bulk. Source of truth: the sketch and the credit law of docs/spec/flow.md#governor; thresholds
 // 150/300/600 parts, 0.7/0.9 merges, 0.25/0.5 chain, delayed > 0.
 #[test]
 fn decide() {
@@ -175,138 +163,8 @@ fn decide() {
         ),
     ];
     for (name, s, now, want) in cases {
-        assert_eq!(
-            gov::decide(&s, &now, MAX, WANTED_MAX, &GUARDS),
-            want,
-            "{name}"
-        );
+        assert_eq!(gov::decide(&s, &now, MAX, &GUARDS), want, "{name}");
     }
-}
-
-// Property: `wanted` above its bound holds new NIP-77 sessions and never lowers the credit: with every other signal
-// calm the credit rises by 5% of the cap, also from 0, so the body fetch that lowers `wanted` gets credit; the other
-// signals act as without it; at or under the bound sessions may start again. A lower bound acts the same at its own
-// value. Each change of the hold names its reason; a tick that changes nothing has none.
-// Source of truth: docs/spec/flow.md#governor (the rule, `neg`) and row 11 of the limits table of docs/spec/flow.md
-// (5,000,000 rows); the staging state of #1783 (credit 0 for 3 h at 5,274,600 rows: before this rule a calm tick there
-// gave credit 0, after it 50 MB).
-#[test]
-fn wanted_holds_nip77_not_the_credit() {
-    let calm = sig(100, 0.5, 0.1);
-    let at = |c| state(c, Bulk::MayStart);
-    let with = |parts: u64, wanted: u64| Signals {
-        parts,
-        wanted,
-        ..calm
-    };
-    let no_other = State {
-        live: Live::NoOtherClosed,
-        disk: Disk::History,
-        ..state(0, Bulk::Days)
-    };
-    // (name, signals, state before, bound, state after)
-    let cases: Vec<(&str, Signals, State, u64, State)> = vec![
-        (
-            "above the bound, calm",
-            with(100, 5_000_001),
-            at(400 * MB),
-            WANTED_MAX,
-            held(at(450 * MB)),
-        ),
-        (
-            "at the bound",
-            with(100, 5_000_000),
-            at(400 * MB),
-            WANTED_MAX,
-            at(450 * MB),
-        ),
-        (
-            "the staging state of #1783: credit 0",
-            with(100, 5_274_600),
-            held(state(0, Bulk::Pause)),
-            WANTED_MAX,
-            held(at(50 * MB)),
-        ),
-        (
-            "the start, above the bound",
-            with(100, 5_274_600),
-            State::START,
-            WANTED_MAX,
-            held(at(50 * MB)),
-        ),
-        (
-            "above the bound at the cap",
-            with(100, u64::MAX),
-            held(at(MAX)),
-            WANTED_MAX,
-            held(at(MAX)),
-        ),
-        (
-            "held, then under the bound",
-            with(100, 4_999_999),
-            held(at(400 * MB)),
-            WANTED_MAX,
-            at(450 * MB),
-        ),
-        (
-            "above the bound in the dead band",
-            with(200, 6_000_000),
-            at(400 * MB),
-            WANTED_MAX,
-            held(at(400 * MB)),
-        ),
-        (
-            "above the bound and hot by parts",
-            with(301, 6_000_000),
-            at(400 * MB),
-            WANTED_MAX,
-            held(at(200 * MB)),
-        ),
-        (
-            "above the bound and P > 600",
-            with(601, 6_000_000),
-            at(400 * MB),
-            WANTED_MAX,
-            held(state(0, Bulk::Pause)),
-        ),
-        (
-            "above the bound past the history guard",
-            Signals {
-                disk_free: 299 * GB,
-                ..with(100, 6_000_000)
-            },
-            at(400 * MB),
-            WANTED_MAX,
-            held(no_other),
-        ),
-        (
-            "a lower bound, above it",
-            with(100, 11),
-            at(400 * MB),
-            10,
-            held(at(450 * MB)),
-        ),
-        (
-            "a lower bound, at it",
-            with(100, 10),
-            held(at(400 * MB)),
-            10,
-            at(450 * MB),
-        ),
-    ];
-    for (name, s, now, bound, want) in cases {
-        assert_eq!(gov::decide(&s, &now, MAX, bound, &GUARDS), want, "{name}");
-    }
-
-    let reason = |s: Signals, now: State| step(&s, &now, MAX, WANTED_MAX, &GUARDS, false).reason;
-    let up = reason(with(100, 5_000_001), at(400 * MB)).unwrap();
-    assert!(
-        up.contains("+5%") && up.contains("wanted 5000001 > 5000000: no new NIP-77 session"),
-        "{up}"
-    );
-    assert_eq!(reason(with(100, 5_000_001), held(at(MAX))), None);
-    let back = reason(with(200, 4_000_000), held(at(400 * MB))).unwrap();
-    assert_eq!(back, "wanted 4000000 <= 5000000: NIP-77 sessions may start");
 }
 
 /// tick, P, M, L, credit after, bulk after, a word of the reason when the state changed.
@@ -389,7 +247,7 @@ fn decide_worked_example() {
     // Before tick 0 the credit is at the cap and the import has not started.
     let mut now = state(MAX, Bulk::Pause);
     for (tick, p, m, l, credit, bulk, reason) in table {
-        let s = step(&sig(p, m, l), &now, MAX, WANTED_MAX, &GUARDS, false);
+        let s = step(&sig(p, m, l), &now, MAX, &GUARDS, false);
         assert_eq!(s.state, state(credit, bulk), "tick {tick}");
         match (reason, &s.reason) {
             (None, None) => {}
@@ -436,7 +294,7 @@ fn no_other_closes_first() {
     ];
     for (gb, now, want) in cases {
         assert_eq!(
-            gov::decide(&free(gb), &now, MAX, WANTED_MAX, &GUARDS),
+            gov::decide(&free(gb), &now, MAX, &GUARDS),
             want,
             "{gb} GB free after {now:?}"
         );
@@ -446,12 +304,10 @@ fn no_other_closes_first() {
         parts: 1_000,
         ..free(239)
     };
-    assert_eq!(gov::decide(&flood, &full, MAX, WANTED_MAX, &GUARDS), closed);
-    let reason = step(&free(299), &full, MAX, WANTED_MAX, &GUARDS, false)
-        .reason
-        .unwrap();
+    assert_eq!(gov::decide(&flood, &full, MAX, &GUARDS), closed);
+    let reason = step(&free(299), &full, MAX, &GUARDS, false).reason.unwrap();
     assert!(reason.contains("history guard"), "{reason}");
-    let reason = step(&free(239), &no_other, MAX, WANTED_MAX, &GUARDS, false)
+    let reason = step(&free(239), &no_other, MAX, &GUARDS, false)
         .reason
         .unwrap();
     assert!(reason.contains("collection guard"), "{reason}");
@@ -627,7 +483,7 @@ async fn signals_from_engine() {
         "bb_store_merge_pool_ratio",
         "bb_store_inserts_delayed_total",
         "bb_store_inserts_rejected_total",
-        "bb_store_wanted_rows",
+        "bb_store_wanted_ids",
         "bb_store_days_marked",
         "bb_store_disk_free_ratio",
         "bb_store_disk_free_min_bytes",
@@ -764,7 +620,7 @@ async fn pass(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, mut held: watch::
 }
 
 // Property: a governor whose first tick cannot read ClickHouse keeps the credit at 0 and writes no row, so no reader
-// takes an unread disk or `wanted` count of 0 as a fact.
+// takes an unread disk as a fact.
 // Source of truth: docs/spec/flow.md#governor (no signal is no proof of calm; an absent row is no go-ahead); the
 // ClickHouse database is dropped for real before the first tick.
 #[tokio::test]
@@ -783,264 +639,50 @@ async fn first_tick_unreadable_writes_no_row() {
     assert_eq!(row::read(db.postgres()).await.unwrap(), None);
 }
 
-// Property: the governor counts the `wanted` rows at each tick and, above the bound it was given, holds new NIP-77
-// sessions in the state that collect reads, while its credit still rises from 0: before the rule of #1877 a count above
-// the bound halved the credit at every tick, so it stayed 0 for good. At the bound sessions may start, above it they
-// hold again, each change with its reason in the row; a tick that cannot read the engines holds them. The row carries
-// the bound of the tick, and the tick of a job, which knows no PostgreSQL share, keeps that of the last collect.
-// Source of truth: the `wanted` rows the test writes and deletes by SQL, the `governor` row by SQL, the bound the test
-// sets (`with_wanted_max`, as collect sets the one of its share), docs/spec/flow.md#governor.
+// Property: `wanted` of the row and `bb_store_wanted_ids` are the ids in the memory of collect with the rows of
+// `refetch`, and `stages.store.wanted_max` what that memory holds with the same rows. A full memory is no signal: the
+// credit goes up on a calm engine as before. A job that ticks while collect is stopped counts the rows of `refetch`
+// alone and keeps the last most. Source of truth: the rows and the numbers of this test, and docs/spec/flow.md#governor.
 #[tokio::test]
-async fn wanted_above_the_bound_holds_nip77() {
+async fn wanted_counts_both_places() {
     let db = TempDb::new().await;
-    let url = bigbrotr_core::url::canonical("wss://wanted.example.com").unwrap();
-    let relay = i32::try_from(db.store().relay_id(&url, "operator").await.unwrap().0).unwrap();
-    let id = |n: u8| [n; 32];
-    let ids: Vec<[u8; 32]> = (0..11).map(id).collect();
-    wanted::insert(db.postgres(), relay, UNIX_EPOCH, &ids)
-        .await
-        .unwrap();
+    let pg = db.postgres();
+    let rows: Vec<_> = [1, 2, 3]
+        .map(|n| refetch::Row {
+            id: [n; 32],
+            relays: vec![1, 2],
+        })
+        .into();
+    refetch::insert(pg, 7, &rows).await.unwrap();
+    let read = async || {
+        let r = row::read(pg).await.unwrap().unwrap();
+        (r.wanted, r.stages["store"]["wanted_max"].as_u64())
+    };
+    let memory = Arc::new(std::sync::Mutex::new(InMemory::default()));
     let pool = Pool::new(MB, MAX, MB);
-    let (g, _w) = new_governor(&pool, metrics::StoreMetrics::default());
-    let mut g = g.with_wanted_max(10);
-    let t = raise_credit(&mut g, &pool, &db, 7_000).await;
-    let held = tick(&mut g, &db, t).await;
-    assert_eq!(held.neg, Neg::Hold);
-    // From at least 5% of the cap, a hot tick of the shared engine halves it to 2.5% at the lowest: never to 0.
-    assert!(held.credit > 0 && pool.credit().get() == held.credit);
-    let bound = |r: &row::Governor| r.stages["store"]["wanted_max"].as_u64();
-    let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!((r.wanted, bound(&r)), (11, Some(10)));
-    // No process holds the collect lock: the go-ahead of a job is a tick of its own.
-    gov::go_ahead(db.store(), DiskFreeMin::Bytes(0)).await;
-    let job = row::read(db.postgres()).await.unwrap().unwrap();
-    assert!(job.at > r.at);
-    assert_eq!((job.wanted, bound(&job)), (11, Some(10)));
+    let mut registry = Registry::default();
+    let (g, _w) = new_governor(&pool, metrics::register(&mut registry));
+    let says = Arc::clone(&memory);
+    let mut g = g.with_wanted(move || *says.lock().unwrap());
+    let t = raise_credit(&mut g, &pool, &db, 1_000).await;
+    assert_eq!(read().await, (3, Some(3)));
 
-    let last = [wanted::Key { id: id(10), relay }];
-    assert_eq!(wanted::delete_in(db.postgres(), &last).await.unwrap(), 1);
-    assert_eq!(tick(&mut g, &db, t + 10).await.neg, Neg::MayStart);
-    let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert!(
-        r.reason
-            .contains("wanted 10 <= 10: NIP-77 sessions may start"),
-        "{}",
-        r.reason
-    );
-    wanted::insert(db.postgres(), relay, UNIX_EPOCH, &[id(10)])
-        .await
-        .unwrap();
-    assert_eq!(tick(&mut g, &db, t + 20).await.neg, Neg::Hold);
-    let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert!(
-        r.reason.contains("wanted 11 > 10: no new NIP-77 session"),
-        "{}",
-        r.reason
-    );
-
-    assert_eq!(wanted::delete_in(db.postgres(), &last).await.unwrap(), 1);
-    assert_eq!(tick(&mut g, &db, t + 30).await.neg, Neg::MayStart);
-    db.clickhouse()
-        .query(&format!("DROP DATABASE {} SYNC", db.name()))
-        .execute()
-        .await
-        .unwrap();
-    let unread = tick(&mut g, &db, t + 40).await;
-    assert_eq!(unread.neg, Neg::Hold);
-    let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert!(r.reason.contains("engine read failed"), "{}", r.reason);
-}
-
-/// The scans of `wanted` and the rows of it that they gave, as PostgreSQL counts them in this database. The reads go
-/// through the connection of the store, whose own counts are made visible first.
-async fn wanted_reads(db: &TempDb) -> (i64, i64) {
-    db.postgres()
-        .execute("SELECT pg_stat_force_next_flush()", &[])
-        .await
-        .unwrap();
-    let r = db
-        .postgres()
-        .query_one(
-            "SELECT seq_scan + idx_scan, seq_tup_read + idx_tup_fetch FROM pg_stat_user_tables \
-             WHERE relname = 'wanted'",
-            &[],
-        )
-        .await
-        .unwrap();
-    (r.get(0), r.get(1))
-}
-
-/// `n` relays of the registry of `db`.
-async fn relays(db: &TempDb, n: usize) -> Vec<bigbrotr_core::RelayId> {
-    let mut out = Vec::new();
-    for i in 0..n {
-        let url = bigbrotr_core::url::canonical(&format!("wss://wanted{i}.example.com")).unwrap();
-        out.push(db.store().relay_id(&url, "operator").await.unwrap());
-    }
-    out
-}
-
-/// The id of number `n`, as `sha256(int4send(n))` in SQL.
-fn wanted_id(n: i32) -> bigbrotr_core::EventId {
-    use sha2::{Digest, Sha256};
-    bigbrotr_core::EventId(Sha256::digest(n.to_be_bytes()).into())
-}
-
-// Property: with 20,000 `wanted` rows of 10 relays, a governor tick and `Store::wanted_count` of each relay scan
-// `wanted` no time and read no row of it, and give the numbers of rows; only the first tick of a governor reads the
-// table. At a bound of 20,000 NIP-77 sessions may start; a relay that announces the same ids again changes no
-// count, and one new id takes the count above the bound, which holds them. Before #2151 each of these reads was a
-// `count(*)` that scanned the whole table. Source of truth: the scan and row counters of PostgreSQL for the table
-// (`pg_stat_user_tables`), and the numbers of rows that the test writes.
-#[tokio::test]
-async fn wanted_counts_read_no_row_of_the_table() {
-    const ROWS: i32 = 20_000;
-    let rows = u64::try_from(ROWS).unwrap();
-    let db = TempDb::new().await;
-    let r = relays(&db, 10).await;
-    let keys: Vec<i32> = r.iter().map(|r| i32::try_from(r.0).unwrap()).collect();
-    db.postgres()
-        .execute(
-            "INSERT INTO wanted (id, relay, at) \
-             SELECT sha256(int4send(n)), ($1::integer[])[n % 10 + 1], now() FROM generate_series(0, $2 - 1) AS n",
-            &[&keys, &ROWS],
-        )
-        .await
-        .unwrap();
-    let pool = Pool::new(MB, MAX, MB);
-    let (g, _w) = new_governor(&pool, metrics::StoreMetrics::default());
-    let mut g = g.with_wanted_max(rows);
-    let start = wanted_reads(&db).await;
-    tick(&mut g, &db, 7_000).await;
-    let before = wanted_reads(&db).await;
-    assert!(before.0 > start.0, "the first tick reads the table");
-
-    assert_eq!(tick(&mut g, &db, 7_010).await.neg, Neg::MayStart);
-    let row = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(row.wanted, i64::from(ROWS));
-    for relay in &r {
-        assert_eq!(db.store().wanted_count(*relay).await.unwrap(), rows / 10);
-    }
-    assert_eq!(wanted_reads(&db).await, before, "a read of `wanted`");
-
-    // Numbers 0, 10, 20, … are rows of the first relay.
-    let again: Vec<_> = (0..1_000).map(|n| wanted_id(n * 10)).collect();
-    let at = time(7_020);
-    assert_eq!(db.store().want(r[0], at, &again).await.unwrap(), 0);
-    assert_eq!(tick(&mut g, &db, 7_020).await.neg, Neg::MayStart);
-    let one = [again[0], wanted_id(ROWS)];
-    assert_eq!(db.store().want(r[0], at, &one).await.unwrap(), 1);
-    assert_eq!(tick(&mut g, &db, 7_030).await.neg, Neg::Hold);
-    assert_eq!(db.store().wanted_count(r[0]).await.unwrap(), rows / 10 + 1);
-}
-
-// Property: the counts of `wanted` that a governor tick and `Store::wanted_count` give are the committed rows: while
-// another connection holds added and deleted rows in an open transaction, at the first tick and at a later one; after
-// its commit; after its rollback; after the third failed fetch of an id; after the last row of a relay left; and after
-// 100 transactions that ran beside 20 ticks, a third of them rolled back. A tick leaves at most one count per relay, so
-// the counts do not grow. A new governor on the same database, a restart of collect, gives the same, also when the
-// counts were loaded twice, as a restore leaves them. Source of truth: `count(*)` of the rows themselves, by SQL.
-#[tokio::test]
-async fn wanted_counts_are_the_committed_rows() {
-    let db = TempDb::new().await;
-    let r = relays(&db, 3).await;
-    let ids = |range: std::ops::Range<i32>| range.map(wanted_id).collect::<Vec<_>>();
-    let (other, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(connection);
-    let insert = async |relay: usize, range: std::ops::Range<i32>| {
-        let ids: Vec<[u8; 32]> = ids(range).iter().map(|id| id.0).collect();
-        let relay = i32::try_from(r[relay].0).unwrap();
-        wanted::insert(&other, relay, UNIX_EPOCH, &ids)
-            .await
-            .unwrap();
+    let full = InMemory {
+        ids: 9_000,
+        most: 9_000,
     };
-    let delete = async |relay: usize, range: std::ops::Range<i32>| {
-        let relay = i32::try_from(r[relay].0).unwrap();
-        let keys: Vec<wanted::Key> = ids(range)
-            .iter()
-            .map(|id| wanted::Key { id: id.0, relay })
-            .collect();
-        wanted::delete_in(&other, &keys).await.unwrap();
-    };
-    let sql = async |text: &str| other.batch_execute(text).await.unwrap();
-    // One tick, then its count and the count of each relay against the rows; returns the count.
-    let check = async |g: &mut Governor, at: u64| {
-        tick(g, &db, at).await;
-        let one = async |text: &str| -> i64 {
-            let row = db.postgres().query_one(text, &[]).await.unwrap();
-            row.get(0)
-        };
-        let rows = one("SELECT count(*) FROM wanted").await;
-        let row = row::read(db.postgres()).await.unwrap().unwrap();
-        assert_eq!(row.wanted, rows, "at {at}");
-        for relay in &r {
-            let rows = one(&format!(
-                "SELECT count(*) FROM wanted WHERE relay = {}",
-                relay.0
-            ))
-            .await;
-            let n = db.store().wanted_count(*relay).await.unwrap();
-            assert_eq!(n, u64::try_from(rows).unwrap(), "{relay:?} at {at}");
-        }
-        let most = "SELECT coalesce(max(n), 0) FROM \
-                    (SELECT count(*) AS n FROM wanted_count GROUP BY relay) AS c";
-        assert!(one(most).await <= 1, "the counts grow at {at}");
-        rows
-    };
+    *memory.lock().unwrap() = full;
+    let before = pool.credit().get();
+    let state = tick(&mut g, &db, t).await;
+    assert!(state.credit >= before, "{state:?}");
+    assert_eq!(read().await, (9_003, Some(9_003)));
+    let mut text = String::new();
+    prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
+    assert!(text.contains("bb_store_wanted_ids 9003\n"), "{text}");
+    drop(g);
 
-    let governor = || {
-        let pool = Pool::new(MB, MAX, MB);
-        new_governor(&pool, metrics::StoreMetrics::default())
-    };
-    let (mut g, _w) = governor();
-    insert(0, 0..20).await;
-    insert(1, 10..20).await;
-    sql("BEGIN").await;
-    insert(0, 20..25).await;
-    delete(1, 10..13).await;
-    assert_eq!(check(&mut g, 100).await, 30);
-    sql("COMMIT").await;
-    assert_eq!(check(&mut g, 110).await, 32);
-
-    sql("BEGIN").await;
-    insert(2, 0..7).await;
-    delete(0, 0..25).await;
-    assert_eq!(check(&mut g, 120).await, 32);
-    sql("ROLLBACK").await;
-    assert_eq!(check(&mut g, 130).await, 32);
-
-    // Number 15 is a row of the first two relays: its third failure takes both.
-    for _ in 0..wanted::ATTEMPTS {
-        db.store().fetch_failed(&ids(15..16), &[]).await.unwrap();
-    }
-    assert_eq!(check(&mut g, 140).await, 30);
-    delete(1, 10..20).await;
-    assert_eq!(check(&mut g, 150).await, 24);
-
-    let writes = async {
-        for n in 0..100_i32 {
-            sql("BEGIN").await;
-            insert(2, 100 + n * 10..110 + n * 10).await;
-            delete(2, 95 + n * 10..100 + n * 10).await;
-            sql(if n % 3 == 0 { "ROLLBACK" } else { "COMMIT" }).await;
-        }
-    };
-    let ticks = async {
-        for n in 0..20 {
-            tick(&mut g, &db, 200 + n * 10).await;
-        }
-    };
-    tokio::join!(writes, ticks);
-    let rows = check(&mut g, 500).await;
-    assert!(rows > 24, "{rows}");
-
-    let (mut g, _w) = governor();
-    assert_eq!(check(&mut g, 510).await, rows);
-    sql("INSERT INTO wanted_count SELECT * FROM wanted_count").await;
-    let (mut g, _w) = governor();
-    assert_eq!(check(&mut g, 520).await, rows);
+    gov::go_ahead(db.store(), FREE).await;
+    assert_eq!(read().await, (3, Some(9_003)));
 }
 
 // Property: one slow chain among quick ones holds nothing: the credit does not fall and bulk work goes on, also when it
@@ -1363,11 +1005,7 @@ fn bulk_go_ahead() {
         ("calm", calm, state(0, Bulk::Pause), Bulk::MayStart),
     ];
     for (name, s, now, want) in cases {
-        assert_eq!(
-            gov::decide(&s, &now, MAX, WANTED_MAX, &GUARDS).bulk,
-            want,
-            "{name}"
-        );
+        assert_eq!(gov::decide(&s, &now, MAX, &GUARDS).bulk, want, "{name}");
     }
     // A change under the guard says which jobs it holds; no change says nothing.
     let held = State {
@@ -1376,30 +1014,24 @@ fn bulk_go_ahead() {
         ..state(0, Bulk::Days)
     };
     let hot = on(sig(301, 0.5, 0.1), 299);
-    let said = step(&hot, &held, MAX, WANTED_MAX, &GUARDS, false);
+    let said = step(&hot, &held, MAX, &GUARDS, false);
     assert_eq!(
         said.reason.as_deref(),
         Some("no job may start: parts 301 > 300")
     );
-    let said = step(&on(calm, 299), &said.state, MAX, WANTED_MAX, &GUARDS, false);
+    let said = step(&on(calm, 299), &said.state, MAX, &GUARDS, false);
     assert_eq!(
         (said.state, said.reason.as_deref()),
         (held, Some("only the daily statistics may start"))
     );
-    let said = step(&on(calm, 299), &held, MAX, WANTED_MAX, &GUARDS, false);
+    let said = step(&on(calm, 299), &held, MAX, &GUARDS, false);
     assert_eq!(said.reason, None);
     // After the collection guard, 400 GB free: a dead band, then a calm tick.
-    let closed = gov::decide(
-        &on(calm, 239),
-        &state(0, Bulk::Pause),
-        MAX,
-        WANTED_MAX,
-        &GUARDS,
-    );
+    let closed = gov::decide(&on(calm, 239), &state(0, Bulk::Pause), MAX, &GUARDS);
     assert_eq!((closed.bulk, closed.disk), (Bulk::Stop, Disk::Collection));
     let mut now = closed;
     for (s, want) in [(dead, Bulk::Pause), (calm, Bulk::MayStart)] {
-        now = gov::decide(&on(s, 400), &now, MAX, WANTED_MAX, &GUARDS);
+        now = gov::decide(&on(s, 400), &now, MAX, &GUARDS);
         assert_eq!(now.bulk, want, "{now:?}");
     }
 }
@@ -1901,14 +1533,14 @@ async fn go_ahead_alone_needs_its_row() {
 fn day_spent_cuts_the_credit() {
     let calm = sig(100, 0.5, 0.1);
     let going = state(400 * MB, Bulk::MayStart);
-    let first = step(&calm, &going, MAX, WANTED_MAX, &GUARDS, true);
+    let first = step(&calm, &going, MAX, &GUARDS, true);
     assert_eq!(first.state, state(0, Bulk::MayStart));
     let reason = first.reason.unwrap();
     assert!(reason.contains("transfer_per_month"), "{reason}");
     assert!(!reason.contains("+5%"), "{reason}");
-    let again = step(&calm, &first.state, MAX, WANTED_MAX, &GUARDS, true);
+    let again = step(&calm, &first.state, MAX, &GUARDS, true);
     assert_eq!((again.state, again.reason), (first.state, None));
-    let free = step(&calm, &first.state, MAX, WANTED_MAX, &GUARDS, false);
+    let free = step(&calm, &first.state, MAX, &GUARDS, false);
     assert_eq!(free.state.credit, 50 * MB);
 }
 
@@ -2094,7 +1726,7 @@ async fn row_carries_collect_part() {
     assert!(s.get("collect").is_none(), "{s}");
     assert_eq!(
         s["store"],
-        serde_json::json!({"tables_bytes": tables, "volume_bytes": volume, "disk_free_min_bytes": 0, "wanted_max": WANTED_MAX,
+        serde_json::json!({"tables_bytes": tables, "volume_bytes": volume, "disk_free_min_bytes": 0, "wanted_max": 0,
             "most_parts": {"table": "tags", "partition": "0"},
             "months": {"count": 1, "events_bytes": events, "sightings_bytes": 0,
                        "oldest": [{"month": "before 2020", "events_bytes": events, "sightings_bytes": 0}]}})

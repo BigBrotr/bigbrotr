@@ -60,7 +60,7 @@ pub struct StoreMetrics {
     pub merge_pool_ratio: Gauge<f64, AtomicU64>,
     pub inserts_delayed_total: Counter,
     pub inserts_rejected_total: Counter,
-    pub wanted_rows: Gauge,
+    pub wanted_ids: Gauge,
     pub days_marked: Gauge,
     pub cold_bytes: Gauge,
     pub disk_free_ratio: Gauge<f64, AtomicU64>,
@@ -83,7 +83,7 @@ impl Default for StoreMetrics {
             merge_pool_ratio: Gauge::default(),
             inserts_delayed_total: Counter::default(),
             inserts_rejected_total: Counter::default(),
-            wanted_rows: Gauge::default(),
+            wanted_ids: Gauge::default(),
             days_marked: Gauge::default(),
             cold_bytes: Gauge::default(),
             disk_free_ratio: Gauge::default(),
@@ -143,9 +143,9 @@ pub fn register(r: &mut Registry) -> StoreMetrics {
         m.inserts_rejected_total.clone(),
     );
     r.register(
-        "wanted_rows",
-        "The rows of the wanted table: ids that wait for a body",
-        m.wanted_rows.clone(),
+        "wanted_ids",
+        "The ids that wait for a body, in the memory of collect and in the table refetch",
+        m.wanted_ids.clone(),
     );
     r.register(
         "days_marked",
