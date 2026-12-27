@@ -2,6 +2,7 @@
 //! answer of the replay relay, from the actors through the tick; and the tick beside a write of these rows that
 //! PostgreSQL holds. The rows are read with the SQL of this file.
 
+use bigbrotr_replay::Class as ReplayClass;
 use serde_json::{Value, json};
 
 use super::*;

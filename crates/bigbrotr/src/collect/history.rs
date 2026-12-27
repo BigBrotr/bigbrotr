@@ -89,7 +89,7 @@ use tokio::time::MissedTickBehavior;
 use super::admit::{self, Hub, NegCheck, SpotCheck, Toward};
 use super::elsewhere::Elsewhere;
 use super::flow::{Acting, Actors, Shares, read_actors};
-use super::live_cap::Choice;
+use super::live_cap::{self, Choice};
 use super::memory::{self, Charge, Lists};
 use super::refetch::Refetch;
 use super::relays::{self, Candidate, Given, Placement, Reason, Sockets, Standing};
@@ -776,16 +776,21 @@ impl Runner {
             .collect();
         let measured = store.live_day_bytes().await?;
         let shares = self.parts.shares.week(unix_ms(now)).unwrap_or_default();
-        let relays = collected.iter().map(|(relay, (url, _))| {
-            let seed = self.setup.seeds.get(url.as_str()).copied();
-            let day = measured.get(relay).copied();
-            Priced {
+        let seed = |url: &RelayUrl| self.setup.seeds.get(url.as_str()).copied();
+        let said: Vec<(RelayId, u64)> = (collected.iter())
+            .map(|(relay, (url, _))| (*relay, self.setup.traffic.day(seed(url))))
+            .collect();
+        let days = live_cap::day_bytes(&said, &measured);
+        let relays = collected.iter().filter_map(|(relay, (url, _))| {
+            let (day, is_measured) = *days.get(relay)?;
+            Some(Priced {
                 relay: *relay,
-                day: day.unwrap_or_else(|| self.setup.traffic.day(seed)),
+                day,
+                is_measured,
                 class: classes.get(relay).copied(),
                 alone: shares.get(relay).copied().unwrap_or(0.0),
-                seed,
-            }
+                seed: seed(url),
+            })
         });
         choice.choose(relays.collect(), (left, pace), count.day, now);
         Ok(())

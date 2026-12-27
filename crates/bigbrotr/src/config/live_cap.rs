@@ -70,6 +70,7 @@ impl LiveTraffic {
             .map(|(n, seed)| Priced {
                 relay: RelayId(n),
                 day: self.day(seed),
+                is_measured: false,
                 class: None,
                 alone: 0.0,
                 seed,
@@ -90,6 +91,8 @@ pub(crate) struct Priced {
     pub(crate) relay: RelayId,
     /// The bytes that it sends live in a day.
     pub(crate) day: u64,
+    /// `day` is what it sent, and not the word of the seed list.
+    pub(crate) is_measured: bool,
     /// `None`: no probe ended yet. It counts as a NIP-77 relay.
     pub(crate) class: Option<Class>,
     /// The share of the new events of the last 7 days that it alone gave (`flow::Shares::week`); 0 with no sample.
@@ -119,9 +122,8 @@ impl Priced {
     }
 }
 
-/// The relays that leave live so that a day takes at most `most` bytes, live and revisits. `before`: those that the last
-/// choice took out.
-fn beyond(relays: &[Priced], most: u64, before: &BTreeSet<RelayId>) -> BTreeSet<RelayId> {
+/// `relays` in the order in which they leave live. `before`: those that the last choice took out.
+fn order<'a>(relays: &'a [Priced], before: &BTreeSet<RelayId>) -> Vec<&'a Priced> {
     let worth = |r: &Priced| {
         let of_a_byte = r.alone / float(r.day.max(1));
         if before.contains(&r.relay) {
@@ -139,9 +141,15 @@ fn beyond(relays: &[Priced], most: u64, before: &BTreeSet<RelayId>) -> BTreeSet<
             .then_with(|| line(b).cmp(&line(a)))
             .then_with(|| b.relay.cmp(&a.relay))
     });
+    order
+}
+
+/// The relays that leave live so that a day takes at most `most` bytes, live and revisits. `before`: those that the last
+/// choice took out.
+fn beyond(relays: &[Priced], most: u64, before: &BTreeSet<RelayId>) -> BTreeSet<RelayId> {
     let mut day = live(relays);
     let mut out = BTreeSet::new();
-    for r in order {
+    for r in order(relays, before) {
         if day <= most {
             break;
         }
@@ -160,7 +168,8 @@ pub(crate) fn live<'a>(relays: impl IntoIterator<Item = &'a Priced>) -> u64 {
 }
 
 /// The relays of `relays` that are out of live when the cap leaves `left` bytes for a day; every one when it leaves none.
-/// `before`: those that the last choice took out.
+/// `before`: those that the last choice took out. While the numbers let no relay be live, the last one to leave with no
+/// measure stays: only a relay that is live shows what it sends, so without it a wrong number would hold for good.
 pub(crate) fn out_of_live(
     relays: &[Priced],
     left: u64,
@@ -176,6 +185,11 @@ pub(crate) fn out_of_live(
     let mut out = beyond(relays, left / 10 * STAY, before);
     let far = beyond(relays, left / 10 * BACK, before);
     out.extend(before.intersection(&far));
+    if relays.iter().all(|r| r.day == 0 || out.contains(&r.relay))
+        && let Some(r) = order(relays, before).into_iter().rfind(|r| !r.is_measured)
+    {
+        out.remove(&r.relay);
+    }
     out
 }
 
@@ -189,6 +203,7 @@ mod tests {
         Priced {
             relay: RelayId(id),
             day,
+            is_measured: true,
             class: Some(Class::Nip77),
             alone,
             seed: Some(usize::try_from(id).unwrap_or(usize::MAX)),
@@ -203,7 +218,8 @@ mod tests {
     // only when live takes more than the day has; then those with the fewest new events for each byte go first, whatever
     // their size, a relay without NIP-77 after those with it and one without history last; with no sample the order is
     // that of the seed list, from its end, a relay outside it first. Restricted: a cap that is used, and one below a
-    // single relay. Hostile: a relay that sends nothing is no way to free bytes.
+    // single relay, under which one with no measure is live all the same. Hostile: a relay that sends nothing is no way to
+    // free bytes.
     #[test]
     fn which_relays_leave() {
         let of = |class, r: Priced| Priced { class, ..r };
@@ -228,6 +244,16 @@ mod tests {
         assert_eq!(out_of_live(&classes, 999, &none), ids(&[1]));
         assert_eq!(out_of_live(&classes, 500, &none), ids(&[1, 3]));
         assert_eq!(out_of_live(&classes, 300, &none), ids(&[1, 2, 3]));
+
+        let mut said = three.clone().map(|r| Priced {
+            is_measured: false,
+            ..r
+        });
+        assert_eq!(out_of_live(&said, 50, &none), ids(&[2, 3]));
+        assert_eq!(out_of_live(&said, 50, &ids(&[1, 2, 3])), ids(&[2, 3]));
+        assert_eq!(out_of_live(&said, 0, &none), ids(&[1, 2, 3]));
+        said[0].is_measured = true;
+        assert_eq!(out_of_live(&said, 50, &none), ids(&[1, 2]));
 
         let silent = [relay(1, 1_000, 0.9), relay(2, 0, 0.0)];
         assert_eq!(out_of_live(&silent, 900, &none), ids(&[1]));

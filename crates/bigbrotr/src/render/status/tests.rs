@@ -1241,7 +1241,7 @@ fn long_groups_are_cut() {
         doc.backoff = vec![one.clone(); n];
         let tty = relays_part(&doc, &TTY);
         assert!(
-            tty.contains("\ndaily     none\nwaiting   none\nspent     none\nbackoff   1"),
+            tty.contains("\nnot live  none\nwaiting   none\nspent     none\nbackoff   1"),
             "{tty}"
         );
         assert_eq!(tty.matches(&one.url).count(), 10);
@@ -1718,7 +1718,7 @@ fn no_collect_is_to_run() {
         let relays = relays_part(&relays, &TTY);
         assert!(answer(&relays).starts_with(NO_COLLECT), "{relays}");
         assert_eq!(lines_of(&relays, "waiting").len(), 1, "{relays}");
-        for label in ["daily", "backoff"] {
+        for label in ["not live", "backoff"] {
             assert_eq!(lines_of(&relays, label), Vec::<&str>::new(), "{relays}");
         }
         for text in [&screen, &disk, &relays] {

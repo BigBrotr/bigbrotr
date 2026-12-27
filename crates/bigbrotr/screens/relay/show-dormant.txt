@@ -10,9 +10,8 @@ aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
 twin        same host also as ws://relay.example.com
 refused     refuses this installation since 2026-10-02 (a rate-limited answer)
 live        not collected
-received    544,918 in the sessions that ended in the last 24 h · 0 announced
-            1,733,207 in all that ended · 9,104,331 announced · 0 rejected
-            1 session is open, not counted yet
+received    544,918 in the last 24 h · 0 announced
+            1,733,207 in all · 9,104,331 announced · 0 rejected
 history     from 2021-01-01 · 98.0 % of the window covered
             last history session ok
 checks      14:05 UTC · open 187 ms ok · v4

@@ -35,7 +35,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
         group(
             &mut s,
             style,
-            "daily",
+            "not live",
             &format!(
                 "{} read each hour or each day",
                 relay_count(style, n(doc.revisit.len()))

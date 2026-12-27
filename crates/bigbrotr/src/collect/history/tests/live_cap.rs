@@ -20,9 +20,9 @@ async fn counted(db: &TempDb, used: u64) {
     }});
     db.postgres()
         .execute(
-            "INSERT INTO governor VALUES (1, now(), 0, 0, 'reading', 'pause', 'none', 0, 0, 0, 0, 0, 0, 0, '', $1) \
+            "INSERT INTO governor VALUES (1, now(), 0, 0, 'reading', 'pause', 'none', 0, 0, 0, 0, 0, 0, 0, '', $1::text::jsonb) \
              ON CONFLICT (id) DO UPDATE SET stages = EXCLUDED.stages",
-            &[&tokio_postgres::types::Json(&transfer)],
+            &[&transfer.to_string()],
         )
         .await
         .unwrap();

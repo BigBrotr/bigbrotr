@@ -18,9 +18,8 @@ live        socket refused · sockets live 1, history 1
             412 events/s now
             asks the known kinds
             0.4 % of the new events of the last 24 h came from no other relay
-received    544,918 in the sessions that ended in the last 24 h · 0 announced
-            1,733,207 in all that ended · 9,104,331 announced · 0 rejected
-            1 session is open, not counted yet
+received    544,918 in the last 24 h · 0 announced
+            1,733,207 in all · 9,104,331 announced · 0 rejected
 history     from 2021-01-01 · 98.0 % of the window covered
             last history session ok
 checks      14:05 UTC · open 187 ms fail timeout: no TCP connect in 10 s · v4

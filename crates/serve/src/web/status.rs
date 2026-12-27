@@ -478,7 +478,7 @@ impl StatusPage<'_> {
                 r.refusing,
                 "refused rounds for days",
             ),
-            ("daily revisit only", revisits, revisit),
+            ("read each hour or each day", revisits, revisit),
         ]
     }
 

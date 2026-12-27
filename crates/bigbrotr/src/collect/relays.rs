@@ -423,7 +423,7 @@ mod tests {
         let relays: Vec<Candidate> = (1..=1_812)
             .map(|line| free(2_000 - u32::try_from(line).unwrap(), 0.0, Some(line)))
             .collect();
-        let placed = place(&relays, sockets.live, 32);
+        let placed = place(&relays, |_| false, sockets.live, 32);
         let first: BTreeSet<RelayId> = relays[..107].iter().map(|c| c.relay).collect();
         assert_eq!(placed.live, first);
         assert_eq!(placed.revisit.len(), 1_705);

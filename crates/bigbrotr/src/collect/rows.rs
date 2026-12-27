@@ -52,7 +52,7 @@ use super::admit::OUT_OF_FILTER;
 use super::flow::{Actors, Shares, read_actors};
 use super::relays;
 use super::scheduler::samples::After;
-use super::stages::{States, Tally};
+use super::stages::{States, TRAFFIC, Tally};
 use crate::date::unix_ms;
 use crate::metrics::{SpotKind, SpotLabel, SpotResult};
 use crate::probe;
@@ -719,7 +719,7 @@ impl Rows {
         let of_traffic = self.board.revisit_of().clone();
         let of_traffic = |relay| of_traffic.get(relay) == Some(&relays::Reason::TrafficLimit);
         let word = |relay, s: &Status| match s.socket {
-            Socket::Revisit if of_traffic(relay) => stages::TRAFFIC,
+            Socket::Revisit if of_traffic(relay) => TRAFFIC,
             socket => socket.as_str(),
         };
         let relays = snapshots

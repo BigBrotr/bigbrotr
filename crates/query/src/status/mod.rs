@@ -18,7 +18,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::num::{disk_size, float, whole};
 use bigbrotr_core::service::{self, Service};
-use bigbrotr_core::time::{Date, age};
+use bigbrotr_core::time::age;
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::Error;
 pub use bigbrotr_store::applied::STALE_MS;
