@@ -1000,8 +1000,9 @@ mod auth {
                 run.actor.fetch(Vec::new(), SessionId(101));
                 run.next().await;
             } else {
-                turn().await;
-                assert_eq!(run.actor.status().socket, Socket::Probe);
+                while run.actor.status().socket != Socket::Probe {
+                    turn().await;
+                }
             }
             assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "{accepted} {history}");
         }

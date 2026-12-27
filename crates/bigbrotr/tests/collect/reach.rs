@@ -245,6 +245,60 @@ async fn auth_off_refused() {
     assert_eq!(net.counters(0).auths.len(), 0);
 }
 
+/// The row of a census that runs now and finds the clock of the host `offset_s` ahead.
+async fn census_says(db: &TempDb, offset_s: i64) {
+    let sql = "INSERT INTO role_status (role, at, state, since, fields) \
+                 VALUES ('census', now(), 'running', now(), jsonb_build_object('clock_offset_s', $1::bigint)) \
+               ON CONFLICT (role) DO UPDATE SET at = excluded.at, fields = excluded.fields";
+    db.postgres().execute(sql, &[&offset_s]).await.unwrap();
+}
+
+// Property: while the census finds the clock of the host 61 s off, a relay that asks for a login gets no `AUTH`, the row of
+// collect holds the offset, and the relay does not wait for its probe: once the clock is right it is read with the
+// identity key, and the row holds none. Source of truth: the frames at the relay; docs/spec/collect.md#auth.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn clock_off_signs_nothing_and_says_so() {
+    let db = TempDb::new().await;
+    let net = replay(1, own(1, 3), Rate::off()).await;
+    net.set_hostile(0, Some(Hostile::AuthRead)).unwrap();
+    let tap = Tap::play(net.addr(0), Play::pass()).await;
+    let url = format!("ws://r0.replay.test:{}", tap.addr.port());
+    let env = env_with(&db, &[url], "auth = \"on\"\nsince = \"none\"");
+    let off = async |says: Option<i64>| {
+        let sql = "SELECT (fields->>'auth_clock_off_s')::bigint FROM role_status \
+                   WHERE role = 'collect' AND fields ? 'auth_clock_off_s'";
+        let row = db.postgres().query_opt(sql, &[]).await.unwrap();
+        row.is_some_and(|r| r.get::<_, Option<i64>>(0) == says)
+    };
+    census_says(&db, 61).await;
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    wait_until("two refused sessions and the offset", &c, || async {
+        census_says(&db, 61).await;
+        let sessions = live_sessions(&db).await;
+        off(Some(61)).await
+            && sessions
+                .iter()
+                .filter(|s| *s == "refused_auth anon")
+                .count()
+                >= 2
+    })
+    .await;
+    assert_eq!(sent(&tap, "AUTH"), 0);
+    wait_until("the session after the login", &c, || async {
+        census_says(&db, 0).await;
+        off(None).await
+            && live_sessions(&db)
+                .await
+                .last()
+                .is_some_and(|s| s == "open auth")
+    })
+    .await;
+    assert!(sent(&tap, "AUTH") > 0);
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert!(!log.contains(SECRET), "the secret key is shown");
+}
+
 /// `ws://<56 characters>.onion:<port>`.
 fn onion(c: char, port: u16) -> String {
     format!("ws://{}d.onion:{port}", c.to_string().repeat(55))

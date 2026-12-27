@@ -1500,8 +1500,8 @@ fn a_prune_names_the_daily_statistics() {
 }
 
 // Property: the lines of the census name a clock that is off by more than 60 s, ahead or behind, with the offset, and
-// one whose offset is not known; at 60 s they say nothing of the clock. Source of truth: docs/spec/nip66.md#enable ("The
-// clock").
+// one whose offset is not known; at 60 s they say nothing of the clock. Those of collect name the one that keeps it from
+// answering a login. Source of truth: docs/spec/nip66.md#enable ("The clock"), docs/spec/collect.md#auth.
 #[test]
 fn clock_stop_named() {
     let clock = |offset_s: Option<i64>| {
@@ -1518,6 +1518,16 @@ fn clock_stop_named() {
     for right in [60, 0, -60] {
         assert_eq!(clock(Some(right)), None);
     }
+    // collect answers no login for the same reason, and says it under its own label.
+    let mut doc = first_screen();
+    doc.roles.collect.as_mut().unwrap().auth_clock_off_s = Some(61);
+    let text = status(&doc, &TTY);
+    let of_collect = text.split("\ncollect ").nth(1).unwrap();
+    let of_collect = of_collect.split("\ncensus ").next().unwrap();
+    assert!(
+        of_collect.contains("clock off by 61 s: nothing is signed"),
+        "{text}"
+    );
 }
 
 // Property: a role that does not work says so with its mark, the age of its last tick and the command that starts it, and

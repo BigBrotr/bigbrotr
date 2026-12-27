@@ -2146,6 +2146,11 @@ async fn open_filter_refused_asks_with_kinds() {
         assert!(!got.probe.auth_required && !got.probe.broad_filters_refused);
         assert_eq!(numbers(&got.steps).len(), 3 + usize::from(refuses));
         assert_eq!(refused(), usize::from(refuses));
+        assert_eq!(
+            run.table.paused(&run.url),
+            None,
+            "an answer about the filter"
+        );
         run.stop(Stop::Clean).await;
 
         // After a restart, from the status row.

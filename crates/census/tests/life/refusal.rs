@@ -145,8 +145,8 @@ async fn blocked_open_filter_is_an_answer() {
 }
 
 // Property: a relay that closes the `read` of the census with `blocked:`, a filter that names kinds, refuses this
-// installation: its health stays as it was, each refusal pauses its host for 24 h and counts under `blocked`, and
-// after 7 days it reads "refuses this installation" with that word. An answer ends the run. Source of truth: the
+// installation: its health stays as it was, each refusal pauses its host and counts under `blocked`, and after 7 days
+// it reads "refuses this installation" with that word, and its host waits 24 h. An answer ends the run. Source of truth: the
 // answers of the tap, the health and the pause read with SQL, the `REQ`s that came; docs/spec/census.md#refusals.
 #[tokio::test]
 async fn blocked_read_refuses_this_installation() {
@@ -180,7 +180,7 @@ async fn blocked_read_refuses_this_installation() {
     };
     half_days(&mut w, 3).await;
     let since = w.refused_since(&r).await.unwrap();
-    assert_eq!(w.host(&r).await.refused_wait, Some(86_400));
+    assert_eq!(w.host(&r).await.refused_wait, Some(240), "60 s, doubled");
     let line = w.refusal_line(&r).await.unwrap();
     assert!(
         line.starts_with("waiting (rate limit) until ") && line.ends_with(" (blocked)"),
@@ -188,10 +188,11 @@ async fn blocked_read_refuses_this_installation() {
     );
     half_days(&mut w, 15).await;
     assert_eq!(w.health(&r).await.1, "up");
+    assert_eq!(w.host(&r).await.refused_wait, Some(86_400));
     let daily = format!("refuses this installation since {since} (blocked; one connection a day)");
     assert_eq!(w.refusal_line(&r).await, Some(daily));
     let by = w.refused(&r).await.by;
-    assert!((5..=8).contains(&by.blocked), "{by:?}");
+    assert!((10..=14).contains(&by.blocked), "one each half day: {by:?}");
     assert_eq!((by.login, by.rate, by.payment), (0, 0, 0));
 
     says.store(false, Ordering::Relaxed);

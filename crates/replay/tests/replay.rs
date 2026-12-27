@@ -1428,6 +1428,7 @@ fn auth_read() {
 fn refused_neg() {
     let rt = runtime();
     let mut corpus = fixtures::synthetic(3);
+    let notes = corpus.iter().filter(|e| e.kind.0 == 1).count();
     corpus.push(sign(9, fixtures::SYNTHETIC_BASE, 4, &[], "message"));
     let handle = spawn_hostile(&rt, corpus, vec![Hostile::AuthReadOwn, Hostile::RefuseOpen]);
     let neg = |ws: &mut Ws, filter: &Value| {
@@ -1448,7 +1449,7 @@ fn refused_neg() {
     }
     let mut ws = connect_at(handle.addr(1), "/");
     assert_eq!(neg(&mut ws, &open), Err("blocked".to_owned()));
-    assert_eq!(neg(&mut ws, &json!({"kinds": [1]})), Ok(3));
+    assert_eq!(neg(&mut ws, &json!({"kinds": [1]})), Ok(notes));
 }
 
 /// Property: a `KindAllowList` relay takes a kind 1 write and then serves it, answers a kind 30078 write with

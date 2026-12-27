@@ -617,7 +617,7 @@ mod socks {
     /// truth: the port that nothing listens on, the times of the paused clock; docs/spec/collect.md#tor ("Proxy down").
     #[tokio::test(start_paused = true)]
     async fn a_proxy_that_is_down_is_no_failure_of_the_relay() {
-        let net = replay(config(synthetic(1), 0, Vec::new())).await;
+        let net = replay(config(synthetic(1), 1, Vec::new())).await;
         let proxy = fake::Proxy::to(net.addr(0)).await;
         let (url, addr) = (Proxy::parse(&proxy.url()).unwrap(), proxy.addr);
         drop(proxy);
