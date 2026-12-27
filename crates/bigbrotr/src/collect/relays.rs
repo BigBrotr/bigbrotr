@@ -1,7 +1,7 @@
 //! The live budget (docs/spec/collect.md#relays, "The live budget. No rotation"): which of the relays that collect
-//! reads hold a live socket, and why each other one does not; and the order in which they connect (`turns`). Pure: the
-//! history runner gives it what it knows of the relays at each read of the registry, and starts and stops the live parts
-//! that it says.
+//! reads hold a live socket, and why each other one does not; and the order in which they connect (`turns`). The relays
+//! that the traffic limit takes out come from `live_cap`. Pure: the history runner gives it what it knows of the relays
+//! at each read of the registry, and starts and stops the live parts that it says.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -72,6 +72,8 @@ pub(super) enum Reason {
     LiveBudget,
     /// Each of its addresses has all its live sockets: more memory gives it none.
     AddressCap,
+    /// `transfer_per_month` has no bytes for its live traffic: it gives its socket back.
+    TrafficLimit,
 }
 
 impl Reason {
@@ -80,6 +82,7 @@ impl Reason {
         match self {
             Reason::LiveBudget => "live budget",
             Reason::AddressCap => "address cap",
+            Reason::TrafficLimit => "traffic limit",
         }
     }
 }
@@ -91,15 +94,25 @@ pub(super) struct Placement {
     pub(super) revisit: BTreeMap<RelayId, Reason>,
 }
 
-/// The placement of `candidates` with at most `budget` live sockets in all and `per_address` on one address. A relay
-/// that holds a place keeps it, whatever comes, also past a budget that a new start made smaller. A free place goes to
-/// the highest `alone`, then in the order of the seed list, relays outside it last, then by relay id. A relay whose
-/// addresses are all full takes none, so the next one gets it.
-pub(super) fn place(candidates: &[Candidate], budget: usize, per_address: usize) -> Placement {
+/// The placement of `candidates` with at most `budget` live sockets in all and `per_address` on one address. A relay that
+/// the traffic limit takes out (`is_out`) has no place. Any other one that holds a place keeps it, whatever comes, also
+/// past a budget that a new start made smaller. A free place goes to the highest `alone`, then in the order of the seed
+/// list, relays outside it last, then by relay id. A relay whose addresses are all full takes none, so the next one gets
+/// it.
+pub(super) fn place(
+    candidates: &[Candidate],
+    is_out: impl Fn(RelayId) -> bool,
+    budget: usize,
+    per_address: usize,
+) -> Placement {
     let mut placed = Placement::default();
     let mut on: HashMap<IpAddr, usize> = HashMap::new();
     let mut waits = Vec::new();
     for c in candidates {
+        if is_out(c.relay) {
+            placed.revisit.insert(c.relay, Reason::TrafficLimit);
+            continue;
+        }
         match &c.standing {
             Standing::Live(address) => {
                 placed.live.insert(c.relay);
@@ -189,7 +202,7 @@ mod tests {
     // Hostile: a relay on a full address with the highest share takes no place from the others.
     #[test]
     fn live_budget_order() {
-        use Reason::{AddressCap, LiveBudget};
+        use Reason::{AddressCap, LiveBudget, TrafficLimit};
         struct Case {
             name: &'static str,
             candidates: Vec<Candidate>,
@@ -322,11 +335,24 @@ mod tests {
                     .map(|&(r, why)| (RelayId(r), why))
                     .collect(),
             };
-            assert_eq!(place(&c.candidates, c.budget, 2), want, "{}", c.name);
+            let none = |_| false;
+            assert_eq!(place(&c.candidates, none, c.budget, 2), want, "{}", c.name);
             // The order in which the registry gives the relays changes nothing.
             let reversed: Vec<Candidate> = c.candidates.into_iter().rev().collect();
-            assert_eq!(place(&reversed, c.budget, 2), want, "{}, reversed", c.name);
+            assert_eq!(
+                place(&reversed, none, c.budget, 2),
+                want,
+                "{}, reversed",
+                c.name
+            );
         }
+        // A relay that the traffic limit takes out gives its place to the next one, also a place in use.
+        let held = relay(1, Standing::Live(None), 0.9, Some(1));
+        let three = [held, free(2, 0.5, None), free(3, 0.1, None)];
+        let placed = place(&three, |r| r == RelayId(1), 1, 2);
+        assert_eq!(placed.live, [RelayId(2)].into());
+        let revisit = [(RelayId(1), TrafficLimit), (RelayId(3), LiveBudget)];
+        assert_eq!(placed.revisit, revisit.into());
         assert_eq!(LiveBudget.as_str(), "live budget");
         assert_eq!(AddressCap.as_str(), "address cap");
     }

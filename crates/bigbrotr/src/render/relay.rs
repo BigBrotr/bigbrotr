@@ -652,7 +652,7 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         _ if doc.state == RelayState::Dormant => ": it is checked once a day",
         None => ", and collect does not read it",
         Some("connected") => ", and is read live",
-        Some("revisit") => ", and is read once a day",
+        Some("revisit") => ", and is read each hour or each day",
         Some("refused") => ": it is asked again when its pause ends",
         Some("backoff") => ": it is asked again by itself",
         Some("spent") => ", and collect waits for its next new connection",

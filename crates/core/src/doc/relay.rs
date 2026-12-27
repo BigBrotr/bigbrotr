@@ -679,7 +679,7 @@ impl std::error::Error for RuleError {}
 pub struct Live {
     /// The socket state of its `relay_status` row.
     pub socket: String,
-    /// Why the state is `revisit`: `live_budget` or `address_cap`; null in every other state.
+    /// Why the state is `revisit`: `live_budget`, `address_cap` or `traffic_limit`; null in every other state.
     pub revisit_reason: Option<String>,
     pub sockets: Sockets,
     /// The open live session; null when none is open.

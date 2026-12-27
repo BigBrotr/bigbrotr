@@ -515,8 +515,13 @@ pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
             (r.refusing, "refuses", "refuse"),
             (
                 r.beyond_live_budget,
-                "is read once a day",
-                "are read once a day",
+                "is read each hour or each day",
+                "are read each hour or each day",
+            ),
+            (
+                r.beyond_traffic,
+                "is not live for the traffic limit",
+                "are not live for the traffic limit",
             ),
         ]
         .into_iter()
@@ -531,6 +536,7 @@ pub(super) fn collected(r: &CollectRelays) -> u64 {
     [
         r.live,
         r.beyond_live_budget,
+        r.beyond_traffic,
         r.connecting,
         r.spent,
         r.backoff,
@@ -892,21 +898,23 @@ pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
     facts
 }
 
-/// `0.4 of 1.5TB this month`, and with `!` the day the cap is reached before the month ends.
+/// `0.4 of 1.5TB this month`, then which relays the cap leaves live; with `!` that it is reached.
 fn traffic(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let Some(t) = &doc.traffic else {
         return;
     };
     let used = or_dash(t.month_bytes, |used| used_of(used, t.cap_bytes));
     let mut facts = vec![format!("{used} of {} this month", size::text(t.cap_bytes))];
-    facts.extend(t.cap_reached_ms.map(|at| {
-        let what = if at <= doc.as_of_ms {
-            "the cap is reached".to_owned()
-        } else {
-            format!("the cap is reached on {}", super::form::day(at))
-        };
-        format!("{what} {}", style.attention())
-    }));
+    if t.cap_reached {
+        let what = "the cap is reached, and collect waits for the next month";
+        facts.push(format!("{what} {}", style.attention()));
+    } else if let Some(c) = (doc.roles.collect.as_ref()).filter(|c| c.relays.beyond_traffic > 0) {
+        let r = &c.relays;
+        let all = collected(r);
+        let live = count(style, all - u64::from(r.beyond_traffic));
+        facts.push(format!("live on {live} of {}", relays(style, all)));
+        facts.push("the others are read each hour or each day".to_owned());
+    }
     s.row("traffic", &[facts]);
 }
 

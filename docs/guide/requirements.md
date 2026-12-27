@@ -83,8 +83,8 @@ serve = "850MB"
 | Disk | `--search off`: no index of the text | the search for words |
 | Disk | `--store lean`: no content; the id, the author, the time, the tags and the signature stay | the text of the events |
 | Traffic | fewer relays: `--relays seeds:20` | the events and the copies that only the others have |
-| Traffic | `transfer_per_month` in `bigbrotr.toml`, a cap | time: history takes longer |
-| Memory | fewer relays, or less `--memory` | with less than the need, some relays are read once a day and not live |
+| Traffic | `transfer_per_month` in `bigbrotr.toml`, a cap of the month | time: history takes longer, and below the live traffic fewer relays are live, the others are read each hour or each day |
+| Memory | fewer relays, or less `--memory` | with less than the need, some relays are read each hour or each day and not live |
 
 When the disk becomes full, nothing is lost: BigBrotr stops history first, then the live reads, and says so
 ([The disk](disk.md)).

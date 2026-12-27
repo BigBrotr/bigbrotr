@@ -703,9 +703,15 @@ impl Rows {
         // A relay with no actor because of the 403 rule still refuses this installation.
         let out = self.board.barred().out.clone();
         let refused = Socket::Refused.as_str();
+        let of_traffic = self.board.revisit_of().clone();
+        let of_traffic = |relay| of_traffic.get(relay) == Some(&relays::Reason::TrafficLimit);
+        let word = |relay, s: &Status| match s.socket {
+            Socket::Revisit if of_traffic(relay) => stages::TRAFFIC,
+            socket => socket.as_str(),
+        };
         let relays = snapshots
             .iter()
-            .map(|(relay, s)| (relay, s.socket.as_str(), s.credit_bytes, s.host_wait))
+            .map(|(relay, s)| (relay, word(relay, s), s.credit_bytes, s.host_wait))
             .chain(out.iter().map(|relay| (relay, refused, 0, false)));
         for (relay, socket, credit_bytes, host_wait) in relays {
             let run = i32::try_from(relay.0)
@@ -995,6 +1001,7 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     t.revisit_reason = reason.map(|r| match r {
         relays::Reason::LiveBudget => relay_status::RevisitReason::LiveBudget,
         relays::Reason::AddressCap => relay_status::RevisitReason::AddressCap,
+        relays::Reason::TrafficLimit => relay_status::RevisitReason::TrafficLimit,
     });
     t
 }
@@ -1635,7 +1642,7 @@ pub(super) mod tests {
         assert_eq!(of(SpotKind::DeletedTarget, SpotResult::Failed), 1);
     }
 
-    // Property: the row of a relay with no live place says why, live budget or address cap, as the runner placed it, and
+    // Property: the row of a relay with no live place says why, live budget, address cap or traffic limit, as the runner placed it, and
     // that of a relay in any other socket state says nothing, also when an older placement names it. Source of truth:
     // docs/spec/collect.md#relays, rule 3, and the column in docs/spec/data.md#postgresql.
     #[test]

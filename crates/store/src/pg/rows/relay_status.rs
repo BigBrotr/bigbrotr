@@ -44,7 +44,7 @@ text_enum! {
         Refused = "refused",
         /// The new connections of the relay or of its host are spent: it waits for the next one to come back.
         Spent = "spent",
-        /// No live socket: live budget or address cap.
+        /// No live socket: live budget, address cap or traffic limit.
         Revisit = "revisit",
     }
 }
@@ -56,6 +56,8 @@ text_enum! {
         LiveBudget = "live_budget",
         /// Each address of the relay has all its live sockets.
         AddressCap = "address_cap",
+        /// `transfer_per_month` has no bytes for its live traffic (docs/spec/flow.md#live-cap).
+        TrafficLimit = "traffic_limit",
     }
 }
 

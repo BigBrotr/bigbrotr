@@ -41,6 +41,7 @@
       "relays": {
         "live": 0,
         "beyond_live_budget": 0,
+        "beyond_traffic": 0,
         "connecting": 1641,
         "first_dial": 0,
         "first_dial_s": null,
@@ -149,7 +150,7 @@
   "traffic": {
     "month_bytes": 1500000000000,
     "cap_bytes": 6000000000000,
-    "cap_reached_ms": null
+    "cap_reached": false
   },
   "lag": {
     "admit_s": null,

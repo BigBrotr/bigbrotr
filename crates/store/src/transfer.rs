@@ -1,7 +1,8 @@
 //! The monthly transfer (docs/spec/flow.md#transfer): `transfer_per_month` counts every byte received, live
-//! included, per calendar month in UTC, and gives history a quota per day. When the day's quota is used, the governor
-//! sets the credit to 0 until 00:00 UTC; live is never cut. The governor keeps the count of the month in its row, so
-//! a restart keeps the bytes used.
+//! included, per calendar month in UTC, and gives history a quota per day and live a part of the day. When the day's
+//! quota is used, the governor sets the credit to 0 until 00:00 UTC; collect chooses which relays are live from the part
+//! of live (docs/spec/flow.md#live-cap). The governor keeps the count of the month in its row, so a restart keeps the
+//! bytes used.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,6 +13,13 @@ use serde::{Deserialize, Serialize};
 use crate::calendar::{self, Month};
 
 const DAY_SECONDS: u64 = 86_400;
+
+/// History plans with the cap less one part in this many (start value): the room for a day on which live takes more than
+/// on the day before.
+const OF_HISTORY: u64 = 100;
+/// Live plans with the cap less one part in this many, and stops there (start value): what still comes until every socket
+/// is closed.
+const OF_LIVE: u64 = 1_000;
 
 /// The history quota of one day: (cap − bytes used this month) ÷ days left, today included, − live bytes of the last
 /// 24 h. The expected live traffic of the rest of the month is the live of the last day times the days left, so this
@@ -103,6 +111,21 @@ impl MonthCount {
         }
     }
 
+    /// The bytes of a day that live and history can take from `at` to the end of the month so that the month stays under
+    /// `cap`. 0: the cap is used.
+    pub fn day_part(&self, cap: u64, at: SystemTime) -> u64 {
+        let left = (cap - cap / OF_LIVE).saturating_sub(self.used);
+        let end = Month::of_day(self.day).next().start_s();
+        let seconds = end.saturating_sub(seconds_of(at)).max(1);
+        let day = u128::from(left) * u128::from(DAY_SECONDS) / u128::from(seconds);
+        u64::try_from(day).unwrap_or(u64::MAX)
+    }
+
+    /// `cap` has no bytes left for the rest of the month: collect holds no live socket until the next one.
+    pub fn is_used(&self, cap: u64) -> bool {
+        self.used >= cap - cap / OF_LIVE
+    }
+
     /// The history quota of `day` under `cap`: from the bytes used before that day.
     pub fn quota(&self, cap: u64) -> u64 {
         let (y, m, d) = calendar::civil(self.day);
@@ -111,7 +134,7 @@ impl MonthCount {
             .saturating_sub(self.live_today)
             .saturating_sub(self.history_today);
         day_quota(
-            cap,
+            cap - cap / OF_HISTORY,
             before,
             self.live_last_day,
             calendar::days_in_month(y, m) - d + 1,
@@ -146,6 +169,10 @@ impl MonthCount {
 }
 
 fn day_of(at: SystemTime) -> u64 {
+    seconds_of(at) / DAY_SECONDS
+}
+
+fn seconds_of(at: SystemTime) -> u64 {
     at.duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() / DAY_SECONDS)
+        .map_or(0, |d| d.as_secs())
 }

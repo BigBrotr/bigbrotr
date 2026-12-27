@@ -13,11 +13,14 @@ fn at(day: u64, h: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(day * 86_400 + h * 3_600)
 }
 
+/// The cap of which history plans with 310 GB: 99% of it.
+const CAP: u64 = 313_131_313_131;
+
 /// 2026-12-01, the first day of a month of 31 days (`date -u -d 2026-12-01 +%s` / 86,400).
 const DEC_1: u64 = 20_788;
 
-// Property: the quota of a day is (cap − used) ÷ days left, today included, − the live bytes of the last 24 h, the
-// same as (cap − used − expected live) ÷ days left with expected live = live of the last day × days left; 0 when
+// Property: the quota of a day is (what history plans with − used) ÷ days left, today included, − the live bytes of the
+// last 24 h, the same as (planned − used − expected live) ÷ days left with expected live = live of the last day × days left; 0 when
 // live alone takes the rest or the month is over its cap.
 // Source of truth: the formula of docs/spec/flow.md#transfer, worked by hand for each row.
 #[test]
@@ -51,7 +54,7 @@ fn day_quota_cases() {
 // docs/spec/flow.md#transfer; December 2026 has 31 days, January 2027 31.
 #[test]
 fn month_across_days() {
-    let cap = 310 * GB;
+    let cap = CAP;
     // Dec 1: 10 GB a day for 31 days.
     let d1 = MonthCount::start(at(DEC_1, 0));
     assert_eq!((d1.day, d1.used, d1.quota(cap)), (DEC_1, 0, 10 * GB));
@@ -100,11 +103,11 @@ fn month_across_days() {
 
 // Property: the next day with a quota is tomorrow when tomorrow has one, by the same formula as tomorrow itself; else the
 // 1st of the next month, when that day has one; else none. The live of the day in progress counts as the larger of its
-// bytes so far and those of the day before. Source of truth: the formula of docs/spec/flow.md#transfer, by hand for a cap
+// bytes so far and those of the day before. Source of truth: the formula of docs/spec/flow.md#transfer, by hand for a plan
 // of 310 GB, 10 GB a day of December 2026 and January 2027; February 2027 has 28 days.
 #[test]
 fn next_quota_cases() {
-    let cap = 310 * GB;
+    let cap = CAP;
     // (day of December, used, live today, history today, live of the last day; GB) and the next day from December 1.
     for (day, [used, live, history, last], want) in [
         (0, [11, 1, 10, 0], Some(1)),
@@ -136,4 +139,24 @@ fn next_quota_cases() {
         }
     }
     assert_eq!(MonthCount::start(at(DEC_1, 0)).next_quota(0), None);
+}
+
+// Property: what a day has is the rest of 99.9% of the cap over the rest of the month, to the second; it is 0 when that is
+// used, and then only: at the last second of the month the whole rest is there. It starts again with the month. Source of
+// truth: docs/spec/flow.md#live-cap, by hand for a cap of 1,000 GB and a month of 31 days.
+#[test]
+fn day_part_cases() {
+    let cap = 1_000 * GB;
+    let count = |used| MonthCount::start(at(DEC_1, 0)).add(used, 0);
+    assert_eq!(count(0).day_part(cap, at(DEC_1, 0)), 999 * GB / 31);
+    assert_eq!(count(0).day_part(cap, at(DEC_1, 12)), 999 * GB * 2 / 61);
+    let last = at(DEC_1 + 30, 23) + Duration::from_secs(3_599);
+    assert_eq!(count(998 * GB).day_part(cap, last), 86_400 * GB);
+    for (used, is_used) in [(999 * GB - 1, false), (999 * GB, true), (2_000 * GB, true)] {
+        assert_eq!(count(used).is_used(cap), is_used);
+        assert_eq!(count(used).day_part(cap, last) == 0, is_used);
+    }
+    let january = count(2_000 * GB).at(at(DEC_1 + 31, 0));
+    assert_eq!(january.day_part(cap, at(DEC_1 + 31, 0)), 999 * GB / 31);
+    assert_eq!(count(0).day_part(u64::MAX, last), u64::MAX);
 }

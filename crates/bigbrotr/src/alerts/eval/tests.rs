@@ -564,6 +564,7 @@ fn nothing_live_through_a_restart() {
         for key in [
             "live",
             "beyond_live_budget",
+            "beyond_traffic",
             "connecting",
             "backoff",
             "paused",

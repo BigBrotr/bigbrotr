@@ -1564,13 +1564,14 @@ async fn zero_since_of_row(db: &TempDb) -> Option<u64> {
 // quota the credit is 0 on the pool; a new governor on the same database (a restart) keeps the bytes used and the
 // spent day; the next UTC day gives a new quota and the credit rises again. While the credit is 0 the row says since
 // which tick of this governor, and it says nothing once the credit is above 0.
-// Source of truth: the formula of docs/spec/flow.md#transfer worked by hand (cap 1.9 GB, 19 days left, no live
+// Source of truth: the formula of docs/spec/flow.md#transfer worked by hand (1.9 GB planned, 19 days left, no live
 // yesterday: 100 MB a day); "The month's received bytes survive a restart" of issue #623.
 #[tokio::test]
 async fn transfer_survives_a_restart() {
     let db = TempDb::new().await;
     let pool = Pool::new(MB, MAX, MB);
-    let cap = 1_900 * MB;
+    // 99% of it is 1,900 MB.
+    let cap = 1_919_191_919;
     let received = Received::default();
     let (mut g, _w) = transfer_governor(
         &pool,

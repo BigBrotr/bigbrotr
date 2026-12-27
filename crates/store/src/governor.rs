@@ -530,6 +530,17 @@ pub(crate) fn fresh(row: &row::Governor, now: SystemTime) -> bool {
     age <= ROW_FRESH
 }
 
+/// The count of the month in the `stages` of a row; that of a new installation where it has none.
+fn counted(stages: &serde_json::Value, at: SystemTime) -> MonthCount {
+    serde_json::from_value(stages["transfer"].clone()).unwrap_or_else(|_| MonthCount::start(at))
+}
+
+/// The bytes of the month at `at`, as the last tick of collect counted them.
+pub async fn month(store: &Store, at: SystemTime) -> Result<MonthCount, Error> {
+    let row = store.postgres_run(Again::Always, row::read).await?;
+    Ok(counted(&row.map(|r| r.stages).unwrap_or_default(), at).at(at))
+}
+
 // docs/spec/config.md#resources.
 /// What the configuration sets for the governor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -709,8 +720,7 @@ impl Governor {
                     // What the memory of the last collect held: a job has none.
                     kept_most = stages["store"]["wanted_max"].as_u64();
                 }
-                serde_json::from_value(stages["transfer"].clone())
-                    .unwrap_or_else(|_| MonthCount::start(at))
+                counted(&stages, at)
             }
         };
         let (live, history) = self.received.take();

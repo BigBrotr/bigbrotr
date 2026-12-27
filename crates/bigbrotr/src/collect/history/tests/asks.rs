@@ -791,6 +791,7 @@ pub(super) async fn runner_over(
             networks: vec![Network::Clearnet],
             seeds: Arc::default(),
             sockets: super::SOCKETS,
+            traffic: LiveTraffic::default(),
             since,
             keep: Keep::default(),
             logged: no_file(),

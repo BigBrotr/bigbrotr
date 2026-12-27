@@ -37,7 +37,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style) -> String {
             style,
             "daily",
             &format!(
-                "{} read once a day",
+                "{} read each hour or each day",
                 relay_count(style, n(doc.revisit.len()))
             ),
             doc.revisit.iter().map(revisit),
@@ -181,6 +181,7 @@ pub(crate) fn beyond(reason: Option<&str>) -> &'static str {
     match reason {
         Some("live_budget") => "over the limit of live relays",
         Some("address_cap") => "over the limit of live relays at one address",
+        Some("traffic_limit") => "over the traffic of the month (transfer_per_month)",
         _ => "over the limit of live relays, or of live relays at one address",
     }
 }

@@ -384,7 +384,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | bottleneck | the one resource that limits collect now | `roles.collect.bottleneck` | "bottleneck now: history bandwidth" | `status collect -v` | A C | "limit", "problem" |
 | wanted | Ids announced by NIP-77 whose body is not fetched yet. | `governor.wanted` | "12,408 ids wanted" | `status collect -v` | A C | "pending", "queue" |
 | history done | the relays whose history is read to the configured `since` | `relays.history_done` | "1,211 of 1,812 relays done · about 9 days left" | the line `history` | A C W | "synced", "complete" |
-| traffic | the bytes of this calendar month against `transfer_per_month` | `traffic {month_bytes, cap_bytes, cap_reached_ms}` | "traffic" | the line `traffic` | A C | "bandwidth" (a rate, another key), "usage" |
+| traffic | the bytes of this calendar month against `transfer_per_month` | `traffic {month_bytes, cap_bytes, cap_reached}` | "traffic" | the line `traffic` | A C | "bandwidth" (a rate, another key), "usage" |
 | doctor finding · invariant | one line of `doctor` · a count that must be 0 in a correct record | `bigbrotr.doctor/1`; `invariants` | "✓ engines …" | `doctor [--full] [--strict]` | A C | "check" (the census has checks), "test" |
 | mark (on a screen) | one of thirteen signs with one meaning each: four state marks, three message marks, and `·`, `→`, `…`, `—`, `█`, `▁` | — | `●` `◐` `○` `◌`, `✓` `!` `✗` | first on its line | C W | colour alone; a sign with two meanings |
 | dry run | print the plan of a command that changes data, write nothing | — | "plan" | `--dry-run` | C | `--plan` |

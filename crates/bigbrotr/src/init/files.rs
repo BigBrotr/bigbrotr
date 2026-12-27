@@ -423,7 +423,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         "resources.disk_free_min" => {
             of_default("max(10 GB, 1.2 × the largest partition); history stops at × 5/3")
         }
-        "resources.bandwidth" => of_default("history and audit only; live is never limited"),
+        "resources.bandwidth" => {
+            of_default("the ceiling of history and audit; the live traffic comes beside it")
+        }
         "resources.transfer_per_month" if !collects => {
             of_default("\"0\" = no limit; collect does not run, so nothing counts")
         }
@@ -436,7 +438,7 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             } else {
                 "unknown until 24 h of collection".to_owned()
             };
-            format!("\"0\" = no limit; live alone is {live}")
+            format!("\"0\" = no limit; live alone is {live}, and less keeps fewer relays live")
         }
         "resources.connections" if !collects => {
             of_default("the sockets of collect, which does not run")

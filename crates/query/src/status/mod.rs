@@ -1185,9 +1185,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         sightings: Sightings::none(MissingWord::NotRead),
         // `view` fills it: no rule judges it.
         imported: None,
-        traffic: limits
-            .transfer_per_month
-            .map(|cap| traffic(transfer, cap, now_ms)),
+        traffic: limits.transfer_per_month.map(|cap| traffic(transfer, cap)),
         lag,
         disk: governor.as_ref().map(|governor| {
             let (guards, tables) = (governor.guards(), governor.tables_bytes);
@@ -1249,23 +1247,12 @@ fn instant(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(unsigned(ms))
 }
 
-/// The bytes of the month of `count` against `cap`, and when they reach it at the mean rate of the month so far
-/// (docs/spec/flow.md#transfer): no instant when the month ends first, and none without a count.
-fn traffic(count: Option<MonthCount>, cap: u64, now_ms: i64) -> Traffic {
-    let used = count.map(|c| c.used);
-    let today = Date::from_days(now_ms.div_euclid(86_400_000));
-    let (from, until) = (today.month_start(), today.next_month());
-    let elapsed = now_ms.saturating_sub(from.start_ms()).max(1);
-    let reached = used.filter(|used| *used > 0).map(|used| {
-        let ms = i128::from(elapsed) * i128::from(cap) / i128::from(used);
-        i128::from(from.start_ms()) + ms
-    });
+/// The bytes of the month of `count` against `cap` (docs/spec/flow.md#transfer).
+fn traffic(count: Option<MonthCount>, cap: u64) -> Traffic {
     Traffic {
-        month_bytes: used,
+        month_bytes: count.map(|c| c.used),
         cap_bytes: cap,
-        cap_reached_ms: reached
-            .filter(|at| *at < i128::from(until.start_ms()))
-            .and_then(|at| i64::try_from(at).ok()),
+        cap_reached: count.is_some_and(|c| c.is_used(cap)),
     }
 }
 
