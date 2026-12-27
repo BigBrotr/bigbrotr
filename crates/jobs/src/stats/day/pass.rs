@@ -125,12 +125,16 @@ impl Made {
     }
 }
 
-/// The rows of each working table that has some. No table of them merges two rows into one.
+/// The rows of each working table that has some.
 async fn rows_held(job: Job<'_>) -> Result<Vec<(String, u64)>, Error> {
-    let sql = "SELECT table, sum(rows) FROM system.parts \
-               WHERE database = currentDatabase() AND active AND table IN {tables:Array(String)} \
-               GROUP BY table ORDER BY table";
-    run::read(job, sql, &[("tables", TABLES.to_vec().into())], "day_held").await
+    const FILE: &str = "day_held";
+    run::read(
+        job,
+        sql::load(FILE)?,
+        &[("tables", TABLES.to_vec().into())],
+        FILE,
+    )
+    .await
 }
 
 /// The slices of a pass that ended for `days` and filled all of `wanted`, when the working tables still hold it: a step

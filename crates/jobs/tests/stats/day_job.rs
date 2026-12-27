@@ -730,8 +730,8 @@ async fn a_failed_step_needs_no_second_pass() {
         .await;
     rig.ch("TRUNCATE TABLE day_bodies").await;
     rig.checkpoint("kind_day", D - 1, "ok").await;
-    let report = rig.run_k(D, ONE).await;
-    assert!(!report.failed.is_empty(), "{report:?}");
+    let ran = rig.beside_collect(day::run(rig.job(), after(D), ONE)).await;
+    assert!(ran.is_err(), "{ran:?}");
     let left = "SELECT (SELECT count() > 0 FROM day_bodies), (SELECT count() FROM day_new)";
     assert_eq!(rig.read(left).await, ["1 0"]);
     rig.ch("ALTER TABLE day_new DROP CONSTRAINT held").await;
