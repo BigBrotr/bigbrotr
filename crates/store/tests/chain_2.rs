@@ -1754,13 +1754,13 @@ mod chain {
     }
 
     // Property: a cold month goes out at 8,192 rows or 300 s after its first row, and not 1 ms before; at most 4 a
-    // epoch, the one that waited longest first. A final session row, the change of the live `pos` that rides with it
-    // and its cursor move wait while the relay has a cold row received before the end of the session, and land in the
-    // epoch that writes those rows; a final row of
-    // a relay without such rows goes at once. A crash before that leaves the open row, which the restart closes at
-    // the relay's `pinned`. The same over random epochs: `random_epochs`, a test of its own so the two run side by
-    // side. Source of truth: the rows the test sent, the rows read by SQL, and the invariants of `bigbrotr doctor`
-    // (lane store-ops).
+    // epoch, the one that waited longest first. The rows of a month past the 8,192 go out with them and take nothing of
+    // the cold quota. A final session row, the change of the live `pos` that rides with it and its cursor move wait
+    // while the relay has a cold row received before the end of the session, and land in the epoch that writes those
+    // rows; a final row of a relay without such rows goes at once. A crash before that leaves the open row, which the
+    // restart closes at the relay's `pinned`. The same over random epochs: `random_epochs`, a test of its own so the
+    // two run side by side. Source of truth: the rows the test sent, the rows read by SQL, and the invariants of
+    // `bigbrotr doctor` (lane store-ops).
     #[tokio::test]
     async fn cold_flush_and_session_order() {
         let db = TempDb::without_fsync().await;
@@ -1783,14 +1783,22 @@ mod chain {
         let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
         let mut seen = HashSet::new();
 
-        // 8,192 rows: 8,191 wait, the next one sends the month.
+        // 8,192 rows: 8,191 wait, the next one sends the month, with the 500 after it.
         for _ in 0..8_191 {
             run.send(f.copy(r[0], 202_305, 10).0).await;
         }
         run.epoch().await;
         assert!(new_parts(&db, &mut seen).await.is_empty());
         run.send(f.copy(r[0], 202_305, 10).0).await;
+        run.settle().await;
+        let of_month = run.cold.borrow().total;
+        for _ in 0..500 {
+            run.send(f.copy(r[0], 202_305, 10).0).await;
+        }
+        run.settle().await;
+        assert_eq!(run.cold.borrow().total, of_month);
         run.epoch().await;
+        assert_eq!(run.cold.borrow().total, 0);
         assert_eq!(
             new_parts(&db, &mut seen).await,
             BTreeSet::from(["202305".to_owned()])
@@ -1801,7 +1809,7 @@ mod chain {
                 "SELECT count() FROM sightings WHERE created_at < 1700000000"
             )
             .await,
-            8_192
+            8_692
         );
 
         // 300 s: six months whose first rows come 1 ms apart, newest month first.
@@ -1938,7 +1946,6 @@ mod chain {
         let (mut w, mut cold) = random_writer(&db).await;
         let bytes = w.cold();
         let mut map = Recent::default();
-        let hot = |m: Option<u32>| Hot::History(m.into_iter().collect());
         let of = async |db: &TempDb, e: &Event, table: &str| {
             ch_count(
                 db,
@@ -1958,16 +1965,16 @@ mod chain {
         assert!(matches!(seen, Seen::New), "{seen:?}");
         cold.copy(&mut epoch, a, seen, permit(), CLOCK0);
         assert!(bytes.borrow().relays.contains_key(&r[0]));
-        cold.set_hot(hot(Some(months[0])));
+        // The clock is in the month of the event, then back.
+        let hot = |m: usize| second_ms(starts[m]);
         let b = known_copy(&x, r[1], RECV0 + 1);
         let seen = map.enter(&b, 1);
         assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
-        cold.copy(&mut epoch, b, seen, permit(), CLOCK0);
+        cold.copy(&mut epoch, b, seen, permit(), hot(0));
         // The buffer left with the copy, and its bytes with it.
         assert_eq!(*bytes.borrow(), ColdBytes::default());
         let known = map.known_id(&x.id).unwrap();
-        cold.announced(&mut epoch, known, r[2], Access::Anon, RECV0 + 2, CLOCK0);
-        cold.set_hot(hot(None));
+        cold.announced(&mut epoch, known, r[2], Access::Anon, RECV0 + 2, hot(0));
         cold.fill(&mut epoch, CLOCK0, false);
         testkit::seal(&mut epoch, CLOCK0, RECV0 + 2);
         w.commit(&epoch).await.unwrap();
@@ -1994,12 +2001,10 @@ mod chain {
         db.refuse_insert_postgres("batch").await;
         assert!(w.commit(&sealed).await.is_err());
         let mut epoch = testkit::epoch(4);
-        cold.set_hot(hot(Some(months[1])));
         let b = known_copy(&y, r[1], RECV0 + 4);
         let seen = map.enter(&b, 4);
         assert!(matches!(seen, Seen::Known { .. }), "{seen:?}");
-        cold.copy(&mut epoch, b, seen, permit(), CLOCK0 + 2_000);
-        cold.set_hot(hot(None));
+        cold.copy(&mut epoch, b, seen, permit(), hot(1));
         db.allow_insert_postgres("batch").await;
         w.commit(&sealed).await.unwrap();
         assert_eq!(broken(&db).await, []);
@@ -2024,10 +2029,9 @@ mod chain {
         testkit::seal(&mut epoch, CLOCK0 + 4_000, RECV0 + 5);
         w.commit(&epoch).await.unwrap();
         let mut epoch = testkit::epoch(6);
-        cold.set_hot(hot(Some(months[2])));
         let b = known_copy(&z, r[1], RECV0 + 6);
         let seen = map.enter(&b, 6);
-        cold.copy(&mut epoch, b, seen, permit(), CLOCK0 + 4_000);
+        cold.copy(&mut epoch, b, seen, permit(), hot(2));
         drop((w, cold, epoch, map));
         assert_eq!(broken(&db).await, []);
         assert_eq!(of(&db, &z, "sightings").await, 0);
