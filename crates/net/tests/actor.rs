@@ -4376,6 +4376,7 @@ mod actor {
         assert_eq!(l.neg_message_max, 2 * 1024 * 1024);
         assert_eq!(l.neg_set_max, 1_000_000);
         assert_eq!(l.neg_kept_max, 65_536);
+        assert_eq!((l.visit.as_secs(), l.piece_first), (900, 2_000));
         assert_eq!(
             (l.silent_s, l.silent_tor_s, l.invalid_permille),
             (30, 90, 10)

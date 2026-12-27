@@ -70,7 +70,7 @@ pub fn load(ch: &Ch, harness: &str, step: u32, lines: &[u8]) -> io::Result<()> {
 /// shares no code with collect, so it holds the limit itself.
 const UNSERVED_LIST: u64 = 100;
 
-/// The `sessions` rows that cover their window whole: an `ok` one, and a `neg` one that the room of `wanted` cut, whose
+/// The `sessions` rows that cover their window whole: an `ok` one, and a `neg` one whose visit ended first, whose
 /// window is the stretch of the pieces that it finished (docs/spec/collect.md#nip77, "Pieces").
 const COVERS: &str = "(status = 'ok' OR method = 'neg' AND status = 'no_credit' AND t_from < t_to)";
 

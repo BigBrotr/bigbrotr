@@ -31,7 +31,7 @@ use bigbrotr_net::actor::status::{Socket, Status};
 use bigbrotr_net::actor::{Handle, LiveSub};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::verify::Verify;
-use bigbrotr_store::governor::{self, Clock, Governor, Live, Neg};
+use bigbrotr_store::governor::{self, Clock, Governor, Live};
 use bigbrotr_store::lookup::SEEN_ON_NO_OTHER_HIGH;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::prune;
@@ -454,8 +454,8 @@ pub(super) struct Steer {
     /// The credit that the governor sets: a register outside the pool, so that a cold hold sets the pool to 0 while
     /// the governor's value stays (docs/spec/flow.md#cold-quota, item 1).
     pub(super) wanted: Credit,
-    /// The governor's `neg`, for the history runner, which it also wakes (`Steer::credit`).
-    pub(super) neg: watch::Sender<Neg>,
+    /// Wakes the history runner (`Steer::credit`).
+    pub(super) wake: watch::Sender<()>,
     pub(super) actors: Actors,
     pub(super) shares: Shares,
     /// The cold bytes in a lane at which one relay stops the work of that lane (`config::Collect::cold_per_relay`).
@@ -467,7 +467,7 @@ impl Steer {
     pub(super) fn new(
         credit: Credit,
         wanted: Credit,
-        neg: watch::Sender<Neg>,
+        wake: watch::Sender<()>,
         actors: Actors,
         shares: Shares,
         cold_per_relay: u64,
@@ -475,7 +475,7 @@ impl Steer {
         Steer {
             credit,
             wanted,
-            neg,
+            wake,
             actors,
             shares,
             cold_per_relay,
@@ -483,17 +483,14 @@ impl Steer {
         }
     }
 
-    /// The history pool takes the governor's credit, or 0 while its cold total holds (`cold`); then the runner gets
-    /// `neg`, when a tick gives one. The runner is woken once both are set, and only when it may start what it could
-    /// not before: the credit rises from 0, or `neg` goes to `may_start` (docs/spec/flow.md#history-start).
-    pub(super) fn credit(&self, cold: bool, neg: Option<Neg>) {
+    /// The history pool takes the governor's credit, or 0 while its cold total holds (`cold`). The runner is woken when
+    /// the credit rises from 0: it may start what it could not before (docs/spec/flow.md#history-start).
+    pub(super) fn credit(&self, cold: bool) {
         let before = self.credit.get();
         let credit = self.credit.set(if cold { 0 } else { self.wanted.get() });
-        self.neg.send_if_modified(|now| {
-            let held = *now == Neg::Hold;
-            *now = neg.unwrap_or(*now);
-            (before == 0 && credit > 0) || (held && *now == Neg::MayStart)
-        });
+        if before == 0 && credit > 0 {
+            self.wake.send_replace(());
+        }
     }
 
     /// Each relay at `cold_per_relay` cold bytes of `lane` or more stops the work of that lane; below, it goes on.
@@ -591,8 +588,8 @@ pub(super) struct Summary {
 
 /// The bytes that the sockets of the actors received, into the monthly transfer of the governor
 /// (docs/spec/flow.md#transfer): at each tick, what the counters of net (`bb_net_received_bytes_total`) gained since
-/// the tick before. `live` takes the bytes of method `live`, `history` those of `req` and `neg`: history, audit, the
-/// body fetch, the probe, and the frames of a live recovery, which net counts as `req` on the live socket. So a
+/// the tick before. `live` takes the bytes of method `live`, `history` those of `req` and `neg`: history, the
+/// bodies asked by id, the probe, and the frames of a live recovery, which net counts as `req` on the live socket. So a
 /// recovery counts toward the quota of the day, as a request that asks the past does.
 pub(super) struct Transfer {
     received: Received,
@@ -953,7 +950,7 @@ impl Flow {
 
     fn on_cold(&self, lane: Lane, cold: &ColdBytes) {
         self.steer.cold(lane, cold);
-        self.steer.credit(self.cold_holds(), None);
+        self.steer.credit(self.cold_holds());
     }
 
     /// The cold total of history is at its quota (docs/spec/flow.md#cold-quota).
@@ -998,18 +995,13 @@ impl Flow {
             Err(e) => tracing::warn!(error = %e, "the stage summary is not written"),
         }
         self.transfer.count(&self.summary.net);
-        let neg = match self.governor.tick(store, at).await {
-            Ok(state) => {
-                self.steer.live(state.live, unix_ms(at));
-                state.neg
-            }
+        match self.governor.tick(store, at).await {
+            Ok(state) => self.steer.live(state.live, unix_ms(at)),
             Err(e) => {
                 tracing::warn!(error = %e, "governor row not written; the next tick writes it");
-                // A tick that gives no state is no proof that `wanted` is under its bound.
-                Neg::Hold
             }
-        };
-        self.steer.credit(self.cold_holds(), Some(neg));
+        }
+        self.steer.credit(self.cold_holds());
     }
 
     /// What the stage summary reads at the tick beside the tally: `seen` of the rows, and the pools, the cold bytes,

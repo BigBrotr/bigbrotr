@@ -725,7 +725,7 @@ pub struct Governor {
     pub parts_max: Option<u32>,
     /// The part of the merge threads of ClickHouse that work, 0 to 1.
     pub merge_pool_share: Option<f64>,
-    /// Ids announced by NIP-77 whose body is still missing.
+    /// The ids that wait for their body: those of the open NIP-77 lists, and those that a refetch asks again.
     pub wanted: u64,
     // docs/spec/flow.md#status.
     /// The inserts that the engine delayed in the last governor tick. Null when that tick did not measure them: the

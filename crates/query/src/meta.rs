@@ -228,7 +228,9 @@ impl Query {
                     FROM bigbrotr.coverage_month WHERE covered_s > 0";
         let span: Vec<(u16, u32, u32)> = self.read(span, "span of the record", rest).await?;
         let (first, oldest, newest) = span.first().copied().unwrap_or_default();
-        let complete_to = self.last_day(&stats::daily_tables(), rest).await?.ok();
+        // a table that waits for its first rebuild, as after an upgrade that brings it, says nothing of the others
+        let days = self.last_days(&stats::daily_tables(), rest).await?;
+        let complete_to = days.into_iter().map(|(_, day)| day).min();
         let imports = "SELECT id, source, toUInt16(toDate(ended, 'UTC')) FROM bigbrotr.imports FINAL ORDER BY id";
         let imports: Vec<(u16, String, u16)> = self.read(imports, "import runs", rest).await?;
         Ok(Recorded {

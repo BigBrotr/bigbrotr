@@ -55,7 +55,7 @@ pub(crate) fn of_months(ids: &[Known], seed: u64) -> Vec<Known> {
 /// A random sample of at most `most` of the ids offered one at a time, each id equally likely (Algorithm R, J.
 /// Vitter): it holds `most` ids however many come, so a list of any length is sampled in that memory while it
 /// arrives. The caller offers each id once; `random` does it, and leaves out the kinds of the restricted set.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Reservoir<T = Known> {
     most: usize,
     ids: Vec<T>,

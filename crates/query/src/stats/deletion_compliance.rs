@@ -92,11 +92,11 @@ pub async fn deletion_compliance(
             frame.is_collected = is_collected(r, id).await?;
         }
         let key = |t: &Targets| [t.month.into(), t.relay.into(), t.kind.into()];
-        let (rows, next) = frame.with_not_recorded(found, usize::MAX, key);
+        let (rows, next) = frame.with_unknown(&frame.not_recorded, found, usize::MAX, key);
 
         let mut runs = BTreeMap::new();
         let item = |row: Row<Targets>| match row {
-            Row::NotRecorded(month) => Ok(DeletionComplianceItem::NotRecorded(not_recorded(month))),
+            Row::Unknown(month) => Ok(DeletionComplianceItem::NotRecorded(not_recorded(month))),
             Row::Counted(t) => {
                 runs.insert(t.month, t.run);
                 let is_measured = t.is_checked || t.still_served > 0;

@@ -1434,6 +1434,7 @@ fn stats_flags() {
         &["relay", RELAY],
         &["arrival-spread"],
         &["spot-checks"],
+        &["zaps"],
     ] {
         let ask = [&["stats"], question, &["--as-of"]].concat();
         reads_its_arguments(&[&ask[..], &["2026-12-09"]].concat());
@@ -1689,6 +1690,7 @@ fn problem_on_stdout() {
         (&["relay", "show", "https://relay.example.com"], 2),
         (&["event", nsec], 2),
         (&["author", nsec], 2),
+        (&["stats", "zaps", "--target", nsec], 2),
         (&["event", &npub], 2),
         // The words that clap refuses itself and repeats.
         (&["event", "1:x:", nsec], 2),

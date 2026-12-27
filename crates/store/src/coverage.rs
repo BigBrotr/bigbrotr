@@ -158,17 +158,6 @@ pub struct Revisited {
     pub ended: u64,
 }
 
-/// The final row of a NIP-77 session that stopped before the end of its window (`Store::cuts`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Cut {
-    /// The stretch that it covers.
-    pub window: Window,
-    /// The ids unserved by the relay, and the size of its set in the stretch.
-    pub missing: u64,
-    pub remote_ids: u64,
-    pub ended_ms: i64,
-}
-
 impl Store {
     /// The events that each relay gave on the last closed day and that are dated that day, so a history that came on
     /// it does not count (docs/spec/collect.md#limits, "The order of the turns"). Empty before the first closed day and
@@ -185,32 +174,6 @@ impl Store {
             .await
             .map_err(ch_error("read the events of the last day by relay"))?;
         Ok(rows.into_iter().map(|(r, n)| (RelayId(r), n)).collect())
-    }
-
-    /// The NIP-77 sessions of `relay` that stopped before the end of their window with a stretch at or above `from`, in
-    /// order of `t_from` and end (docs/spec/collect.md#nip77, "Pieces"): what the next session of that window goes on
-    /// from.
-    pub async fn cuts(&self, relay: RelayId, from: u64) -> Result<Vec<Cut>, Error> {
-        let rows: Vec<(u64, u64, u64, u64, i64)> = self
-            .clickhouse()
-            .query(&format!(
-                "SELECT t_from, t_to, missing, remote_ids, toUnixTimestamp64Milli(ended) AS ended_ms \
-                 FROM sessions FINAL \
-                 WHERE relay = ? AND {HISTORY} AND method = 'neg' AND status = 'no_credit' \
-                   AND t_from < t_to AND t_from >= ? ORDER BY t_from, ended, id"
-            ))
-            .bind(relay.0)
-            .bind(from)
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the cut sessions"))?;
-        let cut = |(t_from, t_to, missing, remote_ids, ended_ms)| Cut {
-            window: Window { t_from, t_to },
-            missing,
-            remote_ids,
-            ended_ms,
-        };
-        Ok(rows.into_iter().map(cut).collect())
     }
 
     /// The id of the newest sighting of `relay` that this installation made (`src = 0`) with `created_at` at or below
@@ -428,6 +391,32 @@ impl Store {
             .await
             .map_err(ch_error("read the last audits"))?;
         let row = |(relay, bottom, started)| (RelayId(relay), bottom, u64::from(started));
+        Ok(rows.into_iter().map(row).collect())
+    }
+
+    /// The audits that ended `ok` at or after `since` and stopped above each of `bottoms`, the oldest first: the relay, the
+    /// window that each covered and its start, in Unix seconds. They are the parts of the passes that did not end.
+    pub async fn audited_parts(
+        &self,
+        since: SystemTime,
+        bottoms: &[u64],
+    ) -> Result<Vec<(RelayId, Window, u64)>, Error> {
+        let rows: Vec<(u32, u64, u64, u32)> = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT relay, t_from, t_to, toUnixTimestamp(started) FROM sessions FINAL \
+                 WHERE method = 'neg' AND status = 'ok' AND t_from < t_to \
+                   AND ended >= fromUnixTimestamp64Milli(?) AND {AUDIT} AND NOT has(CAST(? AS Array(UInt64)), t_from) \
+                 ORDER BY sessions.started, id"
+            ))
+            .bind(unix_ms(since))
+            .bind(bottoms)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the parts of the last audits"))?;
+        let row = |(relay, t_from, t_to, started)| {
+            (RelayId(relay), Window { t_from, t_to }, u64::from(started))
+        };
         Ok(rows.into_iter().map(row).collect())
     }
 

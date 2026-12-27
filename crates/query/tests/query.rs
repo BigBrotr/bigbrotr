@@ -175,7 +175,8 @@ async fn relay_doors_equal_lookup() {
         of(4).await.unwrap(),
         of(5).await.unwrap(),
     );
-    assert_eq!((main.latency.checks, main.received.total), (4, 49));
+    // Its walks sent 40 and 9 events, its NIP-77 session 7.
+    assert_eq!((main.latency.checks, main.received.total), (4, 40 + 9 + 7));
     assert_eq!(alias.alias_of.as_deref(), Some(urls[0].as_str()));
     assert!(main.collected && !left.collected);
     assert!(idle.latest.open.is_none() && idle.received.total == 0);
