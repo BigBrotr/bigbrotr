@@ -10,7 +10,8 @@ use bigbrotr_store::Store;
 use bigbrotr_store::chain::Inputs;
 use bigbrotr_store::disk::{self, DiskFreeMin, Guards};
 use bigbrotr_store::governor::{
-    self as gov, Bulk, ChainTimes, Disk, Governor, InMemory, Limits, Live, Signals, State, step,
+    self as gov, Bulk, ChainTimes, Disk, GiveWay, Governor, InMemory, Limits, Live, Signals, State,
+    step,
 };
 use bigbrotr_store::metrics;
 use bigbrotr_store::pg::rows::governor as row;
@@ -1034,6 +1035,85 @@ fn bulk_go_ahead() {
         now = gov::decide(&on(s, 400), &now, MAX, &GUARDS);
         assert_eq!(now.bulk, want, "{now:?}");
     }
+}
+
+// Property: the jobs wait while live is late, and go on at the first tick that finds it in time. A live that is late for
+// good holds them for 10 min, then lets them go for 5 min, again and again; and whatever live does, also when it is in
+// time for one tick now and then, the jobs have a third of the time less one wait. Source of truth:
+// docs/spec/flow.md#jobs-wait, the ticks counted here by hand.
+#[test]
+fn the_wait_for_live_has_a_bound() {
+    let waits = |late: &dyn Fn(u64) -> bool| -> Vec<bool> {
+        let mut way = GiveWay::default();
+        let ticks = 0..6 * 60 * 6_u64;
+        ticks.map(|n| way.tick(time(n * 10), late(n))).collect()
+    };
+    let lengths = |waits: &[bool]| -> Vec<(bool, usize)> {
+        let same = waits.chunk_by(|a, b| a == b);
+        same.map(|c| (c[0], c.len())).take(4).collect()
+    };
+    assert_eq!(lengths(&waits(&|_| false)), [(false, 2_160)]);
+    assert_eq!(
+        lengths(&waits(&|n| (6..9).contains(&n))),
+        [(false, 6), (true, 3), (false, 2_151)]
+    );
+    assert_eq!(
+        lengths(&waits(&|_| true)),
+        [(true, 60), (false, 30), (true, 60), (false, 30)]
+    );
+    for every in [1, 2, 3, 7, 59, 60, 61, 400] {
+        for in_time in [1, 5, 30] {
+            let all = waits(&|n| n % (every + in_time) >= in_time);
+            let go = all.iter().filter(|waits| !*waits).count();
+            assert!((all.len() - go) <= 60 + 2 * go, "{every} {in_time}: {go}");
+        }
+    }
+    // The clock of the host goes 8 h ahead in a wait: the jobs go on for their 5 min, not for 4 h.
+    let mut way = GiveWay::default();
+    let ahead = |n: u64| if n < 30 { 0 } else { 8 * 3_600 };
+    let waits: Vec<bool> = (0..200)
+        .map(|n| way.tick(time(n * 10 + ahead(n)), true))
+        .collect();
+    assert_eq!(
+        lengths(&waits),
+        [(true, 30), (false, 30), (true, 60), (false, 30)]
+    );
+}
+
+// Property: a live lag past its target takes the go-ahead from every job, in the row that they ask, and says so; at the
+// target, and once live is in time again, the jobs have it, for the rule of the engine went on beside the wait: its word
+// is what a job gets that gives live no way. With no collect there is no live to wait for, whatever its last row says.
+// Source of truth: docs/spec/flow.md#jobs-wait, the
+// target of the live lag of docs/spec/flow.md#alerts (`LiveLagHigh`: 5 s), the `collect` part sent here.
+#[tokio::test]
+async fn a_late_live_takes_the_go_ahead() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let pool = Pool::new(MB, MAX, MB);
+    let (mut g, w) = new_governor(&pool, metrics::StoreMetrics::default());
+    for (lag_s, waits) in [(5.0, false), (5.1, true), (300.0, true), (0.4, false)] {
+        let part = serde_json::json!({ "at_ms": 7, "lag": { "live_p95_s": lag_s } });
+        w.collect.send_replace(part);
+        // The engine is shared: a busy moment makes a tick that is not calm.
+        let mut tries = 0..CALM_TRIES;
+        while g.tick(db.store(), SystemTime::now()).await.unwrap().bulk != Bulk::MayStart {
+            tries.next().expect("no calm tick: the engine is busy");
+        }
+        let row = row::read(db.postgres()).await.unwrap().unwrap();
+        let want = if waits { Bulk::Pause } else { Bulk::MayStart };
+        assert_eq!(row.bulk, want, "{lag_s}");
+        assert_eq!(gov::go_ahead(db.store(), FREE).await, want, "{lag_s}");
+        let beside = gov::go_ahead_beside_live(db.store(), FREE).await;
+        assert_eq!(beside, Bulk::MayStart, "{lag_s}");
+        assert_eq!(gov::gives_way(db.store()).await, waits, "{lag_s}");
+    }
+    let late = serde_json::json!({ "at_ms": 7, "lag": { "live_p95_s": 9.0 } });
+    w.collect.send_replace(late);
+    g.tick(db.store(), SystemTime::now()).await.unwrap();
+    assert!(gov::gives_way(db.store()).await);
+    drop(collect);
+    while db.store().collect_locked().await.unwrap() {}
+    assert!(!gov::gives_way(db.store()).await);
 }
 
 /// A row of the governor written at `at` with `bulk`.

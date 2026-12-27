@@ -75,9 +75,7 @@ def keys_block(stale=False, public=False):
     rows = [[f"<code>{k}</code>" if " " not in k else f'<span class="words">{k}</span>', edited.get(k, (v, o))[0],
              edited.get(k, (v, o))[1]] for k, v, o in keys]      # a group of keys is words, a key is mono
     body = W.table([C("Key", "key"), C("Value", "words", br=True), C("Origin", "words")], rows, size="wide", dense=True)
-    return W.block("keys", "The file in force", body,
-                   aside=f"the file of <code>serve</code>{SEP}hash {d(EDITED if stale else S.CONFIG_PUBLIC if public else S.CONFIG)}",
-                   source=CFG_ROWS)
+    return W.block("keys", "The file", body, aside="as the last <code>bigbrotr config env</code> read it", source=CFG_ROWS)
 
 
 def derived_block():
@@ -167,7 +165,7 @@ def anon_block(public=False):
          "an IPv4 address or an IPv6 /64. A page is one request; the rows of its reads count against the quota. Above "
          "it: <code>429 rate-limited</code>"),
         ("all anonymous readers", f"{q(2, 'billion')} rows read a minute, together", "so that many addresses cannot take more than this share"),
-        ("relay interface", "<code>off</code>", "<code>[serve] surfaces</code> has no <code>relay</code>: no Nostr client can read this installation"),
+        ("relay interface", "<code>off</code>", "this serve has no relay interface: no Nostr client can read this installation"),
         ("contact", f'<a href="{IDENTITY[1]}"><code>{IDENTITY[1]}</code></a>',
          f'set: About, each relay page and the <code>User-Agent</code> show it ({a("/about", "About")})'),
     ]
