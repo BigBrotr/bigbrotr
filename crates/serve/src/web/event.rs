@@ -382,9 +382,7 @@ fn gone(context: &Context, seen: &[EventRelay]) -> Vec<Gone> {
     let rows = seen.iter().filter_map(|item| {
         let (at_ms, session, change, why) = match item.proof.as_ref()? {
             Proof::Transition(t) => (t.at_ms, t.session, "gone", t.cause),
-            Proof::Retention(r) => {
-                (r.at_ms, r.session, "horizon", Some(RemovalCause::Retention))
-            }
+            Proof::Retention(r) => (r.at_ms, r.session, "horizon", Some(RemovalCause::Retention)),
             Proof::Session(_) => return None,
         };
         Some(Gone {

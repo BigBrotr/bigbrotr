@@ -196,7 +196,11 @@ async fn a_deleted_event_that_a_relay_serves() {
         let relays = json(&format!("/v1/events/{id}/relays?presence={presence}"));
         let item = &relays["items"][0];
         assert_eq!(item["presence"], presence, "{id}: {relays}");
-        assert_eq!(item["proof"]["transition"]["cause"].as_str(), cause, "{id}: {relays}");
+        assert_eq!(
+            item["proof"]["transition"]["cause"].as_str(),
+            cause,
+            "{id}: {relays}"
+        );
         let html = words(&got(&format!("/events/{id}")));
         assert!(
             html.contains(says),
