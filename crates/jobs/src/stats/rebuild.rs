@@ -1219,7 +1219,8 @@ impl Rebuild<'_> {
             let gone = months_of(self.job, FROM_EVENTS).await?;
             let kept = |month: &&u32| !self.removed.drops(**month);
             let kept: Vec<u32> = gone.iter().filter(kept).copied().collect();
-            self.back(step.table, rows.into, &kept).await?;
+            let into = format!("{}_next", step.table);
+            self.back(step.table, &into, &kept).await?;
             step::fill(self.job, self.session, step, rows).await?;
             // As in `by_month`.
             if months_of(self.job, FROM_EVENTS).await? == gone {
