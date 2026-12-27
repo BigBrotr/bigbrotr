@@ -336,18 +336,18 @@ async fn cold_rows_go_before_the_drop() {
 
 // collect::neg_session_open_across_the_pause (race). Property: a NIP-77 session that announced E and is open when the
 // prune asks ends `interrupted` and covers nothing, no `neg` sighting of E by its relay is left by the drop or lands
-// after it, and after the resume E is fetched as new. Relay B (NIP-77) announces E and 20,000 ids that it never serves
-// (`Hostile::Advertise`); its window of 2023-11 is the first that history asks, as a `neg` row of the test covers B
-// from 2023-12 on. E's body and a sighting from another relay are in the record, so the read of its need list finds E known:
-// the session holds it as a `neg` sighting of B until its samples pass, which it asks after its bodies
-// (docs/spec/collect.md#spot-checks). The session asks the bodies of the others when the prune asks: a body request with
-// another id than E went out, and none with E. After the resume the window is asked again, E's body is gone, and the
-// first body request asks it, as E is newer than the others. collect asks history with `since = "all"`; the prune reads `since = "none"`, its own file, as a
-// prune of v0.4 that removes ids beside such a history does (its refusal of a `since` before the month is not under
-// test here). Sources of truth: docs/spec/collect.md#prune-pause
-// (step 2: "A NIP-77 session ends `interrupted`, so its held `neg` sightings are never written and its window is asked
-// again"), #nip77 ("When a body arrives: the relay that served it gets a `req` sighting"); the request log of B;
-// `sessions FINAL` and `sightings` by SQL.
+// after it, and after the resume E is fetched as new. Relay B (NIP-77, no `COUNT`, so that its month is one piece)
+// announces E and 7,500 ids that it never serves (`Hostile::Advertise`): 45 requests, minutes at the pace of a host.
+// Its window of 2023-11 is the first that history asks, as a `neg` row of the test covers B from 2023-12 on. E's body
+// and a sighting from another relay are in the record, so the read of its need list finds E known: the session holds it
+// as a `neg` sighting of B until its samples pass, which it asks after its bodies (docs/spec/collect.md#spot-checks).
+// The session asks the bodies of the others when the prune asks: a body request with another id than E went out, and
+// none with E. After the resume the window is asked again, E's body is gone, and the first body request asks it, as E
+// is newer than the others. collect asks history with `since = "all"`; the prune reads `since = "none"`, its own file,
+// as a prune of v0.4 that removes ids beside such a history does (its refusal of a `since` before the month is not
+// under test here). Sources of truth: docs/spec/collect.md#prune-pause (step 2: "A NIP-77 session ends `interrupted`,
+// so its held `neg` sightings are never written and its window is asked again"), #nip77 ("When a body arrives: the
+// relay that served it gets a `req` sighting"); the request log of B; `sessions FINAL` and `sightings` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn neg_session_open_across_the_pause() {
     let db = TempDb::new().await;
@@ -359,10 +359,13 @@ async fn neg_session_open_across_the_pause() {
             relays: 0,
             rate: Rate::off(),
             hostile: vec![Hostile::Advertise {
-                ids: 20_000,
+                ids: 7_500,
                 serve: false,
             }],
-            classes: vec![bigbrotr_replay::Class::Nip77(Nip77::default())],
+            classes: vec![bigbrotr_replay::Class::Nip77(Nip77 {
+                count: false,
+                ..Nip77::default()
+            })],
             served_log: None,
         },
         Vec::new(),

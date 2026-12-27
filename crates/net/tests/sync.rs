@@ -595,6 +595,30 @@ mod sync {
         assert_eq!(w.t_to, at + 1);
     }
 
+    /// Property: weeks with no event that is new here cost few requests: each piece after one with few ids starts at
+    /// twice its length. The set lies in the oldest hours of 30 days; at the share of the first piece, 50 of 3,000 ids,
+    /// the pieces above it would be over 400. Source of truth: docs/spec/collect.md#nip77, "Pieces"; the pieces, counted
+    /// here: about one for each doubling of the length and of the distance to the set.
+    #[tokio::test(start_paused = true)]
+    async fn quiet_weeks_take_few_pieces() {
+        let (events, w) = signed(3_000);
+        let w = Window {
+            t_to: w.t_from + 30 * DAY,
+            ..w
+        };
+        let limits = Limits {
+            piece_first: 50,
+            ..limits()
+        };
+        let (_net, _tap, mut run) = tapped_with(events, 1_000_000, Play::pass(), limits).await;
+        let mut stage = Stage::new(u64::MAX);
+        let (end, _) = stage.session(&mut run, 101, w).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(end.found, 3_000);
+        let quiet = stage.took.iter().filter(|(_, ids)| *ids == 0).count();
+        assert!((1..=30).contains(&quiet), "{:?}", stage.took);
+    }
+
     /// Property: a session that had its relay for `Limits::visit` ends `ok` after the piece that it is in, with the stretch
     /// of the pieces that it finished, and the next one goes on right below. Source of truth: a limit of 0, with which
     /// every session has one piece; the events that the relay holds.

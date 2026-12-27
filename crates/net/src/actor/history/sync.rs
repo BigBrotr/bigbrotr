@@ -211,6 +211,8 @@ struct Sized {
     wanted: u64,
     /// The last piece taken: its length and its need ids.
     last: Option<(u64, u64)>,
+    /// Twice its length, once, when it named at most half of the ids that it could.
+    sparse: Option<u64>,
 }
 
 impl Sized {
@@ -221,11 +223,14 @@ impl Sized {
             named: 0,
             wanted: 0,
             last: None,
+            sparse: None,
         }
     }
 
     /// Collect took a piece of `length` with `named` need ids.
     fn took(&mut self, length: u64, named: u64, took: &Took) {
+        let sparse = named.saturating_mul(2) <= self.most();
+        self.sparse = sparse.then_some(length.saturating_mul(2));
         self.room = took.room;
         self.named = self.named.saturating_add(named);
         self.wanted = self.wanted.saturating_add(took.wanted);
@@ -803,7 +808,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let k = n.n.div_ceil(c.cap).max(new.div_ceil(kept)).min(p.hours());
             let most = c.sized.most();
             let length = if new > most {
-                shorter(&p, most, new)
+                // The events of the last weeks are here already on many relays: by the share alone each piece of those
+                // weeks would be as short as one that is full.
+                let sparse = c.sized.sparse.take().unwrap_or(0);
+                shorter(&p, most, new).max(sparse.min(p.length() / 2))
             } else {
                 u64::MAX
             };
