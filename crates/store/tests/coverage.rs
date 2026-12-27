@@ -1856,8 +1856,9 @@ async fn history_sums_while_sessions_close() {
 // live recovery; it counts in no sum; what it covers is covered; it is an end of its relay with its mark. The last
 // revisit of a relay is its newest closed one by its start, with the asked window of its filter also when it covered a
 // part; an open one, one that ended before the instant and one whose filter names no window are not it. A note that is
-// no `true` marks nothing. Read as the user `collect`. Source of truth: the rows below, by hand from
-// docs/spec/collect.md#sessions and #recent-walk.
+// no `true` marks nothing. A refused session of history that asked two months stops nothing either, and still gives the
+// top of the range. Read as the user `collect`. Source of truth: the rows below, by hand from
+// docs/spec/collect.md#sessions, #recent-walk and #ranges.
 #[tokio::test]
 async fn revisits_apart() {
     use bigbrotr_store::coverage::Revisited;
@@ -1877,7 +1878,7 @@ async fn revisits_apart() {
     };
     let rows = [
         // Relay 1: history refused at 90 h; then three revisits, the newest one stopped at 20 h.
-        row(1, 1, "", (900, 90), hour(90), "refused_age"),
+        row(1, 1, "", (180, 90), hour(90), "refused_age"),
         row(2, 1, mark, (100, 52), hour(100), "ok"),
         row(3, 1, mark, (53, 28), hour(28), "refused_auth"),
         row(4, 1, mark, (29, 4), hour(20), "interrupted"),
@@ -1905,6 +1906,8 @@ async fn revisits_apart() {
             filter: r#"{"revisit":true}"#.to_owned(),
             ..row(10, 3, mark, (60, 11), hour(11), "interrupted")
         },
+        // Relay 4: a refused range of two months.
+        row(11, 4, "", (900, 90), hour(90), "refused_age"),
     ];
     insert_unmerged(&db, &rows).await;
     let collect = db.store_as("collect").await;
@@ -1932,6 +1935,7 @@ async fn revisits_apart() {
             Some(hour(72)),
             Some(hour(12)),
         ),
+        (4, vec![], vec![], None, Some(hour(90))),
     ] {
         let history = coverage.of(RelayId(relay), []);
         let tops: Vec<u64> = history.refused.iter().map(|r| r.top).collect();

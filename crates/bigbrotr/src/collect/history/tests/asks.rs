@@ -961,8 +961,7 @@ async fn bodies_at_credit_0_are_no_credit() {
         }
     };
     assert_eq!(named, [corpus[0].id]);
-    let run = &runner.runs[&end.session];
-    let window = run.window;
+    let window = runner.runs[&end.session].range;
     runner.toward(to_runner(end.clone())).await;
     let Some(Report::SessionEnd(last)) = finals.recv().await else {
         panic!("want the final row of the session");
@@ -993,7 +992,7 @@ async fn bodies_at_credit_0_are_no_credit() {
         runner
             .runs
             .values()
-            .any(|r| r.relay == relay && r.window == window),
+            .any(|r| r.relay == relay && r.range == window),
         "the relay waits"
     );
     for a in read_actors(&runner.parts.actors).values() {

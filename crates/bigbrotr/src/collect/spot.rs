@@ -7,7 +7,7 @@
 //! says what came of each id (`Report::Checked`), and with the claim of each id (`Sampled`) that says how each check
 //! went and gives its `samples` rows, which wait in the stage for the final row of the session.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
@@ -69,9 +69,7 @@ pub(super) struct Claims {
     /// The piece whose bodies it asks (docs/spec/collect.md#nip77, "Bodies"); `None` between two pieces.
     pub(super) piece: Option<Piece>,
     pub(super) tally: Tally,
-    /// `HAVE` of the have ids at random, with their `created_at`: a have list can name every id of a local set, so only
-    /// these are held. Their kinds come from the record (`have_sample`).
-    have: Reservoir<(u64, EventId)>,
+    have: Haves,
     seed: u64,
     kinds: AskedKinds,
     /// The actor got the ids of its samples (`answered`). With `provenance = "off"` it asks none, and the session has
@@ -120,7 +118,7 @@ impl Claims {
             hash,
             piece: None,
             tally: Tally::default(),
-            have: Reservoir::of(HAVE, seed),
+            have: Haves::of(seed),
             seed,
             kinds,
             asked: false,
@@ -239,7 +237,7 @@ impl Claims {
 
     /// A have id. The actor names each one of a session once.
     pub(super) fn have(&mut self, created_at: u64, id: EventId) {
-        self.have.offer((created_at, id));
+        self.have.offer(created_at, id);
     }
 
     /// For `Report::Samples`: the sample of the need ids whose body is known, at most 20 at random, and the have ids that
@@ -265,7 +263,7 @@ impl Claims {
     /// The `neg` sightings that the end `status` of the session gives, once, with which it gives up every list. `ok`
     /// comes only when every sample passed, and a relay gets no sighting of an id that it did not serve to them.
     pub(super) fn sightings(&mut self, status: Status) -> Vec<KnownId> {
-        self.have = Reservoir::of(HAVE, self.seed);
+        self.have = Haves::of(self.seed);
         (self.bodies, self.piece) = (Arc::default(), None);
         let mut announced = Arc::unwrap_or_clone(std::mem::take(&mut self.announced));
         let unserved = std::mem::take(&mut self.needs).unserved;
@@ -421,6 +419,42 @@ impl Stretch {
 /// The have ids that `have_sample` draws from: the versions of a replaceable event that a relay replaced are most of some
 /// lists, and no check asks them.
 const HAVE: usize = 1_000;
+
+/// `HAVE` of the have ids of a session at random, and `SAMPLE` of each month, so that a month with few of them is tested
+/// beside one with many; with their `created_at`. A have list can name every id of a local set, so only these are held.
+/// Their kinds come from the record (`have_sample`).
+#[derive(Clone, Debug)]
+struct Haves {
+    all: Reservoir<(u64, EventId)>,
+    months: BTreeMap<Partition, Reservoir<(u64, EventId)>>,
+    seed: u64,
+}
+
+impl Haves {
+    fn of(seed: u64) -> Haves {
+        Haves {
+            all: Reservoir::of(HAVE, seed),
+            months: BTreeMap::new(),
+            seed,
+        }
+    }
+
+    fn offer(&mut self, created_at: u64, id: EventId) {
+        self.all.offer((created_at, id));
+        let month = self.months.entry(Partition::of(created_at));
+        let month = month.or_insert_with(|| Reservoir::of(samples::SAMPLE, self.seed));
+        month.offer((created_at, id));
+    }
+
+    /// Each id once.
+    fn ids(self) -> Vec<(u64, EventId)> {
+        let mut ids = self.all.ids();
+        ids.extend(self.months.into_values().flat_map(Reservoir::ids));
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+}
 
 /// The sample of the have ids, of `have` with their kinds from the record: none of a kind that no check asks
 /// (`samples::checked`) or that the session did not ask.
@@ -1095,6 +1129,17 @@ mod tests {
             assert_eq!(c.bytes(), 0);
             assert!(c.sightings(Status::Ok).is_empty(), "once");
         }
+        // A month with few have ids beside one with many: 20 of it are in the list that the sample is drawn from.
+        let mut c = claims(9, AskedKinds::default());
+        let (oct, nov) = (1_697_328_000, 1_700_000_000);
+        for n in 0..30_030_u64 {
+            let mut id = [0; 32];
+            id[..8].copy_from_slice(&n.to_be_bytes());
+            c.have(if n < 30 { oct } else { nov }, EventId(id));
+        }
+        let have = c.samples().1;
+        assert!(have.iter().filter(|(at, _)| *at == oct).count() >= 20);
+        assert!((1_000..=1_040).contains(&have.len()));
         // Asked, and the runner stopped before anybody answered; or `provenance = "off"`, with no samples.
         for asks in [true, false] {
             let mut c = claims(9, AskedKinds::default());

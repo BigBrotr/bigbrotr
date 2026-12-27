@@ -229,7 +229,7 @@ async fn newest_window_after_a_restart() {
     whole_step(&mut runner).await;
     // The recent window of the other relay is a revisit, which is no part of the range.
     let history = runner.runs.values().filter(|r| r.revisit.is_none());
-    let runs: Vec<(RelayId, Window)> = history.map(|r| (r.relay, r.window)).collect();
+    let runs: Vec<(RelayId, Window)> = history.map(|r| (r.relay, r.range)).collect();
     // By NIP-77 up to 10 minutes before the clock (docs/spec/collect.md#settled-top).
     let newest = Window {
         t_from: DEC_1,
