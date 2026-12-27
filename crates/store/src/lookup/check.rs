@@ -2,6 +2,7 @@
 //! and the entries of `latest`. A row is read with the `certs` row (`ssl`) or the `ip_info` row (`net`, `geo`) that it
 //! names; `Check::item` is the one mapping from a row to its facts, and an entry of `latest` is made from an item.
 
+use std::collections::{BTreeSet, HashMap};
 use std::net::Ipv6Addr;
 
 use bigbrotr_core::doc::{
@@ -10,7 +11,8 @@ use bigbrotr_core::doc::{
 };
 use serde::Deserialize;
 
-use super::Reads;
+use super::evidence::Stated;
+use super::{LookupError, Reads};
 use crate::census_reads::word;
 use crate::writer::COLLECT_METHOD;
 use crate::{Error, ch_error};
@@ -47,6 +49,8 @@ pub(super) struct Check {
     probe_age_s: Option<u32>,
     conformance: Vec<String>,
     rule_version: u8,
+    /// The document that a `nip11` row fetched.
+    pub(super) doc: Option<[u8; 32]>,
     /// 1 when `certs` holds the certificate of the row.
     certified: u8,
     not_after_ms: i64,
@@ -75,7 +79,7 @@ pub(super) fn select(rows: &str) -> String {
                  CAST(server AS Nullable(String)) AS server, arrayMap(x -> toString(x), a) AS a, \
                  arrayMap(x -> toString(x), aaaa) AS aaaa, toString(verify) AS verify, \
                  lower(hex(probe_event)) AS probe_event, probe_age_s, \
-                 arrayMap(x -> CAST(x AS String), conformance) AS conformance, rule_version, cert, \
+                 arrayMap(x -> CAST(x AS String), conformance) AS conformance, rule_version, doc, cert, \
                  CAST(ip_edition AS Nullable(String)) AS ip_edition \
                FROM checks {rows}) AS c \
          LEFT JOIN (SELECT fingerprint, 1 AS certified, toInt64(toUnixTimestamp(not_after)) * 1000 AS not_after_ms, \
@@ -99,7 +103,7 @@ pub(super) async fn latest(
     reads: &Reads<'_>,
     (relay, host): (u32, u32),
     port: u16,
-) -> Result<Latest, Error> {
+) -> Result<Latest, LookupError> {
     let ran = format!("host = {host} AND method < {COLLECT_METHOD} AND status != 'skip'");
     let rows: Vec<Check> = reads
         .query(&select(&format!(
@@ -115,10 +119,11 @@ pub(super) async fn latest(
         .fetch_all()
         .await
         .map_err(ch_error(AT))?;
+    let stated = stated(reads, &rows).await?;
     let mut out = Latest::default();
     let mut write = WriteProbe::default();
     for row in &rows {
-        let i = row.item()?;
+        let i = row.item(&stated)?;
         match i.kind {
             CheckType::Open => out.open = Some(row.open(i)),
             CheckType::Read => out.read = Some(read(i)),
@@ -137,10 +142,44 @@ pub(super) async fn latest(
     Ok(out)
 }
 
+/// The facts of one NIP-11 document.
+#[derive(clickhouse::Row, Deserialize)]
+struct Document {
+    sha256: [u8; 32],
+    facts: String,
+}
+
+/// What the documents of `rows` state, by document. No statement for rows with none.
+pub(super) async fn stated(
+    reads: &Reads<'_>,
+    rows: &[Check],
+) -> Result<HashMap<[u8; 32], Stated>, LookupError> {
+    let docs: BTreeSet<[u8; 32]> = rows.iter().filter_map(|c| c.doc).collect();
+    if docs.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let docs: Vec<String> = docs
+        .iter()
+        .map(|d| format!("unhex('{}')", hex::encode(d)))
+        .collect();
+    let rows: Vec<Document> = reads
+        .query(&format!(
+            "SELECT sha256, facts FROM docs FINAL WHERE sha256 IN ({})",
+            docs.join(", ")
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the facts of the documents"))?;
+    let stated = rows
+        .into_iter()
+        .map(|d| Ok((d.sha256, Stated::read(&d.facts)?)));
+    stated.collect()
+}
+
 impl Check {
-    /// The item of the checks page: the fields of its check type, null on a row of another type. What `certs` or
-    /// `ip_info` would say is null while they do not hold the row.
-    pub(super) fn item(&self) -> Result<CheckItem, Error> {
+    /// The item of the checks page: the fields of its check type, null on a row of another type. What `certs`,
+    /// `ip_info` or `docs` (`stated`) would say is null while they do not hold the row.
+    pub(super) fn item(&self, stated: &HashMap<[u8; 32], Stated>) -> Result<CheckItem, Error> {
         let kind: CheckType = word(&self.kind, AT)?;
         let of = |k: CheckType| kind == k;
         let (open, net, geo) = (of(CheckType::Open), of(CheckType::Net), of(CheckType::Geo));
@@ -154,6 +193,7 @@ impl Check {
             kind,
             CheckType::Write | CheckType::Stored | CheckType::Retained
         );
+        let stated = self.doc.filter(|_| nip11).and_then(|d| stated.get(&d));
         let certified = ssl && self.certified == 1;
         let placed = self.placed == 1;
         Ok(CheckItem {
@@ -170,11 +210,11 @@ impl Check {
             events: self.events.filter(|_| of(CheckType::Read)),
             probe_event: self.probe_event.clone().filter(|_| probe),
             probe_age_s: self.probe_age_s.filter(|_| probe),
-            software: None,
-            version: None,
-            declared_nips: None,
-            limitation: None,
-            retention: None,
+            software: stated.and_then(|s| s.software.clone()),
+            version: stated.and_then(|s| s.version.clone()),
+            declared_nips: stated.and_then(|s| s.declared_nips.clone()),
+            limitation: stated.and_then(|s| s.limitation),
+            retention: stated.and_then(|s| s.retention.clone()),
             conformance_errors: nip11.then(|| self.conformance.clone()),
             rule_version: nip11.then_some(u32::from(self.rule_version)),
             http_status: self.http_status.filter(|_| http),

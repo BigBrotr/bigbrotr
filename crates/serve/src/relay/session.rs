@@ -55,6 +55,9 @@ const SLOW: &str = "error: slow consumer";
 const SEAM_MS: u64 = 10_000;
 /// The most distinct events of a `COUNT` of several filters: serve holds their ids to count each once (start value).
 const COUNTED: usize = 100_000;
+/// Each of them takes this many records of the memory of the NIP-77 sessions: the set, and the rows of the read that adds
+/// to it.
+const COUNTED_ROOM: usize = 3;
 
 /// What waits for the client.
 struct Item {
@@ -203,7 +206,7 @@ enum Ask {
 #[derive(Default)]
 struct Said {
     texts: Vec<String>,
-    /// The events of a `REQ` among them.
+    /// The events of a `REQ` among them that can arrive again.
     ids: Vec<EventId>,
     open: Option<Open>,
     /// The job has more to say.
@@ -232,7 +235,7 @@ impl Job {
                     texts.extend(step.end.map(|hint| eose(sub, hint)));
                     Said {
                         texts,
-                        ids: step.events.iter().map(|e| e.id).collect(),
+                        ids: step.ids,
                         open: step.open,
                         goes_on: step.end.is_none(),
                         ..Said::default()
@@ -278,19 +281,23 @@ async fn counted(
             reader.ask(async |core, budget| core.served_count(one, &reader.party, budget).await);
         return read.await.map_err(|e| reason(&e));
     }
+    let relay = reader.app.relay();
+    let most = COUNTED.min(relay.limits.sessions.in_memory / COUNTED_ROOM);
+    let room = relay.syncs.room(most * COUNTED_ROOM);
+    let _room = room.map_err(|e| Reason::new(&e.to_string()))?;
     let mut ids = HashSet::new();
     let mut open = None;
     for filter in filters {
         drop(open.take());
         let party = &reader.party;
         let read =
-            reader.ask(async |core, budget| core.served_ids(filter, party, COUNTED, budget).await);
+            reader.ask(async |core, budget| core.served_ids(filter, party, most, budget).await);
         let (more, place) = read.await.map_err(|e| reason(&e))?;
         open = place;
         ids.extend(more.into_iter().map(|(_, id)| id));
-        if ids.len() > COUNTED {
+        if ids.len() > most {
             let why = format!(
-                "blocked: the filters have more than {COUNTED} events together; count them one by one"
+                "blocked: the filters have more than {most} events together; count them one by one"
             );
             return Err(Reason::new(&why));
         }
@@ -314,6 +321,9 @@ struct Sub {
     since: Arc<u64>,
     /// The events that history gave, while one of them can still arrive.
     sent: HashSet<EventId>,
+    /// The watches whose filter got a whole floor set, with the date of its newest event: a copy that comes back from the
+    /// relays to which the set was pushed can arrive hours later, and has that date or an earlier one.
+    whole: Vec<(usize, u64)>,
     phase: Phase,
 }
 
@@ -368,6 +378,10 @@ impl Sub {
                 held.push(Arc::downgrade(event));
             }
             Phase::Live { .. } if self.sent.contains(&event.id()) => {}
+            Phase::Live { .. }
+                if self.whole.iter().any(|(i, newest)| {
+                    event.created_at() <= *newest && self.watches[*i].takes(event)
+                }) => {}
             Phase::Live { .. } => {
                 let live = What::Live {
                     sub: Arc::clone(&self.name),
@@ -418,6 +432,8 @@ struct Session {
     jobs: VecDeque<Job>,
     running: Option<Running>,
     of_running: Option<u64>,
+    /// The request whose client holds one of the places of the floor sets, and when it must have taken what waits for it.
+    page_by: Option<(u64, Instant)>,
     asked: u64,
 }
 
@@ -459,6 +475,10 @@ where
                     Some(batch) => session.arrive(batch),
                     None => session.end_subs(SLOW),
                 }
+                continue;
+            }
+            () = until(session.page_by), if session.page_by.is_some() => {
+                session.end_floor_set();
                 continue;
             }
             () = sleep_until(auth_by), if session.waits_for_auth() => {
@@ -550,6 +570,13 @@ async fn step(running: &mut Option<Running>) -> (Job, Said) {
     }
 }
 
+async fn until(by: Option<(u64, Instant)>) {
+    match by {
+        Some((_, by)) => sleep_until(by).await,
+        None => pending().await,
+    }
+}
+
 /// The next batch of the tail; `None`: the connection is too far behind it.
 async fn arrived(tail: &mut Option<Batches>) -> Option<Weak<Batch>> {
     let Some(batches) = tail else {
@@ -581,6 +608,7 @@ impl Session {
             jobs: VecDeque::new(),
             running: None,
             of_running: None,
+            page_by: None,
             asked: 0,
         }
     }
@@ -590,6 +618,7 @@ impl Session {
         if self.running.is_some() || self.out.is_open {
             return;
         }
+        self.page_by = None;
         if let Some(job) = self.jobs.pop_front() {
             self.of_running = Some(job.of);
             let reader = Reader {
@@ -616,6 +645,9 @@ impl Session {
         if let Some(sub) = self.subs.iter_mut().find(|sub| sub.of == job.of) {
             sub.sent.extend(said.ids);
             if !said.goes_on {
+                if let Ask::Req(history) = &job.ask {
+                    sub.whole = history.whole();
+                }
                 sub.go_live(&mut self.out);
             }
         }
@@ -623,7 +655,24 @@ impl Session {
             sync.at_rest = said.rest;
         }
         if said.goes_on {
+            if let Ask::Req(history) = &job.ask
+                && let Some(by) = history.ends_by()
+            {
+                let page = Instant::now() + self.reader.app.relay().limits.floor_set_page;
+                self.page_by = Some((job.of, page.min(by)));
+            }
             self.jobs.push_front(job);
+        }
+    }
+
+    /// Ends the answer of a floor set whose client takes too long for a page or for all of it: others wait for its place.
+    fn end_floor_set(&mut self) {
+        let of = self.page_by.take().map(|(of, _)| of);
+        if let Some(i) = self.subs.iter().position(|sub| Some(sub.of) == of) {
+            let sub = self.subs.swap_remove(i);
+            self.stop(sub.of);
+            self.out.push(0, closed(&sub.name, SLOW, None));
+            self.leave_tail();
         }
     }
 
@@ -717,6 +766,7 @@ impl Session {
                         watches,
                         since: tail.take_from(since.unwrap_or(0).max(late)),
                         sent: HashSet::new(),
+                        whole: Vec::new(),
                         phase: Phase::Stored {
                             held: Vec::new(),
                             bytes: 0,

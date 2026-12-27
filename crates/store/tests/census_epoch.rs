@@ -740,7 +740,8 @@ async fn full_chain_waits() {
     let rounds: Vec<_> = log.iter().filter(|(t, ..)| t == "rounds").collect();
     let checks: Vec<_> = log.iter().filter(|(t, ..)| t == "checks").collect();
     assert_eq!((rounds.len(), checks.len()), (1, 2), "{log:?}");
-    assert_eq!(checks[1].3, 2, "{log:?}");
+    // the log counts what the view writes too: the 2 checks, and the row of their relay and day in `check_day`
+    assert_eq!(checks[1].3, 2 + 1, "{log:?}");
     assert!(
         rounds[0].2 <= checks[1].1,
         "epoch 2 before epoch 1 was acknowledged: {log:?}"

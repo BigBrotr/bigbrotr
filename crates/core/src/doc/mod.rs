@@ -52,6 +52,7 @@ mod presence;
 mod problem;
 mod rank;
 mod relay;
+mod relay_facts;
 mod stats;
 mod status;
 mod status_hours;
@@ -120,6 +121,10 @@ pub use relay::{
     RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts,
     SeenOnNoOther, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
     WriteProbe, YesNoUnknown,
+};
+pub use relay_facts::{
+    ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, ProbeRead, ProbeWrite, RelayAccess, RelayKeeps,
+    RelayWrites, Written, software_name,
 };
 pub use stats::{
     AUTHOR_SHARE, Against, AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread,
@@ -446,6 +451,8 @@ pub enum MissingWord {
     NotCollected,
     /// No `ok` audit covers it.
     NotAudited,
+    /// The write probe is off, or it has not come to the relay yet.
+    NotTested,
     /// The census or the job that measures it is off, or an input kind is stored at `meta`.
     NotMeasured,
     /// The daily job counts it, and has not come to it: before the first closed insert day, and what came after the last.
@@ -469,6 +476,7 @@ impl MissingWord {
             MissingWord::NotRecorded => "not recorded",
             MissingWord::NotCollected => "not collected",
             MissingWord::NotAudited => "not audited",
+            MissingWord::NotTested => "not tested",
             MissingWord::NotMeasured => "not measured by this installation",
             MissingWord::NotYet => "not yet: after the next closed day",
             MissingWord::NotKeptPerInsertDay => "not kept per insert day",

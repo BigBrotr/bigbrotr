@@ -19,8 +19,9 @@ use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
 use super::check;
+use super::choice::Choice;
 use super::collection::Collections;
-use super::evidence::{self, DAY_MS, Facts, Rows, WEEK_MS};
+use super::evidence::{self, DAY_MS, Facts, WEEK_MS};
 use super::others;
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
@@ -63,16 +64,15 @@ pub(super) async fn relay(
     let vantage = vantage(Store::newest_round(&door.clickhouse()).await?);
     let host_active = registry::active_on(store, r.host.0).await?;
     let mut missing = Vec::new();
+    if r.health.is_none() {
+        missing.push(("health".to_owned(), MissingWord::NotMeasured));
+    }
     if !collected {
         missing.push(("live".to_owned(), MissingWord::NotCollected));
         missing.push(("collection".to_owned(), MissingWord::NotCollected));
     }
-    if r.health.is_none() {
-        missing.insert(0, ("health".to_owned(), MissingWord::NotMeasured));
-    }
     let collection = collections.filter(|_| collected).map(|c| c.object(r.id));
-    let (collection, words) = collection.unzip();
-    missing.extend(words.unwrap_or_default());
+    let (collection, of_collection) = collection.unzip();
     let measured = if r.state == RelayState::Alias {
         Measured::none(vantage)?
     } else {
@@ -87,6 +87,10 @@ pub(super) async fn relay(
         )
         .await?
     };
+    let choice = Choice::of(&r, measured.facts.as_ref(), collected, collections)?;
+    missing.extend(choice.missing);
+    missing.extend(choice.no_reach.map(|word| ("reach".to_owned(), word)));
+    missing.extend(of_collection.unwrap_or_default());
     let mut alerts = alerts(&r, collect, now_ms);
     alerts.extend(measured.alerts);
     let silent = r.health == Some(Health::Down) || r.state == RelayState::Dormant;
@@ -128,9 +132,15 @@ pub(super) async fn relay(
         alerts,
         latest: measured.latest,
         tested_nips: measured.tested_nips,
+        access: choice.access,
+        writes: choice.writes,
+        keeps: choice.keeps,
+        declared_by: choice.declared_by,
+        dm_without_auth: choice.dm_without_auth,
         latency: measured.latency,
         health_days: measured.health_days,
         open_success: measured.open_success,
+        reach: choice.reach,
         asked: asked(store, &r, now_ms).await?,
         collection,
         missing: Missing(missing),
@@ -215,9 +225,7 @@ impl Measured {
         now_ms: i64,
     ) -> Result<Measured, LookupError> {
         let key = (r.id, r.host.0);
-        let facts = evidence::facts(reads, &Rows::Relay(r.id, r.host.0), now_ms)
-            .await?
-            .pop();
+        let facts = evidence::facts(reads, Some(r.id), now_ms).await?.pop();
         let latest = check::latest(reads, key, host.0).await?;
         // the rows from the last answered round that the 503 rule reads in the 7 days, and from the run of refusals
         let from = (now_ms - WEEK_MS - LIMITED_503_MS).min(r.refused_since_ms.unwrap_or(i64::MAX));
