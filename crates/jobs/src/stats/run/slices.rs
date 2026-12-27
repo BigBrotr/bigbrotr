@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
+use serde_json::Value;
+
 use super::{Job, rows};
 use crate::Error;
 use crate::stats::sql;
@@ -40,6 +42,16 @@ impl Slice {
             i: [0; 32],
             j: [0xff; 32],
         }
+    }
+
+    /// The parameters that name the slice in a statement.
+    pub(super) fn bounds(self) -> Vec<(&'static str, Value)> {
+        vec![
+            ("a", self.a.into()),
+            ("b", self.b.into()),
+            ("i", hex::encode(self.i).into()),
+            ("j", hex::encode(self.j).into()),
+        ]
     }
 }
 

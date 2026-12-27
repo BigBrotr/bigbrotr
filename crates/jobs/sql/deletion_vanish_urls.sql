@@ -1,6 +1,6 @@
 -- The different URLs of the vanish requests (kind 62) of day_new, of one slice {a} to {b} of created_at with the ids {i}
--- to {j}, for the URL rules (docs/spec/statistics.md#relay-urls). One of more than 8,192 bytes has more characters than the
--- rules take.
+-- to {j}, for the URL rules (docs/spec/statistics.md#relay-urls). One of more than 8,192 bytes is left out, as in
+-- write_relay_span_urls.sql.
 INSERT INTO relay_urls_slice
 SELECT t[2] AS url, '' AS canonical
 FROM day_new ARRAY JOIN tags AS t

@@ -17,7 +17,7 @@ use crate::stats::sql;
 const BLOCKS: [(&str, &str); 3] = [
     ("min_insert_block_size_rows", "262144"),
     ("min_insert_block_size_bytes", "33554432"),
-    ("aggregation_in_order_max_block_bytes", "8000000"),
+    ("aggregation_in_order_max_block_bytes", "1000000"),
 ];
 
 /// One fill of `target`, sent slice by slice.
@@ -32,6 +32,16 @@ pub struct Sliced<'a> {
     /// The tables, with `created_at`, `id` and `ins`, and the insert days whose rows the slices count.
     pub tables: &'a [&'a str],
     pub days: (u16, u16),
+}
+
+impl<'a> Sliced<'a> {
+    fn statement(self) -> Statement<'a> {
+        Statement {
+            target: self.target,
+            sql: self.sql,
+            params: self.params,
+        }
+    }
 }
 
 /// The lowest and the highest of the keys of a part: the row of `id_ends.sql` and of `author_ends.sql`.
@@ -50,23 +60,48 @@ pub async fn sliced(
     fill: Sliced<'_>,
     slice: Slice,
 ) -> Result<(), Error> {
-    let bounds = |part: Slice| {
-        vec![
-            ("a", part.a.into()),
-            ("b", part.b.into()),
-            ("i", hex::encode(part.i).into()),
-            ("j", hex::encode(part.j).into()),
-        ]
-    };
-    let statement = Statement {
-        target: fill.target,
-        sql: fill.sql,
-        params: fill.params,
-    };
-    in_parts(job, session, statement, slice, bounds, |part| {
-        Box::pin(cut(job, fill, part))
-    })
+    in_parts(
+        job,
+        session,
+        fill.statement(),
+        slice,
+        Slice::bounds,
+        |part| Box::pin(cut(job, fill, part)),
+    )
     .await?;
+    Ok(())
+}
+
+/// How many events a copy of the bodies takes at a time: the first number that fits
+/// (docs/spec/statistics.md#tag-blocks, start values).
+const EVENTS_AT_A_TIME: [u32; 3] = [512, 64, 8];
+
+/// Puts the body rows of `slice` in the target of `fill`, as `sliced` does. The copy holds no key: a run of events with
+/// long tags fills its memory, whatever the slice. So one that finds too little is sent again with fewer events at a
+/// time, and only with the fewest for a part of the slice.
+pub(in crate::stats) async fn copied(
+    job: Job<'_>,
+    session: &Session,
+    fill: Sliced<'_>,
+    slice: Slice,
+) -> Result<(), Error> {
+    let bounds = |(events, part): (u32, Slice)| {
+        let mut bounds = part.bounds();
+        bounds.push(("block", events.into()));
+        bounds
+    };
+    let smaller = |(events, part): (u32, Slice)| -> Cut<'_, (u32, Slice)> {
+        Box::pin(async move {
+            let fewer = EVENTS_AT_A_TIME.into_iter().find(|n| *n < events);
+            if let Some(fewer) = fewer {
+                return Ok(vec![(fewer, part)]);
+            }
+            let parts = cut(job, fill, part).await?;
+            Ok(parts.into_iter().map(|part| (events, part)).collect())
+        })
+    };
+    let whole = (EVENTS_AT_A_TIME[0], slice);
+    in_parts(job, session, fill.statement(), whole, bounds, smaller).await?;
     Ok(())
 }
 

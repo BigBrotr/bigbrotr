@@ -126,7 +126,7 @@ What changed
   The events of April 2027 rose from 55,300,000 to 56,000,000 after they were first counted.
 ```
 
-**A headline number has one value, one change and one small chart.** What else is true of it stands on the page of its question, to which its label leads. Each value is a field of one document; the page computes nothing.
+**A headline number has one value, one change and one small chart.** What else is true of it stands on the page of its question, to which its label leads. Each value is a field of one document; the page computes nothing. A number is on the page as soon as the log has it, whatever other table of the day goes on.
 
 | Label | Value | Under it | Small chart | Reads | Data from |
 |---|---|---|---|---|---|

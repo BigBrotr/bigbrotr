@@ -102,6 +102,70 @@ async fn changed_authors_equals_rebuild() {
     equals_a_rebuild(&rig, D + 4).await;
 }
 
+// Property: a version competes when it is dated at most 86,400 s after its arrival, to the second, whatever its insert
+// day: with the arrival of a relay, with an earlier one that an import brought on the same day, however old, and with
+// none, when the end of the insert day counts. A later import moves no arrival. So it is on the day of the version, on a
+// later day of its author, and in a rebuild. A day reads no row of the record for it, so the rows that it reads do not
+// grow with the months before it. Source of truth: the times written here and docs/spec/data.md#current-state.
+#[tokio::test]
+async fn a_day_reads_no_sighting_for_its_lists() {
+    let rig = Rig::new().await;
+    let start = |day: i32| u64::try_from(day).unwrap() * DAY;
+    let (came, end) = (start(D) + 1_000, start(D + 1));
+    let imported = came - 30 * DAY;
+    let mut expected = Vec::new();
+    let mut lists = Vec::new();
+    let mut next = Vec::new();
+    for (k, kind) in [(0, 3), (1, 10_002)] {
+        for (n, (arrival, limit)) in [(came, came), (imported, imported), (0, end)]
+            .into_iter()
+            .enumerate()
+        {
+            let author = hex32(0x20 * u8::try_from(n).unwrap() + k, 1);
+            let id = |m: u64| hex32(0x40 + k, 10 * u64::try_from(n).unwrap() + m);
+            for (m, at) in [(1, limit + DAY), (2, limit + DAY + 1)] {
+                let list = Ev::new(kind, &author, at, &id(m), D);
+                lists.push(match arrival {
+                    0 => list.unseen(),
+                    // the second relay, on the same insert day
+                    _ => list.arrives(came).seen(2, "import", arrival, D),
+                });
+            }
+            expected.push(format!("{author} {}", id(1)));
+            // The author comes again on the next day, and with it an import of an older sighting.
+            next.push(Ev::new(kind, &author, limit, &id(3), D + 1).seen(
+                2,
+                "import",
+                imported,
+                D + 1,
+            ));
+        }
+    }
+    let versions = async || {
+        let sql = "SELECT lower(hex(author)), lower(hex(list)) FROM list_span FINAL \
+                   WHERE target = toFixedString('', 32) AND ins = {day} UNION ALL \
+                   SELECT lower(hex(pubkey)), lower(hex(list)) FROM write_relay_span FINAL \
+                   WHERE url = '' AND ins = {day}";
+        let mut rows = rig.read(&sql.replace("{day}", &D.to_string())).await;
+        rows.sort();
+        rows
+    };
+    expected.sort();
+    rig.write(&lists).await;
+    rig.run(D).await;
+    assert_eq!(versions().await, expected);
+    rig.write(&next).await;
+    rig.run(D + 1).await;
+    assert_eq!(versions().await, expected);
+    let read = "SELECT toString(arrayFilter(p -> match(p, '[.](events|sightings)[.]'), partitions)) FROM system.query_log \
+                WHERE type = 'QueryFinish' AND current_database = ? \
+                  AND match(query_id, '^bulk:[^:]+:list_versions[.][0-9a-f]{16}$')";
+    let read: Vec<String> = rig.db.query_log(read, 4).await;
+    assert!(read.iter().all(|partitions| partitions == "[]"), "{read:?}");
+    equals_a_rebuild(&rig, D + 1).await;
+    assert_eq!(versions().await, expected);
+}
+
 // Property: the differences of many days add up to the table of a rebuild: runs of one to three days, with no rebuild
 // between them. Source of truth: a rebuild on another database, from the same versions.
 #[tokio::test]

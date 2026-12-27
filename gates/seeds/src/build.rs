@@ -632,9 +632,8 @@ fn ratio(a: u64, b: u64) -> f64 {
 
 /// The working tables of the jobs (docs/spec/statistics.md#working-new), with their `_slice`, `_next` and `_part`: they hold the
 /// rows of the last run, not of the record, so they are no part of its bytes per event.
-const WORKING: [&str; 18] = [
+const WORKING: [&str; 17] = [
     "day_bodies",
-    "day_known",
     "day_pairs",
     "day_events",
     "day_new",

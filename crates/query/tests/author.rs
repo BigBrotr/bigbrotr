@@ -156,7 +156,7 @@ async fn lists(db: &TempDb, key: [u8; 32], versions: &[(u64, u8, &[u32])], reads
     }
     run(
         db,
-        &format!("INSERT INTO write_relay_span VALUES {}", rows.join(", ")),
+        &format!("INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known) VALUES {}", rows.join(", ")),
     )
     .await;
 }

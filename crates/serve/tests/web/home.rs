@@ -52,6 +52,30 @@ pub(crate) fn numbers() -> Vec<String> {
         .into()
 }
 
+// Property: the home shows each headline number as soon as the log has it, whatever other table of the day goes on: the
+// events of the month and no keys, then both. Source of truth: the rows written here, docs/spec/web.md#home.
+#[tokio::test]
+async fn a_number_waits_for_no_other_one() {
+    let first = shown("events_month", "2026-11-01", 11);
+    let db = world_with(&[first]).await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let home = async || words(&tags(asked(addr, "/", OPS).await.text()));
+    let page = home().await;
+    in_order(
+        &page,
+        &["Events seen, November 2026".to_owned(), "11".to_owned()],
+    );
+    assert!(!page.contains("Keys that signed an event"), "{page}");
+    ch(&db, &shown("authors_month", "2026-11-01", 4)).await;
+    in_order(
+        &home().await,
+        &[
+            "Keys that signed an event, November 2026".to_owned(),
+            "4".to_owned(),
+        ],
+    );
+}
+
 /// `words` stand in the order of the page, each behind the one before.
 fn in_order(text: &str, words: &[String]) {
     let mut from = 0;

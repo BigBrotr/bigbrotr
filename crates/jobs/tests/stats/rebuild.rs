@@ -393,16 +393,17 @@ async fn month_in_slices() {
         "the lists are of October and November"
     );
     let one = every_row(&rig).await;
-    let filled = async || crate::run::sent(&rig, "day_pairs", 1).await.len();
-    let before = filled().await;
+    let filled = async |table: &str| crate::run::sent(&rig, table, 1).await.len();
+    let before = [filled("day_pairs").await, filled("day_tags").await];
     // A slice of a month has 8 times fewer events than K.
     run(&rig, &TABLES, Removed::Keep, D, 1_000).await;
     let of_months: Vec<_> = MONTHLY.into_iter().chain(OF_AUTHORS).collect();
     run(&rig, &of_months, Removed::Keep, D, 8 * 1_000).await;
     assert_eq!(every_row(&rig).await, one);
-    // 5,000 events and their sightings, with at most 1,000 rows of both in a slice.
-    let slices = filled().await - before;
-    assert!(slices >= 10, "{slices} slices");
+    // 5,000 events and their sightings, with at most 1,000 rows of both in a slice, and 4,000 in one of the pairs.
+    let pairs = filled("day_pairs").await - before[0];
+    let tags = filled("day_tags").await - before[1];
+    assert!(pairs >= 3 && tags >= 10, "{pairs} and {tags} slices");
     for (table, checkpoint) in checkpoints(&rig).await {
         assert_eq!(checkpoint, format!("5 {D} 0 none ok"), "{table}");
     }
@@ -1434,21 +1435,14 @@ async fn a_failed_table_starts_again() {
 }
 
 // Property: a day that closes while a rebuild runs is counted before its next month, in every table that the rebuild
-// neither writes nor reads; the table of the rebuild ends at the day that was closed at its start. A second day waits: the
-// logs of the first one need every table at it. After the rebuild the day job brings all of them to the rows, and the logs
-// to the days, that an installation has with no rebuild. Source of truth: the same record with no rebuild.
+// neither writes nor reads; the table of the rebuild ends at the day that was closed at its start. A second day waits, for
+// a headline of the first one needs the table of the rebuild at it. After the rebuild the day job brings all of them to
+// the rows, and the logs to the days, that an installation has with no rebuild. Source of truth: the same record with no
+// rebuild.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_day_closes_during_a_rebuild() {
     let (rig, alone) = tokio::join!(rig(), rig());
     for rig in [&rig, &alone] {
-        // The registry of the relay map that is loaded: a rebuild that a person asks for reads it again.
-        rig.pg(
-            "INSERT INTO relay (id, url, norm_version, network, state, state_at, alias_of, discovered_at, discovered_source) \
-             OVERRIDING SYSTEM VALUE \
-             SELECT id, 'wss://' || id || '.example', 1, 'clearnet', CASE id WHEN 3 THEN 'alias' ELSE 'active' END, now(), \
-                    CASE id WHEN 3 THEN 1 END, now(), 'seed' FROM generate_series(1, 3) AS id",
-        )
-        .await;
         every_table(rig).await;
         rig.run(D).await;
     }
@@ -1469,7 +1463,7 @@ async fn a_day_closes_during_a_rebuild() {
                 let done = |table: &str| at[table].split(' ').nth(1).unwrap().parse().unwrap();
                 let months = {
                     let mut stood = stood.lock().unwrap();
-                    stood.push(["kind_day", "write_relay_span", "relay_lag"].map(done));
+                    stood.push(["kind_day", "author_day", "active_authors"].map(done));
                     stood.len()
                 };
                 // The day after D closes after the first month, and the next one after the second.
@@ -1481,7 +1475,7 @@ async fn a_day_closes_during_a_rebuild() {
     };
     let run = Box::pin(rebuild::asked(
         rig.job(),
-        "relay_lag",
+        "active_authors",
         &[],
         after(D + 2),
         ONE,

@@ -51,7 +51,9 @@ WITH
     SELECT h.created_at AS created_at, h.id AS id, any(h.kind) AS kind, s.r AS r, min(s.at) AS t_req
     FROM (SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, min(first_seen) AS at
           FROM sightings
-          WHERE (created_at, id) IN (SELECT created_at, id FROM requests) AND src = 0 AND ins <= {d:UInt16}
+          -- the kinds of a request first: the engine reads no other id
+          WHERE kind IN (5, 62) AND (created_at, id) IN (SELECT created_at, id FROM requests) AND src = 0
+            AND ins <= {d:UInt16}
           GROUP BY created_at, id, r) AS s
     INNER JOIN requests AS q ON q.created_at = s.created_at AND q.id = s.id
     INNER JOIN hit AS h ON h.author = q.author AND h.scope = q.scope AND h.until_ca = q.created_at AND h.tk = q.tk
