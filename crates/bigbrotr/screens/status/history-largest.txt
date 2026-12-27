@@ -4,7 +4,7 @@ until 2027-05-12 08:54 UTC. A higher transfer_per_month in bigbrotr.toml gives
 it more, once the file is applied.
 fix: bigbrotr config env && docker compose up -d
 history   1,211 of 1,812 relays done
-          since all · open months 2026-11 → 2027-05
+          since all · 98,204 of 152,208 months done
 speed     0 % for 41 min
   parts       412 in sightings/202705 (half speed above 300, none above 600) ✓
   merges      94 % of their threads busy (half speed above 90 %) ✓

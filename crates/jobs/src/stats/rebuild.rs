@@ -466,10 +466,10 @@ async fn told(
     if asked.is_some() && wanted.iter().any(|table| table.relays()) {
         load_map(job, now, tell).await?;
     }
-    let mut rows = Vec::new();
+    let mut rows = BTreeMap::new();
     for table in &wanted {
         let taken = job::take(&session.pg, &lock_of(table.name()), SystemTime::now()).await?;
-        rows.push((table.name(), taken));
+        rows.insert(table.name(), taken);
     }
     let held = (wanted.iter())
         .flat_map(|table| table.after().iter().copied().chain([table.name()]))
@@ -479,6 +479,7 @@ async fn told(
         session: &session,
         removed,
         held,
+        rows: &rows,
         now,
         start: Instant::now(),
         last: insert_day(day.unwrap_or(0))?,
@@ -489,15 +490,18 @@ async fn told(
     }
     .tables(&wanted)
     .await;
-    for (table, ids) in &rows {
-        let done = report.as_ref().is_ok_and(|r| !r.has_failed(table));
-        let ended = job::end(&session.pg, ids, done, SystemTime::now()).await;
+    // Those of the tables in place have ended (`Rebuild::end`).
+    for ids in rows.values() {
+        let ended = job::end(&session.pg, ids, false, SystemTime::now()).await;
         // With the session gone this write fails too, and the first error says what happened.
         if report.is_ok() {
             ended?;
         }
     }
     let report = report?;
+    if let Some(day) = day {
+        day::open_log(job, &session, now, day).await?;
+    }
     // The end of the session frees the locks too, but some moments after the return.
     session.unlock(LOCK).await?;
     for table in &wanted {
@@ -719,6 +723,8 @@ struct Rebuild<'a> {
     /// The tables that the run writes, and those that it reads: a part of its rows would have a day of a source that the
     /// other parts lack.
     held: Vec<&'static str>,
+    /// The job rows that the run answers, by table.
+    rows: &'a BTreeMap<&'static str, Vec<i64>>,
     /// The time at the `start` of the run.
     now: SystemTime,
     start: Instant,
@@ -1388,6 +1394,10 @@ impl Rebuild<'_> {
                 epoch = row.epoch;
             })
             .await?;
+        // With the table and not with the run: a row that still runs when maintain is killed asks for the table again.
+        if let Some(ids) = self.rows.get(name) {
+            job::end(&self.session.pg, ids, true, SystemTime::now()).await?;
+        }
         let mut not_counted = lost;
         if table.of_months().is_some() {
             let gone = table.gone(self.job).await?.into_iter();

@@ -221,7 +221,22 @@ impl Error {
     pub fn is_busy(&self) -> bool {
         matches!(self, Error::ClickHouse { source, .. } if client::is_refused(source))
     }
+
+    /// The engine refused the statement its memory: `MEMORY_LIMIT_EXCEEDED`, or `CANNOT_WRITE_AFTER_BUFFER_CANCELED`,
+    /// with which the same refusal answers when another thread of the statement was writing at that moment
+    /// (docs/spec/statistics.md#slice-cut). The text of the engine can quote the bytes of an id, and of a text that is
+    /// not UTF-8 the client keeps the code alone, with no full stop after it.
+    pub fn is_over_memory(&self) -> bool {
+        matches!(
+            self,
+            Error::ClickHouse {
+                source: clickhouse::error::Error::BadResponse(text),
+                ..
+            } if matches!(text.split('.').next(), Some("Code: 241" | "Code: 734"))
+        )
+    }
 }
+
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -857,6 +872,41 @@ impl StoreCmd {
 #[cfg(test)]
 mod tests {
     use clap::{CommandFactory, Parser};
+
+    // Property: a refusal of memory is known by its two codes, with the text of the engine and without it, and no other
+    // code is one. Source of truth: the forms that the client gave for one statement on ClickHouse 26.8.73.10, and the
+    // two texts of code 734 that a fill at a memory limit gave there.
+    #[test]
+    fn over_memory_by_its_code() {
+        let refused = |text: &str| {
+            super::Error::ClickHouse {
+                at: "a test".to_owned(),
+                source: clickhouse::error::Error::BadResponse(text.to_owned()),
+            }
+            .is_over_memory()
+        };
+        assert!(refused(
+            "Code: 241. DB::Exception: Query memory limit exceeded: would use 38.15 MiB"
+        ));
+        assert!(refused("Code: 241"));
+        for place in ["JoiningTransform", "FillingRightJoinSide"] {
+            assert!(refused(&format!(
+                "Code: 734. DB::Exception: Cannot write to canceled buffer: While executing {place}. \
+                 (CANNOT_WRITE_AFTER_BUFFER_CANCELED)"
+            )));
+        }
+        for other in [
+            "Code: 24",
+            "Code: 2410",
+            "Code: 73",
+            "Code: 243. DB::Exception: Cannot reserve 1.00 MiB, not enough space",
+            "Code: 60. DB::Exception: Code: 241.",
+            "Code: 60. DB::Exception: Code: 734.",
+            "",
+        ] {
+            assert!(!refused(other), "{other}");
+        }
+    }
 
     // Property: a schema newer than the binary names both versions and the fix of docs/spec/deploy.md#upgrade: a
     // release after this one, or the backup tagged before the upgrade. Source of truth: the table of

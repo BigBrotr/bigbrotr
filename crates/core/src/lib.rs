@@ -13,6 +13,7 @@ pub mod permit;
 pub mod policy;
 pub mod rank;
 pub mod refusal;
+pub mod relay_lines;
 pub mod relay_state;
 pub mod retry;
 pub mod service;
@@ -182,6 +183,30 @@ impl Window {
     /// No `created_at` is in the window: `t_to` is at or before `t_from`.
     pub fn is_empty(&self) -> bool {
         self.t_to <= self.t_from
+    }
+
+    /// The months of the record (`time::Partition`) that the window touches, the newest first; none of an empty one.
+    pub fn months(self) -> impl Iterator<Item = time::Partition> {
+        let mut top = (!self.is_empty()).then(|| self.t_to - 1);
+        std::iter::from_fn(move || {
+            let month = time::Partition::of(top?);
+            top = month.start().checked_sub(1).filter(|t| *t >= self.t_from);
+            Some(month)
+        })
+    }
+
+    /// How many months `months` gives, without a walk over them.
+    pub fn month_count(self) -> u32 {
+        if self.is_empty() {
+            return 0;
+        }
+        let last = time::Partition::of(self.t_to - 1).ordinal();
+        last - time::Partition::of(self.t_from).ordinal() + 1
+    }
+
+    /// The window touches more than one month of the record.
+    pub fn spans_months(self) -> bool {
+        !self.is_empty() && time::Partition::of(self.t_to - 1).start() > self.t_from
     }
 }
 

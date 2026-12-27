@@ -276,7 +276,7 @@ async fn cold_total_holds_history() {
         transfer_per_month: 0,
     };
     let wiring = Wiring {
-        hot: Hot::History(std::collections::BTreeSet::new()),
+        hot: Hot::Recent,
         cold_quota: QUOTA,
         cold_per_relay: config::COLD_PER_RELAY,
         clock: history_on(&clock),
@@ -488,7 +488,7 @@ async fn heavy_relay(share: config::Collect) {
     let actors = Moved::new((now_ms() / 86_400_000 - 1) * 86_400_000 + 43_200_000);
     let clock = Manual::new(actors.unix_ms());
     let wiring = Wiring {
-        hot: Hot::History(std::collections::BTreeSet::new()),
+        hot: Hot::Recent,
         cold_quota: share.cold_total / 2,
         cold_per_relay: quota,
         clock: live_on(&clock),

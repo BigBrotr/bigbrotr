@@ -516,7 +516,9 @@ fn item(
         state: r.state,
         state_reason: r.state_reason.clone(),
         health: r.health,
-        down_since_ms: r.silent_since_ms.filter(|_| r.health == Some(Health::Down)),
+        down_since_ms: r
+            .silent_since_ms
+            .filter(|_| r.health == Some(Health::Down) || r.state == RelayState::Dormant),
         failing: facts
             .and_then(Facts::failing)
             .filter(|_| r.health == Some(Health::Up)),

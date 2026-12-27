@@ -1025,6 +1025,43 @@ async fn derived_lag() {
     unlock(m).await;
 }
 
+// alerts::derived_lag. Property: a maintain that is killed twice in a row in the daily statistics fires `DerivedLag` at
+// the next tick, with no wait, and says the job and which part of the memory to raise; one kill does not, and the run
+// that ends ends the alert. Source of truth: docs/spec/flow.md#alerts (`DerivedLag`), the rows written here.
+#[tokio::test]
+async fn a_job_killed_twice_is_an_alert() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    let mut tick = async |ms: i64, row: &str| {
+        let pg = db.postgres();
+        let clear = "DELETE FROM job WHERE name = 'maintain:statistics'";
+        pg.execute(clear, &[]).await.unwrap();
+        let put = "INSERT INTO job (name, state, checkpoint) VALUES ('maintain:statistics', 'running', $1::text::jsonb)";
+        pg.execute(put, &[&row]).await.unwrap();
+        row::upsert(pg, &collect(ms, ms)).await.unwrap();
+        // The first tick reads how far the jobs are, the second one judges it.
+        m.tick(at(ms)).await;
+        m.tick(at(ms + 1_000)).await;
+        firing(&db).await
+    };
+    let none: [&str; 0] = [];
+    let started = |starts: i64| format!(r#"{{"started_ms": 1, "done": true, "starts": {starts}}}"#);
+    assert_eq!(tick(NOW, &started(2)).await, none);
+    assert_eq!(tick(NOW + 10_000, &started(3)).await, ["DerivedLag"]);
+    let r = stored_row(&db, "DerivedLag").await;
+    assert_eq!(
+        r.value.as_deref(),
+        Some(
+            "maintain was killed 2 times in a row in the daily statistics, most often for lack of memory: raise \
+             maintain in [resources.memory_parts]"
+        )
+    );
+    let ended = r#"{"started_ms": 2, "done": true}"#;
+    assert_eq!(tick(NOW + 20_000, ended).await, none);
+    unlock(m).await;
+}
+
 // alert::relay_map_cycle. Property: two decisions of an import that make a cycle fire `RelayMapCycle` at the next tick,
 // with both addresses named by their host and their ids; `relay alias --none` on one of them, which leaves the other a plain alias,
 // ends it. An alias of a relay that is none is in no value. Source of truth: docs/spec/flow.md#alerts
