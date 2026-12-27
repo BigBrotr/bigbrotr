@@ -197,7 +197,7 @@ async fn keeps(
         "SELECT canonical, x.1 AS observed_ms, intDiv(x.1, 1000) - toInt64(least(x.2, toUInt64(x.1))) AS horizon_s \
          FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical, access, \
                       argMax((toUnixTimestamp64Milli(at), t_min), (toDate(at, 'UTC'), t_min, at)) AS x \
-               FROM bigbrotr.retention WHERE true{} GROUP BY canonical, access) \
+               FROM bigbrotr.retention WHERE t_min - t_from > 3 * 86400{} GROUP BY canonical, access) \
          ORDER BY access LIMIT 1 BY canonical",
         relay.map_or_else(String::new, |id| of_relays([id]))
     );

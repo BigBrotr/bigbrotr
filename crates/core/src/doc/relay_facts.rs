@@ -68,10 +68,8 @@ pub fn software_name(stated: &str) -> &str {
     }
     let way = stated.trim_end_matches('/');
     let last = way.rsplit('/').next().unwrap_or(way);
-    match last.trim_end_matches(".git") {
-        "" => stated,
-        name => name,
-    }
+    let name = last.trim_end_matches(".git");
+    if name.trim().is_empty() { stated } else { name }
 }
 
 // docs/spec/census.md#write-probe.

@@ -6,11 +6,13 @@
 //! and tried again at the next tick: one failed read never stops the others. The clock is the caller's, so a test
 //! drives the tick over any span of time.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::VerdictState;
 use bigbrotr_core::num::whole;
+use bigbrotr_core::url::canonical;
 use bigbrotr_jobs::io::keep;
 use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::applied::{ENGINES, LOADED};
@@ -344,12 +346,10 @@ impl Maintain<'_> {
             } else {
                 "firing"
             };
-            // No value names a relay but by its id (`alerts::RULES`), so the line holds no relay byte
-            // (docs/spec/security.md#logs).
             tracing::warn!(
                 alert = c.rule.name,
                 state,
-                value = c.row.value.as_deref().unwrap_or_default(),
+                value = alerts::by_id(c.row.value.as_deref().unwrap_or_default()),
                 "alert"
             );
         }
@@ -578,6 +578,11 @@ impl Maintain<'_> {
             .relay_statuses_of_rules(now)
             .await
             .map_err(|e| e.to_string())?;
+        let host = |url: &str| Some(canonical(url).ok()?.host().to_owned());
+        let mut hosts: BTreeMap<u32, String> = relays
+            .iter()
+            .filter_map(|l| Some((u32::try_from(l.row.tick.relay).ok()?, host(&l.url)?)))
+            .collect();
         let urls: Option<Vec<&str>> = self
             .listed
             .as_ref()
@@ -595,6 +600,14 @@ impl Maintain<'_> {
                     word: word(health),
                 })
                 .collect();
+        }
+        // collect has written no row of it yet
+        for down in &listed {
+            if !hosts.contains_key(&down.relay) {
+                let url = self.coordination.relay_url(RelayId(down.relay)).await;
+                let url = url.map_err(|e| e.to_string())?;
+                hosts.extend(url.map(|url| (down.relay, url.host().to_owned())));
+            }
         }
         let collected = asked
             .iter()
@@ -615,6 +628,13 @@ impl Maintain<'_> {
         // An engine that does not give its start is no error of the tick: the rules of the others go on.
         let postgres_started_ms = self.coordination.postgres_started_ms().await;
         let clickhouse_started_ms = engine.of(self.store.clickhouse_started_ms()).await;
+        let broken = canon::check_chains(self.store).await;
+        let broken = broken.map_err(|e| e.to_string())?;
+        hosts.extend(
+            broken
+                .iter()
+                .filter_map(|(relay, url)| Some((*relay, host(url)?))),
+        );
         let beside = Beside {
             engine_silent_ms: self.silent_ms.map_or(0, |since| now_ms - since),
             postgres_started_ms: postgres_started_ms.ok().flatten(),
@@ -623,12 +643,8 @@ impl Maintain<'_> {
             backup: self.backup(now).await.map_err(|e| e.to_string())?,
             listed,
             collected,
-            map_broken: canon::check_chains(self.store)
-                .await
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .map(|(relay, _)| relay)
-                .collect(),
+            map_broken: broken.into_iter().map(|(relay, _)| relay).collect(),
+            hosts,
             // ClickHouse alone gives the parts: with it down the rules of the PostgreSQL rows still fire.
             record_parts_broken: match engine.of(doctor::broken_parts(self.store)).await {
                 Some(Ok(n)) => Some(n),
