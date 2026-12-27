@@ -73,6 +73,7 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
         let mut is_first = true;
         out.pages(
             &args.page,
+            |_| "no key is in this ranking".to_owned(),
             async |after| {
                 let doc = core.rank(&ask, limit, after, Budget::OPERATOR).await;
                 let doc = doc.map_err(|e| unranked(&e))?;
@@ -165,6 +166,7 @@ pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
     on_core(global, out, async |core| {
         out.pages(
             &args.page,
+            |_| "no relay and no month matches".to_owned(),
             async |after| {
                 let limit = args.page.limit.unwrap_or(PAGE);
                 let doc = core.coverage(by, &filter, limit, after, Budget::OPERATOR);
@@ -261,6 +263,7 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
         }
         out.pages(
             &args.page,
+            render::query::no_event,
             async |cursor| {
                 let page = events(&core, &filter, newest, cursor).await?;
                 // A pipe has the rows alone, so there a short page would look like the last one.
@@ -658,7 +661,8 @@ async fn answer<D: render::stats::Paged + JsonSchema>(
     if is_csv {
         return out.csv(page, read, |doc| doc.next()).await;
     }
-    out.pages(page, read, |doc| doc.next(), render::stats::answer)
+    let none = |_: &D| "no row".to_owned();
+    out.pages(page, none, read, |doc| doc.next(), render::stats::answer)
         .await
 }
 

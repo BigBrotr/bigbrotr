@@ -659,6 +659,7 @@ fn backup_list(from: Option<&str>, page: &Page, facts: &Facts, out: &Out) -> u8 
     with_store(User::Admin, out, async |store| {
         out.pages(
             page,
+            |_| "no backup is complete".to_owned(),
             async |cursor| {
                 let page = Page {
                     cursor: cursor.map(str::to_owned),

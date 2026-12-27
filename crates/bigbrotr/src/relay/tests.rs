@@ -455,8 +455,8 @@ async fn text_renders_from_document() {
         assert!(!text.is_empty());
         assert_eq!(text, render::event::event(&doc_s, &listed_s, &style));
         assert_eq!(
-            render::event::relays(&relays, &style, &mut Listing::default()),
-            render::event::relays(&relays_s, &style, &mut Listing::default())
+            render::event::relays(&relays, &filter, &style, &mut Listing::default()),
+            render::event::relays(&relays_s, &filter, &style, &mut Listing::default())
         );
     }
 

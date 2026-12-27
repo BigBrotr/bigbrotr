@@ -94,7 +94,8 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
         if is_csv {
             return out.csv(&args.page, read, |page| page.next.as_ref()).await;
         }
-        out.pages(&args.page, read, |page| page.next.as_ref(), text)
+        let none = |_: &d::RelaysDoc| "no relay matches".to_owned();
+        out.pages(&args.page, none, read, |page| page.next.as_ref(), text)
             .await
     })
 }
@@ -120,6 +121,7 @@ fn candidates(page: &Page, out: &Out) -> u8 {
     with_core(&config::Config::default(), out, async |core| {
         out.pages(
             page,
+            |_| "no URL waits for validation".to_owned(),
             async |cursor| {
                 core.candidates(limit(page), cursor, Budget::OPERATOR)
                     .await
@@ -263,6 +265,7 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         // The relay document is a list of one page: clap takes the page flags with the flag of a page only.
         out.pages(
             &args.page,
+            |shown| shown.none().to_owned(),
             async |cursor| shown(&core, &url, args, of_file.as_ref(), cursor).await,
             Shown::next,
             Shown::text,
@@ -278,6 +281,16 @@ impl Shown {
             Shown::Sessions(page) => page.next.as_ref(),
             Shown::Checks(page) => page.next.as_ref(),
             Shown::Nip11(page) => page.next.as_ref(),
+        }
+    }
+
+    /// What to say where the list has nothing.
+    fn none(&self) -> &'static str {
+        match self {
+            Shown::Relay(_) => "",
+            Shown::Sessions(_) => "no session of history with this relay yet",
+            Shown::Checks(_) => "no check of this relay in this time",
+            Shown::Nip11(_) => "no NIP-11 document of this relay yet",
         }
     }
 

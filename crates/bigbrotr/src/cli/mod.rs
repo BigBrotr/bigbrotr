@@ -622,21 +622,29 @@ impl Out {
         self.write(&text)
     }
 
-    /// A list (docs/spec/cli.md#output), as text or with `--json` as one document a line.
+    /// A list (docs/spec/cli.md#output), as text or with `--json` as one document a line. Where the whole of it is no
+    /// text, `none` says so on stderr, from its last page: no answer at all looks like a fault.
     pub(crate) async fn pages<D: Serialize>(
         &self,
         page: &Page,
+        none: impl Fn(&D) -> String,
         read: impl AsyncFnMut(Option<&str>) -> Result<D, Failure>,
         next: impl Fn(&D) -> Option<&String>,
         text: impl Fn(&D, &Style, &mut Listing) -> String,
     ) -> Result<u8, Failure> {
         let mut listing = Listing::new(page);
+        let mut is_empty = true;
         self.walk(page, read, next, |doc, more| {
             if self.json {
                 return json_line(doc);
             }
             listing.more = more;
-            Ok(self.people(text(doc, &self.style, &mut listing)))
+            let text = self.people(text(doc, &self.style, &mut listing));
+            is_empty &= text.is_empty();
+            if is_empty && !more && !self.style.quiet {
+                self.line(&none(doc));
+            }
+            Ok(text)
         })
         .await
     }

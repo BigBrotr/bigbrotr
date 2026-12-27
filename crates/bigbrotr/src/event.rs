@@ -69,9 +69,10 @@ pub(crate) fn command(args: &EventArgs, global: &Global, out: &Out) -> u8 {
             Read::Relays(id) => {
                 out.pages(
                     &args.page,
+                    |page| render::event::no_relay(page, &filter, out.style()),
                     async |cursor| relays(&core, &id, &filter, args, cursor).await,
                     |page| page.next.as_ref(),
-                    render::event::relays,
+                    |page, style, listing| render::event::relays(page, &filter, style, listing),
                 )
                 .await
             }
