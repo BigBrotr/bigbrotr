@@ -229,7 +229,7 @@ async fn answer<Q: Asks>(
                 // the link under the chart has it already
                 let is_long = over_time::is_long(&asked.own().address);
                 let rows = asked.own().limit(asked.rows());
-                chart.rest = next.map(|next| (rows, Some(next).filter(|_| !is_long)));
+                chart.rest = next.map(|next| (rows, (!is_long).then_some(next)));
             }
             let mut here = None;
             if let Some(word) = question.silent {
