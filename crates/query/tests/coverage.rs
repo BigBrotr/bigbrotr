@@ -147,8 +147,8 @@ async fn document_words() {
     let doc = page(&q, By::Month, &CoverageFilter::default(), 10, None).await;
     assert_eq!((months(&doc), doc.complete_to), (vec![], None));
 
-    // the relays 1 to 11, 13 and 15 have a session of December, 10 only a try of collect; 14 was read in November only; the
-    // census alone knows 12
+    // the relays 1 to 11, 13 and 15 have a session of December, 10 only a try of collect; 14 was read in November only;
+    // the census alone knows 12
     for relay in [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 13, 15] {
         let method = if relay == 8 { "live" } else { "req" };
         session(&db, relay, relay, method, "ok", DECEMBER + 4).await;
@@ -172,8 +172,8 @@ async fn document_words() {
         (1, "req", whole, "'ok': 3"),
         (2, "req", whole, "'ok': 1"),
         (2, "neg", 0, "'refused_auth': 1"),
-        // covered, but less; whole, by a relay that is younger than the month, or that keeps less, of all kinds or of the
-        // kind 1; without a kind: 13
+        // covered, but less; whole, by a relay that is younger than the month, or that keeps less, of all kinds or of
+        // the kind 1; without a kind: 13
         (3, "req", whole / 2, "'interrupted': 1, 'refused_age': 1"),
         (4, "req", whole, "'ok': 1"),
         (5, "req", whole, "'ok': 1"),

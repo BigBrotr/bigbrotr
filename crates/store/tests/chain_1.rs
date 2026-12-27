@@ -1299,9 +1299,9 @@ mod writer {
     // Property: a transition or a horizon goes only into the epoch that holds the `ok` final row of its session on its
     // relay. With another final status, the open row alone, no row, or the row of another relay, the commit refuses the
     // epoch: no row in either engine, and nothing acknowledged, also when it is sent again. With the `ok` row, both
-    // tables and `sessions.compared` land with it, every horizon of the session. A chain that gets a transition of another relay than its session's
-    // ends with that error. Source of truth: docs/spec/data.md#transitions and the rows read by SQL against the values
-    // sent.
+    // tables and `sessions.compared` land with it, every horizon of the session. A chain that gets a transition of
+    // another relay than its session's ends with that error. Source of truth: docs/spec/data.md#transitions and the
+    // rows read by SQL against the values sent.
     #[tokio::test]
     async fn transitions_need_ok_final_row() {
         use bigbrotr_core::doc::TransitionState::{Back, Gone};

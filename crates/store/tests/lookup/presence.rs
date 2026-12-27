@@ -366,9 +366,9 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Said> {
         s.method == "neg" && (s.unserved.contains(&e.id) || s.missing > n64(s.unserved.len()))
     };
     // A removal in force: a `gone` row, or a horizon above created_at, with no `back` after it and no sighting at or
-    // after it. A horizon first; one says nothing of the event when its own session does not (docs/spec/data.md#silence),
-    // of a replaced version, and an anonymous one of an event that only authenticated sessions got. A `gone` row of an
-    // event with no sighting left says nothing.
+    // after it. A horizon first; one says nothing of the event when its own session does not
+    // (docs/spec/data.md#silence), of a replaced version, and an anonymous one of an event that only authenticated
+    // sessions got. A `gone` row of an event with no sighting left says nothing.
     let mut moves: Vec<&Mv> = rec
         .moves
         .iter()
@@ -438,8 +438,8 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Said> {
     // The asked window is since and until of the filter, both included. A session whose filter has no until asked no
     // window (docs/spec/statistics.md#coverage), whatever its end: it is no reason for refused or not_provable.
     let asked = |s: &Ss| s.since <= ca && s.until.is_some_and(|u| ca <= u);
-    // Row `absent`, second part: a closed req or neg session whose written window covers created_at outside a saturated second,
-    // ended by T, the kind not skipped, E not unserved; absent_as_of is the end of the latest such session.
+    // Row `absent`, second part: a closed req or neg session whose written window covers created_at outside a saturated
+    // second, ended by T, the kind not skipped, E not unserved; absent_as_of is the end of the latest such session.
     let proving = closed
         .iter()
         .filter(|s| s.t_from <= ca && ca < s.t_to && !skipped(s) && !saturated(s) && !unserved(s))
@@ -688,10 +688,10 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
 // relays (one case in four word by word through their cursors) and the
 // view bb.presence over every relay give one word, reason, absent_as_of and removal cause per relay, each equal to the
 // case table written from docs/spec/data.md#presence; the pages have every `gone` and `back` up to the instant, each
-// `gone` with its cause; and the summary counts by cause the relays that lost the event after they gave it. For each event bb.presence on one relay agrees on a relay of each word and
-// reason that the event has, and the page of one relay on one of them. A case is one event at one instant with all its
-// relays, as the engine plans a statement for about 0.4 s of CPU whatever it reads. Source of truth: `case_table`,
-// applied to the definition of the record.
+// `gone` with its cause; and the summary counts by cause the relays that lost the event after they gave it. For each
+// event bb.presence on one relay agrees on a relay of each word and reason that the event has, and the page of one
+// relay on one of them. A case is one event at one instant with all its relays, as the engine plans a statement for
+// about 0.4 s of CPU whatever it reads. Source of truth: `case_table`, applied to the definition of the record.
 #[tokio::test]
 async fn presence_words_match_bb_presence() {
     let db = fixture::database().await;

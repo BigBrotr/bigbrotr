@@ -123,9 +123,9 @@ async fn removals_by_month() {
 }
 
 // Property (`query::delay_buckets`): the buckets of each month and kind of `stats delay` are the rows of
-// `bb.delay_first`, with an arrival before `created_at` as `null` to 0, they add up to `events_live`, and a gift wrap has
-// no item; the buckets of the arrival delay of a relay are the rows of `bb.relay_lag`, in milliseconds. Source of truth:
-// the two views, and the first bucket of each by hand.
+// `bb.delay_first`, with an arrival before `created_at` as `null` to 0, they add up to `events_live`, and a gift wrap
+// has no item; the buckets of the arrival delay of a relay are the rows of `bb.relay_lag`, in milliseconds. Source of
+// truth: the two views, and the first bucket of each by hand.
 #[tokio::test]
 async fn delay_buckets() {
     let db = world().await;

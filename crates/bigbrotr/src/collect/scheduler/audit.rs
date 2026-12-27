@@ -296,9 +296,9 @@ mod tests {
 
     // Property: a session of history that covered a month down to its start counts as a pass of it, so the month waits a
     // whole period; a pass goes on below what its last session covered, before any other month, and over a hole of the
-    // coverage; a session that covered nothing, or that did not end `ok`, puts its month off by an hour and lets the others go first; one that the
-    // relay refused, by a period; a month that a prune took is not asked, nor one below `since`. Source of truth:
-    // docs/spec/collect.md#audit, by hand.
+    // coverage; a session that covered nothing, or that did not end `ok`, puts its month off by an hour and lets the
+    // others go first; one that the relay refused, by a period; a month that a prune took is not asked, nor one below
+    // `since`. Source of truth: docs/spec/collect.md#audit, by hand.
     #[test]
     fn a_pass_and_its_ends() {
         let [october, november, december] = MONTHS;

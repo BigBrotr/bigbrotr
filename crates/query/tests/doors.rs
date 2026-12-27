@@ -87,10 +87,10 @@ async fn relays_by_country() {
     }
 }
 
-// Property (`query::relay_census_fields`): `tested_nips` has 42 for a relay whose `AUTH` challenge came only to the checks
-// of collect's own sockets, in the list, in its document and by the filter, and not for one that only the census read,
-// or whose challenge came before the window; a relay on a CDN address has `country` null and its CDN named. Source of
-// truth: docs/spec/census.md#checks, and the rows written here.
+// Property (`query::relay_census_fields`): `tested_nips` has 42 for a relay whose `AUTH` challenge came only to the
+// checks of collect's own sockets, in the list, in its document and by the filter, and not for one that only the census
+// read, or whose challenge came before the window; a relay on a CDN address has `country` null and its CDN named.
+// Source of truth: docs/spec/census.md#checks, and the rows written here.
 #[tokio::test]
 async fn relay_census_fields() {
     let db = database().await;

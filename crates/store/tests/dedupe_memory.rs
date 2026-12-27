@@ -154,10 +154,10 @@ async fn coverage_read_holds_no_old_session() {
     }
 }
 
-// Property: what a relay lost costs no RAM: with many `gone` rows in the month of one relay, the read of its local set of
-// 1,000 ids and the read of the lost ids of a second stay in the fixed bound, and give the ids that the relay holds and
-// the ones that it lost in that second. Source of truth: the kernel's peak resident set of a process that does this alone,
-// which the 231 B of a row in a map take to 116 MB; the rows written here.
+// Property: what a relay lost costs no RAM: with many `gone` rows in the month of one relay, the read of its local set
+// of 1,000 ids and the read of the lost ids of a second stay in the fixed bound, and give the ids that the relay holds
+// and the ones that it lost in that second. Source of truth: the kernel's peak resident set of a process that does this
+// alone, which the 231 B of a row in a map take to 116 MB; the rows written here.
 #[tokio::test]
 async fn removals_of_a_relay_cost_no_memory() {
     const MONTH: u64 = 30 * 86_400;

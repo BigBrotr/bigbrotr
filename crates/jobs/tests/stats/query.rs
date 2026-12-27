@@ -405,9 +405,9 @@ const WHOLE: Paging<'static> = Paging {
     after: None,
 };
 
-/// The answers that the second statistics set keeps for every insert day, at the end of `as_of`, without their cost: the
-/// arrival spread, the spot checks, the delays of the first arrivals, and of the document of two relays the two parts
-/// of that set.
+/// The answers that the second statistics set keeps for every insert day, at the end of `as_of`, without their cost:
+/// the arrival spread, the spot checks, the delays of the first arrivals, and of the document of two relays the two
+/// parts of that set.
 async fn kept_per_insert_day(q: &Query, as_of: i32) -> [Value; 4] {
     let as_of = Some(u16::try_from(as_of).unwrap());
     let spreads = ArrivalSpreadAsk {
@@ -455,16 +455,16 @@ const KEPT: [&str; 5] = [
     "relay_removal_month",
 ];
 
-// Property (`stats::analytics_as_of`, `stats_as_of_after_rebuild` for the second statistics set): the arrival spread, the
-// spot checks, the delays of the first arrivals, and the arrival delay and the removals of a relay at the end of an
+// Property (`stats::analytics_as_of`, `stats_as_of_after_rebuild` for the second statistics set): the arrival spread,
+// the spot checks, the delays of the first arrivals, and the arrival delay and the removals of a relay at the end of an
 // insert day are the same answer again after one more insert day and a rebuild of their tables; only the newest closed
 // day in it moves. Source of truth: the answers that were saved before.
 #[tokio::test]
 async fn analytics_as_of() {
     let (rig, _) = days_and_months().await;
     let q = query(&rig).await;
-    // The fixture has no map version: the first rebuild gives the tables theirs. A day has no step for a table of relays
-    // that waits for its rebuild with a new map, and the document of a relay waits for the three others.
+    // The fixture has no map version: the first rebuild gives the tables theirs. A day has no step for a table of
+    // relays that waits for its rebuild with a new map, and the document of a relay waits for the three others.
     for table in ["relay_day", "relay_kind_month", "coverage_month"]
         .iter()
         .chain(&KEPT)

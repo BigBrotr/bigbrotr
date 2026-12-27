@@ -320,13 +320,13 @@ async fn horizon_hole_return() {
     assert_eq!(compared, [size(known.len()), left, left + 1]);
 }
 
-// audit::horizon_of_a_kind. Property: a relay that drops its notes after some days and keeps an old list gets one horizon
-// for the notes, up to the oldest note that it holds, also when the audit itself found that note on it, and no `gone` row
-// for them; a kind that it dropped whole gets one up to the end of the window. A kind with 9 ids gone, one of which the
-// relay holds an older event, and a note above the horizon get `gone` rows. The horizon of the whole relay counts the
-// other kinds alone. The next audit has none of them in its local set and writes nothing. Oracles: the events that the
-// relay holds and lost; docs/spec/data.md#transitions ("The horizon of a kind"); `retention`, `transitions` and
-// `sessions FINAL`, read with SQL of these tests.
+// audit::horizon_of_a_kind. Property: a relay that drops its notes after some days and keeps an old list gets one
+// horizon for the notes, up to the oldest note that it holds, also when the audit itself found that note on it, and no
+// `gone` row for them; a kind that it dropped whole gets one up to the end of the window. A kind with 9 ids gone, one
+// of which the relay holds an older event, and a note above the horizon get `gone` rows. The horizon of the whole relay
+// counts the other kinds alone. The next audit has none of them in its local set and writes nothing. Oracles: the
+// events that the relay holds and lost; docs/spec/data.md#transitions ("The horizon of a kind"); `retention`,
+// `transitions` and `sessions FINAL`, read with SQL of these tests.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn horizon_of_a_kind() {
     let db = TempDb::new().await;

@@ -793,9 +793,14 @@ WITH
       AND relay IN (SELECT relay FROM collected)
       AND relay IN (SELECT relay FROM bigbrotr.relay_day FINAL         -- an event of M or older, at the cut
                     WHERE ins <= {T} AND day < m_next AND n > 0)
-      AND relay NOT IN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay)
-                        FROM bigbrotr.retention                        -- a horizon that meets M, at the cut
-                        WHERE at < cut AND t_from < t_min AND t_from < m_to AND t_min > m_from)),
+      AND relay NOT IN (SELECT r FROM (                                -- the horizons at the cut take over 10% of M
+                          SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r
+                          FROM bigbrotr.retention                      -- of all kinds, of K, or of one that is asked
+                          WHERE at < cut AND t_from < t_min AND t_from < w_to AND t_min > w_from
+                            AND (kind IS NULL OR if({K} IS NULL,
+                                                    NOT arrayExists(c -> kind BETWEEN c.1 AND c.2, {cfg_skipped}), kind = {K}))
+                          GROUP BY r, kind
+                          HAVING intervalLengthSum(greatest(t_from, w_from), least(t_min, w_to)) > 0.1 * window_s))),
   weight AS (      -- events per relay in the 3 created_at months before M
     SELECT relay, sum(n) AS w FROM bigbrotr.relay_day FINAL
     WHERE ins <= {T} AND day >= addMonths(m_day, -3) AND day < m_day

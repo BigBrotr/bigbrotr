@@ -2592,7 +2592,8 @@ impl Runner {
 
     /// The final row of the audit `session` waits for the read of what it proves gone, on a task of its own: the ids of a
     /// month can be many. The read waits until what came before the end is in the record: a version that the relay no
-    /// longer lists has its newer one among the events that this audit got. `asked`: its window. `came`: the oldest `created_at` of the bodies that came for it.
+    /// longer lists has its newer one among the events that this audit got. `asked`: its window. `came`: the oldest
+    /// `created_at` of the bodies that came for it.
     fn gone(
         &mut self,
         session: SessionId,

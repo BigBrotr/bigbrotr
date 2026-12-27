@@ -19,8 +19,8 @@ pub struct Transition {
     pub session: SessionId,
 }
 
-/// A `retention` row of an audit session: `relay` holds nothing with a `created_at` in `[t_from, t_min)`, but of the kinds
-/// `skipped`.
+/// A `retention` row of an audit session: `relay` holds nothing with a `created_at` in `[t_from, t_min)`, but of the
+/// kinds `skipped`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Retention {
     pub relay: RelayId,

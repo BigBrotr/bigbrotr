@@ -1996,11 +1996,11 @@ async fn revisits_apart() {
 // Property: an audit, the revisit whose `filter` says `"audit":true` too, is no last revisit of its relay, and it is what
 // `compared_since` gives, beside the NIP-77 sessions of history: of each relay and each asked bottom the start of the
 // newest one that ended `ok` at or after the instant and covered a window that holds that bottom, also of a window over
-// more than one of them, or that the relay refused and that asked any part of that month alone. Neither a walk, a revisit
-// of the recent window, a session with another end, one that covered nothing, one that stopped above the bottom, one
-// over two months that was refused nor an earlier one is it. `last_ok` is the newest history session of a relay that ended `ok` and started before an instant,
-// whatever its method. Read as the user `collect`. Source of truth: the rows below, by hand from
-// docs/spec/collect.md#audit-schedule and #spot-checks.
+// more than one of them, or that the relay refused and that asked any part of that month alone. Neither a walk, a
+// revisit of the recent window, a session with another end, one that covered nothing, one that stopped above the
+// bottom, one over two months that was refused nor an earlier one is it. `last_ok` is the newest history session of a
+// relay that ended `ok` and started before an instant, whatever its method. Read as the user `collect`. Source of
+// truth: the rows below, by hand from docs/spec/collect.md#audit-schedule and #spot-checks.
 #[tokio::test]
 async fn audits_apart() {
     let db = TempDb::new().await;
@@ -2040,7 +2040,8 @@ async fn audits_apart() {
             t_to: november + 1,
             ..row(12, 4, "neg", "{}", october - 1, 4, "ok")
         },
-        // Relay 5: a part of October refused to an audit, November to history, and both months to one session of history.
+        // Relay 5: a part of October refused to an audit, November to history, and both months to one session of
+        // history.
         refused(
             13,
             &asked(
@@ -2763,8 +2764,8 @@ async fn deletion_targets_due() {
 // Property: a target that the relay had lost before it gave the request is not one that it held then: a removal in force
 // at the first sighting of the request leaves the target out, a `gone` row or a horizon, also at that same time, unless
 // a `back` row or a sighting by another method came after it; a removal after the request leaves it in, for the check
-// asks what the relay did with it. An anonymous horizon says nothing of a target that only authenticated sessions got. Source of truth: `Record::targets`, from docs/spec/data.md#presence ("A removal in
-// force"), and the list by hand.
+// asks what the relay did with it. An anonymous horizon says nothing of a target that only authenticated sessions got.
+// Source of truth: `Record::targets`, from docs/spec/data.md#presence ("A removal in force"), and the list by hand.
 #[tokio::test]
 async fn deletion_targets_not_lost_before() {
     let db = TempDb::new().await;

@@ -1,7 +1,7 @@
 //! What an `ok` session proves of the ids that its relay gave before (docs/spec/collect.md#audit): those that are gone,
-//! those that are back, and the horizons below which the relay holds nothing. An audit gives all three, a walk the known
-//! ids that its checks found not served, and every session the ids that it found again. The rows wait in the hub for
-//! the final row of the session, and none goes out beside another end than `ok` (`Stage::release`).
+//! those that are back, and the horizons below which the relay holds nothing. An audit gives all three, a walk the
+//! known ids that its checks found not served, and every session the ids that it found again. The rows wait in the hub
+//! for the final row of the session, and none goes out beside another end than `ok` (`Stage::release`).
 
 use std::collections::BTreeMap;
 
@@ -102,8 +102,8 @@ impl Audited {
     }
 }
 
-/// The relay holds nothing with a `created_at` in `[t_from, t_min)` but of the kinds `skipped`, of which it says nothing;
-/// the local set had `n` ids there that the session proves gone. No kind is in two horizons of one session.
+/// The relay holds nothing with a `created_at` in `[t_from, t_min)` but of the kinds `skipped`, of which it says
+/// nothing; the local set had `n` ids there that the session proves gone. No kind is in two horizons of one session.
 #[derive(Debug)]
 pub(super) struct Horizon {
     pub(super) t_from: u64,
@@ -171,9 +171,9 @@ impl Proved {
 }
 
 /// What an `ok` audit of `window` proves gone (docs/spec/collect.md#audit), by the rule of
-/// docs/spec/data.md#silence: `have` are the ids that the relay no longer lists, and `held` is what it holds. An id below
-/// the oldest event that the relay holds there is below a horizon, for all kinds together or for its kind alone; any
-/// other one is gone from a range that the relay serves.
+/// docs/spec/data.md#silence: `have` are the ids that the relay no longer lists, and `held` is what it holds. An id
+/// below the oldest event that the relay holds there is below a horizon, for all kinds together or for its kind alone;
+/// any other one is gone from a range that the relay serves.
 pub(super) async fn gone(
     store: &Store,
     relay: RelayId,
@@ -233,8 +233,8 @@ pub(super) async fn gone(
     Ok(proved)
 }
 
-/// The oldest `created_at` of the events of `kind` that the record says `relay` holds in `window`, but for `have`, sorted;
-/// the end of the window with none. It reads up to that event, so one read for a kind that the relay keeps.
+/// The oldest `created_at` of the events of `kind` that the record says `relay` holds in `window`, but for `have`,
+/// sorted; the end of the window with none. It reads up to that event, so one read for a kind that the relay keeps.
 async fn oldest_held(
     store: &Store,
     relay: RelayId,

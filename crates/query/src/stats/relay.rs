@@ -256,9 +256,9 @@ async fn delays(
     Ok(rows.into_iter().map(bucket).collect())
 }
 
-/// What the audits of each month from `from` to `to` found gone and back on the relay `relay`, or on each relay, by relay
-/// and month, up to the insert day `day`; `and` is one more condition on the rows. `audited` counts the ids of one pass
-/// over each month of `created_at` (docs/spec/statistics.md#relay-removal-month).
+/// What the audits of each month from `from` to `to` found gone and back on the relay `relay`, or on each relay, by
+/// relay and month, up to the insert day `day`; `and` is one more condition on the rows. `audited` counts the ids of
+/// one pass over each month of `created_at` (docs/spec/statistics.md#relay-removal-month).
 pub(super) async fn removed(
     r: Reads<'_>,
     relay: Option<u32>,

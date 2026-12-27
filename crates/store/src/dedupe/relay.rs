@@ -149,8 +149,8 @@ struct Place<'a> {
     relay: RelayId,
 }
 
-/// The `limit` newest sightings of `place`, newest first, with the ids that the relay has, or, with `lost`, those that it
-/// lost. One statement at a time: a read that held the place of one and waited for another could wait for itself.
+/// The `limit` newest sightings of `place`, newest first, with the ids that the relay has, or, with `lost`, those that
+/// it lost. One statement at a time: a read that held the place of one and waited for another could wait for itself.
 async fn by_pages(
     store: &Store,
     place: Place<'_>,
@@ -439,10 +439,9 @@ impl Removals {
         self.horizons.is_empty() && !self.marked
     }
 
-    /// The time of the last removal of an id of `kind` and of the second `created_at`, whose last changes `mark` has, with
-    /// no `back` after it; `anonymous`: some anonymous session got the
-    /// id. None for a kind of the restricted set: no session proves its absence, so no horizon counts for it
-    /// (docs/spec/collect.md#restricted, rule 3).
+    /// The time of the last removal of an id of `kind` and of the second `created_at`, whose last changes `mark` has,
+    /// with no `back` after it; `anonymous`: some anonymous session got the id. None for a kind of the restricted set:
+    /// no session proves its absence, so no horizon counts for it (docs/spec/collect.md#restricted, rule 3).
     fn removal(
         &self,
         created_at: u64,

@@ -56,8 +56,8 @@ impl Relay {
     /// Its sessions gave the history of `asked`: those of one access and method covered 90% of it for every kind that is
     /// asked for. `is_let_out`: whether the count does not ask for a kind of the run. A relay whose oldest event is
     /// younger than the window held nothing of it; one that `relay_span` does not have yet held what the sessions since
-    /// then found. A relay that lost what is below a horizon still gave the window when that is at most 10% of it, or when
-    /// it is a horizon of a kind that the count does not ask for.
+    /// then found. A relay that lost what is below a horizon still gave the window when that is at most 10% of it, or
+    /// when it is a horizon of a kind that the count does not ask for.
     fn gave(&self, asked: Window, is_let_out: impl Fn(Run) -> bool) -> bool {
         let held = self.oldest.map_or(self.has_found, |o| o < asked.t_to);
         let is_whole = |(covered, skipped): &(u64, Vec<Run>)| {

@@ -210,9 +210,9 @@ async fn coverage_tables_equal_sessions() {
         let found = denominators(&reader, &[count], cut).await.unwrap();
         found.get(&count).copied()
     };
-    // Collected: 1, 2, 5, 6, 10 to 14 and the 41 small ones. Covered: 1 and the small ones, 100 but for its kinds and 140
-    // but for the kind 3. The plain ratio is 0.8 or more with 40 of 50. The weights: 100 of the relay 10, and 1 of each of
-    // 44 others.
+    // Collected: 1, 2, 5, 6, 10 to 14 and the 41 small ones. Covered: 1 and the small ones, 100 but for its kinds and
+    // 140 but for the kind 3. The plain ratio is 0.8 or more with 40 of 50. The weights: 100 of the relay 10, and 1 of
+    // each of 44 others.
     let want = |covered: u32, weight: f64| {
         Some(Denominators {
             relays_collected: 50,
@@ -330,10 +330,10 @@ pub(crate) async fn sessions(rig: &Rig) -> Vec<Walk> {
 }
 
 /// The confounding case, for 2025-09, on the first day: the sessions, written by the caller. With an event of July each,
-/// the relay 10 with 100: 41 small relays (100 to 140) that covered the month, the last with a horizon of its kind 3 over
-/// it and one of its kind 4 over 3 days; 1 by two addresses, one half each; 10,
-/// refused; 12, with two horizons over 3 days and a second of the month, where 101 has one of 3 days; 14, one half by
-/// `req` and the other by `neg`. The first event of 11 is of October. The relay 13 has a check of collect alone.
+/// the relay 10 with 100: 41 small relays (100 to 140) that covered the month, the last with a horizon of its kind 3
+/// over it and one of its kind 4 over 3 days; 1 by two addresses, one half each; 10, refused; 12, with two horizons
+/// over 3 days and a second of the month, where 101 has one of 3 days; 14, one half by `req` and the other by `neg`.
+/// The first event of 11 is of October. The relay 13 has a check of collect alone.
 async fn september(rig: &Rig) -> Vec<Walk> {
     let month = (SEPTEMBER, OCTOBER);
     let half = SEPTEMBER + 15 * DAY;

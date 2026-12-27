@@ -270,7 +270,8 @@ pub(super) async fn answers(
     rows.into_iter().map(WordRow::answer).collect()
 }
 
-/// The presence summary of `answers`: the four words over the collected relays, `unknown` by reason and `gone` by cause.
+/// The presence summary of `answers`: the four words over the collected relays, `unknown` by reason and `gone` by
+/// cause.
 pub(super) fn summary(answers: &[Answer]) -> Result<Presence, LookupError> {
     let of = |word| crate::count(answers.iter().filter(|a| a.word == word).count());
     let by = |reason| crate::count(answers.iter().filter(|a| a.reason == Some(reason)).count());

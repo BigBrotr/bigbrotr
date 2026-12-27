@@ -622,8 +622,8 @@ impl Hub {
         self.state().proved.get(&session).is_some_and(|p| p.checked)
     }
 
-    /// Resolves once every copy that came from `relay` before `at_ms` is in the record, and with an error when the stage
-    /// ends before.
+    /// Resolves once every copy that came from `relay` before `at_ms` is in the record, and with an error when the
+    /// stage ends before.
     pub(super) fn in_the_record(&self, relay: RelayId, at_ms: i64) -> oneshot::Receiver<()> {
         let (told, wait) = oneshot::channel();
         self.state().settling.push(Settling {

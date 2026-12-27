@@ -559,11 +559,11 @@ async fn relay_reach_view() {
     );
 }
 
-// Property: bb.retention_horizon gives per canonical relay and access, and per kind that has horizons of its own, the row
-// with the newest horizon of the latest audit day: not a newer horizon of an earlier day, nor another window of that day,
-// nor one of 3 days or less; the rows of an alias count for its relay, anon and auth stay apart, the kind 0 and the kind
-// 65535 are kinds too, and a relay with no horizon has no row. declared is what the latest document of the relay
-// states, NULL with none. Source of truth: the rows written here; docs/spec/statistics.md#summary-views.
+// Property: bb.retention_horizon gives per canonical relay and access, and per kind that has horizons of its own, the
+// row with the newest horizon of the latest audit day: not a newer horizon of an earlier day, nor another window of
+// that day, nor one of 3 days or less; the rows of an alias count for its relay, anon and auth stay apart, the kind 0
+// and the kind 65535 are kinds too, and a relay with no horizon has no row. declared is what the latest document of the
+// relay states, NULL with none. Source of truth: the rows written here; docs/spec/statistics.md#summary-views.
 #[tokio::test]
 async fn retention_horizon_latest() {
     let db = database().await;
