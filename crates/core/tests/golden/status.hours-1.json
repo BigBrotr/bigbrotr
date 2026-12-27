@@ -28,6 +28,6 @@
     }
   ],
   "links": {
-    "self": "/v1/status/hours?last=day"
+    "self": "/v1/status/hours"
   }
 }

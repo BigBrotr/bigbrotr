@@ -81,7 +81,11 @@ fn document(rows: &[Hour], last: Last, now: SystemTime) -> StatusHoursDoc {
                 item(own, rows, span.start(period), to)
             })
             .collect(),
-        links: Link::to("/v1/status/hours").word("last", &last).into(),
+        links: match last {
+            Last::Day => Link::to("/v1/status/hours"),
+            last => Link::to("/v1/status/hours").word("last", &last),
+        }
+        .into(),
     }
 }
 

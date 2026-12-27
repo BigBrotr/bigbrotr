@@ -19,7 +19,8 @@ async fn hidden(db: &TempDb) -> (Value, String) {
 /// Property (`problem::wait_is_in_the_body`): an id that the record can hold while its index is rebuilt exits 1 with
 /// `index-incomplete`, and the document says how long to wait, which insert days are written again and how much of the
 /// table is there: both marked days and 0 while two days wait, no day and the months done while the whole table is
-/// written. Source of truth: docs/spec/api.md#errors, and the marks and the position of the rebuild written here with SQL.
+/// written, also with a day still marked. Source of truth: docs/spec/api.md#errors, and the marks and the position of the
+/// rebuild written here with SQL.
 #[tokio::test]
 async fn wait_is_in_the_body() {
     let db = record::database().await;
@@ -39,10 +40,11 @@ async fn wait_is_in_the_body() {
     let (doc, said) = hidden(&db).await;
     assert_eq!(waits(&doc), json!([["2026-12-08", "2026-12-09"], 0]));
     assert!(said.contains("\nretry in 1 min\n"), "{said}");
+    assert!(said.contains("the id index is being rebuilt"), "{said}");
 
     record::pg(
         &db,
-        "DELETE FROM marked_day; \
+        "DELETE FROM marked_day WHERE ins = 20795; \
          INSERT INTO derived (tbl, done_ins, state, since, updated) VALUES ('id_index', 0, 'rebuilding', now(), now()); \
          INSERT INTO job (name, state, started, checkpoint) VALUES \
            ('rebuild:id_index', 'done', now(), '{\"progress\": 100}'), \

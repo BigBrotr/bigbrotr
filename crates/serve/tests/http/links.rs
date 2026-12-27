@@ -99,3 +99,68 @@ async fn self_repeats() {
     assert_eq!(posted["items"].as_array().unwrap().len(), 1);
     assert_eq!(posted["links"], json!({ "self": null }));
 }
+
+// Property (`links::self_repeats`): a link gives its document again whatever the values hold: the characters that divide
+// a query, a comma inside the value of a tag, an empty value, a list, both ends of a time on the clock, a relay by its
+// URL. A parameter with its start value is not in it, a span is there as it was written, and a path of more than 8 KiB is
+// none. Source of truth: docs/spec/api.md#documents and #query-encoding, the links by hand.
+#[tokio::test]
+async fn any_value_repeats() {
+    let db = world().await;
+    let app = crate::common::seeded(&db).await;
+    let addr = start(app, http::api(), web::base()).await;
+    let relays = format!("/v1/events/{}/relays", id(1));
+    let checks = "/v1/relays/wss/r1.example/-/checks";
+    for (target, link) in [
+        (
+            "/v1/events?%23t=caff%C3%A8+%26%23%25%2B=x&%23t=a,b&%23d=&kinds=5,1&until=4102444800",
+            "/v1/events?%23d=&%23t=a,b&%23t=caff%C3%A8%20%26%23%25%2B%3Dx&kinds=1,5&until=4102444800".to_owned(),
+        ),
+        (
+            "/v1/events?month=2026-11&limit=0&with=relays",
+            "/v1/events?since=1793491200&until=1796083199&with=relays&limit=0".to_owned(),
+        ),
+        (
+            "/v1/events?since=24h&until=4102444800&sort=created_at&limit=100",
+            "/v1/events?since=24h&until=4102444800".to_owned(),
+        ),
+        (
+            "/v1/events?sort=arrived_ms&arrived_since=2026-12-09&arrived_until=2026-12-09T10:00:00.5Z",
+            "/v1/events?arrived_since=2026-12-09T00:00:00Z&arrived_until=2026-12-09T10:00:00.500Z&sort=arrived_ms"
+                .to_owned(),
+        ),
+        (
+            &format!("{relays}?at=2026-12-09T02:00:00.25Z&presence=unknown,served,unknown"),
+            format!("{relays}?at=2026-12-09T02:00:00.250Z&presence=served,unknown"),
+        ),
+        (
+            &format!("{relays}?relay=r2.example"),
+            format!("{relays}?relay=wss:%2F%2Fr2.example"),
+        ),
+        (
+            &format!("{checks}?since=1796688000&until=2026-12-09"),
+            format!("{checks}?since=2026-12-08T00:00:00Z&until=2026-12-09T23:59:59Z"),
+        ),
+        (
+            "/v1/relays?q=a%26b%23%25+%C3%A8&state=dormant,active&socket=spent,probe,spent&scope=collected",
+            "/v1/relays?q=a%26b%23%25%20%C3%A8&socket=probe,spent&state=active,dormant".to_owned(),
+        ),
+        ("/v1/relays?relay=R1.example&scope=known", "/v1/relays?relay=wss:%2F%2Fr1.example".to_owned()),
+        ("/v1/relays/count?by=state", "/v1/relays/count".to_owned()),
+        ("/v1/coverage?by=month&month=2026-11", "/v1/coverage?by=month&since=2026-11-01&until=2026-11-30".to_owned()),
+        ("/v1/stats/authors?period=day", "/v1/stats/authors".to_owned()),
+        (
+            "/v1/stats/replication?month=2026-11&compare=previous&as_of=2026-12-09",
+            "/v1/stats/replication?month=2026-11&compare=previous&as_of=2026-12-09".to_owned(),
+        ),
+    ] {
+        assert_eq!(repeated(addr, target).await.1, link, "{target}");
+    }
+    let of = |n: usize| format!("/v1/events?%23t={}&limit=1&until=9", "a".repeat(n));
+    let most = 8 * 1024 - of(0).len();
+    assert_eq!(repeated(addr, &of(most)).await.1.len(), 8 * 1024);
+    // a quote is one byte of a request and three of a link
+    let quotes = format!("/v1/events?%23t={}&until=9", "'".repeat(3_000));
+    let long = answer(addr, &quotes).await;
+    assert_eq!(long.ok()["links"], json!({ "self": null }));
+}

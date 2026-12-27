@@ -405,8 +405,10 @@ pub(super) async fn relay_counts(
             known: found.counts.known,
         },
         as_of_ms: found.as_of_ms,
-        links: filter.links("/v1/relays/count", door.hides_paths, |link| {
-            link.with("by", &token(&by))
+        links: filter.links("/v1/relays/count", door.hides_paths, |link| match by {
+            // the start value
+            RelaysBy::State => link,
+            by => link.with("by", &token(&by)),
         }),
     })
 }

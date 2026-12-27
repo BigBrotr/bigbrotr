@@ -368,7 +368,7 @@ Rules:
 
 - The CLI reads the engines directly; it never calls the HTTP API. Both build the document with the same Rust type (`core::doc`, [code.md#interfaces](code.md#interfaces)).
 - A page is `{"format", "items", "next", "plan", "as_of_ms"}` plus the fields of its object ([Pagination](#pagination)). The CLI prints one page as one document; `--cursor` asks for the next page, and `--all` follows `next` and prints one page per line.
-- **Links.** `links` is the last key of every document that a `GET` gives, and `links.self` is the path that gives the same document again. It holds the parameters of the request in their one form (hex ids, a sorted list, an instant in the unit of its parameter; a span stays a span, `since=24h`), nothing that the caller left out, and one thing more: `as_of`, for a statistic kept per insert day, so the link that a paper cites gives the same numbers later. It is `null` when the filter came in a body (`POST /v1/events/query`: 1,000 ids are no URL), when the path would be longer than a request may have (8 KiB), and for a relay whose path the caller may not see ([Access modes](#access)). In `bigbrotr.resolve/1` it is the path of the object that the input names. A statistics document also has `links.methods`, the block of the page "How it is counted" (`/docs/methods#<question>`, [Resources](#resources)). Other links stand only where a client would build a relay path by hand. A path is relative (`/v1/…`) and written from the question, not from the request line, so the CLI prints the same document; a document that only a command prints has no `links`.
+- **Links.** `links` is the last key of every document that a `GET` gives, and `links.self` is the path that gives the same document again. It holds the parameters of the request but those with their start value, each in its one form: hex ids, a list with commas, an instant of `created_at` in seconds and one on the clock of this installation as `2026-11-28T14:03:11Z`. A span stays a span, `since=24h`; only the `at` of one event stands there as the instant that it gave. One thing more is in it: `as_of`, for a statistic kept per insert day, so the link that a paper cites gives the same numbers later. It is `null` when the filter came in a body (`POST /v1/events/query`: 1,000 ids are no URL), when the path would be longer than a request may have (8 KiB), and for a relay whose path the caller may not see ([Access modes](#access)). In `bigbrotr.resolve/1` it is the path of the object that the input names. A statistics document also has `links.methods`, the block of the page "How it is counted" (`/docs/methods#<question>`, [Resources](#resources)). Other links stand only where a client would build a relay path by hand. A path is relative (`/v1/…`) and written from the question, not from the request line, so the CLI prints the same document; a document that only a command prints has no `links`.
 - A resource document has no `ok` key: success is HTTP 2xx and exit 0. A failure is a `bigbrotr.problem/1` document on both surfaces: in the HTTP body, and on the stdout of the CLI with `--json` (the text for people goes to stderr, and the exit code is the one of [cli.md#exit-codes](cli.md#exit-codes)).
 - Commands that are not objects have documents of their own, defined in [cli.md](cli.md) and named by the rule above (`bigbrotr.doctor/1`, `bigbrotr.backup.run/1`); only these carry `ok`. The keys that tests read are fixed here too:
 
@@ -583,7 +583,7 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 | `GET /docs/problems` | the error types | — | v0.6 |
 | `GET /docs/methods` | "How it is counted": one block per statistics question, printed from the list of the statistics index, one of the headline numbers and one of the ranking, so `links.methods` works on an installation with no way out | the list of the core | v0.6 |
 
-Every resource has its page in [web.md#pages](web.md#pages), except `POST /v1/events/query` and `GET /v1/events/count` (their CLI twins are `bigbrotr query` and `bigbrotr query --count`; the event list page reads `/v1/events`), `GET /v1` and `GET /v1/resolve` (the universal box of the pages is the resolver), and `/openapi.json`, `/docs` and `/docs/problems`, which are the reference itself.
+Every resource has its page in [web.md#pages](web.md#pages), except `POST /v1/events/query` and `GET /v1/events/count` (their CLI twins are `bigbrotr query` and `bigbrotr query --count`; the event list page reads `/v1/events`), `GET /v1` and `GET /v1/resolve` (the universal box of the pages is the resolver), and `/openapi.json`, `/docs`, `/docs/problems` and `/docs/methods`, which are the reference itself.
 
 **Every document of a public resource has a CLI twin, but for three.** `bigbrotr meta` prints `bigbrotr.meta/1`, `bigbrotr relay list --count-by <state|health|network|country>` prints `bigbrotr.relay_counts/1`, `bigbrotr relay show <relay> --nip11` prints `bigbrotr.nip11/1`, `bigbrotr kinds` prints `bigbrotr.kinds/1`, and `bigbrotr stats` with no question prints the statistics index. The three with no command are names of the HTTP surface: the index (`bigbrotr.index/1`), `resolve` (every read command takes any identifier itself) and one NIP-11 version (`bigbrotr.nip11_doc/1`). So the test `cli_equals_http` covers every other document of the public resources ([cli.md](cli.md)).
 
@@ -929,7 +929,7 @@ $ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/checks?type=op
       "as_org": null, "prefix": null, "edge": null, "country": null, "at_ms": 1796809203000 }
   ],
   "next": "eyJrIjpbMTc5NjgxMjQwMzAwMF0sImYiOiI3ZDNlMmE5MGM0YjFmNjU4In0", "plan": "checks", "cost": { "rows": 24125, "ms": 37 }, "as_of_ms": 1796812937104,
-  "links": { "self": "/v1/relays/wss/relay.primal.net/-/checks?type=open&since=1796688000&limit=2" }
+  "links": { "self": "/v1/relays/wss/relay.primal.net/-/checks?type=open&since=2026-12-08T00:00:00Z&limit=2" }
 }
 ```
 
@@ -1452,7 +1452,7 @@ $ curl -s 'http://localhost:7070/v1/coverage?by=month&month=2026-11'
 { "format": "bigbrotr.coverage/1", "items": [ { "month": "2026-11", "relays_collected": 1482, "relays_covered": 1294, "partial": 92,
                "refused": 40, "paused": 12, "not_asked": 44, "weighted_share": 0.91, "low_coverage": false, "events": 58200000 } ],
   "complete_to": "2026-12-09", "next": null, "plan": "coverage", "cost": { "rows": 32228, "ms": 56 }, "as_of_ms": 1796812937104,
-  "links": { "self": "/v1/coverage?by=month&month=2026-11" } }
+  "links": { "self": "/v1/coverage?by=month&since=2026-11-01&until=2026-11-30" } }
 ```
 
 - `by=relay`: one item per canonical relay and method that history asked, by relay URL, then method; a relay of `relay=` that is in the registry and was never asked has no item, and one that is not in the registry is `404 not-found`. The accesses (anonymous, with AUTH) are joined: a second is covered when one of them covers it.
@@ -1610,7 +1610,7 @@ $ curl -s -H "authorization: Bearer $OPS" 'http://localhost:7070/v1/status/hours
     { "events": null, "delay_p95_ms": null, "disk_free_bytes": null, "tables_bytes": null, "memory_bytes": null },
     { "events": null, "delay_p95_ms": 980, "disk_free_bytes": 903100000000, "tables_bytes": 312311206000,
       "memory_bytes": 1210000000 } ],
-  "links": { "self": "/v1/status/hours?last=day" } }
+  "links": { "self": "/v1/status/hours" } }
 ```
 
 - `last` is how far back: `day` (without the parameter), the last 24 hours by hour; `month`, the last 30 days by day; `all`, the last 392 days by two weeks, each from a Monday on. `from_ms` is the start of the first item and `step_ms` the length of each one, in UTC. The list has no hole and ends with the period of now; it begins with the first row when the installation is younger.
@@ -1668,7 +1668,7 @@ $ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
 | type | status | When | What to do |
 |---|---|---|---|
 | `invalid-filter` | 400 | an unknown parameter, an invalid id, too many values, a `limit` above the maximum, a time that is no time value, a parameter that the question does not take; `errors[]` lists each field | fix the fields shown |
-| `cut-not-kept` | 422 | the request is well formed and this installation cannot answer it at that cut: an `as_of` outside the days that can be asked, or on a question that keeps only its last state ([Citing a number](#cut)). Fields: `as_of`, `available` (`from`, `to` and `month_ends`: the days that can be asked; `null` for a question with no kept day), and `recipe` (the number of the SQL recipe that gives the number at a cut from the record) or `methods` (the section of the table) | another day; the recipe |
+| `cut-not-kept` | 422 | the request is well formed and this installation cannot answer it at that cut: an `as_of` outside the days that can be asked, or on a question that keeps only its last state ([Citing a number](#cut)). Fields: `as_of`, `available` (`from`, `to` and `month_ends`: the days that can be asked; `null` for a question with no kept day), and `recipe` (the number of the SQL recipe that gives the number at a cut from the record) or `methods` (the block of `/docs/methods` that says how it is counted) | another day; the recipe |
 | `arrival-not-kept` | 422 | `sort=arrived_ms` with a cursor or an `arrived_since` before the window of the walk ([Following new data](#arrival)) | `bigbrotr export`, then `arrived_since` = the day after `as_of` in its `MANIFEST.json`, with no cursor |
 | `search-unavailable` | 422 | `search` while search is `disabled`, a `search` that gives no token, or one that asks only for kinds that the index does not hold ([Text search](#search)), v0.9 | — |
 | `cursor-filter-mismatch` | 400 | a cursor of another filter, or a cursor of a statistic whose table keeps only its last state and has a newer one ([Pagination](#pagination)), or of a ranking run whose keys are gone ([Rank](#res-rank)) | start again without a cursor |
