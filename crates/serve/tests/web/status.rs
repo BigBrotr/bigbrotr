@@ -97,12 +97,19 @@ async fn status_clickhouse_down() {
         assert!(text.contains(role.as_str()), "{role}: {text}");
     }
     assert_eq!(doc["roles"].as_object().unwrap().len(), 3, "{doc}");
-    // the document holds the age of a row in whole seconds
+    // The time of the row is that of the page less the age of collect, which the document holds in whole seconds.
     let shown = |ms| {
         let at = web::fmt::instant(ms, web::fmt::To::Second);
         page.text().contains(at.as_str())
     };
-    assert!(shown(at_ms) || shown(at_ms + 1_000), "{}", page.text());
+    let of_collect = page.text().split("<code>collect</code></dt>").nth(1);
+    let of_collect = of_collect.unwrap().split("</dd>").next().unwrap();
+    let aged = (0..600).find(|age| {
+        let age = web::fmt::quantity(&age.to_string(), "s");
+        of_collect.contains(&format!("last sign of life {} ago", age.as_str()))
+    });
+    let at_most = |age: i64| shown(at_ms + age * 1_000) || shown(at_ms + (age + 1) * 1_000);
+    assert!(aged.is_some_and(at_most), "{aged:?}: {}", page.text());
 
     let hours = asked(addr, "/v1/status/hours", OPS).await.ok();
     let items = hours["items"].as_array().unwrap();
