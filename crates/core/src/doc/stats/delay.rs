@@ -168,9 +168,9 @@ impl Delay {
 }
 
 // docs/spec/statistics.md#delay-first.
-/// The class of a first live arrival: `no` under 1 h (start value); a late one is `sync` (the relay of the first live
+/// The class of a first live arrival: `no` under 1 h (start value); a late one is `sync` (the address of the first live
 /// arrival delivered at least 20 late first live arrivals in the same UTC minute), `backdated` (a history session of
-/// another relay covered `created_at` and ended before the event's insert day), or `unclassified`. A closed list.
+/// another address covered `created_at` and ended before the event's insert day), or `unclassified`. A closed list.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]

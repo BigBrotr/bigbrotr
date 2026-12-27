@@ -16,15 +16,16 @@ WITH
                 toUInt64(toUInt16(addMonths(day, 1))) * 86400 AS m_to
          FROM (SELECT arrayJoin({of:Array(Tuple(UInt32, Bool, UInt16))}) AS x))) AS months,
   addMonths(arrayMax(x -> x.2, months), 1) AS last_day,
-  -- the days of relay_day that have the weights, those of the 3 months before each month; every day while not stored
+  -- the days of relay_day that have the weights: those of the 3 months before each month
   arrayFilter(x -> has({weighed:Array(UInt32)}, x.1), months) AS weights,
-  notEmpty(weights) OR NOT stored AS has_weights,
-  if(stored, addMonths(arrayMin(x -> x.2, weights), -3), toDate(0)) AS weights_from,
-  if(stored, arrayMax(x -> x.2, weights), last_day) AS weights_to,
-  -- relay_span has the oldest event of every relay up to the cut: its step has the day, and no month was removed, which
-  -- a build after it would not find
-  (SELECT count() FROM derived_state FINAL WHERE tbl = 'relay_span' AND done_ins >= {T:UInt16}) > 0
-    AND (SELECT count() FROM prune_log WHERE what IN ('months', 'keep', 'provenance')) = 0 AS is_span_whole,
+  addMonths(arrayMin(x -> x.2, weights), -3) AS weights_from,
+  arrayMax(x -> x.2, weights) AS weights_to,
+  -- whether relay_span ends at the cut: relay_day gets the next day before it, so with both at the cut none of its rows is
+  -- of that day
+  (SELECT count() FROM derived_state FINAL
+   WHERE tbl IN ('relay_day', 'relay_span') AND done_ins = {T:UInt16}) = 2 AS is_at_cut,
+  -- a build of relay_span after a removal of months does not find their events
+  (SELECT count() FROM prune_log WHERE what IN ('months', 'keep', 'provenance')) = 0 AS is_span_whole,
   read AS (SELECT arrayJoin(bitmapToArray(CAST(unhex(x.2) AS AggregateFunction(groupBitmap, UInt32)))) AS r, x.1 AS last
            FROM (SELECT arrayJoin({read:Array(Tuple(UInt32, String))}) AS x)),
   cov AS (
@@ -46,23 +47,29 @@ WITH
             FROM sessions FINAL
             WHERE NOT stored AND method IN ('req', 'neg') AND status != 'open' AND ins <= {T:UInt16}))
     GROUP BY r, access, method, m),
+  -- the oldest event of each relay, with its day in relay_day
+  oldest AS (
+    SELECT relay AS r, min(first_ca) AS ca, toDate(toUInt16(least(intDiv(ca, 86400), 49709))) AS day
+    FROM relay_span GROUP BY relay),
+  -- the relays whose oldest event the cut has: at a cut before the end of relay_span the row of its day says so
+  known AS (
+    SELECT r, toStartOfMonth(day) AS first FROM oldest
+    WHERE (is_span_whole OR ca < arrayMin(x -> x.4, months))
+      AND (is_at_cut OR (r, day) IN (SELECT relay, day FROM relay_day
+                                     WHERE (relay, day) IN (SELECT r, day FROM oldest) AND ins <= {T:UInt16} AND n > 0))),
   -- of each relay with an event before the end of the last month: the month of the oldest one, and the events of the 3
-  -- months before each month. relay_day grows with the age of the record, so at the current cut only these months are
-  -- read from it: relay_span has the oldest event, but not its insert day. While relay_span can lack one, a relay that
-  -- has no event there up to the first month is looked up in all its days: it is young, or its events are not there.
+  -- months before each month. relay_day grows with the age of the record, so only these months are read from it, and all
+  -- days of the relays that are not known: few, for the oldest event of a relay seldom comes after its first weeks
   held AS (
     SELECT relay AS r, 1 AS is_there, min(day) AS first,
            sumMap(map(addMonths(day, 1), n, addMonths(day, 2), n, addMonths(day, 3), n)) AS before
     FROM (SELECT relay, toStartOfMonth(day) AS day, sum(n) AS n FROM relay_day FINAL
           WHERE ins <= {T:UInt16} AND day < last_day
-            AND (has_weights AND day >= weights_from AND day < weights_to
-                 OR relay IN (SELECT r FROM read
-                              WHERE stored AND r NOT IN (SELECT relay FROM relay_span
-                                                         WHERE is_span_whole OR first_ca < arrayMin(x -> x.4, months))))
+            AND (notEmpty(weights) AND day >= weights_from AND day < weights_to
+                 OR relay IN (SELECT r FROM read WHERE r NOT IN (SELECT r FROM known)))
           GROUP BY relay, day HAVING n > 0
           UNION ALL
-          SELECT relay, toStartOfMonth(toDate(toUInt16(least(intDiv(first_ca, 86400), 49709)))), 0 FROM relay_span
-          WHERE stored)
+          SELECT r, first, 0 FROM known)
     GROUP BY relay),
   -- the horizons that an audit found
   gone AS (

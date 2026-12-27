@@ -77,6 +77,10 @@ pub enum Error {
     NoRoom(NoRoom),
     /// A job of maintain ended at the history guard, and nothing of its step is in place.
     HistoryGuard,
+    /// Another relay map was loaded while the rows of `table` were counted, so they can count by both.
+    MapMoved {
+        table: String,
+    },
     /// The name is of no statistics table.
     NoTable {
         name: String,
@@ -140,6 +144,10 @@ impl std::fmt::Display for Error {
                 )
             }
             Error::HistoryGuard => f.write_str("the disk is past the history guard"),
+            Error::MapMoved { table } => write!(
+                f,
+                "another relay map was loaded while {table} was counted: it is counted again"
+            ),
             Error::NoTable { name } => write!(f, "no statistics table is named {name:?}"),
             Error::LostLock { name } => write!(f, "this session did not hold the job lock {name}"),
             Error::Graph(e) => write!(f, "the graph of the ranking: {e}"),
@@ -169,6 +177,7 @@ impl std::error::Error for Error {
             | Error::Waits { .. }
             | Error::NoRoom(_)
             | Error::HistoryGuard
+            | Error::MapMoved { .. }
             | Error::NoTable { .. }
             | Error::GraphChanged
             | Error::NoServiceKey

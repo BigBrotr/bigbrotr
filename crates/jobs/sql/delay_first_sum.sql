@@ -1,8 +1,9 @@
 -- The rows of delay_first of the insert day {d} (docs/spec/statistics.md#delay-first), from delay_first_part. A late
--- arrival is of a burst with 20 of one relay in one minute; else it is backdated when a history session of another relay
+-- arrival is of a burst with 20 of one address in one minute; else it is backdated when a history session of another address
 -- covered its second for its kind on an insert day before {d}, but not for the kinds {restricted}, whose absence no session
 -- proves. The sessions are not compared with the arrivals one by one: a running sum over the ends of their windows
--- counts, per set of skipped kinds, those that hold a second, of every relay and of the relay of the arrival.
+-- counts, per set of skipped kinds, those that hold a second, of every address and of that of the arrival. By address, not by
+-- canonical relay, so another relay map moves no event from its class.
 INSERT INTO delay_first_next
 WITH
   burst AS (
@@ -13,7 +14,7 @@ WITH
     WHERE ins = {d:UInt16} AND minute != 0 AND (relay, minute) NOT IN burst
       AND NOT has({restricted:Array(UInt16)}, kind)),
   walks AS (
-    SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, t_from, t_to,
+    SELECT relay AS r, t_from, t_to,
            JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept,
            -- with a list of kept kinds, the skipped ones are the kinds between its runs
            if(JSONHas(filter, 'kept'),

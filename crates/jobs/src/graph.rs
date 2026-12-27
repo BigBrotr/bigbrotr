@@ -520,7 +520,7 @@ impl Run<'_> {
         for table in [EDGES, RANK] {
             let old: Vec<u32> = self.rows(FILE, &[("tbl", table.into())]).await?;
             place::drop_partitions(self.job.store, table, &old).await?;
-            place::drop_slice(self.job.store, table).await?;
+            place::drop_slice(self.job.store, self.session, table).await?;
         }
         Ok(())
     }
