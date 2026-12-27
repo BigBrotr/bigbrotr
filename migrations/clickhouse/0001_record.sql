@@ -2993,7 +2993,7 @@ CREATE OR REPLACE VIEW bb.delay_first (
   kind   UInt16           COMMENT 'Event kind; a gift wrap (1059) has no row: its created_at is no time of publication.',
   from_s Nullable(UInt64) COMMENT 'Start of the delay bucket, included, seconds; NULL: the event arrived before its created_at.',
   to_s   UInt64           COMMENT 'End of the bucket, excluded, seconds.',
-  late   Enum8('no' = 0, 'unclassified' = 1, 'sync' = 2, 'backdated' = 3) COMMENT 'Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified.',
+  late   Enum8('no' = 0, 'unclassified' = 1, 'sync' = 2, 'backdated' = 3) COMMENT 'Class of an arrival an hour late or more: sync in a burst of old events, backdated when another address was asked before and had no such event, else unclassified.',
   events UInt64           COMMENT 'Events whose first live arrival has this delay after created_at.',
   as_of  Nullable(Date)   COMMENT 'The last insert day in the counts, UTC.'
 ) AS

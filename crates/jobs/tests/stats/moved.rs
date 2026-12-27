@@ -42,6 +42,9 @@ const OTHERS: [&str; 15] = [
     "selective_absence_author",
 ];
 
+/// The numbers of `drawn_days`.
+const SEED: u64 = 11;
+
 /// The first insert day of the record, so that the spread of its arrivals is counted at `D`.
 const FIRST: i32 = D - 8;
 
@@ -140,6 +143,22 @@ async fn seen(rig: &Rig, tables: &[&'static str]) -> BTreeMap<&'static str, Vec<
     all
 }
 
+/// The rows without the insert day of the run that wrote each of them.
+fn of_one_day(
+    all: BTreeMap<&'static str, Vec<String>>,
+    last: i32,
+) -> BTreeMap<&'static str, Vec<String>> {
+    let of = |row: String| {
+        let (row, _) = row.rsplit_once(' ').unwrap();
+        (FIRST..last).fold(row.to_owned(), |row, day| {
+            row.replace(&day.to_string(), &last.to_string())
+        })
+    };
+    (all.into_iter())
+        .map(|(table, rows)| (table, rows.into_iter().map(of).collect()))
+        .collect()
+}
+
 async fn rebuilt(
     rig: &Rig,
     tables: &[&'static str],
@@ -223,17 +242,8 @@ async fn equals_a_rebuild() {
         }
     }
     // A month that no changed address touches keeps its last run.
-    let of_last_day = |all: BTreeMap<&'static str, Vec<String>>| {
-        let of = |row: String| {
-            let (row, _) = row.rsplit_once(' ').unwrap();
-            row.replace(&(day - 1).to_string(), &day.to_string())
-        };
-        all.into_iter()
-            .map(|(table, rows)| (table, rows.into_iter().map(of).collect()))
-            .collect::<BTreeMap<_, Vec<String>>>()
-    };
-    let now = of_last_day(seen(&rig, &OTHERS).await);
-    assert_eq!(now, of_last_day(rebuilt(&rig, &OTHERS, day).await));
+    let now = of_one_day(seen(&rig, &OTHERS).await, day);
+    assert_eq!(now, of_one_day(rebuilt(&rig, &OTHERS, day).await, day));
 
     // The relay 10 is in the registry alone.
     let epochs = "SELECT tbl, epoch FROM derived_state FINAL ORDER BY tbl";
@@ -333,7 +343,7 @@ async fn months_without_a_sighting() {
 }
 
 // Property: after a removal of whole months an alias that becomes a relay of its own takes with it what it had there, in
-// the two tables whose rows name no month: they are built again. Source of truth: `rebuild::run`.
+// the two tables whose rows name no month: after any map they are built again. Source of truth: `rebuild::run`.
 #[tokio::test]
 async fn a_parted_alias_after_a_removal() {
     let rig = five(true).await;
@@ -452,4 +462,149 @@ async fn a_list_that_came_later() {
     rig.map(&[(5, 5)], 2).await;
     moved(&rig, D + 1).await;
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D + 1).await);
+}
+
+/// The days of `drawn_days`: notes and lists of eight authors, with what a repair could count otherwise than a rebuild. A
+/// note is dated in the hundred days before its insert day or on that day, and it is on one or two of the relays 1 and 2,
+/// or on one or two of the small ones too; a live row that came in the last seconds of a day can be written after
+/// midnight. The list of an author comes on a day of its own, often after the notes that it says something of.
+struct Drawn {
+    numbers: Numbers,
+    n: u64,
+}
+
+impl Drawn {
+    fn of<T: Copy>(&mut self, of: &[T]) -> T {
+        let n = self.numbers.below(u64::try_from(of.len()).unwrap());
+        of[usize::try_from(n).unwrap()]
+    }
+
+    fn day(&mut self, day: i32) -> Vec<Ev> {
+        const METHODS: [&str; 7] = ["live", "live", "live", "req", "neg", "live_auth", "import"];
+        const SMALL: [u32; 5] = [5, 6, 7, 8, 9];
+        let start = u64::try_from(day).unwrap() * DAY;
+        let mut events = Vec::new();
+        for _ in 0..200 {
+            self.n += 1;
+            let at = match self.of(&[0, 1, 2]) {
+                0 => start + self.of(&[1, 4_000, 40_000]),
+                _ => start - self.numbers.below(100) * DAY - self.n,
+            };
+            let author = hex32(0xa0, self.numbers.below(8));
+            let id = self.numbers.id();
+            let kind = self.of(&[1, 1, 1, 7, 6, 1059, 4, 30_023]);
+            let mut event = Ev::new(kind, &author, at, &id, day);
+            let big = self.of(&[1, 2]);
+            event.seen[0].relay = big;
+            let mut relays = Vec::new();
+            if self.of(&[true, false]) {
+                relays.push(3 - big);
+            }
+            if self.n.is_multiple_of(9) {
+                relays.push(self.of(&SMALL));
+                match self.of(&[0, 1, 2]) {
+                    0 => relays.push(self.of(&SMALL)),
+                    1 => event.seen[0].relay = self.of(&SMALL),
+                    _ => {}
+                }
+            }
+            for relay in relays {
+                let method = self.of(&METHODS);
+                let (second, ins) = self.of(&[
+                    (43_201, day),
+                    (50_000, day),
+                    (86_399, day),
+                    (86_399, day + 1),
+                ]);
+                event = event.seen(relay, method, start + second, ins);
+            }
+            events.push(event);
+        }
+        for _ in 0..4 {
+            self.n += 1;
+            let author = hex32(0xa0, self.numbers.below(8));
+            let at = start - self.numbers.below(100) * DAY;
+            let mut list = Ev::new(10_002, &author, at, &self.numbers.id(), day);
+            for relay in [1, 2, 5, 6, 7, 8, 9] {
+                if self.of(&[true, false]) {
+                    list = list.tag(&["r", &url(relay)]);
+                }
+            }
+            events.push(list);
+        }
+        events
+    }
+}
+
+// Property: on days that each closed alone, as those of an installation, with lists that came after the notes of their
+// authors, rows written after midnight, months with no sighting of the changed address, a horizon and a request to vanish
+// on a small relay, and a removal of whole months in the middle, every table that counts relays equals its rebuild after
+// each of three relay maps: one before the removal, where an alias parts and another joins; and two after it, one with
+// joins alone and one where an alias parts. The monthly tables do so once their months ran, 30 days later. Source of
+// truth: `rebuild::run`, whose rows the other tests compare with direct queries.
+#[tokio::test]
+async fn drawn_days() {
+    let rig = five(true).await;
+    let relays: Vec<String> = [6, 7, 8, 9]
+        .iter()
+        .map(|&relay| format!("({relay}, '{}', 'clearnet', {relay})", url(relay)))
+        .collect();
+    rig.ch(&format!(
+        "INSERT INTO relays (id, url, network, host) VALUES {}",
+        relays.join(", ")
+    ))
+    .await;
+    let mut drawn = Drawn {
+        numbers: Numbers(SEED),
+        n: 0,
+    };
+    let audited = |relay: u32, day: i32| {
+        let at = u64::try_from(day).unwrap() * DAY + 80_000;
+        format!(
+            "INSERT INTO retention (relay, at, t_from, t_min, session, ins) \
+             VALUES ({relay}, toDateTime64({at}, 3, 'UTC'), 0, {}, {relay}, {day})",
+            at - 40 * DAY
+        )
+    };
+    let vanish = |relay: u32, day: i32| {
+        Ev::new(62, &hex32(0xa0, 3), T - 5 * DAY, &hex32(0xc2, 1), day).tag(&["relay", &url(relay)])
+    };
+    let maps: [(&[(u32, u32)], bool); 3] = [
+        (&[(5, 5), (6, 2)], false),
+        (&[(7, 1), (8, 2)], true),
+        (&[(6, 6), (7, 2), (9, 1)], false),
+    ];
+    let mut day = D - 1;
+    for (version, (map, after_a_removal)) in (2..).zip(maps) {
+        for _ in 0..3 {
+            day += 1;
+            rig.write(&drawn.day(day)).await;
+            rig.run(day).await;
+        }
+        if version == 2 {
+            rig.ch(&audited(6, day)).await;
+            day += 1;
+            rig.write(&[vanish(6, day)]).await;
+            rig.run(day).await;
+        }
+        months(&rig).await;
+        if after_a_removal {
+            prune_before(&rig, "2026-10").await;
+        }
+        rig.map(map, version).await;
+        moved(&rig, day).await;
+        let now = seen(&rig, &SUMS).await;
+        let rebuilt = rebuilt(&rig, &SUMS, day).await;
+        for (table, rows) in now {
+            assert_eq!(rows, rebuilt[table], "{table}, the map {version}");
+        }
+    }
+    let day = day + 30;
+    rig.run(day).await;
+    months(&rig).await;
+    let now = of_one_day(seen(&rig, &OTHERS).await, day);
+    let rebuilt = of_one_day(rebuilt(&rig, &OTHERS, day).await, day);
+    for (table, rows) in now {
+        assert_eq!(rows, rebuilt[table], "{table}");
+    }
 }

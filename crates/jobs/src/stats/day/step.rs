@@ -775,13 +775,12 @@ pub(in crate::stats) async fn fill(
             Ok(())
         }
         Fill::Slices(file) => {
-            let params = [&days[..], &rows.source.params()].concat();
             let counted = rows.source.counted();
             for &slice in rows.slices {
                 let fill = Sliced {
                     target: Target::Part(step.table),
                     sql: sql::load(file)?,
-                    params: &params,
+                    params: &days,
                     tables: &counted,
                     days: rows.days,
                 };
