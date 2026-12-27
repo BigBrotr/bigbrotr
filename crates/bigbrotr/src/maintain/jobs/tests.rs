@@ -1516,7 +1516,8 @@ async fn marked_days_close() {
 // h after it, each daily job runs once, at 03:00 UTC, and the scrub not: the part snapshot is replaced in one
 // transaction, and the relay map, which has no change, is not loaded again. The job of the statistics runs at 00:15
 // UTC, once, for the checks of the insert day that ended, and after it the rebuilds of the statistics tables, which
-// have no row yet. Source of truth: docs/spec/code.md#maintain-jobs and docs/spec/statistics.md#day-job (the times),
+// have no row yet. At its next check it writes the headlines of this first day, which the rebuilds opened. Source of
+// truth: docs/spec/code.md#maintain-jobs, docs/spec/statistics.md#day-job (the times) and #headline-log,
 // the `xmin` of the rows of
 // `part_snapshot`, `invariant_day`, the `SYSTEM RELOAD DICTIONARY` statements of `system.query_log`.
 #[tokio::test]
@@ -1588,6 +1589,7 @@ async fn daily_jobs() {
         [
             (15, "statistics"),
             (15, "rebuilds"),
+            (20, "statistics"),
             (180, "relay_map"),
             (180, "keep"),
             (180, "monthly"),
@@ -1669,6 +1671,37 @@ async fn a_failing_job_stops_no_other() {
     let again = failed + HOUR_MS;
     assert_eq!(step(&mut m, again - TICK_MS).await, None);
     assert_eq!(step(&mut m, again).await, Some("backup"));
+}
+
+// Property: each start of a job is counted beside its last run that ended, whose wrong rows stay, until a run ends or
+// maintain stops clean: so the count less one is how often maintain was killed in it. Source of truth: the rows written
+// here, docs/spec/code.md#maintain-jobs.
+#[tokio::test]
+async fn starts_count_the_kills() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let m = working(&db, no_target()).await;
+    let with = Arc::clone(&m.jobs.with);
+    let session = with.session().await.unwrap();
+    let job = TABLE.iter().find(|job| job.name == "statistics").unwrap();
+    let row = async || session.position(&job.row()).await.unwrap().unwrap();
+    begin(&session, job).await.unwrap();
+    assert_eq!(row().await, json!({ "starts": 1 }));
+
+    let end = Ran {
+        started_ms: NOW,
+        end: End::Scrubbed(3),
+    }
+    .row();
+    session.set_position(&job.row(), &end).await.unwrap();
+    for starts in 1..=3 {
+        begin(&session, job).await.unwrap();
+        let row = row().await;
+        assert_eq!(row["starts"], json!(starts));
+        assert_eq!(Last::of_row(&row), Last::of_row(&end));
+    }
+    with.stopped(&[job.row()]).await;
+    assert_eq!(row().await, end);
 }
 
 // Property: a wrong row in the weekly scrub raises `ScrubFailed` at the tick after it, and a maintain that starts again
@@ -1937,8 +1970,9 @@ async fn months_of(db: &TempDb, table: &str) -> Vec<String> {
 }
 
 // maintain::statistics_jobs. Property: with no `derived` row the day job checks the first closed day, 2027-05-31, at 00:15
-// UTC, and the rebuilds then make the statistics tables. On the next day the day job runs once, at 00:15, and brings the tables to 2027-06-01;
-// at the checks after it nothing is due and no job of the tables runs. A day that an import holds open runs at the first
+// UTC, and the rebuilds then make the statistics tables; at its next check it writes the headlines of this day and ends
+// it. On the next day the day job runs once, at 00:15, and brings the tables to 2027-06-01; at the checks after it
+// nothing is due and no job of the tables runs. A day that an import holds open runs at the first
 // check after its end, and on a day with no closed one the job does not run. The monthly runner computes May on
 // 2027-06-02, the day on which 2027-06-01 is closed, and not on the day before; it and `keep` run once a day, at the hour
 // for heavy jobs. The status row lists each job. Source of truth: docs/spec/statistics.md#day-job and #monthly (the
@@ -1973,8 +2007,11 @@ async fn statistics_jobs() {
     let tables = ["relay_day", "kind_day", "current"];
     let first = watch(&mut m, JUNE, &minutes).await;
     let hour = [(180, "keep"), (180, "monthly")];
-    let made = [(15, "statistics"), (15, "rebuilds")];
+    let made = [(15, "statistics"), (15, "rebuilds"), (20, "statistics")];
     assert_eq!(first, [&made[..], &hour].concat());
+    let of_first = "SELECT toInt64(min(insert_day)), toInt64(max(insert_day)) FROM headline_log";
+    let of_first: (i64, i64) = db.clickhouse().query(of_first).fetch_one().await.unwrap();
+    assert_eq!(of_first, (JUNE / DAY_MS - 1, JUNE / DAY_MS - 1));
     assert_eq!(done(&db, &tables).await, [JUNE / DAY_MS - 1; 3]);
     assert_eq!(months_of(&db, "overlap").await, Vec::<String>::new());
 
@@ -2342,8 +2379,8 @@ async fn rank_daily_after_follow_span() {
 // maintain::statistics_after_a_restore (#2744). Property: a restore on a later day than its backup leaves each
 // statistics table empty, with no day and in the state `rebuilding`. The day job comes first and writes into none of
 // them, nothing into `headline_log`, and the ranking does not start; the rebuilds then make each table of the whole
-// record, and only then the ranking runs. The day after the backup never gets a row in the log, and the day after that
-// one does. The job tries the row of `deletion_log` at each check: it waits for `id_index`, which no job here builds.
+// record, and only then the ranking runs and the log gets the rows of the last closed day, which these tables show; the
+// next day has its rows too. The job tries the row of `deletion_log` at each check: it waits for `id_index`, which no job here builds.
 // The marked events are not known before `deletion` is built: `prune --marked` is refused, and after it finds the one
 // that is written here. Source of truth: docs/spec/statistics.md#rebuild (the row "a restore") and #headline-log,
 // docs/spec/data.md#marked-level, the number of events and the list written here, a second rebuild of each table.
@@ -2434,7 +2471,7 @@ async fn statistics_after_a_restore() {
     assert_eq!(started, ["rebuilds", "statistics", "rank", "statistics"]);
     assert_eq!(held("rebuilding").await, Vec::<String>::new());
     assert_eq!(runs().await, [(first + 1, 3)]);
-    assert_eq!(logged_days().await, Vec::<i64>::new());
+    assert_eq!(logged_days().await, [first + 1]);
     let plan = marked().await.unwrap();
     assert_eq!((plan.events, plan.marked.unwrap().deleted), (Some(1), 1));
     let events = "SELECT toUInt64(sum(n)) FROM kind_day";
@@ -2460,7 +2497,7 @@ async fn statistics_after_a_restore() {
     bring(&b, relay(&b, "a").await, 1, Vec::new()).await;
     let (started, _) = until_idle(&mut m, day(2) + 3 * HOUR_MS).await;
     assert_eq!(started, ["statistics", "rank"]);
-    assert_eq!(logged_days().await, [first + 2]);
+    assert_eq!(logged_days().await, [first + 1, first + 2]);
 }
 
 // maintain::statistics_of_a_removed_month (#2751). Property: the statistics of a month that `keep` removed are the same in
