@@ -366,12 +366,18 @@ async fn outbox_record() -> TempDb {
         ),
     )
     .await;
-    // the events up to 12 days ago are below the horizon of r4, all are below the one of r10
-    for (relay, t_min) in [(4, start(12)), (10, end)] {
+    // the events up to 12 days ago are below the horizon of r4, all are below the one of r10, and below one of r4 whose
+    // audit asked none of their kinds
+    for (relay, t_min, skipped) in [
+        (4, start(12), "[]"),
+        (4, end, "[(0, 65535)]"),
+        (10, end, "[]"),
+    ] {
         run(
             &db,
             &format!(
-                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES ({relay}, {}, {relay}, 'anon', 0, {t_min}, 1)",
+                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+                 VALUES ({relay}, {}, {relay}, 'anon', 0, {t_min}, 1, {skipped})",
                 ago(1)
             ),
         )
