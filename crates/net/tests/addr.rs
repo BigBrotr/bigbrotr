@@ -142,12 +142,12 @@ mod addr {
             ),
             ("| live sockets | 32 |", 32, LIVE_SOCKETS),
             (
-                "| other sockets (history, audit, body fetch; census checks) | 12 | 4 |",
+                "| other sockets (history, audit; census checks) | 12 | 4 |",
                 12,
                 OTHER_SOCKETS,
             ),
             (
-                "| other sockets (history, audit, body fetch; census checks) | 12 | 4 |",
+                "| other sockets (history, audit; census checks) | 12 | 4 |",
                 4,
                 Part::CENSUS.other_sockets,
             ),

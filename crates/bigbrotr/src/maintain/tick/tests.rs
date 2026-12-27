@@ -404,9 +404,8 @@ async fn collection_paused_is_critical() {
             delayed_inserts: 0,
             rejected_inserts: 0,
             disk_free: free,
-            wanted: 0,
         };
-        state = governor::decide(&signals, &state, 640_000_000, 1_000_000, &guards);
+        state = governor::decide(&signals, &state, 640_000_000, &guards);
         let now = NOW + tick * 300_000;
         let mut g = collect(now, now);
         (g.live, g.bulk, g.guard) = (state.live, state.bulk, state.disk);

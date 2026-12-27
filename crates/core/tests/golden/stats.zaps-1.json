@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.zaps/1",
-  "meaning": "\"Receipt amounts (unverified)\": the amounts that published kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender.",
+  "meaning": "\"Receipt amounts (unverified)\": the amounts that published kind 9735 zap receipts state, per month and, when asked, per receiver, zapped event or stated sender. A receipt is a claim of its publisher.",
   "params": {},
   "range": {
     "since": "2026-11",
@@ -27,7 +27,9 @@
       "receiver_signed": {
         "count": 0,
         "msat": 0
-      }
+      },
+      "unknown": 0,
+      "missing": {}
     },
     {
       "month": "2026-11",
@@ -46,7 +48,9 @@
       "receiver_signed": {
         "count": 6118,
         "msat": 902330000
-      }
+      },
+      "unknown": 0,
+      "missing": {}
     },
     {
       "month": "2026-11",
@@ -65,7 +69,9 @@
       "receiver_signed": {
         "count": 0,
         "msat": 0
-      }
+      },
+      "unknown": 0,
+      "missing": {}
     }
   ],
   "missing": {},

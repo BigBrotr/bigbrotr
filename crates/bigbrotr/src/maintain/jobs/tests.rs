@@ -1834,7 +1834,7 @@ async fn daily_jobs() {
 
 // Property: a refetch that waits runs in steps, one at a tick and beside the other jobs: it goes on while the bulk work
 // pauses, no job after it is held back, and with no refetch it is no job of the status row. The record is empty, so its
-// job ends at its first step; one with a row in `wanted` goes on until the row is gone. Source of truth:
+// job ends at its first step; one with a row in `refetch` goes on until the row is gone. Source of truth:
 // docs/spec/code.md#maintain-jobs, and the `job` rows by SQL.
 #[tokio::test]
 async fn a_refetch_goes_in_steps() {
@@ -1850,7 +1850,7 @@ async fn a_refetch_goes_in_steps() {
             r#"INSERT INTO job (name, args, state) VALUES ('refetch:7', '{"level":"full","since":0}', 'queued');
                INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source)
                  VALUES ('wss://r1', 1, 'clearnet', 'active', now(), now(), 'operator');
-               INSERT INTO wanted (id, relay, at, job) SELECT decode(repeat('ab', 32), 'hex'), r.id, now(), j.id FROM relay r, job j WHERE j.name = 'refetch:7'"#,
+               INSERT INTO refetch (job, id, relays) SELECT j.id, decode(repeat('ab', 32), 'hex'), ARRAY[r.id] FROM relay r, job j WHERE j.name = 'refetch:7'"#,
         )
         .await
         .unwrap();
@@ -1863,7 +1863,7 @@ async fn a_refetch_goes_in_steps() {
         assert_eq!(state().await, "running");
     }
     db.postgres()
-        .batch_execute("DELETE FROM wanted")
+        .batch_execute("DELETE FROM refetch")
         .await
         .unwrap();
     assert_eq!(step(&mut m, now + 3 * TICK_MS).await, Some("refetch"));

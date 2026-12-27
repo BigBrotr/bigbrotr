@@ -186,7 +186,7 @@ async fn fields_per_installation() {
     assert_eq!(doc.source, source());
     assert_eq!(doc.identity.name, source().name);
 
-    // the last day of the table that is most behind; the job of a month holds nothing back
+    // the last day of the table that is most behind, of those that have one; the job of a month holds nothing back
     for table in [
         "active_authors",
         "arrival_spread",
@@ -212,6 +212,14 @@ async fn fields_per_installation() {
     let as_json = serde_json::to_value(meta(&q).await).unwrap();
     assert_eq!(as_json["record"], span(json!("2026-12-03")));
     assert_eq!(as_json["statistics"], json!({"complete_to": "2026-12-03"}));
+    // the daily tables of the zaps wait for their first rebuild: they hide no day of the others, and hold the day back
+    // once they have one
+    done(&db, "zap_month", 0, "rebuilding").await;
+    let as_json = serde_json::to_value(meta(&q).await).unwrap();
+    assert_eq!(as_json["record"], span(json!("2026-12-03")));
+    done(&db, "zap_month", 20_789, "ok").await;
+    let as_json = serde_json::to_value(meta(&q).await).unwrap();
+    assert_eq!(as_json["statistics"], json!({"complete_to": "2026-12-02"}));
 
     // the census alone, whose service was ended in another way than by its stop
     let q = query_of(&db, collects(false, Relays::Discovered)).await;
