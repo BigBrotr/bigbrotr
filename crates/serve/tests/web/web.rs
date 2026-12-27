@@ -7,7 +7,7 @@ use bigbrotr_core::{PubKey, unix_ms};
 use bigbrotr_query::missing::{self, Reason};
 use bigbrotr_serve::http::{self, Asked, Mounted, Problem, Routes};
 use bigbrotr_serve::web::blocks::{Add, Info, Notice, Source, Title, Tone};
-use bigbrotr_serve::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
+use bigbrotr_serve::web::chart::{self, Axis, Chart, Frame, PartOf, Plot, Series, Value};
 use bigbrotr_serve::web::{self, Context, Html, Page, Place, Reader, avatar, fmt, state};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
@@ -106,7 +106,10 @@ fn blocks(written: &Written, reader: Reader, mounted: Mounted) -> Html {
             },
             Series {
                 name: &written.url,
-                values: vec![Value::Part(4.0, name.clone()), Value::Whole(5.0)],
+                values: vec![
+                    Value::Part(4.0, PartOf::Running(name.clone())),
+                    Value::Whole(5.0),
+                ],
             },
         ],
     );

@@ -98,7 +98,7 @@ CREATE TABLE bigbrotr.day_bodies (
     msat    UInt64, invoice FixedString(16),
     targets Array(Tuple(target_type Enum8('p' = 1, 'e' = 2, 'P' = 3), target FixedString(32))))),
   ver UInt32, ins UInt16
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- Every (event, canonical relay) pair of the events of the pass, with ins <= d2
 CREATE TABLE bigbrotr.day_pairs (
@@ -112,7 +112,7 @@ CREATE TABLE bigbrotr.day_pairs (
   ll UInt16,               -- that insert day of fl; 0: none
   la UInt16,               -- the first insert day with a local row that the relay served with no AUTH (src 0, method live or req); 0: none
   readded UInt8            -- 1: the created_at month of the pair is in {removed_sg}
-) ENGINE = MergeTree ORDER BY (created_at, id, relay) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id, relay) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- One row per event of day_pairs and insert day x of d1..d2 on which a pair of the event is new
 CREATE TABLE bigbrotr.day_events (
@@ -127,7 +127,7 @@ CREATE TABLE bigbrotr.day_events (
   lr Array(UInt32),        -- the relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival
   fa Nullable(DateTime64(3)),  -- first local live arrival on the first insert day with one, up to x; NULL: none
   fa_address UInt32        -- the address of that arrival, the same by every relay map; 0: none
-) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- The events whose first body row has an insert day of d1..d2, with the columns the steps need
 CREATE TABLE bigbrotr.day_new (
@@ -143,14 +143,14 @@ CREATE TABLE bigbrotr.day_new (
     class   Enum8('counts' = 1, 'invalid' = 2, 'implausible' = 3, 'self' = 4, 'receiver_signed' = 5),
     msat    UInt64, invoice FixedString(16),
     targets Array(Tuple(target_type Enum8('p' = 1, 'e' = 2, 'P' = 3), target FixedString(32)))))
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- The events of the pass that can break an invariant of the record (#day-faults)
 CREATE TABLE bigbrotr.day_faults (
   created_at UInt64, id FixedString(32),
   has_body UInt8,              -- 1: a body with no sighting on d1..d2; 0: a sighting with no body
   ins UInt16                   -- the first insert day of that row in d1..d2
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 ```
 
 First the copy, for all `created_at` at once, and its old rows for the slices of 8 K rows; then per slice `[{a}, {b}]` of 4 K the pairs, the changes and the new events. `{keys}` is, in the day job, the events with a sighting on the days: `AND intDiv(created_at, 3600) IN (…) AND reinterpretAsUInt64(id) IN (SELECT reinterpretAsUInt64(id) FROM bigbrotr.sightings WHERE ins BETWEEN {d1} AND {d2} AND created_at >= {a} AND created_at <= {b})`; a pair more, of an id with the same 8 bytes, has no row on the days. A rebuild leaves it out, and so does a slice that has no sighting with `ins < {d1}`. `mon(t)` is the partition value of [data.md#conventions](data.md#conventions):
@@ -254,6 +254,8 @@ A failure before that statement leaves the table as it was, and the step runs ag
 <a id="parts"></a>**A step in slices.** `delay_first` and `relay_lag` join two working tables, and that join of a whole day does not fit one statement, no more than the authors of every cited event of a day do (`cited_day`). And a statement that groups by the author holds a row for each author of its events, so its memory grows with the day: `author_day`, `author_kind`, `author_relay`, `author_counts` and `current`. The spill does not hold it: each spilled part has a buffer in the merge (on staging `current` failed at 1.30 GiB after 167 spills). So the file of each of these runs once per slice of the pass, cut as [#slice-cut](#slice-cut) says; that of `zap_month` and of `zap_signer_month`, whose rows are few beside those that a slice counts, runs once for all of them, and is cut in the same way. Two slices can have rows of one key. The engines of `author_day`, `author_kind` and `current` make the right one of the two, so their slices go into `<table>_next`; that of any other table would keep one of the two. So the slices go into `<table>_part`, a plain `MergeTree` that no migration holds and that each run makes new as it makes `<table>_next`; then `<table>_sum.sql` writes `<table>_next` from it, and `<table>_part` is dropped. That statement reads the part in the order of its key and holds none, and the sums of `author_relay` and `author_counts` bound its blocks (1 MB, and 8 MiB for a part of the table): with those of the engine 1.6 M rows of `author_counts` took 432 MiB, with these 64 (measured, 2 threads). The parts that a merge of it replaced go at once (`old_parts_lifetime = 0`). `author_dist` has such a table for its lists ([#lists-once](#lists-once)). A rebuild does the same over all of its months ([#rebuild](#rebuild), step 4). <a id="range-slices"></a>`arrival_spread` and `relay_removal_month` read the record itself and no working table. Their slices count the rows that the step starts from, so a day of few rows is one statement and a cut halves what the statement holds: for `arrival_spread` the sightings with an insert day 8 to 7 days before the pass, for `relay_removal_month` the `transitions` of its days (test `range::cut_by_the_day`). Their rows go the same way. The horizons and the audits of `relay_removal_month` are windows, which no id cuts: a second statement, `relay_removal_month_windows.sql`, adds them once.
 
 <a id="working-new"></a>**A working table is made new, never truncated.** A statement whose client is gone runs on in the engine, and `TRUNCATE` does not stop it: its later blocks land in the truncated table, and the next run counts them with its own rows. Measured on ClickHouse 26.8.59.11: a fill of 400 rows whose client was killed after 40 rows, then `TRUNCATE`, wrote the other 360 rows into the table; into a table made new it wrote none. So a run makes each working table new before its first fill, as a `<table>_next`: it makes `<table>_next` new, then `EXCHANGE TABLES <table>_next AND <table>`, then `DROP TABLE <table>_next`, with the drop settings of [data.md#drop-limits](data.md#drop-limits). The late blocks follow the old table, which is dropped, and the schema file stays the one place of the columns. The day job does it at the start of each pass, a rebuild before each month, a monthly run at its start: `day_bodies`, `day_pairs`, `day_events`, `day_new`, `day_tags`, `day_faults`, `list_versions`, `month_bodies`, `month_events`, `author_month_work`, `holder_groups` and `absence_pairs`; the ranking at the start and the end of a run: `rank_seeds`, `rank_targets`, `rank_follows`, `rank_nodes` and `rank_scores` ([#rank-steps](#rank-steps)).
+
+<a id="working-merges"></a>**A working table of the day is not merged while it has few parts.** Its rows live for one pass and each step reads them once, so a merge only writes them a second time, and takes the disk from live. Measured on ClickHouse 26.8.73 with a disk of 8 MB/s read and 1.5 MB/s written, a pass over a day of 2 M events with the checks alone, so the copy of the bodies and `day_faults`: the engine merged the copy twice, as `day_bodies_slice` and as `day_bodies`, 217 MB in 155 s. Beside that pass the lag of live was 20.4 s at the 95th percentile with these merges, and 10.6 to 12.2 s in six runs without them. So the six tables of the pass, and each `<table>_slice` and `<table>_next` made as one of them, have `min_parts_to_merge_at_once = 50` (start value). The pass of a small day merges nothing: one of 2 M events had 28 active parts at most. That of a large one, or a month of a rebuild, merges 50 parts or more at a time. That is long before the 1,000 at which the engine slows an insert, and mostly below the 150 parts of one partition up to which the governor is calm; above 300 it holds history back ([flow.md#governor](flow.md#governor)). Most active parts at a time, without and with the setting: 96 and 134 with 1,500 parts on the slow disk and a pool of 4, 59 and 171 with 400 parts in 3 s and a pool of 16. Test `day::few_parts_are_not_merged`.
 
 Measured, median of 14 normal days, without slices: day pass 20.9 s (18.5–22.9), reading 3.23 G `sightings` rows; bodies 24.5 s (15.6–43.9), reading the `events` rows of 10.5 M new ids. All table steps of both sets together add 8.9 s (7.22 first set + 1.65 second set). Total 54.3 s per day for every table (measured, sum of step medians). The working tables hold 68 MB (measured on the first design; in this definition `day_new` alone held 1.07 GiB for one test corpus day, 301 MiB of it ids, and 1.24 GiB with `facets`: measured, own engine). The relay map adds nothing measurable to the pass: the densest month through the map, 4.2–4.7 s against 3.6–4.8 s on merged rows (measured, [data.md#canonical](data.md#canonical)). The test corpus as imported has 23.08 address rows per event instead of 9.69, so a day that touches the test corpus months reads 2.4 times the rows (estimate). The pass in slices is not measured at size. One statement for a whole day does not fit a job: the fill of `day_new` for one test corpus day failed with code 241 at a limit of 1.83 GB after 3.6 M rows, and ran in 33.7 to 54.7 s with the limit lifted (measured, own engine, 7 threads).
 
@@ -2413,7 +2415,7 @@ CREATE TABLE bigbrotr.day_tags (
   facet LowCardinality(String), value String,
   pk8   FixedString(8), day Date, kind UInt16, fi UInt16,
   n     UInt32             -- new events of the key with this value
-) ENGINE = MergeTree ORDER BY (facet, value, pk8, day, kind, fi) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (facet, value, pk8, day, kind, fi) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 INSERT INTO bigbrotr.day_tags
 SELECT f.1 AS facet, f.2 AS value, toFixedString(substring(pubkey, 1, 8), 8) AS pk8,
