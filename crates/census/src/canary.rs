@@ -317,7 +317,13 @@ impl Probe {
         self.relays.passed() && self.dns()
     }
 
-    fn dns(&self) -> bool {
+    /// The relays asked, and those of them that answered.
+    pub fn relays(&self) -> (usize, usize) {
+        (self.relays.asked, self.relays.answered)
+    }
+
+    /// DNS answered, or no name was asked for.
+    pub fn dns(&self) -> bool {
         self.names.asked == 0 || self.names.answered > 0
     }
 

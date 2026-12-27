@@ -7,11 +7,12 @@
 //! step 1 `catch_all`; `discover` finds the URLs of new relays; a NIP-11 document is read by `nip11`, and `documents`
 //! chooses the versions of it that are stored; a certificate is read by `certificates`, and `places` looks the
 //! addresses up in the databases of the user; the document of `status census` is `status`, the lines of a relay that
-//! refuses `refusal`; the `bb_census_*` metrics are `metrics`; the NIP-66 events are built by `nip66`, and `own` signs
+//! refuses `refusal`; every check of one relay for a person who asks is `by_hand`; the `bb_census_*` metrics are `metrics`; the NIP-66 events are built by `nip66`, and `own` signs
 //! and sends the own events, while `offset` finds the clock of this host right. `installation` is the value that keeps
 //! two installations apart.
 
 pub mod alias;
+pub mod by_hand;
 pub mod canary;
 pub mod catch_all;
 pub mod certificates;

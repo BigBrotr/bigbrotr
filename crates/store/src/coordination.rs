@@ -91,6 +91,11 @@ impl UrlRow {
         RelayId(u32::try_from(self.relay).unwrap_or(0))
     }
 
+    /// The host of the row.
+    pub fn host(&self) -> u32 {
+        u32::try_from(self.host).unwrap_or(0)
+    }
+
     /// The relay of the row when its URL is `url`: `None` when the row is that of another relay of the host.
     pub fn of(&self, url: &RelayUrl) -> Option<RelayId> {
         (self.url == url.as_str()).then(|| self.relay())

@@ -78,7 +78,7 @@ use crate::nip11::{self, Bad};
 use crate::offset::Offsets;
 use crate::own::Monitor;
 use crate::part::{Parts, Share, Unit, Use};
-use crate::places::{Editions, Places};
+use crate::places::{Editions, Looked, Places};
 use crate::probe::Probes;
 
 mod periodic;
@@ -109,6 +109,9 @@ const REDIRECT_MS: i64 = 120_000;
 pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// The send of the `REQ` waits this long at most.
 pub(crate) const SEND_WAIT: Duration = Duration::from_secs(10);
+/// The relay of a check by hand of a URL on a host with no relay: no row counts its connections, its requests and its
+/// refusals (docs/spec/collect.md#limits). The registry numbers its relays from 1.
+pub(crate) const NO_ROW: RelayId = RelayId(0);
 /// The last checks of the runs before that a run reads: twice the longest interval of a host of 1,000 relays.
 const PAST_MS: i64 = 16 * 86_400_000;
 
@@ -127,6 +130,8 @@ pub struct Net<R> {
     pub(crate) ranks: Option<Vec<RelayUrl>>,
     /// Between two opens on a host: `HOST_GAP` in the role, `CLI_GAP` in the CLI.
     gap: Duration,
+    /// The same before a `GET` or a handshake: `HOST_GAP`, but in a check by hand (`Net::by_hand`).
+    get_gap: Duration,
     pub(crate) parts: Parts,
     /// collect runs beside the census: a dial leaves the live sockets of the relays their part.
     pub(crate) beside_live: bool,
@@ -236,6 +241,7 @@ impl<R> Net<R> {
             monitor: None,
             ranks: None,
             gap: CLI_GAP,
+            get_gap: HOST_GAP,
             parts: Parts::new(pace::HOST_CONNS.size.try_into().unwrap_or(u32::MAX)),
             beside_live: false,
             asks: Asks::default(),
@@ -370,10 +376,20 @@ impl<R> Net<R> {
         self.turn_after(url, self.gap).await
     }
 
-    /// The turn of the host of `url` for a `GET` or a handshake, `HOST_GAP` after the open before in the CLI too: it is
-    /// no request (docs/spec/collect.md#limits).
+    /// The turn of the host of `url` for a `GET` or a handshake, `HOST_GAP` after the open before in the CLI too, but in
+    /// a check by hand: it is no request (docs/spec/collect.md#limits).
     pub(crate) async fn get_turn(&self, url: &RelayUrl) -> Turn {
-        self.turn_after(url, HOST_GAP).await
+        self.turn_after(url, self.get_gap).await
+    }
+
+    /// The dialer of the check of one relay by hand: a person waits for its three connections, so the `GET` and the
+    /// handshake come `CLI_GAP` after the open before, as the opens do.
+    #[must_use]
+    pub fn by_hand(self) -> Net<R> {
+        Net {
+            get_gap: CLI_GAP,
+            ..self
+        }
     }
 
     async fn turn_after(&self, url: &RelayUrl, gap: Duration) -> Turn {
@@ -421,6 +437,27 @@ pub struct Checked {
     /// The certificates of the `ssl` checks, also those that are stored.
     pub certs: Vec<CertRow>,
     pub seen: Seen,
+}
+
+impl Checked {
+    /// Adds the rows of the checks of one relay.
+    fn add(&mut self, made: Made) {
+        let Made {
+            rows,
+            http,
+            nip11,
+            host,
+        } = made;
+        self.rows.extend(rows.into_iter().flatten());
+        self.rows.extend(http);
+        self.rows.extend(host.rows);
+        self.certs.extend(host.cert);
+        match nip11 {
+            Some(Got::Row(row)) => self.rows.push(row),
+            Some(Got::Document(found)) => self.documents.push(found),
+            None => {}
+        }
+    }
 }
 
 /// The checks of a round that count only in a stored round: a round that is not stored checked none of these relays,
@@ -809,12 +846,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     out.certs.extend(host.cert);
                 }
                 Done::Rows(made) => {
-                    let Made {
-                        rows,
-                        http,
-                        nip11,
-                        host,
-                    } = *made;
+                    let (rows, host) = (&made.rows, &made.host);
                     // A check that a pause skipped is no check of the relay.
                     let open = rows.as_ref().map(|[open, _]| open);
                     if open.is_none_or(|o| o.status != CheckStatus::Skip) {
@@ -831,15 +863,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     if rows.is_none() && !host.rows.is_empty() {
                         out.through.push(r.id);
                     }
-                    out.rows.extend(rows.into_iter().flatten());
-                    out.rows.extend(http);
-                    out.rows.extend(host.rows);
-                    out.certs.extend(host.cert);
-                    match nip11 {
-                        Some(Got::Row(row)) => out.rows.push(row),
-                        Some(Got::Document(found)) => out.documents.push(found),
-                        None => {}
-                    }
+                    out.add(*made);
                 }
             }
         }
@@ -861,7 +885,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         checked.seen.changed = settled.changed;
         let looked = self
             .places
-            .look(store, &self.net.table, &checked.rows)
+            .look(Some(store), &self.net.table, &checked.rows)
             .await?;
         checked.rows.extend(looked.rows);
         checked.seen.addresses = looked.known;
@@ -1128,6 +1152,30 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         }))
     }
 
+    /// Every check of `r` now, whatever its times (`by_hand`).
+    pub(crate) async fn every(
+        &self,
+        r: &CensusRelay,
+        clock: &dyn chain::Clock,
+        places: &[Semaphore; 2],
+    ) -> Checked {
+        let whenever = (i64::MAX, periodic::PERIOD_MS);
+        let done = self
+            .relay(r, None, clock, whenever, places, &mut Vec::new())
+            .await;
+        let mut out = Checked::default();
+        // `Late` and `Left`: the budget let no connection go, and no check ran.
+        if let Done::Rows(made) = done {
+            out.add(*made);
+        }
+        out
+    }
+
+    /// The `net` and `geo` rows of `rows`, also of an address that has them stored (`by_hand`).
+    pub(crate) async fn look_all(&mut self, rows: &[CheckRow]) -> Result<Looked, Error> {
+        self.places.look(None, &self.net.table, rows).await
+    }
+
     /// The place of a connection of the round to `url`: one of `places`, or on Tor one of the run (`Net::tor_place`).
     async fn place<'p>(
         &'p self,
@@ -1372,7 +1420,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         (open, read, requested): (&Open, Option<&Read>, bool),
     ) {
         let table = &self.net.table;
-        if requested {
+        if requested && s.relay != NO_ROW {
             self.net.asks.request(s.relay, s.at_ms);
         }
         let refused = monitor::refusal(open, read, s.at_ms);
@@ -1405,6 +1453,16 @@ impl<R: Resolve + Sync> Net<R> {
         kept: usize,
         share: Share,
     ) -> Result<Room, Held> {
+        if r.id == NO_ROW {
+            return match self.table.paused(&r.url) {
+                Some(_) => Err(Held::Paused),
+                None => Ok(Room {
+                    status: None,
+                    host_sockets: u16::try_from(self.table.host_sockets(&r.url))
+                        .unwrap_or(u16::MAX),
+                }),
+            };
+        }
         let at = system_time(at_ms);
         let coordination = &self.coordination;
         let read = async {
@@ -1447,6 +1505,9 @@ impl<R: Resolve + Sync> Net<R> {
     /// Tells both roles of `refusal`, the answer of `relay` at `url` to a check of `at_ms`: `pause`, the pause of its
     /// host in the table, and its count in the day of the relay.
     pub(crate) async fn refusal(&self, relay: RelayId, at_ms: i64, pause: Pause, refusal: Refusal) {
+        if relay == NO_ROW {
+            return;
+        }
         let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
         let (at, until) = (system_time(at_ms), system_time(pause.until_ms));
         if let Err(e) = self.coordination.pause_host(relay, at, until, wait).await {

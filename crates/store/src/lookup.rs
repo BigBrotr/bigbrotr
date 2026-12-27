@@ -47,6 +47,7 @@ use crate::{Error, Store, ch_error};
 pub use addresses::{AddressCount, address_counts};
 pub(crate) use candidates::DOCUMENT as CANDIDATES;
 pub use candidates::{Candidate, Candidates};
+pub use check::by_hand as checks_by_hand;
 pub use collection::{Collections, Part};
 pub use cursor::RelayPlace;
 pub use door::{Door, Limit, Limits};

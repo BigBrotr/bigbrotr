@@ -1,0 +1,144 @@
+//! Every check of one relay by hand, now, whatever is due (`bigbrotr relay check`, docs/spec/census.md#checks): the
+//! checks of a round on one relay, with the probe of the canary beside them. Nothing is stored: a row counts for the
+//! health of a relay only in a round of the census.
+
+use std::net::Ipv6Addr;
+use std::time::SystemTime;
+
+use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
+use bigbrotr_core::relay_state::CheckReason;
+use bigbrotr_core::url::RelayUrl;
+use bigbrotr_net::dial::Resolve;
+use bigbrotr_store::Store;
+use bigbrotr_store::census_reads::CensusRelay;
+use bigbrotr_store::chain;
+use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow, DocRow, IpInfoRow};
+use tokio::sync::Semaphore;
+
+use crate::Error;
+use crate::canary::{self, Canary, Probe};
+use crate::checks::{Checks, GETS, NO_ROW, PARALLEL};
+
+/// The checks in the order in which they are shown.
+const SHOWN: [CheckKind; 9] = [
+    CheckKind::Open,
+    CheckKind::Read,
+    CheckKind::Write,
+    CheckKind::Nip11,
+    CheckKind::Http,
+    CheckKind::Dns,
+    CheckKind::Ssl,
+    CheckKind::Net,
+    CheckKind::Geo,
+];
+
+/// The relay of one check by hand.
+#[derive(Clone, Debug)]
+pub struct Named {
+    pub url: RelayUrl,
+    /// The relay of the registry that counts the connections and its host: its own row, or for a URL that is no relay
+    /// the one that `Coordination::url_host` names; `None`: no relay of the host is known, and nothing counts them.
+    pub counts: Option<(RelayId, u32)>,
+    /// `[census] write_probe`.
+    pub write_probe: bool,
+}
+
+/// What the checks of one relay found.
+#[derive(Debug)]
+pub struct ByHand {
+    /// At least one row of each check, in the order of docs/spec/census.md#checks. A check that did not run is a `skip`.
+    pub rows: Vec<CheckRow>,
+    /// The rows that those of `rows` name.
+    pub docs: Vec<DocRow>,
+    pub certs: Vec<CertRow>,
+    pub infos: Vec<IpInfoRow>,
+    /// What the probe of this host's own network found. After one that failed, no failure of `rows` is one of the
+    /// relay: it is `unknown`.
+    pub canary: Probe,
+}
+
+impl<R: Resolve + Sync> Checks<'_, R> {
+    /// Every check of the relay `of` at the time of `clock`. No write probe: it writes an event, once a day.
+    pub async fn by_hand(
+        &mut self,
+        store: &Store,
+        canary: &mut Canary<R>,
+        of: &Named,
+        clock: &dyn chain::Clock,
+    ) -> Result<ByHand, Error> {
+        let (id, host) = of.counts.unwrap_or((NO_ROW, 0));
+        // A new relay: each check of it is due, also those that a relay which is down waits for.
+        let relay = CensusRelay {
+            id,
+            url: of.url.clone(),
+            host,
+            network: of.url.network(),
+            state: RelayState::Active,
+            health: Health::Unknown,
+            state_at: SystemTime::UNIX_EPOCH,
+            recheck_at: None,
+            refused_since: None,
+        };
+        let places = [PARALLEL, GETS].map(Semaphore::new);
+        let started = clock.now_ms();
+        let (made, probe) = tokio::join!(
+            self.every(&relay, clock, &places),
+            canary.probe(self, store, clock, started)
+        );
+        let (mut checked, probe) = (made, probe?);
+        let mut docs = Vec::new();
+        for found in std::mem::take(&mut checked.documents) {
+            let (row, doc) = found.by_hand();
+            checked.rows.push(row);
+            docs.extend(doc);
+        }
+        let looked = self.look_all(&checked.rows).await?;
+        checked.rows.extend(looked.rows);
+        if !probe.passed() {
+            checked.rows.iter_mut().for_each(canary::unknown);
+        } else if let Some(lost) = probe.lost() {
+            let rows = &mut checked.rows;
+            rows.iter_mut().for_each(|r| canary::without(lost, r));
+            canary::unreached(rows);
+        }
+        Ok(ByHand {
+            rows: in_order(checked.rows, &relay, started, of.write_probe),
+            docs,
+            certs: checked.certs,
+            infos: looked.infos,
+            canary: probe,
+        })
+    }
+}
+
+/// `rows` in the order of `SHOWN`, of one check by address, with a `skip` for each check that has none.
+fn in_order(
+    mut rows: Vec<CheckRow>,
+    relay: &CensusRelay,
+    at_ms: i64,
+    write_probe: bool,
+) -> Vec<CheckRow> {
+    for kind in SHOWN {
+        if rows.iter().any(|r| r.kind == kind) {
+            continue;
+        }
+        let mut row = CheckRow::new(kind, relay.host, relay.id.0, at_ms, CheckStatus::Skip);
+        let (reason, text) = match (kind, write_probe) {
+            (CheckKind::Write, false) => (Some(CheckReason::Disabled), "write_probe = false"),
+            (CheckKind::Write, true) => {
+                let once = "the census writes its event once a day, a check by hand writes none";
+                (Some(CheckReason::Disabled), once)
+            }
+            // No check found an address of the host.
+            (CheckKind::Net | CheckKind::Geo, _) => (Some(CheckReason::Dependency), ""),
+            _ => (None, "no new connection to this host is left for it now"),
+        };
+        (row.reason, row.reason_text) = (reason, text.to_owned());
+        rows.push(row);
+    }
+    let place = |r: &CheckRow| SHOWN.iter().position(|k| *k == r.kind);
+    rows.retain(|r| place(r).is_some());
+    rows.sort_by_key(|r| (place(r), r.ip.unwrap_or(Ipv6Addr::UNSPECIFIED)));
+    rows
+}

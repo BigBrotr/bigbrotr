@@ -34,6 +34,17 @@ impl Found {
     pub fn row(&self) -> &CheckRow {
         &self.row
     }
+
+    /// The row of a check by hand and the document that it names, as the relay gave it: no version before it is read.
+    pub(crate) fn by_hand(self) -> (CheckRow, Option<DocRow>) {
+        let at_ms = self.row.at_ms;
+        let doc = self.body.and_then(|b| version(self.sha256, b, at_ms));
+        let row = CheckRow {
+            doc: Some(self.sha256),
+            ..self.row
+        };
+        (row, doc)
+    }
 }
 
 /// The rows that the documents of a round give.

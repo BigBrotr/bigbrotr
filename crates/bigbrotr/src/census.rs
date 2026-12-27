@@ -240,7 +240,7 @@ pub(crate) fn publish(config: &Config) -> Publish {
 }
 
 /// The address databases of the file and the place that the rounds are measured from.
-fn places(config: &Config) -> Places {
+pub(crate) fn places(config: &Config) -> Places {
     let path = |file: &Option<String>| file.as_ref().map(PathBuf::from);
     Places::new(
         path(&config.census.geo_database),
@@ -251,7 +251,10 @@ fn places(config: &Config) -> Places {
 
 /// The relays that a new census starts from and proves its own network with: the seed list, whose lines are canonical in
 /// a file that passed `config check`, else the relays that the file names, which it does in a build with no list.
-fn first_relays(seeds: Option<&Result<Seeds, String>>, relays: &Relays) -> Vec<RelayUrl> {
+pub(crate) fn first_relays(
+    seeds: Option<&Result<Seeds, String>>,
+    relays: &Relays,
+) -> Vec<RelayUrl> {
     match seeds {
         Some(Ok(list)) => list
             .lines

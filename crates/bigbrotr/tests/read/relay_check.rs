@@ -135,7 +135,8 @@ async fn steps_printed() {
         let of = |key: &str| -> Vec<Value> { steps.iter().map(|s| s[key].clone()).collect() };
         assert_eq!(of("step"), ["live", "nip77", "history"], "{doc}");
         assert_eq!(of("passed"), passed, "{doc}");
-        assert_eq!(steps.len(), net.counters(0).requests.len());
+        // the `REQ` of the `read` check comes before those of the steps
+        assert_eq!(steps.len() + 1, net.counters(0).requests.len());
         assert_eq!(steps[2]["created_at"], json!(created_at), "{doc}");
         assert!(steps.iter().all(|s| s["ms"].is_u64()), "{doc}");
 
@@ -168,6 +169,88 @@ async fn steps_printed() {
         assert!(shown.contains(&class), "{shown}");
         assert!(shown.lines().all(|l| l.chars().count() <= 80), "{shown}");
     }
+}
+
+// Property (`relay::check_prints_not_stores`): on a relay of the registry the text of a terminal has one line for each
+// check, in the order of the example, then the line of the canary and the "one-off check" line, and `--json` the same
+// checks; a relay that closed its port gets the same lines and no class, exit 1. No row of `rounds`, `checks` or `docs`
+// is written, and each connection that the relay counted is in `conns_day`. Source of truth: the example of
+// docs/spec/census.md#checks, the document that the relay serves, and the counts of the relay and of the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn check_prints_not_stores() {
+    let db = record::database().await;
+    let net = relay(old(5), Class::Paged, None).await;
+    let stated = json!({
+        "software": "git+https://example.com/a/strfry.git", "version": "1.0.4", "supported_nips": [1, 11],
+        "limitation": { "max_limit": 500 },
+    });
+    net.set_nip11(0, Some(stated));
+    let (url, env) = command_env(&db, &net, "prints", &[OTHER]).await;
+    record::registry(&db, &[R::active(7, &url, 1, "up")], record::now_ms()).await;
+    let stored = async || -> (u64, u64, u64) {
+        let sql = "SELECT (SELECT count() FROM rounds), (SELECT count() FROM checks), (SELECT count() FROM docs)";
+        db.clickhouse().query(sql).fetch_one().await.unwrap()
+    };
+    let before = stored().await;
+
+    let doc = check("7", &env, 0).await;
+    assert_eq!((&doc["ok"], &doc["class"]), (&json!(true), &json!("paged")));
+    let of = |key: &str| -> Vec<Value> {
+        let checks = doc["checks"].as_array().unwrap();
+        checks.iter().map(|c| c[key].clone()).collect()
+    };
+    let types = [
+        "open", "read", "write", "nip11", "http", "dns", "ssl", "net", "geo",
+    ];
+    assert_eq!(of("type"), types, "{doc}");
+    // a `ws://` relay has no certificate, and the file names no address database
+    let ended = ["ok", "ok", "skip", "ok", "ok", "ok", "skip", "skip", "skip"];
+    assert_eq!(of("status"), ended, "{doc}");
+    assert_eq!(of("declared_nips")[3], json!([1, 11]));
+    // the open, the `GET` of the document, and the socket of the class probe
+    let sent = net.counters(0).http.len();
+    assert_eq!(row(&db, 7).await["conns_day"], json!(sent), "{doc}");
+
+    let shown = async || {
+        let set = env.clone();
+        let run = move || {
+            terminal::run(&["relay", "check", "7"], "", |script| {
+                script
+                    .envs(set)
+                    .env("NO_COLOR", "1")
+                    .env("LC_ALL", "C.UTF-8");
+            })
+        };
+        tokio::task::spawn_blocking(run).await.unwrap()
+    };
+    let printed = |text: &str| -> Vec<String> {
+        let labels = text.lines().filter_map(|l| l.strip_prefix("  "));
+        let labels = labels.filter(|l| !l.starts_with(' '));
+        labels
+            .map(|l| l.split(' ').next().unwrap().to_owned())
+            .collect()
+    };
+    let (code, text) = shown().await;
+    assert_eq!(code, Some(0), "{text}");
+    let lines = [
+        &types[..],
+        &["canary", "live", "nip-77", "history", "class"],
+    ]
+    .concat();
+    assert_eq!(printed(&text), lines, "{text}");
+    assert!(
+        text.contains("one-off check: printed, not stored"),
+        "{text}"
+    );
+    assert!(text.contains("strfry 1.0.4 · declares NIPs 1 11"), "{text}");
+
+    drop(net);
+    let (code, text) = shown().await;
+    assert_eq!(code, Some(1), "{text}");
+    let lines = [&types[..], &["canary", "class"]].concat();
+    assert_eq!(printed(&text), lines, "{text}");
+    assert!(text.contains("no class: no connection opened"), "{text}");
+    assert_eq!(stored().await, before);
 }
 
 // Property: a relay that answers every broad filter with an empty EOSE and serves ids is flagged: with a known id of
@@ -372,8 +455,8 @@ async fn no_write_while_collect_uses() {
 }
 
 // Property: each `REQ` and `NEG-OPEN` of a check adds 1 to `requests_day` of the relay, and each refused answer 1 to
-// its word in `refusals_day`: two checks of a relay that answers `rate-limited:` add 2, though neither gives a class,
-// and a check of one that refuses the upgrade adds 1 and no request. Source of truth: the requests in the log of the
+// its word in `refusals_day`: a check of a relay that answers `rate-limited:` adds 1 and pauses its host, so the next
+// one opens no socket; a check of one that refuses the upgrade adds 1 and no request. Neither gives a class. Source of truth: the requests in the log of the
 // replay relay, its answers, and docs/spec/collect.md#limits, the refusal measure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn counts_requests_and_refusals() {
@@ -384,9 +467,9 @@ async fn counts_requests_and_refusals() {
         let counts = counts().await;
         if day() == started {
             let [served, limited, closed] = counts;
-            assert_eq!(served, (3, json!(3), Value::Null));
-            let both = json!({ "rate-limited": 2 });
-            assert_eq!(limited, (limited.0, json!(limited.0), both));
+            // the `read` and the three steps
+            assert_eq!(served, (4, json!(4), Value::Null));
+            assert_eq!(limited, (1, json!(1), json!({ "rate-limited": 1 })));
             assert_eq!(closed, (0, json!(0), json!({ "429": 1 })));
             return;
         }
@@ -433,11 +516,20 @@ async fn counts() -> [Counts; 3] {
     };
 
     check("1", &envs[0], 0).await;
-    for _ in 0..2 {
-        let doc = check("2", &envs[1], 1).await;
-        assert_eq!(doc["type"], "/docs/problems#relay-refused", "{doc}");
-    }
-    check("3", &envs[2], 1).await;
+    let doc = check("2", &envs[1], 1).await;
+    assert_eq!(
+        (&doc["ok"], &doc["class"]),
+        (&json!(false), &Value::Null),
+        "{doc}"
+    );
+    let doc = check("2", &envs[1], 1).await;
+    assert_eq!(doc["type"], "/docs/problems#host-paused", "{doc}");
+    let doc = check("3", &envs[2], 1).await;
+    assert_eq!(
+        (&doc["ok"], &doc["steps"]),
+        (&json!(false), &json!([])),
+        "{doc}"
+    );
     [
         counts(1, &served).await,
         counts(2, &limited).await,

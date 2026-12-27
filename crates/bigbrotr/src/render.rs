@@ -11,6 +11,7 @@ use crate::cli::Style;
 pub(crate) mod author;
 pub(crate) mod backup;
 pub(crate) mod census;
+pub(crate) mod checked;
 mod config;
 pub(crate) mod coverage;
 pub(crate) mod doctor;

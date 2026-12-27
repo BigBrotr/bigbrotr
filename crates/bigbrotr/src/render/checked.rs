@@ -1,0 +1,273 @@
+//! The text of one check of the census (docs/spec/census.md#checks): the facts of its line, after the name of the
+//! check. `relay check` prints one line of each, and `relay show` those of the last ones.
+
+use bigbrotr_core::doc::{
+    CheckItem, CheckStatus, CheckType, KindRange, Limitation, RetentionEntry,
+};
+
+use crate::cli::Style;
+use crate::render::form::{count, counted, day, span, word};
+use crate::render::inert::{inert_field, inert_line};
+use crate::render::mark::Mark;
+
+/// More NIPs, errors or addresses than this are a number.
+const NAMED: usize = 16;
+
+/// The name of the check in the first column.
+pub(crate) fn name(kind: CheckType) -> String {
+    word(&kind)
+}
+
+/// The facts of the check `c`: how it ended and its time, then what it found. A text of the relay is inert.
+pub(crate) fn facts(style: &Style, c: &CheckItem) -> Vec<String> {
+    let mark = match c.status {
+        CheckStatus::Ok => Some(Mark::Done),
+        CheckStatus::Fail => Some(Mark::Refused),
+        CheckStatus::Unknown => Some(Mark::Attention),
+        CheckStatus::Skip => None,
+    };
+    let mark = mark.map_or(String::new(), |m| format!("{} ", m.show(style)));
+    let took = c.ms.map(|ms| match ms {
+        0..1_000 => format!("{ms} ms"),
+        _ => span(ms),
+    });
+    let mut facts = Vec::new();
+    if c.status != CheckStatus::Ok {
+        let why = [c.reason.as_deref().map(reason), c.reason_text.clone()];
+        let why = why.into_iter().flatten().map(|t| inert_field(style, &t));
+        let status = match c.status {
+            CheckStatus::Skip => "not run",
+            CheckStatus::Unknown => "not known",
+            CheckStatus::Fail | CheckStatus::Ok => "failed",
+        };
+        let said: Vec<String> = std::iter::once(status.to_owned()).chain(why).collect();
+        facts.push(said.join(": "));
+    }
+    if c.status != CheckStatus::Skip {
+        facts.extend(took);
+        facts.extend(match c.kind {
+            CheckType::Open => open(style, c),
+            CheckType::Read => read(style, c),
+            CheckType::Nip11 => nip11(style, c),
+            CheckType::Http => http(style, c),
+            CheckType::Dns => dns(style, c),
+            CheckType::Ssl => ssl(style, c),
+            CheckType::Net => net(style, c),
+            CheckType::Geo => c.country.iter().map(|c| inert_field(style, c)).collect(),
+            CheckType::Write | CheckType::Stored | CheckType::Retained => Vec::new(),
+        });
+    }
+    if facts.is_empty() {
+        facts.push("done".to_owned());
+    }
+    facts[0].insert_str(0, &mark);
+    facts
+}
+
+/// The words of a reason of `checks`: those that a person cannot read as they are.
+fn reason(token: &str) -> String {
+    match token {
+        "disabled" => "turned off",
+        "no-database" => "no address database is set",
+        "not-applicable" => "it means nothing for this relay",
+        "dependency" => "a check before it failed",
+        "monitor" => "the network of this host failed",
+        _ => return token.replace('-', " "),
+    }
+    .to_owned()
+}
+
+fn open(style: &Style, c: &CheckItem) -> Vec<String> {
+    let mut facts = Vec::new();
+    if let Some(ip) = &c.ip {
+        let family = c.family.as_ref().map_or(String::new(), |f| format!(" {f}"));
+        facts.push(inert_line(&format!("{ip}{family}")));
+    }
+    facts.extend(
+        c.cdn
+            .as_ref()
+            .map(|c| format!("behind {}", inert_field(style, c))),
+    );
+    if let Some(p) = &c.phases_ms {
+        let phases = [
+            ("dns", p.dns),
+            ("tcp", p.tcp),
+            ("tls", p.tls),
+            ("upgrade", p.upgrade),
+        ];
+        let told = phases.iter().filter_map(|(name, ms)| Some((name, (*ms)?)));
+        facts.extend(told.map(|(name, ms)| format!("{name} {ms}")));
+    }
+    facts
+}
+
+fn read(style: &Style, c: &CheckItem) -> Vec<String> {
+    let events = |n: u32| match (n, c.status) {
+        (n, CheckStatus::Ok) => format!(
+            "{} before EOSE",
+            counted(style, n.into(), "event", "events")
+        ),
+        (n, _) => counted(style, n.into(), "event", "events"),
+    };
+    c.events.map(events).into_iter().collect()
+}
+
+/// What the document states: declared, not measured.
+fn nip11(style: &Style, c: &CheckItem) -> Vec<String> {
+    if c.status != CheckStatus::Ok {
+        return Vec::new();
+    }
+    let mut facts = vec![software(style, c.software.as_deref(), c.version.as_deref())];
+    facts.push(match c.declared_nips.as_deref() {
+        None | Some([]) => "declares no NIP".to_owned(),
+        Some(nips) if nips.len() > NAMED => {
+            format!(
+                "declares {} NIPs",
+                count(style, nips.len().try_into().unwrap_or(0))
+            )
+        }
+        Some(nips) => {
+            let nips: Vec<String> = nips.iter().map(u16::to_string).collect();
+            format!("declares NIPs {}", nips.join(" "))
+        }
+    });
+    facts.extend(limits(style, c.limitation.as_ref()));
+    facts.push(retention(style, c.retention.as_deref()));
+    let errors = c.conformance_errors.as_deref().unwrap_or_default();
+    facts.extend((!errors.is_empty()).then(|| {
+        let shown: Vec<String> = errors
+            .iter()
+            .take(NAMED)
+            .map(|e| inert_field(style, e))
+            .collect();
+        format!("errors of NIP-11: {}", shown.join(", "))
+    }));
+    facts
+}
+
+/// `strfry 1.0.4`: the last part of a software that is a URL, without its `.git`.
+pub(crate) fn software(style: &Style, software: Option<&str>, version: Option<&str>) -> String {
+    let Some(software) = software.filter(|s| !s.is_empty()) else {
+        return "software not stated".to_owned();
+    };
+    let last = software.trim_end_matches('/').rsplit('/').next();
+    let name = last.unwrap_or(software).trim_end_matches(".git");
+    let version = version.map_or(String::new(), |v| format!(" {v}"));
+    inert_field(style, &format!("{name}{version}"))
+}
+
+/// The limits that a client meets, in words.
+pub(crate) fn limits(style: &Style, limits: Option<&Limitation>) -> Vec<String> {
+    let Some(l) = limits else {
+        return Vec::new();
+    };
+    let mut facts = Vec::new();
+    facts.extend(
+        l.max_limit
+            .map(|n| format!("at most {} an answer", counted(style, n, "event", "events"))),
+    );
+    facts.extend(
+        l.max_message_length
+            .map(|n| format!("messages up to {} B", count(style, n))),
+    );
+    facts.extend((l.auth_required == Some(true)).then(|| "asks for a login".to_owned()));
+    facts.extend((l.payment_required == Some(true)).then(|| "asks for a payment".to_owned()));
+    facts.extend((l.restricted_writes == Some(true)).then(|| "restricts writes".to_owned()));
+    facts
+}
+
+/// The declared `retention`: how long the relay says that it keeps which kinds.
+pub(crate) fn retention(style: &Style, retention: Option<&[RetentionEntry]>) -> String {
+    let entry = |e: &RetentionEntry| {
+        let kinds = e
+            .kinds
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|k| match k {
+                KindRange::One(k) => k.to_string(),
+                KindRange::Range([from, to]) => format!("{from}-{to}"),
+            });
+        let kinds: Vec<String> = kinds.collect();
+        let mut keeps = Vec::new();
+        keeps.extend(e.time.flatten().map(|s| span(s.saturating_mul(1_000))));
+        keeps.extend(
+            e.count
+                .flatten()
+                .map(|n| counted(style, n, "event", "events")),
+        );
+        let keeps = match (keeps.is_empty(), e.time) {
+            (true, Some(None)) => "without end".to_owned(),
+            (true, _) => "not said how long".to_owned(),
+            (false, _) => keeps.join(" or "),
+        };
+        match kinds.is_empty() {
+            true => keeps,
+            false => format!("kinds {}: {keeps}", kinds.join(" ")),
+        }
+    };
+    match retention {
+        None | Some([]) => "retention not stated".to_owned(),
+        Some(all) if all.len() > NAMED => {
+            format!(
+                "retention stated in {} entries",
+                count(style, all.len().try_into().unwrap_or(0))
+            )
+        }
+        Some(all) => {
+            let all: Vec<String> = all.iter().map(entry).collect();
+            format!("states that it keeps {}", all.join(", "))
+        }
+    }
+}
+
+fn http(style: &Style, c: &CheckItem) -> Vec<String> {
+    let server = |s: &String| match s.is_empty() {
+        true => "no Server header".to_owned(),
+        false => format!("server {}", inert_field(style, s)),
+    };
+    let mut facts: Vec<String> = c.http_status.iter().map(|s| format!("http {s}")).collect();
+    facts.extend(c.server.as_ref().map(server));
+    facts
+}
+
+fn dns(style: &Style, c: &CheckItem) -> Vec<String> {
+    let records = |name: &str, of: &Option<Vec<String>>| {
+        let of = of.as_deref()?;
+        Some(match of.len() {
+            0 => format!("no {name}"),
+            1..=NAMED => {
+                let of: Vec<String> = of.iter().map(|a| inert_field(style, a)).collect();
+                format!("{name} {}", of.join(" "))
+            }
+            n => format!("{} {name}", count(style, n.try_into().unwrap_or(0))),
+        })
+    };
+    [records("A", &c.a), records("AAAA", &c.aaaa)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn ssl(style: &Style, c: &CheckItem) -> Vec<String> {
+    let mut facts = Vec::new();
+    facts.extend(
+        c.verify
+            .as_ref()
+            .map(|v| format!("verify {}", inert_field(style, v))),
+    );
+    facts.extend(c.issuer.as_ref().map(|i| inert_field(style, i)));
+    facts.extend(c.not_after_ms.map(|at| match at < c.at_ms {
+        true => format!("expired {}", day(at)),
+        false => format!("expires {}", day(at)),
+    }));
+    facts
+}
+
+fn net(style: &Style, c: &CheckItem) -> Vec<String> {
+    let mut facts = Vec::new();
+    facts.extend(c.asn.map(|n| format!("AS{n}")));
+    facts.extend(c.as_org.as_ref().map(|o| inert_field(style, o)));
+    facts.extend(c.prefix.as_ref().map(|p| inert_field(style, p)));
+    facts
+}
