@@ -128,6 +128,17 @@ async fn v010_exit_codes() {
             "{args:?}: {said}"
         );
     }
+    // a terminal has the text that says it
+    for args in [
+        &["-q", "stats", "events"][..],
+        &["-q", "coverage", "--by", "month"],
+    ] {
+        let said = on_terminal(args, &env);
+        assert!(
+            said.contains("query '{}' --count --by kind"),
+            "{args:?}: {said}"
+        );
+    }
     let day = record::now_ms() / 86_400_000 - 1;
     record::closed(&db, day.unsigned_abs()).await;
     for args in [&["rank"][..], &from] {

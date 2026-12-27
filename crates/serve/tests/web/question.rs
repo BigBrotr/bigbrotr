@@ -308,10 +308,7 @@ async fn a_question_with_no_number_says_why() {
     assert_eq!(page.status, 200, "{}", page.text());
     let page = tags(page.text());
     let text = words(within(&page, "main"));
-    assert!(
-        text.contains("not yet: after the next closed day"),
-        "{text}"
-    );
+    assert!(text.contains("not yet: after the next count"), "{text}");
     // the same words as every surface
     let refused = get(addr, "/v1/stats/events").await;
     let refused: Value = serde_json::from_str(refused.text()).unwrap();

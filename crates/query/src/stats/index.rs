@@ -4,12 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    Built, IndexItem, IndexOfStatsLinks, IndexParam, KeptState, Missing, MissingWord, Now,
+    Built, IndexItem, IndexOfStatsLinks, IndexParam, KeptState, Missing, MissingWord, Now, Period,
     Question, QuestionLinks, Reference, StatsIndexDoc, StatsIndexFormat, StatsQuestion,
     questions_of_the_build,
 };
 use bigbrotr_core::{Kind, Level};
 
+use super::ask::Range;
 use super::frame::{ByRun, Origin, Reads, Tables, first_off, runs, states, written};
 use super::headline::Log;
 use super::{
@@ -81,6 +82,22 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         can_have.push((built.question.word(), source.item.replace("{off}", &months)));
     }
     let with_items = with_items(r, &can_have).await?;
+    // a question with no parameter asks for the recent months
+    let mut uncounted = BTreeMap::new();
+    for (_, built, source) in &of {
+        let table = source.tables.needed[0];
+        let Some((by, state)) = source.tables.by_run.zip(states.get(table)) else {
+            continue;
+        };
+        let day = state.done_ins;
+        let asked = Range::default().with_its_start(Period::Month, day);
+        let asked = asked.months(day);
+        if day == 0 || !runs(r, (table, by.month), asked).await?.is_empty() {
+            continue;
+        }
+        let why = r.uncounted((table, by), asked, state).await?;
+        uncounted.extend(why.map(|why| (built.question.word(), why.word())));
+    }
     let log = Log::read(r, u16::MAX).await?;
 
     let mut missing = Missing::default();
@@ -106,7 +123,7 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         } else if with_items.contains(word) && !of_census {
             None
         } else {
-            cause(source, source.kinds)
+            cause(source, source.kinds).or(uncounted.get(word).copied())
         };
         let now = now(&log, built);
         // The number of a question that cannot be answered is missing with it. Once the log has a day, a number that it
@@ -139,7 +156,9 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
             },
             views: built.views.iter().map(|view| (*view).to_owned()).collect(),
             available: why.is_none(),
-            complete_to: newest.map(|day| date(day.into())),
+            complete_to: newest
+                .filter(|_| why != Some(MissingWord::NotYet))
+                .map(|day| date(day.into())),
             now: now.map(|(now, _)| now),
             links,
         });

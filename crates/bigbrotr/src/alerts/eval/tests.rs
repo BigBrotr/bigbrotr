@@ -618,7 +618,8 @@ fn nothing_live_through_a_restart() {
 // alerts::live_ends_with_its_collect. Property: `LiveStopped` goes on over a clean stop of collect and a start within 10
 // min; 10 min after a stop with no start it ends, and the verdict is `fail` no more; it ends at the first tick with no
 // copy that waits, also when no relay is live. Refused inserts explain it: an hour of them with live as far behind
-// starts one rule that sends, and when they have ended it starts. Source of truth: docs/spec/flow.md#who-watches ("After
+// starts one rule that sends, and when they have ended it starts. `ChainSlow`, which reads the chain of collect, ends 10
+// min after the stop too. Source of truth: docs/spec/flow.md#who-watches ("After
 // a clean stop of collect no rule fires") and #one-message, the parts written here.
 #[test]
 fn live_ends_with_its_collect() {
@@ -669,6 +670,15 @@ fn live_ends_with_its_collect() {
         .collect();
     assert_eq!(said.len(), 2, "{said:?}");
     assert_eq!((said[1].0, said[1].2), (51, ends));
+
+    let mut prev = Previous::default();
+    for k in 0..=142 {
+        let mut i = of(k, k.min(80), 0.0, k > 80, 1_642);
+        i.chain = Some(0.9);
+        prev = evaluate(&i, &prev, NOW + k * 10_000).next;
+        let fires = (60..=140).contains(&k);
+        assert_eq!(firing(&prev).contains(&"ChainSlow"), fires, "tick {k}");
+    }
 
     // an insert is refused each 5 min for an hour, and live stands still for longer
     let said = run(480, &|k| {

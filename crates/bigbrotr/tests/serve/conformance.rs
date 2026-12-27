@@ -145,6 +145,9 @@ pub(super) async fn world(db: &TempDb) -> [String; 2] {
             seconds(now - 9 * DAY),
             seconds(now)
         ),
+        format!(
+            "author_volume_month SELECT addMonths(toStartOfMonth(toDate({day})), -1), 'kind', 1, '', 0, 1, 40, 1, [40], {day}"
+        ),
         format!("arrival_spread VALUES (202611, 1, 2, 4, {day}, 9)"),
         format!(
             "id_checks VALUES (1, 202611, 'announced', {day}, 18, 2, 1), \

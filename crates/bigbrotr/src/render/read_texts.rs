@@ -1301,7 +1301,7 @@ fn headlines_in_words() {
             .collect::<Vec<_>>(),
         [
             "missing    delay: not recorded",
-            "           the number of authors: not yet: after the next closed day",
+            "           the number of authors: not yet: after the next count",
             "complete   to 2026-12-09",
             "more       bigbrotr stats <question>"
         ]
@@ -1310,7 +1310,7 @@ fn headlines_in_words() {
         stats::no_answer(&index),
         [
             "missing\tdelay: not recorded",
-            "missing\tthe number of authors: not yet: after the next closed day"
+            "missing\tthe number of authors: not yet: after the next count"
         ]
     );
     let piped = stats::index(&index, &PIPE);

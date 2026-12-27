@@ -182,7 +182,7 @@ pub async fn replication(
             range: frame.range(),
             count_by: ask.count_by,
             not_recorded: frame.months_not_recorded(),
-            items: frame.known(q, items.collect(), ("items", &kinds), &mut missing),
+            items: frame.known(q, items.collect(), ("items", &kinds), &mut missing)?,
             coverage: coverage.months,
             missing,
             complete: frame.complete(),

@@ -28,7 +28,7 @@ pub(super) const TABLES: Tables = Tables {
     by_run: Some(ByRun {
         month: "toYYYYMM(month)",
         fed_by: "kind_day",
-        first: "2020-01-01",
+        fed_month: "if(kind IN bigbrotr.one_time_kinds, 0, toYYYYMM(day))",
     }),
     origin: Origin::Record,
 };
@@ -179,7 +179,7 @@ pub async fn author_volume(
                 compare: ask.compare,
             },
             range: frame.range(),
-            items: frame.known(q, items, ("items", &groups.asked()), &mut missing),
+            items: frame.known(q, items, ("items", &groups.asked()), &mut missing)?,
             coverage: coverage.months,
             missing,
             complete: frame.complete(),

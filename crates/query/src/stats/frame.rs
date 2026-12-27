@@ -21,6 +21,7 @@ use serde::Deserialize;
 use super::ask::{Filter, Paging, Range, first_day, next_month};
 use super::compare::Months;
 use super::cursor::Cursor;
+use super::first_month::NoMonth;
 use crate::complete::Ground;
 use crate::denominator::{self, Weights, month_kindless_weighed, month_name, month_weighed};
 use crate::doors::{USE_SQL, of_relay, refused, rows};
@@ -136,17 +137,17 @@ pub(super) struct Tables {
 pub(super) struct ByRun {
     /// The SQL of the month of a row, YYYYMM.
     pub(super) month: &'static str,
-    /// The table of the day job that has a row for each day of a month to count.
+    /// The table of the day job that has rows of each month to count, its months first in its key.
     pub(super) fed_by: &'static str,
-    /// The first day of the first month that it can have.
-    pub(super) first: &'static str,
+    /// The SQL of the month of a row of it, YYYYMM; 0 for a row that no month counts.
+    pub(super) fed_month: &'static str,
 }
 
-/// The pairs of an event and a relay, of every month: the time before 2020 is one.
+/// The pairs of an event and a relay.
 pub(super) const OF_PAIRS: ByRun = ByRun {
     month: "month",
-    fed_by: "relay_day",
-    first: "1970-01-01",
+    fed_by: "replication",
+    fed_month: "month",
 };
 
 /// What the rows of the tables of a question are counted from: it says when there is no number.
@@ -194,8 +195,8 @@ pub(super) struct State {
     pub(super) done_ins: u16,
     canon: u32,
     canon_removed: Option<u32>,
-    kept_months: Vec<u32>,
-    is_rebuilding: bool,
+    pub(super) kept_months: Vec<u32>,
+    pub(super) is_rebuilding: bool,
     updated_ms: i64,
 }
 
@@ -251,6 +252,8 @@ pub(super) struct Frame<const N: usize> {
     /// The last insert day that the tables have.
     pub(super) newest: u16,
     states: BTreeMap<String, State>,
+    /// `Tables::by_run`: why no month of the answer is counted.
+    no_month: Option<NoMonth>,
     /// The role that gives the numbers is off and never gave one: there is no number at all.
     holds_nothing: bool,
     cut: Cut,
@@ -301,9 +304,16 @@ impl<const N: usize> Frame<N> {
 
         let mut runs = BTreeMap::new();
         let mut not_recorded = BTreeSet::new();
-        if let Some(ByRun { month, .. }) = tables.by_run {
-            let months = Months::of(range(newest).months(newest), filter.compare);
-            runs = self::runs(r, (tables.needed[0], month), months.span()).await?;
+        let mut no_month = None;
+        if let Some(by) = tables.by_run {
+            let table = tables.needed[0];
+            let asked = range(newest).months(newest);
+            let months = Months::of(asked, filter.compare);
+            runs = self::runs(r, (table, by.month), months.span()).await?;
+            let is_asked = |month: &u32| (asked.0..=asked.1).contains(month);
+            if let Some(state) = states.get(table).filter(|_| !runs.keys().any(is_asked)) {
+                no_month = r.uncounted((table, by), asked, state).await?;
+            }
             // a run has the events of its month up to its own day
             let first_off = first_off(r, &off, months.span(), newest).await?;
             let is_off = |(m, day): &(&u32, &u16)| {
@@ -374,6 +384,7 @@ impl<const N: usize> Frame<N> {
             limit,
             newest,
             states,
+            no_month,
             holds_nothing,
             cut,
         })
@@ -399,14 +410,15 @@ impl<const N: usize> Frame<N> {
     }
 
     /// `items`, or `None` with its word in `missing` when the empty list would read as "none exist" and that is not
-    /// known. `kinds`: those that were asked for, none for all.
+    /// known. `kinds`: those that were asked for, none for all. With no counted month of those that a question of whole
+    /// months asked for, it is the refusal that says when the first one is.
     pub(super) fn known<T>(
         &self,
         q: &Query,
         items: Vec<T>,
         (field, kinds): (&str, &[u16]),
         missing: &mut Missing,
-    ) -> Option<Vec<T>> {
+    ) -> Result<Option<Vec<T>>, ReadError> {
         let word = if self.origin == Origin::Census {
             // what collect does says nothing of the rounds
             self.is_off.then_some(MissingWord::NotMeasured)
@@ -417,15 +429,46 @@ impl<const N: usize> Frame<N> {
         } else {
             let mut months = self.not_recorded.iter();
             let is_asked = |month: &u32| (self.months.0..=self.months.1).contains(month);
-            months.any(is_asked).then_some(MissingWord::NotRecorded)
+            match &self.no_month {
+                _ if months.any(is_asked) => Some(MissingWord::NotRecorded),
+                Some(NoMonth::Until(first)) => return Err(ReadError::NoStatistics(first.clone())),
+                why => why.as_ref().map(NoMonth::word),
+            }
         };
-        match word {
+        Ok(match word {
             Some(word) => {
                 missing.0.push((field.to_owned(), word));
                 None
             }
             None => Some(items),
+        })
+    }
+
+    /// `known` for the part `field` of a document of one relay, from `table` of the job of the months, with a word for a wait
+    /// too. `is_counted`: the table has a row of one of the months.
+    pub(super) async fn known_of_months<T>(
+        &self,
+        r: Reads<'_>,
+        (table, is_counted): (&str, bool),
+        items: Vec<T>,
+        field: &str,
+        missing: &mut Missing,
+    ) -> Result<Option<Vec<T>>, ReadError> {
+        let items = self.known(r.q, items, (field, &[]), missing)?;
+        if is_counted || !items.as_ref().is_some_and(Vec::is_empty) {
+            return Ok(items);
         }
+        let Some(state) = self.states.get(table) else {
+            return Ok(items);
+        };
+        let why = r.uncounted((table, OF_PAIRS), self.months, state).await?;
+        Ok(match why {
+            Some(why) => {
+                missing.0.push((field.to_owned(), why.word()));
+                None
+            }
+            None => items,
+        })
     }
 
     /// The condition that leaves out the months that are not recorded; `month` is an expression of YYYYMM.

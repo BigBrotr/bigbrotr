@@ -5,10 +5,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::Period;
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::stats::monthly::{self, whole};
 use bigbrotr_jobs::stats::rebuild::{self, Ended, Leaving, Removed, Report, Said};
 use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_query::stats::{
+    self, AuthorVolumeAsk, NoHolderLeftAsk, OverlapAsk, Paging, SelectiveAbsenceAsk,
+};
 use bigbrotr_store::governor::Turns;
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
 
@@ -17,6 +21,7 @@ use crate::authors::three_days;
 use crate::day_job::session as pg;
 use crate::month::answers;
 use crate::overlap::{START, monthly_rows};
+use crate::query::{ANSWER, query};
 use crate::rig::{A, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 use crate::run::{during, killed};
 
@@ -1754,4 +1759,45 @@ async fn waits_or_changes_nothing() {
     let ((_, said), ()) = tokio::join!(asked(&rig, "kind_day", &[], D), waiting);
     assert_eq!(said[0], Said::Waits);
     assert_eq!(rebuilt(&rig).await, ["kind_day"]);
+}
+
+// stats::the_first_month (the jobs). Property: the first rebuild of an installation gives each table of the months its last
+// day also when no month had ended, and a question of whole months then says when the first month is counted, never an
+// empty list; once a month had its run, one that found nothing to write too, the question has an answer. Source of truth:
+// docs/spec/api.md#first-count.
+#[tokio::test]
+async fn a_first_month_after_the_first_rebuild() {
+    let rig = rig().await;
+    rig.pg("DELETE FROM derived").await;
+    // 2026-12-09, the day that the rebuild counts
+    rig.write(&[Ev::new(1, &hex32(1, 1), T, &hex32(1, 1), D)])
+        .await;
+    let q = query(&rig).await;
+    let page = Paging {
+        limit: 10,
+        after: None,
+    };
+    let answers = async || {
+        let overlap = stats::overlap(&q, &OverlapAsk::default(), page, ANSWER).await;
+        let holders = stats::no_holder_left(&q, &NoHolderLeftAsk::default(), page, ANSWER).await;
+        let volume = stats::author_volume(&q, &AuthorVolumeAsk::default(), page, ANSWER).await;
+        let absence = SelectiveAbsenceAsk::default();
+        let absence = stats::selective_absence(&q, &absence, page, ANSWER).await;
+        [overlap.err(), holders.err(), volume.err(), absence.err()]
+    };
+    let report = trigger(&rig, D).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    for refused in answers().await {
+        let first = refused.unwrap().problem().first_count.unwrap();
+        assert_eq!(first.period, Period::Month);
+    }
+    // a day of November, which had ended
+    rig.write(&[Ev::new(1, &hex32(1, 2), T - 20 * DAY, &hex32(1, 2), D)])
+        .await;
+    rig.pg("DELETE FROM derived").await;
+    let report = trigger(&rig, D).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    for refused in answers().await {
+        assert!(refused.is_none(), "{refused:?}");
+    }
 }

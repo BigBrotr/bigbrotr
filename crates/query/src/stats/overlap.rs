@@ -200,7 +200,7 @@ pub async fn overlap(
                 months,
             },
             items: if not_stored.is_empty() {
-                frame.known(q, items, ("items", &[]), &mut missing)
+                frame.known(q, items, ("items", &[]), &mut missing)?
             } else {
                 Some(items)
             },

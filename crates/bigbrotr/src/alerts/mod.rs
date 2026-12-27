@@ -928,7 +928,7 @@ pub(crate) const RULES: &[Rule] = &[
         },
         hold_s: 10 * 60,
         at_once: None,
-        exists: always,
+        exists: while_collect_runs,
         because: &CAUSES,
         read: |i, _| i.chain.is_some(),
         says: "the chain of history uses more than half of each epoch: the engine or the disk slows the writer",

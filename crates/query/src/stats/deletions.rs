@@ -140,7 +140,7 @@ pub async fn deletions(
             range: frame.range(),
             targets,
             marked,
-            items: frame.known(q, items.collect(), ("items", &KINDS), &mut missing),
+            items: frame.known(q, items.collect(), ("items", &KINDS), &mut missing)?,
             coverage: comparison.map(|_| coverage.months),
             missing,
             complete: frame.complete(),

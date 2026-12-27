@@ -303,6 +303,35 @@ async fn available_as_the_documents() {
     }
     let empty = index(&q).await;
     assert_eq!(as_the_documents(&db, &q, &empty).await, json!({}));
+
+    // events of a month that has not ended: the first rebuild gives the tables of the months their day with no month
+    insert(
+        &db,
+        "kind_day",
+        "day, kind, ins, n",
+        &["20790, 1, 20796, 1"],
+    )
+    .await;
+    let pair = ["202612, 1, 1, 20796, 1"];
+    insert(&db, "replication", "month, kind, k, ins, delta", &pair).await;
+    let of_months = [
+        "overlap",
+        "author-volume",
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence",
+    ];
+    let waits: Value = of_months
+        .map(|question| (question, not))
+        .into_iter()
+        .collect();
+    close(&db, &MONTHLY, D).await;
+    let first_days = index(&q).await;
+    assert_eq!(as_the_documents(&db, &q, &first_days).await, waits);
+    for table in ["kind_day", "replication"] {
+        run(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
+
     let no_deletions = query_storing(&db, skips(&[5, 62])).await;
     let empty = index(&no_deletions).await;
     let missing = as_the_documents(&db, &no_deletions, &empty).await;

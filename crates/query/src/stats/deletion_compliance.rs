@@ -127,7 +127,7 @@ pub async fn deletion_compliance(
             &kinds
         };
         let mut missing = Missing::default();
-        let items = frame.known(q, items, ("items", needs), &mut missing);
+        let items = frame.known(q, items, ("items", needs), &mut missing)?;
         let params = NoParams {};
         let page = frame.page(next);
         Ok(q.give(DeletionComplianceDoc {

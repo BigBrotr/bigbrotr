@@ -660,16 +660,17 @@ async fn answer<D: render::stats::Paged + JsonSchema>(
     };
     let none = |_: &D| "no row".to_owned();
     let code = match is_csv {
-        true => out.csv(page, read, |doc| doc.next()).await?,
+        true => out.csv(page, read, |doc| doc.next()).await,
         false => {
             let rows = render::stats::answer;
-            out.pages(page, none, read, |doc| doc.next(), rows).await?
+            out.pages(page, none, read, |doc| doc.next(), rows).await
         }
     };
+    // also when a later page failed: the rows before it are printed
     for line in &said {
         out.line(line);
     }
-    Ok(code)
+    code
 }
 
 /// Whether the lines of an answer that are no rows go to stderr.

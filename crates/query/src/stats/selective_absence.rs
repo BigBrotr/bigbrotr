@@ -192,7 +192,7 @@ pub async fn selective_absence(
         let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
         let items = items.map_err(broken(VIEW))?;
         let mut missing = Missing::default();
-        let items = frame.known(q, items, ("items", &kinds), &mut missing);
+        let items = frame.known(q, items, ("items", &kinds), &mut missing)?;
         let cells = items.is_some().then_some(cells);
         if let Some((_, word)) = missing.0.first().filter(|_| cells.is_none()) {
             missing.0.insert(0, ("authors".to_owned(), *word));
