@@ -452,7 +452,6 @@ async fn a_question_with_absurd_dates_is_one_page() {
         let text = words(within(&of, "over-time"));
         assert!(text.contains(early), "{query}: {text}");
         assert_eq!(text.contains("Earlier ones"), !early.is_empty());
-        eprintln!("BYTES {query}: {bytes} for {periods}");
         // room for what an installation of its own adds around the chart
         assert!(bytes < 90_000, "{query}: {bytes}");
     }

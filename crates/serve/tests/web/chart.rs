@@ -1449,6 +1449,76 @@ fn labels_stay_whole() {
     }
 }
 
+// Property: where a chart has more periods than a pointer can choose, its whole columns are one path, with a piece as high as
+// each value, and those of low coverage one group of hatches; none is left out. Source of truth: the values.
+#[test]
+fn columns_of_many_periods() {
+    let value = |k: u32| match k % 10 {
+        3 => Value::Low(60.0),
+        of => Value::Whole(f64::from(of + 1) * 10.0),
+    };
+    let values: Vec<Value> = (0..120).map(value).collect();
+    let narrow = Frame {
+        is_narrow: true,
+        ..frame("m")
+    };
+    let found = tags(columns(&narrow, &days(20_000), &values).as_str());
+    let bars: Vec<&Tag> = found.iter().filter(|t| t.is("bar")).collect();
+    let [path] = bars[..] else {
+        panic!("one path: {}", bars.len());
+    };
+    // `M12.5 1000V400H13.5V1000Z`: from the floor to the height of its value
+    let top = |piece: &str| -> f64 {
+        let (_, up) = piece.split_once('V').unwrap();
+        up.split('H').next().unwrap().parse().unwrap()
+    };
+    let d = path.get("d").unwrap();
+    let heights: Vec<f64> = d.split('M').skip(1).map(|p| 1000.0 - top(p)).collect();
+    let whole: Vec<f64> = values
+        .iter()
+        .filter_map(|value| match value {
+            Value::Whole(v) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heights.len(), whole.len());
+    for (height, value) in heights.iter().zip(&whole) {
+        assert!(near(height / heights[8], value / 100.0, 0.002), "{value}");
+    }
+    let from = found.iter().position(|t| t.is("hatchbox")).unwrap();
+    let hatches = found[from + 1..].iter().take_while(|t| t.name == "rect");
+    assert_eq!(hatches.count(), 12);
+    assert!(words(&found).contains("low coverage"));
+}
+
+// Property: a stacked column of a period that still runs is an outline as high as its whole with its parts inside, and says
+// "so far". Source of truth: "the running month as an outline" of docs/spec/web.md#stats-page, and the values.
+#[test]
+fn a_running_stack_is_an_outline() {
+    let part = |name, last| Series {
+        name,
+        values: vec![Value::Whole(30.0), Value::Part(last, "so far".to_owned())],
+    };
+    let parts = [part("covered", 10.0), part("refused", 5.0)];
+    let found = tags(stacked(&frame("s"), &days(20_795), &parts).as_str());
+    let outlines: Vec<&Tag> = found.iter().filter(|t| t.is("bar-part")).collect();
+    let bands: Vec<&Tag> = found
+        .iter()
+        // the key has pixels
+        .filter(|t| t.is("band") && t.get("width").is_some_and(|w| w.ends_with('%')))
+        .collect();
+    // two drawings, each with two periods of two parts
+    assert_eq!((outlines.len(), bands.len()), (2, 8));
+    let share = |t: &Tag| along(t, "width", 100.0);
+    for (outline, bands) in outlines.iter().zip(bands.chunks(4)) {
+        let heights: f64 = bands[2..].iter().map(|t| t.px("height")).sum();
+        assert!(near(outline.px("height"), heights, 0.02), "{heights}");
+        assert!(share(bands[2]) < share(outline), "inside");
+        assert!(near(share(bands[0]), share(outline), 0.001));
+    }
+    assert!(words(&found).contains("so far"));
+}
+
 // Property: a line says its last, its largest and its smallest value beside it, columns say the last and the largest, and
 // no label of a value covers a point of a line. Source of truth: "direct label" in the rules of docs/spec/web.md#charts.
 #[test]
