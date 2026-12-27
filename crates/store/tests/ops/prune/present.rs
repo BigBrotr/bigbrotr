@@ -132,3 +132,100 @@ async fn the_present_state_stays() {
         holds(&db, &format!("killed after step {stop}")).await;
     }
 }
+
+/// The ids of the profiles before `M` that the record holds.
+async fn profiles(db: &TempDb) -> BTreeSet<String> {
+    let sql = format!(
+        "SELECT DISTINCT lower(hex(id)) FROM events WHERE kind = 0 AND created_at < {}",
+        m_start()
+    );
+    let ids: Vec<String> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+    ids.into_iter().collect()
+}
+
+fn profile(author: usize, at: u64, text: &str) -> Event {
+    signed(&keys()[author], at, Kind(0), Vec::new(), text.into())
+}
+
+// Property: a profile that collect writes after a stop of the run stays, as the newest one of its author. Failing input: a
+// prune stopped after step 1 or 2, a newer profile of a removed month, then the start that finishes it.
+#[tokio::test]
+async fn a_newer_version_after_a_stop_stays() {
+    for stop in [1u8, 2] {
+        let db = TempDb::new().await;
+        let day = |d: u64| month("2024-12").start_s() + d * 86_400;
+        let old = profile(0, day(1), "old");
+        let all: Vec<Event> = events().into_iter().chain([old]).collect();
+        let (relays, _) = record(&db, &all).await;
+        prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(stop))
+            .await
+            .unwrap();
+        let (newer, first) = (profile(0, day(2), "newer"), profile(1, day(3), "first"));
+        let mut writer = db.writer().await;
+        let copies = [
+            (&newer, relays[0], Seen::New),
+            (&first, relays[0], Seen::New),
+        ];
+        commit(&mut writer, 2, &copies).await;
+        assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
+        let want: BTreeSet<String> = [&newer, &first].map(|e| hex::encode(e.id.0)).into();
+        let left = profiles(&db).await;
+        assert!(want.is_subset(&left), "step {stop}: {left:?} of {want:?}");
+        doctor_clean(&db).await;
+    }
+}
+
+// Property: a run whose keys are gone (`prune_keys` is in no backup, and a restore gives the row `running`) still leaves
+// the newest versions.
+#[tokio::test]
+async fn a_run_without_its_keys() {
+    let db = TempDb::new().await;
+    let newest = profile(0, month("2024-12").start_s() + 86_400, "newest");
+    let all: Vec<Event> = events().into_iter().chain([newest.clone()]).collect();
+    record(&db, &all).await;
+    prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(1))
+        .await
+        .unwrap();
+    db.clickhouse()
+        .query("TRUNCATE TABLE prune_keys")
+        .execute()
+        .await
+        .unwrap();
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
+    assert_eq!(
+        profiles(&db).await,
+        BTreeSet::from([hex::encode(newest.id.0)])
+    );
+}
+
+// Property: what a prune took leaves the target with the backups from before it, also of a month in which a profile stays:
+// the next backup copies that partition whole. Failing input: a backup, `prune --before`, a backup, and one 36 days later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_went_leaves_the_target() {
+    use super::super::backup::{clean, manifest, plan, start, target};
+
+    let db = TempDb::new().await;
+    let kept = profile(0, month("2024-12").start_s() + 86_400, "stays");
+    let all: Vec<Event> = events().into_iter().chain([kept]).collect();
+    record(&db, &all).await;
+    let target = target(&db).await;
+    let t0 = start();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    prune_m(db.store()).await.unwrap();
+    run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    let last = run(db.store(), &target, plan(t0 + 36 * 86_400))
+        .await
+        .unwrap();
+    let last = manifest(&target, &last.id).await;
+    let mut of_old = Vec::new();
+    for t in last.tables.iter().filter(|t| t.partition == "202412") {
+        if t.chain.iter().any(|piece| piece.contains(&first.id)) {
+            of_old.push(t.table.clone());
+        }
+    }
+    clean(&target).await;
+    assert!(
+        of_old.is_empty(),
+        "the pieces from before the prune stay for {of_old:?}"
+    );
+}

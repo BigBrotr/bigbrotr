@@ -2582,7 +2582,8 @@ impl Checker {
         if !back.is_empty() {
             self.hub.proves(check.session, |p| p.back.extend(back));
         }
-        if window.is_empty() {
+        // A pool that holds no id to ask is read on over its whole month.
+        if window.is_empty() || !check.stretch.kinds.has_checked() {
             return Ok((known, Vec::new()));
         }
         let stretch = (&check.stretch, window);

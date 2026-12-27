@@ -59,6 +59,12 @@ impl AskedKinds {
         runs
     }
 
+    /// Whether the session claims a kind of which a check asks an id (`samples::checked`): none of the present state.
+    pub(super) fn has_checked(&self) -> bool {
+        let checked = |k: &u16| samples::checked(Kind(*k)) && self.claimed(Kind(*k));
+        self.asked.as_ref().is_none_or(|k| k.iter().any(checked))
+    }
+
     pub(super) fn claimed(&self, kind: Kind) -> bool {
         self.asked.as_ref().is_none_or(|k| k.contains(&kind.0))
             && !self

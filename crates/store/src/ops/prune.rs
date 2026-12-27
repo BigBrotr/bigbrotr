@@ -2076,6 +2076,14 @@ async fn remove(
     if let Some(import) = run.form.import() {
         import::cut_off(store, lock, run.id, import).await?;
     }
+    if matches!(
+        (&run.form, run.step),
+        (Form::Months(_) | Form::Keep(_), 1 | 2)
+    ) {
+        // A stop freed the pause of collect, and the keys lack the newer versions that it wrote since; a restore brings no
+        // key back. `events` holds every version until step 3.
+        present::write(store, lock, run.id, &run.form).await?;
+    }
     for step in run.step + 1..=3 {
         if step == 1 && !run.form.has_keys() {
             continue;
@@ -2113,7 +2121,7 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
             let samples = run.form.samples(store).await?;
             let mut rows = drop_partitions(store, lock, "samples", &samples).await?;
             for (table, _) in POINTERS {
-                rows += present::leave(store, lock, (run.id, &run.form), table.as_str()).await?;
+                rows += present::leave(store, lock, (run.id, &run.form), table).await?;
             }
             rows
         }
@@ -2141,7 +2149,7 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
         // The row says step 3 right after the drop, before the delete of `torn`: a restart from step 3 does not drop
         // the partitions again, so it keeps the rows that collect wrote into them since.
         (Form::Months(_) | Form::Keep(_), _) => {
-            present::leave(store, lock, (run.id, &run.form), "events").await?
+            present::leave(store, lock, (run.id, &run.form), Table::Events).await?
         }
         (Form::Provenance(_) | Form::Marked(_), _) => 0,
         (Form::Keys(_), _) => keys::events(store, lock, run.id).await?,
