@@ -3,7 +3,7 @@
 {{ title }}
 <p class="lede">BigBrotr discovers, monitors and archives the Nostr network, with provenance, on the machine of whoever installs it. This page says who runs this installation, how a number is counted here, and what a relay operator can do.</p>
 <ul class="inline sub">{% if let Some(name) = doc.identity.name %}<li><span class="d">{{ fmt::visible(name) }}</span></li>{% endif %}<li>one BigBrotr installation</li><li>version <span class="d">{{ doc.software.version }}</span></li></ul>
-<nav class="partnav" aria-label="The parts of this page"><a href="#who">Who and from where</a><a href="#numbers">How to read a number</a><a href="#collects">What it collects</a><a href="#operators">For relay operators</a><a href="#cite">How to cite and reuse</a><a href="#surfaces">Surfaces and state</a></nav>
+<nav class="partnav" aria-label="The parts of this page"><a href="#who">Who and from where</a><a href="#numbers">How to read a number</a><a href="#collects">What it collects</a><a href="#operators">For relay operators</a><a href="#reuse">How to cite and reuse</a><a href="#surfaces">Surfaces and state</a></nav>
 <div class="grid">
 <section class="block c-6" id="who" aria-labelledby="h-who">
   <div class="head"><h2 id="h-who">Who and from where</h2></div>
@@ -86,8 +86,8 @@
   {%- if let Some(more) = self.operators() %}<dt>more</dt><dd class="w"><a href="{{ more }}">{{ more }}</a><span class="note">how this installation sees one relay: its page (<a href="/relays">Relays</a>)</span></dd>{% endif -%}
   </dl>
 </section>
-<section class="block c-6" id="cite" aria-labelledby="h-cite">
-  <div class="head"><h2 id="h-cite">How to cite and reuse</h2></div>
+<section class="block c-6" id="reuse" aria-labelledby="h-reuse">
+  <div class="head"><h2 id="h-reuse">How to cite and reuse</h2></div>
   <dl class="facts">{% if page.context.leads("/stats") %}<dt>cite</dt><dd class="w">each statistic prints its line in “Use these numbers”<span class="note">it names the last day in it, so the same number can be read again (<a href="/stats">Statistics</a>)</span></dd>{% endif %}
   {%- if page.context.leads("/docs") %}<dt>API</dt><dd class="w"><a href="/docs">API reference</a>&nbsp;· <a href="/openapi.json"><code>/openapi.json</code></a><span class="note">every page has its JSON twin under <code>/v1/</code>; the address is in its footer</span></dd>{% endif %}
   <dt>SQL</dt><dd class="w">the <code>bb.*</code> views<span class="note">a list prints its query in its source line; the views are open to the operator of an installation, never to an anonymous reader</span></dd>

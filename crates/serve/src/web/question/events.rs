@@ -440,7 +440,8 @@ impl Asked {
         if let Some(word) = state::word("items", &doc.missing) {
             question.notices = vec![silent(visit, "The events", word).await?];
         } else {
-            question.chart = Some(self.over_time(&points, span));
+            let has_period = !points.is_empty() || span.0 <= span.1.min(counted.last_day());
+            question.chart = has_period.then(|| self.over_time(&points, span));
             if points.is_empty() && question.answer.is_none() {
                 // no 0: nothing says whether the relays were asked for a time with no event
                 question.notices = vec![self.nothing(span, counted.last_day())];

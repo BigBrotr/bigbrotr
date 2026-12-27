@@ -344,6 +344,7 @@ async fn a_question_ends_where_its_numbers_do() {
         let text = words(within(&tags(page.text()), "main"));
         assert!(text.contains(wanted), "{query}: {text}");
         assert!(!text.contains("seen in"), "{query}: {text}");
+        assert!(!text.contains("No period to draw"), "{query}: {text}");
     }
     // a day after the numbers is in a month of which nothing says how it was read
     let (text, _, _) = read("since=2027-01&until=2027-01&kinds=1").await;
