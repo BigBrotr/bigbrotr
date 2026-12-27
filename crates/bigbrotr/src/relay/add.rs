@@ -175,7 +175,7 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
             resolver,
             clock,
             connect(pg.clone()).await?,
-            (inputs.len(), derived.census_gap),
+            (inputs.len(), derived.census_gap, derived.collects),
         )
         .with_own_hosts(config.own_hosts.clone());
         let writes = connect(pg).await?;
@@ -195,17 +195,18 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
 }
 
 /// The dialer of `relay add` for `urls` URLs: a table paced at `census_gap` (the census part of `[resources]
-/// new_connections_per_second`) for a list, and with no pace for one URL, which waits for no turn.
+/// new_connections_per_second`) for a list, and with no pace for one URL, which waits for no turn. `collects`: collect
+/// runs, and a URL whose host has a relay counts in the row of that relay, whose live socket keeps its part.
 pub(crate) fn net<R: Resolve>(
     guard: Guard,
     resolver: R,
     clock: Arc<dyn Clock>,
     coordination: Coordination,
-    (urls, census_gap): (usize, Duration),
+    (urls, census_gap, collects): (usize, Duration, bool),
 ) -> Net<R> {
     let gap = if urls > 1 { census_gap } else { Duration::ZERO };
     let table = Table::new(Arc::clone(&clock), &NetMetrics::default());
-    Net::new(guard, resolver, table, clock, coordination, gap)
+    Net::new(guard, resolver, table, clock, coordination, gap).beside_live(collects)
 }
 
 /// The URLs of the arguments, then the lines of `--file` (`-`: stdin): one URL a line, blank lines and lines that

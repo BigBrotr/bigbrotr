@@ -205,17 +205,38 @@ def relay_cell(url):
     return rc(url)
 
 
+def of_relay(url):
+    """The windows of a relay whatever the method, and its next one: a time that one method covered is covered."""
+    methods = [BANDS[k] for k in sorted(BANDS) if k[0] == url]
+    windows = [w for of, _ in methods for w in of]
+    edges = sorted({t for a_, b, _ in windows for t in (a_, b)})
+    out = []
+    for a_, b in zip(edges, edges[1:]):
+        got = [s for x, y, s in windows if x <= a_ and b <= y]
+        if got:
+            s = "ok" if "ok" in got else got[0]
+            if out and out[-1][1:] == (a_, s):
+                a_ = out.pop()[0]
+            out.append((a_, b, s))
+    ok = [w for w in out if w[2] == "ok"]
+    waits = [nxt for _, nxt in methods if nxt and not any(a_ <= nxt[0] and nxt[1] <= b for a_, b, _ in ok)]
+    return out, waits[0] if waits else None
+
+
+RELAYS = sorted({url for url, _ in BANDS})
+
+
 def relay_rows():
     rows = []
-    for k, (windows, nxt) in sorted(BANDS.items()):       # sorted by relay, then method
-        url, method = k
-        uid = "cov-" + url.split("://")[1].replace(".", "-") + "-" + method
-        rows.append([relay_cell(url), d(method), band(windows, f"{url} {method}: history on created_at", uid),
+    for url in RELAYS:
+        windows, nxt = of_relay(url)
+        uid = "cov-" + url.split("://")[1].replace(".", "-")
+        rows.append([relay_cell(url), band(windows, f"{url}: history on created_at", uid),
                      W.pct(covered_share(windows, nxt)), failed_words(windows), next_words(nxt)])
     return rows
 
 
-COLS = [C("Relay", "key"), C("Method", "val", r=True), C(axis_head(), "val", k="", cls="bandc br"), C("Covered", "num", k="covered"),
+COLS = [C("Relay", "key"), C(axis_head(), "val", k="", cls="bandc br"), C("Covered", "num", k="covered"),
         C("Stopped windows", "words", k="stopped windows"), C("Next window", "words", k="next window")]
 
 
@@ -236,7 +257,7 @@ def normal():
                       + (W.cap(f"<b>Low coverage</b>: {LOW}") if LOW else "")
                       + W.more(a("/coverage?by=month&since=2025-12&until=2026-02", "The earlier months"))
                       + month_how())
-            + W.block("relays", "By relay and method",
+            + W.block("relays", "By relay",
                       W.filters([("network", [("clearnet", "/coverage?network=clearnet", True, None), ("tor", "/coverage?network=tor", True, None),
                                       ("i2p", "/coverage?network=i2p", False, None), ("loki", "/coverage?network=loki", False, None)]),
                          ("state", [(s, f"/coverage?state={s}", s == "active", None) for s in ("active", "dormant", "blocked")]),
@@ -249,14 +270,14 @@ def normal():
                                ("Covered, of a relay", "The share of its span, from its oldest asked or queued window to now, that a session with the "
                                                        "result <code>ok</code> covers."),
                                ("Next window", "Its place in the queue of the history.")])
-                      + W.pager(f"1–{len(BANDS)} of {n(2214)}{SEP}sorted by relay, then method", f"/coverage?{q}&cursor=" + W.cursor(list(sorted(BANDS)[-1]), "0b5f")),
-                      aside=f"{n(2214)} relay and method pairs",
+                      + W.pager(f"1–{len(RELAYS)} of {n(S.COLLECTED)}{SEP}sorted by relay", f"/coverage?{q}&cursor=" + W.cursor([RELAYS[-1]], "0b5f")),
+                      aside=f"{n(S.COLLECTED)} relays",
                       source=W.src(["bb.coverage(relay_url, method, access)"], json=f"/v1/coverage?{q}",
                                    sql="SELECT t_from, t_to, sessions\nFROM bb.coverage('wss://relay.nostr.bg', 'req', 'anon')\nORDER BY t_from;")))
     return W.Page("coverage.html", "/coverage", "Coverage", body, place="Coverage", json="/v1/coverage?by=month",
                   operator=False, public=True,
                   description=f"{S.COVERAGE_MONTH['relays_covered']:,} of {S.COVERAGE_MONTH['relays_collected']:,} collected relays covered {S.MONTH}. Data to {S.COMPLETE_TO}.",
-                  cli="bigbrotr coverage --by month", state="an anonymous reader: the share of the last month, the months as columns of five parts, then each relay and method")
+                  cli="bigbrotr coverage --by month", state="an anonymous reader: the share of the last month, the months as columns of five parts, then each relay")
 
 
 def monitor_only():

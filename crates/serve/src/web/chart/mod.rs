@@ -148,6 +148,15 @@ pub struct Plot<'a> {
     pub unit: &'a str,
 }
 
+impl Plot<'_> {
+    /// The unit beside the value `v`: "1 relay".
+    fn unit_of(&self, v: f64) -> &str {
+        let one = self.unit.strip_suffix('s');
+        one.filter(|_| (v - 1.0).abs() < f64::EPSILON)
+            .unwrap_or(self.unit)
+    }
+}
+
 /// One named series of a chart: a line, a small chart, a part of a stack.
 #[derive(Clone, Debug)]
 pub struct Series<'a> {

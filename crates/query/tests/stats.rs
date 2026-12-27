@@ -16,7 +16,7 @@ mod stats_summary;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use bigbrotr_core::doc::{By, Compare, CountBy, Headline, Period, Reference};
+use bigbrotr_core::doc::{By, Compare, CountBy, Headline, Only, Period, Reference};
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -627,6 +627,10 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
         kinds: kinds.clone(),
         families,
     };
+    let only = flags.remove("--only").map(|word| {
+        assert_eq!(word, "stored");
+        Only::Stored
+    });
     let reference = flags.remove("--reference").unwrap_or("any");
     let reference: Reference = serde_json::from_value(json!(reference)).unwrap();
     let count_by = match flags.remove("--count-by") {
@@ -710,7 +714,11 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             serde_json::to_value(stats::authors(q, &ask, page, ANSWER).await?)
         }
         "cited" => {
-            let ask = CitedAsk { reference, as_of };
+            let ask = CitedAsk {
+                reference,
+                only,
+                as_of,
+            };
             serde_json::to_value(stats::cited(q, &ask, page, ANSWER).await?)
         }
         "deletions" => {
@@ -2854,7 +2862,12 @@ async fn targets_and_marked() {
 #[tokio::test]
 async fn cited_events_of_a_day() {
     let db = world().await;
-    bodies(&db, &[("c1", 1, AUTHOR, 1_795_824_000, "")]).await;
+    // a gift wrap is of a restricted kind
+    let stored = [
+        ("c1", 1, AUTHOR, 1_795_824_000, ""),
+        ("c3", 1059, AUTHOR, 1_795_824_000, ""),
+    ];
+    bodies(&db, &stored).await;
     let q = query(&db).await;
     let id = |byte: &str| byte.repeat(32);
     let counts = [
@@ -2892,6 +2905,22 @@ async fn cited_events_of_a_day() {
     assert_eq!(items(&replies, &counts), want);
     let before = whole(&db, &q, "cited --as-of 2026-12-08").await;
     assert_eq!(items(&before, &["id", "authors"]), json!([[id("c1"), 1]]));
+    // those of the record alone, each with the place that it has among all of them, on one page and over pages
+    let own = whole(&db, &q, "cited --only stored").await;
+    let want = json!([[id("c1"), 5, 5, 1, 0, 0, 0], [id("c3"), 5, 0, 0, 0, 0, 5]]);
+    assert_eq!(items(&own, &counts), want);
+    assert_eq!(own["params"], json!({"reference": "any", "only": "stored"}));
+    let cite = own["cite"].as_str().unwrap();
+    assert!(
+        cite.contains("reference any, only stored") && cite.contains(" --only stored"),
+        "{cite}"
+    );
+    // a reader without a token sees no event of a restricted kind, here as in the list of all
+    let public = common::anonymous(&db).await;
+    let all = whole(&db, &public, "cited").await;
+    assert_eq!(all["items"][2]["event"], Value::Null);
+    let own = whole(&db, &public, "cited --only stored").await;
+    assert_eq!(items(&own, &["id"]), json!([[id("c1")]]));
     let none = whole(&db, &q, "cited --reference quote").await;
     assert_eq!((&none["items"], &none["missing"]), (&json!([]), &json!({})));
 
@@ -2941,6 +2970,12 @@ async fn cited_page_of_large_events() {
         }
     }
     assert_eq!(ids, ["c2", "c1", "c3"]);
+    let pages = walk(&db, &q, "cited --only stored", 1).await;
+    let ids: Vec<&Value> = pages
+        .iter()
+        .map(|page| &page["items"][0]["authors"])
+        .collect();
+    assert_eq!(ids, [9, 5, 5]);
 }
 
 // Property: an empty answer says why it is empty: `[]` when nothing exists, null with `not_collected` when none of the

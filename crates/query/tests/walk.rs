@@ -10,11 +10,12 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::{GroupBy, ProblemType, Stored};
 use bigbrotr_query::{Budget, Filter, Newest, Path, Query, RelayFilter, plan};
+use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{self, A2, A3, A4, TWIN1, TWIN2, fixture, insert_events};
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, anonymous, arrive, bodies, budget, by, counted, database,
-    direct, filter, ids_of, merge, next_of, query, rebuild, rows, run, with_limit,
+    direct, filter, ids_of, merge, next_of, query, query_on, rebuild, rows, run, with_limit,
 };
 
 /// A row of numbers that looks random and is the same at each run (the multiplier of L'Ecuyer, 1999).
@@ -557,13 +558,18 @@ async fn a_refused_read_is_busy() {
         ..ANSWER
     };
     let f = filter(r#"{"kinds": [1], "limit": 10}"#);
-    for (q, user) in [
-        (query(&db).await, db.reader().await),
-        (anonymous(&db).await, db.reader_public().await),
-    ] {
+    let metrics = StoreMetrics::default();
+    let core = async |user: &str| {
+        let time = format!("ALTER USER {user} MODIFY SETTINGS max_execution_time = 3600");
+        run(&db, &time).await;
+        let store = db.store_as(user).await.with_metrics(&metrics);
+        query_on(&db, store).await
+    };
+    let (operator, visitor) = (db.reader().await, db.reader_public().await);
+    let of_visitor = core(&visitor).await.anonymous(&query(&db).await);
+    for (q, user) in [(core(&operator).await, operator), (of_visitor, visitor)] {
         let sql = format!(
-            "ALTER USER {user} MODIFY SETTINGS max_concurrent_queries_for_user = 1, max_block_size = 1, \
-             max_execution_time = 3600"
+            "ALTER USER {user} MODIFY SETTINGS max_concurrent_queries_for_user = 1, max_block_size = 1"
         );
         run(&db, &sql).await;
         let beside = db.clickhouse_as(&user);
@@ -589,13 +595,28 @@ async fn a_refused_read_is_busy() {
             assert!(!held.is_finished(), "{user}");
         }
 
-        let page = q.events(&f, Newest::OfAnyDate, None, short).await;
-        let count = q.count(&f, None, short).await;
-        let relays = q.relays(&RelayFilter::default(), 10, None, short).await;
-        let refusals = [page.map(drop), count.map(drop), relays.map(drop)];
-        for refused in refusals {
-            let problem = refused.unwrap_err().problem();
-            assert!(problem.is(ProblemType::Busy), "{user}: {problem:?}");
+        let read = async |what: &str| match what {
+            "events" => {
+                let page = q.events(&f, Newest::OfAnyDate, None, short).await;
+                page.map(drop)
+            }
+            "count" => q.count(&f, None, short).await.map(drop),
+            _ => {
+                let relays = q.relays(&RelayFilter::default(), 10, None, short).await;
+                relays.map(drop)
+            }
+        };
+        for what in ["events", "count", "relays"] {
+            let problem = loop {
+                let before = metrics.refusals.total();
+                let problem = read(what).await.unwrap_err().problem();
+                // On a full host this process can stand still for the whole time of a request. No refusal reached that one,
+                // so it is asked again.
+                if metrics.refusals.total() > before {
+                    break problem;
+                }
+            };
+            assert!(problem.is(ProblemType::Busy), "{user}, {what}: {problem:?}");
         }
         held.abort();
     }
