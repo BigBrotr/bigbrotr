@@ -101,6 +101,7 @@ async fn relay(
         .await
         .unwrap();
     let probe = Probe {
+        history_filter: None,
         class: Some(class),
         probed_at: Some(SystemTime::now()),
         auth_required: Some(false),

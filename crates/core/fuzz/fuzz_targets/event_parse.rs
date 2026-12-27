@@ -93,6 +93,7 @@ fn run(data: &[u8], fingerprint: impl Fn(&EventId) -> Option<[u8; 8]>) -> Result
         relay: RelayId(1),
         session: SessionId(1),
         method: Method::Live,
+        access: bigbrotr_core::Access::Anon,
         raw: data.to_vec().into(),
         recv_ms: 0,
         permit,

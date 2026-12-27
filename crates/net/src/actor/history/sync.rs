@@ -35,8 +35,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::{Answer, Bodies, History, Outcomes, Read, Request};
 use crate::actor::{
-    Fit, IdOutcome, Judged, Limits, LocalSet, Missed, Next, Note, Report, Running, SAMPLE_MAX,
-    Samples, Took, stop_signal, write,
+    Fit, HistoryAsks, IdOutcome, Judged, Limits, LocalSet, Missed, Next, Note, Report, Running,
+    SAMPLE_MAX, Samples, Took, stop_signal, write,
 };
 use crate::addr::Table;
 use crate::dial::{Resolve, Socket};
@@ -298,6 +298,8 @@ struct Open {
 /// one: a relay whose pauses come more often than a piece ends still gets to the end
 /// (docs/spec/collect.md#nip77, "An open piece").
 pub(super) struct Course {
+    /// The kinds that its pieces were compared with.
+    asks: HistoryAsks,
     todo: Todo,
     /// The pieces that it finished, from the top of its window down.
     stretch: Window,
@@ -320,8 +322,9 @@ pub(super) struct Course {
 }
 
 impl Course {
-    fn new(w: Window, by_month: bool, room: u64, limits: &Limits) -> Course {
+    fn new((w, asks): (Window, HistoryAsks), by_month: bool, room: u64, limits: &Limits) -> Course {
         Course {
+            asks,
             todo: Todo::new(w, by_month),
             stretch: Window {
                 t_from: w.t_to,
@@ -340,11 +343,12 @@ impl Course {
     }
 
     /// It goes on in a session that is asked `w`, whose top can be a later second: up to its own top, and down to the
-    /// bottom of `w`, but for the open piece, which it finishes. `None` when `w` does not meet what it has.
-    fn resumed(mut self, w: Window, room: u64) -> Option<Course> {
+    /// bottom of `w`, but for the open piece, which it finishes. `None` when `w` does not meet what it has, and when the
+    /// session asks other kinds: its row would claim them for pieces that nobody compared with them.
+    fn resumed(mut self, w: Window, asks: &HistoryAsks, room: u64) -> Option<Course> {
         let at = self.open.map_or(self.stretch.t_from, |o| o.w.t_from);
         let top = self.stretch.t_to;
-        if w.t_from >= top || w.t_to < at {
+        if w.t_from >= top || w.t_to < at || self.asks != *asks {
             return None;
         }
         self.sized.room = room;
@@ -530,8 +534,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) {
         // The kinds of the history sessions when they are listed (docs/spec/config.md#filters): collect gives a local
         // set of those kinds only, so a local id of another kind is no `have` id.
-        let kinds = self.ctx.history_kinds.asked();
-        let no_kind = kinds.as_ref().is_some_and(|k| k.is_empty());
+        let asks = local.asks.unwrap_or_else(|| self.ctx.history.now());
+        let no_kind = asks.kinds().is_some_and(|k| k.is_empty());
         self.unanswered = false;
         // An audit goes on with nothing and leaves nothing (`Handle::audit`).
         let is_audit = note == Some(Note::Audit);
@@ -540,16 +544,19 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             true => None,
             false => self.courses[place].take(),
         };
-        let parked = parked.and_then(|c| c.resumed(w, local.room));
+        let parked = parked.and_then(|c| c.resumed(w, &asks, local.room));
         let resumes = parked.is_some();
         let limits = &self.ctx.shared.limits;
-        let mut c = parked.unwrap_or_else(|| Course::new(w, note.is_none(), local.room, limits));
+        let mut c = match parked {
+            Some(c) => c,
+            None => Course::new((w, asks.clone()), note.is_none(), local.room, limits),
+        };
         let asked = Window {
             t_from: c.todo.w.t_from,
             t_to: c.stretch.t_to,
         };
         let mut s = self
-            .open_window(asked, (session, None), Method::Neg, kinds, (note, resumes))
+            .open_window(asked, (session, None), Method::Neg, asks, (note, resumes))
             .await;
         if no_kind {
             // No history kind is kept (each kept kind is ephemeral, or none is): no `COUNT` and no `NEG-OPEN`, as a walk
@@ -599,7 +606,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     status,
                     Status::Refused | Status::NoCredit | Status::Interrupted
                 );
-                s.parked = goes_on && !is_audit && !self.stopping() && !self.unanswered;
+                // What a fault of this installation cut is asked again once it is over (`own::Own`), from the top.
+                let cut = self.stopping() || self.unanswered || self.ctx.own.fault().is_some();
+                s.parked = goes_on && !is_audit && !cut;
                 status
             }
         };
@@ -1047,7 +1056,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let msg = ClientMsg::Count {
             sub: sub.clone(),
             filter: Filter {
-                kinds: self.ctx.history_kinds.asked(),
+                kinds: (s.as_ref())
+                    .map_or_else(|| self.ctx.history.now().kinds(), |s| s.kinds.asked()),
                 since: Some(p.w.t_from),
                 until: Some(p.w.t_to - 1),
                 limit: None,
@@ -1265,7 +1275,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Ok(permit) => Some(permit),
             Err(answer) => return Reconciled::End(unsent(&answer)),
         };
-        let open = client.open(self.ctx.history_kinds.asked()).encode();
+        let open = client.open(s.kinds.asked()).encode();
         let mut socket = match self.request(open, Method::Neg, Some(s), &mut reserve).await {
             Ok(socket) => socket,
             Err(status) => return Reconciled::End(status),

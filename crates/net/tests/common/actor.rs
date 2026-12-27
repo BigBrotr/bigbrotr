@@ -25,11 +25,11 @@ use bigbrotr_net::actor::{
     self, Fingerprints, Handle, Ids, Limits, Report, SessionEnd, SessionOpen, Shared,
 };
 use bigbrotr_net::addr::{Clock, Table};
+use bigbrotr_net::auth::Identity;
 use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
-use bigbrotr_net::socks::Proxy;
 use bigbrotr_net::verify::Verify;
 use bigbrotr_replay::{Config, Rate};
 use tokio::sync::{Semaphore, mpsc, watch};
@@ -213,7 +213,7 @@ pub(crate) struct Run {
 struct Asks {
     samples: bool,
     evidence: bool,
-    auth: Option<Arc<Signer>>,
+    auth: Option<Identity>,
     lists: ListRoom,
     live: Option<watch::Receiver<Arc<LiveLists>>>,
 }
@@ -372,6 +372,8 @@ enum Parts {
     Both(Option<i64>),
     Probe,
     Kept(u32),
+    /// Both, from what an actor before it left in the status row.
+    Stored(actor::Stored),
 }
 
 impl Parts {
@@ -389,6 +391,13 @@ impl Parts {
                     gap_from_ms,
                     ..actor::Stored::default()
                 };
+                let sinks = actor::Sinks {
+                    live: sink.clone(),
+                    history: sink,
+                };
+                actor::spawn(relay, url, stored, shared, pool, sinks)
+            }
+            Self::Stored(stored) => {
                 let sinks = actor::Sinks {
                     live: sink.clone(),
                     history: sink,
@@ -549,15 +558,57 @@ pub(crate) fn spawn_history_evidence(at: SocketAddr) -> Run {
 /// The actor of the relay at `at`, with the start of its live gap, whose sockets answer NIP-42 with `signer`
 /// (`Shared::auth`); `None` never answers.
 pub(crate) fn spawn_auth(at: SocketAddr, gap_from_ms: Option<i64>, signer: Option<Signer>) -> Run {
-    spawn_auth_parts(at, Parts::Both(gap_from_ms), signer)
+    spawn_auth_parts(
+        at,
+        Parts::Both(gap_from_ms),
+        signer.map(|s| identity(s, None)),
+    )
+}
+
+/// The key of an installation whose clock is off by `offset_s`.
+pub(crate) fn identity(signer: Signer, offset_s: Option<i64>) -> Identity {
+    Identity::new(Arc::new(signer), watch::channel(offset_s).1)
+}
+
+/// The actor of the relay at `at` (both parts) under the default policy of collect, from what is `stored` of the relay:
+/// it lists the kinds of `live` in its live `REQ`, answers NIP-42 with `auth`, and reports its evidence. `at` with no
+/// address: the name of the relay has none.
+pub(crate) fn spawn_stored(
+    at: Option<SocketAddr>,
+    stored: actor::Stored,
+    auth: Option<Identity>,
+    live: Option<watch::Receiver<Arc<LiveLists>>>,
+) -> Run {
+    spawn_shared(
+        at,
+        Parts::Stored(stored),
+        limits(),
+        "ws://replay.test",
+        Guard::default(),
+        roomy(),
+        (
+            Arc::new(KindPolicy::new(&[], Level::Full).unwrap()),
+            Arc::new(|_| None),
+        ),
+        Asks {
+            auth,
+            evidence: true,
+            live,
+            ..Asks::default()
+        },
+    )
 }
 
 /// `spawn_auth`, the history part alone.
 pub(crate) fn spawn_history_auth(at: SocketAddr, signer: Option<Signer>) -> Run {
-    spawn_auth_parts(at, Parts::Probe, signer)
+    spawn_history_identity(at, signer.map(|s| identity(s, None)))
 }
 
-fn spawn_auth_parts(at: SocketAddr, parts: Parts, signer: Option<Signer>) -> Run {
+pub(crate) fn spawn_history_identity(at: SocketAddr, auth: Option<Identity>) -> Run {
+    spawn_auth_parts(at, Parts::Probe, auth)
+}
+
+fn spawn_auth_parts(at: SocketAddr, parts: Parts, auth: Option<Identity>) -> Run {
     spawn_shared(
         Some(at),
         parts,
@@ -567,7 +618,7 @@ fn spawn_auth_parts(at: SocketAddr, parts: Parts, signer: Option<Signer>) -> Run
         roomy(),
         full(),
         Asks {
-            auth: signer.map(Arc::new),
+            auth,
             ..Asks::default()
         },
     )
@@ -592,7 +643,7 @@ pub(crate) fn spawn_listing(
             Arc::new(|_| None),
         ),
         Asks {
-            auth: signer.map(Arc::new),
+            auth: signer.map(|s| identity(s, None)),
             evidence: true,
             live: Some(live),
             ..Asks::default()
@@ -616,15 +667,16 @@ fn spawn_evidence_parts(at: SocketAddr, parts: Parts) -> Run {
     )
 }
 
-/// The actor of the Tor relay `ws://<onion>` behind `proxy`, which reports its evidence. The resolver answers the name
-/// with the address of the relay itself, `at`: an actor that asks it connects, and `Run::lookups` shows the lookup.
-pub(crate) fn spawn_onion(onion: &str, proxy: Proxy, at: SocketAddr) -> Run {
+/// The actor of the Tor relay `ws://<onion>`, dialled by `guard`, which reports its evidence. The resolver answers the
+/// name with the address of the relay itself, `at`: an actor that asks it connects, and `Run::lookups` shows the
+/// lookup.
+pub(crate) fn spawn_onion(onion: &str, guard: Guard, at: SocketAddr) -> Run {
     spawn_shared(
         Some(at),
         Parts::Both(None),
         limits(),
         &format!("ws://{onion}"),
-        Guard::default().with_tor(proxy),
+        guard,
         roomy(),
         full(),
         Asks {

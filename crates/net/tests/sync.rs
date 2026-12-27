@@ -12,20 +12,33 @@ mod common;
 // The tests sit in `mod sync` so that their names are `sync::<name>`, the names of the issue.
 mod sync {
     use std::collections::{BTreeSet, VecDeque};
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::Duration;
 
+    use bigbrotr_core::policy::{Level, LiveLists};
     use bigbrotr_core::session::Status;
-    use bigbrotr_core::{Class, Event, EventId, Kind, Method, PubKey, SessionId, Window};
-    use bigbrotr_net::actor::{Limits, LocalSet, Missed, Next, Report, SessionEnd, Took};
+    use bigbrotr_core::{
+        Class, Event, EventId, Kind, KindPolicy, Method, PubKey, SessionId, Window,
+    };
+    use bigbrotr_net::actor::status::ReqFilter;
+    use bigbrotr_net::actor::{
+        HistoryAsks, Limits, LocalSet, Missed, Next, Report, SessionEnd, Stored, Took,
+    };
     use bigbrotr_net::addr::Clock;
+    use bigbrotr_net::dial::Guard;
+    use bigbrotr_net::socks::Proxy;
     use bigbrotr_replay::fixtures::synthetic_at;
     use bigbrotr_replay::{Class as ReplayClass, Nip77};
     use proptest::collection;
     use proptest::prelude::*;
+    use tokio::sync::watch;
 
     use crate::common::DAY;
-    use crate::common::actor::{Run, config, limits, replay, spawn_limits};
+    use crate::common::actor::{
+        Run, config, limits, replay, spawn_limits, spawn_onion, spawn_stored,
+    };
+    use crate::common::socks::{self as fake, CONNECTED, NO_AUTH, Then};
     use crate::common::tap::{DownHook, Play, Tap, Up};
 
     /// 2023-11-01 00:00 UTC.
@@ -164,6 +177,8 @@ mod sync {
     /// parks. It can ask to compare a piece again.
     struct Stage {
         room: u64,
+        /// The kinds of its local sets.
+        asks: Option<HistoryAsks>,
         open: VecDeque<(EventId, u8)>,
         given: Vec<(EventId, u8)>,
         failed: BTreeSet<EventId>,
@@ -183,6 +198,7 @@ mod sync {
         fn new(room: u64) -> Stage {
             Stage {
                 room,
+                asks: None,
                 open: VecDeque::new(),
                 given: Vec::new(),
                 failed: BTreeSet::new(),
@@ -212,6 +228,7 @@ mod sync {
         fn local(&self) -> LocalSet {
             LocalSet {
                 room: self.room,
+                asks: self.asks.clone(),
                 ..LocalSet::default()
             }
         }
@@ -738,6 +755,132 @@ mod sync {
         let resumed = (Status::Ok, false, true);
         assert_eq!(end(stage.session(&mut run, 104, w).await), resumed);
         assert_eq!((stage.named, stage.took.len()), (1_400, 1));
+    }
+
+    /// The kinds that a history session asks a relay whose probe found `filter`.
+    fn asks(filter: ReqFilter) -> HistoryAsks {
+        let policy = KindPolicy::new(&[], Level::Full).unwrap();
+        let (_, lists) = watch::channel(Arc::new(LiveLists::of(&policy, []).unwrap()));
+        let stored = Stored {
+            history_filter: Some(filter),
+            ..Stored::default()
+        };
+        spawn_stored(None, stored, None, Some(lists)).actor.asks()
+    }
+
+    /// Property: a session goes on with an open piece only when it asks the kinds that the piece was compared with; one
+    /// that asks others, more or fewer, compares its window from the top, so its row names only kinds that it asked.
+    /// Source of truth: the events that the relay holds, all of a kind that both filters ask; the lists of docs/spec/collect.md#second-filter.
+    #[tokio::test(start_paused = true)]
+    async fn a_piece_goes_on_with_its_kinds_alone() {
+        let (events, w) = signed(1_400);
+        let all = ids_of(&events);
+        let (open, known) = (asks(ReqFilter::All), asks(ReqFilter::Known));
+        assert_ne!(open, known);
+        for (first, then) in [(&known, &known), (&open, &known), (&known, &open)] {
+            let (_net, _tap, mut run) = tapped(events.clone(), 1_000_000, Play::pass()).await;
+            let credit = run.pool.credit().get();
+            let mut stage = Stage::new(u64::MAX);
+            stage.dry = true;
+            stage.asks = Some(first.clone());
+            let (end, _) = stage.session(&mut run, 101, w).await;
+            assert_eq!((end.status, end.parked), (Status::NoCredit, true));
+            run.pool.credit().set(credit);
+            stage.dry = false;
+            stage.asks = Some(then.clone());
+            let (end, resumes) = stage.session(&mut run, 102, w).await;
+            assert_eq!((end.status, end.window), (Status::Ok, w));
+            let same = first == then;
+            assert_eq!((resumes, stage.again.len()), (same, usize::from(!same)));
+            assert!(stage.again.iter().all(|list| *list == all));
+            let listed = end.filter.contains(r#""listed":"#);
+            assert_eq!(listed, then.kinds().is_some(), "{}", end.filter);
+        }
+    }
+
+    /// Property: a session that a proxy that went down cut in its piece leaves nothing, and the next one compares the
+    /// window from the top; the same cut with the proxy up leaves the piece. Source of truth:
+    /// docs/spec/collect.md#own-fault; the tap, which closes the socket at the first request of bodies.
+    #[tokio::test(start_paused = true)]
+    async fn a_fault_of_our_own_leaves_nothing() {
+        let (events, w) = signed(600);
+        let mut cfg = config(events, 1, Vec::new());
+        cfg.classes = vec![ReplayClass::Nip77(Nip77::default())];
+        let net = replay(cfg).await;
+        for down in [false, true] {
+            let cuts = Arc::new(AtomicBool::new(true));
+            let cut = Arc::clone(&cuts);
+            let play = Play {
+                up: Box::new(move |text| {
+                    let bodies = text.starts_with(r#"["REQ""#) && text.contains(r#""ids""#);
+                    if bodies && cut.swap(false, Ordering::Relaxed) {
+                        return Up::Close;
+                    }
+                    Up::Pass(text.to_owned())
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let proxy = fake::Proxy::to(tap.addr).await;
+            let guard = Guard::default().with_tor(Proxy::parse(&proxy.url()).unwrap());
+            let onion = |c: &str| format!("{}d.onion", c.repeat(55));
+            let mut run = spawn_onion(&onion("a"), guard.clone(), tap.addr);
+            assert_eq!(run.open().await.method, Method::Live);
+
+            let mut stage = Stage::new(u64::MAX);
+            run.actor
+                .history(w, Class::Nip77, SESSION, Some(LocalSet::default()));
+            // The proxy goes down while the piece is open, and another relay finds that out.
+            let mut beside = None;
+            let end = loop {
+                match run.reports.recv().await.unwrap() {
+                    Report::Need {
+                        window,
+                        ids,
+                        most,
+                        reply,
+                        ..
+                    } => reply.send(stage.need(window, ids, most)).unwrap(),
+                    Report::Bodies {
+                        asked,
+                        compared,
+                        reply,
+                        ..
+                    } => {
+                        if down && beside.is_none() {
+                            proxy.switch(fake::Play {
+                                greeting: NO_AUTH.to_vec(),
+                                reply: Some(vec![5, 1, 0, 1, 0, 0, 0, 0, 0, 0]),
+                                then: Then::Close,
+                            });
+                            beside = Some(spawn_onion(&onion("b"), guard.clone(), tap.addr));
+                            while run.actor.own_fault().is_none() {
+                                tokio::time::sleep(Duration::from_millis(100)).await;
+                            }
+                        }
+                        if let Some(next) = stage.next(asked, compared, reply.is_closed()) {
+                            reply.send(next).unwrap();
+                        }
+                    }
+                    Report::SessionEnd(end) if end.session == SESSION => break end,
+                    _ => {}
+                }
+            };
+            assert_eq!((end.status, end.parked), (Status::Interrupted, !down));
+            assert!(!cuts.load(Ordering::Relaxed) && end.window.is_empty());
+
+            proxy.switch(fake::Play {
+                greeting: NO_AUTH.to_vec(),
+                reply: Some(CONNECTED.to_vec()),
+                then: Then::To(tap.addr),
+            });
+            while run.actor.own_fault().is_some() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            let (end, resumes) = stage.session(&mut run, 102, w).await;
+            assert_eq!((end.status, end.window), (Status::Ok, w));
+            assert_eq!((resumes, stage.again.len()), (!down, usize::from(down)));
+        }
     }
 
     /// Property: a window of 2,500 members that the relay refuses above 1,000, naming that maximum, is cut by its

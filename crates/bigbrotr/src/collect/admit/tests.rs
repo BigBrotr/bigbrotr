@@ -55,6 +55,7 @@ fn end_with(
     rejected: BTreeMap<String, u32>,
 ) -> Report {
     Report::SessionEnd(SessionEnd {
+        retry: None,
         session: SessionId(id),
         relay,
         access: Access::Anon,
@@ -119,6 +120,7 @@ fn copy_with(
         relay,
         session: SessionId(session),
         method,
+        access: bigbrotr_core::Access::Anon,
         raw: e.to_json().into(),
         recv_ms,
         permit,
@@ -2149,6 +2151,7 @@ async fn an_unsure_copy_beside_a_raise() {
             relay: a,
             session: SessionId(1),
             method: Method::Req,
+            access: bigbrotr_core::Access::Anon,
             raw: e.to_json().into(),
             recv_ms: first,
             permit: pool.try_take(PoolKind::Live, 1).unwrap(),

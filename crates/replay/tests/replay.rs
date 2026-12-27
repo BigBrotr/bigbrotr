@@ -1420,6 +1420,38 @@ fn auth_read() {
     assert_eq!(sorted(req(&mut ws, "all", &[json!({})])), sorted(want));
 }
 
+/// Property: an `AuthReadOwn` relay refuses a `REQ` and a `NEG-OPEN` before AUTH with `auth-required:`. After AUTH it
+/// serves both, with a direct message only when its author is the key, as `AuthorOnly`. A `RefuseOpen` relay refuses a
+/// `NEG-OPEN` with an open filter with `blocked:` and serves one that names kinds. Source of truth: the corpus signed
+/// here, and docs/spec/collect.md#restricted.
+#[test]
+fn refused_neg() {
+    let rt = runtime();
+    let mut corpus = fixtures::synthetic(3);
+    let notes = corpus.iter().filter(|e| e.kind.0 == 1).count();
+    corpus.push(sign(9, fixtures::SYNTHETIC_BASE, 4, &[], "message"));
+    let handle = spawn_hostile(&rt, corpus, vec![Hostile::AuthReadOwn, Hostile::RefuseOpen]);
+    let neg = |ws: &mut Ws, filter: &Value| {
+        let got = reconcile(ws, "n", filter, &[]);
+        got.map(|s| s.need.len())
+            .map_err(|e| e[2].as_str().unwrap().split(':').next().unwrap().to_owned())
+    };
+    let open = json!({});
+    for (key, seen) in [(9, 4), (8, 3)] {
+        let mut ws = connect_at(handle.addr(0), "/");
+        let c = challenge(&mut ws);
+        send(&mut ws, &json!(["REQ", "r", open]));
+        assert_eq!(recv(&mut ws)[0], json!("CLOSED"));
+        assert_eq!(neg(&mut ws, &open), Err("auth-required".to_owned()));
+        authenticate(&mut ws, key, &c);
+        assert_eq!(req(&mut ws, "all", std::slice::from_ref(&open)).len(), seen);
+        assert_eq!(neg(&mut ws, &open), Ok(seen));
+    }
+    let mut ws = connect_at(handle.addr(1), "/");
+    assert_eq!(neg(&mut ws, &open), Err("blocked".to_owned()));
+    assert_eq!(neg(&mut ws, &json!({"kinds": [1]})), Ok(notes));
+}
+
 /// Property: a `KindAllowList` relay takes a kind 1 write and then serves it, answers a kind 30078 write with
 /// `OK false` and `blocked:` and does not serve it, and adds `limitation.restricted_writes: false` to its NIP-11
 /// document, keeping the other fields. Source of truth: the events signed here and the Design of the mode.

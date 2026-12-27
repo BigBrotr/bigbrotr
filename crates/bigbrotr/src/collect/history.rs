@@ -66,11 +66,14 @@ use bigbrotr_core::permit::Credit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
-use bigbrotr_core::{Class, EventId, Kind, Method, RelayId, SessionId, Window, refusal};
+use bigbrotr_core::{Access, Class, EventId, Kind, Method, RelayId, SessionId, Window, refusal};
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_net::actor::status::{Outcome, Socket};
-use bigbrotr_net::actor::{Ids, LocalSet, Report, SessionEnd, Stop, Stored};
+use bigbrotr_net::actor::{
+    self, HistoryAsks, Ids, LocalSet, Report, Retry, SessionEnd, Stop, Stored,
+};
 use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
+use bigbrotr_net::dial::DialError;
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_net::walk::PAGE_START;
 use bigbrotr_store::Store;
@@ -171,10 +174,8 @@ pub(super) struct Setup {
     /// The `config_log` row of the file, but its time and its bottom (`Setup::log`).
     pub(super) logged: ConfigStart,
     pub(super) provenance: bool,
-    /// The kinds of the history sessions when they are listed (`core::policy::Kinds::history`), `None` for every kind: a
-    /// NIP-77 session asks only them (docs/spec/config.md#filters), so its local set holds only them, else each local
-    /// id of another kind would be a `have` id.
-    pub(super) kinds: Option<Arc<[Kind]>>,
+    /// `[collect] auth` is on: the actors have a key to answer a challenge with.
+    pub(super) auth: bool,
     /// `READ_EVERY` in the role.
     pub(super) every: Duration,
     pub(super) clock: Clock,
@@ -315,8 +316,9 @@ impl Coming {
 
 /// What a session gets before its start.
 enum Ready {
-    /// The newest part of its window whose ids fit, with the local set of the relay there.
-    Set(Window, Vec<(u64, EventId)>),
+    /// The newest part of its window whose ids fit, with the local set of the relay there, which has the kinds that the
+    /// session asks.
+    Set(Window, Vec<(u64, EventId)>, HistoryAsks),
     /// The `COUNT` of its relay, `None` for no count.
     Count(Option<u64>),
     /// Nothing: the set was not read, or no `COUNT` went out (`net::actor::Handle::count`).
@@ -361,6 +363,8 @@ pub(super) struct Runner {
     ladder: Ladder,
     ranges: Ranges,
     neg_errors: HashMap<RelayId, u32>,
+    /// The relays whose class holds for this run (`probes`).
+    classed: HashSet<RelayId>,
     probing: HashSet<RelayId>,
     /// The relays that wait for their probe, the ones with the fewest failed probes in a row first: a probe takes a
     /// socket of the history pool.
@@ -398,8 +402,8 @@ pub(super) struct Runner {
     /// The last revisit of each relay that had one in the last 48 h: of the record at the first step, then as each ends;
     /// `None` before that step.
     revisited: Option<BTreeMap<RelayId, Revisited>>,
-    /// Of each relay, the top of its last revisit of all of the recent window (`revisit::whole`) in this run: live had a
-    /// break before the first one.
+    /// Of each relay, the top of its last revisit of all of the recent window (`revisit::whole`) in this run, when no login
+    /// was behind its last one: live had a break before the first one.
     wholes: HashMap<RelayId, u64>,
     walks: revisit::Walks,
     /// The relays of the last line about cut daily walks.
@@ -440,6 +444,7 @@ impl Runner {
             refetch: Refetch::default(),
             ladder: Ladder::default(),
             neg_errors: HashMap::new(),
+            classed: HashSet::new(),
             probing: HashSet::new(),
             unprobed: BTreeSet::new(),
             unreached: Ladder::default(),
@@ -878,6 +883,15 @@ impl Runner {
                 gap_from_ms: None,
                 broad_filters_refused: probed
                     .is_some_and(|p| p.probe.broad_filters_refused == Some(true)),
+                // With a key each start of the actor asks once: the user can have changed what the relay grants it.
+                shut: !self.setup.auth
+                    && probed.is_some_and(|p| p.probe.auth_required == Some(true)),
+                history_filter: probed
+                    .and_then(|p| p.probe.history_filter)
+                    .map(probe::filter_of),
+                ladder: probed
+                    .and_then(|p| p.backoff.as_ref())
+                    .map_or_else(actor::Ladder::default, ladder_of),
                 page: probed.and_then(|p| p.page),
                 stated: stated.get(&relay).copied().unwrap_or_default(),
             };
@@ -1037,13 +1051,18 @@ impl Runner {
         });
     }
 
-    /// How history can reach `relay` now, with its host; `None`: it has no actor. Nothing dials a relay that is down.
+    /// How history can reach `relay` now, with its host; `None`: it has no actor. Nothing dials a relay that is down,
+    /// and nothing asks one that a fault of this installation holds (docs/spec/collect.md#own-fault).
     fn reach(&self, relay: RelayId) -> Option<(Reach, String)> {
         if !read_actors(&self.parts.actors).contains_key(&relay) {
             return None;
         }
         let url = self.parts.board.url(relay)?;
+        let held = read_actors(&self.parts.actors)
+            .get(&relay)
+            .is_some_and(|a| a.is_held());
         let reach = match self.parts.table.reach(&url) {
+            _ if held => Reach::Wait,
             Reach::Dial(_) if self.down(relay) => Reach::Wait,
             reach => reach,
         };
@@ -1058,6 +1077,12 @@ impl Runner {
         self.failed_dial(relay).is_some() && self.unreached.waits(relay, now_ms)
     }
 
+    /// Whether a fault of this installation is between it and `relay` now.
+    fn own_fault(&self, relay: RelayId) -> bool {
+        let actors = read_actors(&self.parts.actors);
+        actors.get(&relay).is_some_and(|a| a.own_fault().is_some())
+    }
+
     /// The state of the live socket of `relay`, when its last new connection failed.
     fn failed_dial(&self, relay: RelayId) -> Option<Socket> {
         let actors = read_actors(&self.parts.actors);
@@ -1066,7 +1091,7 @@ impl Runner {
     }
 
     /// A probe or a body request of `relay` ended: with `answered` it ends the run of the failed ones, else it adds to it
-    /// when the last new connection of the relay failed.
+    /// when the last new connection of the relay failed and no fault of this installation holds.
     fn reached(&mut self, relay: RelayId, answered: bool) {
         let at_ms = u64::try_from(unix_ms(self.now)).unwrap_or(0);
         let end = ladder::End {
@@ -1078,7 +1103,7 @@ impl Runner {
             },
             of: ladder::Of::Other,
             covered: answered,
-            own_close: self.failed_dial(relay).is_some(),
+            own_close: self.failed_dial(relay).is_some() && !self.own_fault(relay),
             spread: self.spread(relay, at_ms),
         };
         self.unreached.end(relay, end);
@@ -1119,8 +1144,8 @@ impl Runner {
         self.setup.sockets.split(relays).history
     }
 
-    /// The probe fields of the running relays; probes each relay with no class, an old probe, or a run of NIP-77
-    /// errors (docs/spec/collect.md#class).
+    /// The probe fields of the running relays; probes each relay with no class, an old probe, a run of NIP-77 errors,
+    /// or with a key the class `live` of an earlier run (docs/spec/collect.md#class).
     async fn probes(
         &mut self,
         now: SystemTime,
@@ -1146,8 +1171,17 @@ impl Runner {
             let old = p
                 .and_then(|p| p.probe.probed_at)
                 .is_none_or(|at| now.duration_since(at).is_ok_and(|d| d >= probe::AGAIN));
-            let due = p.and_then(|p| p.probe.class).is_none()
+            let class = p.and_then(|p| p.probe.class);
+            // A class that says that the relay gives no history can come from a run with no key, or from before the
+            // relay let the key read: with one it holds for a run, as the answer to live (`Stored::shut`).
+            let unasked =
+                self.setup.auth && class == Some(Class::Live) && !self.classed.contains(&relay);
+            if class.is_some() && !unasked {
+                self.classed.insert(relay);
+            }
+            let due = class.is_none()
                 || old
+                || unasked
                 || self.neg_errors.get(&relay).copied().unwrap_or(0) >= NEG_ERRORS;
             if due && !self.probing.contains(&relay) {
                 self.unprobed
@@ -1285,6 +1319,7 @@ impl Runner {
         };
         match written {
             Ok(()) => {
+                self.classed.insert(relay);
                 self.failed.remove(&relay);
                 self.neg_errors.remove(&relay);
                 self.ranges.probed(relay);
@@ -1339,11 +1374,10 @@ impl Runner {
                 continue;
             };
             let can = ways.can(relay);
-            let held = self
-                .parts
-                .board
-                .url(relay)
-                .filter(|u| self.parts.table.paused(u).is_some() || !(can || self.down(relay)));
+            let held = self.parts.board.url(relay).filter(|u| {
+                let waits = !(can || self.down(relay) || self.own_fault(relay));
+                waits || self.parts.table.paused(u).is_some()
+            });
             if let Some(u) = &held {
                 held_hosts.insert(relay, u.host().to_owned());
             } else if can
@@ -1557,11 +1591,11 @@ impl Runner {
         relay: RelayId,
         (window, range): (Window, Window),
         (class, of): (Class, Class),
-        local: Option<Vec<(u64, EventId)>>,
+        local: Option<(Vec<(u64, EventId)>, HistoryAsks)>,
         mut charge: Charge,
         revisit: Option<Revisit>,
     ) -> bool {
-        if let Some(set) = &local {
+        if let Some((set, _)) = &local {
             charge.set(memory::of_set(set.len()));
         }
         let session = self.parts.ids.next().await;
@@ -1571,8 +1605,9 @@ impl Runner {
         if class == Class::Nip77 && !revisit.as_ref().is_some_and(|r| r.audit) {
             self.forget(hub.goes_on(relay, revisit.is_some(), session));
         }
-        let local = local.map(|ids| LocalSet {
+        let local = local.map(|(ids, asks)| LocalSet {
             ids,
+            asks: Some(asks),
             room: hub.account().of_piece(),
         });
         let sent = read_actors(&self.parts.actors)
@@ -1799,17 +1834,26 @@ impl Runner {
             return;
         }
         let (store, reads) = (Arc::clone(&self.parts.store), Arc::clone(&self.set_reads));
-        let (provenance, kinds) = (self.setup.provenance, self.setup.kinds.clone());
+        let provenance = self.setup.provenance;
+        let asks = read_actors(&self.parts.actors)
+            .get(&relay)
+            .map(|h| h.asks());
         tokio::spawn(async move {
+            let Some(asks) = asks else {
+                let _ = tx.send((relay, coming, Ready::Nothing, charge));
+                return;
+            };
             let _read = reads.acquire().await;
-            let ready = match newest_set(&store, window, relay, provenance, kinds, most).await {
+            let ready = match newest_set(&store, window, relay, provenance, asks.kinds(), most)
+                .await
+            {
                 Ok(set) => {
                     let from = window.t_from.max(set.from);
                     let part = Window {
                         t_from: from,
                         ..window
                     };
-                    Ready::Set(part, set.ids)
+                    Ready::Set(part, set.ids, asks)
                 }
                 Err(e) => {
                     tracing::warn!(error = %e, relay_id = relay.0, "local set not read; the session waits for the next step");
@@ -1823,7 +1867,7 @@ impl Runner {
     /// The session of `coming` starts: a NIP-77 one on the part of its window that `ready` has the set of, a daily walk on
     /// the part that the quarter of its host leaves (`revisit::part`). In a pause of the host that came since, and at
     /// credit 0, none starts, as in the plan. A `COUNT` that did not go out for a failed dial is a failure of the
-    /// history wait. `false`: none started.
+    /// history wait, but for a fault of this installation. `false`: none started.
     async fn prepared(
         &mut self,
         relay: RelayId,
@@ -1845,16 +1889,19 @@ impl Runner {
             ..
         } = coming;
         match (ready, revisit) {
-            (Ready::Set(part, set), revisit) if may => {
+            (Ready::Set(part, set, asks), revisit) if may => {
                 let class = (Class::Nip77, of);
-                self.launch(relay, (part, window), class, Some(set), charge, revisit)
+                let local = Some((set, asks));
+                self.launch(relay, (part, window), class, local, charge, revisit)
                     .await
             }
             (Ready::Count(count), Some(revisit)) if may => {
                 self.walk(relay, revisit, count, charge).await;
                 true
             }
-            (Ready::Nothing, Some(revisit)) if revisit.walks.is_some() => {
+            (Ready::Nothing, Some(revisit))
+                if revisit.walks.is_some() && !self.own_fault(relay) =>
+            {
                 let failed = read_actors(&self.parts.actors)
                     .get(&relay)
                     .is_some_and(|a| matches!(a.status().outcome, Some(Outcome::Failed(_))));
@@ -1864,7 +1911,12 @@ impl Runner {
                 };
                 let of = ladder::Of::Revisit(nothing);
                 self.ladder_end(relay, Status::Interrupted, of, (false, failed));
-                self.revisited(relay, &revisit, Status::Interrupted, nothing);
+                self.revisited(
+                    (relay, Access::Anon),
+                    &revisit,
+                    Status::Interrupted,
+                    nothing,
+                );
                 false
             }
             _ => false,
@@ -1905,8 +1957,15 @@ impl Runner {
             .await;
     }
 
-    /// The last revisit of `relay` is `revisit`, which ended `status` and covered `written` (`revisit::Last`).
-    fn revisited(&mut self, relay: RelayId, revisit: &Revisit, status: Status, written: Window) {
+    /// The last revisit of `relay` is `revisit`, which read by `access`, ended `status` and covered `written`
+    /// (`revisit::Last`).
+    fn revisited(
+        &mut self,
+        (relay, access): (RelayId, Access),
+        revisit: &Revisit,
+        status: Status,
+        written: Window,
+    ) {
         let last = Revisited {
             status,
             asked: revisit.window,
@@ -1914,8 +1973,15 @@ impl Runner {
             started: revisit.at,
             ended: unix_s(self.now),
         };
-        if let Some(top) = revisit::whole(&last) {
-            self.wholes.insert(relay, top);
+        match revisit::whole(&last) {
+            // The hourly NIP-77 revisits read with no login: what came behind one says nothing of their window.
+            _ if access == Access::Auth => {
+                self.wholes.remove(&relay);
+            }
+            Some(top) => {
+                self.wholes.insert(relay, top);
+            }
+            None => {}
         }
         self.revisited.get_or_insert_default().insert(relay, last);
     }
@@ -1972,10 +2038,12 @@ impl Runner {
 
     /// The actor ended a session: its final row goes now.
     async fn ended(&mut self, e: SessionEnd, unserved: bool) {
+        let own_fault = self.own_fault(e.relay);
         let Some(run) = self.runs.get_mut(&e.session) else {
             return;
         };
-        run.own_close = e.status == Status::Interrupted && !run.stopped && !unserved;
+        let closed = e.status == Status::Interrupted && !unserved;
+        run.own_close = closed && !run.stopped && !own_fault;
         if unserved {
             let wait = u64::try_from(UNSERVED_WAIT.as_millis()).unwrap_or(u64::MAX);
             let now = u64::try_from(unix_ms(self.now)).unwrap_or(0);
@@ -2004,6 +2072,7 @@ impl Runner {
                 },
                 status: e.status,
                 revisit: !history,
+                retry: e.retry.is_some(),
                 since: Some(e.asked_from),
                 window: e.window,
                 started_ms: e.started_ms,
@@ -2022,6 +2091,17 @@ impl Runner {
             missing = e.missing,
             "history session ends"
         );
+        let retry = e.retry;
+        // The `AUTH` did not go out, or nobody read its answer: the relay said nothing of the window.
+        let unread = matches!(retry, Some(Retry::Clock | Retry::Unread));
+        let status = if unread {
+            Status::Interrupted
+        } else {
+            e.status
+        };
+        // A fault of this installation left the window with no answer: it is asked again as soon as that is over.
+        let unanswered =
+            !covered && status == Status::Interrupted && (unread || self.own_fault(run.relay));
         if let Some(mut revisit) = run.revisit.clone() {
             if let Some(host) = &revisit.walks {
                 self.walks.takes(host, revisit.at, e.pages);
@@ -2033,15 +2113,19 @@ impl Runner {
                     }
                 }
             }
-            if revisit.audit {
-                self.audited(run.relay, &revisit, e.status, e.window);
-            } else {
-                self.revisited(run.relay, &revisit, e.status, e.window);
+            // The session behind the login asks the window once more, and says how it went; and what a fault of this
+            // installation cut is due at once.
+            let is_last = !matches!(retry, Some(Retry::Auth(_))) && !unanswered;
+            if is_last && revisit.audit {
+                self.audited(run.relay, &revisit, status, e.window);
+            } else if is_last {
+                self.revisited((run.relay, e.access), &revisit, status, e.window);
             }
         }
-        let (status, written, asked) = (e.status, e.window, e.asked);
+        let (written, asked, pages) = (e.window, e.asked, e.pages);
         // A range of several months that covers nothing says nothing of the relay, but for forged or false data: the
-        // newest month is asked at once, and its end counts (docs/spec/collect.md#ranges).
+        // newest month is asked at once, and its end counts (docs/spec/collect.md#ranges). A refusal that is not the
+        // last word on the range (`Retry`) is no such end.
         let in_the_end = Window {
             t_from: e.asked_from,
             ..run.range
@@ -2050,6 +2134,7 @@ impl Runner {
             && asked
             && !covered
             && status != Status::Violation
+            && retry.is_none()
             && in_the_end.spans_months();
         if history && e.method == Method::Neg {
             let started = u64::try_from(e.started_ms.div_euclid(1_000)).unwrap_or(0);
@@ -2062,7 +2147,7 @@ impl Runner {
                 _ => {}
             }
         }
-        if history && asked && !run.stopped {
+        if history && asked && !run.stopped && !matches!(retry, Some(Retry::Auth(_))) {
             self.ranges.end(
                 run.relay,
                 range::End {
@@ -2083,6 +2168,15 @@ impl Runner {
         match audited.filter(|_| status == Status::Ok) {
             Some(audited) => self.gone(session, e, audited),
             None => self.close(session, e).await,
+        }
+        if let Some(Retry::Auth(next)) = retry {
+            // The same window with `access = auth`: what it takes and what waits for it goes on.
+            let revisit = run.revisit.map(|r| Revisit {
+                pages: r.pages.saturating_sub(pages),
+                ..r
+            });
+            self.runs.insert(next, Run { revisit, ..run });
+            return;
         }
         if e_is_neg(run.class) {
             let errors = self.neg_errors.entry(run.relay).or_default();
@@ -2385,7 +2479,7 @@ impl Checker {
                 let seed = self.spread.hash_one(("targets", session.0));
                 let most = u32::try_from(samples::SAMPLE + named.len()).unwrap_or(u32::MAX);
                 let targets = (self.store)
-                    .deletion_targets(relay, at(from_ms), at(to_ms), most, seed)
+                    .deletion_targets(relay, at(from_ms), at(to_ms), (most, seed), check.access)
                     .await?;
                 (targets.into_iter())
                     .filter(|t| !named.contains(&t.id))
@@ -2437,7 +2531,7 @@ impl Checker {
             Some(neg) => neg.have.clone(),
             None if window.is_empty() => Vec::new(),
             None => {
-                let of_relay = relay_set(&self.store, window, check.relay).await?;
+                let of_relay = relay_set(&self.store, window, (check.relay, check.access)).await?;
                 check.stretch.missing(&of_relay).copied().collect()
             }
         };
@@ -2488,7 +2582,8 @@ impl Checker {
             seconds
         };
         let range = (window.t_from, window.t_to);
-        let mut lost = dedupe::lost_ids(&self.store, check.relay, range, seconds).await?;
+        let mut lost =
+            dedupe::lost_ids(&self.store, (check.relay, check.access), range, seconds).await?;
         let found = named.among(lost.iter().map(|(_, id)| *id));
         lost.retain(|(_, id)| found.contains(id));
         Ok(lost)
@@ -2528,12 +2623,12 @@ fn read_length(window: Window) -> u64 {
 async fn relay_set(
     store: &Store,
     window: Window,
-    relay: RelayId,
+    of: (RelayId, Access),
 ) -> Result<Vec<(u64, EventId)>, bigbrotr_store::Error> {
     let mut set = Vec::new();
     for span in read_spans(window) {
         let read = (span.t_from, span.t_to);
-        let part = dedupe::relay_ids(store, read, relay, None, usize::MAX).await?;
+        let part = dedupe::relay_ids(store, read, of, None, usize::MAX).await?;
         set.extend(part.ids);
     }
     Ok(set)
@@ -2551,7 +2646,9 @@ async fn newest_set(
 ) -> Result<NewestIds, bigbrotr_store::Error> {
     let (range, kinds) = ((window.t_from, window.t_to), kinds.as_deref());
     if provenance {
-        dedupe::relay_ids(store, range, relay, kinds, most).await
+        // A NIP-77 session answers no challenge.
+        let of = (relay, Access::Anon);
+        dedupe::relay_ids(store, range, of, kinds, most).await
     } else {
         dedupe::stored_ids(store, range, kinds, most).await
     }
@@ -2593,6 +2690,18 @@ fn second(t: u64) -> Window {
     Window {
         t_from: t,
         t_to: t.saturating_add(1),
+    }
+}
+
+/// The failure ladder of a relay as its last actor left it; none after a fault of the proxy, which is no failure of the
+/// relay.
+fn ladder_of(waits: &pg::Backoff) -> actor::Ladder {
+    if waits.error == Some(DialError::ProxyUnreachable.to_string()) {
+        return actor::Ladder::default();
+    }
+    actor::Ladder {
+        failures: waits.attempts,
+        next_attempt_ms: waits.next.map(unix_ms),
     }
 }
 

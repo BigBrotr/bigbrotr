@@ -258,7 +258,7 @@ impl Epoch {
             created_at: e.created_at,
             id: e.id.0,
             relay: a.relay().0,
-            method: sighting_method(a.method(), Access::Anon),
+            method: sighting_method(a.method(), a.access()),
             src: 0,
             first_seen: a.recv_ms(),
             ins: self.ins,
@@ -2462,6 +2462,7 @@ impl SessionRecord {
             of_method: self.method,
             of_status: self.status,
             revisit: note.revisit,
+            retry: note.retry,
             since: note.since,
             t_from: self.t_from,
             t_to: self.t_to,
@@ -2575,7 +2576,16 @@ pub(crate) const AUTHENTICATED: [i8; 3] = [
     sighting_method(Method::Neg, Access::Auth),
 ];
 
-/// The `method` of a sighting. Access `auth` of a copy (`live_auth`, `req_auth`) comes with AUTH (v0.5).
+/// The methods of the sightings that a read for a session of `access` leaves out: what a relay gave behind AUTH alone
+/// (docs/spec/collect.md#auth) is no id that a session with no key has to find.
+pub(crate) const fn unseen(access: Access) -> &'static [i8] {
+    match access {
+        Access::Anon => &AUTHENTICATED,
+        Access::Auth => &[],
+    }
+}
+
+/// The `method` of a sighting: what a relay gave only behind AUTH stays apart (docs/spec/data.md#sightings).
 const fn sighting_method(m: Method, access: Access) -> i8 {
     match (m, access) {
         (Method::Live, Access::Anon) => 1,

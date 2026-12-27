@@ -220,6 +220,8 @@ pub struct Received {
     pub relay: RelayId,
     pub session: SessionId,
     pub method: Method,
+    /// `auth`: the relay had taken an `AUTH` of this installation on the socket.
+    pub access: Access,
     pub raw: bytes::Bytes,
     pub recv_ms: i64,
     pub permit: permit::Permit,

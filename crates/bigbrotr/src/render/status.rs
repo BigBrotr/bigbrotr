@@ -470,6 +470,7 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
     vec![
         relay_facts(style, &c.relays),
         none.into_iter().collect(),
+        c.auth_clock_off_s.map(unsigned).into_iter().collect(),
         work,
     ]
 }
@@ -569,6 +570,11 @@ pub(crate) fn relays(style: &Style, n: u64) -> String {
     counted(style, n, "relay", "relays")
 }
 
+/// The clock of the host is off by `s` seconds, past the limit of `may_sign`.
+fn unsigned(s: i64) -> String {
+    format!("clock off by {s} s: nothing is signed")
+}
+
 fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<String>> {
     let Some(last) = c.last_check_ms else {
         return vec![vec!["no round has ended yet".to_owned()]];
@@ -576,7 +582,7 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     let ago = |ms: i64| format!("{} ago", age_between(ms, doc.as_of_ms));
     let mut last = vec![format!("last check {}", ago(last))];
     let clock = match c.clock_offset_s {
-        Some(s) if !may_sign(Some(s)) => Some(format!("clock off by {s} s: nothing is signed")),
+        Some(s) if !may_sign(Some(s)) => Some(unsigned(s)),
         Some(_) => None,
         None => Some("clock offset unknown".to_owned()),
     };

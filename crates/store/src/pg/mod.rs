@@ -193,8 +193,9 @@ impl Store {
             .await
     }
 
-    /// The probe fields and the depth limit of each relay of `relays` that has a `relay_status` row, in relay order
-    /// (docs/spec/collect.md#class). A relay with no row has never been probed.
+    /// What collect stored of each relay of `relays` that has a `relay_status` row, in relay order: the probe fields
+    /// and the depth limit (docs/spec/collect.md#class), and where its failure ladder stands
+    /// (docs/spec/collect.md#backoff). A relay with no row has never been probed.
     pub async fn probes(&self, relays: &[RelayId]) -> Result<Vec<Probed>, Error> {
         let at = "read the probe fields";
         let keys = &relays
@@ -204,7 +205,8 @@ impl Store {
         let rows = self
             .postgres_run(Again::Always, |pg| async move {
                 pg.query(
-                    "SELECT relay, class, probed_at, page, auth_required, broad_filters_refused, depth_limit \
+                    "SELECT relay, class, probed_at, page, auth_required, broad_filters_refused, depth_limit, \
+                       history_filter, socket, attempts, next_attempt, last_error \
                      FROM relay_status WHERE relay = ANY($1) ORDER BY relay",
                     &[&keys],
                 )
@@ -217,6 +219,9 @@ impl Store {
                 let get = |e| pg_error(at)(e);
                 let relay: i32 = r.try_get(0).map_err(get)?;
                 let class: Option<relay_status::Class> = r.try_get(1).map_err(get)?;
+                let waits = r.try_get::<_, relay_status::Socket>(8).map_err(get)?
+                    == relay_status::Socket::Backoff;
+                let attempts: i32 = r.try_get(9).map_err(get)?;
                 Ok(Probed {
                     relay: RelayId(u32::try_from(relay).unwrap_or(0)),
                     probe: Probe {
@@ -224,12 +229,18 @@ impl Store {
                         probed_at: r.try_get(2).map_err(get)?,
                         auth_required: r.try_get(4).map_err(get)?,
                         broad_filters_refused: r.try_get(5).map_err(get)?,
+                        history_filter: r.try_get(7).map_err(get)?,
                     },
                     page: r
                         .try_get::<_, Option<i32>>(3)
                         .map_err(get)?
                         .map(i32::unsigned_abs),
                     depth_limit: r.try_get(6).map_err(get)?,
+                    backoff: waits.then_some(Backoff {
+                        attempts: u32::try_from(attempts).unwrap_or(0),
+                        next: r.try_get(10).map_err(get)?,
+                        error: r.try_get(11).map_err(get)?,
+                    }),
                 })
             })
             .collect()
@@ -255,11 +266,12 @@ impl Store {
         self.postgres_run(Again::Always, |pg| async move {
             pg.execute(
                 "INSERT INTO relay_status AS s (relay, at, socket, attempts, failed_run, class, probed_at, \
-                   auth_required, broad_filters_refused, depth_limit) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL) \
+                   auth_required, broad_filters_refused, history_filter, depth_limit) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, NULL) \
                  ON CONFLICT (relay) DO UPDATE SET class = EXCLUDED.class, probed_at = EXCLUDED.probed_at, \
                    page = NULL, auth_required = EXCLUDED.auth_required, \
-                   broad_filters_refused = EXCLUDED.broad_filters_refused, depth_limit = NULL",
+                   broad_filters_refused = EXCLUDED.broad_filters_refused, \
+                   history_filter = EXCLUDED.history_filter, depth_limit = NULL",
                 &[
                     &new.relay,
                     &at,
@@ -270,6 +282,7 @@ impl Store {
                     &probe.probed_at,
                     &probe.auth_required,
                     &probe.broad_filters_refused,
+                    &probe.history_filter.map(relay_status::ReqFilter::as_str),
                 ],
             )
             .await
@@ -603,6 +616,17 @@ pub struct Probe {
     pub probed_at: Option<SystemTime>,
     pub auth_required: Option<bool>,
     pub broad_filters_refused: Option<bool>,
+    /// The kinds of the history requests that the relay took.
+    pub history_filter: Option<relay_status::ReqFilter>,
+}
+
+/// A relay whose live socket waits on the failure ladder: the failures of its run, the time of its next attempt and the
+/// reason of the last failure, `relay_status.attempts`, `next_attempt` and `last_error`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Backoff {
+    pub attempts: u32,
+    pub next: Option<SystemTime>,
+    pub error: Option<String>,
 }
 
 /// The probe fields of one relay as stored, with its depth limit, the `created_at` below which history asks nothing
@@ -614,6 +638,8 @@ pub struct Probed {
     /// The count at which the relay cut an answer (`relay_status.page`).
     pub page: Option<u32>,
     pub depth_limit: Option<i64>,
+    /// `None`: no wait of the ladder runs.
+    pub backoff: Option<Backoff>,
 }
 
 /// The W of a lane: the highest `w` of its `batch` rows, not the `w` of its newest row: the first epoch after a restart

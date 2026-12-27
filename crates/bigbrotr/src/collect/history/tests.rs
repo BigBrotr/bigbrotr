@@ -20,6 +20,7 @@ use bigbrotr_core::verify;
 use bigbrotr_core::{Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Stop};
 use bigbrotr_net::addr::{Clock as NetClock, Table, TokioClock};
+use bigbrotr_net::auth::Identity;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
@@ -224,6 +225,8 @@ struct Wiring {
     credit_at: Option<fn(u64) -> u64>,
     /// The kind policy of the actors and the runner.
     policy: KindPolicy,
+    /// With `Some`: `[collect] auth = "on"`, and the actors answer with it.
+    auth: Option<Identity>,
     /// What the lists of the sessions may hold (`config::Collect::lists`).
     room: u64,
     /// The live budget and the history pool.
@@ -307,6 +310,7 @@ impl Default for Wiring {
             credit: CREDIT,
             credit_at: None,
             policy: KindPolicy::all(Level::Full),
+            auth: None,
             room: ROOM,
             sockets: SOCKETS,
             shares: flow::Shares::default(),
@@ -771,7 +775,7 @@ impl Role {
             Arc::new(Loopback { down: wiring.down }),
             Guard::default(),
             Arc::clone(&ids),
-            ((limits, policy), None),
+            ((limits, policy), None, wiring.auth.clone()),
             admit::fingerprints(&map),
             (
                 None,
@@ -927,7 +931,7 @@ impl Role {
                 keep: wiring.keep,
                 logged: no_file(),
                 provenance: wiring.provenance,
-                kinds: bigbrotr_core::policy::Kinds::history(&wiring.policy).asked(),
+                auth: wiring.auth.is_some(),
                 every: wiring.every,
                 clock: plan_clock,
             },
@@ -1455,6 +1459,7 @@ fn admitted(
         relay,
         session: SessionId(1),
         method,
+        access: bigbrotr_core::Access::Anon,
         raw: e.to_json().into(),
         recv_ms,
         permit: Pool::new(1, 0, 0).try_take(PoolKind::Live, 1).unwrap(),
@@ -1544,6 +1549,7 @@ async fn probe_writes_class() {
     assert!(newest.created_at + 3_600 <= START_S);
     let start = UNIX_EPOCH + Duration::from_secs(START_S);
     let nip77 = bigbrotr_store::pg::Probe {
+        history_filter: None,
         class: Some(bigbrotr_core::Class::Nip77),
         probed_at: Some(start),
         auth_required: Some(false),
@@ -1872,6 +1878,7 @@ async fn down_relay_waits() {
     let probed = UNIX_EPOCH + Duration::from_secs(START_S);
     for (relay, _) in &relays {
         let probe = pg::Probe {
+            history_filter: None,
             class: Some(Class::Paged),
             probed_at: Some(probed),
             auth_required: Some(false),
@@ -2185,6 +2192,7 @@ mod failed;
 mod keep;
 mod neg;
 mod own;
+mod own_fault;
 mod page;
 mod presence;
 mod probe;

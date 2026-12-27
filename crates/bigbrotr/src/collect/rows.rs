@@ -37,8 +37,9 @@ use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::Reject;
 use bigbrotr_core::{Class, RelayId};
-use bigbrotr_net::actor::status::{LiveFilter, Outcome, Socket, Status};
+use bigbrotr_net::actor::status::{Fault, Outcome, Socket, Status};
 use bigbrotr_net::addr::Table;
+use bigbrotr_net::dial::DialError;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_status::{self, Listed, Tick};
 use bigbrotr_store::writer::{ColdBytes, Lanes};
@@ -54,6 +55,7 @@ use super::scheduler::samples::After;
 use super::stages::{States, Tally};
 use crate::date::unix_ms;
 use crate::metrics::{SpotKind, SpotLabel, SpotResult};
+use crate::probe;
 use crate::status::stages::NoOther;
 
 /// The URL of each relay that has an actor: the role and the runner add one with each actor they start.
@@ -953,17 +955,18 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     t.failed_run = i16::try_from(s.failed_run).unwrap_or(i16::MAX);
     t.attempts = i32::try_from(s.attempts).unwrap_or(i32::MAX);
     t.next_attempt = s.next_attempt_ms.and_then(time);
-    t.last_error = s.last_error.and_then(reason);
+    t.last_error = s.last_error.and_then(|fault| match fault {
+        Fault::Check(r) => reason(r),
+        Fault::Proxy => Some(DialError::ProxyUnreachable.to_string()),
+    });
     t.live_rate = Some(real(s.live_rate));
     t.live_event_at = s.live_event_at_ms.and_then(time);
     // The row keeps the answer of the relay across a restart: the actor knows none until its first subscription.
     if let Some(f) = s.live_filter {
-        t.live_filter = Some(match f {
-            LiveFilter::Kept => relay_status::LiveFilter::Kept,
-            LiveFilter::Known => relay_status::LiveFilter::Known,
-            LiveFilter::Public => relay_status::LiveFilter::Public,
-            LiveFilter::All => relay_status::LiveFilter::All,
-        });
+        t.live_filter = Some(probe::filter_column(f));
+    }
+    if s.auth_required.is_some() {
+        t.auth_required = s.auth_required;
     }
     t.bucket = Some(real(s.bucket));
     t.read_pause_ms = Some(i64::try_from(s.read_pause.as_millis()).unwrap_or(i64::MAX));
@@ -1110,6 +1113,7 @@ pub(super) mod tests {
             bucket: 0.0,
             credit_bytes: 0,
             broad_filters_refused: None,
+            auth_required: None,
             page: None,
             limit_zero_ignored: false,
             day: 0,

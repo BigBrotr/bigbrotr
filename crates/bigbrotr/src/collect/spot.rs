@@ -147,11 +147,6 @@ impl Claims {
         self.asked = true;
     }
 
-    /// The session goes on for one that opened with `kinds`.
-    pub(super) fn goes_on(&mut self, kinds: AskedKinds) {
-        self.kinds = kinds;
-    }
-
     /// It asks its relay for the bodies of `ids`, not all of them for the first time.
     pub(super) fn asks(&mut self, ids: &[EventId]) {
         let bodies = Arc::make_mut(&mut self.bodies);
@@ -758,6 +753,7 @@ mod tests {
                     relay: RelayId(1),
                     session: SessionId(1),
                     method: Method::Live,
+                    access: bigbrotr_core::Access::Anon,
                     raw: e.to_json().into(),
                     recv_ms: 0,
                     permit: pool.try_take(PoolKind::Live, 1).unwrap(),

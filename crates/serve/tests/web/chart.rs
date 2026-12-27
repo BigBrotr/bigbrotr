@@ -2238,6 +2238,7 @@ fn arrival(relay: &str, method: Method, delay_ms: i64) -> Arrival<'_> {
         relay,
         presence: "served",
         method,
+        way: method.as_str().to_owned(),
         first_seen_ms: 1_795_874_591_000 + delay_ms,
         delay_ms: (method == Method::Live).then_some(delay_ms),
     }

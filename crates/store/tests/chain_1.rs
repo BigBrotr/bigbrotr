@@ -831,6 +831,7 @@ async fn w_never_ahead_of_queued_rows() {
             relay,
             session: SessionId(1),
             method: Method::Live,
+            access: bigbrotr_core::Access::Anon,
             raw: raw.into(),
             recv_ms,
             permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
@@ -1154,14 +1155,25 @@ async fn store_copies(db: &TempDb, number: u64, copies: &[(Event, RelayId)]) {
 
 /// A sighting of `id` by `relay` from the import `src`, as an import writes it (docs/spec/data.md#import).
 async fn imported(db: &TempDb, created_at: u64, id: EventId, relay: RelayId, src: u16) {
+    sighted(db, created_at, id, relay, ("import", src)).await;
+}
+
+async fn sighted(
+    db: &TempDb,
+    created_at: u64,
+    id: EventId,
+    relay: RelayId,
+    (method, src): (&str, u16),
+) {
     db.clickhouse()
         .query(
             "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT ?, unhex(?), ?, 'import', ?, now64(3), 20796, 1",
+             SELECT ?, unhex(?), ?, ?, ?, now64(3), 20796, 1",
         )
         .bind(created_at)
         .bind(hex::encode(id.0))
         .bind(relay.0)
+        .bind(method)
         .bind(src)
         .execute()
         .await
@@ -1173,10 +1185,10 @@ async fn imported(db: &TempDb, created_at: u64, id: EventId, relay: RelayId, src
 // around each stored time: across both overflow partitions and several months, for a relay with none (`None`), one
 // with only imported sightings and own sightings of restricted kinds (`None`), one whose newer sightings are above
 // `until` (the answer goes back), and with a newer imported sighting (`src` 1), a newer own sighting of each
-// restricted kind and a newer sighting of another relay beside it, which are never the answer. The stores of the
-// roles `collect` and `census`, with their real grants, read the same answer. Source of truth: a fold over the copies
-// the test gave the writer (`newest_of`), docs/spec/collect.md#class, step 4 ("the newest known id of that relay"),
-// and docs/spec/collect.md#restricted, rule 1 (no spot check samples them, "not in the probe").
+// restricted kind, a newer one behind AUTH and a newer sighting of another relay beside it, which are never the answer.
+// The stores of the roles `collect` and `census`, with their real grants, read the same answer. Source of truth: a fold
+// over the copies the test gave the writer (`newest_of`), docs/spec/collect.md#class, step 4 ("the newest known id of
+// that relay"), and docs/spec/collect.md#restricted, rule 1 (no spot check samples them, "not in the probe").
 #[tokio::test]
 async fn newest_id_is_the_newest_own_sighting() {
     let db = TempDb::without_fsync().await;
@@ -1217,6 +1229,11 @@ async fn newest_id_is_the_newest_own_sighting() {
     imported(&db, T2 + 5, at_time(&base, T2 + 5, 100).id, a, 1).await;
     imported(&db, T2 + 6, stored[5].0.id, a, 1).await;
     imported(&db, T2 + 7, at_time(&base, T2 + 7, 101).id, none, 1).await;
+    // Newer too, and given only behind AUTH.
+    for (relay, method) in [(a, "live_auth"), (none, "req_auth"), (none, "neg_auth")] {
+        let id = at_time(&base, T2 + 8, 102).id;
+        sighted(&db, T2 + 8, id, relay, (method, 0)).await;
+    }
 
     let collect = db.store_as("collect").await;
     let census = db.store_as("census").await;
@@ -1224,7 +1241,7 @@ async fn newest_id_is_the_newest_own_sighting() {
     for &(_, t, _) in &times {
         untils.extend([t - 1, t, t + 1]);
     }
-    untils.extend([T2 + 5, T2 + 6, T2 + 7]);
+    untils.extend([T2 + 5, T2 + 6, T2 + 7, T2 + 8]);
     for relay in [a, b, none] {
         for &until in &untils {
             let want = newest_of(&stored, relay, until);
@@ -1578,6 +1595,7 @@ mod writer {
                 relay: relays[0],
                 session: SessionId(1),
                 method: Method::Live,
+                access: bigbrotr_core::Access::Anon,
                 raw: raw.into(),
                 recv_ms: 9,
                 permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
@@ -2018,6 +2036,7 @@ mod writer {
                 relay,
                 session: SessionId(1),
                 method: Method::Req,
+                access: bigbrotr_core::Access::Anon,
                 raw: raw.into(),
                 recv_ms: 9,
                 permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
@@ -2035,6 +2054,7 @@ mod writer {
             relay,
             session: SessionId(1),
             method: Method::Req,
+            access: bigbrotr_core::Access::Anon,
             raw: raw.into(),
             recv_ms: 9,
             permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),

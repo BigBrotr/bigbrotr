@@ -111,6 +111,7 @@ fn copy(e: &Event, relay: RelayId, session: SessionId, pool: &Pool) -> Report {
         relay,
         session,
         method: Method::Req,
+        access: bigbrotr_core::Access::Anon,
         raw: e.to_json().into(),
         recv_ms: now_ms(),
         permit: pool.try_take(PoolKind::History, 1).unwrap(),

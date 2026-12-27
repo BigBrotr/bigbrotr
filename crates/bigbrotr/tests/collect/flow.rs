@@ -176,6 +176,7 @@ pub(super) async fn probed(db: &TempDb, urls: &[String], classes: &[Class]) -> V
             .await
             .unwrap();
         let probe = Probe {
+            history_filter: None,
             class: Some(match class {
                 Class::Paged => bigbrotr_core::Class::Paged,
                 Class::Nip77(_) => bigbrotr_core::Class::Nip77,

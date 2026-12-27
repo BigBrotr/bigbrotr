@@ -15,7 +15,7 @@ use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Send, Tr
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::pg::rows::refetch;
 use bigbrotr_store::pg::rows::relay_status::{
-    self, Class, LiveFilter, Outcome, RevisitReason, Socket, Tick,
+    self, Class, Outcome, ReqFilter, RevisitReason, Socket, Tick,
 };
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
@@ -408,7 +408,7 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         last_error: Some("tls: certificate expired".to_owned()),
         live_rate: Some(12.5),
         live_event_at: Some(t(DAY_START - 2)),
-        live_filter: Some(LiveFilter::Known),
+        live_filter: Some(ReqFilter::Known),
         bucket: Some(0.5),
         read_pause_ms: Some(250),
         credit_bytes: Some(1 << 20),

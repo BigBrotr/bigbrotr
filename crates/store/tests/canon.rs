@@ -28,6 +28,7 @@ fn copy(e: &Event, relay: RelayId) -> Admitted {
         relay,
         session: SessionId(1_000),
         method: Method::Req,
+        access: bigbrotr_core::Access::Anon,
         raw: raw.into(),
         recv_ms: T0,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
