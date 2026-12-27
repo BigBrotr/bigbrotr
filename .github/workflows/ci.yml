@@ -300,7 +300,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.release != 'false'
     runs-on: ubuntu-latest
-    # Above the sum of the limits of its steps, so that a step that hangs fails the job. The slowest run seen: 1,350 s.
+    # Above the sum of the limits of its steps, so that a step that hangs fails the job. The slowest run seen: 1,379 s.
     timeout-minutes: 98
     permissions:
       contents: read          # it runs the build scripts of every dependency, and publishes nothing: "candidate" does
@@ -341,7 +341,7 @@ jobs:
           mkdir deploy-tests
           cp "$(jq -r 'select(.reason == "compiler-artifact" and (.target.src_path | endswith("/crates/bigbrotr/tests/deploy/main.rs"))) | .executable // empty' "$RUNNER_TEMP/built.json")" deploy-tests/deploy
           wait "$engines" || { cat "$RUNNER_TEMP/engines.log"; exit 1; }
-      # 657 to 877 s in five green runs of dev on 2026-12-27; a limit of 15 min cut three healthy builds that day (#2884).
+      # 637 to 893 s in 15 green runs of dev on 2026-12-27; a limit of 15 min cut three healthy builds that day (#2884).
       - name: The release image and its binary; the binary is the artefact
         timeout-minutes: 30
         run: |
