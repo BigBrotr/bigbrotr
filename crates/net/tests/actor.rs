@@ -3672,6 +3672,42 @@ mod actor {
         assert!(since(&run).is_some());
     }
 
+    /// Property: a live subscription with `since` does not read the relay, whatever its answers. Failing input: a relay
+    /// that ignored `limit:0` obeys it now, so a probe clears the mark, and the `REQ` that runs still has its `since`: an
+    /// event of 30 h ago that comes then is in no live answer. Source of truth: docs/spec/collect.md#live, "Events arrive
+    /// before `EOSE`"; the frames written here by hand.
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_from_now_reads_no_late_event() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(
+            Some(listener.local_addr().unwrap()),
+            Some(BASE_MS - 3_600_000),
+        );
+        let (mut relay, _) = reconnect(&listener).await;
+        let an_hour_ago = u64::try_from(BASE_MS / 1000 - 3_600).unwrap();
+        for event in fixtures::synthetic_at(200, an_hour_ago) {
+            write(&mut relay, &event_msg(&event)).await;
+        }
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        drain(&mut run).await;
+        assert!(run.actor.status().limit_zero_ignored);
+        drop(relay);
+        drain(&mut run).await;
+
+        let (mut tx, mut texts) = split_relay(&listener).await;
+        for (sub, asks) in [
+            ("live", r#"["REQ","live",{"since":"#),
+            ("gap", r#"["REQ","gap","#),
+        ] {
+            let request = next_text(&mut texts).await;
+            assert!(request.starts_with(asks), "{request}");
+            let eose = format!(r#"["EOSE","{sub}"]"#);
+            tx.send(Message::text(eose)).await.unwrap();
+            drain(&mut run).await;
+        }
+        assert_eq!(run.actor.status().live_since_ms, None);
+    }
+
     /// Property (#1409): the session of a 24 h renewal does not end a gap that it did not read. The pause limit ends
     /// the live session while the first recovery waits for its slot; that recovery goes out with reads held and gets
     /// its `EOSE` while the 60 s restart waits, so no live `REQ` waits for an answer. The restart's recovery is
