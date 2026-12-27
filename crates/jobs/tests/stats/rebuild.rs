@@ -18,6 +18,7 @@ use crate::authors::three_days;
 use crate::month::answers;
 use crate::overlap::{START, monthly_rows};
 use crate::rig::{A, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
+use crate::run::killed;
 
 /// The monthly tables that count relays, whose rows of one key from two slices stay apart.
 const MONTHLY: [&str; 8] = [
@@ -1163,6 +1164,40 @@ pub(crate) async fn trigger(rig: &Rig, day: i32) -> Option<Report> {
     let report = rig.beside_collect(report).await.unwrap();
     assert_eq!(due, working || report.is_some());
     report
+}
+
+// Property: so does a rebuild: the tables that had ended keep their epoch, and the next run makes the others alone.
+// Source of truth: the epochs, one more for each run that began a table.
+#[tokio::test]
+async fn a_killed_rebuild_goes_on() {
+    let rig = rig().await;
+    every_table(&rig).await;
+    rig.pg("DELETE FROM derived").await;
+    // The month tables come after those of the day job.
+    let reached = "SELECT EXISTS (SELECT 1 FROM derived WHERE tbl = 'current' AND state = 'ok')";
+    killed(&rig, rebuild::trigger(rig.job(), after(D), ONE), reached).await;
+    let ended =
+        "SELECT array_agg(tbl::text ORDER BY tbl) FROM derived WHERE state = 'ok' AND epoch = 1";
+    let ended = async || -> Vec<String> {
+        rig.db
+            .postgres()
+            .query_one(ended, &[])
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let at_the_kill = ended().await;
+    for table in ["write_relay_span", "current"] {
+        assert!(at_the_kill.contains(&table.to_owned()), "{at_the_kill:?}");
+    }
+    let report = trigger(&rig, D).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(ended().await, at_the_kill);
+    let made: BTreeSet<&str> = report.ended.iter().map(|ended| ended.table).collect();
+    let left = all()
+        .into_iter()
+        .filter(|t| !at_the_kill.contains(&(*t).to_owned()));
+    assert_eq!(made, left.collect());
 }
 
 /// The state of the newest job row of each name.

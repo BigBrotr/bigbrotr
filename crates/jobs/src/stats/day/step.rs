@@ -2,21 +2,20 @@
 //! of `STEPS` and its SQL files.
 
 use bigbrotr_core::policy::RESTRICTED;
-use bigbrotr_core::url::canonical;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, State};
-use clickhouse::Row;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::Value;
 
 use super::lists;
 use super::pass::{BODIES, COUNTED, EVENTS, FACETS, NEW, PAIRS, RECEIPTS, TAGS};
+use super::urls;
 use crate::Error;
 use crate::stats::health;
 use crate::stats::run::place::Target;
 use crate::stats::run::{
     self, Cut, FROM_SIGHTINGS, Job, Keys, Limits, Params, Session, Slice, Sliced, Statement, count,
-    in_parts, place, sliced, slices, through,
+    in_parts, place, sliced, slices,
 };
 use crate::stats::sql;
 
@@ -819,9 +818,9 @@ pub(in crate::stats) async fn fill(
                 tables: &[BODIES],
                 days: rows.days,
             };
-            let (a, b) = rows.seconds;
-            sliced(job, session, fill, Slice::new(a, b)).await?;
-            vanish(job, session).await
+            let slice = Slice::new(rows.seconds.0, rows.seconds.1);
+            sliced(job, session, fill, slice).await?;
+            vanish(job, session, fill, slice).await
         }
         Fill::Census(file) => {
             let first = census_days(job).await?.map_or(u16::MAX, |days| days.0);
@@ -852,7 +851,13 @@ pub(in crate::stats) async fn sum(
     for day in days {
         let day = ("d", day.into());
         if step.table == "cited_day" {
-            cited(job, session, sql, &[day, ("places", limits.most_cited.into())]).await?;
+            cited(
+                job,
+                session,
+                sql,
+                &[day, ("places", limits.most_cited.into())],
+            )
+            .await?;
         } else {
             let restricted = RESTRICTED.map(|kind| kind.0).to_vec().into();
             let params = [day, ("restricted", restricted)];
@@ -958,29 +963,47 @@ async fn send(
     run::statement(job, session, sql::load(file)?, params, file).await
 }
 
-/// One vanish request, as `deletion_vanish.sql` reads it and `deletion_vanish_rows.sql` writes it.
-#[derive(Row, Serialize, Deserialize)]
-struct Vanish {
-    author: String,
-    urls: Vec<String>,
-    /// 1: the request names `ALL_RELAYS`.
-    every: u8,
-    created_at: u64,
-    /// The id of the request, in hex.
-    request: String,
+/// The vanish rows of `deletion`, which `fill` writes for the events of `slice` too: the relays of each request in
+/// canonical form (docs/spec/statistics.md#deletion).
+async fn vanish(
+    job: Job<'_>,
+    session: &Session,
+    fill: Sliced<'_>,
+    slice: Slice,
+) -> Result<(), Error> {
+    urls::renew(job, session).await?;
+    let found = Sliced {
+        target: urls::URLS,
+        sql: sql::load("deletion_vanish_urls")?,
+        ..fill
+    };
+    sliced(job, session, found, slice).await?;
+    urls::forms(job, session).await?;
+    let fill = Sliced {
+        sql: sql::load("deletion_vanish")?,
+        ..fill
+    };
+    sliced(job, session, fill, slice).await?;
+    urls::drop_urls(job).await
 }
 
-/// The vanish rows of `deletion`: the relays of each request in canonical form, sorted, each once
-/// (docs/spec/statistics.md#deletion).
-async fn vanish(job: Job<'_>, session: &Session) -> Result<(), Error> {
-    let rule = |row: &mut Vanish| {
-        row.urls.retain_mut(|url| {
-            canonical(url).map(|known| *url = known.as_str().to_owned()).is_ok()
-        });
-        row.urls.sort_unstable();
-        row.urls.dedup();
-    };
-    through(job, session, ("deletion_vanish", &[]), rule, "deletion_vanish_rows").await
+/// Sends `rows` inline to `file`, an `INSERT … SELECT … FROM input(…)`. Such a statement takes no parameter: with one,
+/// the client sends the text as a form field, which the engine cuts at 128 KiB (`http_max_field_value_size`).
+pub(in crate::stats) async fn insert<T: Serialize>(
+    job: Job<'_>,
+    session: &Session,
+    file: &'static str,
+    rows: &[T],
+) -> Result<(), Error> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut text = format!("{} FORMAT JSONEachRow\n", sql::load(file)?);
+    for row in rows {
+        text += &serde_json::to_string(row).map_err(Error::Json)?;
+        text.push('\n');
+    }
+    run::statement(job, session, &text, &[], file).await
 }
 
 #[cfg(test)]

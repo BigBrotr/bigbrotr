@@ -48,7 +48,7 @@ fn holds_within(limit: u64) {
 /// one author, so no cut by the author makes them fewer. Each other event has an author of its own and two tags, as a
 /// note, a reaction, a follow list, a request to delete or to vanish, a direct message or an article has them. Two
 /// relays gave each event.
-async fn crowd(rig: &Rig, n: u64, from: u64) {
+pub(crate) async fn crowd(rig: &Rig, n: u64, from: u64) {
     let url = |i: &str| format!("concat('WSS://relay', toString({i} % 5000), '.example/')");
     let lists = |events: u64, relays: u64, author: &str, seed: &str| {
         let url = url(&format!("(number * 7 + i)"));
@@ -168,7 +168,9 @@ async fn a_ranking_stays_in_its_bound() {
     ))
     .await;
     assert!(rig.run_k(D, K).await.failed.is_empty());
-    let seed = rig.read("SELECT lower(hex(min(author))) FROM list_span").await;
+    let seed = rig
+        .read("SELECT lower(hex(min(author))) FROM list_span")
+        .await;
     let (nodes, edges) = (10_000, 1_000_000);
     let view = View {
         seeds: vec![PubKey(hex::decode(&seed[0]).unwrap().try_into().unwrap())],

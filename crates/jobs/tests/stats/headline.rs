@@ -7,7 +7,7 @@ use bigbrotr_store::ops::prune::{self, Action, History, Month};
 
 use crate::author_cohort::session;
 use crate::coverage::{Walk, config, walks};
-use crate::rebuild::{months, rig};
+use crate::rebuild::{months, rig, trigger};
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
 
 /// The first seconds of 2026-10, 2026-11 and 2026-12.
@@ -316,4 +316,38 @@ async fn a_pass_shows_its_last_day() {
     job(&rig, D + 1).await;
     assert_eq!(rig.read(LOG).await, before_the_months());
     quiet(&rig, D + 1).await;
+}
+
+// Property: the first closed day of an installation has its headlines, although a rebuild makes every table and no job of
+// the day runs: once with the values of the tables, the monthly ones among them; and a rebuild of one table opens no day
+// again, and none that another table lacks. Source of truth: the cut counted by hand.
+#[tokio::test]
+async fn a_first_day_has_its_rows() {
+    let rig = rig().await;
+    two_days(&rig).await;
+    rig.pg("DELETE FROM derived").await;
+    let report = trigger(&rig, D).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(rig.read(LOG).await.is_empty());
+    job(&rig, D).await;
+    let of_days = rig.read(LOG).await;
+    for row in first_cut("2026-12-09") {
+        assert!(of_days.contains(&row), "{row}");
+    }
+    assert!(of_days.iter().any(|row| row.contains("relays_month")));
+    quiet(&rig, D).await;
+
+    rig.pg("DELETE FROM derived WHERE tbl = 'kind_day'").await;
+    trigger(&rig, D).await.unwrap();
+    quiet(&rig, D).await;
+
+    // Beside the rebuild the other tables get the day D + 1, which has its rows before D + 2 opens.
+    rig.write(&[ev(14, 1, 1, T + 2 * DAY, &[1], D + 2)]).await;
+    rig.pg("DELETE FROM derived WHERE tbl = 'kind_day'").await;
+    trigger(&rig, D + 2).await.unwrap();
+    rig.run(D + 2).await;
+    rig.run(D + 2).await;
+    let days = "SELECT DISTINCT toString(insert_day) FROM bb_headline_log ORDER BY 1";
+    let written = ["2026-12-09", "2026-12-10", "2026-12-11"];
+    assert_eq!(rig.read(days).await, written);
 }

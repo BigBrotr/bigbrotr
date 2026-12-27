@@ -2,16 +2,12 @@
 //! `write_relay_span` for kind 10002. A day reads every version of the authors with a new one, and writes what these
 //! changed; a rebuild reads every author. The authors go in parts of the order of the `events` key.
 
-use bigbrotr_core::url::canonical;
-use clickhouse::Row;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::urls;
 use crate::Error;
 use crate::stats::run::place::{self, Target};
-use crate::stats::run::{
-    self, Cut, Fill, Job, Keys, Session, Statement, fill_in_parts, halves, in_parts, through,
-};
+use crate::stats::run::{self, Cut, Job, Keys, Session, Statement, halves, in_parts};
 use crate::stats::sql;
 
 /// The versions of the lists of a step, in both states.
@@ -122,20 +118,7 @@ pub(super) async fn spans(
     place::renew(job.store, VERSIONS).await
 }
 
-/// One row of `write_relay_span.sql`: a version, with itself or with the relays that it names.
-#[derive(Row, Serialize, Deserialize)]
-struct Version {
-    author: String,
-    t_from: u64,
-    t_to: u64,
-    list: String,
-    known: u8,
-    /// Each URL with its marker. The url `''`: the row of the version itself.
-    relays: Vec<(String, String)>,
-}
-
-/// Fills `write_relay_span_next` as `spans` does, with each URL in canonical form: its rows go through the process, one
-/// version at a time.
+/// Fills `write_relay_span_next` as `spans` does, with each URL in canonical form.
 pub(super) async fn relays(
     job: Job<'_>,
     session: &Session,
@@ -143,39 +126,15 @@ pub(super) async fn relays(
     k: u64,
 ) -> Result<(), Error> {
     const TABLE: &str = "write_relay_span";
-    let lists = &Lists::new(job, session, &[10_002], days);
+    let lists = Lists::new(job, session, &[10_002], days);
     let parts = lists.parts(k).await?;
     lists.versions(&parts).await?;
-    for part in parts {
-        let fill = |part: Keys| -> Fill<'_> {
-            Box::pin(async move {
-                let params = [&lists.params[..], &part.bounds()].concat();
-                let rule = |version: &mut Version| canonical_relays(&mut version.relays);
-                let into = "write_relay_span_rows";
-                through(job, session, (TABLE, &params), rule, into).await
-            })
-        };
-        let cut = |part| -> Cut<'_, Keys> { Box::pin(lists.cut(part)) };
-        fill_in_parts(job, session, Target::Next(TABLE), part, fill, cut).await?;
-    }
+    urls::renew(job, session).await?;
+    (lists.send("write_relay_span_urls", urls::URLS, &parts)).await?;
+    urls::forms(job, session).await?;
+    lists.send(TABLE, Target::Next(TABLE), &parts).await?;
+    urls::drop_urls(job).await?;
     place::renew(job.store, VERSIONS).await
-}
-
-/// The marker of a relay whose tag has a text that is not `read` or `write`.
-const OTHER: &str = "other";
-
-/// Puts the URL of each of the `relays` of one version in canonical form, without those that the rules reject and without
-/// the duplicates that the forms of one URL make. A relay that a list names with no marker too has no row with `OTHER`:
-/// both stand for no marker in `relay_list`.
-fn canonical_relays(relays: &mut Vec<(String, String)>) {
-    relays.retain_mut(|(url, _)| {
-        url.is_empty() || canonical(url).map(|known| *url = known.as_str().to_owned()).is_ok()
-    });
-    relays.sort_unstable();
-    // The marker '' is the first one of a URL.
-    relays.dedup_by(|next, last| {
-        next.0 == last.0 && (next.1 == last.1 || (last.1.is_empty() && next.1 == OTHER))
-    });
 }
 
 #[cfg(test)]

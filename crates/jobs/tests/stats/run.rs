@@ -7,6 +7,7 @@ use std::pin::{Pin, pin};
 use std::time::Duration;
 
 use bigbrotr_jobs::stats::day;
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::place::{self, Target};
 use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, sliced};
 use bigbrotr_store::Store;
@@ -14,6 +15,7 @@ use tokio_postgres::Client;
 
 use crate::authors::three_days;
 use crate::day_job::{all_at, bounds, session as pg, working};
+use crate::memory::crowd;
 use crate::monthly::{self as months, TABLE};
 use crate::overlap::{REPLICATION, REPLICATION_DIRECT};
 use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, WORKING, after, hex32};
@@ -219,6 +221,41 @@ async fn one_second_is_cut_by_id() {
     }
 }
 
+// Property: the events that a day cites, the requests of its events and its relay lists have the same rows when their
+// statements do not fit: each goes in parts of its targets, its events and its authors, and the events that have a place
+// in one part alone are in no row. Source of truth: the rebuild with no limit, and the codes in `system.query_log`.
+#[tokio::test]
+async fn a_statement_that_does_not_fit_is_cut() {
+    const TABLES: [&str; 3] = ["cited_day", "deletion", "write_relay_span"];
+    let rig = Rig::new().await;
+    crowd(&rig, 200_000, T).await;
+    let made = async |store: &Store| {
+        let run = rebuild::run(rig.job_on(store), &TABLES, Removed::Keep, after(D), ONE);
+        let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+        let mut rows = Vec::new();
+        for table in TABLES {
+            let of = format!("SELECT count(), sum(cityHash64(*)) FROM {table} FINAL");
+            rows.extend(rig.read(&of).await);
+        }
+        rows
+    };
+    let whole = made(rig.db.store()).await;
+    assert!(whole[0].starts_with("2000 "), "{whole:?}");
+    let store = limited(&rig, &memory(60_000_000)).await;
+    assert_eq!(made(&store).await, whole);
+    for table in TABLES {
+        let cut = format!(
+            "SELECT countIf(exception_code IN (241, 734)) > 0 FROM system.query_log WHERE type != 'QueryStart' \
+             AND current_database = '{}' AND match(query_id, '^bulk:[^:]+:{table}[.]') \
+             AND (type = 'QueryFinish' OR exception_code IN (241, 734))",
+            rig.db.name()
+        );
+        rig.ch("SYSTEM FLUSH LOGS query_log").await;
+        assert_eq!(rig.read(&cut).await, ["1"], "{table}");
+    }
+}
+
 // Property: one event that no statement can hold makes the pass fail with code 241, and the checkpoint of no table moves.
 // With the memory there, the next run brings every table to the day. Source of truth: the events written here and the
 // checkpoints.
@@ -321,6 +358,28 @@ const BLOCKS: &str = "INSERT INTO blocks_slice \
             AND id BETWEEN unhex({i:String}) AND unhex({j:String})) AS n \
     SELECT created_at, id, length(range(if(rowNumberInAllBlocks() = n - 1, n * {last:UInt64}, 0))) FROM events \
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})";
+
+/// Runs `run`, a job under the lock `day_pass`, until the query `reached` of PostgreSQL says so, and drops it there, as a
+/// kill of maintain does; then waits until the lock is free.
+pub(crate) async fn killed<T>(rig: &Rig, run: impl Future<Output = T>, reached: &str) {
+    let mut run = Box::pin(rig.beside_collect(run));
+    during(run.as_mut(), async {
+        while !rig
+            .db
+            .postgres()
+            .query_one(reached, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    drop(run);
+    let session = Session::open(rig.job()).await.unwrap();
+    while !session.try_lock("day_pass").await.unwrap() {}
+}
 
 /// Polls `run` until `seen` gives a value.
 async fn during<T, S>(

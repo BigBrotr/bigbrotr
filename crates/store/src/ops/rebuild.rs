@@ -338,7 +338,11 @@ async fn steps(
         let start = Instant::now();
         let of_month = rows.insert(&format!("_partition_id = ? AND {OF_PART}"));
         let bind = |query: Query| query.bind(month);
-        let at = format!("rebuild {} from the events of {}", tbl.as_str(), shown(month));
+        let at = format!(
+            "rebuild {} from the events of {}",
+            tbl.as_str(),
+            shown(month)
+        );
         insert_in_parts(&limited, &ids, "rebuild", &of_month, bind, &at).await?;
         let done = MonthDone {
             month: shown(month),

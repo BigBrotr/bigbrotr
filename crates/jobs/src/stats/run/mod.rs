@@ -18,7 +18,6 @@ use bigbrotr_store::client::{Query, RowStream};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self, Bulk, Turn, Turns};
 use clickhouse::{RowOwned, RowRead};
-use serde::Serialize;
 use serde_json::Value;
 
 use crate::Error;
@@ -27,8 +26,8 @@ use crate::stats::sql;
 pub use session::Session;
 pub(crate) use session::{pg_failed, set_position};
 pub(crate) use sliced::{Cut, Keys, Statement, in_parts};
-pub(in crate::stats) use sliced::{Fill, fill_in_parts, halves, is_over_memory};
 pub use sliced::{Sliced, sliced};
+pub(in crate::stats) use sliced::{halves, is_over_memory};
 pub use slices::{Counts, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
@@ -137,43 +136,6 @@ pub(crate) async fn stream<'s, T>(
 ) -> Result<(Option<Turn<'s>>, RowStream<T>), Error> {
     let turn = may_start(job).await?;
     Ok((turn, open(job.store, sql, params, kind)?.fetch()))
-}
-
-/// The bytes of a block that `through` sends (start value): a day of relay lists is some tens of statements, and the
-/// process holds a few of them beside the 10 MB that maintain has at rest.
-const BLOCK: usize = 4 << 20;
-
-/// Sends `file`, a `SELECT` whose rows the engine cannot finish, puts each one through `rule` and writes it into `into`,
-/// an `INSERT … SELECT … FROM input(…)`. The rows are never together in the process: it holds one of them and one block of
-/// `BLOCK` bytes, whatever the statement reads (docs/spec/config.md#shares). The blocks go beside the open read, in its
-/// turn. After an error the rows of some blocks are written.
-pub(in crate::stats) async fn through<T: RowOwned + RowRead + Serialize>(
-    job: Job<'_>,
-    session: &Session,
-    (file, params): (&'static str, Params<'_>),
-    rule: impl Fn(&mut T),
-    into: &'static str,
-) -> Result<(), Error> {
-    let head = format!("{} FORMAT JSONEachRow\n", sql::load(into)?);
-    let mut block = head.clone();
-    let (_turn, mut rows) = stream::<T>(job, sql::load(file)?, params, file).await?;
-    loop {
-        let mut row = rows.next().await.map_err(failed(file))?;
-        if let Some(row) = &mut row {
-            rule(row);
-            block += &serde_json::to_string(row).map_err(Error::Json)?;
-            block.push('\n');
-        }
-        if block.len() > head.len() && (row.is_none() || block.len() >= BLOCK) {
-            session.prove().await?;
-            let query = open(job.store, &block, &[], into)?;
-            block.truncate(head.len());
-            query.execute().await.map_err(failed(into))?;
-        }
-        if row.is_none() {
-            return Ok(());
-        }
-    }
 }
 
 /// The rows of `sql`, a `SELECT` that waits for no go-ahead: a small table, or what a person reads before a question.

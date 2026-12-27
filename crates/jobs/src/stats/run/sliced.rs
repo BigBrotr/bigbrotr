@@ -81,54 +81,33 @@ pub(crate) struct Statement<'a> {
 /// The smaller parts of a part. The type names `Send`, for maintain runs each job in a task of its own.
 pub(crate) type Cut<'a, P> = Pin<Box<dyn Future<Output = Result<Vec<P>, Error>> + Send + 'a>>;
 
-/// The statements that write the rows of a part into `<table>_slice`.
-pub(in crate::stats) type Fill<'a> = Pin<Box<dyn Future<Output = Result<(), Error>> + Send + 'a>>;
-
 /// Puts the rows of the part `whole` in the target of `statement`, each once. `bounds` gives the parameters that name a
-/// part. Returns how many parts it took (`fill_in_parts`).
+/// part. A part that finds too little memory goes in the parts that `cut` makes of it, in their order, which together hold
+/// its rows once; when there are none, the failure of the part is that of the fill. Returns how many parts it took.
+///
+/// The proof of the lock before `<table>_slice` is made new keeps a run that lost its lock from emptying the one that
+/// the run with the lock fills now; the one before the attach keeps its rows out of the tables of that run.
 pub(crate) async fn in_parts<'a, P: Copy>(
-    job: Job<'a>,
-    session: &'a Session,
-    statement: Statement<'a>,
+    job: Job<'_>,
+    session: &Session,
+    statement: Statement<'_>,
     whole: P,
     bounds: impl Fn(P) -> Vec<(&'static str, Value)>,
     cut: impl Fn(P) -> Cut<'a, P>,
 ) -> Result<usize, Error> {
     let kind = statement.target.table();
-    let fill = |part| -> Fill<'a> {
-        let params = [statement.params, &bounds(part)].concat();
-        Box::pin(async move {
-            let query = BLOCKS.iter().fold(
-                open(job.store, statement.sql, &params, kind)?,
-                |query, (name, value)| query.with_setting(*name, *value),
-            );
-            send(job, session, query, kind).await
-        })
-    };
-    fill_in_parts(job, session, statement.target, whole, fill, cut).await
-}
-
-/// Puts the rows that `fill` writes for the part `whole` in `target`, each once. A part that finds too little memory goes
-/// in the parts that `cut` makes of it, in their order, which together hold its rows once; when there are none, the
-/// failure of the part is that of the fill. Returns how many parts it took.
-///
-/// The proof of the lock before `<table>_slice` is made new keeps a run that lost its lock from emptying the one that
-/// the run with the lock fills now; the one before the attach keeps its rows out of the tables of that run.
-pub(in crate::stats) async fn fill_in_parts<'a, P: Copy>(
-    job: Job<'_>,
-    session: &Session,
-    target: Target,
-    whole: P,
-    fill: impl Fn(P) -> Fill<'a>,
-    cut: impl Fn(P) -> Cut<'a, P>,
-) -> Result<usize, Error> {
     // The next part is the last one, so the parts of a part go in its place.
     let mut parts = vec![whole];
     let mut filled = 0;
     while let Some(part) = parts.pop() {
         session.prove().await?;
-        place::slice(job.store, target).await?;
-        if let Err(error) = fill(part).await {
+        place::slice(job.store, statement.target).await?;
+        let params = [statement.params, &bounds(part)].concat();
+        let query = BLOCKS.iter().fold(
+            open(job.store, statement.sql, &params, kind)?,
+            |query, (name, value)| query.with_setting(*name, *value),
+        );
+        if let Err(error) = send(job, session, query, kind).await {
             let smaller = if is_over_memory(&error) {
                 cut(part).await?
             } else {
@@ -141,7 +120,7 @@ pub(in crate::stats) async fn fill_in_parts<'a, P: Copy>(
             continue;
         }
         session.prove().await?;
-        place::add_slice(job.store, target).await?;
+        place::add_slice(job.store, statement.target).await?;
         filled += 1;
     }
     Ok(filled)
