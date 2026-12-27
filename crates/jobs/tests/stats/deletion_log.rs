@@ -108,13 +108,13 @@ fn drawn() -> Vec<Vec<Ev>> {
     days
 }
 
-// Property: after each closed day the log has the numbers that the whole record gives on that evening: with targets that
-// come before their request, after it and on its day, one id that two authors name, versions that take a mark away, a
-// request to vanish from one relay and from all; also after a prune took a month and an author's events, after `deletion`
-// was built again from what is left, with an event that came back, and on a day of an import with more events than there
-// are requests, which looks up every request; no other day after the first does. A row that is written stays as it is, but for that of
-// the last day after the rebuild.
-// Source of truth: the two statements over the whole record, written here.
+// Property: after each closed day the log has the numbers that the whole record gives on that evening: with targets
+// that come before their request, after it and on its day, one id that two authors name, versions that take a mark
+// away, a request to vanish from one relay and from all; also after a prune took a month and an author's events, after
+// `deletion` was built again from what is left, with an event that came back, and on a day of an import with more
+// events than there are requests, which looks up every request; no other day after the first does. A row that is
+// written stays as it is, but for that of the last day after the rebuild. Source of truth: the two statements over the
+// whole record, written here.
 #[tokio::test]
 async fn each_day_equals_the_whole_record() {
     let rig = Rig::new().await;

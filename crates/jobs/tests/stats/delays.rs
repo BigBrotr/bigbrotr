@@ -53,9 +53,9 @@ FROM first GROUP BY kind, month, b, l, day ORDER BY ALL";
 
 const LAGS: &str = "SELECT relay, month, b, ins, n FROM relay_lag FINAL ORDER BY ALL";
 
-/// The definition over the record, where relay 3 is an alias of 1, and 4 a pseudo relay: of each pair that arrived live on its first insert day,
-/// the milliseconds after the first live arrival of the event up to that day, when the author's last list up to
-/// `created_at` names an address of the relay with no marker or `write`.
+/// The definition over the record, where relay 3 is an alias of 1, and 4 a pseudo relay: of each pair that arrived live
+/// on its first insert day, the milliseconds after the first live arrival of the event up to that day, when the
+/// author's last list up to `created_at` names an address of the relay with no marker or `write`.
 const LAGS_DIRECT: &str = "\
 WITH
 seen AS (SELECT created_at AS at, id, if(relay = 3, 1, relay) AS relay, ins, toUnixTimestamp64Milli(first_seen) AS ms,
@@ -196,15 +196,16 @@ async fn rebuilt(rig: &Rig, tables: &[&str], last: i32) {
     assert!(report.failed.is_empty(), "{:?}", report.failed);
 }
 
-// Property: each new event with a live arrival is in the bucket of its first one, in whole seconds, and an arrival of
-// 1 h or more has its class: `sync` with 20 or more of one address in one UTC minute and one insert day, also when they
-// are of two months, and not with 19 or by two addresses of a relay; `backdated` when a history session of another address,
-// also one of the same relay, covered its second for its kind and ended before the insert day; else `unclassified`: after
-// a session that ended at the first instant of that day, of the address itself, open, live, that skipped the kind, that
-// was saturated in the second, or outside its window, and for a kind whose absence no session proves. An arrival before `created_at` is -1,
-// also for the last second that a relay can send. A gift wrap, an event with no live row and one stored before are in no
-// row. A second run of the days, when the table of the coverage holds them already, and a rebuild write the same rows.
-// Source of truth: the rows by hand, one kind per case, and the direct query.
+// Property: each new event with a live arrival is in the bucket of its first one, in whole seconds, and an arrival of 1
+// h or more has its class: `sync` with 20 or more of one address in one UTC minute and one insert day, also when they
+// are of two months, and not with 19 or by two addresses of a relay; `backdated` when a history session of another
+// address, also one of the same relay, covered its second for its kind and ended before the insert day; else
+// `unclassified`: after a session that ended at the first instant of that day, of the address itself, open, live, that
+// skipped the kind, that was saturated in the second, or outside its window, and for a kind whose absence no session
+// proves. An arrival before `created_at` is -1, also for the last second that a relay can send. A gift wrap, an event
+// with no live row and one stored before are in no row. A second run of the days, when the table of the coverage holds
+// them already, and a rebuild write the same rows. Source of truth: the rows by hand, one kind per case, and the direct
+// query.
 #[tokio::test]
 async fn delay_first_late_classes() {
     let rig = rig(&["delay_first", "coverage_span", "coverage_month"], D + 1).await;

@@ -275,8 +275,9 @@ async fn one_read_for_all() {
     assert_eq!(every().await, together);
 }
 
-// Property: after a reload of the relay map each month that the changed address touches runs again for the four tables, both
-// of one step in one run, and has the rows of a fresh run with the new map. Source of truth: the fresh runs, and the relay that the new map folds.
+// Property: after a reload of the relay map each month that the changed address touches runs again for the four tables,
+// both of one step in one run, and has the rows of a fresh run with the new map. Source of truth: the fresh runs, and
+// the relay that the new map folds.
 #[tokio::test]
 async fn another_map_runs_its_months() {
     let rig = answered().await;

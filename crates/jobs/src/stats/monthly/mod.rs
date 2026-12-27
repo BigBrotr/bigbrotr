@@ -323,9 +323,9 @@ pub async fn waiting(job: Job<'_>, session: &Session) -> Result<Vec<(u32, Vec<Ta
 /// The months of `table` that are due, the oldest run first and before it the months that never ran: a month that has
 /// ended runs, and runs again 30 days after its last run when it got 1% more pairs or events since, or for a table that
 /// counts them after the removals when the relays removed 1% of its pairs, or for a table of what audits and checks found
-/// when the rows of one of them grew by 1%, and at once when a release moved one of its kinds to another NIP or family, and for a relay map by the rule of its marks
-/// (`marks`). A month that is kept is never due, nor is one of which the table has no row, nor is any
-/// while the table is rebuilt or has no `derived` row, which a rebuild makes.
+/// when the rows of one of them grew by 1%, and at once when a release moved one of its kinds to another NIP or family, and
+/// for a relay map by the rule of its marks (`marks`). A month that is kept is never due, nor is one of which the table has
+/// no row, nor is any while the table is rebuilt or has no `derived` row, which a rebuild makes.
 pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u32>, Error> {
     let due = due_since(job, session, table).await?;
     Ok(due.into_iter().map(|(_, month)| month).collect())
