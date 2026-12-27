@@ -378,7 +378,8 @@ async fn relay_declared_by_the_authors_of_a_day() {
     }
     let twice = "SELECT count() > 0 FROM (SELECT 1 FROM events WHERE kind = 10002 GROUP BY pubkey, ins HAVING count() > 1)";
     assert_eq!(rig.read(twice).await, ["1"]);
-    let since: Vec<i32> = (sent(&rig, "relay_declared", 9).await.iter())
+    let statements = sent(&rig, "relay_declared", 9).await;
+    let since: Vec<i32> = (statements.iter())
         .map(|sent| {
             let after = sent.query.split("ins > _CAST(").nth(1).unwrap();
             after.split(',').next().unwrap().parse().unwrap()
