@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::Kind;
 use bigbrotr_core::sign::{Signer, Template};
@@ -13,6 +13,7 @@ use bigbrotr_jobs::io::folder::{Form, Manifest};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
+use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{Ranked, Ranking};
 use nostr::prelude::FromBech32 as _;
@@ -952,6 +953,43 @@ async fn export_run(
     let of = observatory();
     let (done, said) = Box::pin(run_beside(db, cmd, &of, now_ms, at, then)).await?;
     Ok((manifest(done), said))
+}
+
+/// Writes a fresh `governor` row with the go-ahead `bulk`, and with no disk guard.
+pub(crate) async fn governor(pg: &tokio_postgres::Client, bulk: Bulk) {
+    let row = Governor {
+        at: SystemTime::now(),
+        credit: 0,
+        cap: 1,
+        live: Live::Reading,
+        bulk,
+        guard: Guard::None,
+        p: None,
+        m: None,
+        l: None,
+        delayed: 0,
+        rejected: 0,
+        disk_free: 1,
+        wanted: 0,
+        reason: "test".to_owned(),
+        stages: serde_json::json!({}),
+    };
+    governor::upsert(pg, &row).await.unwrap();
+}
+
+/// `work` beside collect, which gives the go-ahead: a step reads one row, and does not ask the engine for the state of the
+/// server. The row comes again each second, as from collect: one older than 30 s is no go-ahead
+/// (docs/spec/flow.md#governor).
+pub(crate) async fn beside_collect<T>(db: &TempDb, work: impl Future<Output = T>) -> T {
+    let _collect = db.store().collect_lock().await.unwrap();
+    let mut work = Box::pin(work);
+    loop {
+        governor(db.postgres(), Bulk::MayStart).await;
+        tokio::select! {
+            done = &mut work => return done,
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+    }
 }
 
 /// Runs an export at `NOON`: its result and the text that it said.
