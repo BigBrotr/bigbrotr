@@ -12,6 +12,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::service::Service;
 use bigbrotr_core::time::age;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_store::calendar::dates;
 use bigbrotr_store::locator::Incomplete;
 
 use crate::status::roles::FIRST_TICK_MS;
@@ -172,11 +173,7 @@ pub enum ReadError {
     },
     /// `503 index-incomplete`: a miss in a `locator` that can lack rows, or a list read through it then: the record may
     /// hold what the locator misses.
-    IndexIncomplete {
-        locator: &'static str,
-        /// The insert days marked for a rebuild, days since 1970-01-01; empty when the whole table is rebuilt.
-        days: Vec<i32>,
-    },
+    IndexIncomplete(Incomplete),
     /// `503 statistics-unavailable`: `table`, which the question needs, has no complete insert day.
     NoStatistics { table: &'static str },
     /// `404 not-found`, with every locator complete.
@@ -347,20 +344,28 @@ impl ReadError {
                     )
                 }
             }
-            ReadError::IndexIncomplete { locator, days } => {
-                let days: Vec<String> = days.iter().map(|d| date(*d)).collect();
-                let of = if days.is_empty() {
-                    String::new()
+            ReadError::IndexIncomplete(lacks) => {
+                let days = dates(&lacks.days);
+                // a marked day takes seconds, a whole table grows with the record
+                let (of, fix) = if days.is_empty() {
+                    let fix = format!(
+                        "ask again later: {} % is there now, and the whole index of a large record takes hours",
+                        lacks.progress
+                    );
+                    (String::new(), fix)
                 } else {
-                    format!(" for what was stored here on {}", days.join(", "))
+                    let of = format!(" for what was stored here on {}", days.join(", "));
+                    (of, "ask again in a minute: these days are being written again".to_owned())
                 };
-                ProblemDoc::new(
-                    ProblemType::IndexIncomplete,
+                ProblemDoc::index_incomplete(
                     "No whole answer yet: an index is being rebuilt".to_owned(),
                     format!(
-                        "the index {locator} is being rebuilt{of}: an answer now could miss events that the record holds"
+                        "the index {} is being rebuilt{of}: an answer now could miss events that the record holds",
+                        lacks.locator.as_str()
                     ),
-                    vec!["ask again in a few minutes".to_owned()],
+                    vec![fix],
+                    days,
+                    lacks.progress,
                 )
             }
             ReadError::NoStatistics { table } => ProblemDoc::new(
@@ -467,8 +472,7 @@ impl ReadError {
                     vec![writer.log()],
                 )
             }
-            ReadError::Store(e) if e.is_busy() => ProblemDoc::new(
-                ProblemType::Busy,
+            ReadError::Store(e) if e.is_busy() => ProblemDoc::busy(
                 "Too many requests at once".to_owned(),
                 "ClickHouse runs as many queries of this user as it may at once".to_owned(),
                 vec!["ask again in some seconds".to_owned()],
@@ -514,7 +518,7 @@ impl ReadError {
             | ReadError::NotInTheGraph { .. }
             | ReadError::NoRelay { .. }
             | ReadError::RelayWaits { .. } => 4,
-            ReadError::IndexIncomplete { .. }
+            ReadError::IndexIncomplete(_)
             | ReadError::SearchBuilding { .. }
             | ReadError::NoStatistics { .. }
             | ReadError::RankUnavailable { .. }
@@ -533,10 +537,7 @@ impl From<bigbrotr_store::Error> for ReadError {
 
 impl From<Incomplete> for ReadError {
     fn from(e: Incomplete) -> ReadError {
-        ReadError::IndexIncomplete {
-            locator: e.locator.as_str(),
-            days: e.days,
-        }
+        ReadError::IndexIncomplete(e)
     }
 }
 
@@ -644,6 +645,7 @@ pub(crate) fn first_of_month(day: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use bigbrotr_store::pg::rows::marked_day::Locator;
     use serde_json::Value;
 
     use super::*;
@@ -657,6 +659,31 @@ mod tests {
             .unwrap();
         let answer = section.split(command).nth(1).unwrap();
         answer.split("```").next().unwrap()
+    }
+
+    // Property: the wait for an index is that of its size: a minute for marked days, and for a whole table how much of it is
+    // there and no short time. Source of truth: docs/spec/web.md#states, "Lookup table rebuilt"; the days by hand.
+    #[test]
+    fn an_index_says_how_long() {
+        let fix = |days: Vec<i32>, progress| {
+            let locator = Locator::IdIndex;
+            let e = ReadError::from(Incomplete {
+                locator,
+                days,
+                progress,
+            });
+            let problem = e.problem();
+            (problem.detail, problem.fix.concat())
+        };
+        let (detail, wait) = fix(vec![20_795], 0);
+        assert!(detail.contains("stored here on 2026-12-08"), "{detail}");
+        assert!(wait.starts_with("ask again in a minute"), "{wait}");
+        let (detail, wait) = fix(Vec::new(), 42);
+        assert!(!detail.contains("stored here on"), "{detail}");
+        assert!(
+            wait.contains("later: 42 % is there now") && wait.contains("hours"),
+            "{wait}"
+        );
     }
 
     // Property: the problem of a refused filter is the document of the specification, each refused field in `errors`
@@ -761,7 +788,7 @@ mod tests {
         assert_eq!(last_state.get("methods"), None);
         assert_eq!(last_state.get("errors"), None);
 
-        let methods = Instead::Methods("/docs/methods#replication");
+        let methods = Instead::Methods("replication");
         for (available, kept) in [
             (days("2026-12-01", &[]), "2026-12-01 to 2026-12-09"),
             (

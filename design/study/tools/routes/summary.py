@@ -104,8 +104,8 @@ def page():
     return ST.qpage("stats-summary.html", "/stats/summary", "The headline numbers over time", "size", json=JSON,
                     cli=f"bigbrotr stats {CLI}", facts=["the six numbers of the home", f"{d(MONTHS[0])} to {d(MONTHS[-1])}"],
                     answer_=W.provisional("q-108"), meaning_=MEANING, main=[table_block(), form], how=HOW, use_=use,
-                    related_=[("How many events were published?", "/stats/events"), ("How many keys signed an event?", "/stats/authors"),
-                              ("On how many relays was each event seen?", "/stats/replication")],
+                    related_=[("How many events were published?", "/stats/events"), ("How many keys published?", "/stats/authors"),
+                              ("What share is on one relay only?", "/stats/replication")],
                     description=(f"The six headline numbers of the home for each month, {MONTHS[0]} to {MONTHS[-1]}: the first "
                                  f"value logged and the value now. Data to {S.COMPLETE_TO}."))
 

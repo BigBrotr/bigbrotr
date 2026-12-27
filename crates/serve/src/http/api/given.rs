@@ -12,7 +12,7 @@ use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
 use bigbrotr_query::stats::{MAX_REACH_DAYS, Sort as StatsSort, SpotCheckSort};
-use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Requires, Sort};
+use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Requires, Socket, Sort};
 use serde_json::{Value, json};
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
 use utoipa::openapi::schema::{
@@ -86,8 +86,8 @@ sets! {
     OfKinds = [
         query("by", "Per", "What one item counts together. Without it: `kind`.", one_of(words::<By>())),
         kinds(),
-        families("The families of kinds of the registry; only with `by=kind` or `by=all`, and not beside \
-            `kinds`."),
+        families("The families of kinds of the registry, with `by=kind` and not beside `kinds`. The question of the \
+            events takes them with `by=all` too."),
         query("sort", "Sort", "The order: `start`, the oldest period first, or `events`, the most events first, for one \
             period alone. Without it: `start`.", one_of(words::<StatsSort>())),
     ];
@@ -109,10 +109,11 @@ sets! {
     ];
     /// Which relays, for a list and for a count.
     Matching = [
-        query("scope", "Scope", "The part of the registry. Without it: the collected relays, and with `url` every known \
+        query("scope", "Scope", "The part of the registry. Without it: the collected relays, and with `relay` every known \
             one.", one_of(words::<RelayScope>())),
         query("state", "State", "The states in the registry.", list(one_of(words::<RelayState>()))),
         query("health", "Health", "The verdicts of the census.", list(one_of(words::<Health>()))),
+        query("socket", "Socket", "What the live socket of collect to the relay does.", list(one_of(words::<Socket>()))),
         query("network", "Network", "The networks.", list(one_of(words::<Network>()))),
         query("nip", "NIP", "A NIP that the relay has: as the census tested it where it tests the NIP, else as the relay \
             says.", whole(0, 65_535)),

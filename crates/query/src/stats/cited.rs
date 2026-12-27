@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
-    CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Cost, Denominator, EventItem,
-    Missing, MissingWord, Only, Question, Reference, StatsPage,
+    CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Denominator, EventItem, Missing,
+    MissingWord, Only, Question, Reference,
 };
 use bigbrotr_core::{EventId, Kind, Level};
 use bigbrotr_store::pg::rows::marked_day::Locator;
@@ -65,10 +65,10 @@ pub async fn cited(
     costed(q, budget, async {
     let word = ask.reference.word();
     let mut filter = Filter::default();
-    filter.arg("--reference", word);
+    filter.arg("reference", word);
     filter.word(format!("reference {word}"));
     if let Some(only) = ask.only {
-        filter.arg("--only", only.word());
+        filter.arg("only", only.word());
         filter.word(format!("only {}", only.word()));
     }
 
@@ -143,6 +143,7 @@ pub async fn cited(
         None
     };
     let next = last.filter(|_| has_next).map(|place| frame.next([place]));
+    let page = frame.page(next);
     Ok(CitedDoc {
         format: CitedFormat::V1,
         meaning: CitedMeaning::Sentence,
@@ -154,11 +155,7 @@ pub async fn cited(
         missing,
         complete: frame.complete(),
         citation: frame.citation(Denominator::None),
-        page: StatsPage {
-            next,
-            plan: "stats.cited".to_owned(),
-            cost: Cost::default(),
-        },
+        page,
     })
     })
     .await

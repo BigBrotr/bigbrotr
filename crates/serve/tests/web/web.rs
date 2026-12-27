@@ -190,6 +190,10 @@ async fn recorded(written: &Written) -> Vec<(String, Answer)> {
         (format!("/events?search={encoded}"), 422),
         (format!("/events?relay={encoded}"), 400),
         (format!("/events/{encoded}"), 400),
+        (
+            format!("/stats/events?since={encoded}&kinds={encoded}&{encoded}=1"),
+            400,
+        ),
     ] {
         let answer = asked(addr, &target, OPS).await;
         assert_eq!(answer.status, status, "{target:.60}: {}", answer.text());
@@ -251,6 +255,7 @@ async fn pages(written: &Written) -> Vec<(String, Answer)> {
         format!("/{}", "a".repeat(9000)),
         "/docs".to_owned(),
         "/docs/problems".to_owned(),
+        "/docs/methods".to_owned(),
         "/probe/problem/token".to_owned(),
         "/probe/problem/busy".to_owned(),
         "/probe/problem/store".to_owned(),

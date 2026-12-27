@@ -327,7 +327,7 @@ EVENTS_HOW = [
     "The month so far is outlined. It is not complete, so no change is printed against it.",
     OTHER_HERE,
 ]
-EVENTS_RELATED = [("How many keys signed an event?", "/stats/authors"), ("The headline numbers over time", "/stats/summary"),
+EVENTS_RELATED = [("How many keys published?", "/stats/authors"), ("The headline numbers over time", "/stats/summary"),
                   ("Which kinds are in use?", "/kinds")]
 TOTAL_BYTES = sum(k[3] for k in KINDS) + OTHER_BYTES
 DAY_BEFORE = "2026-12-07"
@@ -473,14 +473,14 @@ def repl_kinds():
 
 REPL_RELATED = [("How many relays hold most of the events?", "/stats/relay-cover"),
                 ("Which relays hold the same events?", "/stats/overlap"),
-                ("How fast does an event arrive?", "/stats/delay")]
+                ("How late does an event arrive here?", "/stats/delay")]
 
 
 def replication_page():
     chart = chart_block("hist", "Notes by the number of relays seen holding them", "stats-replication",
                         denom=denom(S.MONTH, 1, COV_KIND[1]),
                         aside=f"kind {d(1)}{SEP}by <code>created_at</code>, {d(S.MONTH)}")
-    return qpage("stats-replication.html", "/stats/replication", "On how many relays was each event seen?", "spread",
+    return qpage("stats-replication.html", "/stats/replication", "What share is on one relay only?", "spread",
                  json=REPL_JSON, cli=f"bigbrotr stats {REPL_CLI}",
                  facts=[f"kind {d(1)}", d(S.MONTH), "count by <code>seen_at_any_time</code>"],
                  answer_=W.provisional("I1") + repl_answer(), meaning_=REPL_MEANING,
@@ -566,7 +566,7 @@ def authors_page():
                                                    ("week", "period=week&since=2026-11-02&until=2026-12-06", False),
                                                    ("month", "period=month&since=2025-12&until=2026-12", True)], "one row per"),
                         note="No <code>as_of</code>: these counts keep only their last state.")
-    return qpage("stats-authors.html", "/stats/authors", "How many keys signed an event?", "keys",
+    return qpage("stats-authors.html", "/stats/authors", "How many keys published?", "keys",
                  json=AUTHORS_JSON, cli=f"bigbrotr stats {AUTHORS_CLI}",
                  facts=["by <code>created_at</code>", "exact counts", "one-time keys apart"],
                  answer_=authors_answer(), meaning_=AUTHORS_MEANING,
@@ -671,7 +671,7 @@ def deletions_page():
     chart = chart_block("requests", f"Deletion requests per month", "stats-deletions-month",
                         aside=f"kind {d(5)}{SEP}by <code>created_at</code> month{SEP}{d('2025-12')} to {d(S.MONTH)}",
                         post=W.cap(f"The vanish requests (kind {d(62)}) are a column of the numbers."))
-    return qpage("stats-deletions.html", "/stats/deletions", "How many deletion requests are there?", "removal",
+    return qpage("stats-deletions.html", "/stats/deletions", "How many deletions do authors ask for?", "removal",
                  json=DEL_JSON, cli=f"bigbrotr stats {DEL_CLI}",
                  facts=[f"NIP-09 kind {d(5)}", f"NIP-62 kind {d(62)}", "by <code>created_at</code>"],
                  answer_=deletions_answer(), meaning_=DEL_MEANING,
@@ -709,7 +709,7 @@ def deletions_as_of_page():
         + W.more(a("/stats/deletions", "The same page without <code>as_of</code>: the targets and the marked events of today")),
         span=12, source=W.src([], json=json, words="<code>missing</code> names <code>targets</code> and <code>marked</code>"))
     return qpage("stats-deletions-as-of.html", f"/stats/deletions?since=2025-12&until=2026-11&as_of={DEL_AS_OF}",
-                 "How many deletion requests are there?", "removal", json=json,
+                 "How many deletions do authors ask for?", "removal", json=json,
                  cli=f"bigbrotr stats {DEL_CLI} --as-of {DEL_AS_OF}",
                  facts=[f"NIP-09 kind {d(5)}", f"NIP-62 kind {d(62)}"], complete_words=f"as of insert day {W.day(DEL_AS_OF)}",
                  note=note, answer_=deletions_answer(DEL_AS_OF), meaning_=DEL_MEANING,
@@ -816,7 +816,7 @@ OVERLAP_HOW = [
     "Left out: the restricted kinds. Overlap keeps only its last state.",
     OTHER_HERE,
 ]
-OVERLAP_RELATED = [("On how many relays was each event seen?", "/stats/replication"),
+OVERLAP_RELATED = [("What share is on one relay only?", "/stats/replication"),
                    ("How many relays hold most of the events?", "/stats/relay-cover"),
                    ("Which events are in one group only?", "/stats/on-no-other-group")]
 MONTH_LINKS = [(S.MONTH, "month=2026-11", True), ("2026-10", "month=2026-10", False), ("2026-09", "month=2026-09", False)]
@@ -1015,7 +1015,7 @@ DELAY_HOW = [
     "its delay says nothing.",
     "The times are measured at this host, on the relays it holds live sockets to: another host sees other delays.",
 ]
-DELAY_RELATED = [("Which relays deliver first?", "/stats/first-arrival"), ("On how many relays was each event seen?", "/stats/replication"),
+DELAY_RELATED = [("Which relays deliver first?", "/stats/first-arrival"), ("What share is on one relay only?", "/stats/replication"),
                  ("How many events were published?", "/stats/events")]
 
 
@@ -1065,7 +1065,7 @@ def delay_page():
                         denom=f"{n(LIVE1)} of the {n(KIND1)} notes of {d(S.MONTH)} had a live arrival at this host",
                         aside=f"kind {d(1)}{SEP}by <code>created_at</code>, {d(S.MONTH)}")
     form = change_block("/stats/delay", delay_form(), periods("/stats/delay", [(w, qs + "&kinds=1", c) for w, qs, c in MONTH_LINKS], "month"))
-    return qpage("stats-delay.html", "/stats/delay", "How fast does an event arrive?", "speed",
+    return qpage("stats-delay.html", "/stats/delay", "How late does an event arrive here?", "speed",
                  json=DELAY_JSON, cli=f"bigbrotr stats {DELAY_CLI}",
                  facts=[f"kind {d(1)}", d(S.MONTH), "live arrivals at this host only"],
                  answer_=delay_answer(), meaning_=DELAY_MEANING, main=[chart, form],
@@ -1105,7 +1105,7 @@ def catalogue():
         ("size", "/stats/summary", "The headline numbers over time", f"{n(6)} numbers, each month since {d('2026-01')}", None, "", "q-108"),
         ("size", "/stats/events?group=family", "Which kinds of event, by NIP and family?",
          f"reactions {W.pct(H.FAMILIES[0][2] / CM['events'])}{SEP}notes {W.pct(H.FAMILIES[1][2] / CM['events'])} ({m})", None, "", "q-109"),
-        ("keys", "/stats/authors", "How many keys signed an event?",
+        ("keys", "/stats/authors", "How many keys published?",
          f"{n(keys[S.MONTH])} in {m}; {n(S.ACTIVE_DAY)} on {day}; one-time keys apart", "stats-spark-keys",
          W.change(keys[S.MONTH] / keys[PREV] - 1), None),
         ("keys", "/stats/authors-per-kind", "How many keys use each kind?",
@@ -1118,7 +1118,7 @@ def catalogue():
          f"of {n(1_204)} relays audited, {n(212)} return nothing older than {q(90, 'd')}", None, "", "q-119"),
         ("relays", "/map", "Where do the relays answer from?",
          f"{n(us[2])} in {d(us[0])}{SEP}{n(de[2])} in {d(de[0])}{SEP}{n(tor)} on Tor", None, "", None),
-        ("spread", "/stats/replication", "On how many relays was each event seen?",
+        ("spread", "/stats/replication", "What share is on one relay only?",
          f"kind {d(1)}, {m}: the median note on {rng('3 to 5')}; {W.pct(REPL[0][3] / KIND1)} on one relay only",
          "stats-spark-one", points(REPL[0][3] / KIND1, 0.314), None),
         ("spread", "/stats/relay-cover", "How many relays hold most of the events?",
@@ -1131,11 +1131,11 @@ def catalogue():
          f"the median author on {n(4)} relays; {W.pct(0.182)} of the authors on one relay", None, "", "q-113"),
         ("spread", "/stats/concentration", "How concentrated are the relays?",
          f"the {n(10)} largest relays hold {W.pct(0.614)} of the sightings of {m}", None, "", "q-115"),
-        ("speed", "/stats/delay", "How fast does an event arrive?",
+        ("speed", "/stats/delay", "How late does an event arrive here?",
          f"kind {d(1)}, {m}: under {q(2, 's')} for half of the notes; {W.pct(0.95, 0)} within {q(64, 's')}", None, "", None),
         ("speed", "/stats/first-arrival", "Which relays deliver first?",
          f"{W.relay(S.RELAY)} first for {W.pct(0.121)} of the new events ({m})", None, "", "q-117"),
-        ("removal", "/stats/deletions", "How many deletion requests are there?",
+        ("removal", "/stats/deletions", "How many deletions do authors ask for?",
          f"{n(DEL5[S.MONTH])} deletion and {n(DEL62[S.MONTH])} vanish requests in {m}", "stats-spark-deletions",
          W.change(DEL5[S.MONTH] / DEL5[PREV] - 1), None),
         ("removal", "/stats/gone", "Why did events go from relays?",
@@ -1259,7 +1259,7 @@ def provenance_page():
                         denom=(f"{n(sum(PROV_LIVE.values()))} first live arrivals of kind {d(1)} in the months with "
                                f"provenance: recorded for {d(9)} of {d(11)} months"),
                         aside=f"kind {d(1)}{SEP}by <code>created_at</code> month{SEP}{d('2026-01')} to {d(S.MONTH)}")
-    return qpage("stats-delay-provenance.html", "/stats/delay", "How fast does an event arrive?", "speed", json=json,
+    return qpage("stats-delay-provenance.html", "/stats/delay", "How late does an event arrive here?", "speed", json=json,
                  cli=f"bigbrotr stats {cli}", facts=[f"kind {d(1)}", f"{d('2026-01')} to {d(S.MONTH)}", "live arrivals at this host only"],
                  note=note, answer_=delay_answer(), meaning_=DELAY_MEANING,
                  main=[chart, change_block("/stats/delay", delay_form("", "2026-01", "2026-11"))], how=DELAY_HOW,
@@ -1291,7 +1291,7 @@ def list_page():
                         denom=(f"{n(11)} of the {n(LIST_N)} collected relays {a('/coverage', 'covered')} {d(S.MONTH)} for "
                                f"<span class=\"nowrap\">kind {d(1)}</span>. A relay outside the list: not collected"),
                         aside=f"kind {d(1)}{SEP}by <code>created_at</code>, {d(S.MONTH)}")
-    return qpage("stats-replication-list.html", "/stats/replication", "On how many relays was each event seen?", "spread",
+    return qpage("stats-replication-list.html", "/stats/replication", "What share is on one relay only?", "spread",
                  json=REPL_JSON, cli=f"bigbrotr stats {REPL_CLI}",
                  facts=[f"kind {d(1)}", d(S.MONTH), "count by <code>seen_at_any_time</code>"],
                  note=note, answer_=W.provisional("I1") + tiles, meaning_=REPL_MEANING,
@@ -1315,7 +1315,7 @@ def rebuilding_page():
     chart = chart_block("hist", "Notes by the number of relays seen holding them", "stats-replication-rebuilding",
                         denom=denom(S.MONTH, 1, COV_KIND[1]) + f". Relays are counted with map {d(14)}",
                         aside=f"kind {d(1)}{SEP}by <code>created_at</code>, {d(S.MONTH)}", when=W.at(GOOD_AT))
-    page = qpage("stats-replication-rebuilding.html", "/stats/replication", "On how many relays was each event seen?", "spread",
+    page = qpage("stats-replication-rebuilding.html", "/stats/replication", "What share is on one relay only?", "spread",
                  json=REPL_JSON, cli=f"bigbrotr stats {REPL_CLI}",      # the header keeps as_of_ms; no alert fires
                  facts=[f"kind {d(1)}", d(S.MONTH), "count by <code>seen_at_any_time</code>", "rebuilding"],
                  note=note, answer_=W.provisional("I1") + repl_answer(), meaning_=REPL_MEANING,

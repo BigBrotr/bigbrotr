@@ -4,10 +4,12 @@
 //! are said here.
 
 mod events;
+mod over_time;
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Citation, Complete, MissingWord, ProblemField, QUESTIONS, Rebuilding, StatsQuestion, Theme,
+    Citation, Complete, METHODS, MissingWord, ProblemField, QUESTIONS, Rebuilding, StatsQuestion,
+    Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
@@ -24,6 +26,7 @@ use super::page::{Cited, Page, Place};
 use super::state;
 
 pub(super) use events::{PATH as EVENTS, events};
+use over_time::{Earlier, OverTime};
 
 /// The page of the catalogue of the questions.
 const INDEX: &str = "/stats";
@@ -50,13 +53,13 @@ struct Question<'a> {
     choices: Choices,
     /// The parameters of the question, for the values that no choice has.
     fields: Vec<Field>,
-    chart: Option<Chart>,
+    chart: Option<OverTime>,
     /// The cursor of the periods after those of the chart.
     next: Option<&'a str>,
     /// One line under the chart: of how many relays the numbers are.
     under: Option<Html>,
-    /// What the answer is made of, with its head.
-    parts: Option<(String, Chart)>,
+    /// What the answer is made of, with its head; the notice in its place when its read failed.
+    parts: Option<(String, Result<Chart, Html>)>,
     /// How the question counts, a sentence each.
     how: Vec<Html>,
 }
@@ -73,11 +76,25 @@ struct Counted<'a> {
 }
 
 impl Counted<'_> {
+    /// The last day in the numbers, days since 1970-01-01.
+    fn last_day(&self) -> i64 {
+        Date::parse_day(&self.citation.cut.as_of).map_or(0, Date::days)
+    }
+
     /// The end of the last day in the numbers.
     fn as_of_ms(&self) -> i64 {
-        let day = Date::parse_day(&self.citation.cut.as_of);
-        day.map_or(0, |day| (day.days() + 1) * DAY_MS)
+        (self.last_day() + 1) * DAY_MS
     }
+}
+
+/// The block of a question on the page of the methods: its parameters and its views.
+#[derive(Template)]
+#[template(
+    source = r#"The parameters and the views: <a href="{{ href }}">how every question is counted</a>."#,
+    ext = "html"
+)]
+struct Method {
+    href: String,
 }
 
 /// A page to go on to.
@@ -105,6 +122,8 @@ struct QuestionPage<'a> {
     /// The request has a value that no choice has.
     is_open: bool,
     chart: Html,
+    /// What the chart has no room for, and the page that shows it.
+    earlier: Option<(Earlier, String)>,
     next: Option<String>,
     under: Option<Html>,
     parts: Option<(String, Html)>,
@@ -128,14 +147,23 @@ fn page(visit: &Visit, base: Page, question: Question<'_>, counted: Option<&Coun
         let day = &counted.complete.complete_to;
         let cut = &counted.citation.cut;
         if asked_at.is_some() {
+            let is_newest = cut.as_of == *day;
             facts.push(fmt::said(&format!(
-                "as counted on {}, not the newest numbers",
-                said(&cut.as_of)
+                "as counted on {}{}",
+                said(&cut.as_of),
+                if is_newest {
+                    ""
+                } else {
+                    ", not the newest numbers"
+                }
             )));
         }
         notices.extend(counted.complete.rebuilding.as_ref().map(rebuilt));
         notices.extend(behind(day, now_ms));
-        let line = format!("The numbers are counted once a day, and complete to {day}.");
+        let line = format!(
+            "The numbers are counted once a day, and complete to {}.",
+            cut.as_of
+        );
         how.insert(0, fmt::said(&line));
         let with = [("since", counted.since), ("as_of", &*cut.as_of)];
         let built = of.and_then(|of| of.built.as_ref());
@@ -145,12 +173,24 @@ fn page(visit: &Visit, base: Page, question: Question<'_>, counted: Option<&Coun
             link: is_kept.then(|| question.address.to(question.path, &["tables"], &with)),
         });
     }
+    if let Some(built) = of.and_then(|of| of.built.as_ref())
+        && context.to(METHODS, "").is_some()
+    {
+        how.push(Html::of(&Method {
+            href: built.question.methods(),
+        }));
+    }
     notices.extend(question.notices);
     if !question.errors.is_empty() {
         notices.push(wrong(question.errors));
     }
+    let goes_on = question.next.is_some();
+    let cut = counted.map_or(i64::MAX, Counted::last_day);
+    let chart = question.chart.map(|chart| chart.draw(cut, goes_on));
+    let (chart, earlier) = chart.map_or((None, None), |(chart, earlier)| (Some(chart), earlier));
     let parts = question.parts;
-    let charts = question.chart.iter().chain(parts.iter().map(|(_, c)| c));
+    let of_parts = parts.iter().filter_map(|(_, chart)| chart.as_ref().ok());
+    let charts = chart.iter().chain(of_parts);
     let page = Page {
         title: asks.to_owned(),
         place: Some(Place::Statistics),
@@ -200,12 +240,16 @@ fn page(visit: &Visit, base: Page, question: Question<'_>, counted: Option<&Coun
         },
         fields: question.fields.iter().map(Html::of).collect(),
         is_open: !is_chosen || asked_at.is_some() || !question.errors.is_empty(),
-        chart: question.chart.map(|chart| chart.figure).unwrap_or_default(),
+        chart: chart.map(|chart| chart.figure).unwrap_or_default(),
+        earlier: earlier.map(|earlier| {
+            let href = earlier.to(question.address, question.path);
+            (earlier, href)
+        }),
         next: question
             .next
             .map(|next| question.address.to(question.path, &[], &[("cursor", next)])),
         under: question.under,
-        parts: parts.map(|(head, chart)| (head, chart.figure)),
+        parts: parts.map(|(head, chart)| (head, chart.map_or_else(|notice| notice, |c| c.figure))),
         related: related(question.name)
             .iter()
             .filter_map(|next| next.of(context))

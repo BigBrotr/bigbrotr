@@ -71,7 +71,7 @@ impl Groups {
         if !self.families.is_empty() {
             let words: Vec<&str> = self.families.iter().map(|f| f.as_str()).collect();
             filter.word(format!("family {}", words.join(", ")));
-            filter.arg("--family", &words.join(","));
+            filter.arg("family", &words.join(","));
         }
         let by = match self.by {
             By::Kind => None,
@@ -81,11 +81,11 @@ impl Groups {
         };
         if let Some(by) = by {
             filter.word(format!("by {by}"));
-            filter.arg("--by", by);
+            filter.arg("by", by);
         }
         if sort == Sort::Events {
             filter.word("sort events".to_owned());
-            filter.arg("--sort", "events");
+            filter.arg("sort", "events");
         }
     }
 

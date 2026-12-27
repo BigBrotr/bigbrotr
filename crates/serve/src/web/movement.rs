@@ -192,7 +192,7 @@ fn memory(doc: &StatusHoursDoc) -> Moved {
 
 #[cfg(test)]
 mod tests {
-    use bigbrotr_core::doc::StatusHoursFormat;
+    use bigbrotr_core::doc::{Links, StatusHoursFormat};
 
     use super::*;
 
@@ -206,6 +206,7 @@ mod tests {
             from_ms: 1_796_688_000_000,
             step_ms,
             items,
+            links: Links::default(),
         }
     }
 

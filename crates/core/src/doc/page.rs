@@ -3,6 +3,11 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::{Links, StatsLinks};
+
+/// The items of a page of a request that names no `limit` (docs/spec/api.md#pagination).
+pub const DEFAULT_LIMIT: u16 = 100;
+
 /// What an answer cost, beside the path of its read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Cost {
@@ -41,6 +46,7 @@ pub struct Page {
     pub cost: Cost,
     /// Every row that collect put into an epoch before this time, by live or by history, is in the answer.
     pub as_of_ms: i64,
+    pub links: Links,
 }
 
 /// The keys that a page of a statistics document ends with (docs/spec/api.md#res-stats). It has no `as_of_ms`: its
@@ -52,4 +58,5 @@ pub struct StatsPage {
     /// The read path the plan chose.
     pub plan: String,
     pub cost: Cost,
+    pub links: StatsLinks,
 }
