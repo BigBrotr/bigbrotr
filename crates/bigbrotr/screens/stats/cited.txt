@@ -6,5 +6,7 @@ AUTHORS  REPLIES  QUOTES  REACTIONS  REPOSTS  ZAPS  KIND  EVENT
   31 ranked · not in this record
 
 counted    what arrived here on 2026-12-09 alone
+ranked     the authors that run 411 of the ranking, of insert day 2026-12-08,
+           puts closer to its seeds than a key picked at random
 stored     those of this record alone: --only stored
 complete   to 2026-12-09
