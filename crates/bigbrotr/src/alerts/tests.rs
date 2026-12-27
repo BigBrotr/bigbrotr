@@ -918,8 +918,8 @@ async fn inputs_from_status_rows() {
 // relay row with a share that is not a number hides no other relay: the highest share names its relay by id, with no
 // byte of any URL. A job's governor tick renews the row and keeps the part of a collect that stopped: `RoleDown` reads
 // the age of the part, never of the row, and holds exactly when `status` calls collect stale; the shares are then not
-// read. A governor row with no part of collect is a collect that the file runs and that never started: `RoleDown`.
-// Source of truth: docs/spec/flow.md#alerts (`RoleDown`),
+// read. A governor row with no part of collect is a collect that the file runs and that never started: `RoleDown`, but not
+// in the first 2 min of the installation. Source of truth: docs/spec/flow.md#alerts (`RoleDown`),
 // docs/spec/flow.md#seen-on-no-other, docs/spec/flow.md#status ("at_ms older than 3 ticks (30 s) is stale"; a governor
 // that no collect feeds keeps the part), docs/spec/security.md#outbound (`notify_has_no_relay_bytes`).
 #[tokio::test]
@@ -942,16 +942,20 @@ async fn inputs_hostile_and_race() {
         .await
         .unwrap();
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let i = inputs(
-        &read(&mut c, at(NOW)).await.unwrap(),
-        &[],
-        &d,
-        &Beside::default(),
-        NOW,
-    )
-    .unwrap();
-    assert_eq!(roles_down(&i.roles).unwrap(), "collect has no status row");
-    assert_eq!(holding(&i), ["RoleDown"]);
+    let mut rows = read(&mut c, at(NOW)).await.unwrap();
+    // The tables of a new installation are there before the session of its collect, which has 2 min from then.
+    for (made_ms, down) in [
+        (None, true),
+        (Some(NOW - 120_001), true),
+        (Some(NOW - 120_000), false),
+    ] {
+        rows.ledger.made = made_ms.map(at);
+        let i = inputs(&rows, &[], &d, &Beside::default(), NOW).unwrap();
+        let value = down.then(|| "collect has no status row".to_owned());
+        assert_eq!(roles_down(&i.roles), value, "{made_ms:?}");
+        let rules: &[&str] = if down { &["RoleDown"] } else { &[] };
+        assert_eq!(holding(&i), rules, "{made_ms:?}");
+    }
     stopped(&db, Role::Census).await;
     stopped(&db, Role::Maintain).await;
     stopped(&db, Role::Serve).await;
@@ -994,9 +998,9 @@ async fn inputs_hostile_and_race() {
 // alerts::monitor_only_no_collect. Property: on a database with the rows of census and of maintain and no part of
 // collect, a file in which every kind is `skip` fires nothing and its verdict is `ok`, before the first `governor` row,
 // on the row that maintain writes, and on a row with the part of a collect that an earlier file ran and that stopped an
-// hour ago; its document lists no collect. On the same rows the default file fires `RoleDown` for collect. A census
-// that is 31 s old fires in both. Source of truth: docs/spec/flow.md#alerts (`RoleDown`), docs/spec/config.md#questions
-// (when every kind is `skip`, collect does not run).
+// hour ago; its document lists no collect. On the same rows the default file fires `RoleDown` for collect, but for one
+// that never came not in the first 2 min of the installation. A census that is 31 s old fires in both. Source of truth:
+// docs/spec/flow.md#alerts (`RoleDown`), docs/spec/config.md#questions (when every kind is `skip`, collect does not run).
 #[tokio::test]
 async fn monitor_only_no_collect() {
     let db = TempDb::new().await;
@@ -1037,7 +1041,17 @@ async fn monitor_only_no_collect() {
         if let Some(row) = &governor_row {
             row::upsert(db.postgres(), row).await.unwrap();
         }
-        let rows = read(&mut c, at(NOW)).await.unwrap();
+        let mut rows = read(&mut c, at(NOW)).await.unwrap();
+        for (made_ms, comes) in [
+            (NOW - 120_001, false),
+            (NOW - 120_000, with_collect == never),
+        ] {
+            rows.ledger.made = Some(at(made_ms));
+            assert_eq!(judged(&rows, &monitor_only()), (VerdictState::Ok, None));
+            let down = (!comes).then(|| with_collect.to_owned());
+            assert_eq!(judged(&rows, &derived()).1, down, "{made_ms}");
+        }
+        rows.ledger.made = None;
         assert_eq!(judged(&rows, &monitor_only()), (VerdictState::Ok, None));
         assert_eq!(
             judged(&rows, &derived()),
