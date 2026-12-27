@@ -15,7 +15,7 @@ mod stats_summary;
 #[path = "stats/zaps.rs"]
 mod stats_zaps;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bigbrotr_core::doc::{By, Compare, CountBy, Headline, Only, Period, Reference};
@@ -3724,9 +3724,9 @@ async fn a_kind_with_no_numbers_is_named() {
     assert_eq!(doc["skipped_kinds"], json!([5]));
 }
 
-// Property: the requests of a month stand on the relays that gave it: the coverage of the document is that of the events of
-// the same months, with and without `compare`, and the line that cites it has it. Source of truth: the same statement of
-// `events`, whose coverage the tests of the months hold.
+// Property: the requests of a month stand on the relays that gave it: the document has the coverage of each month with a
+// request, which is that of the events of the month, and the line that cites it has it. Source of truth: the coverage of
+// `events`, which the tests of the months hold.
 #[tokio::test]
 async fn deletions_have_the_coverage_of_their_months() {
     let db = world().await;
@@ -3735,7 +3735,14 @@ async fn deletions_have_the_coverage_of_their_months() {
     let events = whole(&db, &q, &format!("events --period month {months}")).await;
     assert_eq!(events["coverage"].as_array().unwrap().len(), 2);
     let requests = whole(&db, &q, &format!("deletions {months}")).await;
-    assert_eq!(requests["coverage"], events["coverage"]);
+    let items = requests["items"].as_array().unwrap().iter();
+    let with_one: BTreeSet<&str> = items.map(|i| i["month"].as_str().unwrap()).collect();
+    assert!(!with_one.is_empty());
+    let of_events = events["coverage"].as_array().unwrap().iter();
+    let wanted: Vec<&Value> = of_events
+        .filter(|of| with_one.contains(of["month"].as_str().unwrap()))
+        .collect();
+    assert_eq!(requests["coverage"], json!(wanted));
     let one = whole(&db, &q, "deletions --month 2026-11").await;
     let of = &one["coverage"][0];
     let line = format!(
