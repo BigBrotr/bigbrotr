@@ -433,3 +433,23 @@ async fn one_percent_of_a_month() {
         assert_eq!(rig.read(canon).await, [version]);
     }
 }
+
+// Property: a list that comes after an event of its author, as each one that history brings, takes nothing from the
+// relay that an alias leaves: the copy of the other author stays. Source of truth: `rebuild::run`, and the two events
+// written here.
+#[tokio::test]
+async fn a_list_that_came_later() {
+    let rig = five(true).await;
+    let [x, y] = [hex32(0xa1, 1), hex32(0xa2, 2)];
+    let list = |author: &str, of: u32, n: u64, ins: i32| {
+        Ev::new(10_002, author, T - 10 * DAY, &hex32(0xc0, n), ins).tag(&["r", &url(of)])
+    };
+    rig.write(&[on(5, &x, T, 1), on(1, &y, T, 2), list(&y, 1, 1, D)])
+        .await;
+    rig.run(D).await;
+    rig.write(&[list(&x, 5, 2, D + 1)]).await;
+    rig.run(D + 1).await;
+    rig.map(&[(5, 5)], 2).await;
+    moved(&rig, D + 1).await;
+    assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D + 1).await);
+}
