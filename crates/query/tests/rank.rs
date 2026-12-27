@@ -403,8 +403,11 @@ async fn states() {
     // nothing yet.
     small(3).write(&db).await;
     run(&db, "ALTER TABLE rank DROP PARTITION 3").await;
-    let last = json!({"run": 3, "as_of": "2026-12-09", "passes": 80, "converged": true});
-    let row = |state: &str, in_force: Value| json!({"state": state, "in_force": in_force, "last": last, "over": null, "due_ms": null});
+    let run_3 =
+        |passes: u16| json!({"run": 3, "as_of": "2026-12-09", "passes": passes, "converged": true});
+    // the fixture has 41 passes
+    let (last, said) = (run_3(41), run_3(80));
+    let row = |state: &str, in_force: Value| json!({"state": state, "in_force": in_force, "last": said, "over": null, "due_ms": null});
     for row in [
         row("ready", json!(3)),
         row("computed_anew", Value::Null),
