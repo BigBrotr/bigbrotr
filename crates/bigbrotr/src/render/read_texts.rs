@@ -1056,7 +1056,7 @@ fn zap_words() {
     let words: Vec<&str> = shown.split_whitespace().collect();
     let words = words.join(" ");
     let unknown = "unknown receipts stored without their tags: whom they name and what they state is not known \
-                   (2026-09 812, 2026-10 4,118) complete";
+                   2026-09: 812 2026-10: 4,118 complete";
     assert!(words.contains(unknown), "{shown}");
     assert!(words.contains(" 2026-09 — — — — — 2026-10 "), "{shown}");
     let piped = page(&doc, &PIPE);
@@ -1082,6 +1082,40 @@ fn zap_words() {
             assert!(!text.to_lowercase().contains(word), "{word}: {text}");
         }
     }
+
+    // a page of `--all` that ends inside a month: the sentence and the month stand once under the whole list
+    let part = |range: std::ops::Range<usize>, next: Option<&str>| -> ZapsDoc {
+        let mut doc = serde_json::to_value(zaps_by_month()).unwrap();
+        let key = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+        let mut rows = doc["items"].as_array().unwrap().clone();
+        for (at, of) in [(1, "p"), (2, "P")] {
+            (rows[at]["target_type"], rows[at]["target"]) = (json!(of), json!(key));
+        }
+        (rows[2]["month"], rows[2]["unknown"]) = (json!("2026-10"), json!(4_118));
+        rows[0]["target"] = json!(key);
+        doc["items"] = rows[range].into();
+        doc["links"]["self"] = "/v1/stats/zaps?target=npub1a&as_of=2026-12-09".into();
+        doc["next"] = json!(next);
+        serde_json::from_value(doc).unwrap()
+    };
+    let mut listing = Listing::default();
+    (listing.all, listing.more) = (true, true);
+    let pages = [part(0..2, Some("a")), part(2..3, None)];
+    let first = stats::answer(&pages[0], &TTY, &mut listing);
+    listing.more = false;
+    let whole = first + &stats::answer(&pages[1], &TTY, &mut listing);
+    for once in [
+        "receipts stored without their tags",
+        "2026-09: 812",
+        "2026-10: 4,118",
+    ] {
+        assert_eq!(whole.matches(once).count(), 1, "{once}: {whole}");
+    }
+    // the key has one name, also in the month with no number
+    assert_eq!(whole.matches("npub180c…h6w6").count(), 3, "{whole}");
+    let alone = page(&part(0..1, None), &TTY);
+    assert!(alone.contains("npub180c…h6w6"), "{alone}");
+
     let quiet: ZapsDoc = changed("stats.zaps", |doc| {
         doc["items"] = json!([]);
         doc["top10_signer_share"] = Value::Null;

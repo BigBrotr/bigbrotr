@@ -408,7 +408,7 @@ async fn zaps_refusals() {
 }
 
 // Property: a month with receipts that are stored without their tags is in every answer, with their number: whole, by
-// type, and of one target, on pages of any size. Where none of its other receipts is what was asked, it is one item with
+// type, and of one target, on pages of any size, also one that ends inside a month. Where none of its other receipts is what was asked, it is one item with
 // the type and the target that were asked, and each number is null and `not_measured`, never a 0; beside a number it is in
 // the items of that number. A month with none of them that has no such target has no item. Source of truth: the receipts
 // written here, and docs/spec/api.md#res-stats.
@@ -423,8 +423,11 @@ async fn zaps_name_the_unknown_month() {
         bare(202_608),
         bare(202_608),
         paid(202_609, D, 1, 0xb1, 2_000),
+        paid(202_609, D, 1, 0xb3, 500),
+        paid(202_609, D, 1, 0xb4, 400),
         bare(202_610),
         paid(202_610, D, 1, 0xb2, 3_000),
+        paid(202_610, D, 1, 0xb3, 700),
         bare(202_610),
         bare(202_610),
         paid(202_611, D, 1, 0xb1, 4_000),
@@ -432,7 +435,7 @@ async fn zaps_name_the_unknown_month() {
     ])
     .await;
     let q = query(&db).await;
-    let [one, two] = [hex(0xb1), hex(0xb2)];
+    let [one, two, three, four] = [0xb1, 0xb2, 0xb3, 0xb4].map(hex);
     let not = Value::Null;
     let of_two = format!("zaps --target {two}");
     let of_type = format!("zaps --target-type p --target {one}");
@@ -442,8 +445,8 @@ async fn zaps_name_the_unknown_month() {
             json!([
                 ["2026-07", not, not, 1, 1_000, 0],
                 ["2026-08", not, not, not, not, 2],
-                ["2026-09", not, not, 1, 2_000, 0],
-                ["2026-10", not, not, 1, 3_000, 3],
+                ["2026-09", not, not, 3, 2_900, 0],
+                ["2026-10", not, not, 2, 3_700, 3],
                 ["2026-11", not, not, 1, 4_000, 0],
                 ["2026-12", not, not, not, not, 1]
             ]),
@@ -454,7 +457,10 @@ async fn zaps_name_the_unknown_month() {
                 ["2026-07", "p", two, 1, 1_000, 0],
                 ["2026-08", "p", not, not, not, 2],
                 ["2026-09", "p", one, 1, 2_000, 0],
+                ["2026-09", "p", three, 1, 500, 0],
+                ["2026-09", "p", four, 1, 400, 0],
                 ["2026-10", "p", two, 1, 3_000, 3],
+                ["2026-10", "p", three, 1, 700, 3],
                 ["2026-11", "p", one, 1, 4_000, 0],
                 ["2026-12", "p", not, not, not, 1]
             ]),
@@ -523,7 +529,7 @@ async fn zaps_name_the_unknown_month() {
                 assert!(is_told.is_empty(), "{item}");
             }
         }
-        for limit in 1..=6 {
+        for limit in 1..=10 {
             let mut walked = Vec::new();
             let mut next: Option<String> = None;
             loop {

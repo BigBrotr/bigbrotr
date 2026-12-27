@@ -9,5 +9,7 @@ MONTH    RECEIPTS  SATS            MEDIAN  INVALID  REPEATED
 2026-11    49,926  14,778,495.021     100    3,402     1,204
 
 unknown    receipts stored without their tags: whom they name and what they
-           state is not known (2026-09 812, 2026-10 4,118)
+           state is not known
+           2026-09: 812
+           2026-10: 4,118
 complete   to 2026-12-09

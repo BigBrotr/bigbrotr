@@ -3447,7 +3447,7 @@ SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
 FROM bigbrotr.zap_month AS t FINAL
 WHERE t.ins <= done
 GROUP BY t.month, t.target_type, t.target
-COMMENT 'Receipt amounts (unverified): what kind 9735 zap receipts state, per month and receiver, zapped event or stated sender. A receipt is a claim of its publisher.';
+COMMENT 'Receipt amounts (unverified): what kind 9735 zap receipts state, per month and receiver, zapped event or stated sender. A receipt is a claim of its publisher. One that is stored without its tags names nobody, so a month of such ones alone has no row here: their number is in bb.zap_signer_month.';
 
 CREATE OR REPLACE VIEW bb.zap_signer_month (
   month                 Date           COMMENT 'Month of created_at of the receipts, UTC, as its first day.',

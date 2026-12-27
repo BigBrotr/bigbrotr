@@ -36,19 +36,21 @@ impl Answer for ZapsDoc {
                 months.push((&item.month, item.unknown));
             }
         }
-        let of = months
-            .into_iter()
-            .map(|(month, n)| format!("{} {}", inert_line(month), count(style, n)));
-        let of: Vec<String> = of.collect();
-        let why =
-            "receipts stored without their tags: whom they name and what they state is not known";
-        let unknown = (!of.is_empty()).then(|| format!("{why} ({})", of.join(", ")));
-        let unit = (!style.tty).then(|| "in millisatoshi, 1,000 to a sat".to_owned());
-        let facts = [("unknown", unknown), ("amounts", unit)];
+        // each fact alone, so that the pages of `--all` say each once
+        let mut facts = Vec::new();
+        if !months.is_empty() {
+            let why = "receipts stored without their tags: whom they name and what they state is not known";
+            facts.push(("unknown".into(), vec![why.to_owned()]));
+        }
+        facts.extend(months.into_iter().map(|(month, n)| {
+            let of_month = format!("{}: {}", inert_line(month), count(style, n));
+            ("unknown".into(), vec![of_month])
+        }));
+        if !style.tty {
+            let unit = "in millisatoshi, 1,000 to a sat".to_owned();
+            facts.push(("amounts".into(), vec![unit]));
+        }
         facts
-            .into_iter()
-            .filter_map(|(label, said)| Some((label.into(), vec![said?])))
-            .collect()
     }
 }
 
@@ -63,12 +65,15 @@ fn sats(style: &Style, msat: u64) -> String {
     }
 }
 
-/// The type and the name of a target; an item with no number has them as they were asked.
-fn target(style: &Style, item: &Zaps) -> [String; 2] {
+/// The type and the name of a target; an item with no number has them as they were asked. `is_key`: a target with no type
+/// is a key.
+fn target(style: &Style, item: &Zaps, is_key: bool) -> [String; 2] {
     let name = |target: &String| {
-        let name = match item.target_type {
-            Some(ZapTarget::Receiver | ZapTarget::Sender) if style.tty => npub(target),
-            _ => inert_line(target),
+        let is_key = item.target_type.map_or(is_key, |of| of != ZapTarget::Event);
+        let name = if style.tty && is_key {
+            npub(target)
+        } else {
+            inert_line(target)
         };
         if style.tty && style.width < WHOLE {
             short(&name)
@@ -98,13 +103,17 @@ impl Paged for ZapsDoc {
         // a pipe has every column, whatever was asked
         let has_targets =
             !style.tty || items().any(|i| i.target_type.is_some() || i.target.is_some());
+        // one name for one key: in a month with no number nothing but the question, or another row, says that it is one
+        let asked = self.page.links.self_.as_deref().unwrap_or_default();
+        let is_key = asked.contains("target=npub1")
+            || items().any(|i| i.target_type.is_some_and(|of| of != ZapTarget::Event));
         let row = |i: &Zaps| {
             let n = |n: Option<u64>| or_dash(n, |n| count(style, n));
             let sats = |msat: Option<u64>| or_dash(msat, |msat| sats(style, msat));
             let [own, by_receiver] = [i.own, i.receiver_signed];
             let mut row = vec![inert_line(&i.month)];
             if has_targets {
-                row.extend(target(style, i));
+                row.extend(target(style, i, is_key));
             }
             row.extend([
                 n(i.receipts),
