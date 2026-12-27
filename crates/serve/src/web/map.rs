@@ -400,7 +400,10 @@ mod tests {
     // comes from the read that failed. Source of truth: docs/spec/web.md#speed, "A block whose read fails".
     #[test]
     fn the_countries_fail_alone() {
-        let e = ReadError::SearchBuilding { progress: 3 };
+        let e = ReadError::SearchBuilding {
+            progress: 3,
+            from: None,
+        };
         let text = text(Err(&e), true);
         for words in [
             "By country: not read this time",

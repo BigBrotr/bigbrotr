@@ -539,6 +539,9 @@ pub struct TextIndex {
     pub state: SearchSurface,
     /// The share built, 0 to 100.
     pub progress: u8,
+    /// While the index is built, the newest months first: a search can read the events with a `created_at` from this time
+    /// on, Unix seconds. Null before the first month is built, and with the whole index.
+    pub from: Option<u64>,
     /// The kinds that the index holds, or will hold after its build, as closed runs: `[[0,1],[30023,30023]]`.
     pub kinds: KindRuns,
     pub stop: Option<TextIndexStop>,

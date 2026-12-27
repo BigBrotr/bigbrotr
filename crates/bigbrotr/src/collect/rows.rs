@@ -1105,6 +1105,7 @@ pub(super) mod tests {
             last_error: None,
             live_rate: 0.0,
             live_event_at_ms: None,
+            live_since_ms: None,
             live_filter: None,
             bucket: 0.0,
             credit_bytes: 0,

@@ -845,6 +845,7 @@ pub(super) async fn runner_alone(
     let runner = Runner::new(
         Parts {
             store: Arc::new(db.store_as("collect").await),
+            bottom: None,
             hub,
             toward,
             stage: mpsc::channel(512).0,
@@ -873,6 +874,8 @@ pub(super) async fn runner_alone(
             seeds: Arc::default(),
             sockets: super::SOCKETS,
             since,
+            keep: Keep::default(),
+            logged: no_file(),
             provenance: true,
             kinds: None,
             every: Duration::from_millis(200),

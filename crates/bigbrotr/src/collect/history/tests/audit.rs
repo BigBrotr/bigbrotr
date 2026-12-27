@@ -20,7 +20,7 @@ const DAY: u64 = DAY_S / STEP_S + 1;
 
 /// The rows of the actors have the times of the plan, so an audit is due a day after the last one of the plan; and no
 /// live socket, so that an event published on a relay comes only when a session asks it.
-fn on_the_plan() -> Wiring {
+pub(super) fn on_the_plan() -> Wiring {
     Wiring {
         plan_net: true,
         runner_starts: true,
@@ -78,15 +78,15 @@ async fn horizons(db: &TempDb, relay: RelayId) -> Vec<(u64, u64, u64, u64)> {
 
 /// A closed audit of a relay.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Audit {
+pub(super) struct Audit {
     id: u64,
     status: String,
     compared: u64,
-    covered: (u64, u64),
+    pub(super) covered: (u64, u64),
 }
 
 /// The closed audits of `relay`, oldest first.
-async fn audits(db: &TempDb, relay: RelayId) -> Vec<Audit> {
+pub(super) async fn audits(db: &TempDb, relay: RelayId) -> Vec<Audit> {
     let rows: Vec<(u64, String, u64, u64, u64)> = db
         .clickhouse()
         .query(
