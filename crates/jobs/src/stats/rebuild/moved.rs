@@ -243,18 +243,20 @@ impl Group<'_> {
                 _ => done.left.push(name),
             }
         }
-        if steps.is_empty() {
-            return Ok(());
+        let mut nexts = self.events(&steps, touches).await?;
+        if nexts.is_none() && touches.authors > 0 {
+            // The authors whose lists name a changed address can have most of the events, when few are on it.
+            let (of_lists, others): (Vec<_>, Vec<_>) =
+                (steps.into_iter()).partition(|(step, _)| OF_LISTS.contains(&step.table));
+            done.left
+                .extend(of_lists.iter().map(|(step, _)| step.table));
+            steps = others;
+            if !of_lists.is_empty() {
+                nexts = self.events(&steps, touches).await?;
+            }
         }
-        let of_steps: Vec<&'static Step> = steps.iter().map(|(step, _)| *step).collect();
-        let nexts = match self.events(&of_steps, touches).await {
-            Ok(nexts) => nexts,
-            // The rebuild has the same events in smaller parts, one month at a time.
-            Err(error) if is_over_memory(&error) => None,
-            Err(error) => return Err(error),
-        };
         let Some(nexts) = nexts else {
-            done.left.extend(of_steps.iter().map(|step| step.table));
+            done.left.extend(steps.iter().map(|(step, _)| step.table));
             return Ok(());
         };
         // A removal that began meanwhile (docs/spec/statistics.md#moved): one of the two counts can have its months as
@@ -335,16 +337,30 @@ impl Group<'_> {
 
     /// The new `<table>_next` of each of `steps`: its rows, less those that the events of the changed addresses gave it by
     /// the map before, and those that they give it by the loaded one. `None`: these events are a large part of the
-    /// archive.
+    /// archive, or a statement does not fit the memory; the rebuild has them in smaller parts, one month at a time.
     async fn events(
         &self,
-        steps: &[&'static Step],
+        steps: &[(&'static Step, i32)],
+        touches: Touches,
+    ) -> Result<Option<Vec<Next>>, Error> {
+        if steps.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        match self.counted(steps, touches).await {
+            Err(error) if is_over_memory(&error) => Ok(None),
+            nexts => nexts,
+        }
+    }
+
+    async fn counted(
+        &self,
+        steps: &[(&'static Step, i32)],
         touches: Touches,
     ) -> Result<Option<Vec<Next>>, Error> {
         const FILE: &str = "moved_share";
         let store = self.job.store;
         place::part(store, MOVED.0, MOVED.1).await?;
-        let of_lists = steps.iter().any(|step| OF_LISTS.contains(&step.table));
+        let of_lists = (steps.iter()).any(|(step, _)| OF_LISTS.contains(&step.table));
         let lists = [("lists", (of_lists && touches.authors > 0).into())];
         self.send("moved_events", &lists).await?;
         let share: Vec<(u64, u64)> = run::rows(self.job, sql::load(FILE)?, &[], FILE).await?;
@@ -362,14 +378,14 @@ impl Group<'_> {
             };
             let (days, k) = ((0, self.day), self.limits.k);
             let slices = pass::fill(self.job, self.session, wanted, days, 0..=u64::MAX, k).await?;
-            for step in steps {
+            for (step, _) in steps {
                 let (job, session) = (self.job, self.session);
                 let made = step::made(job, session, step, days, &slices, self.limits, source);
                 place::aside(store, made.await?, aside).await?;
             }
         }
         let mut nexts = Vec::new();
-        for step in steps {
+        for (step, _) in steps {
             let next = place::next(store, step.table).await?;
             if step.table == SPAN {
                 let gone = months_of(self.job, FROM_SIGHTINGS).await?;

@@ -665,6 +665,11 @@ async fn drawn_days() {
         }
     }
     let day = day + 30;
+    let start = u64::try_from(day).unwrap() * DAY;
+    let others: Vec<Ev> = (0..4_000)
+        .map(|n| Ev::new(1, &hex32(0xa9, 9), start, &hex32(0xe1, n), day).arrives(start + n))
+        .collect();
+    rig.write(&others).await;
     rig.run(day).await;
     months(&rig).await;
     let now = of_one_day(seen(&rig, &OTHERS).await, day);
@@ -687,6 +692,13 @@ async fn drawn_days() {
             assert_eq!(rows, rebuilt[table], "{table}, the map {version}");
         }
     }
-    let differences = sent(&rig, "(relay_lag|relay_first)[.]difference", 8).await;
-    assert_eq!(differences.len(), 8);
+    // The eight authors have most of the events up to the day of the others, and a list of each names a changed address:
+    // so the first two maps leave the tables of the lists alone to a rebuild.
+    let differences = async |table: &str, n: usize| {
+        let sent = sent(&rig, &format!("{table}[.]difference"), n).await;
+        sent.len()
+    };
+    assert_eq!(differences("relay_day", 4).await, 4);
+    assert_eq!(differences("relay_lag", 2).await, 2);
+    assert_eq!(differences("relay_first", 2).await, 2);
 }
