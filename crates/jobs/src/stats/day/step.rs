@@ -888,7 +888,11 @@ pub(in crate::stats) async fn sum(
                 job,
                 session,
                 sql,
-                &[day, ("places", limits.most_cited.into())],
+                &[
+                    day,
+                    ("places", limits.most_cited.into()),
+                    ("run", newest_ranking(job).await?.into()),
+                ],
             )
             .await?;
         } else {
@@ -919,6 +923,15 @@ async fn cited(
         send(job, session, "cited_day_places", params).await?;
     }
     Ok(())
+}
+
+/// The newest run of the ranking that converged and has its keys, which a day of `cited_day` counts apart; 0: there is none,
+/// as after a restore. A run ends at any moment, so the parts of a day take one number.
+async fn newest_ranking(job: Job<'_>) -> Result<u32, Error> {
+    let sql = "SELECT max(run) FROM rank \
+               WHERE below = 0 AND run IN (SELECT run FROM rank_runs FINAL WHERE converged = 1)";
+    let run: Vec<u32> = run::rows(job, sql, &[], "cited_day.run").await?;
+    Ok(run.first().copied().unwrap_or(0))
 }
 
 /// A part of a statement of the coverage: the sessions of these insert days of the canonical relays `lo` to `hi`.
