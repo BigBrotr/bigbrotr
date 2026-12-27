@@ -401,9 +401,10 @@ impl StatusPage<'_> {
         self.refresh
     }
 
-    /// The days are the least that history takes (docs/spec/flow.md#history-days).
-    fn end_is_shared(&self, c: &CollectStatus) -> bool {
-        (c.history.end.as_deref()).is_some_and(stages::end_is_shared)
+    /// The limit that all relays share, when it sets the end: then the days are the least that history takes
+    /// (docs/spec/flow.md#history-days).
+    fn shared_limit(&self, c: &CollectStatus) -> Option<&'static str> {
+        (c.history.end.as_deref()).and_then(stages::shared_limit)
     }
 
     fn share(&self, ratio: &f64) -> Html {

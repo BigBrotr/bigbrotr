@@ -191,7 +191,7 @@ pub struct Hosts {
     /// The hosts of the relays that collect reads.
     pub hosts: u32,
     /// Hosts that hold a due history request at the tick: assigned, kept only by a host pause, the request ceiling
-    /// or the connection budget of the host (step 3 of the rule).
+    /// or the connection budget of the host. The rule counts the relays that wait, in `HistoryWaits`.
     pub holding: u32,
 }
 
@@ -432,21 +432,24 @@ pub enum Limit {
     Answers,
 }
 
-/// What all relays share: one that ends gives its part to the others (docs/spec/flow.md#history-days).
-const SHARED: [Limit; 8] = [
-    Limit::Disk,
-    Limit::Transfer,
-    Limit::Memory,
-    Limit::Database,
-    Limit::Processor,
-    Limit::Credit,
-    Limit::Bandwidth,
-    Limit::Sockets,
+/// What all relays share, in the words of a person: one that ends gives its part to the others
+/// (docs/spec/flow.md#history-days).
+const SHARED: [(Limit, &str); 8] = [
+    (Limit::Disk, "the disk"),
+    (Limit::Transfer, "transfer_per_month"),
+    (Limit::Memory, "memory"),
+    (Limit::Database, "the database"),
+    (Limit::Processor, "the processor"),
+    (Limit::Credit, "the speed of history"),
+    (Limit::Bandwidth, "bandwidth"),
+    (Limit::Sockets, "the number of its places"),
 ];
 
-/// Whether `end`, `HistoryLeft::end`, is such a limit and no host: then the days are the least that it takes.
-pub fn end_is_shared(end: &str) -> bool {
-    SHARED.iter().any(|l| l.as_str() == end)
+/// The words of `end`, `HistoryLeft::end`, when it is such a limit; `None` for a host. Under a limit the days are the least
+/// that history takes.
+pub fn shared_limit(end: &str) -> Option<&'static str> {
+    let limit = SHARED.iter().find(|(l, _)| l.as_str() == end);
+    limit.map(|(_, words)| *words)
 }
 
 impl Limit {
@@ -469,7 +472,7 @@ impl Limit {
     }
 
     pub fn is_shared(self) -> bool {
-        SHARED.contains(&self)
+        SHARED.iter().any(|(l, _)| *l == self)
     }
 
     /// What most of the relays of `waits` wait for. Of two that hold as many, the one that a person can change less.

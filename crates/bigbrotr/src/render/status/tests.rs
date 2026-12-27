@@ -1232,6 +1232,12 @@ fn what_holds_history_and_the_key() {
         assert_eq!(said.contains("No setting makes it faster."), none, "{said}");
     }
     assert!(of(None, 0).contains("No history is left to fetch."));
+    // Every relay is done, and ids still wait for their body.
+    let mut by_id = stages();
+    let c = by_id.collect.as_mut().unwrap();
+    c.relays.history_done = c.relays.history;
+    c.history.held_by = Some("answers".to_owned());
+    assert!(collect(&by_id, &PIPE).contains("but for events that collect still asks by id."));
     let held = |word: &str, clock_off_s: Option<i64>| {
         let mut doc = stages();
         let c = doc.collect.as_mut().unwrap();
@@ -2104,7 +2110,7 @@ fn the_end_has_its_limit_or_its_reason() {
         ("sockets", "the number of its places"),
         ("database", "the database"),
         ("processor", "the processor"),
-        ("credit", "its speed"),
+        ("credit", "the speed of history"),
     ] {
         assert_eq!(
             set_by(word),
@@ -2113,6 +2119,11 @@ fn the_end_has_its_limit_or_its_reason() {
     }
     let hours = row(&|c| (c.history.days_left, c.history.end) = (Some(0), Some("sockets".into())));
     assert!(hours.starts_with("at least some hours left\t"), "{hours}");
+    // Only what a restart left above the range of the relays: no end to tell.
+    let mut doc = history_with_credit();
+    doc.months_done = doc.months;
+    let screen = super::history::history(&doc, &PIPE);
+    assert!(!screen.contains("\nend\t"), "{screen}");
     let why = |change: &dyn Fn(&mut CollectStatus)| {
         row(&|c| {
             (c.history.days_left, c.history.end) = (None, None);

@@ -16,7 +16,7 @@ use crate::config::size;
 use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{
-    CHAIN_CALM, CHAIN_HOT, MERGES_CALM, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP,
+    CHAIN_CALM, CHAIN_HOT, MERGES_CALM, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP, shared_limit,
 };
 
 /// The command of the screen.
@@ -39,7 +39,7 @@ pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
         &[done(doc, style), months(doc, style), reached(doc)],
     );
     if let Some(c) = &doc.collect {
-        progress(&mut s, c, doc.as_of_ms, style);
+        progress(&mut s, doc, c, style);
     }
     let mut speed = vec![if doc.credit_cap_bytes == 0 {
         "not known: the last tick is of a job, not of collect".to_owned()
@@ -79,10 +79,15 @@ pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
 }
 
 /// The end, what came, and what the relays with work left wait for.
-fn progress(s: &mut Screen<'_>, c: &CollectStatus, now_ms: i64, style: &Style) {
+fn progress(s: &mut Screen<'_>, doc: &HistoryDoc, c: &CollectStatus, style: &Style) {
     let h = &c.history;
-    if c.relays.history_done < c.relays.history {
-        let days = days_left(c).unwrap_or_else(|| not_known(c, now_ms).to_owned());
+    // After a restart only the minute that live lost can be left: that has no end to tell.
+    let is_left = doc
+        .months
+        .zip(doc.months_done)
+        .is_none_or(|(all, done)| done < all);
+    if c.relays.history_done < c.relays.history && is_left {
+        let days = days_left(c).unwrap_or_else(|| not_known(c, doc.as_of_ms).to_owned());
         let set_by = h.end.as_deref().map(sets_the_end);
         s.row("end", &[std::iter::once(days).chain(set_by).collect()]);
     }
@@ -124,16 +129,8 @@ fn progress(s: &mut Screen<'_>, c: &CollectStatus, now_ms: i64, style: &Style) {
 
 /// `relay.example.com sets the end`, or the limit that all relays share.
 fn sets_the_end(end: &str) -> String {
-    let limit = match end {
-        "bandwidth" | "memory" => end,
-        "transfer" => "transfer_per_month",
-        "sockets" => "the number of its places",
-        "database" => "the database",
-        "processor" => "the processor",
-        "credit" => "its speed",
-        host => return format!("{} sets the end", inert(host)),
-    };
-    format!("{limit} sets the end")
+    let by = shared_limit(end).map_or_else(|| inert(end).to_string(), str::to_owned);
+    format!("{by} sets the end")
 }
 
 /// Why no end is known at `now_ms` (docs/spec/flow.md#history-days).
@@ -233,6 +230,10 @@ pub(super) fn why_no_faster(
             );
             let left = relays(style, w.own_fault.into());
             format!("Most of the history that is left waits for this host: {left}. {why}")
+        }
+        Some(_) if c.relays.history_done >= c.relays.history => {
+            "The history of every relay is done, but for events that collect still asks by id."
+                .to_owned()
         }
         Some(_) => format!("History is as fast as the relays answer. {NO_KEY}"),
     }

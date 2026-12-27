@@ -75,7 +75,7 @@
 <dt>merge pool</dt><dd class="w">{% if let Some(share) = c.governor.merge_pool_share %}{{ self.share(share) }} in use{% else %}{{ self.dash() }}{% endif %}</dd>
 <dt>delayed inserts</dt><dd class="w">{% if let Some(n) = c.governor.delayed_inserts %}{{ fmt::number(n) }} in the last tick{% else %}{{ self.dash() }}{% endif %}</dd>
 <dt>ids waiting for a body</dt><dd class="w">{{ fmt::number(c.governor.wanted) }}</dd>
-<dt>time left</dt><dd class="w">{% if let Some(days) = c.history.days_left %}{% if self.end_is_shared(c) %}at least {% if *days == 0 %}some hours{% else %}{{ fmt::number_of(days, "day") }}{% endif %}{% else if *days == 0 %}less than a day{% else %}about {{ fmt::number_of(days, "day") }}{% endif %} <span class="muted">est</span>{% if let Some(end) = c.history.end %}<span class="note">set by <code>{{ fmt::visible(end) }}</code></span>{% endif %}{% else %}{{ self.dash() }}{% endif %}</dd>
+<dt>time left</dt><dd class="w">{% if let Some(days) = c.history.days_left %}{% if self.shared_limit(c).is_some() %}at least {% if *days == 0 %}some hours{% else %}{{ fmt::number_of(days, "day") }}{% endif %}{% else if *days == 0 %}less than a day{% else %}about {{ fmt::number_of(days, "day") }}{% endif %} <span class="muted">est</span>{% if let Some(limit) = self.shared_limit(c) %}<span class="note">set by {{ limit }}</span>{% else if let Some(end) = c.history.end %}<span class="note">set by <code>{{ fmt::visible(end) }}</code></span>{% endif %}{% else %}{{ self.dash() }}{% endif %}</dd>
 {%- if let Some(d) = doc.disk %}
 <dt>history guard</dt><dd class="w">history stops below {{ self.size(d.history_guard_bytes) }} free<span class="note">{{ self.size(d.free_bytes) }} free now</span></dd>
 {%- endif %}</dl>
