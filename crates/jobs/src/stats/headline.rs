@@ -2,7 +2,7 @@
 //! job of a day writes each headline once, when the tables that it reads are done and before one of them starts the next
 //! day; no rebuild corrects them.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, State};
@@ -59,17 +59,11 @@ const HEADLINES: &[(&str, bool, &[&str])] = &[
 /// The tables of the day job that `month_coverage` reads.
 const COVERAGE: [&str; 3] = ["coverage_month", "relay_kind_month", "replication"];
 
-/// The tables that say whether a headline can be written: `HEADLINES`, and with `coverage` those of the coverage.
-fn sources_of(table: &'static str, coverage: bool) -> impl Iterator<Item = &'static str> {
-    let of_coverage = COVERAGE.into_iter().filter(move |_| coverage);
-    [table].into_iter().chain(of_coverage)
-}
-
+/// The tables that decide when a headline is written.
 #[cfg(test)]
 pub(super) fn sources() -> impl Iterator<Item = &'static str> {
-    HEADLINES
-        .iter()
-        .flat_map(|&(table, coverage, _)| sources_of(table, coverage))
+    let of_names = HEADLINES.iter().map(|(table, ..)| *table);
+    of_names.chain(COVERAGE)
 }
 
 /// The headlines of the newest insert day whose job began. A run that stopped leaves the others to the next one.
@@ -119,23 +113,33 @@ impl Mark {
 
     /// Those of `left` whose tables all stand at the day.
     async fn ready(&self, job: Job<'_>, session: &Session) -> Result<Vec<&'static str>, Error> {
-        let mut at_day = BTreeMap::new();
+        let mut covered = None;
         let mut ready = Vec::new();
         for left in self.left() {
-            let mut all = true;
-            for source in sources_of(left.table, left.coverage) {
-                let stands = match at_day.get(source) {
-                    Some(stands) => *stands,
-                    None => stands(job, session, source, self.0.day).await?,
+            if left.coverage {
+                let is_covered = match covered {
+                    Some(covered) => covered,
+                    None => self.is_covered(job, session).await?,
                 };
-                at_day.insert(source, stands);
-                all &= stands;
+                covered = Some(is_covered);
+                if !is_covered {
+                    continue;
+                }
             }
-            if all {
+            if stands(job, session, left.table, self.0.day).await? {
                 ready.extend(left.names);
             }
         }
         Ok(ready)
+    }
+
+    async fn is_covered(&self, job: Job<'_>, session: &Session) -> Result<bool, Error> {
+        for table in COVERAGE {
+            if !stands(job, session, table, self.0.day).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether `write` has a headline to write.
@@ -145,9 +149,9 @@ impl Mark {
 
     /// Whether a headline of the day waits for one of `tables`.
     pub(super) fn waits_for(&self, tables: &[&str]) -> bool {
+        let reads_coverage = COVERAGE.iter().any(|table| tables.contains(table));
         self.left()
-            .flat_map(|left| sources_of(left.table, left.coverage))
-            .any(|source| tables.contains(&source))
+            .any(|left| tables.contains(&left.table) || left.coverage && reads_coverage)
     }
 
     /// Writes the headlines of the day whose tables are done, each once: after an error they stay for the next call, as
