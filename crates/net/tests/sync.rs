@@ -596,14 +596,14 @@ mod sync {
     }
 
     /// Property: weeks with no event that is new here cost few requests: each piece after one with few ids starts at
-    /// twice its length. The set lies in the oldest hours of 30 days; at the share of the first piece, 50 of 3,000 ids,
+    /// twice its length. The set lies in the oldest hours of 28 days, in one month; at the share of the first piece, 50 of 3,000 ids,
     /// the pieces above it would be over 400. Source of truth: docs/spec/collect.md#nip77, "Pieces"; the pieces, counted
     /// here: about one for each doubling of the length and of the distance to the set.
     #[tokio::test(start_paused = true)]
     async fn quiet_weeks_take_few_pieces() {
         let (events, w) = signed(3_000);
         let w = Window {
-            t_to: w.t_from + 30 * DAY,
+            t_to: w.t_from + 28 * DAY,
             ..w
         };
         let limits = Limits {

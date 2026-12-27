@@ -406,6 +406,12 @@ async fn neg_session_open_across_the_pause() {
         .unwrap();
     let other = relay_of(&db, "wss://other.seed.test").await;
     plant(&db, &e, other).await;
+    // The known read of a need list starts from the locator.
+    db.clickhouse()
+        .query("INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events")
+        .execute()
+        .await
+        .unwrap();
     let c = Collect::spawn(&super::common::role::env(&db, &list), &[], Stdio::null());
     // The requests of B that ask an id for which `which` holds, each filter counted.
     let asked = |which: &dyn Fn(&EventId) -> bool| {

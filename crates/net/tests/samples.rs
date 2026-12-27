@@ -161,6 +161,14 @@ async fn after_samples(run: &mut Run, id: SessionId) -> (BTreeSet<EventId>, Sess
     (outcomes.map(|[served, ..]| served).unwrap_or_default(), end)
 }
 
+/// The open of session `id`, which goes on where the last one stopped.
+async fn goes_on(run: &mut Run, id: SessionId) {
+    match next_of(run, id).await {
+        Report::SessionOpen(open) => assert!(open.resumes),
+        other => panic!("want the open of the session, got {other:?}"),
+    }
+}
+
 /// What came of the ids of the samples of session `id`, as collect gets it: served, not served, not checkable; `None`
 /// when no request went out. And its end. The served ids are those of the copies that came before it.
 async fn outcomes(run: &mut Run, id: SessionId) -> (Option<[BTreeSet<EventId>; 3]>, SessionEnd) {
@@ -660,6 +668,7 @@ async fn samples_read_the_reservation_at_credit_0() {
     run.pool.credit().set(POOL_BYTES);
     run.actor
         .history(W, Class::Nip77, SessionId(102), Some(local(&seen)));
+    goes_on(&mut run, SessionId(102)).await;
     let (copies, end) = after_samples(&mut run, SessionId(102)).await;
     assert_eq!((end.status, end.window), (Status::Ok, W));
     assert_eq!(end.pages, 1);
@@ -724,6 +733,7 @@ async fn samples_that_must_dial_at_credit_0() {
     run.pool.credit().set(POOL_BYTES);
     run.actor
         .history(W, Class::Nip77, SessionId(102), Some(local(&seen)));
+    goes_on(&mut run, SessionId(102)).await;
     let (outcomes, end) = self::outcomes(&mut run, SessionId(102)).await;
     assert_eq!((end.status, end.window), (Status::Ok, W));
     let none = BTreeSet::new();
