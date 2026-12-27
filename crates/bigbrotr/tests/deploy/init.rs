@@ -10,10 +10,9 @@ use std::process::{Command, Output, Stdio};
 use bigbrotr_store::testkit::fresh_name;
 use serde_json::{Value, json};
 
-use super::Removed;
 use super::generated::{BASE, BIN, SEEDS, mounts, this_build};
-use super::read;
 use super::stack::release_compose;
+use super::{Removed, cores, read};
 
 /// `docker run … init FLAGS --json` in the folder `dir` of the host: the exit code and the document.
 fn init(dir: &Path, flags: &[&str]) -> (i32, Value) {
@@ -37,6 +36,8 @@ fn init_with(dir: &Path, flags: &[&str], mounts: [String; 2]) -> (i32, Value) {
         "--user",
     ])
     .arg(format!("{}:{}", own.uid(), own.gid()))
+    // As the services: the generated files follow the cores.
+    .args(["--cpuset-cpus", &cores()])
     .args([
         "-e",
         &format!("BIGBROTR_SEEDS={SEEDS}"),

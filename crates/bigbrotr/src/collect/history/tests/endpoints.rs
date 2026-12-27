@@ -95,9 +95,9 @@ async fn walked(role: &mut Role, db: &TempDb, relay: RelayId) {
 
 // history::catch_all_reference_walks. Property: with `relays = "discovered"`, after step 1 of the census found the host
 // catch-all, only the reference of the endpoint, its root, has history `sessions` rows, each path keeps its live
-// session, and `relays.history` counts no path, whose past nobody asks of it. The root set `dormant`: the older of the two paths walks
-// what its own sessions do not cover, the other still not. The row turned to "routes by path": the other path walks
-// too. Sources of truth: docs/spec/collect.md#one-walk, docs/spec/census.md#alias-test ("The reference of an
+// session, and `relays.history` counts no path, whose past nobody asks of it. The root set `dormant`: the older of the
+// two paths walks what its own sessions do not cover, the other still not. The row turned to "routes by path": the other
+// path walks too. Sources of truth: docs/spec/collect.md#one-walk, docs/spec/census.md#alias-test ("The reference of an
 // endpoint"); `sessions FINAL` and the `endpoint` row by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn catch_all_reference_walks() {

@@ -203,7 +203,8 @@ pub fn rounded(n: impl Whole) -> Html {
 }
 
 /// A share, from a ratio: one decimal (`97.1 %`); above 0 and under 0.1 % two significant digits (`0.00026 %`), so it
-/// never reads as zero, and under 1 at most 99.9 %, so it never reads as the whole; 0 is `0 %`. A ratio that is no number is `—`: not known.
+/// never reads as zero, and under 1 at most 99.9 %, so it never reads as the whole; 0 is `0 %`. A ratio that is no
+/// number is `—`: not known.
 pub fn share(ratio: f64) -> Html {
     match percent(ratio) {
         Some(value) => quantity(&value, "%"),

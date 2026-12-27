@@ -19,7 +19,8 @@ use crate::markup::{said, tags, within};
 pub(crate) const ROLES: &str = r#"
     INSERT INTO role_status VALUES
     ('census', now(), 'running', now() - interval '1 hour', '{}'),
-    ('maintain', now(), 'idle', now() - interval '1 hour', '{}')"#;
+    ('maintain', now(), 'idle', now() - interval '1 hour', '{"waiting": [{"job": "statistics", "for": "live"},
+      {"job": "backup", "for": "statistics"}]}')"#;
 
 /// What collect writes beside the row of the governor at `at_ms`.
 pub(crate) fn collect(at_ms: i64) -> Value {
@@ -50,7 +51,7 @@ pub(crate) fn collect(at_ms: i64) -> Value {
 // Property (`web::status_clickhouse_down`): once ClickHouse refuses every connection the page still answers `200` with
 // the roles of the rows of PostgreSQL, the figures of ClickHouse as the governor read them last, with the time of its row,
 // and how the installation went. An hour with no row is a gap in its words, never a zero. Source of truth: the rows
-// written here, and `/v1/status/hours` over the same socket.
+// written here, and `/v1/status/hours` over the same socket. Each job of maintain that waits has a line that says for what.
 #[tokio::test]
 async fn status_clickhouse_down() {
     let db = TempDb::new().await;
@@ -97,6 +98,12 @@ async fn status_clickhouse_down() {
         assert!(text.contains(role.as_str()), "{role}: {text}");
     }
     assert_eq!(doc["roles"].as_object().unwrap().len(), 3, "{doc}");
+    for waits in [
+        "<dt>waits</dt><dd class=\"w\"><code>statistics</code> for live, which is late</dd>",
+        "<dt>waits</dt><dd class=\"w\"><code>backup</code> for the end of <code>statistics</code></dd>",
+    ] {
+        assert!(page.text().contains(waits), "{waits}: {}", page.text());
+    }
     // The time of the row is that of the page less the age of collect, which the document holds in whole seconds.
     let shown = |ms| {
         let at = web::fmt::instant(ms, web::fmt::To::Second);

@@ -940,7 +940,8 @@ fn values_left(
 /// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
 /// the depth limit after failed sessions (`None`: no change, the row keeps its values), the ids that
 /// wait for a body, why it has no live place (`None`: it has one, NULL), whether history goes on (`None`: no plan has
-/// said it, the row keeps its value) and the seen-on-no-other share (`None`: no running actor, or under the floor of the sample, NULL).
+/// said it, the row keeps its value) and the seen-on-no-other share (`None`: no running actor, or under the floor of
+/// the sample, NULL).
 struct Ours {
     cold: u64,
     pinned: Option<i64>,
