@@ -3097,7 +3097,7 @@ FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), re
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = h.relay
 LEFT JOIN bigbrotr.nip11_facts AS f ON f.relay = h.relay
 SETTINGS join_use_nulls = 0
-COMMENT 'The newest horizon of the latest audit day of each relay and access, beside the retention that the relay declares. A relay whose audits found no horizon has no row.';
+COMMENT 'The newest horizon of the latest audit day of each relay and access, beside the retention that the relay declares. A relay whose audits found no horizon more than 3 days above the start of its window has no row.';
 
 CREATE OR REPLACE VIEW bb.arrival_spread (
   month   Date           COMMENT 'Month of created_at, UTC, as its first day.',

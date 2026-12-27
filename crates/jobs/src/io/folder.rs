@@ -555,7 +555,7 @@ pub const TABLES: [Table; 9] = [
     },
     Table {
         name: "transitions",
-        what: "One row per event that an audit found gone from inside the retained range of a relay, or back on it.",
+        what: "One row per event that a session found gone from inside the retained range of a relay, or back on it.",
         monthly: false,
         parquet: &[
             ID,
@@ -569,7 +569,7 @@ pub const TABLES: [Table; 9] = [
             col(
                 "observed_at",
                 "TIMESTAMP WITH TIME ZONE",
-                "End of the audit session that found the change, UTC milliseconds.",
+                "End of the session that found the change, UTC milliseconds.",
             ),
             col("session", "UBIGINT", "That session (sessions.id)."),
         ],

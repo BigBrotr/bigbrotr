@@ -998,6 +998,7 @@ async fn replaced_version_is_unknown() {
         .map(|((relay, _), id)| session_rows(id, *relay, "req", 6, 0, &[]))
         .collect();
     write_sessions(&db, &rows).await;
+    let future = (u64::from(INS) + 4) * 86_400 - C1;
     // Kind, seconds after C1, first byte pair of the id, `d` tag, insert day.
     let versions = [
         (10_002, 1, "91", "", INS),
@@ -1007,7 +1008,7 @@ async fn replaced_version_is_unknown() {
         (30_023, 1, "95", "y", INS),
         (30_023, 1, "96", "z", INS),
         // Dated 3 days after the day it came.
-        (30_023, 3 * 86_400, "97", "z", INS + 1),
+        (30_023, future, "97", "z", INS + 1),
     ];
     for (kind, after, id, d, ins) in versions {
         let (id, at) = (id.repeat(32), C1 + after);

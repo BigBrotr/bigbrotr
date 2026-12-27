@@ -68,7 +68,10 @@ WITH
     SELECT t.created_at, t.id, if(t.relay = 3, 1, t.relay), t.at, if(s.method = 'req', 'served', 'announced')
     FROM transitions AS t INNER JOIN sessions AS s ON s.id = t.session AND s.relay = t.relay WHERE t.state = 'back'
     UNION ALL
-    SELECT created_at, id, r, at, if(gone, 'removed', 'announced') FROM states WHERE audit),
+    SELECT created_at, id, r, at, if(gone, 'removed', 'announced') FROM states
+    WHERE audit AND (gone OR (created_at, id) NOT IN (
+      SELECT o.created_at, o.id FROM ev AS o INNER JOIN ev AS n ON n.kind = o.kind AND n.pubkey = o.pubkey
+      WHERE o.kind = 30023 AND n.tags[1][2] = o.tags[1][2] AND (n.created_at, bitNot(n.id)) > (o.created_at, bitNot(o.id))))),
   latest AS (
     SELECT h.created_at AS created_at, h.id AS id, h.r AS r, argMax(s.v, (s.at, s.v = 'removed')) AS v
     FROM held AS h INNER JOIN said AS s ON s.created_at = h.created_at AND s.id = h.id AND s.r = h.r
@@ -151,7 +154,8 @@ pub(crate) async fn relays(rig: &Rig, n: u32) {
 
 // Property: each target of a request that a relay held when the request came counts once in `told`, and in the class of
 // the latest thing that the relay said of it an hour after that or later, for the last request that names the target. A
-// removal says nothing when a sighting came at or after it, and an audit that finds nothing new says what was in force.
+// removal says nothing when a sighting came at or after it, and an audit that finds nothing new says what was in force,
+// but of a replaced version, which a relay can hold and not list.
 // The targets are those of the same author: a note by its id, the versions of an article up to the request, and what an
 // author who vanished from a relay had there, but no event of a restricted kind: neither a private message of theirs nor a
 // gift wrap for them, whose number would say that they have some; of two such requests in one second, each asks the relays
@@ -253,9 +257,13 @@ async fn deletion_compliance_equals_direct() {
         article(START + 20, 11),
         article(START + 30, 12),
     ];
-    let request = Ev::new(5, &author(3), START + 20, &id(13), D).tag(&["a", &coordinate]);
-    events.extend(versions.iter().map(|v| given(v.clone(), &[40], before)));
-    events.push(given(request, &[40], ASKED));
+    let other = format!("30023:{}:y", author(3));
+    let request = Ev::new(5, &author(3), START + 20, &id(13), D);
+    let request = request.tag(&["a", &coordinate]).tag(&["a", &other]);
+    events.extend(versions.iter().map(|v| given(v.clone(), &[40, 41], before)));
+    let alone = Ev::new(30_023, &author(3), START + 15, &id(14), D).tag(&["d", "y"]);
+    events.push(given(alone.clone(), &[41], before));
+    events.push(given(request, &[40, 41], ASKED));
 
     // An author who vanished from relay 50 and not from 51, with a gift wrap for them; and one who vanished everywhere.
     let wrap = |to: u64, n: u64| {
@@ -315,6 +323,19 @@ async fn deletion_compliance_equals_direct() {
         id(1), author(1), id(9), id(5), author(3), id(30), author(6)
     ))
     .await;
+    rig.ch(&format!(
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('a', '{other}', unhex('{}'), '', {START} + 20)",
+        author(3)
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO current VALUES (30023, unhex('{0}'), 'x', ({START} + 30, bitNot(toFixedString(unhex('{1}'), 32))), 3), \
+         (30023, unhex('{0}'), 'y', ({START} + 15, bitNot(toFixedString(unhex('{2}'), 32))), 1)",
+        author(3),
+        id(12),
+        id(14)
+    ))
+    .await;
     let vanished = [
         (4, "wss://r50.example", 22),
         (5, "", 25),
@@ -339,6 +360,7 @@ async fn deletion_compliance_equals_direct() {
     say(&rig, 40, &versions[0], Check("not_served", LATER)).await;
     say(&rig, 40, &versions[1], Check("served", LATER)).await;
     say(&rig, 40, &versions[2], Check("served", LATER)).await;
+    say(&rig, 41, &alone, Audit("", LATER)).await;
     // The horizon is above every event of the month on 50, the restricted ones too.
     say(&rig, 50, &gone_from_50[0], Horizon(LATER)).await;
     say(&rig, 60, &twice, Check("served", LATER)).await;
@@ -356,8 +378,8 @@ async fn deletion_compliance_equals_direct() {
             }
         }
     }
-    expected.extend(["40 30023 2 1 0 1", "50 1 2 0 0 2", "51 1 1 0 0 0"].map(String::from));
-    expected.extend(["60 1 1 0 0 0"].map(String::from));
+    expected.extend(["40 30023 2 1 0 1", "41 30023 3 0 1 0"].map(String::from));
+    expected.extend(["50 1 2 0 0 2", "51 1 1 0 0 0", "60 1 1 0 0 0"].map(String::from));
     expected.extend(["71 1 1 0 0 0", "72 1 1 0 0 0"].map(String::from));
     expected.sort_by_key(|row| {
         row.split(' ')

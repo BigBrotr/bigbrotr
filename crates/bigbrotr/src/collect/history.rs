@@ -1978,10 +1978,10 @@ impl Runner {
         Ok(unserved::above(&cuts, top))
     }
 
-    /// Starts the revisits that are due, then the audits, before the sessions of the plan: each takes its place in `inputs`, its memory and
-    /// its relay out of `asked`, as does one that runs. `live` holds the relays of class `live`, `left` what history
-    /// still asks. The relays come in the order of the plan, and one that waits for its turn waits for the next step.
-    /// Returns the methods that had no memory for one.
+    /// Starts the revisits that are due, then the audits, before the sessions of the plan: each takes its place in
+    /// `inputs`, its memory and its relay out of `asked`, as does one that runs. `live` holds the relays of class `live`,
+    /// `left` what history still asks. The relays come in the order of the plan, and one that waits for its turn waits for
+    /// the next step. Returns the methods that had no memory for one.
     fn revisit(
         &mut self,
         inputs: &mut Inputs,

@@ -298,14 +298,17 @@ async fn horizon_hole_return() {
         transitions(&db, r, "back").await,
         [(hex::encode(lost[0].id.0), audits[1].id)]
     );
-    // Every known event, then what is left above T, then the returned one too.
+    // Every known event, then what is left above T with both kinds 1059, whose absence nothing proves, then the returned
+    // one too.
     let compared: Vec<u64> = audits.iter().take(3).map(|a| a.compared).collect();
-    let left = holds.len() as u64 + 2;
-    assert_eq!(compared, [known.len() as u64, left, left + 1]);
+    let size = |n: usize| u64::try_from(n).unwrap();
+    let left = size(holds.len()) + 3;
+    assert_eq!(compared, [size(known.len()), left, left + 1]);
 }
 
 // audit::failed_sessions_write_nothing. Property: an audit that does not end `ok` writes no `gone`, `back` or `retention`
-// row and has `compared` 0: `interrupted` (the socket closes at each `NEG-OPEN`), `violation` (12 announced ids of the
+// row and has `compared` 0: `interrupted` (the socket closes at each `NEG-OPEN` for the month, not at one for the recent window: a relay with no
+// NIP-77 at all changes its class), `violation` (12 announced ids of the
 // record that no request gets) and `inconsistent` (an id that the relay leaves out of its set and serves), each with a
 // known id that the relay lost and one that is back; and one of the same relay that ends `ok` writes them. With
 // provenance `off` no audit runs. Hostile: the three relays. Oracles: `sessions FINAL`, `transitions` and `retention`,
@@ -325,13 +328,19 @@ async fn failed_sessions_write_nothing() {
             2 => {
                 let corpus = holds.iter().chain([&hides]).cloned().collect();
                 let hide = Hostile::HideFromSet { broad_req: false };
-                replay(corpus, vec![hide], class.clone()).await
+                replay(corpus, vec![hide], class).await
             }
-            _ => replay(holds.clone(), Vec::new(), class.clone()).await,
+            _ => replay(holds.clone(), Vec::new(), class).await,
         };
         let on = Arc::clone(&fails);
+        let month = format!(r#""since":{DEC_1}"#);
         let port = front(net.addr(0), move |text| match how {
-            0 if on.load(Ordering::SeqCst) && text.starts_with(r#"["NEG-OPEN""#) => Up::Close,
+            0 if on.load(Ordering::SeqCst)
+                && text.starts_with(r#"["NEG-OPEN""#)
+                && text.contains(&month) =>
+            {
+                Up::Close
+            }
             1 if on.load(Ordering::SeqCst) && by_id(text) => {
                 let sub = text.split('"').nth(3).unwrap();
                 Up::Answer(format!(r#"["EOSE","{sub}"]"#))

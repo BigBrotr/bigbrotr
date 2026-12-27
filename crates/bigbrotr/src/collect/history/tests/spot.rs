@@ -1844,6 +1844,17 @@ async fn months_closed(role: &mut Role, db: &TempDb, relay: RelayId, since: &[u6
     .await;
 }
 
+/// Every session of `relay` ended `ok`, but one that the stop of the role cut.
+async fn ends_ok(db: &TempDb, relay: RelayId) {
+    let mut rows = super::asks::rows(db, relay).await;
+    let last = rows.pop().unwrap();
+    assert!(["ok", "interrupted"].contains(&last.1.as_str()), "{last:?}");
+    assert!(
+        rows.iter().all(|(_, status, ..)| status == "ok"),
+        "{rows:?}"
+    );
+}
+
 // spot::deleted_target_after_request. Property: the first history session of a relay that starts at least 1 h after the
 // relay gave a deletion request asks the target of the request once by id, after its checks, and `samples` has its row
 // of claim `deleted_target`; the session ends as without it. A paged and a NIP-77 replay relay gave an event 3 h ago and
@@ -1878,24 +1889,21 @@ async fn deleted_target_after_request() {
         let served = vec![(target.id, "served".to_owned())];
         assert_eq!(targets_of(&db, *relay).await, served, "relay {i}");
         assert_eq!(times_asked(&net, i, &target.id), 1, "relay {i}");
-        let rows = super::asks::rows(&db, *relay).await;
-        assert!(
-            rows.iter().all(|(_, status, ..)| status == "ok"),
-            "{rows:?}"
-        );
+        ends_ok(&db, *relay).await;
     }
 }
 
 // spot::deleted_target_outcomes. Property: the row of a target says what the relay did with the request: `served`,
 // `not_served` or, when it refused the request, `not_checkable`; none of the three changes the end of the session. The
-// target is an id that the session could sample too, and is asked once all the same. Hostile: the third relay refuses
+// target lies in the first month that the session walks, so the check of the walk could sample it as a known id that two
+// of the relays left out: it is asked once all the same, and has one row. Hostile: the third relay refuses
 // that one request with `CLOSED`. Oracles: `samples` and `sessions FINAL`, read with SQL of these tests;
 // docs/spec/collect.md#spot-checks, the table of the outcomes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn deleted_target_outcomes() {
     let db = crate::record::database().await;
-    let target = shown_at(NOV_1 + 86_400);
-    let request = deletion(0, NOV_1 + 90_000, &[&target]);
+    let target = shown_at(DEC_1 + 86_400);
+    let request = deletion(0, DEC_1 + 90_000, &[&target]);
     let mut nets = Vec::new();
     let mut relays = Vec::new();
     for how in 0..3 {
@@ -1928,9 +1936,9 @@ async fn deleted_target_outcomes() {
         relays.push((relay, url));
         nets.push(net);
     }
-    let mut role = Role::start(&db, &relays, NOV_1).await;
+    let mut role = Role::start(&db, &relays, DEC_1).await;
     for (relay, _) in &relays {
-        months_closed(&mut role, &db, *relay, &[NOV_1]).await;
+        months_closed(&mut role, &db, *relay, &[DEC_1]).await;
     }
     role.stop().await;
     for ((relay, _), outcome) in relays.iter().zip(["served", "not_served", "not_checkable"]) {
@@ -1938,11 +1946,9 @@ async fn deleted_target_outcomes() {
             targets_of(&db, *relay).await,
             [(target.id, outcome.to_owned())]
         );
-        let rows = super::asks::rows(&db, *relay).await;
-        assert!(
-            rows.iter().all(|(_, status, ..)| status == "ok"),
-            "{rows:?}"
-        );
+        let rows = samples_of(&db, *relay).await;
+        assert_eq!(rows.iter().filter(|s| s.id == target.id).count(), 1);
+        ends_ok(&db, *relay).await;
     }
 }
 

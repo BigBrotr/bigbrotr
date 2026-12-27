@@ -153,6 +153,14 @@ async fn rule_is_one() {
     for (case, i) in cases.iter().zip(0_usize..) {
         let url = canonical(&format!("wss://silent{i}.example")).unwrap();
         let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        // The copy of the registry that a role makes when it starts.
+        let copy = format!(
+            "INSERT INTO relays VALUES ({}, '{}', 'clearnet', {}, 1, 0, now64(3), 'operator')",
+            relay.0,
+            url.as_str(),
+            relay.0
+        );
+        db.clickhouse().query(&copy).execute().await.unwrap();
         relays.push((relay, url));
         // An author for each case with versions: the versions of one replace no other one.
         let key = &keys[if case.replaced { 1 } else { 0 }];
@@ -209,7 +217,8 @@ async fn rule_is_one() {
         assert_eq!(says, case.proves, "collect: {name}");
         let month = (NOV_1, DEC_1 - 1);
         let now = SystemTime::now();
-        let covered = coverage::window(db.store(), month, &[case.kind], Some(relay.0), now);
+        let kinds = [case.kind];
+        let covered = coverage::window(db.store(), month, &kinds, Some(relay.0), now);
         let covered = covered.await.unwrap().unwrap();
         assert_eq!(covered.relays_collected, 1, "{name}");
         if let Some(covers) = case.covers {

@@ -1667,7 +1667,7 @@ SELECT relay, observed_at, t_min, gone_events FROM bb.retention ORDER BY observe
 
 Scan view.
 
-The newest horizon of the latest audit day of each relay and access, beside the retention that the relay declares. A relay whose audits found no horizon has no row.
+The newest horizon of the latest audit day of each relay and access, beside the retention that the relay declares. A relay whose audits found no horizon more than 3 days above the start of its window has no row.
 
 Answers: How far back does a relay still hold events, and which retention does it declare?
 
@@ -1826,7 +1826,7 @@ SELECT method, status, count() AS sessions FROM bb.session WHERE relay_id = 1 GR
 | unserved | Array(String) | neg: the first 100 unserved ids, lower-case hex. |
 | tls | Enum8('none' = 0, 'verified' = 1) | ws, or wss with a valid chain. |
 | status | Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4, 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8, 'no_credit' = 9, 'inconsistent' = 10) | How the session ended (docs/spec/data.md#sessions). |
-| compared | Nullable(UInt64) | neg audit: ids of the local set that it compared with the relay (from v0.5); NULL when it compared none. |
+| compared | Nullable(UInt64) | Audit: ids of the local set that it compared with the relay; NULL for every other session. |
 | missing_known | UInt64 | req: known ids of the walked stretches that the walk did not return. |
 
 ## bb.sighting
@@ -1930,7 +1930,7 @@ SELECT kind, count() AS events FROM bb.tagged(name = 't', value = 'bitcoin') GRO
 
 Statistics view.
 
-One row per event that an audit found gone from inside the retained range of a relay, or back on it. The cause of a gone row is in bb.presence and, counted, in bb.relay_removal_month.
+One row per event that a session found gone from inside the retained range of a relay, or back on it. The cause of a gone row is in bb.presence and, counted, in bb.relay_removal_month.
 
 Answers: Which copies did a relay stop serving, or serve again?
 
@@ -1946,7 +1946,7 @@ SELECT change, count() FROM bb.transition GROUP BY change ORDER BY change LIMIT 
 | created_at | UInt64 | created_at of the event, Unix seconds. |
 | relay | String | The canonical relay (relay map). |
 | change | Enum8('gone' = 1, 'back' = 2) | gone: the relay no longer served the event; back: it served it again. |
-| observed_at | DateTime64(3) | End of the audit session that found the change, UTC milliseconds. |
+| observed_at | DateTime64(3) | End of the session that found the change, UTC milliseconds. |
 | session | UInt64 | That session (bb.session). |
 
 ## bb.write_relay_span
