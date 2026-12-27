@@ -37,7 +37,7 @@ use bigbrotr_query::status::roles::{
     POSTGRES_RESTARTS, role_name,
 };
 pub(crate) use bigbrotr_query::status::roles::{
-    LATE_MS, ROLE_DOWN, ROLE_LATE, RoleRow, held, roles, roles_down, roles_late,
+    COLLECT, LATE_MS, ROLE_DOWN, ROLE_LATE, RoleRow, held, roles, roles_down, roles_late,
 };
 pub(crate) use eval::{Change, Evaluation, Previous, evaluate};
 pub(crate) use reference::{AlertRule, AlertRulesDoc};
