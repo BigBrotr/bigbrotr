@@ -4,14 +4,14 @@
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::{RULES, Severity, anchor};
+use super::{RULES, anchor};
 
-/// `bigbrotr.alert_rules/1`: every rule that maintain evaluates, the alerts first, then the warnings.
+/// `bigbrotr.alert_rules/1`: every rule that maintain evaluates, first those that go to `notify_url`.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct AlertRulesDoc {
     format: Format,
     ok: bool,
-    /// The rules, in the order of the documentation.
+    /// Those that go to `notify_url`, then the others, each in the order of the documentation.
     pub(crate) rules: Vec<AlertRule>,
 }
 
@@ -28,7 +28,8 @@ pub(crate) struct AlertRule {
     pub(crate) name: &'static str,
     /// `critical` or `warn`, the state of the verdict while it fires (`critical` gives `fail`).
     pub(crate) severity: &'static str,
-    /// It is posted to `notify_url`. `false`: a warning, which shows only in `status` and on the status page.
+    /// It is posted to `notify_url`, because a person must act on it. `false`: it shows in `status`, on the status page
+    /// and in the metrics, and is posted only with `[alerts] notify = "all"`.
     pub(crate) notifies: bool,
     /// When it fires. The numbers are start values.
     pub(crate) condition: &'static str,
@@ -47,7 +48,7 @@ impl AlertRulesDoc {
             .map(|r| AlertRule {
                 name: r.name,
                 severity: r.severity.word(),
-                notifies: r.severity != Severity::Warning,
+                notifies: r.sends,
                 condition: r.when,
                 says: r.says,
                 fix: r.fix,
