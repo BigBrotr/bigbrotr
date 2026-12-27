@@ -3,6 +3,7 @@
   "count": 409,
   "basis": "locator",
   "coverage": {
+    "as_of_ms": 1796812910250,
     "since": 1767225600,
     "until": null,
     "relays_covered": 1294,

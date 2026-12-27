@@ -465,7 +465,8 @@ async fn etag_304() {
     async fn doc(RawQuery(query): RawQuery) -> Document<Value> {
         let pairs = params::pairs(&query.unwrap()).unwrap();
         Document(
-            json!({"fact": pairs[0].1, "nested": {"as_of_ms": 1}, "as_of_ms": pairs[1].1.parse::<i64>().unwrap()}),
+            json!({"fact": pairs[0].1, "nested": {"as_of_ms": 1}, "as_of_ms": pairs[1].1.parse::<i64>().unwrap(),
+                "coverage": {"as_of_ms": pairs[1].1.parse::<i64>().unwrap() - 9, "relays_covered": 4}}),
         )
     }
     let db = TempDb::unmigrated().await;

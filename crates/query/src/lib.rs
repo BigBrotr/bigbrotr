@@ -66,6 +66,7 @@ pub use bigbrotr_store::lookup::{
     Socket, Sort,
 };
 pub use bigbrotr_store::reading::{RowCount, in_a_slot};
+pub use complete::Beside;
 pub use count::Number;
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
@@ -244,7 +245,8 @@ impl Query {
     }
 
     /// This core, for a process that answers many readers: it keeps the answers that rest on closed insert days alone
-    /// (`Query::kept`), with a look at the state of the tables that is `look` old at most: `LOOK`.
+    /// (`Query::kept`), with a look at the state of the tables that is `look` old at most: `LOOK`; and what says how
+    /// complete a count is.
     #[must_use]
     pub fn keeping(self, look: Duration) -> Query {
         Query {
