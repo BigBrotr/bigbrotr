@@ -112,20 +112,24 @@ fn line(
     chart::series(frame, &plot(doc, unit), &[line])
 }
 
-/// A line of sizes: in GB with one decimal, in TB with two from 1 TB on, and in whole MB under 1 GB.
+/// A line of sizes, all in one unit: in GB with one decimal, in TB with two from 1 TB on, and in whole MB where each is
+/// under 1 GB. A size under one unit stays as it is, so that no small one reads as 0.
 fn sizes(
     doc: &StatusHoursDoc,
     frame: &Frame<'_>,
     of: impl Fn(&StatusHour) -> Option<u64>,
 ) -> Chart {
     let most = doc.items.iter().filter_map(&of).max();
-    let (unit, step, steps) = match most {
-        Some(1_000_000_000_000..) => ("TB", 1e10, 100.0),
-        Some(1_000_000_000..) | None => ("GB", 1e8, 10.0),
+    let (unit, one, steps) = match most {
+        Some(1_000_000_000_000..) => ("TB", 1e12, 100.0),
+        Some(1_000_000_000..) | None => ("GB", 1e9, 10.0),
         Some(_) => ("MB", 1e6, 1.0),
     };
     line(doc, frame, unit, |item| match of(item) {
-        Some(bytes) => Value::Whole((fmt::float(bytes) / step).round() / steps),
+        Some(bytes) => Value::Whole(match fmt::float(bytes) / one {
+            size if size < 1.0 => size,
+            size => (size * steps).round() / steps,
+        }),
         None => Value::None(MissingWord::NotRecorded.label()),
     })
 }
@@ -256,6 +260,7 @@ mod tests {
         let moved = movement(&doc(Last::Day, vec![small, row(None)]), |_| String::new());
         let gb = moved.charts[3].chart.figure.as_str();
         assert!(gb.contains("> GB<") && gb.contains(">1.3<"), "{gb}");
+        assert!(gb.contains(">0.05<"), "{gb}");
         let moved = movement(&doc(Last::Day, vec![small, small]), |_| String::new());
         let mb = moved.charts[3].chart.figure.as_str();
         assert!(mb.contains("> MB<") && mb.contains(">45<"), "{mb}");
