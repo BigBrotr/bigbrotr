@@ -11,6 +11,7 @@ use super::form::{
 };
 use super::inert::{inert, inert_line};
 use super::screen::{WIDTH, words};
+use super::stats::first_day;
 use crate::cli::Style;
 
 /// The windows that a terminal names for a relay.
@@ -67,15 +68,30 @@ pub(crate) fn coverage(doc: &CoverageDoc, style: &Style, listing: &mut Listing) 
         return s;
     }
     if listing.first() {
+        if let Some(first) = &doc.first_count {
+            return first_day(first, style);
+        }
         let _ = writeln!(s, "{DASH}  no rows");
-    } else if matches!(doc.items, CoverageItems::Months(_)) {
+    } else if matches!(doc.items, CoverageItems::Months(_)) && style.detail {
         s.push('\n');
         for line in MEANING.iter().flat_map(|text| words(text, WIDTH)) {
             let _ = writeln!(s, "{line}");
         }
     }
-    let to = or_dash(doc.complete_to.as_deref(), inert_line);
-    let _ = writeln!(s, "complete to insert day {to}");
+    s.push('\n');
+    if matches!(doc.items, CoverageItems::Months(_)) && !listing.first() {
+        let _ = writeln!(
+            s,
+            "a relay that was not asked is unknown: it says nothing of its events"
+        );
+    }
+    match &doc.first_count {
+        Some(first) => s.push_str(&first_day(first, style)),
+        None => {
+            let to = or_dash(doc.complete_to.as_deref(), inert_line);
+            let _ = writeln!(s, "complete to {to}");
+        }
+    }
     listing.next(&mut s, style, doc.page.next.as_ref());
     s
 }

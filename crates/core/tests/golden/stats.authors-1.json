@@ -4,6 +4,11 @@
   "params": {
     "period": "month"
   },
+  "range": {
+    "since": "2026-10",
+    "until": "2026-11",
+    "wider": null
+  },
   "one_time_keys": 2940117,
   "items": [
     {

@@ -3,9 +3,9 @@
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
-    DeletionComplianceDoc, DeletionsDoc, EventsDoc, KindsDoc, NoHolderLeftDoc, OverlapDoc, RankDoc,
-    RankEstimateDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc,
-    StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
+    DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindsDoc, NoHolderLeftDoc,
+    OverlapDoc, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
+    SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use serde::Serialize;
@@ -15,10 +15,12 @@ use serde_json::{Value, json};
 use super::examples::golden;
 use super::form::Listing;
 use super::screen::{WIDTH, width};
-use super::screens::{PIPE, Reference, TTY};
+use super::screens::{DETAIL, PIPE, Reference, TTY};
 use super::stats::Paged;
 use super::{author, coverage, kinds, query, rank, stats};
 use crate::cli::Style;
+
+const CITE: Style = Style { cite: true, ..TTY };
 
 fn of_author(doc: &AuthorDoc, style: &Style) -> String {
     // The command makes the npub from the key that it asked for. The rules of every screen spoil the key of the document.
@@ -385,6 +387,73 @@ pub(crate) fn references() -> Vec<Reference> {
         }
         doc["missing"] = missing;
     });
+    // 11 h 20 min before the first count
+    let count = FirstCount {
+        at_ms: Some(1_794_789_000_000),
+        in_s: 40_800,
+        meanwhile: "bigbrotr query '{}' --count --by kind".into(),
+    };
+    let index: StatsIndexDoc = golden("stats");
+    let none: StatsIndexDoc = changed("stats", |doc| {
+        for item in doc["items"].as_array_mut().unwrap() {
+            (item["available"], item["now"]) = (false.into(), Value::Null);
+            item["complete_to"] = Value::Null;
+            doc["missing"][item["question"].as_str().unwrap()] = "not_yet".into();
+        }
+        doc["first_count"] = json!(count);
+    });
+    let uncovered: CoverageDoc = changed("coverage", |doc| {
+        (doc["items"], doc["complete_to"]) = (json!([]), Value::Null);
+        doc["first_count"] = json!(count);
+    });
+    // twelve months, the fourth and the last of them with few of the relays
+    let recent: StatsEventsDoc = changed("stats.events", |doc| {
+        let month = |m: u32| format!("2026-{m:02}");
+        let covered = |m: u32| if m == 4 || m == 12 { 703 } else { 1_290 + m };
+        doc["items"] = (1..=12)
+            .map(|m| {
+                let events = 41_204_118 + 1_350_207 * u64::from(m);
+                let events = if m == 12 { events / 4 } else { events };
+                json!({
+                    "start": format!("{}-01", month(m)), "events": events,
+                    "received_bytes": events * 281, "disk_bytes": events * 187
+                })
+            })
+            .collect();
+        doc["coverage"] = (1..=12)
+            .map(|m| {
+                json!({
+                    "month": month(m), "relays_covered": covered(m), "relays_collected": 1_482,
+                    "weighted_share": if covered(m) == 703 { 0.71 } else { 0.91 },
+                    "low_coverage": covered(m) == 703
+                })
+            })
+            .collect();
+        doc["params"] = json!({ "by": "all", "period": "month" });
+        doc["range"] = json!({
+            "since": "2026-01", "until": "2026-12",
+            "wider": "bigbrotr stats events --period month --since all --by all"
+        });
+    });
+    let ranked: StatsEventsDoc = changed("stats.events", |doc| {
+        doc["items"] = [
+            ("notes", 30_118_204_u64),
+            ("reactions", 14_004_118),
+            ("private", 8_204_377),
+            ("lists", 1_204_004),
+            ("zaps", 310_022),
+        ]
+        .into_iter()
+        .map(|(family, events)| {
+            json!({
+                "start": "2026-11-01", "family": family, "events": events,
+                "received_bytes": events * 281, "disk_bytes": events * 187
+            })
+        })
+        .collect();
+        doc["params"] = json!({ "by": "family", "period": "month" });
+        doc["range"] = json!({ "since": "2026-11", "until": "2026-11", "wider": null });
+    });
     let one_time: AuthorDoc = changed("author", |doc| {
         for key in [
             "counts",
@@ -546,6 +615,18 @@ pub(crate) fn references() -> Vec<Reference> {
             of_coverage,
         ),
         Reference::new(
+            "coverage/month-detail",
+            format!("{month} -v"),
+            &golden::<CoverageDoc>("coverage"),
+            of_coverage,
+        ),
+        Reference::new(
+            "coverage/first-day",
+            "bigbrotr coverage --by month",
+            &uncovered,
+            of_coverage,
+        ),
+        Reference::new(
             "coverage/relay",
             "bigbrotr coverage",
             &by_relay(),
@@ -557,13 +638,43 @@ pub(crate) fn references() -> Vec<Reference> {
             &golden::<KindsDoc>("kinds"),
             kinds::kinds,
         ),
+        Reference::new("stats/stats", "bigbrotr stats", &index, stats::index),
         Reference::new(
-            "stats/stats",
-            "bigbrotr stats",
-            &golden::<StatsIndexDoc>("stats"),
+            "stats/stats-detail",
+            "bigbrotr stats -v",
+            &index,
             stats::index,
         ),
         Reference::new("stats/first", "bigbrotr stats", &first, stats::index),
+        Reference::new("stats/first-day", "bigbrotr stats", &none, stats::index),
+        Reference::new(
+            "stats/question-first-day",
+            "bigbrotr stats events",
+            &count,
+            stats::first_day,
+        ),
+        Reference::new(
+            "stats/events-recent",
+            "bigbrotr stats events --period month --by all",
+            &recent,
+            page::<StatsEventsDoc>,
+        ),
+        Reference::new(
+            "stats/events-ranked",
+            "bigbrotr stats events --period month --month 2026-11 --by family --sort events",
+            &ranked,
+            page::<StatsEventsDoc>,
+        ),
+        of::<StatsEventsDoc>(
+            "stats/events-detail",
+            "stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1 -v",
+            "stats.events",
+        ),
+        of::<StatsEventsDoc>(
+            "stats/events-cite",
+            "stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1 --cite",
+            "stats.events",
+        ),
         of::<StatsEventsDoc>(
             "stats/events",
             "stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
@@ -1093,8 +1204,9 @@ fn first_screen_fits() {
     fits("stats relay-reach", &page(&doc, &TTY));
 }
 
-// Property: `stats` has a line for each question with its number now, the unit in words, and under it what it counts; a
-// number that is not there is a dash with its reason, never a zero, and a change over two coverages says so. `stats
+// Property: `stats` has one line for each question, with the question in words: those with a number first, with the
+// number of the last month; one that is not there is under them with its reason, never a zero, and a change over two
+// coverages says so. With `-v` each has what it counts. `stats
 // summary` prints the first value where it is another one, what changed, and the names that this build does not know. A pipe has the bare values, and no unit in
 // them. Source of truth: the golden documents, whose numbers are by hand; docs/spec/web.md#states.
 #[test]
@@ -1105,27 +1217,30 @@ fn headlines_in_words() {
         doc["missing"]["authors.now"] = "not_yet".into();
     });
     let text = stats::index(&index, &TTY);
-    let line = |start: &str| text.lines().find(|l| l.starts_with(start)).unwrap();
-    let cells = |start: &str| line(start).split_whitespace().collect::<Vec<_>>().join(" ");
+    let of = |start: &str| {
+        let line = text.lines().find(|l| l.starts_with(start)).unwrap();
+        line.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
     assert_eq!(
-        cells("events "),
-        "events 2026-11-01 56,204,118 events +7.7 % 2026-12-09"
+        of("events "),
+        "events How many events were published? 56,204,118 +7.7 %"
     );
     assert_eq!(
-        cells("replication "),
-        "replication 2026-11-01 46.6 % one relay share -3.0 % 2026-12-09"
+        of("replication "),
+        "replication How many notes are on one relay only? 46.6 % -3.0 %"
     );
-    assert_eq!(cells("authors "), "authors — — — 2026-12-09");
+    assert_eq!(of("authors "), "authors How many keys published?");
+    assert!(text.starts_with("                "), "{text}");
+    assert_eq!(text.lines().next().unwrap().trim(), "NOVEMBER 2026  CHANGE");
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert_eq!(
-        words
-            .matches("so the change can be that of the collector")
-            .count(),
-        1,
-        "{text}"
-    );
+    let changed = words.matches("so the change can be that of the collector");
+    assert_eq!(changed.count(), 1, "{text}");
+    let detail = stats::index(&index, &DETAIL);
+    let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
     for item in &index.items {
-        assert!(words.contains(&item.meaning), "{}", item.meaning);
+        assert_eq!(words.matches(&item.asks).count(), 1, "{}", item.asks);
+        assert!(!words.contains(&item.meaning), "{}", item.meaning);
+        assert!(detail.contains(&item.meaning), "{}", item.meaning);
     }
     assert_eq!(
         text.lines()
@@ -1133,7 +1248,9 @@ fn headlines_in_words() {
             .collect::<Vec<_>>(),
         [
             "missing    authors.now: not yet: after the next closed day",
-            "           delay: not recorded"
+            "           delay: not recorded",
+            "complete   to 2026-12-09",
+            "more       bigbrotr stats <question>"
         ]
     );
     assert_eq!(
@@ -1182,7 +1299,7 @@ fn headlines_in_words() {
     assert_eq!(last, want);
 }
 
-// Property: the lines of the citation, joined by a space, are the `cite` of the document, a name of many words and a
+// Property: an answer says how to cite it with `--cite` and with `-v`, and else not. The lines of the citation, joined by a space, are the `cite` of the document, a name of many words and a
 // relay longer than a line included; in a pipe it is one line, for stderr. Source of truth: the field.
 #[test]
 fn cite_is_whole() {
@@ -1194,7 +1311,11 @@ fn cite_is_whole() {
         "one".to_owned(),
     ] {
         let doc: StatsEventsDoc = changed("stats.events", |doc| doc["cite"] = cite.clone().into());
-        let text = page(&doc, &TTY);
+        for plain in [page(&doc, &TTY), stats::notes(&doc, &PIPE).join("\n")] {
+            assert!(!plain.contains(&cite) && !plain.contains("cite"), "{plain}");
+        }
+        assert!(page(&doc, &DETAIL).contains("\ncite\n"));
+        let text = page(&doc, &CITE);
         let (_, lines) = text.split_once("\ncite\n").unwrap();
         assert_eq!(
             lines.lines().collect::<Vec<&str>>().join(" "),
@@ -1205,7 +1326,7 @@ fn cite_is_whole() {
         assert!(over.clone().all(|line| line == long), "{text}");
         assert!(!page(&doc, &PIPE).contains("cite"));
         assert_eq!(
-            stats::notes(&doc, &PIPE).last(),
+            stats::notes(&doc, &Style { cite: true, ..PIPE }).last(),
             Some(&format!("cite\t{cite}"))
         );
     }
@@ -1230,11 +1351,11 @@ fn rows_of_a_pipe() {
     listing.more = false;
     let last = stats::answer(&doc, &TTY, &mut listing);
     assert!(
-        first.contains("DAY") && !first.contains("coverage"),
+        first.contains("DAY") && !first.contains("relays covered"),
         "{first}"
     );
     assert!(
-        !last.contains("DAY") && last.matches("coverage ").count() == 1,
+        !last.contains("DAY") && last.matches("relays covered ").count() == 1,
         "{last}"
     );
     let relay = stats::relay(&golden("stats.relay"), &PIPE);

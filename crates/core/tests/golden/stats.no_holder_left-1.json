@@ -2,6 +2,11 @@
   "format": "bigbrotr.stats.no_holder_left/1",
   "meaning": "\"No audited holder still has it\": published events whose copy is gone from every relay that this installation saw holding them, each audited after it was seen there. Other relays may still hold them.",
   "params": {},
+  "range": {
+    "since": "2026-09",
+    "until": "2026-11",
+    "wider": null
+  },
   "items": [
     {
       "month": "2026-09",

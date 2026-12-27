@@ -1,15 +1,16 @@
-//! The texts of `stats` (docs/spec/cli.md#stats). On a terminal an answer is its meaning, its rows, what they rest on,
-//! and the line to cite. A pipe has the rows alone: `under` gives the rest, which the command writes to stderr.
+//! The texts of `stats` (docs/spec/cli.md#stats). On a terminal an answer is its rows, then what changes how they are
+//! read: the periods, the coverage, what is missing. `-v` adds the meaning and each month, `--cite` the citation. A pipe
+//! has the rows alone: `notes` gives the rest, which the command writes to stderr.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use bigbrotr_core::doc::{
-    Against, AuthorVolumeDoc, AuthorsDoc, By, Change, CitedDoc, Complete, CountBy, Delay,
-    DelayBounds, DeletionsDoc, IndexItem, KeptMonth, KindGroup, Late, Missing, MissingWord,
-    MonthCoverage, Moved, NotStored, OverlapDoc, OverlapPair, Period, Removals, Replication,
-    ReplicationDoc, SeenOnNoOther, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc,
-    StatsSummaryDoc, SummaryItem, Unit,
+    Against, AnswerRange, AuthorVolumeDoc, AuthorsDoc, By, Change, CitedDoc, Complete, CountBy,
+    Delay, DelayBounds, DeletionsDoc, FirstCount, IndexItem, KeptMonth, KindGroup, Late, Missing,
+    MissingWord, MonthCoverage, Moved, NotStored, Now, OverlapDoc, OverlapPair, Period, Removals,
+    Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
+    StatsRelayDoc, StatsSummaryDoc, SummaryItem, Unit,
 };
 use serde::Serialize;
 
@@ -19,6 +20,7 @@ use super::form::{
     span, thousands, whole, word,
 };
 use super::inert::{inert, inert_line};
+use super::mark::Mark;
 use super::screen::{Screen, WIDTH, width, words};
 use crate::cli::Style;
 
@@ -27,10 +29,22 @@ const LABEL: usize = 11;
 /// The groups of relays that a terminal names for a month.
 const GROUPS: usize = 3;
 
+/// The relays behind the numbers of a month, or of a month and kind.
+pub(crate) struct Covered {
+    month: String,
+    kind: Option<u16>,
+    /// Those that were covered, of those that collect read.
+    relays: (u64, u64),
+    /// The share of the events.
+    weighted: Option<f64>,
+    is_low: bool,
+}
+
 /// What each answer has beside its rows.
 pub(crate) struct Frame<'a> {
     /// The sentence of the document: what is counted, on which axis and among what.
     meaning: String,
+    range: Option<&'a AnswerRange>,
     missing: &'a Missing,
     complete: &'a Complete,
     kept: &'a [KeptMonth],
@@ -41,6 +55,10 @@ pub(crate) trait Answer {
     fn frame(&self) -> Frame<'_>;
     /// The facts of this answer alone, each a label and its facts.
     fn facts(&self, style: &Style) -> Vec<Fact>;
+    /// The denominator of each month, the last one last.
+    fn coverage(&self) -> Vec<Covered> {
+        Vec::new()
+    }
     /// What a reader has to know before the first number: a label and its sentences.
     fn before(&self) -> Option<Fact> {
         None
@@ -56,7 +74,15 @@ pub(crate) trait Paged: Answer + Serialize {
 macro_rules! frame {
     ($doc:expr, $kept:expr) => {
         Frame {
+            range: Some(&$doc.range),
+            ..frame!($doc, $kept, None)
+        }
+    };
+    // an answer with no range: of one day, or of a window that ends now
+    ($doc:expr, $kept:expr, None) => {
+        Frame {
             meaning: word(&$doc.meaning),
+            range: None,
             missing: &$doc.missing,
             complete: &$doc.complete,
             kept: $kept,
@@ -73,16 +99,16 @@ pub(crate) type Fact = (String, Vec<String>);
 /// The text of a page. The facts of the pages before the last one wait in `listing`.
 pub(crate) fn answer<A: Paged>(doc: &A, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
-    if style.tty && !style.quiet && listing.first() && listing.under.is_empty() {
-        for line in words(&doc.frame().meaning, WIDTH) {
-            let _ = writeln!(s, "{line}");
-        }
-        if let Some((label, facts)) = doc.before() {
-            let _ = writeln!(s, "\n{label}:");
-            for fact in facts {
-                for (i, line) in words(&fact, WIDTH - 2).into_iter().enumerate() {
-                    let _ = writeln!(s, "{}{line}", if i == 0 { "- " } else { "  " });
-                }
+    if style.tty
+        && !style.quiet
+        && listing.first()
+        && listing.under.is_empty()
+        && let Some((label, facts)) = doc.before()
+    {
+        let _ = writeln!(s, "{label}:");
+        for fact in facts {
+            for (i, line) in words(&fact, WIDTH - 2).into_iter().enumerate() {
+                let _ = writeln!(s, "{}{line}", if i == 0 { "- " } else { "  " });
             }
         }
         s.push('\n');
@@ -102,16 +128,27 @@ pub(crate) fn answer<A: Paged>(doc: &A, style: &Style, listing: &mut Listing) ->
     if listing.first() {
         let _ = writeln!(s, "{DASH}  no rows");
     }
-    let mut screen = Screen::new(style, LABEL);
-    screen.gap();
-    rest(&mut screen, &listing.under);
-    s.push_str(&screen.end());
-    s.push_str("cite\n");
-    for line in cite(doc.frame().cite) {
-        let _ = writeln!(s, "{line}");
-    }
+    end(&mut s, doc, style, &listing.under);
     listing.next(&mut s, style, doc.next());
     s
+}
+
+/// What stands under the rows of the last page.
+fn end<A: Answer>(s: &mut String, doc: &A, style: &Style, under: &[Fact]) {
+    let mut screen = Screen::new(style, LABEL);
+    screen.gap();
+    rest(&mut screen, under);
+    let frame = doc.frame();
+    if let Some(wider) = frame.range.and_then(|range| range.wider.as_ref()) {
+        screen.text(&format!("{:<LABEL$}", "all"), &inert_line(wider));
+    }
+    s.push_str(&screen.end());
+    if style.cites() {
+        s.push_str("cite\n");
+        for line in cite(frame.cite) {
+            let _ = writeln!(s, "{line}");
+        }
+    }
 }
 
 /// The facts, those with one label under it.
@@ -122,22 +159,39 @@ fn rest(screen: &mut Screen<'_>, under: &[Fact]) {
     }
 }
 
-/// What stands under the rows of a page: what it counts beside them, what is missing and why, and how far it is
-/// complete.
+/// What stands under the rows of a page: what it counts beside them, what is missing and why, its periods and how far
+/// it is complete. With `-v` also its meaning and the coverage of each month.
 fn under<A: Answer>(doc: &A, style: &Style) -> Vec<Fact> {
     let mut facts = doc.facts(style);
     let frame = doc.frame();
+    if style.detail {
+        facts.insert(0, ("meaning".into(), vec![inert_line(&frame.meaning)]));
+    }
     facts.extend(missing(frame.missing));
     let kept = frame
         .kept
         .iter()
         .map(|k| format!("{}: {}", inert_line(&k.month), inert_line(&k.note)));
     facts.extend(some("kept", kept.collect()));
+    facts.extend(frame.range.and_then(periods));
+    let coverage = doc.coverage();
+    let mut relays = Vec::new();
+    match coverage.as_slice() {
+        [.., last] if !style.detail => {
+            relays.push(last.short(coverage.len() > 1));
+            let low = coverage.iter().filter(|c| c.is_low);
+            let low: Vec<String> = low.map(Covered::of).collect();
+            facts.extend((!low.is_empty()).then(|| ("coverage".into(), vec![few(&low)])));
+        }
+        months => facts.extend(
+            months
+                .iter()
+                .map(|month| ("coverage".into(), vec![month.whole()])),
+        ),
+    }
     let complete = frame.complete;
-    let mut to = vec![format!(
-        "to insert day {}",
-        inert_line(&complete.complete_to)
-    )];
+    let mut to = vec![format!("to {}", inert_line(&complete.complete_to))];
+    to.append(&mut relays);
     if let Some(r) = &complete.rebuilding {
         to.push(format!(
             "rebuilding since {} UTC; numbers as of {}",
@@ -149,12 +203,46 @@ fn under<A: Answer>(doc: &A, style: &Style) -> Vec<Fact> {
     facts
 }
 
+/// The months whose numbers rest on few of the relays.
+fn few(months: &[String]) -> String {
+    let named = months.iter().take(3).cloned().collect::<Vec<_>>();
+    let more = match months.len() - named.len() {
+        0 => String::new(),
+        n => format!(" and {n} more"),
+    };
+    format!("low: few of the relays in {}{more}", named.join(", "))
+}
+
+/// The periods of an answer whose request named no start: a reader sees that they are not all.
+fn periods(range: &AnswerRange) -> Option<Fact> {
+    range.wider.as_ref()?;
+    let since = range.since.as_deref().unwrap_or_default();
+    // a month is `2026-11`, a day has two more digits
+    let last = if since.len() == 7 {
+        "the last 12 months"
+    } else {
+        "the last 30 days"
+    };
+    let ends = format!("{} to {}", inert_line(since), inert_line(&range.until));
+    Some(("period".into(), vec![last.to_owned(), ends]))
+}
+
 /// The lines of a pipe for stderr, each a record: those of `under`, and the citation unchanged.
 pub(crate) fn notes<A: Answer>(doc: &A, style: &Style) -> Vec<String> {
-    let facts = doc.before().into_iter().chain(under(doc, style));
+    let frame = doc.frame();
+    let wider = frame.range.and_then(|range| range.wider.as_ref());
+    let wider = wider.map(|wider| ("all".to_owned(), vec![inert_line(wider)]));
+    let facts = doc
+        .before()
+        .into_iter()
+        .chain(under(doc, style))
+        .chain(wider);
+    let cite = style
+        .cites()
+        .then(|| format!("cite\t{}", inert(frame.cite)));
     facts
         .map(|(label, facts)| format!("{label}\t{}", facts.join("\t")))
-        .chain([format!("cite\t{}", inert(doc.frame().cite))])
+        .chain(cite)
         .collect()
 }
 
@@ -209,32 +297,48 @@ fn some(label: &str, facts: Vec<String>) -> Option<Fact> {
     (!facts.is_empty()).then(|| (label.into(), facts))
 }
 
-/// `coverage`: the denominator of each month, and of each month and kind of `replication`.
-fn covered(
-    of: &str,
-    (covered, collected): (u64, u64),
-    weighted: Option<f64>,
-    is_low: bool,
-) -> String {
-    let weighted = weighted.map_or(String::new(), |share| {
-        format!(" ({} by events)", percent_whole(share))
-    });
-    let low = if is_low { ", low coverage" } else { "" };
-    format!(
-        "{}: relays covered {} of {} collected{weighted}{low}",
-        inert_line(of),
-        thousands(covered),
-        thousands(collected)
-    )
+impl Covered {
+    fn of(&self) -> String {
+        let month = inert_line(&self.month);
+        match self.kind {
+            Some(kind) => format!("{month} kind {kind}"),
+            None => month,
+        }
+    }
+
+    /// `relays covered 1,294 of 1,482 (91 % by events)`, with its month when the answer has others.
+    fn short(&self, names_month: bool) -> String {
+        let (covered, collected) = self.relays;
+        let month = if names_month {
+            format!(" in {}", self.of())
+        } else {
+            String::new()
+        };
+        let weighted = self.weighted.map_or(String::new(), |share| {
+            format!(" ({} by events)", percent_whole(share))
+        });
+        format!(
+            "relays covered {} of {}{month}{weighted}",
+            thousands(covered),
+            thousands(collected)
+        )
+    }
+
+    fn whole(&self) -> String {
+        let low = if self.is_low { ", low coverage" } else { "" };
+        format!("{}: {}{low}", self.of(), self.short(false))
+    }
 }
 
-fn months(coverage: &[MonthCoverage]) -> Vec<Fact> {
-    let month = |c: &MonthCoverage| {
-        let relays = (c.relays_covered, c.relays_collected);
-        covered(&c.month, relays, c.weighted_share, c.low_coverage)
+fn months(coverage: &[MonthCoverage]) -> Vec<Covered> {
+    let month = |c: &MonthCoverage| Covered {
+        month: c.month.clone(),
+        kind: None,
+        relays: (c.relays_covered, c.relays_collected),
+        weighted: c.weighted_share,
+        is_low: c.low_coverage,
     };
-    let facts = coverage.iter().map(|c| ("coverage".into(), vec![month(c)]));
-    facts.collect()
+    coverage.iter().map(month).collect()
 }
 
 /// The months of a count of sightings with provenance off: they have no number, and never 0.
@@ -278,8 +382,12 @@ impl Answer for StatsEventsDoc {
         frame!(self, &[])
     }
 
+    fn coverage(&self) -> Vec<Covered> {
+        months(&self.coverage)
+    }
+
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        let mut facts = months(&self.coverage);
+        let mut facts = Vec::new();
         let items = self.items.iter().flatten();
         facts.extend(not_alike(items.map(|i| (&*i.start, None, &i.against))));
         facts
@@ -318,13 +426,32 @@ impl Paged for StatsEventsDoc {
         numbers.extend(by_month.then_some("ON DISK"));
         numbers.extend(self.params.compare.map(|_| CHANGE));
         let columns = (self.params.by, start, &*numbers);
-        grouped(s, style, columns, &rows, listing);
+        let events = self.items.iter().flatten().map(|i| i.numbers.events);
+        grouped(
+            s,
+            style,
+            columns,
+            rows,
+            &events.collect::<Vec<_>>(),
+            listing,
+        );
     }
 }
 
 impl Answer for ReplicationDoc {
     fn frame(&self) -> Frame<'_> {
         frame!(self, &self.kept)
+    }
+
+    fn coverage(&self) -> Vec<Covered> {
+        let of = self.coverage.iter().map(|c| Covered {
+            month: c.month.clone(),
+            kind: Some(c.kind),
+            relays: (c.relays_covered, c.relays_collected),
+            weighted: c.weighted_share,
+            is_low: c.low_coverage,
+        });
+        of.collect()
     }
 
     fn facts(&self, style: &Style) -> Vec<Fact> {
@@ -346,12 +473,6 @@ impl Answer for ReplicationDoc {
             });
             facts.extend(some("events on", bucket.collect()));
         }
-        facts.extend(self.coverage.iter().map(|c| {
-            let of = format!("{} kind {}", c.month, c.kind);
-            let relays = (c.relays_covered, c.relays_collected);
-            let month = covered(&of, relays, c.weighted_share, c.low_coverage);
-            ("coverage".into(), vec![month])
-        }));
         facts.extend(not_recorded(&self.not_recorded));
         let items = self.items.iter().flatten();
         let items = items.map(|i| (&*i.month, Some(i.kind), &i.against));
@@ -426,8 +547,12 @@ impl Answer for AuthorsDoc {
         frame!(self, &[])
     }
 
+    fn coverage(&self) -> Vec<Covered> {
+        months(&self.coverage)
+    }
+
     fn facts(&self, style: &Style) -> Vec<Fact> {
-        let mut facts = months(&self.coverage);
+        let mut facts = Vec::new();
         if let Some(n) = self.one_time_keys {
             let keys = format!(
                 "{} one-time keys, counted apart, of no period",
@@ -477,7 +602,7 @@ impl Paged for AuthorsDoc {
 
 impl Answer for CitedDoc {
     fn frame(&self) -> Frame<'_> {
-        frame!(self, &[])
+        frame!(self, &[], None)
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
@@ -533,13 +658,18 @@ impl Paged for CitedDoc {
             cut: Some(7),
             ..PLAIN
         };
-        table(s, style, &columns, &rows, listing);
+        let authors: Vec<u64> = self.items.iter().flatten().map(|i| i.authors).collect();
+        ranked(s, style, &columns, rows, (0, &authors), listing);
     }
 }
 
 impl Answer for AuthorVolumeDoc {
     fn frame(&self) -> Frame<'_> {
         frame!(self, &self.kept)
+    }
+
+    fn coverage(&self) -> Vec<Covered> {
+        months(&self.coverage)
     }
 
     fn facts(&self, style: &Style) -> Vec<Fact> {
@@ -560,7 +690,6 @@ impl Answer for AuthorVolumeDoc {
             });
             facts.extend(some("by events", bucket.collect()));
         }
-        facts.extend(months(&self.coverage));
         let items = self.items.iter().flatten();
         facts.extend(not_alike(items.map(|i| (&*i.month, None, &i.against))));
         facts
@@ -589,6 +718,8 @@ impl Paged for AuthorVolumeDoc {
                 row
             })
             .collect();
+        let items = self.items.iter().flatten();
+        let authors: Vec<u64> = items.map(|i| i.numbers.authors).collect();
         let mut numbers = vec![
             "AUTHORS", "EVENTS", "NO OTHER", "TOP 10", "TOP 100", "TOP 1000",
         ];
@@ -597,7 +728,8 @@ impl Paged for AuthorVolumeDoc {
             s,
             style,
             (self.params.by, "MONTH", &numbers),
-            &rows,
+            rows,
+            &authors,
             listing,
         );
     }
@@ -625,7 +757,8 @@ fn grouped(
     s: &mut String,
     style: &Style,
     (by, first, numbers): (By, &str, &[&str]),
-    rows: &[Vec<String>],
+    rows: Vec<Vec<String>>,
+    of_first: &[u64],
     listing: &mut Listing,
 ) {
     let of: &[&str] = match by {
@@ -656,7 +789,14 @@ fn grouped(
         from: &from,
         cut: (by == By::Kind).then_some(2),
     };
-    table(s, style, &columns, rows, listing);
+    // the largest first, and all of one period: the rows are a ranking, whichever order was asked for
+    let mut starts = rows.iter().map(|row| &row[0]);
+    let is_one = starts
+        .next()
+        .is_some_and(|first| starts.all(|start| start == first));
+    let is_ranked = is_one && of_first.is_sorted_by(|a, b| a >= b);
+    let values = if is_ranked { of_first } else { &[] };
+    ranked(s, style, &columns, rows, (1 + of.len(), values), listing);
 }
 
 impl Answer for StatsDelayDoc {
@@ -754,6 +894,10 @@ impl Answer for DeletionsDoc {
         frame!(self, &[])
     }
 
+    fn coverage(&self) -> Vec<Covered> {
+        months(self.coverage.as_deref().unwrap_or_default())
+    }
+
     fn facts(&self, style: &Style) -> Vec<Fact> {
         let n = |n: u64| count(style, n);
         let mut facts = Vec::new();
@@ -778,7 +922,6 @@ impl Answer for DeletionsDoc {
                 ],
             ));
         }
-        facts.extend(months(self.coverage.as_deref().unwrap_or_default()));
         let items = self.items.iter().flatten();
         facts.extend(not_alike(items.map(|i| (&*i.month, None, &i.against))));
         facts
@@ -888,47 +1031,168 @@ fn contained(i: &OverlapPair, params: &bigbrotr_core::doc::OverlapParams) -> Opt
     }
 }
 
-/// `stats` with no question: a row for each, with the number that stands for it now, and under it what it counts.
+/// `stats` with no question: a line for each. Those with a number first, each with the number of its last ended period;
+/// then the others, whose answer is a list. A pipe has one row for each, and `-v` the meaning too.
 pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
-    let row = |i: &IndexItem| {
-        let now = i.now.as_ref();
-        let mut row = vec![
-            inert_line(&i.question),
-            or_dash(now, |now| inert_line(&now.start)),
-            or_dash(now, |now| of_unit(style, now.unit, now.value.0, &now.field)),
-            or_dash(now.and_then(|now| now.change), |part| change(style, part)),
-            or_dash(i.complete_to.as_deref(), inert_line),
-        ];
-        if !style.tty {
-            let field = or_dash(now, |now| inert_line(&now.field));
-            row.extend([field, word(&i.theme), inert(&i.meaning)]);
-        } else if !style.quiet {
-            row.push(inert(&i.meaning));
-            let older = now.filter(|now| i.complete_to.as_ref() != Some(&now.as_of));
-            row.extend(older.map(|now| format!("as shown on {}", inert_line(&now.as_of))));
-            let is_low = now.is_some_and(|now| now.low_coverage == Some(true));
-            row.extend(is_low.then(|| "low coverage".to_owned()));
-            let is_other = now.is_some_and(|now| now.coverage_changed == Some(true));
-            row.extend(is_other.then(|| OTHER_COVERAGE.to_owned()));
-        }
+    if !style.tty {
+        return piped_index(doc, style);
+    }
+    let mut s = String::new();
+    if let Some(first) = &doc.first_count {
+        s.push_str(&first_day(first, style));
+        s.push('\n');
+    }
+    let numbers: Vec<(&IndexItem, &Now)> = doc
+        .items
+        .iter()
+        .filter_map(|i| Some((i, i.now.as_ref()?)))
+        .collect();
+    let start = numbers.first().map(|(_, now)| &now.start);
+    let is_one = numbers.iter().all(|(_, now)| Some(&now.start) == start);
+    let name = |i: &IndexItem| {
+        vec![
+            format!("{:<NAME$}", inert_line(&i.question)),
+            inert_line(&i.asks),
+        ]
+    };
+    let more = |i: &IndexItem| style.detail.then(|| inert(&i.meaning));
+    let of_number = |(i, now): &(&IndexItem, &Now)| {
+        let mut row = name(i);
+        row.push(amount(style, now.unit, now.value.0));
+        row.push(or_dash(now.change, |part| change(style, part)));
+        row.extend(more(i));
+        row.extend((!is_one).then(|| format!("of the period from {}", inert_line(&now.start))));
+        let older = i.complete_to.as_ref() != Some(&now.as_of);
+        row.extend(older.then(|| format!("as shown on {}", inert_line(&now.as_of))));
+        row.extend((now.low_coverage == Some(true)).then(|| "low coverage".to_owned()));
+        row.extend((now.coverage_changed == Some(true)).then(|| OTHER_COVERAGE.to_owned()));
         row
     };
-    let rows: Vec<Vec<String>> = doc.items.iter().map(row).collect();
+    let rows: Vec<Vec<String>> = numbers.iter().map(of_number).collect();
+    let period = start.filter(|_| is_one).map(|start| month_said(start));
+    let header = ["", "", period.as_deref().unwrap_or("NOW"), CHANGE];
     let columns = Columns {
-        header: &["QUESTION", "PERIOD FROM", "NOW", "CHANGE", "COMPLETE TO"],
+        header: &header,
         right: &[2, 3],
         ..PLAIN
     };
-    let mut s = String::new();
     table(&mut s, style, &columns, &rows, &mut Listing::default());
-    let facts = missing(&doc.missing);
-    if style.tty && !style.quiet && !facts.is_empty() {
-        let mut screen = Screen::new(style, LABEL);
-        screen.gap();
-        rest(&mut screen, &facts);
-        s.push_str(&screen.end());
+    let lists = doc.items.iter().filter(|i| i.now.is_none());
+    let lists: Vec<Vec<String>> = lists
+        .map(|i| name(i).into_iter().chain(more(i)).collect())
+        .collect();
+    if !rows.is_empty() && !lists.is_empty() {
+        s.push('\n');
     }
+    table(&mut s, style, &PLAIN, &lists, &mut Listing::default());
+    if style.quiet {
+        return s;
+    }
+    let mut facts = Vec::new();
+    if doc.first_count.is_none() {
+        facts.extend(missing(&doc.missing));
+        facts.extend(some("complete", complete_to(&doc.items)));
+    }
+    facts.push(("more".into(), vec!["bigbrotr stats <question>".into()]));
+    let mut screen = Screen::new(style, LABEL);
+    screen.gap();
+    rest(&mut screen, &facts);
+    s.push_str(&screen.end());
     s
+}
+
+/// The width of the longest name of a question, so that both parts of the screen have one column of names.
+const NAME: usize = 13;
+
+/// The last insert day of the questions: that of most of them, and each other one with its questions.
+fn complete_to(items: &[IndexItem]) -> Vec<String> {
+    let mut days: Vec<(&str, Vec<&str>)> = Vec::new();
+    for i in items {
+        let Some(day) = i.complete_to.as_deref() else {
+            continue;
+        };
+        match days.iter_mut().find(|(of, _)| *of == day) {
+            Some((_, questions)) => questions.push(&i.question),
+            None => days.push((day, vec![&i.question])),
+        }
+    }
+    days.sort_by_key(|(_, questions)| std::cmp::Reverse(questions.len()));
+    let text = |(n, (day, questions)): (usize, &(&str, Vec<&str>))| match n {
+        0 => format!("to {}", inert_line(day)),
+        _ => format!(
+            "{} to {}",
+            inert_line(&questions.join(", ")),
+            inert_line(day)
+        ),
+    };
+    days.iter().enumerate().map(text).collect()
+}
+
+/// `NOVEMBER 2026`, from the first day of the month; another text stays as it is.
+fn month_said(start: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "JANUARY",
+        "FEBRUARY",
+        "MARCH",
+        "APRIL",
+        "MAY",
+        "JUNE",
+        "JULY",
+        "AUGUST",
+        "SEPTEMBER",
+        "OCTOBER",
+        "NOVEMBER",
+        "DECEMBER",
+    ];
+    let of = || {
+        let (year, rest) = start.split_once('-')?;
+        let month: usize = rest.split('-').next()?.parse().ok()?;
+        Some(format!("{} {year}", MONTHS.get(month.checked_sub(1)?)?))
+    };
+    of().unwrap_or_else(|| inert_line(start))
+}
+
+fn piped_index(doc: &StatsIndexDoc, style: &Style) -> String {
+    let row = |i: &IndexItem| {
+        let now = i.now.as_ref();
+        vec![
+            inert_line(&i.question),
+            or_dash(now, |now| inert_line(&now.start)),
+            or_dash(now, |now| amount(style, now.unit, now.value.0)),
+            or_dash(now.and_then(|now| now.change), |part| change(style, part)),
+            or_dash(i.complete_to.as_deref(), inert_line),
+            or_dash(now, |now| inert_line(&now.field)),
+            word(&i.theme),
+            inert(&i.meaning),
+        ]
+    };
+    let rows: Vec<Vec<String>> = doc.items.iter().map(row).collect();
+    let mut s = String::new();
+    table(&mut s, style, &PLAIN, &rows, &mut Listing::default());
+    s
+}
+
+/// The first day of an installation: when its first numbers are there, and what answers until then.
+pub(crate) fn first_day(first: &FirstCount, style: &Style) -> String {
+    let mut s = String::new();
+    for line in words(&sentence(&first.when()), WIDTH) {
+        let _ = writeln!(s, "{line}");
+    }
+    let mut screen = Screen::new(style, LABEL);
+    screen.text(&format!("{:<LABEL$}", "now"), &inert_line(&first.meanwhile));
+    s.push_str(&screen.end());
+    s
+}
+
+/// The clause of a problem as a sentence.
+pub(crate) fn sentence(clause: &str) -> String {
+    let mut chars = clause.chars();
+    let first = chars.next().map(char::to_uppercase);
+    let mut said: String = first.into_iter().flatten().chain(chars).collect();
+    if !said.ends_with('.') {
+        said.push('.');
+    }
+    said
 }
 
 /// The lines of a pipe for stderr: the questions with no answer and the numbers that are not there, each with its reason.
@@ -941,17 +1205,6 @@ pub(crate) fn no_answer(doc: &StatsIndexDoc) -> Vec<String> {
 /// Under a change that can be that of the collector and not of the network.
 const OTHER_COVERAGE: &str =
     "the coverage of the two periods is not the same, so the change can be that of the collector";
-
-/// A value with its unit; the unit of a share is its `field`.
-fn of_unit(style: &Style, unit: Unit, value: f64, field: &str) -> String {
-    let number = amount(style, unit, value);
-    match unit {
-        _ if !style.tty => number,
-        Unit::Share => format!("{number} {}", inert_line(&field.replace('_', " "))),
-        Unit::Bytes => number,
-        _ => format!("{number} {}", word(&unit).replace('_', " ")),
-    }
-}
 
 fn amount(style: &Style, unit: Unit, value: f64) -> String {
     match unit {
@@ -1119,7 +1372,6 @@ pub(crate) fn relay(doc: &StatsRelayDoc, style: &Style) -> String {
     if style.tty {
         let mut screen = Screen::new(style, LABEL);
         screen.row("relay", &[vec![inert(&doc.relay)]]);
-        screen.text("", &doc.frame().meaning);
         if let Some(since) = &doc.since {
             screen.row("since", &[vec![inert_line(since)]]);
         }
@@ -1220,14 +1472,7 @@ pub(crate) fn relay(doc: &StatsRelayDoc, style: &Style) -> String {
     if !style.tty {
         return s;
     }
-    let mut screen = Screen::new(style, LABEL);
-    screen.gap();
-    rest(&mut screen, &under(doc, style));
-    s.push_str(&screen.end());
-    s.push_str("cite\n");
-    for line in cite(doc.frame().cite) {
-        let _ = writeln!(s, "{line}");
-    }
+    end(&mut s, doc, style, &under(doc, style));
     s
 }
 
@@ -1314,6 +1559,46 @@ fn table(
         listing.rows(s, style, columns, rows);
     }
 }
+
+/// `table` of a ranked answer: with room, each row has a bar for the number of its column `at`, one of `values`.
+fn ranked(
+    s: &mut String,
+    style: &Style,
+    columns: &Columns<'_>,
+    rows: Vec<Vec<String>>,
+    (at, values): (usize, &[u64]),
+    listing: &mut Listing,
+) {
+    let most = values.iter().copied().max().unwrap_or(0);
+    if !style.tty || style.width < WIDE || values.len() < 2 || most == 0 {
+        return table(s, style, columns, &rows, listing);
+    }
+    let mut header = columns.header.to_vec();
+    header.insert(at + 1, "");
+    let moved = |i: usize| if i > at { i + 1 } else { i };
+    let right: Vec<usize> = columns.right.iter().map(|i| moved(*i)).collect();
+    let from: Vec<(usize, usize)> = columns.from.iter().map(|(i, w)| (moved(*i), *w)).collect();
+    let bar = |n: u64| {
+        // rounded up: a number that is not 0 has a cell
+        let cells = (u128::from(n) * BAR).div_ceil(u128::from(most));
+        let symbol = Mark::Filled.symbol();
+        (0..cells).map(|_| symbol).collect::<String>()
+    };
+    let rows = rows.into_iter().zip(values).map(|(mut row, n)| {
+        row.insert(at + 1, bar(*n));
+        row
+    });
+    let columns = Columns {
+        header: &header,
+        right: &right,
+        from: &from,
+        cut: columns.cut.map(moved),
+    };
+    table(s, style, &columns, &rows.collect::<Vec<_>>(), listing);
+}
+
+/// The cells of the longest bar.
+const BAR: u128 = 20;
 
 fn share(style: &Style, share: f64) -> String {
     if style.tty {

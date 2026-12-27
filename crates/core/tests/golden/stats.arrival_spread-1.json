@@ -2,6 +2,11 @@
   "format": "bigbrotr.stats.arrival_spread/1",
   "meaning": "\"Arrival spread across relays\": for one published event, the time between its first and its last live arrival here from distinct relays, within 7 days of the first one, by the clock of this host.",
   "params": {},
+  "range": {
+    "since": "2026-10",
+    "until": "2026-11",
+    "wider": null
+  },
   "items": [
     {
       "month": "2026-10",

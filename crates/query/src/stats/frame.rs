@@ -440,7 +440,7 @@ impl<const N: usize> Frame<N> {
     }
 
     pub(super) fn citation(self, denominator: Denominator<'_>) -> Citation {
-        // the answer of one relay has days and months, and no one start says both
+        // the answer of one relay has days and months, and no one start says both: its insert day gives it again
         let range = match self.question {
             Question::Relay => self.filter.range,
             _ => self.range,

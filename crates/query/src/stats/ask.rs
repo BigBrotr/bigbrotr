@@ -501,9 +501,13 @@ mod tests {
     fn range_by_first_day() {
         let cut = first_day(202_612) + 8;
         let day = |m: u32, d: u16| When::Day(first_day(m) + d - 1);
-        let range = |since, until| Range { since, until };
-        assert_eq!(Range::default().months(cut), (197_001, 202_612));
-        assert_eq!(Range::default().days(cut), (0, cut));
+        let range = |since: Option<When>, until| Range {
+            since: since.map_or(Since::All, Since::At),
+            until,
+        };
+        let all = range(None, None);
+        assert_eq!(all.months(cut), (197_001, 202_612));
+        assert_eq!(all.days(cut), (0, cut));
         assert_eq!(Range::month(202_611).months(cut), (202_611, 202_611));
         let inside = range(Some(day(202_611, 15)), Some(day(202_611, 20)));
         assert_eq!(inside.months(cut), (202_612, 202_611));
@@ -525,5 +529,76 @@ mod tests {
             assert_eq!(problem.errors[0].field, field, "{range:?}");
         }
         inside.check().unwrap();
+    }
+    // stats::recent_by_default, the periods. Property: with no start an answer by day has the 30 days up to its end, and one
+    // by week or month the 12 months up to it, the month of the end with them, over the end of a year and at the first
+    // month that a table holds; `all` and a start of the request stay as they are. The words and the arguments of the
+    // citation name the start. Source of truth: docs/spec/api.md#res-stats, "Which periods an answer holds"; the days by
+    // hand.
+    #[test]
+    fn recent_by_default() {
+        let cut = first_day(202_612) + 8;
+        let recent = Range::default();
+        let day = recent.from_its_start(Period::Day, cut);
+        assert_eq!(day.days(cut), (first_day(202_611) + 9, cut));
+        assert_eq!(day.ends(Period::Day, cut).0.as_deref(), Some("2026-11-10"));
+        for period in [Period::Week, Period::Month] {
+            let of = recent.from_its_start(period, cut);
+            assert_eq!(of.months(cut), (202_601, 202_612), "{period:?}");
+        }
+        let until = |month| Range {
+            until: Some(When::Month(month)),
+            ..recent
+        };
+        let of = until(202_602).from_its_start(Period::Month, cut);
+        assert_eq!(of.months(cut), (202_503, 202_602));
+        let of = until(202_602).from_its_start(Period::Day, cut);
+        assert_eq!(
+            of.days(cut),
+            (first_day(202_603) - 30, first_day(202_603) - 1)
+        );
+        let of = until(197_002).from_its_start(Period::Month, cut);
+        assert_eq!(of.months(cut), (FIRST_MONTH, 197_002));
+        for range in [
+            Range::month(202_611),
+            Range {
+                since: Since::All,
+                until: None,
+            },
+        ] {
+            assert_eq!(range.from_its_start(Period::Day, cut), range);
+        }
+
+        let mut filter = Filter::new(Period::Day);
+        filter.arg("--period", "day");
+        filter.range(&recent);
+        filter.kinds(&[1]);
+        assert_eq!(filter.args(), "--period day --kinds 1");
+        let named = filter.with(day);
+        assert_eq!(named.words(), "2026-11-10..2026-12-09, kinds 1");
+        assert_eq!(
+            named.args(),
+            "--period day --since 2026-11-10 --until 2026-12-09 --kinds 1"
+        );
+        let range = filter.answer_range(Question::Events, day, (cut, false));
+        assert_eq!(
+            range.wider.as_deref(),
+            Some("bigbrotr stats events --period day --since all --kinds 1")
+        );
+        let as_of = filter.answer_range(Question::Events, day, (cut, true));
+        assert!(as_of.wider.unwrap().ends_with(" --as-of 2026-12-09"));
+        let all = filter.with(Range {
+            since: Since::All,
+            until: None,
+        });
+        assert_eq!(all.words(), "all periods, kinds 1");
+        assert_eq!(
+            all.answer_range(Question::Events, all.range, (cut, false))
+                .wider,
+            None
+        );
+        assert_eq!(Since::parse("all"), Ok(Since::All));
+        assert_eq!(Since::parse("2026-11"), Ok(Since::At(When::Month(202_611))));
+        assert!(Since::parse("every").unwrap_err().ends_with(", or all"));
     }
 }

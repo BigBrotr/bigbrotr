@@ -31,7 +31,7 @@ use crate::cli::read::{
     self as args, AuthorArgs, CoverageArgs, First, KindsArgs, Periods, QueryArgs, Range, RankArgs,
     StatsArgs, StatsCmd,
 };
-use crate::cli::{self, Class, Failure, Global, Out, relay_named};
+use crate::cli::{self, Class, Failure, Global, Out, Style, relay_named};
 use crate::config::Config;
 use crate::date::{Date, now_ms};
 use crate::login::User;
@@ -62,7 +62,7 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
     };
     let (config, derived) = crate::file_to_read(global);
     let limit = args.page.limit.unwrap_or(PAGE);
-    with_core(&config, out, async |core| {
+    let read = async |core: Query| {
         if let Some(from) = from {
             // The part of the memory that serve has for the same graph, so the two answer alike.
             let doc = estimate(&core, from, limit, derived.split.graph, out).await;
@@ -85,6 +85,9 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
             render::rank::rank,
         )
         .await
+    };
+    with_core(&config, out, async |core| {
+        or_the_first_day(out, false, read(core).await)
     })
 }
 
@@ -243,7 +246,7 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
             let style = out.style();
             // a pipe has the number alone
             if !(out.json() || style.tty || style.quiet) {
-                for line in render::query::beside_count(&doc) {
+                for line in render::query::beside_count(&doc, style) {
                     out.line(&line);
                 }
             }
@@ -439,7 +442,7 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
         Err(failure) => return failure.print(out),
     };
     let budget = Budget::OPERATOR;
-    on_core(global, out, async |core| match &ask {
+    let read = async |core| match &ask {
         Ask::Events(ask, page) => {
             answer(out, page, is_csv, async |after| {
                 stats::events(&core, ask, after, budget).await
@@ -538,7 +541,34 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
             }
             Ok(out.document(&doc, |style| render::stats::relay(&doc, style)))
         }
+    };
+    on_core(global, out, async |core| {
+        or_the_first_day(out, is_csv, read(core).await)
     })
+}
+
+/// What `read` gives; before the first counted day the text says when that is, and nothing is wrong. A program that asked
+/// for a document gets the problem, as over HTTP.
+fn or_the_first_day(out: &Out, is_csv: bool, read: Result<u8, Failure>) -> Result<u8, Failure> {
+    let failure = match read {
+        Err(failure) if !out.json() && !is_csv => failure,
+        read => return read,
+    };
+    let Some(first) = &failure.problem.first_count else {
+        return Err(failure);
+    };
+    let is_rank = failure.problem.is(ProblemType::RankUnavailable);
+    let text = |style: &Style| match is_rank {
+        true => render::rank::first_day(&failure.problem.detail),
+        false => render::stats::first_day(first, style),
+    };
+    if out.style().tty {
+        return Ok(out.document(first, text));
+    }
+    if !out.style().quiet {
+        out.line(text(out.style()).trim_end());
+    }
+    Ok(0)
 }
 
 /// `stats` with no question.

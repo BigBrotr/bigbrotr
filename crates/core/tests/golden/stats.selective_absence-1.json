@@ -5,6 +5,11 @@
     "author_share": 0.9,
     "relay_share": 0.1
   },
+  "range": {
+    "since": "2026-11",
+    "until": "2026-11",
+    "wider": null
+  },
   "authors": [
     {
       "month": "2026-11",

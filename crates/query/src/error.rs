@@ -597,7 +597,10 @@ fn rank_unavailable(
         ),
         (None, None) if let Some(first) = first => (
             RankSurface::NoConvergedRun,
-            format!("the first ranking follows the first counted day: {}", first.when()),
+            match first.at() {
+                Some(at) => format!("the first ranking follows the first full day, which is counted at {at}"),
+                None => "the first ranking follows the first day, which is being counted now".to_owned(),
+            },
             first.in_s,
             format!("ask again in {}", age(u64::from(first.in_s) * 1000)),
         ),

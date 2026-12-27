@@ -63,6 +63,7 @@ pub(crate) fn lines(doc: &StatusDoc) -> Vec<ScreenLine> {
         color: false,
         quiet: false,
         detail: false,
+        cite: false,
         width: WIDTH,
     };
     screen(doc, &page).lines()

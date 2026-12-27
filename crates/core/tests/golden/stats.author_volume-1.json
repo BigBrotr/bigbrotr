@@ -4,6 +4,11 @@
   "params": {
     "by": "kind"
   },
+  "range": {
+    "since": "2026-11",
+    "until": "2026-11",
+    "wider": null
+  },
   "items": [
     {
       "month": "2026-11",

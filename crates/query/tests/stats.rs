@@ -24,7 +24,8 @@ use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
-    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Sort, SpotChecksAsk, SummaryAsk, When,
+    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, Sort, SpotChecksAsk, SummaryAsk,
+    When,
 };
 use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
 use bigbrotr_store::migrations::Target;
@@ -573,6 +574,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
     let mut ends = [None, None];
     for (end, flag) in ends.iter_mut().zip(["--since", "--until"]) {
         if let Some(text) = flags.remove(flag) {
+            assert_ne!(text, "all", "a citation names its first period");
             let month = text.replace('-', "");
             *end = Some(match text.len() {
                 7 => When::Month(month.parse().unwrap()),
@@ -581,6 +583,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
         }
     }
     let [since, until] = ends;
+    let since = since.map_or(Since::Recent, Since::At);
     let range = match flags.remove("--month") {
         Some(month) => Range::month(month.replace('-', "").parse().unwrap()),
         None => Range { since, until },

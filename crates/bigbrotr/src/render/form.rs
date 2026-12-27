@@ -613,6 +613,7 @@ mod tests {
             color: false,
             quiet: false,
             detail: false,
+            cite: false,
             width: 80,
         };
         for (n, want) in [
@@ -680,6 +681,7 @@ mod tests {
             color: false,
             quiet: false,
             detail: false,
+            cite: false,
             width: 80,
         };
         let long = "x".repeat(201);

@@ -24,11 +24,12 @@ pub(crate) const TTY: Style = Style {
     color: false,
     quiet: false,
     detail: false,
+    cite: false,
     width: 80,
 };
 const WIDE: Style = Style { width: 120, ..TTY };
 /// With `-v`.
-const DETAIL: Style = Style {
+pub(crate) const DETAIL: Style = Style {
     detail: true,
     ..TTY
 };
@@ -99,10 +100,17 @@ impl Reference {
         }
     }
 
-    /// The text of `doc`, or why it is no document of this screen. A command that is typed with `-v` has its detail.
+    /// The text of `doc`, or why it is no document of this screen. A command that is typed with `-v` has its detail, and
+    /// one with `--cite` its citation.
     pub(crate) fn of(&self, doc: &Value, style: &Style) -> Result<String, String> {
         let detail = style.detail || self.typed.ends_with(" -v");
-        (self.render)(doc, &Style { detail, ..*style })
+        let cite = style.cite || self.typed.ends_with(" --cite");
+        let style = Style {
+            detail,
+            cite,
+            ..*style
+        };
+        (self.render)(doc, &style)
     }
 
     pub(crate) fn text(&self, style: &Style) -> String {

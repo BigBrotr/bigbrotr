@@ -437,6 +437,7 @@ mod tests {
         color: true,
         quiet: false,
         detail: false,
+        cite: false,
         width: 80,
     };
 

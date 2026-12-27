@@ -461,7 +461,7 @@ impl Paged for SelectiveAbsenceDoc {
 
 impl Answer for RelayReachDoc {
     fn frame(&self) -> Frame<'_> {
-        frame!(self, &[])
+        frame!(self, &[], None)
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {

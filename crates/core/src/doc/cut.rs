@@ -302,14 +302,16 @@ pub struct FirstCount {
 }
 
 impl FirstCount {
-    /// The sentence that every surface says.
+    /// `2026-11-16 00:30 UTC, in 11 h 20 min`; `None` while the day is being counted.
+    pub fn at(&self) -> Option<String> {
+        let at = at_second(self.at_ms?).replace(":00 UTC", " UTC");
+        Some(format!("{at}, in {}", age(u64::from(self.in_s) * 1000)))
+    }
+
+    /// The clause that every surface says.
     pub fn when(&self) -> String {
-        match self.at_ms {
-            Some(at) => format!(
-                "the first full day is counted at {}, in {}",
-                at_second(at).replace(":00 UTC", " UTC"),
-                age(u64::from(self.in_s) * 1000)
-            ),
+        match self.at() {
+            Some(at) => format!("the first full day is counted at {at}"),
             None => "the first day is being counted now, and its numbers come one after the other"
                 .to_owned(),
         }

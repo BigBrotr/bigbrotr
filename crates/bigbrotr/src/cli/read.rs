@@ -177,6 +177,9 @@ pub(crate) struct QueryArgs {
     /// Print how many events of the filter are stored now, in place of them; `stats events` has the closed days
     #[arg(long, conflicts_with_all = ["sort", "arrived_since", "arrived_until", "cursor", "all"])]
     pub(crate) count: bool,
+    /// With --count, print how to cite the number too; --json always has it
+    #[arg(long, requires = "count")]
+    pub(crate) cite: bool,
     /// With --count, the count of each UTC day, UTC month or kind too
     #[arg(long, value_enum, requires = "count")]
     pub(crate) by: Option<Groups>,
@@ -303,6 +306,9 @@ impl From<EventSort> for bigbrotr_query::EventSort {
 pub(crate) struct StatsArgs {
     #[command(subcommand)]
     pub(crate) question: Option<StatsCmd>,
+    /// Print how to cite the answer too; --json always has it
+    #[arg(long, global = true)]
+    pub(crate) cite: bool,
 }
 
 /// `stats <question>`.
