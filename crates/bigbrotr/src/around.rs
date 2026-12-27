@@ -23,7 +23,7 @@ use bigbrotr_store::rank::LastRuns;
 use bigbrotr_store::{Store, disk};
 
 use crate::collect::reach::{PROXY_WAIT, of_tor, waiting};
-use crate::config::edit::{Change, Lowered, Stored, changes};
+use crate::config::edit::{Change, Lowered, Stored, changes, indexed};
 use crate::config::seeds::LARGE;
 use crate::config::{
     Checked, Config, Connections, DiskFreeMin, Finding, IndexRow, Relays, kinds, need, size,
@@ -230,7 +230,27 @@ pub(crate) fn changed(
         left = left.saturating_sub(start.elapsed());
         stored.map_err(|why| unread = Some(why)).ok()
     };
-    let changes = changes(checked, &old, count);
+    let mut changes = changes(checked, &old, count);
+    let search = changes.iter_mut().find(|c| c.key.starts_with("search."));
+    if let (Some(change), Some((now, _)), Some((was, _))) = (search, &checked.valid, &old.valid)
+        && (now.search.enabled || was.search.enabled)
+    {
+        let rows = urls.as_ref().filter(|_| now.search.enabled);
+        let rows = rows.and_then(|(clickhouse, postgres)| {
+            let rows = async {
+                let store = Store::connect_once(clickhouse, postgres).await?;
+                let (_, rows) = text_index::TextIndex::of(&store).await?.left(None).await?;
+                Ok::<_, bigbrotr_store::Error>(rows)
+            };
+            let in_time = async {
+                tokio::time::timeout(COUNT, rows)
+                    .await
+                    .map_err(|e| e.to_string())
+            };
+            read(in_time).ok()?.ok()
+        });
+        change.effects.push(indexed(now.search.enabled, rows));
+    }
     if let Some(why) = unread {
         checked.notes.push(format!(
             "the stored rows of the kinds that go down are not counted: {why}; bigbrotr prune --dry-run counts them"

@@ -2116,6 +2116,16 @@
       "description": "The build of the text index.",
       "type": "object",
       "properties": {
+        "from": {
+          "title": "From",
+          "description": "While the index is built, the newest months first: a search can read the events with a `created_at` from this time on, Unix seconds. Null before the first month is built, and with the whole index.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
         "kinds": {
           "title": "Kinds",
           "description": "The kinds that the index holds, or will hold after its build, as closed runs: `[[0,1],[30023,30023]]`.",
@@ -2150,6 +2160,7 @@
       "required": [
         "state",
         "progress",
+        "from",
         "kinds",
         "stop"
       ]
