@@ -99,19 +99,17 @@ static NAMES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
 });
 
 /// The internal names (`created_at`, `bb.kind_day`) that a reader sees with every part of the page closed. A form of the
-/// API, a command and a file have them in `code` and `pre`, and the definition behind an "i" is the field `meaning` as it
-/// is; a value of a closed list, `refused_size`, is no name.
+/// API, a command and a file have them in `code` and `pre`; a value of a closed list, `refused_size`, is no name.
 fn names_in_sight(found: &[Tag]) -> Vec<&str> {
-    let (mut within, mut is_meaning) = (0, false);
+    let mut within = 0;
     let mut names = Vec::new();
     for tag in found {
-        is_meaning = tag.is("pop") || is_meaning && tag.name != "/div";
         match tag.name.as_str() {
             "details" | "form" | "code" | "pre" => within += 1,
             "/details" | "/form" | "/code" | "/pre" => within -= 1,
             _ => {}
         }
-        if within == 0 && !is_meaning {
+        if within == 0 {
             let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
             let words = tag.text.split(|c| !is_part(c));
             names.extend(words.filter(|word| word.starts_with("bb.") || NAMES.contains(*word)));
@@ -189,6 +187,14 @@ async fn every_link_leads_somewhere() {
                 "/authors/…?",
                 "/coverage?",
                 "/map?",
+                "/stats?",
+                "/stats/summary?",
+                "/stats/events?",
+                "/stats/authors?",
+                "/stats/author-volume?",
+                "/stats/replication?",
+                "/stats/delay?",
+                "/stats/deletions?",
                 "/about?",
                 "/relays?",
                 "/relays/…?",

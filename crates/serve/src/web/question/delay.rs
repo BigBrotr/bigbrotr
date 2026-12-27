@@ -11,6 +11,7 @@ use super::author_volume::rest;
 use super::count::kind_said;
 use super::kinds::{Kinds, NOTE};
 use super::own::Own;
+use super::periods::Periods;
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -54,7 +55,7 @@ pub(super) struct Delays {
 
 pub(super) struct Read {
     months: StatsDelayDoc,
-    /// The last closed month of the request with every kind.
+    /// The month of the answer with every kind.
     month: Option<(String, Result<StatsDelayDoc, ReadError>)>,
 }
 
@@ -85,7 +86,13 @@ impl Asks for Delays {
     async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
         let months = stats::delay(q, &self.ask, self.own.paging(all().limit), budget).await?;
-        let month = match self.own.last_month(&months.citation.cut.as_of) {
+        let counted = months.items.iter().flatten();
+        let counted =
+            counted.filter(|item| item.kind == self.kinds.first() && item.events_live > 0);
+        let counted = counted.map(|item| &*item.month);
+        let goes_on = months.page.next.is_some();
+        let as_of = &months.citation.cut.as_of;
+        let month = match self.own.month_of_answer(as_of, counted, goes_on) {
             Some((month, range)) => {
                 let ask = DelayAsk {
                     range,
@@ -121,9 +128,20 @@ impl Asks for Delays {
             complete: &doc.complete,
             citation: &doc.citation,
         };
-        let month = read.month.as_ref().map(|(month, _)| &**month);
+        let periods = periods(doc);
+        let items = self.of_month(read);
+        let kind = self.kinds.first();
+        let first = items.iter().find(|item| item.kind == kind);
+        let span = self.own.span(&doc.range, Period::Month);
+        let has_events = doc.items.iter().flatten().any(|item| item.kind == kind);
+        let why = if has_events {
+            "The events of these months came from history or an import alone.".to_owned()
+        } else {
+            periods.why_none(&self.own, Some(kind), span)
+        };
         let mut question = Question {
-            answer: month.and_then(|month| self.answer(doc, month)),
+            answer: first.and_then(|item| self.answer(&periods, item)),
+            nothing: Some((format!("No live arrival of {}", self.of_things()), why)),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
@@ -134,21 +152,19 @@ impl Asks for Delays {
                 .map(|next| self.own.to(&[], &[("cursor", next)])),
             ..self.question()
         };
-        if let Some(month) = month {
-            question.chart = self.histogram(doc, month);
-            let item = self.item(doc, month);
-            question.under.extend(item.map(|item| {
-                let kind = self.things(item.events);
-                fmt::said(&format!(
-                    "{} of the {} {kind} of {} had a live arrival here",
-                    fmt::count(item.events_live),
-                    fmt::count(item.events),
-                    month_said(month)
-                ))
-            }));
-        }
+        question.chart = histogram(&items);
+        question.under.extend(first.map(|item| {
+            let kind = self.things(item.events);
+            fmt::said(&format!(
+                "{} of the {} {kind} of {}{} had a live arrival here",
+                fmt::count(item.events_live),
+                fmt::count(item.events),
+                month_said(&item.month),
+                periods.state_of(&item.month).words()
+            ))
+        }));
         if question.silent.is_none() {
-            question.parts.extend(self.months(doc));
+            question.parts.extend(self.months(&periods, doc));
         }
         if let Some((month, kinds)) = &read.month {
             question.parts.extend(self.each_kind(context, month, kinds));
@@ -208,7 +224,85 @@ fn steps(items: &[&Delay]) -> Vec<DelayBounds> {
     known.unwrap_or_default().to_vec()
 }
 
+fn periods(doc: &StatsDelayDoc) -> Periods<'_> {
+    Periods {
+        period: Period::Month,
+        as_of: &doc.citation.cut.as_of,
+        coverage: &[],
+        is_after_end: false,
+        skipped: &doc.skipped_kinds,
+        left_out: &[],
+        none: "no event seen",
+    }
+}
+
+/// The events of the month by their delay: the classes of one kind on each other, or a chart for each kind.
+fn histogram(items: &[&Delay]) -> Option<Chart> {
+    let steps = steps(items);
+    let [first, ..] = items else {
+        return None;
+    };
+    if steps.is_empty() {
+        return None;
+    }
+    let at = |of: Option<DelayBounds>, words| {
+        let place = steps.iter().position(|step| Some(*step) == of)?;
+        Some((place, words))
+    };
+    let marks = [
+        at(first.p50_s, "half by here"),
+        at(first.p95_s, "95 % by here"),
+    ];
+    let marks = marks.into_iter().flatten().collect();
+    let plot = Plot {
+        x: Axis::Buckets {
+            names: steps.iter().copied().map(step).collect(),
+            log: true,
+            marks,
+        },
+        period: "Time after the date of the event",
+        unit: "events",
+    };
+    let frame = Frame {
+        id: "delay",
+        what: &format!(
+            "First live arrivals of {} by their delay",
+            month_said(&first.month)
+        ),
+        is_narrow: false,
+    };
+    let events = |item: &Delay, is: &dyn Fn(Late) -> bool| -> Vec<Value> {
+        let mut of: BTreeMap<u64, u64> = BTreeMap::new();
+        for bucket in item.buckets.iter().filter(|bucket| is(bucket.late)) {
+            *of.entry(bucket.bounds.to_s()).or_default() += bucket.events;
+        }
+        let of = |bounds: &DelayBounds| of.get(&bounds.to_s()).copied().unwrap_or_default();
+        steps
+            .iter()
+            .map(|bounds| Value::Whole(fmt::float(of(bounds))))
+            .collect()
+    };
+    if items.len() == 1 {
+        let classes = CLASSES.map(|(late, name)| Series {
+            name,
+            values: events(first, &|of| of == late),
+        });
+        return Some(chart::stacked(&frame, &plot, &classes));
+    }
+    let names: Vec<String> = items.iter().map(|item| kind_said(item.kind)).collect();
+    let kinds = names.iter().zip(items).map(|(name, item)| Series {
+        name,
+        values: events(item, &|_| true),
+    });
+    Some(chart::multiples(&frame, &plot, &kinds.collect::<Vec<_>>()))
+}
+
 impl Delays {
+    /// "the notes", or "the events of kind 7 reaction".
+    fn of_things(&self) -> String {
+        format!("the {}", self.things(2))
+    }
+
     /// "note", or "event of kind 7 reaction".
     fn things(&self, n: u64) -> String {
         match self.kinds.first() {
@@ -217,23 +311,39 @@ impl Delays {
         }
     }
 
-    fn item<'a>(&self, doc: &'a StatsDelayDoc, month: &str) -> Option<&'a Delay> {
-        let kind = self.kinds.first();
-        let mut items = doc.items.as_ref()?.iter();
-        items.find(|item| item.kind == kind && item.month == month)
+    /// The kinds of the page in the month of the answer. The document of the month has them where that of the request, which
+    /// begins with its oldest month, does not go so far; and it can have more kinds than a page of it holds.
+    fn of_month<'a>(&self, read: &'a Read) -> Vec<&'a Delay> {
+        let Some((month, kinds)) = &read.month else {
+            return Vec::new();
+        };
+        let docs = [kinds.as_ref().ok(), Some(&read.months)];
+        let of = |kind: u16| {
+            let items = docs
+                .iter()
+                .flatten()
+                .flat_map(|doc| doc.items.iter().flatten());
+            items
+                .filter(|item| item.month == *month)
+                .find(|item| item.kind == kind)
+        };
+        self.kinds.shown().into_iter().filter_map(of).collect()
     }
 
-    fn answer(&self, doc: &StatsDelayDoc, month: &str) -> Option<Html> {
-        let item = self.item(doc, month).filter(|item| item.events_live > 0)?;
-        let things = self.things(2);
+    fn answer(&self, periods: &Periods<'_>, item: &Delay) -> Option<Html> {
+        if item.events_live == 0 {
+            return None;
+        }
         // the value says the whole of it for a half that came before its date
         let is_before = item.p50_s.is_some_and(|step| step.to_s() == 0);
         let after = if is_before { "" } else { "after its date, " };
         let answer = Answer {
             value: under(item.p50_s),
             words: fmt::said(&format!(
-                "{after}half of the {things} of {} that came live had arrived here",
-                month_said(month)
+                "{after}half of {} of {}{} that came live had arrived here",
+                self.of_things(),
+                month_said(&item.month),
+                periods.state_of(&item.month).words()
             )),
             change: None,
             also: vec![(under(item.p95_s), "for 95 % of them".to_owned())],
@@ -241,75 +351,8 @@ impl Delays {
         Some(answer.into())
     }
 
-    /// The events of the month by their delay: the classes of one kind on each other, or a chart for each kind.
-    fn histogram(&self, doc: &StatsDelayDoc, month: &str) -> Option<Chart> {
-        let items: Vec<&Delay> = doc
-            .items
-            .iter()
-            .flatten()
-            .filter(|item| item.month == month)
-            .collect();
-        let steps = steps(&items);
-        let [first, ..] = items.as_slice() else {
-            return None;
-        };
-        if steps.is_empty() {
-            return None;
-        }
-        let at = |of: Option<DelayBounds>, words| {
-            let place = steps.iter().position(|step| Some(*step) == of)?;
-            Some((place, words))
-        };
-        let marks = [
-            at(first.p50_s, "half by here"),
-            at(first.p95_s, "95 % by here"),
-        ];
-        let marks = marks.into_iter().flatten().collect();
-        let plot = Plot {
-            x: Axis::Buckets {
-                names: steps.iter().copied().map(step).collect(),
-                log: true,
-                marks,
-            },
-            period: "Time after the date of the event",
-            unit: "events",
-        };
-        let frame = Frame {
-            id: "delay",
-            what: &format!(
-                "First live arrivals of {} by their delay",
-                month_said(month)
-            ),
-            is_narrow: false,
-        };
-        let events = |item: &Delay, is: &dyn Fn(Late) -> bool| -> Vec<Value> {
-            let mut of: BTreeMap<u64, u64> = BTreeMap::new();
-            for bucket in item.buckets.iter().filter(|bucket| is(bucket.late)) {
-                *of.entry(bucket.bounds.to_s()).or_default() += bucket.events;
-            }
-            let of = |bounds: &DelayBounds| of.get(&bounds.to_s()).copied().unwrap_or_default();
-            steps
-                .iter()
-                .map(|bounds| Value::Whole(fmt::float(of(bounds))))
-                .collect()
-        };
-        if items.len() == 1 {
-            let classes = CLASSES.map(|(late, name)| Series {
-                name,
-                values: events(first, &|of| of == late),
-            });
-            return Some(chart::stacked(&frame, &plot, &classes));
-        }
-        let names: Vec<String> = items.iter().map(|item| kind_said(item.kind)).collect();
-        let kinds = names.iter().zip(&items).map(|(name, item)| Series {
-            name,
-            values: events(item, &|_| true),
-        });
-        Some(chart::multiples(&frame, &plot, &kinds.collect::<Vec<_>>()))
-    }
-
     /// Each month of the request, the oldest first, and the way to its histogram.
-    fn months(&self, doc: &StatsDelayDoc) -> Option<Block> {
+    fn months(&self, periods: &Periods<'_>, doc: &StatsDelayDoc) -> Option<Block> {
         // one kind stands in the row over the chart
         let is_one = self.ask.kinds.len() == 1;
         let kind = |kind: u16| (!is_one).then(|| Cell::name(&kind_said(kind), None));
@@ -322,7 +365,10 @@ impl Delays {
             let href = self
                 .own
                 .to(&["since", "until", "cursor"], &[("month", month)]);
-            Cell::name(month, Some(href))
+            Cell::name(
+                &format!("{month}{}", periods.state_of(month).words()),
+                Some(href),
+            )
         };
         let mut rows: Vec<(&str, u16, Vec<Cell>)> = doc
             .items

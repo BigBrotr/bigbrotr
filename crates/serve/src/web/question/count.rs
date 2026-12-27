@@ -1,4 +1,4 @@
-//! The numbers of a question by day, week or month: its answer, which is that of the last closed month, and how much of the
+//! The numbers of a question by day, week or month: its answer, and how much of the
 //! relays the months are of.
 
 use askama::Template;
@@ -8,92 +8,12 @@ use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 
 use super::own::{Own, month_of};
+use super::periods::{Point, State, coverage_of};
 use crate::web::blocks::{Answer, failed};
-use crate::web::chart::Value;
 use crate::web::fmt::{self, Reading};
 use crate::web::head::Context;
-use crate::web::home::{last_month, month_said};
+use crate::web::home::month_said;
 use crate::web::html::Html;
-
-/// A period of a question.
-pub(super) struct Point {
-    /// Its first day, days since 1970-01-01.
-    pub start: i64,
-    pub value: u64,
-    pub is_low: bool,
-    /// How its month was read is known.
-    pub is_covered: bool,
-    pub is_closed: bool,
-}
-
-/// What a point needs to know of its document.
-#[derive(Clone, Copy)]
-pub(super) struct Months<'a> {
-    pub period: Period,
-    /// The last insert day of the numbers, `2026-12-09`.
-    pub as_of: &'a str,
-    pub coverage: &'a [MonthCoverage],
-}
-
-impl Months<'_> {
-    /// The point of the period that starts on `start`, `2026-11-01`.
-    pub(super) fn point(&self, start: &str, value: u64) -> Option<Point> {
-        let day = Date::parse_day(start)?.days();
-        let of = coverage_of(self.coverage, start);
-        Some(Point {
-            start: day,
-            value,
-            is_low: of.is_some_and(|of| of.low_coverage),
-            is_covered: of.is_some(),
-            is_closed: self.is_closed(start),
-        })
-    }
-
-    /// The period that starts on `start` has ended.
-    pub(super) fn is_closed(&self, start: &str) -> bool {
-        let end = Date::parse_day(self.as_of).map_or(0, Date::days);
-        match self.period {
-            Period::Day => true,
-            Period::Week => Date::parse_day(start).is_some_and(|day| day.days() + 6 <= end),
-            Period::Month => {
-                let last = last_month(self.as_of);
-                start
-                    .get(..7)
-                    .zip(last.as_deref())
-                    .is_some_and(|(month, last)| month <= last)
-            }
-        }
-    }
-}
-
-impl Point {
-    /// The point as a chart draws it.
-    pub(super) fn drawn(&self) -> (i64, Value) {
-        (self.start, self.drawn_as(fmt::float(self.value)))
-    }
-
-    pub(super) fn drawn_as(&self, value: f64) -> Value {
-        match (self.is_closed, self.is_low) {
-            (false, _) => Value::so_far(value),
-            (true, true) => Value::Low(value),
-            (true, false) => Value::Whole(value),
-        }
-    }
-}
-
-/// How the month of `start` was read; `None`: not known.
-pub(super) fn coverage_of<'a>(
-    coverage: &'a [MonthCoverage],
-    start: &str,
-) -> Option<&'a MonthCoverage> {
-    let month = start.get(..7).unwrap_or(start);
-    coverage.iter().find(|of| of.month == month)
-}
-
-/// Beside a number of a month that few relays gave.
-pub(super) fn low(is_low: bool) -> &'static str {
-    if is_low { " (low coverage)" } else { "" }
-}
 
 /// How two months of `coverage` stand beside each other. `has_changed`: the flag of the document.
 pub(super) fn reading(
@@ -119,13 +39,13 @@ pub(super) fn then_said(start: &str, compare: Option<Compare>) -> String {
     }
 }
 
-/// The number of the last closed month of the request.
-pub(super) struct LastMonth<'a> {
+/// The number of the month of the answer (`Own::month_of_answer`).
+pub(super) struct AnswerMonth<'a> {
     /// `2026-11`.
     pub month: &'a str,
     /// Its number and what it stands against; none for a month that has no number.
     pub now: Result<Option<(u64, Option<Then>)>, &'a ReadError>,
-    pub is_low: bool,
+    pub state: State,
 }
 
 /// The same number of another month.
@@ -143,90 +63,47 @@ pub(super) struct Said<'a> {
     pub what: &'a dyn Fn(u64) -> String,
     /// "The events", in a sentence that says why there is none.
     pub of: &'a str,
-    /// The other number of the last closed month, with its words.
+    /// The other number of the month, with its words.
     pub also: Option<(Html, String)>,
 }
 
 impl Said<'_> {
-    /// The number of the last closed month; while it has none, that of the last period that has one.
-    pub(super) fn answer(&self, points: &[Point], month: Option<&LastMonth<'_>>) -> Option<Html> {
-        let Some(of) = month else {
-            return self.last_period(points);
-        };
+    /// The number of the month `of`, with that of the period that ended last or still runs beside it. `points`: those of
+    /// the chart.
+    pub(super) fn answer(&self, points: &[Point], of: Option<&AnswerMonth<'_>>) -> Option<Html> {
+        let of = of?;
         let (value, then) = match &of.now {
-            Ok(Some(now)) => now,
-            Ok(None) => return self.last_period(points),
+            Ok(now) => now.as_ref()?,
             Err(e) => {
                 let of = format!("{} of {}", self.of, month_said(of.month));
                 return Some(failed(&of, e));
             }
         };
         let newest = points.last().and_then(|point| {
-            let words = match (self.period, point.is_closed) {
-                (Period::Day, _) => {
-                    format!("on {}{}", fmt::day_said(point.start), low(point.is_low))
+            let month = month_of(point.start);
+            let day = fmt::day_said(point.start);
+            let words = match (self.period, point.state) {
+                (Period::Day, state) => format!("on {day}{}", state.words()),
+                (Period::Week, state) => format!("in the week of {day}{}", state.words()),
+                (Period::Month, State::Running) if month != of.month => {
+                    format!("in {}{}", month_said(&month), point.state.words())
                 }
-                (Period::Week, true) => format!("in the week of {}", fmt::day_said(point.start)),
-                (_, false) => format!("in {} so far", self.said(point)),
-                (Period::Month, true) => return None,
+                (Period::Month, _) => return None,
             };
             Some((fmt::number(point.value), words))
         });
-        let change = then
-            .as_ref()
-            .map(|then| fmt::against(*value, then.value, &then.month, then.reading));
+        // a month that runs stands against none: it has fewer days
+        let change = then.as_ref().filter(|_| of.state != State::Running);
         let answer = Answer {
             value: fmt::rounded(*value),
             words: fmt::said(&format!(
                 "{} in {}{}",
                 (self.what)(*value),
                 month_said(of.month),
-                low(of.is_low)
+                of.state.words()
             )),
-            change,
+            change: change.map(|then| fmt::against(*value, then.value, &then.month, then.reading)),
             also: self.also.iter().cloned().chain(newest).collect(),
-        };
-        Some(answer.into())
-    }
-
-    /// The period of `point`, in words.
-    fn said(&self, point: &Point) -> String {
-        match self.period {
-            Period::Day => fmt::day_said(point.start),
-            Period::Week => format!("the week of {}", fmt::day_said(point.start)),
-            Period::Month => month_said(&month_of(point.start)),
-        }
-    }
-
-    /// The number of the last period that has one, while the last closed month has none.
-    fn last_period(&self, points: &[Point]) -> Option<Html> {
-        let last = points.last()?;
-        let on = if self.period == Period::Day {
-            "on"
-        } else {
-            "in"
-        };
-        let so_far = if last.is_closed { "" } else { " so far" };
-        let before = points.iter().rev().nth(1);
-        let before = before.filter(|p| self.period == Period::Day && p.start + 1 == last.start);
-        let answer = Answer {
-            value: fmt::rounded(last.value),
-            words: fmt::said(&format!(
-                "{} {on} {}{so_far}{}",
-                (self.what)(last.value),
-                self.said(last),
-                low(last.is_low)
-            )),
-            change: before.map(|before| {
-                let day = fmt::day_short(before.start);
-                let reading = if last.is_covered {
-                    Reading::of((before.is_low, last.is_low), false)
-                } else {
-                    Reading::Unknown
-                };
-                fmt::against(last.value, before.value, &day, reading)
-            }),
-            also: Vec::new(),
         };
         Some(answer.into())
     }

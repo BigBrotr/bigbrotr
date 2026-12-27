@@ -15,7 +15,7 @@ use bigbrotr_query::missing::{self, Part, Reason};
 use bigbrotr_query::stats;
 
 use super::count::signed;
-use super::{INDEX, said, words};
+use super::{INDEX, named, said, words};
 use crate::http::Problem;
 use crate::web::blocks::{Source, Title};
 use crate::web::chart::{Axis, Frame, Plot, Series, Tables, Value, sparklines};
@@ -208,6 +208,18 @@ pub(super) fn number(unit: Unit, value: f64) -> Html {
     }
 }
 
+/// A name in the head of a list of numbers of many units, with its own: "Notes on one relay only (%)".
+pub(super) fn with_unit(name: &str, unit: Unit) -> String {
+    let unit = match unit {
+        Unit::Share => "%",
+        Unit::Bytes => "bytes",
+        Unit::Events | Unit::EventsOnRelays => "events",
+        Unit::Authors | Unit::Keys => "keys",
+        Unit::Relays => "relays",
+    };
+    format!("{name} ({unit})")
+}
+
 fn first_of(now: &Now) -> Option<i64> {
     Some(Date::parse_day(&now.start)?.days())
 }
@@ -246,9 +258,14 @@ fn page(
         .iter()
         .map(|(_, now, at)| now.series.len() + months_to(*at));
     let n = longest.max().unwrap_or(0);
+    let names: Vec<String> = with_line
+        .iter()
+        .map(|(item, now, _)| with_unit(&item.asks, now.unit))
+        .collect();
     let series: Vec<Series<'_>> = with_line
         .iter()
-        .map(|(item, now, at)| {
+        .zip(&names)
+        .map(|((_, now, at), name)| {
             let after = months_to(*at);
             let before = n.saturating_sub(now.series.len() + after);
             let own = now.series.iter().enumerate().map(|(k, value)| {
@@ -265,7 +282,7 @@ fn page(
                 .chain(own)
                 .chain(std::iter::repeat_n(Value::None("not counted yet"), after));
             Series {
-                name: &item.asks,
+                name,
                 values: values.collect(),
             }
         })
@@ -301,8 +318,16 @@ fn page(
         let silent = silent.get(&*item.question);
         let change = item.now.as_ref().and_then(|now| {
             let (_, month, _) = fmt::civil(month_before(first_of(now)?, 1));
+            // the change of a share would read as points
+            let share = (now.unit == Unit::Share).then(|| now.series.iter().rev().nth(1));
+            let share = share.flatten().copied().flatten();
             Some(match now.coverage_changed {
                 Some(true) => Html::text("read from other relays"),
+                _ if let Some(before) = share => fmt::said(&format!(
+                    "{}: {} %",
+                    fmt::month_name(month),
+                    fmt::percent(before.0)?
+                )),
                 _ => fmt::said(&format!(
                     "{} on {}",
                     signed(now.change?),
@@ -310,7 +335,13 @@ fn page(
                 )),
             })
         });
-        let nowhere = if href.is_some() {
+        // the number stands for its last two ended months, and neither has an event
+        let is_counted = named(&item.question.replace('-', "_"))
+            .and_then(|of| of.built.as_ref()?.headline)
+            .is_some();
+        let nowhere = if is_counted {
+            "none in the last two months: see its page"
+        } else if href.is_some() {
             "no single number: see its page"
         } else {
             "no single number"

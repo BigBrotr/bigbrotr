@@ -13,6 +13,7 @@ mod index;
 mod kinds;
 mod over_time;
 mod own;
+mod periods;
 mod replication;
 mod summary;
 mod table;
@@ -123,8 +124,10 @@ struct Question {
     choices: Choices,
     /// The parameters of the question, for the values that no choice has.
     fields: Vec<Field>,
-    /// The one large number; none where the record has no number yet.
+    /// The one large number; none where no period of the request has one.
     answer: Option<Html>,
+    /// Then these words are in its place: what there is none of, and why.
+    nothing: Option<(String, String)>,
     /// The document has no list, and this word says why.
     silent: Option<MissingWord>,
     /// What stands in the place of numbers that are not there.
@@ -148,8 +151,11 @@ struct Question {
 
 impl Question {
     /// `over_time` as the chart. `counted`: its numbers end there.
-    fn draw(&mut self, over_time: OverTime, counted: &Counted<'_>, next: Option<String>) {
-        let (chart, earlier) = over_time.draw(counted.last_day(), next.is_some());
+    fn draw(&mut self, over_time: OverTime<'_>, counted: &Counted<'_>, next: Option<String>) {
+        let csv = self.sources.first().and_then(|of| of.csv.as_deref());
+        // the address of a long request stands under "Cite, download, query" alone
+        let csv = csv.filter(|csv| csv.len() <= over_time::LONG);
+        let (chart, earlier) = over_time.draw(counted.last_day(), next.is_some(), csv);
         self.chart = Some(chart);
         self.earlier = earlier;
         self.next = next;
@@ -237,6 +243,18 @@ async fn answer<Q: Asks>(
                 let why = missing::reason(word, Part::Record, &of);
                 question.notices.push(state::block(Q::NUMBERS, word, &why));
                 here = Some(of);
+            } else if let Some((lead, why)) = question.nothing.take()
+                && question.answer.is_none()
+            {
+                // no 0: nothing says whether the relays were asked for a time with none
+                question.notices.push(
+                    Notice {
+                        lead,
+                        lines: vec![fmt::said(&why)],
+                        ..Notice::default()
+                    }
+                    .into(),
+                );
             }
             for block in &mut question.parts {
                 if let Body::Missing(word, more) = &block.body {

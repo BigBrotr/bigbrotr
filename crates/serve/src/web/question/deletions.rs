@@ -1,16 +1,15 @@
 //! `/stats/deletions`: how many deletion and vanish requests were published each month, and what all of them ask for
 //! (`bigbrotr.stats.deletions/1`).
 
-use bigbrotr_core::doc::{Compare, Deletions, DeletionsDoc, DeletionsThen, MonthCoverage, Period};
+use bigbrotr_core::doc::{Compare, Deletions, DeletionsDoc, DeletionsThen, Period};
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, DeletionsAsk, insert_day};
 
-use super::count::{
-    LastMonth, Months, Said, Then, against, coverage_of, heads, reading, then_said,
-};
+use super::count::{AnswerMonth, Denominator, Said, Then, against, heads, reading, then_said};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
+use super::periods::{Periods, State};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question, Recipe};
 use crate::http::api::stats::range;
@@ -40,7 +39,7 @@ pub(super) struct Requests {
 
 pub(super) struct Read {
     over_time: DeletionsDoc,
-    /// The last closed month of the request, against another one.
+    /// The month of the answer, against another one.
     month: Option<(String, Result<DeletionsDoc, ReadError>)>,
 }
 
@@ -71,7 +70,12 @@ impl Asks for Requests {
         let (q, budget) = (visit.query(), visit.budget());
         let over_time =
             stats::deletions(q, &self.ask, self.own.paging(all().limit), budget).await?;
-        let month = match self.own.last_month(&over_time.citation.cut.as_of) {
+        let counted = over_time.items.iter().flatten();
+        let counted = counted.filter(|item| item.kind == DELETION);
+        let counted = counted.map(|item| &*item.month);
+        let goes_on = over_time.page.next.is_some();
+        let as_of = &over_time.citation.cut.as_of;
+        let month = match self.own.month_of_answer(as_of, counted, goes_on) {
             Some((month, range)) => {
                 let ask = DeletionsAsk {
                     range,
@@ -105,8 +109,13 @@ impl Asks for Requests {
             complete: &doc.complete,
             citation: &doc.citation,
         };
+        let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
             answer: self.answer(doc, read.month.as_ref()),
+            nothing: Some((
+                "No deletion request seen".to_owned(),
+                periods(doc).why_none(&self.own, Some(DELETION), span),
+            )),
             silent: state::word("items", &doc.missing),
             how: HOW
                 .map(fmt::said)
@@ -121,19 +130,28 @@ impl Asks for Requests {
             ..self.question()
         };
         if question.silent.is_none() {
-            let items = doc.items.iter().flatten();
-            let last = doc.page.next.as_ref().and(items.last());
-            let last = last.map(|item| &*item.month);
-            let next = last.map(|month| self.own.to(&["cursor", "month"], &[("since", month)]));
-            question.draw(self.over_time(doc, read, last), &counted, next);
+            let starts = doc.items.iter().flatten().map(|item| &*item.month);
+            let (last, next) = self.own.cut(doc.page.next.as_deref(), starts);
+            question.draw(self.over_time(doc, last), &counted, next);
+        }
+        if let Some((month, Ok(total))) = &read.month {
+            let line = Denominator::of(&total.coverage, month);
+            question.under.extend(line.map(|line| line.line(context)));
         }
         (question, counted)
     }
 }
 
-/// How the months were read, which only a document with `compare` says.
-fn coverage(doc: &DeletionsDoc) -> &[MonthCoverage] {
-    doc.coverage.as_deref().unwrap_or_default()
+fn periods(doc: &DeletionsDoc) -> Periods<'_> {
+    Periods {
+        period: Period::Month,
+        as_of: &doc.citation.cut.as_of,
+        coverage: &doc.coverage,
+        is_after_end: false,
+        skipped: &doc.skipped_kinds,
+        left_out: &[],
+        none: "no request seen",
+    }
 }
 
 fn first_day(item: &Deletions) -> String {
@@ -141,18 +159,8 @@ fn first_day(item: &Deletions) -> String {
 }
 
 impl Requests {
-    fn over_time(&self, doc: &DeletionsDoc, read: &Read, last: Option<&str>) -> OverTime {
-        let of_month = read
-            .month
-            .iter()
-            .filter_map(|(_, total)| total.as_ref().ok());
-        let mut known: Vec<MonthCoverage> = coverage(doc).to_vec();
-        known.extend(of_month.flat_map(coverage).cloned());
-        let months = Months {
-            period: Period::Month,
-            as_of: &doc.citation.cut.as_of,
-            coverage: &known,
-        };
+    fn over_time<'a>(&self, doc: &'a DeletionsDoc, last: Option<&str>) -> OverTime<'a> {
+        let periods = periods(doc);
         let line = |(kind, name): (u16, &str)| {
             let own = || {
                 let of_kind = doc
@@ -167,24 +175,25 @@ impl Requests {
                 let cells = against(item.against.as_ref(), requests);
                 Some((Date::parse_day(&first_day(item))?.days(), cells))
             };
-            let points = own().filter_map(|item| months.point(&first_day(item), item.requests));
+            let points = own().filter_map(|item| periods.point(&first_day(item), item.requests));
             Line {
                 name: name.to_owned(),
+                kind: Some(kind),
                 values: points.map(|point| point.drawn()).collect(),
                 beside: own().filter_map(cells).collect(),
             }
         };
         let kinds = [(DELETION, "deletion requests"), (VANISH, "vanish requests")];
         OverTime {
-            period: Period::Month,
+            periods,
             what: "Requests",
             unit: "requests",
             span: self.own.span(&doc.range, Period::Month),
             most_days: MOST_DAYS,
             lines: kinds.map(line).into(),
             is_one_whole: false,
+            is_compared: self.ask.compare.is_some(),
             heads: heads(self.ask.compare),
-            none: "no request seen",
         }
     }
 
@@ -201,25 +210,20 @@ impl Requests {
             )
         };
         let vanish = month.and_then(|(_, total)| known(total.as_ref().ok()?).1);
-        let months = Months {
-            period: Period::Month,
-            as_of: &doc.citation.cut.as_of,
-            coverage: coverage(doc),
-        };
         let own = doc
             .items
             .iter()
             .flatten()
             .filter(|item| item.kind == DELETION);
         let points: Vec<_> = own
-            .filter_map(|item| months.point(&first_day(item), item.requests))
+            .filter_map(|item| periods(doc).point(&first_day(item), item.requests))
             .collect();
-        let month = month.map(|(month, total)| LastMonth {
+        let month = month.map(|(month, total)| AnswerMonth {
             month,
             now: total.as_ref().map(|total| known(total).0),
-            is_low: total.as_ref().is_ok_and(|total| {
-                coverage_of(coverage(total), month).is_some_and(|of| of.low_coverage)
-            }),
+            state: total
+                .as_ref()
+                .map_or(State::Whole, |total| periods(total).state_of_month(month)),
         });
         let said = Said {
             period: Period::Month,
@@ -242,7 +246,7 @@ impl Requests {
             Some(Then {
                 value: then.requests,
                 month: then_said(&format!("{}-01", then.month), self.ask.compare),
-                reading: reading(coverage(total), months, against.coverage_changed),
+                reading: reading(&total.coverage, months, against.coverage_changed),
             })
         });
         (item.requests, then)

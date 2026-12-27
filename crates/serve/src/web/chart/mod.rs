@@ -51,7 +51,8 @@ pub use timeline::{Arrival, timeline};
 pub enum Value {
     /// Counted for its whole period.
     Whole(f64),
-    /// Counted for a part of its period. A column is an outline.
+    /// Counted for a part of its period: a column is an outline, and beside a line it is a ring that the line does not
+    /// reach.
     Part(f64, PartOf),
     /// Counted with low coverage: a hatched column with its height, and no point of a line, because the step to it is
     /// mostly the collector.
@@ -96,11 +97,11 @@ impl Value {
         }
     }
 
-    /// The number of a point that a line may go through.
+    /// The number of a point that a line may go through: a step to another one is mostly of what was counted.
     fn point(&self) -> Option<f64> {
         match self {
-            Value::Whole(v) | Value::Part(v, _) => Some(*v),
-            Value::Low(_) | Value::None(_) => None,
+            Value::Whole(v) => Some(*v),
+            Value::Part(..) | Value::Low(_) | Value::None(_) => None,
         }
     }
 

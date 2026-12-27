@@ -4,7 +4,7 @@ use super::axis::{centre, index};
 use super::draw::{
     Across, Anchor, Drawing, Hatch, Mark, OVER, Part, Path, Pc, Px, Scale, Text, block, width,
 };
-use super::hit::{draw_hits, has_targets};
+use super::hit::draw_hits;
 use super::{
     Chart, Column, Frame, LOW, Plot, Value, draw_gaps, nothing, number, numbers, plotted, shown,
     silent,
@@ -176,10 +176,9 @@ pub(super) fn slot(k: usize, n: usize, wide: f64) -> Across {
     )
 }
 
-/// One column for each value, `wide` of its period. Where no pointer chooses a period, the whole ones are one path, and
-/// those of low coverage one group: the page keeps its bytes (docs/spec/web.md#speed).
+/// One column for each value, `wide` of its period. The whole ones are one path, and those of low coverage one group: the
+/// page keeps its bytes (docs/spec/web.md#speed).
 pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide: f64) {
-    let is_one_path = !has_targets(drawing, values.len());
     let (mut path, mut low) = (String::new(), Vec::new());
     for (k, value) in values.iter().enumerate() {
         let Some(v) = value.number() else { continue };
@@ -187,13 +186,12 @@ pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide:
         let height = scale.height_of(v);
         let y = scale.floor() - height;
         match value {
-            Value::Low(_) if is_one_path => low.push(Hatch {
+            Value::Low(_) => low.push(Hatch {
                 x,
                 y: Px(y),
                 height: Px(height),
                 title: String::new(),
             }),
-            Value::Low(v) => drawing.low(x, scale, *v),
             // the outline stands half a pixel inside, on whole pixels
             Value::Part(..) => drawing.marks.push(Mark::Rect {
                 x,
@@ -201,23 +199,17 @@ pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide:
                 height: Px((height - 0.5).max(0.0)),
                 class: "bar-part",
             }),
-            _ if is_one_path => {
+            _ => {
                 let middle = centre(k, values.len());
                 let half = wide / 2.0 / index(values.len());
                 let top = 1.0 - height / scale.height;
                 path.push_str(&block((middle - half, middle + half), (top, 1.0)));
             }
-            _ => drawing.marks.push(Mark::Rect {
-                x,
-                y: Px(y),
-                height: Px(height),
-                class: "bar",
-            }),
         }
     }
     if !low.is_empty() {
         drawing.unnamed.push(LOW);
-        drawing.marks.push(Mark::Hatches(low));
+        drawing.marks.push(Mark::Hatches("hatchbox lowbar", low));
     }
     let field = (scale.floor() - scale.height, scale.height);
     drawing.push_paths(field, [Path::line("bar".to_owned(), path)]);

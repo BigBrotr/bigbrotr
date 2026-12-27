@@ -61,17 +61,4 @@ impl Kinds {
         });
         [notes].into_iter().chain(these).collect()
     }
-
-    /// A document with a next page can end between two kinds of one month: that month is then on the page after it. The month,
-    /// and the page. `last`: the month of the last item.
-    pub(super) fn cut<'a>(
-        &self,
-        own: &Own,
-        next: Option<&str>,
-        last: impl FnOnce() -> Option<&'a str>,
-    ) -> (Option<&'a str>, Option<String>) {
-        let last = next.and_then(|_| last());
-        let next = last.map(|month| own.to(&["cursor", "month"], &[("since", month)]));
-        (last, next)
-    }
 }

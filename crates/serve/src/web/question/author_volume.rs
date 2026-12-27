@@ -7,12 +7,12 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, AuthorVolumeAsk, GroupsAsk, Sort, insert_day};
 
 use super::count::{
-    Denominator, LastMonth, Months, Point, Said, Then, against, coverage_of, heads, kind_said,
-    reading, then_said,
+    AnswerMonth, Denominator, Said, Then, against, heads, kind_said, reading, then_said,
 };
 use super::kinds::{Kinds, NOTE};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
+use super::periods::{Periods, Point, State};
 use super::table::{Cell, Head, Table};
 use super::{Asks, Block, Body, Counted, Question};
 use crate::http::api::stats::range;
@@ -29,7 +29,7 @@ const ROWS: usize = 20;
 
 const HOW: [&str; 4] = [
     "A key counts once in each kind, NIP or family of a month, in the month that the author wrote in the event (created_at). \
-     So the keys of a family are not the sum of its kinds.",
+     So the keys of a family are not the sum of its kinds. A month is counted after its end.",
     "In no other: the keys whose every event of the month is of that kind, NIP or family.",
     "The 10, 100 and 1,000 most active: the share of the events that these keys signed. Where a kind has no more keys than \
      that, it is 100 %.",
@@ -47,7 +47,7 @@ pub(super) struct Read {
     month: Option<OfMonth>,
 }
 
-/// The last closed month of the request.
+/// The month of the answer.
 struct OfMonth {
     month: String,
     /// The keys of the kinds against those of another month.
@@ -105,7 +105,13 @@ impl Asks for Volume {
         };
         let paging = self.own.paging(all().limit);
         let over_time = stats::author_volume(q, &of_kinds, paging, budget).await?;
-        let Some((month, range)) = self.own.last_month(&over_time.complete.complete_to) else {
+        let kind = Some(self.kinds.first());
+        let counted = over_time.items.iter().flatten();
+        let counted = counted.filter(|item| item.group.kind == kind);
+        let counted = counted.map(|item| &*item.month);
+        let goes_on = over_time.page.next.is_some();
+        let as_of = &over_time.complete.complete_to;
+        let Some((month, range)) = self.own.month_of_answer(as_of, counted, goes_on) else {
             return Ok(Read {
                 over_time,
                 month: None,
@@ -157,8 +163,14 @@ impl Asks for Volume {
             complete: &doc.complete,
             citation: &doc.citation,
         };
+        let kind = self.kinds.first();
+        let span = self.own.span(&doc.range, Period::Month);
         let mut question = Question {
             answer: self.answer(doc, read.month.as_ref()),
+            nothing: Some((
+                format!("No {} seen", self.what(0)),
+                Self::periods(doc).why_none(&self.own, Some(kind), span),
+            )),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
             sources: self.sources(context, read, counted.as_of_ms()),
@@ -179,20 +191,32 @@ impl Asks for Volume {
 }
 
 impl Volume {
-    fn months(doc: &AuthorVolumeDoc) -> Months<'_> {
-        Months {
+    fn periods(doc: &AuthorVolumeDoc) -> Periods<'_> {
+        Periods {
             period: Period::Month,
             as_of: &doc.complete.complete_to,
             coverage: &doc.coverage,
+            is_after_end: true,
+            skipped: &doc.skipped_kinds,
+            left_out: &doc.left_out_kinds,
+            none: "no key seen",
         }
     }
 
-    fn over_time(&self, doc: &AuthorVolumeDoc) -> (OverTime, Option<String>) {
-        let months = Self::months(doc);
+    /// `keys that published a note`, the words after the number `n`.
+    fn what(&self, n: u64) -> String {
+        let keys = fmt::things(n, "key");
+        match self.kinds.first() {
+            NOTE => format!("{keys} that published a note"),
+            kind => format!("{keys} that signed {}", kind_said(kind)),
+        }
+    }
+
+    fn over_time<'a>(&self, doc: &'a AuthorVolumeDoc) -> (OverTime<'a>, Option<String>) {
+        let periods = Self::periods(doc);
         let items = || doc.items.iter().flatten();
-        let (last, next) = self.kinds.cut(&self.own, doc.page.next.as_deref(), || {
-            items().next_back().map(|item| &*item.month)
-        });
+        let starts = items().map(|item| &*item.month);
+        let (last, next) = self.own.cut(doc.page.next.as_deref(), starts);
         let line = |kind: u16| {
             let own = || {
                 let of_kind = items().filter(move |item| item.group.kind == Some(kind));
@@ -204,23 +228,24 @@ impl Volume {
                 let cells = against(item.against.as_ref(), authors);
                 Some((Date::parse_day(&start(item))?.days(), cells))
             };
-            let points = own().filter_map(|item| months.point(&start(item), item.numbers.authors));
+            let points = own().filter_map(|item| periods.point(&start(item), item.numbers.authors));
             Line {
                 name: kind_said(kind),
+                kind: Some(kind),
                 values: points.map(|point| point.drawn()).collect(),
                 beside: own().filter_map(cells).collect(),
             }
         };
         let over_time = OverTime {
-            period: Period::Month,
+            periods,
             what: "Keys that signed an event of the kind",
             unit: "keys",
-            span: self.own.span_of_ended(&doc.range, &doc.citation.cut.as_of),
+            span: self.own.span(&doc.range, Period::Month),
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
+            is_compared: self.ask.compare.is_some(),
             heads: heads(self.ask.compare),
-            none: "no key seen",
         };
         (over_time, next)
     }
@@ -231,27 +256,21 @@ impl Volume {
         let own = own.filter(|item| item.group.kind == Some(kind));
         let points: Vec<Point> = own
             .filter_map(|item| {
-                let months = Self::months(doc);
-                months.point(&format!("{}-01", item.month), item.numbers.authors)
+                let periods = Self::periods(doc);
+                periods.point(&format!("{}-01", item.month), item.numbers.authors)
             })
             .collect();
-        let month = of.map(|of| LastMonth {
+        let month = of.map(|of| AnswerMonth {
             month: &of.month,
             now: of.total.as_ref().map(|total| self.now(total)),
-            is_low: of.total.as_ref().is_ok_and(|total| {
-                coverage_of(&total.coverage, &of.month).is_some_and(|of| of.low_coverage)
+            state: of.total.as_ref().map_or(State::Whole, |total| {
+                Self::periods(total).state_of_month(&of.month)
             }),
         });
         let item = of.and_then(|of| self.item(of.total.as_ref().ok()?));
         let said = Said {
             period: Period::Month,
-            what: &|n| {
-                let keys = fmt::things(n, "key");
-                match kind {
-                    NOTE => format!("{keys} that published a note"),
-                    kind => format!("{keys} that signed {}", kind_said(kind)),
-                }
-            },
+            what: &|n| self.what(n),
             of: "The keys",
             also: item.map(|item| {
                 let share = fmt::share(item.numbers.top100_share);

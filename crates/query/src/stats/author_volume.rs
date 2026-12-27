@@ -7,6 +7,7 @@ use bigbrotr_core::doc::{
     AuthorVolume, AuthorVolumeDoc, AuthorVolumeFormat, AuthorVolumeMeaning, AuthorVolumeNumbers,
     AuthorVolumeThen, By, ByParams, Compare, Missing, Period, Question, VolumeBucket, top_shares,
 };
+use bigbrotr_core::kinds::ONE_TIME_KEY;
 use bigbrotr_core::num::float;
 use clickhouse::Row;
 use serde::Deserialize;
@@ -15,7 +16,7 @@ use super::ask::{Filter, Paging, Range, first_day};
 use super::compare::{Comparison, Value, covered, ends, is_one_of};
 use super::events::{Which, one_period};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, kept_months, of_months};
-use super::groups::{Groups, GroupsAsk, Sort, families, nips, place_of};
+use super::groups::{Groups, GroupsAsk, Sort, among, families, nips, place_of};
 use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
@@ -176,6 +177,8 @@ pub async fn author_volume(
             },
             range: frame.range(),
             items: frame.known(q, items, ("items", &groups.asked()), &mut missing),
+            skipped_kinds: q.skipped_of(&groups.kinds),
+            left_out_kinds: among(&ONE_TIME_KEY, &groups.kinds),
             coverage: coverage.months,
             missing,
             complete: frame.complete(),

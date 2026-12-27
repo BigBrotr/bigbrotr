@@ -9,7 +9,7 @@ use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
 use bigbrotr_query::stats::{self, SummaryAsk, insert_day};
 
-use super::index::number;
+use super::index::{number, with_unit};
 use super::own::Own;
 use super::{Asks, Block, Body, Counted, Question, Words};
 use crate::http::api::stats::range;
@@ -234,9 +234,15 @@ impl Summary {
                 (*words, months.iter().map(item).collect())
             })
             .collect();
+        let heads: Vec<String> = MONTHLY
+            .iter()
+            .filter(|(name, _)| names.contains(name))
+            .map(|(name, words)| with_unit(words, name.unit()))
+            .collect();
         let series: Vec<Series<'_>> = of
             .iter()
-            .map(|(name, items)| Series {
+            .zip(&heads)
+            .map(|((_, items), name)| Series {
                 name,
                 values: items.iter().map(|item| value(*item)).collect(),
             })

@@ -98,14 +98,6 @@ impl Own {
         fields
     }
 
-    /// As `span`, for a table that has a month after its end alone: nothing is known of one that runs.
-    pub(super) fn span_of_ended(&self, range: &AnswerRange, as_of: &str) -> (i64, i64) {
-        let (from, to) = self.span(range, Period::Month);
-        let last = last_month(as_of).and_then(|month| Date::parse_day(&format!("{month}-01")));
-        let end = last.map(|first| month_before(first.days(), -1) - 1);
-        (from, end.map_or(to, |end| to.min(end)))
-    }
-
     /// The day on which the numbers end at the latest: that of `as_of`, or yesterday.
     fn newest(&self) -> i64 {
         let as_of = self.given("as_of").and_then(Date::parse_day);
@@ -194,12 +186,49 @@ impl Own {
         if from.and_then(fmt::first_of) > fmt::last_day(&month) {
             return None;
         }
-        let when = When::parse(&month).ok()?;
-        let range = Range {
-            since: Since::At(when),
-            until: Some(when),
+        of_one(&month)
+    }
+
+    /// The month of the answer (docs/spec/web.md#stats-page, part 2): the last closed one of the request, and while that has
+    /// no number the last one that has one. `counted`: the months of the chart that have one, the oldest first. `goes_on`:
+    /// the document has a next page, so there can be later ones.
+    pub(super) fn month_of_answer<'a>(
+        &self,
+        as_of: &str,
+        counted: impl Iterator<Item = &'a str>,
+        goes_on: bool,
+    ) -> Option<(String, Range)> {
+        let closed = self.last_month(as_of);
+        let mut newest = None;
+        for month in counted {
+            if closed.as_ref().is_some_and(|(closed, _)| closed == month) {
+                return closed;
+            }
+            newest = Some(month);
+        }
+        // with none at all the parts of the page are still those of the closed month
+        let newest = newest.filter(|_| !goes_on || closed.is_none());
+        newest.and_then(of_one).or(closed)
+    }
+
+    /// A document with a next page can end between two items of one period, which is then on the page after it: that period
+    /// of `starts`, and the way to the page. A document of one period alone is cut nowhere, and its cursor `next` leads on.
+    pub(super) fn cut<'a>(
+        &self,
+        next: Option<&str>,
+        mut starts: impl DoubleEndedIterator<Item = &'a str>,
+    ) -> (Option<&'a str>, Option<String>) {
+        let Some(next) = next else {
+            return (None, None);
         };
-        Some((month, range))
+        let first = starts.next();
+        match starts.next_back() {
+            Some(last) if Some(last) != first => {
+                let href = self.to(&["cursor", "month"], &[("since", last)]);
+                (Some(last), Some(href))
+            }
+            _ => (None, Some(self.to(&[], &[("cursor", next)]))),
+        }
     }
 
     /// Against which period each number stands: two more columns of the numbers.
@@ -217,6 +246,16 @@ impl Own {
         });
         of.into()
     }
+}
+
+/// `month` and the range of it alone.
+fn of_one(month: &str) -> Option<(String, Range)> {
+    let when = When::parse(month).ok()?;
+    let range = Range {
+        since: Since::At(when),
+        until: Some(when),
+    };
+    Some((month.to_owned(), range))
 }
 
 /// The word of a period as a parameter.
