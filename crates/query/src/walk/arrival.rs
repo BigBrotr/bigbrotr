@@ -14,9 +14,10 @@ use bigbrotr_store::locator::Look;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
+use super::estimate::of_keys;
 use super::{
-    Absent, BATCH, Body, Fetched, Group, IN_ORDER, Item, Loc, Member, RUN, Read, Reads, body_reads,
-    one_of, prefix, sightings, unhex, window,
+    Absent, BATCH, Body, Fetched, Group, IN_ORDER, Item, Loc, Member, OF_BODY, OF_SEEN, RUN, Read,
+    Reads, body_reads, one_of, prefix, sightings, unhex, whole_groups, window,
 };
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
@@ -49,13 +50,9 @@ struct Arrivals {
 /// start again, so few take many rows. A row takes about 40 bytes.
 const ROWS: usize = 8_192;
 
-/// How many of `rows`, about `n`, end at a whole (epoch, `id8`) group.
-fn whole_groups(rows: &[Arrival], n: usize) -> usize {
-    let mut n = n.min(rows.len());
-    while n < rows.len() && rows[n].at() == rows[n - 1].at() {
-        n += 1;
-    }
-    n
+/// Whether two rows are of one (epoch, `id8`) group.
+fn is_one(a: &Arrival, b: &Arrival) -> bool {
+    a.at() == b.at()
 }
 
 /// What a client changes when its request was refused and its position did not move. The time can be enough at the next
@@ -327,7 +324,10 @@ impl Reads<'_> {
         };
         let c = Conditions::new(f, closed, current);
         // the slices share what the lists left, so that a quarter of it stays for the bodies and the marks
-        let mut epochs = Epochs::new(last, self.budget.max_rows_to_read - self.spent);
+        let mut epochs = Epochs::new(
+            last,
+            self.budget.max_rows_to_read.saturating_sub(self.spent),
+        );
         // The first statement takes the rows of the page, the next ones those of the slice; the rows are decided in
         // batches that grow, so a page whose first rows match reads no body more.
         let (mut n, mut batch) = (want + again, want + again);
@@ -341,8 +341,12 @@ impl Reads<'_> {
                     .await?;
                 let mut rest = rows.as_slice();
                 while !rest.is_empty() {
-                    let now = &rest[..whole_groups(rest, batch)];
-                    let n = self.decide_arrivals(&c, page, now, want, out).await?;
+                    let now = &rest[..whole_groups(rest, batch, is_one)];
+                    let mut read = self.decide_arrivals(&c, page, now, want, out).await;
+                    if read.as_ref().is_err_and(|e| self.makes_again(e)) {
+                        read = self.decide_arrivals(&c, page, now, want, out).await;
+                    }
+                    let n = read?;
                     if n == 0 {
                         return Ok(());
                     }
@@ -434,15 +438,19 @@ impl Reads<'_> {
         let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
         let member = c.member();
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
+        let of_seen = if f.relay.is_some() { OF_SEEN } else { 0 };
         let (mut asked, mut room) = (rows.len(), self.room());
         let (n, found, is_all) = loop {
             let bodies = |n: usize, run: usize| {
                 body_reads::<Body>(f, None, "", (&locs[..n], run), &member, room)
             };
             let (n, run) = self
-                .fitting(f, &groups[..asked], RUN, |n, run| {
-                    bodies(n, run).into_iter().chain(seen(n)).collect()
-                })
+                .fitting(
+                    f,
+                    &groups[..asked],
+                    (RUN, of_keys(asked, OF_BODY + of_seen)),
+                    |n, run| bodies(n, run).into_iter().chain(seen(n)).collect(),
+                )
                 .await?;
             let fetched: Fetched<Body> = self.fetch_bodies(f, &bodies(n, run), room).await?;
             if !fetched.is_cut {

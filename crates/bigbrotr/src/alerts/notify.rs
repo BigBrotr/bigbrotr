@@ -25,6 +25,7 @@ use tokio::sync::mpsc;
 use super::eval::{Change, at};
 use super::metrics::AlertMetrics;
 use super::{Severity, anchor};
+use crate::config::Notify;
 use crate::date::unix_ms;
 use crate::https::{self, HttpsClient};
 use crate::render::inert::inert_cut;
@@ -41,8 +42,8 @@ const HEARTBEAT_MS: i64 = 300_000;
 /// A request with no answer in this time failed: a target that hangs never holds a task for long.
 pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
-/// The most characters of the line for a chat: a Discord webhook refuses a post with a longer `content`, and the list of
-/// relays of `ListedRelayDown` has no bound.
+/// The most characters of the line for a chat: a Discord webhook refuses a post with a longer `content`, and a value has
+/// no bound of its own.
 const LINE_MAX: usize = 2_000;
 
 /// The name of the target of `notify_url`, in the logs (docs/spec/security.md#logs); that of `heartbeat_url` is
@@ -149,7 +150,7 @@ pub(crate) struct NotifyDoc {
     pub(crate) text: String,
     /// The line of `text`: the key that a Discord webhook shows.
     pub(crate) content: String,
-    /// The commands of its `fix`.
+    /// The commands of its `fix`; none for an alert that ended.
     pub(crate) fix: Vec<String>,
     /// The page about the alert.
     pub(crate) doc: String,
@@ -192,7 +193,11 @@ impl NotifyDoc {
             says: change.rule.says.to_owned(),
             text: String::new(),
             content: String::new(),
-            fix: super::fix(change.rule, row),
+            // what has ended asks for nothing
+            fix: match row.resolved_at {
+                Some(_) => Vec::new(),
+                None => super::fix(change.rule, row),
+            },
             doc: anchor(change.rule.name),
         };
         doc.with_line()
@@ -325,6 +330,7 @@ async fn ask(
 pub(crate) struct Courier {
     targets: Arc<Targets>,
     instance: String,
+    sends: Notify,
     client: HttpsClient,
     /// A request with no answer in this time failed (`ANSWER_WITHIN`).
     answer_within: Duration,
@@ -342,16 +348,18 @@ pub(crate) struct Courier {
 }
 
 impl Courier {
-    /// `instance` names the installation in each body.
+    /// `instance` names the installation in each body, `sends` says which alerts are messages.
     pub(crate) fn new(
         targets: Targets,
         instance: String,
+        sends: Notify,
         answer_within: Duration,
         metrics: AlertMetrics,
     ) -> Result<Courier, String> {
         Ok(Courier {
             targets: Arc::new(targets),
             instance,
+            sends,
             client: web()?,
             answer_within,
             queue: Vec::new(),
@@ -428,8 +436,8 @@ impl Courier {
     }
 
     /// Lets go what the tick at `now_ms` sends, and never waits for a target: it queues a post for each change of
-    /// `evaluated` but those of a warning, which wakes nobody, sends each post that is due and has no post of its alert
-    /// in flight, and one heartbeat with `beat`. `evaluated` is `None` at a tick that could not evaluate the rules.
+    /// `evaluated` that is a message (`Notify`), sends each post that is due and has no post of its alert in flight, and one
+    /// heartbeat with `beat`. `evaluated` is `None` at a tick that could not evaluate the rules.
     pub(crate) fn send(
         &mut self,
         evaluated: Option<(&[Change], &Verdict)>,
@@ -437,8 +445,9 @@ impl Courier {
         now_ms: i64,
     ) {
         if let (Some((changes, verdict)), Some(_)) = (evaluated, &self.targets.notify) {
-            let wakes = |c: &&Change| c.rule.severity != Severity::Warning;
-            for change in changes.iter().filter(wakes) {
+            let is_message =
+                |c: &&Change| self.sends == Notify::All || c.rule.sends || c.ends_a_message();
+            for change in changes.iter().filter(is_message) {
                 let doc = Box::new(NotifyDoc::of(change, verdict, &self.instance));
                 // The newer change says all that a waiting post of its alert said: that post goes.
                 self.queue

@@ -410,9 +410,9 @@ mod addr {
         }
     }
 
-    /// Property: a refusal of a host of the user pauses it, and for 24 h its requests have the pace of any host that refused:
-    /// 9 a minute, half of the first pace. Then no limit holds again. Source of truth: docs/spec/collect.md#own-hosts and
-    /// #pace.
+    /// Property: a refusal of a host of the user pauses it, and then its requests have a pace: half of the one before, 9 a
+    /// minute the first time. Requests that do not fill it leave it as it is, and it ends 24 h after the refusal. Source of
+    /// truth: docs/spec/collect.md#own-hosts and #pace.
     #[test]
     fn own_host_that_refuses_waits() {
         let clock = FakeClock::new();
@@ -445,6 +445,48 @@ mod addr {
         clock.advance(MINUTE);
         for _ in 0..100 {
             drop(table.try_request(&r).unwrap());
+        }
+    }
+
+    /// Property: a host of the user that refused gets its pace back within the hour while it answers: the pace grows past
+    /// the one that was refused, by an eighth for as many answers as it has requests a minute, and at the most of the part
+    /// no limit holds; a second refusal then starts at half of that most. A host of another person stays one below the
+    /// refused pace. Source of truth: docs/spec/collect.md#own-hosts, the steps by hand: 9, 10, ... 16, 18, 20, ... 54, 60.
+    #[test]
+    fn own_host_that_answers_gets_its_pace_back() {
+        for (mine, end) in [(true, None), (false, Some(17))] {
+            let clock = FakeClock::new();
+            let (table, _) = table(&clock);
+            if mine {
+                table.own_hosts(own());
+            }
+            let r = relay(0, 0);
+            table.on_refused(&r);
+            let mut paces = vec![table.pace_of(&r)];
+            // Each minute the host answers as many requests as it lets through; 200 are more than any pace here.
+            let free = (0..40).find(|_| {
+                let went = (0..200)
+                    .take_while(|_| table.try_request(&r).is_ok())
+                    .count();
+                for _ in 0..went {
+                    table.on_success(&r);
+                }
+                paces.push(table.pace_of(&r));
+                clock.advance(MINUTE);
+                went == 200
+            });
+            paces.dedup();
+            assert_eq!(free.is_some(), mine, "{paces:?}");
+            assert_eq!(paces[..3], [9, 10, 11], "{paces:?}");
+            assert_eq!(paces.last().copied(), Some(end.unwrap_or(60)), "{paces:?}");
+            if mine {
+                table.on_refused(&r);
+                assert_eq!(table.pace_of(&r), 30);
+                for _ in 0..30 {
+                    drop(table.try_request(&r).unwrap());
+                }
+                assert_eq!(table.try_request(&r).unwrap_err(), MINUTE);
+            }
         }
     }
 

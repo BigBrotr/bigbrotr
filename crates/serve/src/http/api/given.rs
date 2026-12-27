@@ -5,8 +5,8 @@
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
     AUTHOR_SHARE, By, CheckType, Compare, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy,
-    Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Period, PresenceWord, REACH_DAYS,
-    RELAY_SHARE, Reference, RelayScope, RelayState, RelaysBy, words,
+    Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Only, Period, PresenceWord,
+    REACH_DAYS, RELAY_SHARE, Reference, RelayScope, RelayState, RelaysBy, words,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
@@ -58,6 +58,13 @@ sets! {
         it.", ObjectBuilder::new().schema_type(Type::String).pattern(Some("^[0-9a-fA-F]{64}$")).into())];
     /// `limit` and `cursor`.
     Paged = [limit(1), cursor()];
+    /// The same and `format`, of a list that is a file too.
+    PagedOrFile = [
+        limit(1),
+        cursor(),
+        query("format", "Format", "`csv`: the page as a file, one row per item. Without it: the JSON document.",
+            one_of(vec!["csv".into()])),
+    ];
     At = [query("at", "At", "The instant of the answer, on the clock of this installation. Without it: now.", time())];
     /// `since`, `until` and `month` over the clock of this installation.
     Between = [
@@ -86,8 +93,8 @@ sets! {
     OfKinds = [
         query("by", "Per", "What one item counts together. Without it: `kind`.", one_of(words::<By>())),
         kinds(),
-        families("The families of kinds of the registry; only with `by=kind` or `by=all`, and not beside \
-            `kinds`."),
+        families("The families of kinds of the registry, with `by=kind` and not beside `kinds`. The question of the \
+            events takes them with `by=all` too."),
         query("sort", "Sort", "The order: `start`, the oldest period first, or `events`, the most events first, for one \
             period alone. Without it: `start`.", one_of(words::<StatsSort>())),
     ];
@@ -101,8 +108,12 @@ sets! {
         before. Without it: none.", one_of(words::<Compare>()))];
     CountedBy = [query("count_by", "Counted by", "How a relay counts as one that has the event.",
         one_of(words::<CountBy>()))];
-    CitedBy = [query("reference", "Reference", "How an event refers to another one. Without it: in any of the ways, \
-        and an author counts once.", one_of(words::<Reference>()))];
+    CitedBy = [
+        query("reference", "Reference", "How an event refers to another one. Without it: in any of the ways, and an \
+            author counts once.", one_of(words::<Reference>())),
+        query("only", "Only", "`stored`: the events of this record alone. Without it: also those of which only the \
+            references are here.", one_of(words::<Only>())),
+    ];
     /// Which relays, for a list and for a count.
     Matching = [
         query("scope", "Scope", "The part of the registry. Without it: the collected relays, and with `relay` every known \

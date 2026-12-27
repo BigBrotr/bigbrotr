@@ -495,7 +495,8 @@ impl<R: Resolve + Sync> Work<'_, R> {
         if at_ms >= self.finished {
             return None;
         }
-        let budget = self.net.budget(&self.relay, at_ms, 0, Share::Unit);
+        let kept = self.net.for_live_of(&self.relay);
+        let budget = self.net.budget(&self.relay, at_ms, kept, Share::Unit);
         budget.await.ok()?;
         let net = self.net;
         let opened = turn

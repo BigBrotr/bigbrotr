@@ -472,18 +472,22 @@ mod chain {
 
     // Property: the rows of 30 old months that have waited 300 s go out at the same pace in both lanes, 2 parts a
     // second: 4 months in each epoch of 2 s of live, 20 in one of 10 s of history. Before the 300 s an epoch of live
-    // takes none and one of history 4. Source of truth: the months of the stored bodies by SQL, docs/spec/flow.md#epoch
-    // ("Hot and cold months").
+    // takes none and one of history 4; the rows that wait after it pin the cursor of their relay in live, never in
+    // history. Source of truth: the months of the stored bodies and the cursor by SQL, docs/spec/flow.md#epoch ("Hot
+    // and cold months"), docs/spec/flow.md#lanes (only the live lane writes a cursor).
     #[tokio::test]
     async fn cold_parts_follow_the_length_of_the_epoch() {
         let db = TempDb::without_fsync().await;
-        let relay = relays(&db, 1).await[0];
+        let relays = relays(&db, 2).await;
         // 31 days apart: each in a month of its own.
         let old: Vec<Event> = (0..30)
             .map(|i| synthetic_at(1, 1_609_459_200 + i * 31 * 86_400).remove(0))
             .collect();
         let months = "SELECT uniqExact(toYYYYMM(toDateTime(created_at, 'UTC'))) FROM events";
-        for (lane, after) in [(Lane::Live, [0, 4, 8]), (Lane::Bulk, [4, 24, 30])] {
+        for (relay, lane, after, pinned) in [
+            (relays[0], Lane::Live, [0, 4, 8], Some(SEAL_MS)),
+            (relays[1], Lane::Bulk, [4, 24, 30], None),
+        ] {
             let cold = Hot::Recent;
             let mut both = Both::start_with(db.writers().await, SEAL_MS, cold);
             for e in &old {
@@ -495,6 +499,7 @@ mod chain {
             }
             both.epoch(lane).await;
             assert_eq!(ch_count(&db, months).await, after[0], "{lane:?}");
+            assert_eq!(pinned_of(&db, relay).await, pinned, "{lane:?}");
             let mut acks = both.acks.of(lane).clone();
             acks.mark_unchanged();
             both.clocks.of(lane).set(SEAL_MS + 300_000);

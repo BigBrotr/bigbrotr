@@ -1449,6 +1449,77 @@ fn labels_stay_whole() {
     }
 }
 
+// Property: where a chart has more periods than a pointer can choose, its whole columns are one path, with a piece as high as
+// each value, and those of low coverage one group of hatches; none is left out. Source of truth: the values.
+#[test]
+fn columns_of_many_periods() {
+    let value = |k: u32| match k % 10 {
+        3 => Value::Low(60.0),
+        of => Value::Whole(f64::from(of + 1) * 10.0),
+    };
+    let values: Vec<Value> = (0..120).map(value).collect();
+    let narrow = Frame {
+        is_narrow: true,
+        ..frame("m")
+    };
+    let found = tags(columns(&narrow, &days(20_000), &values).as_str());
+    let bars: Vec<&Tag> = found.iter().filter(|t| t.is("bar")).collect();
+    let [path] = bars[..] else {
+        panic!("one path: {}", bars.len());
+    };
+    // `M12.5 1000V400H13.5V1000Z`: from the floor to the height of its value
+    let top = |piece: &str| -> f64 {
+        let (_, up) = piece.split_once('V').unwrap();
+        up.split('H').next().unwrap().parse().unwrap()
+    };
+    let d = path.get("d").unwrap();
+    let heights: Vec<f64> = d.split('M').skip(1).map(|p| 1000.0 - top(p)).collect();
+    let whole: Vec<f64> = values
+        .iter()
+        .filter_map(|value| match value {
+            Value::Whole(v) => Some(*v),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(heights.len(), whole.len());
+    for (height, value) in heights.iter().zip(&whole) {
+        assert!(near(height / heights[8], value / 100.0, 0.002), "{value}");
+    }
+    let is_group = |t: &Tag| t.name == "g" && t.is("hatchbox");
+    let from = found.iter().position(is_group).unwrap();
+    let hatches = found[from + 1..].iter().take_while(|t| t.name == "rect");
+    assert_eq!(hatches.count(), 12);
+    assert!(words(&found).contains("low coverage"));
+}
+
+// Property: a stacked column of a period that still runs is an outline as high as its whole with its parts inside, and says
+// "so far". Source of truth: "the running month as an outline" of docs/spec/web.md#stats-page, and the values.
+#[test]
+fn a_running_stack_is_an_outline() {
+    let part = |name, last| Series {
+        name,
+        values: vec![Value::Whole(30.0), Value::Part(last, "so far".to_owned())],
+    };
+    let parts = [part("covered", 10.0), part("refused", 5.0)];
+    let found = tags(stacked(&frame("s"), &days(20_795), &parts).as_str());
+    let outlines: Vec<&Tag> = found.iter().filter(|t| t.is("bar-part")).collect();
+    let bands: Vec<&Tag> = found
+        .iter()
+        // the key has pixels
+        .filter(|t| t.is("band") && t.get("width").is_some_and(|w| w.ends_with('%')))
+        .collect();
+    // two drawings, each with two periods of two parts
+    assert_eq!((outlines.len(), bands.len()), (2, 8));
+    let share = |t: &Tag| along(t, "width", 100.0);
+    for (outline, bands) in outlines.iter().zip(bands.chunks(4)) {
+        let heights: f64 = bands[2..].iter().map(|t| t.px("height")).sum();
+        assert!(near(outline.px("height"), heights, 0.02), "{heights}");
+        assert!(share(bands[2]) < share(outline), "inside");
+        assert!(near(share(bands[0]), share(outline), 0.001));
+    }
+    assert!(words(&found).contains("so far"));
+}
+
 // Property: a line says its last, its largest and its smallest value beside it, columns say the last and the largest, and
 // no label of a value covers a point of a line. Source of truth: "direct label" in the rules of docs/spec/web.md#charts.
 #[test]
@@ -1573,12 +1644,7 @@ fn every_form() -> Vec<(&'static str, String)> {
 
 /// The forms that have rows of their own, each with an ordinary input and with the smallest, the largest and a wrong one.
 fn own_forms() -> Vec<(&'static str, String)> {
-    let band = |windows| Band {
-        relay: Some(ONION),
-        method: Method::Req,
-        windows,
-        covered: f64::NAN,
-    };
+    let band = |windows| Band::of_method(Some(ONION), Method::Req, windows, f64::NAN);
     let odd = [
         window(0, 1, Status::Open),
         window(5, u64::MAX, Status::Inconsistent),
@@ -1834,12 +1900,12 @@ async fn tables_open() {
             chart::bands(
                 &frame("i"),
                 (0, DAY),
-                &[Band {
-                    relay: None,
-                    method: Method::Req,
-                    windows: &[window(0, 9, Status::Ok)],
-                    covered: 0.0,
-                }],
+                &[Band::of_method(
+                    None,
+                    Method::Req,
+                    &[window(0, 9, Status::Ok)],
+                    0.0,
+                )],
             ),
             chart::cumulative(
                 &frame("j"),
@@ -1996,12 +2062,7 @@ fn year_of_bands() -> String {
         window(at(59), at(90), Status::NoCredit),
         window(at(90), at(365), Status::Open),
     ];
-    let band = |method, windows, covered| Band {
-        relay: None,
-        method,
-        windows,
-        covered,
-    };
+    let band = |method, windows, covered| Band::of_method(None, method, windows, covered);
     let given = [
         band(Method::Req, req.as_slice(), 0.4137),
         band(Method::Neg, neg.as_slice(), 0.0),
@@ -2117,12 +2178,7 @@ fn bands_of_odd_windows() {
     const FROM: u64 = 1_577_836_800; // 2020-01-01
     let at = |day: u64| FROM + day * DAY;
     let draw = |windows: &[Window]| {
-        let band = Band {
-            relay: Some(ONION),
-            method: Method::Req,
-            windows,
-            covered: 0.5,
-        };
+        let band = Band::of_method(Some(ONION), Method::Req, windows, 0.5);
         let lines = band_lines(&frame("b"), (at(0), at(2000)), &[band]);
         let marks = said(&tags(lines.lines[0].as_str()), 160.0);
         (marks, table(&tags(lines.numbers.as_str())))
@@ -2170,12 +2226,7 @@ fn bands_of_odd_windows() {
     assert_eq!(draw(&many).1.len(), 2000);
 
     for (axis, given) in [((at(0), at(9)), 0), ((at(9), at(9)), 1)] {
-        let band = Band {
-            relay: None,
-            method: Method::Req,
-            windows: &[],
-            covered: 0.0,
-        };
+        let band = Band::of_method(None, Method::Req, &[], 0.0);
         let found = tags(bands(&frame("b"), axis, &vec![band; given]).as_str());
         assert!(found.iter().any(|t| t.text == "Nothing to draw."));
         assert!(found.iter().all(|t| t.name != "svg" && t.name != "table"));
@@ -3293,7 +3344,11 @@ fn stacked_of_odd_parts() {
             marks.iter().filter(|m| m.title.contains(&month)).collect()
         };
         let high = |m: &Mark| m.at[1].1 - m.at[0].1;
-        let sum = |month: &str| of(month).iter().map(|m| high(m)).sum::<f64>();
+        // the outline of a month that still runs is no part of it
+        let sum = |month: &str| -> f64 {
+            let parts = of(month).into_iter().filter(|m| m.class != "bar-part");
+            parts.map(high).sum()
+        };
         let gap = of("2027-02");
         assert!(!gap.is_empty() && gap.iter().all(|m| m.class == "hatchbox"));
         assert_eq!(
@@ -3328,12 +3383,7 @@ fn names_are_text() {
     let draw = |name: &str| -> Vec<String> {
         let series = [one(name, whole(&[1.0, 2.0])), one(name, whole(&[3.0, 4.0]))];
         let window = [window(0, DAY, Status::Ok)];
-        let band = Band {
-            relay: Some(name),
-            method: Method::Req,
-            windows: &window,
-            covered: 1.0,
-        };
+        let band = Band::of_method(Some(name), Method::Req, &window, 1.0);
         let relay = || Health {
             relay: name,
             days: week(),
