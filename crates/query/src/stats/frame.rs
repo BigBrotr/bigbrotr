@@ -128,11 +128,28 @@ pub(super) struct Tables {
     pub(super) daily: &'static [&'static str],
     /// Those that the job of a month fills: they are of the day of their run, and never hold the cut back.
     pub(super) monthly: &'static [&'static str],
-    /// The one needed table is of the job of a month: each month of the answer has the insert day of its own run. The SQL
-    /// of the month of a row, YYYYMM.
-    pub(super) by_run: Option<&'static str>,
+    /// The one needed table is of the job of a month: each month of the answer has the insert day of its own run.
+    pub(super) by_run: Option<ByRun>,
     pub(super) origin: Origin,
 }
+
+/// A table that the job of a month fills.
+#[derive(Clone, Copy)]
+pub(super) struct ByRun {
+    /// The SQL of the month of a row, YYYYMM.
+    pub(super) month: &'static str,
+    /// The table of the day job that has a row for each day of a month to count.
+    pub(super) fed_by: &'static str,
+    /// The first day of the first month that it can have.
+    pub(super) first: &'static str,
+}
+
+/// The pairs of an event and a relay, of every month: the time before 2020 is one.
+pub(super) const OF_PAIRS: ByRun = ByRun {
+    month: "month",
+    fed_by: "relay_day",
+    first: "1970-01-01",
+};
 
 /// What the rows of the tables of a question are counted from: it says when there is no number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,14 +289,21 @@ impl<const N: usize> Frame<N> {
         let done = |table: &str| states.get(table).map_or(0, |s| s.done_ins);
         let mut needed = tables.needed.iter().chain(written);
         if needed.any(|t| done(t) == 0) {
-            return Err(r.no_statistics().await);
+            let of_months = tables.by_run.filter(|_| done(tables.needed[0]) == 0);
+            return Err(match of_months {
+                Some(by) => {
+                    let state = states.get(tables.needed[0]);
+                    r.no_month(by, state.is_some_and(|s| s.is_rebuilding)).await
+                }
+                None => r.no_statistics().await,
+            });
         }
         let newest = tables.newest(question, written, done);
         let range = |cut| filter.range.with_its_start(filter.period, cut);
 
         let mut runs = BTreeMap::new();
         let mut not_recorded = BTreeSet::new();
-        if let Some(month) = tables.by_run {
+        if let Some(ByRun { month, .. }) = tables.by_run {
             let months = Months::of(range(newest).months(newest), filter.compare);
             runs = self::runs(r, (tables.needed[0], month), months.span()).await?;
             // a run has the events of its month up to its own day

@@ -14,13 +14,13 @@ mod stats_reach;
 mod stats_summary;
 
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{By, Compare, CountBy, Headline, Period, Reference};
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{Kind, Level};
+use bigbrotr_core::{Kind, Level, unix_ms};
 use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
@@ -3140,10 +3140,98 @@ async fn the_first_day() {
                 let wait = first["in_s"].as_i64().unwrap();
                 assert!(wait <= (counted - began) / 1_000, "{first}");
             }
+            assert_eq!(first["period"], "day", "{first}");
             assert_eq!(first["meanwhile"], "bigbrotr query '{}' --count --by kind");
         }
         assert_eq!(problem["retry_after_s"], problem["first_count"]["in_s"]);
     }
+}
+
+// the_first_month. Property: a question of whole months, where days are counted and no month is, waits for the first run
+// of the job that can have one, at the hour that maintain gives: with rows of a month that ended the run after the last
+// counted day; with none and no history the one after the first day of the next month; with history the next one. A row
+// from before 2020 makes a month of the pairs due, and none of the authors. Source of truth:
+// docs/spec/api.md#first-count, docs/spec/statistics.md#monthly; the hours by hand, `date -u -d '2099-02-28 03:00' +%s`.
+#[tokio::test]
+async fn the_first_month() {
+    const CUT: u16 = 47_174;
+    let db = world().await;
+    let q = query(&db).await;
+    for table in ["derived_state", "relay_day", "kind_day", "config_log"] {
+        run(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    close(&db, &DAILY, CUT).await;
+    close(&db, &MONTHLY, 0).await;
+    let today = unix_ms(SystemTime::now()) / 86_400_000 * 86_400;
+    let next = json!([{ "job": "backup", "at_ms": 0 }, { "job": "monthly", "at_ms": (today + 10_800) * 1_000 }]);
+    let sql = format!(
+        "INSERT INTO role_status (role, at, state, since, fields) VALUES \
+         ('maintain', now(), 'running', now(), jsonb_build_object('next', '{next}'::jsonb))"
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+    let history = |at: u32, since: u64| {
+        let db = &db;
+        async move {
+            let row = format!("{at}, unhex(repeat('ab', 32)), 'all', '{{}}', {since}");
+            let columns = "at, config_hash, provenance, levels, since";
+            insert(db, "config_log", columns, &[&row]).await;
+        }
+    };
+    let first = async |command: &str| {
+        let problem = refused(ask(&db, &q, command, WHOLE).await).1;
+        let first = &problem["first_count"];
+        assert_eq!(first["period"], "month", "{command}");
+        assert_eq!(problem["retry_after_s"], first["in_s"], "{command}");
+        let detail = problem["detail"].as_str().unwrap();
+        assert!(detail.starts_with("a month is counted after its end, at the earliest at "));
+        first["at_ms"].as_i64().unwrap() / 1_000
+    };
+    let monthly = [
+        "overlap",
+        "replication --count-by content_groups",
+        "deletion-compliance",
+        "no-holder-left",
+        "selective-absence",
+    ];
+    let (due, next_month) = (4_075_930_800, 4_076_103_600);
+    history(1, u64::MAX).await;
+    for command in monthly.into_iter().chain(["author-volume"]) {
+        assert_eq!(first(command).await, next_month, "{command}");
+    }
+    // the row of 2019-04-14
+    insert(
+        &db,
+        "relay_day",
+        "relay, day, ins, n, readded",
+        &["1, 18000, 47170, 1, 0"],
+    )
+    .await;
+    insert(
+        &db,
+        "kind_day",
+        "day, kind, ins, n",
+        &["18000, 1, 47170, 1"],
+    )
+    .await;
+    for command in monthly {
+        assert_eq!(first(command).await, due, "{command}");
+    }
+    assert_eq!(first("author-volume").await, next_month);
+    history(2, 0).await;
+    let tomorrow = first("author-volume").await;
+    assert!(
+        [0, 86_400].contains(&(tomorrow - today - 97_200)),
+        "{tomorrow}"
+    );
+    // a day of January 2099
+    insert(
+        &db,
+        "kind_day",
+        "day, kind, ins, n",
+        &["47140, 1, 47170, 1"],
+    )
+    .await;
+    assert_eq!(first("author-volume").await, due);
 }
 
 // Property: before the first closed day of the tables that serve it a question has no answer: `statistics-unavailable`,

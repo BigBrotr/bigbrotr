@@ -115,8 +115,19 @@ async fn v010_exit_codes() {
     // the command that they name runs, also on a record with no event
     let out = bigbrotr(&["query", "{}", "--count", "--by", "kind"], &env, "");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
-    let out = bigbrotr(&["-q", "stats", "events"], &env, "");
-    assert_eq!((out.status.code(), &*text(&out.stdout)), (Some(1), ""));
+    for args in [
+        &["-q", "stats", "events"][..],
+        &["-q", "coverage", "--by", "month"],
+    ] {
+        let out = bigbrotr(args, &env, "");
+        assert_eq!((out.status.code(), &*text(&out.stdout)), (Some(1), ""));
+        let said = text(&out.stderr);
+        assert!(
+            said.contains("the first full day is counted at ")
+                && said.contains("query '{}' --count --by kind"),
+            "{args:?}: {said}"
+        );
+    }
     let day = record::now_ms() / 86_400_000 - 1;
     record::closed(&db, day.unsigned_abs()).await;
     for args in [&["rank"][..], &from] {

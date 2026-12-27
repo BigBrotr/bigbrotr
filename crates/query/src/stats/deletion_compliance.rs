@@ -15,7 +15,7 @@ use serde::Deserialize;
 use super::ask::{Filter, Paging, Range, unrestricted};
 use super::deletions::KINDS as REQUESTS;
 use super::events::of_kinds;
-use super::frame::{Frame, Origin, Reads, Start, Tables, canonical, kept_months};
+use super::frame::{Frame, OF_PAIRS, Origin, Reads, Start, Tables, canonical, kept_months};
 use super::months::{Row, broken, list, not_recorded};
 use super::place::{ADDRESSES, after_relay, urls};
 use super::relay::{and_relay, is_collected};
@@ -28,7 +28,7 @@ pub(super) const TABLES: Tables = Tables {
     needed: &["deletion_compliance"],
     daily: &[],
     monthly: &[],
-    by_run: Some("month"),
+    by_run: Some(OF_PAIRS),
     origin: Origin::Sightings,
 };
 const VIEW: &str = "bb.deletion_compliance";

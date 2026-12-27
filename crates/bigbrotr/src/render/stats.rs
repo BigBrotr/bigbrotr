@@ -271,6 +271,19 @@ pub(crate) fn notes<A: Answer>(doc: &A, style: &Style) -> Vec<String> {
         .collect()
 }
 
+/// Adds the lines of the next page of a walk to those of the pages before it: from the line that says how far the answer is
+/// complete on, those of the last page stand for all.
+pub(crate) fn notes_of_walk(said: &mut Vec<String>, notes: Vec<String>) {
+    let of_all = |line: &String| line.split('\t').next() == Some(COMPLETE);
+    let ends = said.iter().position(of_all).unwrap_or(said.len());
+    said.truncate(ends);
+    for line in notes {
+        if !said.contains(&line) {
+            said.push(line);
+        }
+    }
+}
+
 /// The words of the states (docs/spec/web.md#states), each with the parts of the document that it names.
 pub(super) fn missing(missing: &Missing) -> Vec<Fact> {
     let mut facts: Vec<Fact> = Vec::new();
@@ -452,14 +465,11 @@ impl Paged for StatsEventsDoc {
         numbers.extend(self.params.compare.map(|_| CHANGE));
         let columns = (self.params.by, start, &*numbers);
         let events = self.items.iter().flatten().map(|i| i.numbers.events);
-        grouped(
-            s,
-            style,
-            columns,
-            rows,
-            &events.collect::<Vec<_>>(),
-            listing,
-        );
+        // `sort=events` has the most first on every page; any other order can have a larger number on a later one
+        let mut asked = self.page.links.self_.split(['?', '&']);
+        let is_ranking = self.next().is_none() || asked.any(|arg| arg == "sort=events");
+        let events: Vec<u64> = events.filter(|_| is_ranking).collect();
+        grouped(s, style, columns, rows, &events, listing);
     }
 }
 
@@ -684,6 +694,7 @@ impl Paged for CitedDoc {
                 "EVENT",
             ],
             right: &[0, 1, 2, 3, 4, 5, 6],
+            from: &[(6, 72)],
             cut: Some(7),
             ..PLAIN
         };
@@ -748,7 +759,10 @@ impl Paged for AuthorVolumeDoc {
             })
             .collect();
         let items = self.items.iter().flatten();
-        let authors: Vec<u64> = items.map(|i| i.numbers.authors).collect();
+        // no order of the request is by the authors, so a later page can have more of them
+        let is_whole = self.next().is_none();
+        let authors = items.map(|i| i.numbers.authors).filter(|_| is_whole);
+        let authors: Vec<u64> = authors.collect();
         let mut numbers = vec![
             "AUTHORS", "EVENTS", "NO OTHER", "TOP 10", "TOP 100", "TOP 1000",
         ];
@@ -781,7 +795,8 @@ fn group(of: &KindGroup) -> Vec<String> {
         .collect()
 }
 
-/// A table by period and group: the first column, those of the group, and the numbers.
+/// A table by period and group: the first column, those of the group, and the numbers. `of_first`: the first number of
+/// each row, or none where the rows of the whole answer are no ranking by it.
 fn grouped(
     s: &mut String,
     style: &Style,
@@ -818,7 +833,7 @@ fn grouped(
         from: &from,
         cut: (by == By::Kind).then_some(2),
     };
-    // the largest first, and all of one period: the rows are a ranking, whichever order was asked for
+    // the largest first, and all of one period: the rows are a ranking
     let mut starts = rows.iter().map(|row| &row[0]);
     let is_one = starts
         .next()

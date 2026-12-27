@@ -10,7 +10,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::{Kind, Level};
 
-use super::frame::{Origin, Reads, Tables, first_off, runs, states, written};
+use super::frame::{ByRun, Origin, Reads, Tables, first_off, runs, states, written};
 use super::headline::Log;
 use super::{
     arrival_spread, author_volume, authors, cited, delay, deletion_compliance, deletions, events,
@@ -255,7 +255,7 @@ async fn not_recorded(
     }
     let mut months = first_off(r, off, EVERY, newest).await?;
     let tables = source.tables;
-    if let Some(month) = tables.by_run {
+    if let Some(ByRun { month, .. }) = tables.by_run {
         // a run has the events of its month up to its own day
         let runs = runs(r, (tables.needed[0], month), EVERY).await?;
         months.retain(|month, day| *day <= *runs.get(month).unwrap_or(&newest));

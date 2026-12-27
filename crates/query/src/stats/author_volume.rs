@@ -14,7 +14,7 @@ use serde::Deserialize;
 use super::ask::{Filter, Paging, Range, first_day};
 use super::compare::{Comparison, Value, covered, ends, is_one_of};
 use super::events::{Which, one_period};
-use super::frame::{Frame, Origin, Reads, Start, Tables, bad, kept_months, of_months};
+use super::frame::{ByRun, Frame, Origin, Reads, Start, Tables, bad, kept_months, of_months};
 use super::groups::{Groups, GroupsAsk, Sort, families, nips, place_of};
 use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
@@ -25,7 +25,11 @@ pub(super) const TABLES: Tables = Tables {
     needed: &["author_volume_month"],
     daily: &["coverage_month", "relay_day"],
     monthly: &[],
-    by_run: Some("toYYYYMM(month)"),
+    by_run: Some(ByRun {
+        month: "toYYYYMM(month)",
+        fed_by: "kind_day",
+        first: "2020-01-01",
+    }),
     origin: Origin::Record,
 };
 

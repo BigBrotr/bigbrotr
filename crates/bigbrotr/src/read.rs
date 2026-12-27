@@ -169,7 +169,13 @@ pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
                 let limit = args.page.limit.unwrap_or(PAGE);
                 let doc = core.coverage(by, &filter, limit, after, Budget::OPERATOR);
                 let doc = doc.await.map_err(|e| Failure::read(&e))?;
-                when_counted(out, doc.first_count.as_ref().filter(|_| after.is_none()));
+                let first = doc.first_count.as_ref().filter(|_| after.is_none());
+                // `-q` in a pipe has no text that could say why there is no month
+                let is_silent = out.style().quiet && !out.style().tty && !out.json();
+                if let Some(first) = first.filter(|_| by == By::Month && is_silent) {
+                    return Err(Failure::read(&ReadError::NoStatistics(first.clone())));
+                }
+                when_counted(out, first);
                 Ok(doc)
             },
             |doc| doc.page.next.as_ref(),
@@ -620,7 +626,7 @@ enum Ask<'a> {
 }
 
 /// The pages of an answer. A pipe and a file have its rows alone, so what stands under them goes to stderr, each line
-/// once.
+/// once and before the last page.
 async fn answer<D: render::stats::Paged + JsonSchema>(
     out: &Out,
     page: &Page,
@@ -633,7 +639,9 @@ async fn answer<D: render::stats::Paged + JsonSchema>(
         let doc = read(Paging { limit, after }).await;
         let doc = doc.map_err(|e| Failure::read(&e))?;
         if is_csv || !out.style().tty {
-            under(out, &doc, &mut said);
+            let next = doc.next().map(String::as_str);
+            let more = page.all && next.is_some() && next != after;
+            under(out, &doc, more, &mut said);
         }
         Ok(doc)
     };
@@ -644,16 +652,17 @@ async fn answer<D: render::stats::Paged + JsonSchema>(
         .await
 }
 
-/// The lines of `doc` that are no rows, on stderr; `said` holds those of the pages before.
-fn under(out: &Out, doc: &impl render::stats::Answer, said: &mut Vec<String>) {
+/// The lines of `doc` that are no rows, on stderr. Those of a page that has `more` after it wait in `said`: how far the
+/// answer is complete is of the last one.
+fn under(out: &Out, doc: &impl render::stats::Answer, more: bool, said: &mut Vec<String>) {
     let style = out.style();
     if out.json() || style.quiet {
         return;
     }
-    for line in render::stats::notes(doc, style) {
-        if !said.contains(&line) {
-            out.line(&line);
-            said.push(line);
+    render::stats::notes_of_walk(said, render::stats::notes(doc, style));
+    if !more {
+        for line in said.iter() {
+            out.line(line);
         }
     }
 }
