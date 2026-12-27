@@ -730,7 +730,8 @@ async fn a_failed_step_needs_no_second_pass() {
         .await;
     rig.ch("TRUNCATE TABLE day_bodies").await;
     rig.checkpoint("kind_day", D - 1, "ok").await;
-    let ran = rig.beside_collect(day::run(rig.job(), after(D), ONE)).await;
+    let run = Box::pin(day::run(rig.job(), after(D), ONE));
+    let ran = rig.beside_collect(run).await;
     assert!(ran.is_err(), "{ran:?}");
     let left = "SELECT (SELECT count() > 0 FROM day_bodies), (SELECT count() FROM day_new)";
     assert_eq!(rig.read(left).await, ["1 0"]);
