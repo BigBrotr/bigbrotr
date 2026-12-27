@@ -3,14 +3,19 @@
 
 use std::any::{Any, type_name};
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::fmt::Debug;
+use std::future::pending;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use bigbrotr_core::doc::MissingWord;
+use bigbrotr_core::doc::{MissingWord, Sought};
+use bigbrotr_store::lookup::LookupError;
 use serde::Serialize;
 use tokio::sync::OnceCell;
 
+use crate::doors::{USE_SQL, refused};
 use crate::{Budget, Query, ReadError, Rest};
 
 /// The JSON of all answers that one memory holds, with their questions (start value). In memory an answer takes about
@@ -135,6 +140,29 @@ fn bytes(question: &str, answer: &impl Serialize) -> Option<usize> {
     is_whole.then_some(question.len() + json.len())
 }
 
+/// What `answer` gives, or the refusal at the end of the time of `budget` while it still waits for another caller: a read
+/// that fails gives its place to the next one in the row, which would wait for all before it. `reads`: its own read has
+/// begun, which keeps its time itself.
+async fn in_time<T>(
+    budget: Budget,
+    reads: &AtomicBool,
+    answer: impl Future<Output = Result<T, ReadError>>,
+) -> Result<T, ReadError> {
+    let waited = async {
+        let end = pending::<Result<Infallible, LookupError>>();
+        let Err(end) = Rest::of(budget).within(end).await;
+        if reads.load(Ordering::Relaxed) {
+            pending::<()>().await;
+        }
+        refused(end, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()])
+    };
+    tokio::select! {
+        biased;
+        answer = answer => answer,
+        end = waited => Err(end),
+    }
+}
+
 impl Query {
     /// What `read` gives for `question`, its name and all that it depends on. A core that keeps answers
     /// (`Query::keeping`) gives it again while it is good (`Rests`); two equal questions at one time share one read.
@@ -152,41 +180,53 @@ impl Query {
         let Some(kept) = &self.kept else {
             return read.await;
         };
-        let state = match rests {
-            Rests::OnNow => None,
-            Rests::OnClosedDays => match self.state_of_tables(kept, budget).await {
-                // the read of the answer says what is wrong
-                None => return read.await,
-                state => state,
-            },
+        let reads = AtomicBool::new(false);
+        // each future around it would hold it again on the stack (`costed`)
+        let read = Box::pin(read);
+        let read = async {
+            reads.store(true, Ordering::Relaxed);
+            read.await
         };
-        let question = format!("{question:?} {}", type_name::<T>());
-        let place = kept.place(&question, state, Instant::now());
-        let answer = place.get_or_try_init(|| async {
-            let answer = read.await?;
-            let bytes = state.and_then(|_| bytes(&question, &answer));
-            kept.keep(&question, &place, bytes);
-            Ok::<Answer, ReadError>(Arc::new(answer))
-        });
-        let answer = Arc::clone(answer.await?);
-        // the question names the type of its answer
-        let answer = answer.downcast::<T>().map_err(|_| ReadError::Row {
-            view: "kept answers",
-            detail: "two questions with one name".to_owned(),
-        })?;
-        Ok(T::clone(&answer))
+        let answer = async {
+            let state = match rests {
+                Rests::OnNow => None,
+                Rests::OnClosedDays => match self.state_of_tables(kept, budget).await {
+                    // the read of the answer says what is wrong
+                    None => return read.await,
+                    state => state,
+                },
+            };
+            let question = format!("{question:?} {}", type_name::<T>());
+            let place = kept.place(&question, state, Instant::now());
+            let answer = place.get_or_try_init(|| async {
+                let answer = read.await?;
+                let bytes = state.and_then(|_| bytes(&question, &answer));
+                kept.keep(&question, &place, bytes);
+                Ok::<Answer, ReadError>(Arc::new(answer))
+            });
+            let answer = Arc::clone(answer.await?);
+            // the question names the type of its answer
+            let answer = answer.downcast::<T>().map_err(|_| ReadError::Row {
+                view: "kept answers",
+                detail: "two questions with one name".to_owned(),
+            })?;
+            Ok(T::clone(&answer))
+        };
+        in_time(budget, &reads, answer).await
     }
 
     /// A hash of the state of every table of the statistics, at most `Kept::good_for` old; `None`: it cannot be read. The
     /// job of a table writes its state after its rows (docs/spec/statistics.md#checkpoint), so an answer that was read
-    /// after a state has at least the rows of that state.
+    /// after a state has at least the rows of that state. The headline log has no state and gets its rows after those of
+    /// the tables, in one insert: its last day stands for it.
     async fn state_of_tables(&self, kept: &Kept, budget: Budget) -> Option<u64> {
         let mut look = kept.look.lock().await;
         if let Some((_, state)) = look.filter(|(at, _)| at.elapsed() < kept.good_for) {
             return Some(state);
         }
         let sql = "SELECT sipHash64(arraySort(groupArray((toString(tbl), done_ins, epoch, canon, \
-                   ifNull(canon_removed, 0), kept_months, toString(state), toUnixTimestamp64Milli(updated))))) \
+                   ifNull(canon_removed, 0), kept_months, toString(state), toUnixTimestamp64Milli(updated)))), \
+                   assumeNotNull((SELECT max(insert_day) FROM bigbrotr.headline_log))) \
                    FROM bigbrotr.derived_state FINAL";
         let at = Instant::now();
         let read = self.read::<u64>(sql, "state of every table", Rest::of(budget));
@@ -230,6 +270,39 @@ mod tests {
         assert_eq!(held(&kept), ["a", "c", "d", "e"]);
         filled(&kept, "large", at(7), MIB + 1);
         assert_eq!(held(&kept), ["a", "c", "d", "e"]);
+    }
+
+    // Property (`query::equal_questions_end_in_time`): callers whose shared read fails do not try it one after the other:
+    // each has its answer within twice the time of a request, where a row of 8 takes 8 times it. A read of its own that
+    // has begun is never cut here. Source of truth: docs/spec/api.md#budget; the time of tokio, which only waits move.
+    #[tokio::test(start_paused = true)]
+    async fn equal_questions_end_in_time() {
+        let budget = Budget::ANONYMOUS;
+        let place: OnceCell<()> = OnceCell::new();
+        let begin = tokio::time::Instant::now();
+        let ask = async || {
+            let reads = AtomicBool::new(false);
+            let answer = place.get_or_try_init(|| async {
+                reads.store(true, Ordering::Relaxed);
+                tokio::time::sleep(budget.max_time).await;
+                Err(ReadError::NotShown)
+            });
+            let answer = in_time(budget, &reads, async { answer.await.copied() }).await;
+            assert!(answer.is_err());
+        };
+        tokio::join!(ask(), ask(), ask(), ask(), ask(), ask(), ask(), ask());
+        assert!(
+            begin.elapsed() <= 2 * budget.max_time,
+            "{:?}",
+            begin.elapsed()
+        );
+
+        let reads = AtomicBool::new(true);
+        let slow = async {
+            tokio::time::sleep(2 * budget.max_time).await;
+            Ok(7)
+        };
+        assert_eq!(in_time(budget, &reads, slow).await.unwrap(), 7);
     }
 
     // Property (`query::kept_answers_end`): an answer is given for less than 10 minutes, with the state that it was read

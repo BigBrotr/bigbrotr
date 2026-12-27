@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::api::answer;
 use crate::common::{HOUR, access, app, installation, query, start};
-use crate::recorded::{D, world};
+use crate::recorded::{D, id, world};
 
 /// A serve that keeps answers, and looks at the state of the tables for each question.
 async fn keeping(db: &TempDb) -> SocketAddr {
@@ -118,17 +118,55 @@ async fn a_new_state_is_read() {
 
     run(
         "INSERT INTO derived_state SELECT * REPLACE (0 AS done_ins, updated + 2 AS updated) \
-         FROM derived_state FINAL WHERE tbl = 'cited_day'"
+         FROM derived_state FINAL WHERE tbl = 'id_checks'"
             .to_owned(),
     )
     .await;
-    let cited = async || answer(addr, "/v1/stats/cited").await.status;
-    assert_eq!(cited().await, 503);
+    let checks = async || answer(addr, "/v1/stats/spot-checks").await.status;
+    assert_eq!(checks().await, 503);
     // the state of before again, with the same time: only what was kept could still be a problem
     run(format!(
         "INSERT INTO derived_state SELECT * REPLACE ({D} AS done_ins, updated + 1 AS updated) FROM derived_state FINAL \
-         WHERE tbl = 'cited_day'"
+         WHERE tbl = 'id_checks'"
     ))
     .await;
-    assert_eq!(cited().await, 200);
+    assert_eq!(checks().await, 200);
+}
+
+// Property (`http::a_removed_event_is_gone`): no reader gets an event from memory after its removal, though no state of a
+// table changes with it. Source of truth: the event 1 of the world, and docs/spec/data.md#prune (its rows are hidden at
+// once).
+#[tokio::test]
+async fn a_removed_event_is_gone() {
+    let db = world().await;
+    let addr = keeping(&db).await;
+    let event = async || {
+        let doc = document(addr, "/v1/stats/cited?reference=reply").await;
+        doc["items"][0]["event"].clone()
+    };
+    assert!(event().await.is_object());
+    let gone = format!("DELETE FROM events WHERE id = unhex('{}')", id(1));
+    db.clickhouse().query(&gone).execute().await.unwrap();
+    assert_eq!(event().await, Value::Null);
+}
+
+// Property (`http::a_new_headline_is_read`): an answer that came between the last table of a day and the rows of the
+// headline log goes with these rows. Source of truth: docs/spec/statistics.md#headline-log, the day written here.
+#[tokio::test]
+async fn a_new_headline_is_read() {
+    let db = world().await;
+    let addr = keeping(&db).await;
+    let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
+    let last_day = async || document(addr, "/v1/stats/summary").await["complete_to"].clone();
+    run(format!(
+        "INSERT INTO derived_state SELECT * REPLACE ({D} + 1 AS done_ins, updated + 1 AS updated) FROM derived_state FINAL"
+    ))
+    .await;
+    assert_eq!(last_day().await, json!("2026-12-09"));
+    run(format!(
+        "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
+         VALUES ({D} + 1, 'events_day', {D} + 1, 5, 0, 0, 0, now64(3))"
+    ))
+    .await;
+    assert_eq!(last_day().await, json!("2026-12-10"));
 }

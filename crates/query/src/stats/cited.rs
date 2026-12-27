@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Origin, Reads, Start, Tables};
-use crate::cost::answered;
+use crate::cost::costed;
 use crate::cursor::hex32;
 use crate::{Budget, Newest, Query, ReadError};
 
@@ -57,7 +57,8 @@ pub async fn cited(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<CitedDoc, ReadError> {
-    answered(q, (ask, page), budget, async {
+    // an item holds its event and the marks of now, and a prune takes them away: no later reader gets this answer
+    costed(q, budget, async {
     let word = ask.reference.word();
     let mut filter = Filter::default();
     filter.arg("--reference", word);
