@@ -5,7 +5,8 @@ use sha2::{Digest, Sha256};
 
 use crate::event::OUTSIDE_PREIMAGE;
 use crate::{
-    Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId, parse,
+    Access, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId,
+    parse,
 };
 
 /// A copy that passed every check. Only `admit` builds one, so the writer takes no unverified event.
@@ -16,6 +17,7 @@ pub struct Admitted {
     relay: RelayId,
     session: SessionId,
     method: Method,
+    access: Access,
     recv_ms: i64,
     check: Check,
     fingerprint: [u8; 8],
@@ -43,6 +45,10 @@ impl Admitted {
 
     pub fn method(&self) -> Method {
         self.method
+    }
+
+    pub fn access(&self) -> Access {
+        self.access
     }
 
     pub fn recv_ms(&self) -> i64 {
@@ -165,6 +171,7 @@ pub fn admit(
         relay: r.relay,
         session: r.session,
         method: r.method,
+        access: r.access,
         recv_ms: r.recv_ms,
         check,
         fingerprint,

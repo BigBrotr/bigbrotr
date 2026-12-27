@@ -244,6 +244,26 @@ impl Known {
         Some(&doc.complete.complete_to)
     }
 
+    /// What the page shows as it was a day before, because the job of the last day has not counted it yet.
+    fn to_come(&self) -> Vec<&'static str> {
+        let docs = self.months.iter().chain(&self.days);
+        let missing: Vec<&(String, MissingWord)> = docs.flat_map(|doc| &doc.missing.0).collect();
+        let is_to_come = |name: Headline| {
+            let word = missing.iter().find(|(path, _)| path == name.as_str());
+            word.is_some_and(|(_, word)| *word == MissingWord::NotYet) && !self.of(name).is_empty()
+        };
+        [
+            (Headline::EventsMonth, "the events of the months"),
+            (Headline::AuthorsMonth, "the keys"),
+            (Headline::EventsDay, "the events of the days"),
+            (Headline::RelaysAnswered, "the relays that answered"),
+        ]
+        .into_iter()
+        .filter(|(name, _)| is_to_come(*name))
+        .map(|(_, what)| what)
+        .collect()
+    }
+
     fn seen(&self) -> Option<&Seen> {
         self.status.as_ref()?.seen.as_ref()
     }
@@ -437,8 +457,12 @@ fn method(known: &Known) -> Vec<Html> {
     let Some(day) = known.day() else {
         return Vec::new();
     };
+    let to_come = match known.to_come() {
+        none if none.is_empty() => String::new(),
+        some => format!(" Not counted up to that day yet: {}.", some.join(", ")),
+    };
     let lines = [
-        format!("The numbers are counted once a day, and complete to {day}."),
+        format!("The numbers are counted once a day, and complete to {day}.{to_come}"),
         "Events seen: each event counts once, in the month or the day that its author wrote in it (created_at), however \
          many relays had it."
             .to_owned(),

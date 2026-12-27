@@ -33,14 +33,21 @@ mod live;
 mod memory;
 #[path = "collect/pause.rs"]
 mod pause;
+#[path = "collect/reach.rs"]
+mod reach;
 #[path = "collect/real.rs"]
 mod real;
+#[path = "common/record.rs"]
+mod record;
 #[path = "collect/relays.rs"]
 mod relays;
 #[path = "collect/restored.rs"]
 mod restored;
 #[path = "collect/served.rs"]
 mod served;
+#[allow(dead_code, reason = "the tests of `net` use the rest of it")]
+#[path = "../../net/tests/common/socks.rs"]
+mod socks;
 #[path = "collect/start.rs"]
 mod start;
 #[path = "collect/stop.rs"]

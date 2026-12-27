@@ -20,6 +20,8 @@ pub struct Arrival<'a> {
     /// The presence word of the relay: `served`.
     pub presence: &'static str,
     pub method: Method,
+    /// The method, and `auth` for a session behind a login (`fmt::way`).
+    pub way: String,
     pub first_seen_ms: i64,
     /// First seen minus `created_at`: only for a live sighting.
     pub delay_ms: Option<i64>,
@@ -287,7 +289,7 @@ fn numbers(frame: &Frame<'_>, sightings: &[Arrival<'_>]) -> Html {
         vec![
             Cell::Name(fmt::visible(s.relay), 1),
             Cell::Text(s.presence.to_owned()),
-            Cell::Text(s.method.as_str().to_owned()),
+            Cell::Text(s.way.clone()),
             Cell::Text(fmt::moment(s.first_seen_ms, To::Milli)),
             after,
         ]
