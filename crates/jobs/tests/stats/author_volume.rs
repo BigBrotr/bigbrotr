@@ -316,7 +316,7 @@ async fn cut_ranges_equal_one() {
     let rig = rig().await;
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
-         SELECT if(number % 20 = 0, 1, 7), toFixedString(unhex(hex(sipHash128(number % 50000))), 32), \
+         SELECT if(number % 20 = 0, 1, 7), toFixedString(unhex(hex(sipHash128(number % 250000))), 32), \
                 {NOVEMBER} + number, toFixedString(unhex(hex(sipHash128(number, 1))), 32), 1, 'full', {D} \
          FROM numbers({EVENTS})"
     ))
@@ -326,7 +326,8 @@ async fn cut_ranges_equal_one() {
     let one = rig.read(ROWS).await;
     assert_eq!(one, rig.read(DIRECT).await);
 
-    let store = limited(&rig, &memory(50_000_000)).await;
+    // Between the 42 MB of kind 7 as one range and the 26 MB of its halves.
+    let store = limited(&rig, &memory(33_000_000)).await;
     let ran = rig::month(
         rig.job_on(&store),
         &session(&rig).await,

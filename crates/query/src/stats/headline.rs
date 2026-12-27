@@ -309,29 +309,36 @@ impl Log {
         Log { entries, unknown }
     }
 
-    /// The headlines that the log, read up to its newest day, does not have, each with the word for it. One that had its
-    /// turn, whose events come here and whose arrivals were recorded, has no event in its periods and no word.
+    /// The headlines that the newest day of the log, which was read up to it, does not have, each with the word for it: the
+    /// log has no row of one, or its newest row is of a day before. One that had its turn at that day, whose events come
+    /// here and whose arrivals were recorded, has no event in its periods and no word.
     pub(super) async fn missing(
         &self,
         r: Reads<'_>,
     ) -> Result<Vec<(Headline, MissingWord)>, ReadError> {
-        let lacks = |name: &Headline| self.newest(*name).is_none();
+        let newest = self.entries.iter().map(|entry| entry.last.1).max();
+        let last = |name: Headline| self.newest(name).map(|entry| entry.last.1);
+        let lacks = |name: &Headline| last(*name).is_none() || last(*name) < newest;
         let lacking: Vec<Headline> = Headline::ALL.iter().copied().filter(lacks).collect();
         if lacking.is_empty() {
             return Ok(Vec::new());
         }
         let turns = r.within(async { Ok(r.q.coordination.lock().await.headlines().await?) });
         let turns = turns.await?;
+        // Once the job of a later day began, no name gets a row of this day any more.
+        let is_open = newest.is_some_and(|day| turns.day == i32::from(day));
+        let had_its_turn = |name: Headline| turns.written.contains(name.as_str());
         let has_census = !Origin::Census.is_off(r).await?;
         let off = r.within(r.q.unrecorded_days(r.rest)).await?;
         let day = u16::try_from(turns.day).unwrap_or(0);
         let is_off = |(first, last): &Days| *first <= day && *last >= day.saturating_sub(BACK);
         let word = |name: Headline| match name {
+            _ if last(name).is_some() && (!is_open || had_its_turn(name)) => None,
             Headline::RelaysAnswered if !has_census => Some(MissingWord::NotMeasured),
             _ if name != Headline::RelaysAnswered && r.q.never_collects(kinds(name)) => {
                 Some(MissingWord::NotCollected)
             }
-            _ if !turns.written.contains(name.as_str()) => Some(MissingWord::NotYet),
+            _ if !had_its_turn(name) => Some(MissingWord::NotYet),
             Headline::EventsOnRelaysTotal => Some(MissingWord::NotRecorded),
             _ => (counts_arrivals(name) && off.iter().any(is_off))
                 .then_some(MissingWord::NotRecorded),

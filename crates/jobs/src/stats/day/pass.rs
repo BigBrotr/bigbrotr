@@ -16,8 +16,8 @@ use crate::Error;
 use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
-    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Slice, Sliced, copied, count, pieces, removed,
-    sliced, slices,
+    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Slice, Sliced, copied, count, each_sliced,
+    pieces, removed, slices,
 };
 use crate::stats::sql;
 
@@ -125,12 +125,16 @@ impl Made {
     }
 }
 
-/// The rows of each working table that has some. No table of them merges two rows into one.
+/// The rows of each working table that has some.
 async fn rows_held(job: Job<'_>) -> Result<Vec<(String, u64)>, Error> {
-    let sql = "SELECT table, sum(rows) FROM system.parts \
-               WHERE database = currentDatabase() AND active AND table IN {tables:Array(String)} \
-               GROUP BY table ORDER BY table";
-    run::read(job, sql, &[("tables", TABLES.to_vec().into())], "day_held").await
+    const FILE: &str = "day_held";
+    run::read(
+        job,
+        sql::load(FILE)?,
+        &[("tables", TABLES.to_vec().into())],
+        FILE,
+    )
+    .await
 }
 
 /// The slices of a pass that ended for `days` and filled all of `wanted`, when the working tables still hold it: a step
@@ -259,36 +263,30 @@ pub(in crate::stats) async fn fill(
         copied(job, session, fill, &pieces).await?;
     }
     let counts = count(job, tables, days, range, k).await?;
-    let send = async |file, table, slice| {
-        let fill = Sliced {
+    let into = |file, table| {
+        Ok(Sliced {
             target: Target::Working(table),
             sql: sql::load(file)?,
             params: &params,
             tables,
             days,
-        };
-        sliced(job, session, fill, slice).await
+        })
     };
     if days.0 > 0 {
-        for slice in slices(&counts, k.saturating_mul(KNOWN_SLICES)) {
-            send(KNOWN, BODIES, slice).await?;
-        }
+        let known = k.saturating_mul(KNOWN_SLICES);
+        let slices = slices(&counts, known);
+        each_sliced(job, session, &[into(KNOWN, BODIES)?], &slices, known).await?;
     }
-    let narrow = slices(&counts, k);
-    let wide = slices(&counts, k.saturating_mul(STREAMED_SLICES));
-    for (tables, slices) in [
-        (&[PAIRS, EVENTS, NEW][..], &wide),
-        (&[TAGS, FAULTS], &narrow),
+    for (tables, rows) in [
+        (&[PAIRS, EVENTS, NEW][..], k.saturating_mul(STREAMED_SLICES)),
+        (&[TAGS, FAULTS], k),
     ] {
-        for &slice in slices {
-            for &table in tables {
-                if wants(table) {
-                    send(table, table, slice).await?;
-                }
-            }
-        }
+        let wanted = tables.iter().filter(|&&table| wants(table));
+        let fills = wanted.map(|&table| into(table, table));
+        let fills = fills.collect::<Result<Vec<_>, Error>>()?;
+        each_sliced(job, session, &fills, &slices(&counts, rows), rows).await?;
     }
-    Ok(narrow)
+    Ok(slices(&counts, k))
 }
 
 /// How many events break an invariant on an insert day `d1` to `d2` of the pass that filled `day_faults` in `slices`

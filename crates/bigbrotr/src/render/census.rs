@@ -418,7 +418,11 @@ pub(super) mod tests {
         ] {
             doc.ok = ok;
             let text = status(&doc, &tty());
-            assert_eq!(text.replace('\n', " ").contains(&says.replace('\n', " ")), true, "{text}");
+            assert_eq!(
+                text.replace('\n', " ").contains(&says.replace('\n', " ")),
+                true,
+                "{text}"
+            );
             assert!(!text.contains(" yet") && !text.contains("fix: "), "{text}");
         }
         (doc.ok, doc.measures) = (true, true);

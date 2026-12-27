@@ -765,6 +765,7 @@ fn no_value_absent_zero() {
                 "not_found",
                 "relays",
                 "restricted",
+                "searched_from",
             ],
         ),
         ("count", vec!["by", "complete_to", "cut", "items"]),

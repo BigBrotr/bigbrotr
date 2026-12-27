@@ -139,6 +139,12 @@ pub async fn queued_args(
     row.map_or(Ok(None), |row| json(&row, 0, at))
 }
 
+/// `queued_args` on the connection of the store: collect reads the announcement of `keep` for the bottom of history.
+pub async fn stored_args(store: &Store, name: &str) -> Result<Option<serde_json::Value>, Error> {
+    let read = async |pg: &tokio_postgres::Client| queued_args(pg, name).await;
+    store.postgres_run(Again::Always, read).await
+}
+
 /// Whether a job waits or runs whose name starts with `prefix`, which holds no `%` and no `_`.
 pub async fn open_named(store: &Store, prefix: &str) -> Result<bool, Error> {
     let at = "read the open jobs";
