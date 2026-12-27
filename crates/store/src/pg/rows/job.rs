@@ -474,7 +474,7 @@ pub async fn backup_of(c: &impl GenericClient, id: i64, backup: &str) -> Result<
     Ok(())
 }
 
-/// The row `id` of a `backup run` that goes on: it moved at `at` (`BackupFacts::moved_at`). Its end writes another
+/// The row `id` of a `backup run` that goes on: it moved at `at` (`BackupFacts::moved_ms`). Its end writes another
 /// checkpoint.
 pub async fn backup_moved(c: &impl GenericClient, id: i64, at: SystemTime) -> Result<(), Error> {
     save(c, id, &serde_json::json!({ "moved_ms": unix_ms(at) })).await

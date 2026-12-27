@@ -152,12 +152,11 @@ impl Job {
 /// The jobs, the first one first when several are due. The days of the statistics tables are first, so they stay a day
 /// behind at most, one pass at a time, with the job that is due after them between two; then the ranking at the quiet
 /// hour, minutes at most, which reads the last of these days, and the seconds in which its assertions are signed; then
-/// the backup,
-/// before the jobs that can run for hours, and its verify after it. A backup that is due while a job with `turns` runs
-/// waits for its end, so that one heavy job works on the disk; an hour after its own, and beside a job that stands
-/// still, it goes between two steps of the job. The marked days, seconds each, go between two steps of such a job at once, for it can wait
-/// for live, and no search has a whole answer until then. `keep` waits for the go-ahead itself, but not
-/// under a disk guard, which only a removal ends: so it never waits behind a heavy job that the guard holds. The
+/// the backup, before the jobs that can run for hours, and its verify after it. A backup that is due while a job with
+/// `turns` runs waits for its end, so that one heavy job works on the disk; an hour after its own, and beside a job that
+/// stands still, it goes between two steps of the job. The marked days, seconds each, go between two steps of such a job
+/// at once, for it can wait for live, and no search has a whole answer until then. `keep` waits for the go-ahead itself,
+/// but not under a disk guard, which only a removal ends: so it never waits behind a heavy job that the guard holds. The
 /// compaction, the rewrite of a heavy migration and the build of the text index each run one partition at a time, for
 /// hours or days, and each job before them that is due goes before the next one. `refetch` is last, as it is due
 /// again at the tick after each step: before the others it would take the start of every tick from them.
