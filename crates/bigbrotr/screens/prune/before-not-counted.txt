@@ -2,7 +2,8 @@ $ bigbrotr prune --before 2025-01 --dry-run
 plan     drop 48 months, 2021-01 → 2024-12
          their events, sightings, transitions, samples and indexes
 frees    412 GB at once
-keeps    the statistics, which count what was observed; to remove it there too:
+keeps    the newest profile, contact list and relay list of each author;
+         the statistics, which count what was observed; to remove it there too:
          bigbrotr rebuild <table> --drop-removed
 wait     3 statistics tables are not built yet !
          kind_day, relay_day, author_day

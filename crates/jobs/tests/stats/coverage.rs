@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
-use bigbrotr_store::coverage::{Count, Denominators, denominators, window};
+use bigbrotr_store::coverage::{Count, CoverageAt, Denominators, denominators};
 
 use crate::rig::{D, DAY, Ev, Numbers, Rig, Seen, T, after, hex32};
 use crate::run::{Sent, limited, memory, sent};
@@ -1036,9 +1036,14 @@ async fn present_state_covers_no_count() {
         }
         let (from, to) = (MARCH, APRIL - 1);
         let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(T + 2 * DAY);
+        let every = (0, u64::MAX);
+        let read = CoverageAt::read(rig.db.store(), every, None, now, usize::MAX).await;
+        let windows = read.unwrap().unwrap();
         for (kinds, relay) in [(vec![], None), (vec![0], None), (vec![0], Some(2))] {
-            let covered = window(rig.db.store(), (from, to), &kinds, relay, now).await;
-            of.push(vec![format!("{:?}", covered.unwrap())]);
+            of.push(vec![format!(
+                "{:?}",
+                windows.covered((from, to), &kinds, relay)
+            )]);
         }
         for day in [D, D + 1] {
             let cut = u16::try_from(day).unwrap();

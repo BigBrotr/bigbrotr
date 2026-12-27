@@ -34,10 +34,10 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, form: &Form) -> R
             "INSERT INTO prune_keys (run, kind, pubkey, created_at, id) \
              SELECT {id}, kind, pubkey, toUInt64(-version.1) AS created_at, version.2 FROM ( \
                WITH (-toInt64(created_at), id) AS v, created_at <= (toUInt64(ins) + 1) * 86400 AS is_sure \
-               SELECT kind, pubkey, countIf(is_sure) AS n, minIf(v, is_sure) AS sure, \
+               SELECT kind, pubkey, max(is_sure) AS has_sure, minIf(v, is_sure) AS sure, \
                  groupArraySorted({NEWEST})(v) AS newest \
                FROM events WHERE kind IN ({}) AND created_at <= (toUInt64(ins) + 2) * 86400 GROUP BY kind, pubkey) \
-             ARRAY JOIN if(n = 0, newest, arrayPushBack(arrayFilter(x -> x < sure, newest), sure)) AS version WHERE {} \
+             ARRAY JOIN if(has_sure, arrayPushBack(arrayFilter(x -> x < sure, newest), sure), newest) AS version WHERE {} \
              SETTINGS optimize_aggregation_in_order = 1",
             kinds(),
             of_form.join(" OR "),
@@ -127,36 +127,33 @@ pub(super) async fn again(store: &Store, parts: Vec<Part>) -> Result<Vec<Part>, 
         .map_err(ch_error("read the months that a removal took"))?;
     let mut left = Vec::with_capacity(parts.len());
     for mut part in parts {
-        let table = part.table.as_str();
-        // `transitions` names no kind: it goes with the sightings of its month.
-        if ["events", "sightings"].contains(&table) && taken.contains(&part.value.to_string()) {
-            let other: u64 = bulk::limited(store.clickhouse())
-                .query(&format!(
-                    "SELECT count() FROM {table} WHERE {} AND kind NOT IN ({})",
-                    window(part.value),
-                    kinds()
-                ))
+        let (table, of_month) = (part.table.as_str(), window(part.value));
+        let is_present = format!("kind IN ({})", kinds());
+        let other = match table {
+            "events" | "sightings" => format!("NOT ({is_present})"),
+            // Its rows name no kind.
+            "transitions" => format!(
+                "(created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {of_month} AND {is_present})"
+            ),
+            _ => String::new(),
+        };
+        if !other.is_empty() && taken.contains(&part.value.to_string()) {
+            let sql = format!("SELECT count() FROM {table} WHERE {of_month} AND {other}");
+            let rows: u64 = bulk::limited(store.clickhouse())
+                .query(&sql)
                 .fetch_one()
                 .await
                 .map_err(ch_error(format!(
                     "count the rows of {table} that came again"
                 )))?;
-            if other == 0 {
+            if rows == 0 {
                 continue;
             }
-            let share = u128::from(part.bytes) * u128::from(other) / u128::from(part.rows.max(1));
+            let share = u128::from(part.bytes) * u128::from(rows) / u128::from(part.rows.max(1));
             part.bytes = u64::try_from(share).unwrap_or(part.bytes).max(1);
-            part.rows = other;
+            part.rows = rows;
         }
         left.push(part);
     }
-    let held: Vec<u32> = left
-        .iter()
-        .filter(|p| p.table != "transitions" && p.table != "samples")
-        .map(|p| p.value)
-        .collect();
-    left.retain(|p| {
-        p.table != "transitions" || held.contains(&p.value) || !taken.contains(&p.value.to_string())
-    });
     Ok(left)
 }
