@@ -12,8 +12,8 @@ use serde_json::{Value, json};
 
 use super::Removed;
 use super::generated::{BASE, BIN, SEEDS, mounts, this_build};
-use super::read;
 use super::stack::release_compose;
+use super::{cores, read};
 
 /// `docker run … init FLAGS --json` in the folder `dir` of the host: the exit code and the document.
 fn init(dir: &Path, flags: &[&str]) -> (i32, Value) {
@@ -32,6 +32,9 @@ fn init_with(dir: &Path, flags: &[&str], mounts: [String; 2]) -> (i32, Value) {
         "--rm",
         "--network",
         "none",
+        // As the services of `this_build`: `config env` writes a file by the cores that it sees.
+        "--cpuset-cpus",
+        &cores(),
         "-w",
         "/run/bigbrotr",
         "--user",
