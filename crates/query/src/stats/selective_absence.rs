@@ -8,7 +8,7 @@ use bigbrotr_core::doc::{
     AUTHOR_SHARE, AuthorCell, AuthorCellFields, Explanations, Missing, MissingWord, Question,
     RELAY_SHARE, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields,
     SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams,
-    StatedLimit, StatedLimitFields, share,
+    StatedLimit, StatedLimitFields, known_removed, known_share, not_audited,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row as ChRow;
@@ -86,11 +86,12 @@ impl Expected {
         (self.month, self.relay, self.kind)
     }
 
+    fn removed(&self) -> Option<u64> {
+        known_removed(self.expected, self.removed, self.audited)
+    }
+
     fn missing_share(&self) -> Option<f64> {
-        share(
-            self.refused_or_never.checked_add(self.removed)?,
-            self.expected,
-        )
+        known_share(self.expected, self.refused_or_never, self.removed())
     }
 }
 
@@ -172,20 +173,23 @@ pub async fn selective_absence(
             Row::NotRecorded(month) => Ok(SelectiveAbsenceItem::NotRecorded(not_recorded(month))),
             Row::Counted(e) => {
                 let (stated_limit, word) = limits.of(e.relay);
-                let word = word.map(|word| ("stated_limit".to_owned(), word));
+                let (removed, missing_share) = (e.removed(), e.missing_share());
+                let words = not_audited(e.expected, removed, missing_share).into_iter();
+                let words = words.chain(word.map(|word| ("stated_limit", word)));
+                let words = words.map(|(field, word)| (field.to_owned(), word));
                 SelectiveAbsence::try_from(SelectiveAbsenceFields {
                     month: month_name(e.month),
                     as_of: date(e.run.into()),
-                    missing_share: e.missing_share(),
+                    missing_share,
                     authors_standing_out: standing_out.get(&e.key()).copied().unwrap_or_default(),
                     relay: e.url,
                     kind: e.kind,
                     expected: e.expected,
                     refused_or_never: e.refused_or_never,
-                    removed: e.removed,
+                    removed,
                     audited: e.audited,
                     stated_limit,
-                    missing: Missing(word.into_iter().collect()),
+                    missing: Missing(words.collect()),
                 })
                 .map(SelectiveAbsenceItem::Counted)
             }
@@ -197,6 +201,11 @@ pub async fn selective_absence(
         let cells = items.is_some().then_some(cells);
         if let Some((_, word)) = missing.0.first().filter(|_| cells.is_none()) {
             missing.0.insert(0, ("authors".to_owned(), *word));
+        }
+        if cells.iter().flatten().any(|cell| cell.removed.is_none()) {
+            missing
+                .0
+                .push(("authors.removed".to_owned(), MissingWord::NotAudited));
         }
         let params = SelectiveAbsenceParams {
             author_share: ask.author_share,
@@ -318,7 +327,7 @@ async fn cells(
     let mut cells = Vec::new();
     for item in of {
         for cell in by_item.remove(&item.key()).unwrap_or_default() {
-            let missing = cell.refused_or_never.saturating_add(cell.removed);
+            let removed = known_removed(cell.expected, cell.removed, cell.audited);
             let fields = AuthorCellFields {
                 month: month_name(cell.month),
                 relay: item.url.clone(),
@@ -327,9 +336,10 @@ async fn cells(
                 expected: cell.expected,
                 days: cell.days.into(),
                 refused_or_never: cell.refused_or_never,
-                removed: cell.removed,
+                removed,
                 audited: cell.audited,
-                missing_share: share(missing, cell.expected).unwrap_or_default(),
+                missing_share: known_share(cell.expected, cell.refused_or_never, removed)
+                    .unwrap_or_default(),
             };
             cells.push(AuthorCell::try_from(fields).map_err(broken(AUTHORS))?);
         }

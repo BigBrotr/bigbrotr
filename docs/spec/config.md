@@ -404,7 +404,7 @@ Release: v0.3
 | Value of `relays` | Which relays get an actor | What happens to a new relay |
 |---|---|---|
 | `["wss://…", …]` | only the listed ones, after the canonical form of the URL rules ([census.md#url-rules](census.md#url-rules)); a duplicate after normalization is a warning; a listed URL that the registry knows as an alias is replaced by its target relay, with a warning that names both; a listed URL that is new enters the registry as `active` | nothing: the user adds it to the file |
-| `[]` | none. The installation holds what you import ([data.md#import](data.md#import)): collect does not run, the census measures no relay, and the levels of `[collect]` still say what of an imported event is kept. `config check` says so in a note | nothing: a relay that an import names enters as `dormant` |
+| `[]` | none. The installation holds what you import ([data.md#import](data.md#import)): collect and the census do not run (a census runs to send the events of `[rank.publish]`), and the levels of `[collect]` still say what of an imported event is kept. `config check` says so in a note | nothing: a relay that an import names enters as `dormant` |
 | `"discovered"` (the default) | every active relay of the registry in `networks` | a relay added with `bigbrotr relay add`: the census validates it and makes it active; from v0.5 the census also discovers it |
 
 A relay also passes three more filters: its network is in `networks`, its state is `active` (not `blocked`, not `dormant`), and it is not an alias of another relay. An alias is never connected ([census.md](census.md)).

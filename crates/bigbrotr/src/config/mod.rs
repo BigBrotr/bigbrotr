@@ -251,6 +251,13 @@ impl Config {
         self.names_relays() && self.kinds.policy().kept().next().is_some()
     }
 
+    /// The census has a relay to check, or signed events to send: with `relays = []` and nothing to push no role asks a
+    /// relay (docs/spec/config.md#which-relays).
+    pub(crate) fn runs_census(&self) -> bool {
+        let publish = &self.rank.publish;
+        self.names_relays() || publish.enabled && !publish.relays.is_empty()
+    }
+
     fn names_relays(&self) -> bool {
         !matches!(&self.relays, Relays::Listed(list) if list.is_empty())
     }
@@ -353,6 +360,8 @@ pub(crate) struct FromKeys {
     pub(crate) message_limit: u64,
     /// `Config::collects`.
     pub(crate) collects: bool,
+    /// `Config::runs_census`.
+    pub(crate) runs_census: bool,
     /// `provenance = "all"`: each event is stored with the relays that gave it.
     pub(crate) provenance: bool,
     /// `[collect] relays`: the relays that collect reads and the census measures.
@@ -405,6 +414,7 @@ impl FromKeys {
             split: Split::of(memory, &layout),
             message_limit: config.max_event_size + MESSAGE_MARGIN,
             collects: config.collects(),
+            runs_census: config.runs_census(),
             provenance: config.provenance,
             relays: config.measured(),
             bandwidth: config.bandwidth,
@@ -430,6 +440,12 @@ impl FromKeys {
             clickhouse_memory: self.split.clickhouse,
             postgres_memory: self.split.postgres,
             collects: self.collects,
+            runs_census: self.runs_census,
+            asks_history: self
+                .filters
+                .history
+                .as_ref()
+                .is_none_or(|kinds| !kinds.is_empty()),
             records_relays: self.provenance,
             relays: self.relays.clone(),
             disk: crate::machine::data_volume,

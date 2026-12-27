@@ -34,6 +34,17 @@ impl Answer for ArrivalSpreadDoc {
         frame!(self, &[])
     }
 
+    fn none(&self) -> String {
+        match (self.missing.of("items"), &self.first_day) {
+            (Some(MissingWord::NotYet), Some(day)) => format!(
+                "not yet: an event has 7 days to arrive, so the first rows are those of insert day {}",
+                inert_line(day)
+            ),
+            (Some(word), _) => word.label().to_owned(),
+            (None, _) => "no rows".to_owned(),
+        }
+    }
+
     fn facts(&self, style: &Style) -> Vec<Fact> {
         let items = || self.items.iter().flat_map(|items| items.iter());
         let mut facts = Vec::new();
@@ -374,7 +385,10 @@ fn author(cell: &AuthorCell) -> String {
     format!(
         "{}: {} of {} missing ({}), on {} days",
         inert_line(&cell.author),
-        thousands(cell.refused_or_never.saturating_add(cell.removed)),
+        thousands(
+            cell.refused_or_never
+                .saturating_add(cell.removed.unwrap_or(0))
+        ),
         thousands(cell.expected),
         percent(cell.missing_share),
         thousands(cell.days)
@@ -392,9 +406,19 @@ impl Paged for SelectiveAbsenceDoc {
         let cells = || self.authors.iter().flat_map(|cells| cells.iter());
         let counted = |i: &SelectiveAbsence| {
             let mut row = vec![inert_line(&i.month), i.kind.to_string()];
-            let counts = [i.expected, i.refused_or_never, i.removed, i.audited];
-            row.extend(counts.map(|n| count(style, n)));
-            row.push(or_dash(i.missing_share, |part| share(style, part)));
+            // on a terminal the word stands for the number, as nothing else on the line says why there is none
+            let unknown = |field: &str| match i.missing.of(field).filter(|_| style.tty) {
+                Some(word) => word.label().to_owned(),
+                None => DASH.to_owned(),
+            };
+            row.extend([i.expected, i.refused_or_never].map(|n| count(style, n)));
+            row.push(
+                i.removed
+                    .map_or_else(|| unknown("removed"), |n| count(style, n)),
+            );
+            row.push(count(style, i.audited));
+            let of = i.missing_share.map(|part| share(style, part));
+            row.push(of.unwrap_or_else(|| unknown("missing_share")));
             row.push(inert(&i.relay));
             if !style.tty {
                 let limit = i.stated_limit.as_ref();
@@ -433,7 +457,7 @@ impl Paged for SelectiveAbsenceDoc {
                     c.kind.to_string(),
                     c.expected.to_string(),
                     c.refused_or_never.to_string(),
-                    c.removed.to_string(),
+                    or_dash(c.removed, |n| n.to_string()),
                     c.audited.to_string(),
                     c.missing_share.to_string(),
                     inert(&c.relay),

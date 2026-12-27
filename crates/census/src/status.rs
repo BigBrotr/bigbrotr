@@ -169,6 +169,7 @@ pub async fn role_fields(
 pub fn document(
     s: &CensusStatus,
     beside: &Beside,
+    measures: bool,
     verdict: Option<Verdict>,
     as_of_ms: i64,
 ) -> CensusStatusDoc {
@@ -193,6 +194,7 @@ pub fn document(
     CensusStatusDoc {
         format: CensusStatusFormat::V1,
         ok: s.holder.is_some(),
+        measures,
         as_of_ms,
         verdict,
         running_since_ms: s.holder.and_then(|h| h.started).map(unix_ms),
@@ -334,6 +336,9 @@ pub struct CensusStatusDoc {
     pub format: CensusStatusFormat,
     /// A census holds the census lock of this database.
     pub ok: bool,
+    /// The configuration names a relay to check. With `false` no round is made, and a census runs only to send the signed
+    /// events of the installation.
+    pub measures: bool,
     /// The time of this read.
     pub as_of_ms: i64,
     /// `verdict` of `bigbrotr.status/1`: this part does not see the faults of the others. Null when no row gives one.

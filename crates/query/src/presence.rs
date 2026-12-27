@@ -3,8 +3,6 @@
 //! document has beside them from v0.4: the marks of the event with the requests that set them, and the counts of the
 //! stored events that cite it.
 
-use std::collections::HashMap;
-
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
     Cost, Costed, EventDoc, EventItem, EventRelaysDoc, Missing, MissingWord, PresenceWord,

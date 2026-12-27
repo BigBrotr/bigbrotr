@@ -25,9 +25,10 @@ Each role is a separate process of the same binary, with its own memory limit. O
 | `prometheus` | metrics history for graphs | — | 9090 | profile `observe` (optional) | v0.3 |
 | `proxy` | Caddy: HTTPS for a public instance | — | 80, 443 on the host | profile `proxy` (optional) | v0.6 |
 
-The roles and `tor` are plain services: `docker compose up -d` starts what the configuration needs. Two of them depend on `bigbrotr.toml`, and `bigbrotr config env` writes the result into the generated file `deploy/compose.yaml` ([The install folder](#compose)):
+The roles and `tor` are plain services: `docker compose up -d` starts what the configuration needs. Three of them depend on `bigbrotr.toml`, and `bigbrotr config env` writes the result into the generated file `deploy/compose.yaml` ([The install folder](#compose)):
 
 - `collect` runs with `scale: 0` when `bigbrotr.toml` names no relay (`relays = []`, an installation that only imports, [config.md#which-relays](config.md#which-relays)), and when it stores no events (the monitor-only installation, `init --store nothing`, v0.5; [census.md#scope](census.md#scope)). census then measures the relays alone.
+- `census` runs with `scale: 0` when `bigbrotr.toml` names no relay and publishes to none (`[rank.publish]`): there is nothing to measure or to send.
 - `tor` runs with `scale: 1` when `[collect] networks` holds `"tor"`. An overlay network of a later row (`i2p`, `loki`) gets its own service the same way.
 
 Profiles are only for the optional add-ons that the operator chooses: `observe` and `proxy`, turned on by the line `COMPOSE_PROFILES` in `.env`; and `cli`, which only `docker compose run` starts: `./bigbrotr` runs it for each command that the service `reader` cannot run ([The wrapper](#wrapper)). A role can run alone: census without collect measures relays, and serve without collect serves a restored or imported archive.

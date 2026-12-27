@@ -256,7 +256,12 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
         return (why.to_owned(), Next::Nothing);
     }
     if c.relays.history == 0 {
-        let why = "There is no history to fetch.";
+        let why = match doc.asks {
+            true => {
+                "History has asked no relay yet: each one waits for its first probe, and joins by itself."
+            }
+            false => "There is no history to fetch: the file asks for none.",
+        };
         return (why.to_owned(), Next::Nothing);
     }
     let why = held(doc);

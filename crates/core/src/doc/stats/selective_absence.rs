@@ -77,12 +77,14 @@ pub struct SelectiveAbsenceFields {
     pub expected: u64,
     /// Expected, and the relay has no sighting of it inside the window of condition 4.
     pub refused_or_never: u64,
-    /// Expected, served before, and an audit of the relay later wrote a loss of cause `unexplained` with no `back`.
-    pub removed: u64,
+    /// Expected, served before, and an audit of the relay later wrote a loss of cause `unexplained` with no `back`; null
+    /// with `not_audited` in `missing` when `audited` is 0 of some that were expected.
+    pub removed: Option<u64>,
     /// The expected events inside an `ok` audit of the relay: the denominator of `removed`.
     pub audited: u64,
-    /// `(refused_or_never + removed) / expected`, the share that `params.relay_share` bounds; null when `expected`
-    /// is 0.
+    /// `(refused_or_never + removed) / expected`, the share that `params.relay_share` bounds, of what is known to be
+    /// missing; null when `expected` is 0, and with `not_audited` in `missing` when `removed` is null and
+    /// `refused_or_never` is 0: then nothing says that none is missing.
     pub missing_share: Option<f64>,
     /// The authors whose cell passes the two read thresholds; 0 when the share of the item is not below
     /// `params.relay_share`.
@@ -90,7 +92,7 @@ pub struct SelectiveAbsenceFields {
     /// The limit of condition 5 that the relay's current NIP-11 document states, read at request time; null when it
     /// states none, or with `not_measured` in `missing` when the census does not run.
     pub stated_limit: Option<StatedLimit>,
-    /// `{"stated_limit": "not_measured"}` when the census does not run; else empty.
+    /// The word of each field that is null because it is not known: `removed`, `missing_share`, `stated_limit`.
     pub missing: Missing,
 }
 
@@ -128,11 +130,20 @@ impl TryFrom<SelectiveAbsenceFields> for SelectiveAbsence {
         )
         .err()
         .or_else(|| {
-            let not_measured = [("stated_limit".to_owned(), MissingWord::NotMeasured)];
-            let fits =
-                f.missing.0.is_empty() || (f.missing.0 == not_measured && f.stated_limit.is_none());
+            let limit = [("stated_limit".to_owned(), MissingWord::NotMeasured)];
+            let not_audited = not_audited(f.expected, f.removed, f.missing_share);
+            let is_of = |words: &[(String, MissingWord)]| {
+                let known = not_audited.iter().map(|(field, word)| (*field, *word));
+                let given = words.iter().map(|(field, word)| (field.as_str(), *word));
+                known.eq(given)
+            };
+            let fits = match f.missing.0.strip_suffix(&limit) {
+                Some(others) => f.stated_limit.is_none() && is_of(others),
+                None => is_of(&f.missing.0),
+            };
             (!fits).then_some(
-                "missing is empty, or names a null stated_limit not measured, and nothing else",
+                "missing names removed and missing_share where they are null with no audit, a null stated_limit not \
+                 measured, and nothing else",
             )
         });
         match rule {
@@ -185,24 +196,61 @@ impl MonthRow for SelectiveAbsence {
     ];
 }
 
+/// `removed` as it is known: with no event audited of some that were expected, nothing says that none was removed.
+pub fn known_removed(expected: u64, removed: u64, audited: u64) -> Option<u64> {
+    (audited > 0 || expected == 0).then_some(removed)
+}
+
+/// The share of the expected events that is known to be missing; none where nothing says that none is.
+pub fn known_share(expected: u64, refused_or_never: u64, removed: Option<u64>) -> Option<f64> {
+    let missing = match removed {
+        None if refused_or_never == 0 => return None,
+        removed => refused_or_never.checked_add(removed.unwrap_or(0))?,
+    };
+    share(missing, expected)
+}
+
+/// The words of `removed` and `missing_share` of an item, or none.
+pub fn not_audited(
+    expected: u64,
+    removed: Option<u64>,
+    missing_share: Option<f64>,
+) -> Vec<(&'static str, MissingWord)> {
+    let is_null = [
+        ("removed", removed.is_none()),
+        ("missing_share", expected > 0 && missing_share.is_none()),
+    ];
+    let is_null = is_null.into_iter().filter(|(_, is_null)| *is_null);
+    is_null
+        .map(|(field, _)| (field, MissingWord::NotAudited))
+        .collect()
+}
+
 /// The counts of an item or a cell fit together; else the rule they break.
 fn counts_fit(
     expected: u64,
     refused_or_never: u64,
-    removed: u64,
+    removed: Option<u64>,
     audited: u64,
     missing_share: Option<f64>,
 ) -> Result<(), &'static str> {
-    let missing = sum(&[refused_or_never, removed]);
-    if missing.is_none_or(|m| m > expected) {
+    let gone = removed.unwrap_or(0);
+    if sum(&[refused_or_never, gone]).is_none_or(|m| m > expected) {
         return Err("refused_or_never + removed is at most expected");
     }
-    if removed > audited || audited > expected {
+    if gone > audited || audited > expected {
         return Err("removed is at most audited, and audited at most expected");
     }
-    if !same_share(missing_share, missing.and_then(|m| share(m, expected))) {
+    if removed != known_removed(expected, gone, audited) {
+        return Err("removed is null when none of the expected events is audited, and only then");
+    }
+    if !same_share(
+        missing_share,
+        known_share(expected, refused_or_never, removed),
+    ) {
         return Err(
-            "missing_share is (refused_or_never + removed) / expected, null when expected is 0",
+            "missing_share is (refused_or_never + removed) / expected, null when expected is 0 and when nothing was \
+             audited or refused",
         );
     }
     Ok(())
@@ -225,11 +273,12 @@ pub struct AuthorCellFields {
     pub days: u64,
     /// The expected events that the relay refused or never had.
     pub refused_or_never: u64,
-    /// The expected events that the relay held and dropped.
-    pub removed: u64,
+    /// The expected events that the relay held and dropped; null when none of them was audited: `missing` of the document
+    /// then has `authors.removed` with `not_audited`.
+    pub removed: Option<u64>,
     /// The events of the cell for which an audit gives an answer.
     pub audited: u64,
-    /// `(refused_or_never + removed) / expected`.
+    /// `(refused_or_never + removed) / expected`, of what is known to be missing.
     pub missing_share: f64,
 }
 

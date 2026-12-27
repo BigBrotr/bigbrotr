@@ -6,10 +6,11 @@ use std::num::NonZeroUsize;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::nip19::{self, Input};
+use bigbrotr_core::policy::Selector;
 use bigbrotr_core::rank::Stop;
 use bigbrotr_core::sign::{Nip85Secret, seeds_hash};
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Event, PubKey, parse, verify};
+use bigbrotr_core::{Event, Kind, KindPolicy, Level, PubKey, parse, verify};
 use bigbrotr_jobs::graph::View;
 use bigbrotr_jobs::nip85::{self, Publishing, Signed};
 use bigbrotr_jobs::stats::run::{InTurns, Job, Session};
@@ -37,6 +38,7 @@ fn view(seeds: &[u8], secret: u8, relays: &[&str]) -> View {
             relays: relays.iter().map(|r| canonical(r).unwrap()).collect(),
             controller: Some(PubKey([0xcc; 32])),
             name: Some("Example Observatory".to_owned()),
+            kinds: KindPolicy::all(Level::Full),
         }),
         bound: 1 << 30,
         threads: NonZeroUsize::MIN,
@@ -626,4 +628,89 @@ async fn kind0_run_tags() {
         hex::encode(seeds_hash(&many.seeds))
     );
     assert!(event.content.contains(&named), "{}", event.content);
+}
+
+// nip85::a_count_that_cannot_be_made_is_not_signed. Property: with kind 1984 not collected and kind 7 at `meta`, no
+// assertion of a run has a count of reactions or of reports, whatever its row says, each other tag stands, and the kind 0
+// names the three with their reason. With kind 7 raised, the run after the refetch and the rebuild of `author_counts` has
+// the reactions again, and a run that began before that rebuild has not. Source of truth: docs/spec/nip85.md#events,
+// docs/spec/statistics.md#not-known, and the rows written here. Red before: the assertions have `reactions_cnt` 3.
+#[tokio::test]
+async fn a_count_that_cannot_be_made_is_not_signed() {
+    let rig = Rig::new().await;
+    let levels = async |kind_7: &str| {
+        rig.ch(&format!(
+            "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+             (now64(3), 'all', '{{\"default\":\"full\",\"7\":\"{kind_7}\",\"1984\":\"skip\"}}', 0)"
+        ))
+        .await;
+    };
+    let publishes = |kind_7: Level| {
+        let mut view = view(&[1, 2], 9, &[]);
+        let rules = [(Kind(7), kind_7), (Kind(1984), Level::Skip)];
+        let rules = rules.map(|(kind, level)| (Selector::Kind(kind), level));
+        view.publish.as_mut().unwrap().kinds = KindPolicy::new(&rules, Level::Full).unwrap();
+        view
+    };
+    let key = hex32(0xa0, 1);
+    let names = async |view: &View| {
+        let all = events(&rig, service(view)).await;
+        let of = |at: &str, from: usize| -> Vec<String> {
+            let tags = all[at].1.tags.iter();
+            let tags = tags.filter(|tag| at != "0:" || tag[0] == "missing");
+            tags.map(|tag| tag[from..].join(" ")).collect()
+        };
+        let about = all["0:"].1.content.clone();
+        let assertion = of(&self::at(&key), 0).into_iter();
+        let names = assertion.map(|tag| tag.split(' ').next().unwrap().to_owned());
+        (names.collect::<Vec<_>>(), of("0:", 1), about)
+    };
+
+    levels("meta").await;
+    let meta = publishes(Level::Meta);
+    write(&rig, &meta, 1, D, &keys(&[(0xa0, 100)])).await;
+    sign(&rig, &meta, D).await.unwrap();
+    let (tags, missing, about) = names(&meta).await;
+    let whole = [
+        "d",
+        "rank",
+        "followers",
+        "first_created_at",
+        "post_cnt",
+        "reply_cnt",
+    ];
+    assert_eq!(tags, whole);
+    let reports = [
+        "reports_cnt_recd not_collected",
+        "reports_cnt_sent not_collected",
+    ];
+    assert_eq!(
+        missing,
+        [&["reactions_cnt not_measured"][..], &reports].concat()
+    );
+    let said = "Not counted here: reactions_cnt (events of kind 7 are stored without their tags), reports_cnt_recd and \
+                reports_cnt_sent (kind 1984 is not collected).";
+    assert!(about.contains(said), "{about}");
+
+    // the kind is raised, and the refetch has brought its tags: the run read the table before its rebuild
+    levels("full").await;
+    let full = publishes(Level::Full);
+    rig.pg(
+        "INSERT INTO job (name, state, started, ended, checkpoint) VALUES \
+         ('refetch:7', 'done', now(), now(), '{\"end\": {\"left\": {}}}')",
+    )
+    .await;
+    write(&rig, &full, 2, D + 1, &keys(&[(0xa0, 100)])).await;
+    sign(&rig, &full, D + 1).await.unwrap();
+    let (tags, missing, _) = names(&full).await;
+    assert_eq!((tags.len(), missing.len()), (whole.len(), 3), "{missing:?}");
+
+    rig.pg("INSERT INTO job (name, state, started, ended) VALUES ('rebuild:author_counts', 'done', now(), now())")
+        .await;
+    write(&rig, &full, 3, D + 2, &keys(&[(0xa0, 100)])).await;
+    sign(&rig, &full, D + 2).await.unwrap();
+    let (tags, missing, about) = names(&full).await;
+    assert_eq!(tags, [&whole[..], &["reactions_cnt"]].concat());
+    assert_eq!(missing, reports);
+    assert!(!about.contains("kind 7 are stored"), "{about}");
 }

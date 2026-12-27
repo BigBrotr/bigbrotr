@@ -53,6 +53,7 @@ async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
     }
     let done = |table: &str| states.get(table).map_or(0, |state| state.done_ins);
     let periods = r.periods().await?;
+    let first_spread = arrival_spread::first_day(r, done("arrival_spread")).await?;
     // why there is no number of `kinds` from `source`, as `Frame::known` says it; `None`: it is known that none exists
     let cause = |source: &Source, kinds: &[u16]| {
         let is_skipped = |k: &u16| q.kinds.level(Kind(*k)) == Level::Skip;
@@ -91,6 +92,7 @@ async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
         let unread = match built.question {
             Question::Cited => cited::unknown(q, &periods, done("cited_day"), Reference::Any),
             Question::DeletionCompliance => deletion_compliance::unknown(q, &periods),
+            Question::ArrivalSpread => first_spread.map(|_| MissingWord::NotYet),
             _ => None,
         };
         let why = if newest.is_none() {

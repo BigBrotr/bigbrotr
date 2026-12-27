@@ -351,3 +351,230 @@ fn keeps_tags(now: &KindPolicy, kind: u16) -> Result<(), MissingWord> {
         Level::Skip => Err(MissingWord::NotCollected),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use bigbrotr_core::policy::Selector;
+
+    use super::*;
+
+    const D: u16 = 20_000;
+    const COUNTS: &str = "author_counts";
+
+    /// The hour `h` of the insert day `D + day`, in Unix milliseconds.
+    fn at(day: i64, h: i64) -> i64 {
+        (i64::from(D) + day) * DAY_MS + h * 3_600_000
+    }
+
+    fn row(source: &str, text: &str, n: u64, updated: i64, from: i64) -> PeriodRow {
+        let ms = |ms: i64| u64::try_from(ms).unwrap();
+        (source.to_owned(), text.to_owned(), n, ms(updated), ms(from))
+    }
+
+    fn start(levels: &str, from: i64) -> PeriodRow {
+        row("config", levels, 0, 0, from)
+    }
+
+    fn at_level(level: Level) -> KindPolicy {
+        KindPolicy::new(&[(Selector::Kind(Kind(7)), level)], Level::Full).unwrap()
+    }
+
+    fn raise(started: i64, ended: i64) -> Raise {
+        Raise { started, ended }
+    }
+
+    /// A refetch of kind 7 in the hour 1 to 2 of the day `D + 5`, and the rebuilds of `tables` in the hour 3 to 4.
+    fn raised(tables: &[&str]) -> Raises {
+        let rebuilt = tables
+            .iter()
+            .map(|table| ((*table).to_owned(), raise(at(5, 3), at(5, 4))));
+        Raises {
+            served: [(7, raise(at(5, 1), at(5, 2)))].into(),
+            ended: [(1, at(4, 0))].into(),
+            rebuilt: rebuilt.collect(),
+            ..Raises::default()
+        }
+    }
+
+    const FULL: &str = r#"{"default":"full"}"#;
+    const META: &str = r#"{"default":"full","7":"meta"}"#;
+    const SKIP: &str = r#"{"default":"full","7":"skip"}"#;
+
+    // periods::known_by_level. Property: a number over the tags of kind 7 in the whole record is known when the kind is
+    // stored with its tags now and no period, import or prune left it at `meta`; with one of these it is known again from a
+    // refetch that started after its end, for the events at once, for a table from its rebuild on, and for a number that
+    // was read from the table before that rebuild never. A time at `skip` before leaves it known. The other kinds stay
+    // known. Source of truth: docs/spec/statistics.md#not-known, the table and "A number over the whole record".
+    #[test]
+    fn known_by_level() {
+        use MissingWord::{NotCollected, NotMeasured};
+        let known = |rows: &[PeriodRow], now: Level, raises: Option<Raises>, of: Of<'_>| {
+            let periods = Periods::of(rows.to_vec()).raised(raises.unwrap_or_default());
+            assert_eq!(periods.known(&at_level(now), 1984, of), Ok(()));
+            periods.known(&at_level(now), 7, of)
+        };
+        let table = Of::Table(COUNTS);
+        let always = [start(FULL, at(0, 0))];
+        for (now, want) in [
+            (Level::Full, Ok(())),
+            (Level::Lean, Ok(())),
+            (Level::Meta, Err(NotMeasured)),
+            (Level::Skip, Err(NotCollected)),
+        ] {
+            assert_eq!(known(&always, now, None, table), want, "{now:?}");
+        }
+        assert_eq!(known(&[], Level::Full, None, table), Ok(()));
+        let skipped = [start(SKIP, at(0, 0)), start(FULL, at(2, 0))];
+        assert_eq!(known(&skipped, Level::Full, None, table), Ok(()));
+
+        let import = row("run", "[7]", 1, 0, at(3, 0));
+        let of_every_kind = row("run", "[null]", 1, 0, at(3, 0));
+        let prune = row(
+            "level done",
+            r#"{"kinds":[7],"to":"meta"}"#,
+            2,
+            at(3, 1),
+            at(3, 0),
+        );
+        let unread = start("a text of a later build", at(0, 0));
+        for left in [
+            vec![start(META, at(0, 0)), start(FULL, at(2, 0))],
+            vec![unread, start(FULL, at(2, 0))],
+            vec![always[0].clone(), import],
+            vec![always[0].clone(), prune],
+        ] {
+            let of = |raises, of| known(&left, Level::Full, raises, of);
+            assert_eq!(of(None, table), Err(NotMeasured), "{left:?}");
+            // the refetch has ended, and the table has its tags only from its rebuild on
+            assert_eq!(of(Some(raised(&[])), Of::Events), Ok(()), "{left:?}");
+            assert_eq!(of(Some(raised(&[])), table), Err(NotMeasured), "{left:?}");
+            assert_eq!(of(Some(raised(&["cited_day"])), table), Err(NotMeasured));
+            assert_eq!(of(Some(raised(&[COUNTS])), table), Ok(()), "{left:?}");
+            for (read, want) in [(at(5, 4) - 1, Err(NotMeasured)), (at(5, 4), Ok(()))] {
+                let read = Of::TableAt(COUNTS, read);
+                assert_eq!(of(Some(raised(&[COUNTS])), read), want, "{left:?}");
+            }
+            for (read, want) in [(at(5, 2) - 1, Err(NotMeasured)), (at(5, 2), Ok(()))] {
+                assert_eq!(of(Some(raised(&[])), Of::EventsAt(read)), want, "{left:?}");
+            }
+        }
+        // a refetch that started before the last start with the kind at `meta` ended says nothing of what came after it
+        let later = [start(META, at(0, 0)), start(FULL, at(5, 2))];
+        assert_eq!(
+            known(&later, Level::Full, Some(raised(&[COUNTS])), table),
+            Err(NotMeasured)
+        );
+        // an import of kinds that are not known stands for every one
+        let every = Periods::of(vec![of_every_kind]);
+        assert_eq!(
+            every.known(&at_level(Level::Full), 1984, table),
+            Err(NotMeasured)
+        );
+    }
+
+    // periods::known_on_a_day. Property: a number that `cited_day` has of one insert day follows the levels of that day:
+    // the kind at `skip` or `meta` at any time of it, the first and the last second too, makes it not known, whatever the
+    // level is now, and a day with the kind at `full` stays known when it is at `skip` now. An import counts for the days
+    // from its start to its end; a prune to `meta` for the days before its end, only once the table was built again after
+    // it. Without a start of collect the level of today decides. Source of truth: docs/spec/statistics.md#not-known, "A
+    // number of one insert day".
+    #[test]
+    fn known_on_a_day() {
+        use MissingWord::{NotCollected, NotMeasured};
+        let rows = vec![
+            start(FULL, at(0, 6)),
+            start(META, at(2, 0)),
+            start(FULL, at(3, 0)),
+            start(SKIP, at(4, 23)),
+            start(FULL, at(6, 1)),
+        ];
+        let days = |periods: &Periods, now: Level| {
+            let of = |day| periods.known_on(&at_level(now), 7, day, "cited_day");
+            (D..D + 8).map(of).collect::<Vec<_>>()
+        };
+        let of_levels = [
+            Ok(()),
+            Ok(()),
+            Err(NotMeasured),
+            Ok(()),
+            Err(NotCollected),
+            Err(NotCollected),
+            Err(NotCollected),
+            Ok(()),
+        ];
+        let periods = Periods::of(rows.clone());
+        for now in [Level::Full, Level::Meta, Level::Skip] {
+            assert_eq!(days(&periods, now), of_levels, "{now:?}");
+        }
+        // a refetch and a rebuild bring the day at `meta` back, and nothing brings what never came
+        let back = Periods::of(rows).raised(raised(&["cited_day"]));
+        let mut want = of_levels;
+        want[2] = Ok(());
+        assert_eq!(days(&back, Level::Full), want);
+
+        let always = start(FULL, at(0, 0));
+        let import = row("run", "[7]", 1, 0, at(3, 12));
+        let ends = |day| Raises {
+            ended: [(1, at(day, 1))].into(),
+            ..Raises::default()
+        };
+        let known = |periods: &Periods| {
+            let days = days(periods, Level::Full).into_iter();
+            days.map(|day| day.is_ok()).collect::<Vec<bool>>()
+        };
+        let imported = Periods::of(vec![always.clone(), import.clone()]);
+        assert_eq!(
+            known(&imported),
+            [true, true, true, false, false, false, false, false]
+        );
+        let imported = Periods::of(vec![always.clone(), import]).raised(ends(5));
+        assert_eq!(
+            known(&imported),
+            [true, true, true, false, false, false, true, true]
+        );
+
+        let prune = row(
+            "level done",
+            r#"{"kinds":[7],"to":"meta"}"#,
+            2,
+            at(3, 2),
+            at(3, 1),
+        );
+        let rebuilt = |ended| Raises {
+            rebuilt: [("cited_day".to_owned(), raise(ended - 1, ended))].into(),
+            ..Raises::default()
+        };
+        let pruned = Periods::of(vec![always.clone(), prune.clone()]).raised(rebuilt(at(3, 0)));
+        assert_eq!(
+            known(&pruned),
+            [true, true, true, false, true, true, true, true]
+        );
+        let pruned = Periods::of(vec![always, prune]).raised(rebuilt(at(4, 0)));
+        assert_eq!(
+            known(&pruned),
+            [false, false, false, false, true, true, true, true]
+        );
+
+        let none = Periods::of(Vec::new());
+        for (now, want) in [(Level::Full, Ok(())), (Level::Skip, Err(NotCollected))] {
+            assert_eq!(days(&none, now), vec![want; 8], "{now:?}");
+        }
+    }
+
+    // Property: the raises are asked for the kinds that are stored with their tags now and that a period left without, and
+    // for each import that did; a record that always had its tags asks for none. Source of truth: the rows here.
+    #[test]
+    fn what_the_raises_decide() {
+        let full = KindPolicy::new(&[], Level::Full).unwrap();
+        let asked = |rows: Vec<PeriodRow>, now: &KindPolicy| Periods::of(rows).undecided(now);
+        assert_eq!(asked(vec![start(FULL, at(0, 0))], &full), None);
+        let rows = vec![start(META, at(0, 0)), row("run", "[1984]", 9, 0, at(1, 0))];
+        assert_eq!(asked(rows.clone(), &full), Some((vec![7, 1984], vec![9])));
+        assert_eq!(
+            asked(rows, &at_level(Level::Meta)),
+            Some((vec![1984], vec![9]))
+        );
+    }
+}

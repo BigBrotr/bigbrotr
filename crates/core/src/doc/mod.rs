@@ -156,7 +156,8 @@ pub use stats::{
     StatsIndexFormat, StatsQuestion, StatsRelayDoc, StatsRelayFormat, StatsSummaryDoc,
     StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, Targets, Theme,
     Unit, Unverified, VolumeBucket, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat,
-    ZapsMeaning, params_slot, questions_of_the_build, share, top_shares,
+    ZapsMeaning, known_removed, known_share, not_audited, params_slot, questions_of_the_build,
+    share, top_shares,
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
@@ -494,6 +495,12 @@ impl MissingWord {
 pub struct Missing(pub Vec<(String, MissingWord)>);
 
 impl Missing {
+    /// Why the field at `path` is null.
+    pub fn of(&self, path: &str) -> Option<MissingWord> {
+        let mut words = self.0.iter();
+        words.find(|(of, _)| of == path).map(|(_, word)| *word)
+    }
+
     const DESCRIPTION: &str = "Why a field is null, for each null with a known cause: the path of the field and the word of the cause. Empty when nothing is missing.";
 }
 

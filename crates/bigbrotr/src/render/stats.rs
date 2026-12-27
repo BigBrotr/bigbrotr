@@ -45,6 +45,11 @@ pub(crate) trait Answer {
     fn before(&self) -> Option<Fact> {
         None
     }
+    /// What stands in place of the rows when there is none: that none exists, or why that is not known.
+    fn none(&self) -> String {
+        let why = self.frame().missing.of("items");
+        why.map_or("no rows", MissingWord::label).to_owned()
+    }
 }
 
 /// An answer of pages.
@@ -100,7 +105,7 @@ pub(crate) fn answer<A: Paged>(doc: &A, style: &Style, listing: &mut Listing) ->
         return s;
     }
     if listing.first() {
-        let _ = writeln!(s, "{DASH}  no rows");
+        let _ = writeln!(s, "{DASH}  {}", doc.none());
     }
     let mut screen = Screen::new(style, LABEL);
     screen.gap();
@@ -127,7 +132,9 @@ fn rest(screen: &mut Screen<'_>, under: &[Fact]) {
 fn under<A: Answer>(doc: &A, style: &Style) -> Vec<Fact> {
     let mut facts = doc.facts(style);
     let frame = doc.frame();
-    facts.extend(missing(frame.missing));
+    // the line in place of the rows says it of them
+    let others = frame.missing.0.iter().filter(|(path, _)| path != "items");
+    facts.extend(missing(&Missing(others.cloned().collect())));
     let kept = frame
         .kept
         .iter()

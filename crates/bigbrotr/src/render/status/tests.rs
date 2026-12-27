@@ -1742,7 +1742,7 @@ fn a_record_of_one_relay() {
         text.contains("\ncollect   ● running   no relay is read yet\n"),
         "{text}"
     );
-    assert!(text.contains("\nhistory   no relay to ask\n"), "{text}");
+    assert!(text.contains("\nhistory   no relay asked\n"), "{text}");
 
     let mut none = census_doc();
     let r = &mut none.registry;
