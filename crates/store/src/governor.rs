@@ -524,7 +524,8 @@ pub async fn run(store: &Store, governor: &mut Governor, mut clock: impl Clock) 
 /// job's own row, until the next tick of collect (10 s). A lock, a row or engines that cannot be read, and a row that
 /// cannot be written, are no go-ahead: `pause`.
 pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
-    asked(store, disk_free_min, go_ahead_at).await
+    // Boxed: every caller of the go-ahead would hold the row in its own future.
+    Box::pin(asked(store, disk_free_min, go_ahead_at)).await
 }
 
 /// The go-ahead of a job that gives no way to a late live, because it is short and an answer waits for it
