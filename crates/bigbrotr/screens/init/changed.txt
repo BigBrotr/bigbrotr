@@ -70,9 +70,6 @@ these answers do not fit this machine
   → live first: 20 live sockets, then 20 for history
 
 summary
-  relays    the best 20 of seeds.txt (2027-01-20), written as a list
-            64.8 % of events (seed list)
-  store     full · provenance all · encrypted content not stored
   history   180 days · about 133 to 149 GB once, then about 22 to 25 GB a month
   disk      history guard in about 8 months (estimate)
             text index about 30 GB once, then about 5.1 GB a month
@@ -85,18 +82,11 @@ summary
   setup     backup none · notify off · heartbeat off
             a backup target needs about 181 GB, then about 25 GB a month
             how: https://bigbrotr.com/docs/0.3/setup
-✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 44b78e7f
-                        every other key as a comment
-✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
-✓ wrote secrets/        7 engine passwords and the identity key, mode 0600
-                        the token and the cookie key of serve
-  keep a copy of secrets/identity_key off this host: no backup holds it
-✓ wrote deploy/         compose.yaml · clickhouse config and users · rules
-✓ made  data/           clickhouse/ · postgres/
-✓ wrote bigbrotr, README
+✓ wrote compose.yaml, bigbrotr.toml, .env, secrets/, deploy/, data/, bigbrotr,
+  README
 same result without questions:
   bigbrotr init --yes --relays seeds:20 --since 180d
+! keep a copy of secrets/identity_key off this host: no backup holds it
 next:
   docker compose up -d
   ./bigbrotr status

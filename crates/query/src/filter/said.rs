@@ -4,7 +4,7 @@
 use bigbrotr_core::doc::{GroupBy, Link, Links};
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::nip19::{self, Input};
-use bigbrotr_core::time::{Date, End, Time};
+use bigbrotr_core::time::{Date, End, Time, created};
 use bigbrotr_core::{shell_word, visible_json};
 use serde_json::Value;
 
@@ -64,15 +64,14 @@ impl Filter {
         let day = |second: u64| Date::from_days(i64::try_from(second / DAY).unwrap_or(0));
         // a later time has no date of four digits
         let is_dated = |second: u64| second < 253_402_300_800;
-        let start = |at: u64| match at % DAY {
-            0 if is_dated(at) => day(at).to_string(),
-            _ => at.to_string(),
+        // a whole day is its date
+        let text = |at: u64, edge: u64| match at % DAY {
+            _ if !is_dated(at) => at.to_string(),
+            of_day if of_day == edge => day(at).to_string(),
+            _ => format!("{} UTC", created(at)),
         };
-        let end = |at: u64| match at % DAY {
-            LAST if is_dated(at) => day(at).to_string(),
-            _ => at.to_string(),
-        };
-        let (since, until) = (self.since.map(start), self.until.map(end));
+        let since = self.since.map(|at| text(at, 0));
+        let until = self.until.map(|at| text(at, LAST));
         if let (Some(from), Some(to)) = (self.since, self.until)
             && from.is_multiple_of(DAY)
             && is_dated(from)
