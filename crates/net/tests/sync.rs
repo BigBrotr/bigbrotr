@@ -376,7 +376,12 @@ mod sync {
                     || text.contains(r#""ids":["#);
                 if counts && asked.fetch_add(1, Ordering::SeqCst) % 2 == 1 {
                     let sub = text.split('"').nth(3).unwrap();
-                    Up::Answer(format!(r#"["CLOSED","{sub}","rate-limited: slow down"]"#))
+                    let verb = if text.starts_with(r#"["NEG-OPEN""#) {
+                        "NEG-ERR"
+                    } else {
+                        "CLOSED"
+                    };
+                    Up::Answer(format!(r#"["{verb}","{sub}","rate-limited: slow down"]"#))
                 } else {
                     Up::Pass(text.to_owned())
                 }
@@ -568,9 +573,13 @@ mod sync {
             t_from: T0,
             t_to: T0 + 10 * DAY,
         };
-        let mut set: Vec<Event> = (0..300).map(|i| member(i, at, 61)).collect();
-        set.extend((0..60).map(|i| member(i, at + DAY + i, 62)));
-        let (_net, _tap, mut run) = tapped(set, 1_000_000, Play::pass()).await;
+        let mut set: Vec<Event> = (0..300).map(|i| member(i, at, 7)).collect();
+        set.extend((300..360).map(|i| member(i, at + DAY + i, 7)));
+        let play = Play {
+            down: unserved(),
+            ..Play::pass()
+        };
+        let (_net, _tap, mut run) = tapped(set, 1_000_000, play).await;
         let mut stage = Stage::new(100);
         let (end, _) = stage.session(&mut run, 101, w).await;
         assert_eq!((end.status, end.parked), (Status::Ok, false));
@@ -725,7 +734,7 @@ mod sync {
         /// reports each piece it reconciled once, with `count` `None`, inside the window and apart from the others;
         /// the `Piece` reports of an `ok` session tile what it covers with no gap or overlap, and each `need` is the
         /// relay's set in its bounds (the local set is empty). It covers the window down to an hour that the relay
-        /// refuses, and the next session, which starts with that hour, ends `refused_size`.
+        /// refuses: each next session goes on from there, and the last one covers the bottom or ends `refused_size`.
         #[test]
         fn pieces_tile_window((w, offsets, max_sync) in case()) {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -738,19 +747,25 @@ mod sync {
                 .zip(0..)
                 .map(|(o, i)| member(i, w.t_from + o, 3))
                 .collect();
-            let (got, end, next) = runtime.block_on(async {
+            let (got, end, last) = runtime.block_on(async {
                 let (_net, mut run) = nip77(set.clone(), max_sync, no_count()).await;
                 run.actor.history(w, Class::Nip77, SESSION, None);
                 let (got, end) = pieces(&mut run).await;
-                let left = Window { t_to: end.window.t_from, ..w };
-                if end.status != Status::Ok || left.is_empty() {
-                    return (got, end, None);
+                let (mut last, mut left) = (end.status, w);
+                left.t_to = end.window.t_from;
+                // Each session has a piece of an hour at least.
+                for n in 0..200 {
+                    if last != Status::Ok || left.is_empty() {
+                        break;
+                    }
+                    run.actor.history(left, Class::Nip77, SessionId(102 + n), None);
+                    let (_, next) = run.until_end().await;
+                    assert!(next.status != Status::Ok || next.window.t_from < left.t_to);
+                    (last, left.t_to) = (next.status, next.window.t_from);
                 }
-                run.actor.history(left, Class::Nip77, SessionId(102), None);
-                let (_, next) = run.until_end().await;
-                (got, end, Some(next.status))
+                (got, end, (last, left.is_empty()))
             });
-            prop_assert!(next.is_none_or(|s| s == Status::RefusedSize), "{:?}", next);
+            prop_assert!(matches!(last, (Status::Ok, true) | (Status::RefusedSize, _)), "{:?}", last);
             let mut sorted: Vec<Window> = got.iter().map(|p| p.0).collect();
             sorted.sort_by_key(|p| p.t_from);
             for pair in sorted.windows(2) {
