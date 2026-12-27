@@ -931,7 +931,7 @@ async fn backup_lock_single_writer() {
 }
 
 // Property: between two pieces a backup waits while live is late, and goes on and ends whole once the row of collect says
-// that live is in time. Source of truth: docs/spec/flow.md#live-first, the `governor` row written here, the files of the
+// that live is in time. Source of truth: docs/spec/flow.md#jobs-wait, the `governor` row written here, the files of the
 // target, and the rows of the manifest.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_backup_waits_for_live_between_two_pieces() {

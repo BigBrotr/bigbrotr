@@ -41,7 +41,7 @@ pub const WANTED_MAX: u64 = 5_000_000;
 /// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`): past it the jobs give way to live.
 pub const LIVE_LAG_S: f64 = 5.0;
 /// The longest wait of the jobs for live at a stretch, and the part of it for which they then go on whatever live does
-/// (start values, docs/spec/flow.md#live-first): so the jobs have a third of the time at least.
+/// (start values, docs/spec/flow.md#jobs-wait): so the jobs have a third of the time at least.
 const GIVE_WAY: Duration = Duration::from_mins(10);
 const GO_ON: u32 = 2;
 /// Short beside the 10 s between two rows, so a job that waits starts soon after the row that lets it go.
@@ -243,7 +243,7 @@ pub fn decide(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -
 
 const DAY_SPENT: &str = "day quota of transfer_per_month used, credit 0 until 00:00 UTC";
 
-/// Whether the jobs give way to live (docs/spec/flow.md#live-first). `decide` has no part in it: a live that is late
+/// Whether the jobs give way to live (docs/spec/flow.md#jobs-wait). `decide` has no part in it: a live that is late
 /// for good must not stop the jobs for good, so their wait has a bound that a pause for the engine has not.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GiveWay {

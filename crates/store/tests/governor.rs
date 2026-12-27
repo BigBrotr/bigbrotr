@@ -1407,7 +1407,7 @@ fn bulk_go_ahead() {
 // Property: the jobs wait while live is late, and go on at the first tick that finds it in time. A live that is late for
 // good holds them for 10 min, then lets them go for 5 min, again and again; and whatever live does, also when it is in
 // time for one tick now and then, the jobs have a third of the time less one wait. Source of truth:
-// docs/spec/flow.md#live-first, the ticks counted here by hand.
+// docs/spec/flow.md#jobs-wait, the ticks counted here by hand.
 #[test]
 fn the_wait_for_live_has_a_bound() {
     let waits = |late: &dyn Fn(u64) -> bool| -> Vec<bool> {
@@ -1439,7 +1439,7 @@ fn the_wait_for_live_has_a_bound() {
 
 // Property: a live lag past its target takes the go-ahead from every job, in the row that they ask, and says so; at the
 // target, and once live is in time again, the jobs have it, for the rule of the engine went on beside the wait. With no
-// collect there is no live to wait for, whatever its last row says. Source of truth: docs/spec/flow.md#live-first, the
+// collect there is no live to wait for, whatever its last row says. Source of truth: docs/spec/flow.md#jobs-wait, the
 // target of the live lag of docs/spec/flow.md#alerts (`LiveLagHigh`: 5 s), the `collect` part sent here.
 #[tokio::test]
 async fn a_late_live_takes_the_go_ahead() {

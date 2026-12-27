@@ -471,7 +471,7 @@ pub struct MaintainStatus {
     pub statistics_held_by: Option<String>,
 }
 
-// docs/spec/flow.md#live-first.
+// docs/spec/flow.md#jobs-wait.
 /// A heavy job that gives way, before its start or between two of its steps.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct JobWait {

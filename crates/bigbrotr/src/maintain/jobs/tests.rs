@@ -983,7 +983,7 @@ async fn a_disk_guard_in_a_pass_holds_back_no_backup() {
 // Property: one heavy job works at a time: a daily backup that is due while the statistics of the day run waits for their
 // end, up to 25 h after the last backup, an hour before `BackupLate` can fire; then it starts beside them. A wait for
 // live names the job that runs and the first one that is due, and no other. `waiting` of the status row says each wait.
-// Source of truth: docs/spec/flow.md#live-first, `BackupLate` of docs/spec/flow.md#alerts (26 h), the last run and the
+// Source of truth: docs/spec/flow.md#jobs-wait, `BackupLate` of docs/spec/flow.md#alerts (26 h), the last run and the
 // `governor` row written here.
 #[tokio::test]
 async fn a_due_backup_waits_for_the_day() {
