@@ -82,19 +82,22 @@ REASON_WORDS = {
     "no_events": "the author published nothing in the 90 days",
 }
 # found_on: the relays with the most events of this author.
-# url, events, declared in the current list, first_insert_day: the day an event of this author from the relay first
-# entered this installation (a day, not an instant; never before the first insert day of the installation).
-FOUND_ON = [("wss://relay.damus.io", 1771, True, "2026-01-02"), ("wss://relay.nostr.band", 1702, False, "2026-01-04"),
-            ("wss://nostr.wine", 1693, False, "2026-01-03"), ("wss://relay.primal.net", 1640, True, "2026-01-02"),
-            ("wss://nos.lol", 1402, True, "2026-01-02"), ("wss://relay.snort.social", 1238, False, "2026-01-06"),
-            ("wss://nostr.example.org", 611, False, "2026-01-21"), ("wss://offchain.pub", 402, False, "2026-04-03"),
-            ("wss://nostr.mom", 318, False, "2026-01-19"), ("wss://nostr.oxtr.dev", 77, False, "2026-04-27")]
+# url, events, declared in the current list, declared_share: the share of the events of the relay whose authors declare
+# it, first_insert_day: the day an event of this author from the relay first entered this installation (a day, not an
+# instant; never before the first insert day of the installation).
+FOUND_ON = [("wss://relay.damus.io", 1771, True, 0.62, "2026-01-02"),
+            ("wss://relay.nostr.band", 1702, False, 0.02, "2026-01-04"),
+            ("wss://nostr.wine", 1693, False, 0.58, "2026-01-03"),
+            ("wss://relay.primal.net", 1640, True, 0.71, "2026-01-02"),
+            ("wss://nos.lol", 1402, True, 0.58, "2026-01-02"),
+            ("wss://relay.snort.social", 1238, False, 0.31, "2026-01-06"),
+            ("wss://nostr.example.org", 611, False, 0.44, "2026-01-21"),
+            ("wss://offchain.pub", 402, False, 0.37, "2026-04-03"),
+            ("wss://nostr.mom", 318, False, 0.35, "2026-01-19"),
+            ("wss://nostr.oxtr.dev", 77, False, 0.29, "2026-04-27")]
 RELAYS_ALL = 37
-assert all(ev <= TOTAL and day >= S.STARTED for _, ev, _, day in FOUND_ON)
+assert all(ev <= TOTAL and day >= S.STARTED for _, ev, _, _, day in FOUND_ON)
 assert [f[1] for f in FOUND_ON] == sorted((f[1] for f in FOUND_ON), reverse=True)
-# the relays not declared that hold 90 % or more of the author's events, listed only with declared_share >= 0.5:
-# url, declared_share, provenance months
-NOT_DECLARED = [("wss://nostr.wine", 0.58, (9, 11))]
 # the events of the 90 days by the number of relays seen holding them (the read of q-142): bucket, events
 SPREAD = [((1, 1), 4), ((2, 2), 5), ((3, 5), 17), ((6, 10), 19), ((11, 20), 10), ((21, 50), 5), ((51, None), 1)]
 ON_ONE, ON_NO_DECLARED = 4, 2
@@ -234,28 +237,20 @@ def no_list_block(json=JSON, pubkey=S.PUBKEY):
 
 def found_block(declared=True, span=7):
     rows = []
-    for url, ev, decl, first in FOUND_ON:
+    for url, ev, decl, share, first in FOUND_ON:
         rows.append([W.relay(url), a(f"/events?authors={S.NPUB}&relay={url}", n(ev)),
-                     f'<span class="words">{"yes" if decl else "no"}</span>', W.day(first)])
+                     f'<span class="words">{"yes" if decl else "no"}</span>', W.pct(share), W.day(first)])
     cols = [C("Relay", "key"), C("Events", "num", r=True, k="events"), C("Declared", "val", k="declared"),
-            C("First day", "val", k="first day")]
+            C("By authors who declare it", "num", k="by authors who declare it"), C("First day", "val", k="first day")]
     if not declared:                    # no relay list is stored: the column would hold one value on every row
         rows, cols = [r[:2] + r[3:] for r in rows], cols[:2] + cols[3:]
-    more = ""
-    if declared:
-        found = "".join(
-            f"<li>{relay_word(u)}{SEP}{n(ev)} of {n(TOTAL)} events ({W.pct(ev / TOTAL)}){SEP}"
-            f"{W.pct(ds)} of the events it holds come from authors who declare it{SEP}"
-            f"provenance recorded for {d(pm[0])} of {d(pm[1])} months</li>"
-            for u, ds, pm in NOT_DECLARED for ev in [dict((f[0], f[1]) for f in FOUND_ON)[u]])
-        more = ('<h3 class="minor">Not declared, holds 90 % or more</h3>' + f'<ul class="found">{found}</ul>'
-                + W.how(["Not declared, holds 90 % or more: a relay that holds most of the author’s events is listed only when most of its events "
-                         "come from authors who declare it. An aggregator or an inbox relay holds them because other clients send them there."]))
     return W.provisional("their names in the author document") + W.block(
         "found", "Where the events are",
         W.table(cols, rows, size="mid")
-        + W.how(["First day: the day on which an event of this author from the relay was first stored here."])
-        + more,
+        + W.how(["First day: the day on which an event of this author from the relay was first stored here.",
+                 "By authors who declare it: the share of the events of the relay whose authors name the relay in their "
+                 "own list. A low share says that other people’s clients send the events there, as to a relay that "
+                 "collects from others, or to one that takes replies for its users."]),
         aside=f"the {n(len(FOUND_ON))} of {n(RELAYS_ALL)} relays with the most events", span=span,
         source=W.src(["bb.author_relay", "bb.relay_declared"], json=JSON,
                      sql=f"SELECT relay_url, sum(events) AS events, min(first_insert_day) AS first_seen\nFROM bb.author_relay\n"
