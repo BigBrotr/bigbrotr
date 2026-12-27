@@ -92,5 +92,9 @@
   "cost": {
     "rows": 42662,
     "ms": 138
+  },
+  "links": {
+    "self": "/v1/stats/cited?as_of=2026-12-09",
+    "methods": "/docs/methods#cited"
   }
 }

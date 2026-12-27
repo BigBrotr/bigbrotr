@@ -13,6 +13,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::time::{End, Time};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Kind, url};
 use serde::Deserialize;
@@ -49,6 +50,11 @@ impl Plan {
 pub struct Found {
     pub doc: EventDoc,
     pub plan: Plan,
+}
+
+/// The path of the document of the event `id`, 64 hex characters.
+pub(super) fn path(id: &str) -> String {
+    format!("/v1/events/{id}")
 }
 
 /// An event that a lookup found, before the views of its sightings and its presence are read (`Seen`).
@@ -363,10 +369,15 @@ impl Reads<'_> {
         })
     }
 
-    /// The document of `body` without its versions and the parts of `Seen`.
-    pub(super) async fn bare(&self, body: Body) -> Result<EventDoc, LookupError> {
+    /// The document of `body` without its versions and the parts of `Seen`; `at_ms`: the instant that was asked for.
+    pub(super) async fn bare(
+        &self,
+        body: Body,
+        at_ms: Option<i64>,
+    ) -> Result<EventDoc, LookupError> {
         let provenance = self.provenance(&body).await?;
-        let id = body.id.clone();
+        let path = path(&body.id);
+        let at = at_ms.map(|ms| Time::At(u64::try_from(ms).unwrap_or(0)).written(End::First));
         Ok(EventDoc {
             format: EventFormat::V1,
             level: stored(&body.level)?,
@@ -393,7 +404,8 @@ impl Reads<'_> {
             references: None,
             missing: Missing::default(),
             links: EventLinks {
-                relays: format!("/v1/events/{id}/relays"),
+                self_: at.map_or_else(|| path.clone(), |at| format!("{path}?at={at}")),
+                relays: format!("{path}/relays"),
             },
             event: EventBody {
                 id: body.id,

@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
-    AuthorRankRun, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Cost, Denominator,
-    EventItem, Missing, MissingWord, Question, Reference, StatsPage,
+    AuthorRankRun, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Denominator,
+    EventItem, Missing, MissingWord, Question, Reference,
 };
 use bigbrotr_core::{EventId, Kind, Level};
 use clickhouse::Row;
@@ -63,7 +63,7 @@ pub async fn cited(
     costed(q, budget, async {
     let word = ask.reference.word();
     let mut filter = Filter::default();
-    filter.arg("--reference", word);
+    filter.arg("reference", word);
     filter.word(format!("reference {word}"));
 
     let r = Reads::new(q, budget);
@@ -101,7 +101,7 @@ pub async fn cited(
             (has_next, places) = (true, found.len());
         };
         missing.0.extend(marks.0);
-        // One statement counts a day, so every row has its run.
+        // A day is counted with one run, so the first row names it for all.
         let run = found.first().map_or(0, |c| c.run);
         if q.ranks && run != 0 {
             ranking = r.within(q.run(run, r.rest)).await?.as_ref().map(AuthorRankRun::from);
@@ -132,6 +132,7 @@ pub async fn cited(
     };
     let places = u64::try_from(places).unwrap_or(u64::MAX);
     let next = has_next.then(|| frame.next([before.saturating_add(places)]));
+    let page = frame.page(next);
     Ok(CitedDoc {
         format: CitedFormat::V1,
         meaning: CitedMeaning::Sentence,
@@ -143,11 +144,7 @@ pub async fn cited(
         missing,
         complete: frame.complete(),
         citation: frame.citation(Denominator::None),
-        page: StatsPage {
-            next,
-            plan: "stats.cited".to_owned(),
-            cost: Cost::default(),
-        },
+        page,
     })
     })
     .await

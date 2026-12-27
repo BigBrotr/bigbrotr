@@ -67,5 +67,9 @@
   "cost": {
     "rows": 7311,
     "ms": 15
+  },
+  "links": {
+    "self": "/v1/stats/deletion-compliance?month=2026-11",
+    "methods": "/docs/methods#deletion-compliance"
   }
 }

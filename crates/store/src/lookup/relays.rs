@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    AddressCounts, Cost, Health, LiveSocket, Missing, MissingWord, Network, RegistryCounts,
-    RelayCount, RelayCountsDoc, RelayCountsFormat, RelayItem, RelayScope as Scope, RelayState,
-    RelaysBy, RelaysDoc, RelaysFormat, ScopeCounts, SelfLink,
+    AddressCounts, Cost, Health, Link, Links, LiveSocket, Missing, MissingWord, Network,
+    RegistryCounts, RelayCount, RelayCountsDoc, RelayCountsFormat, RelayItem, RelayScope as Scope,
+    RelayState, RelaysBy, RelaysDoc, RelaysFormat, ScopeCounts, SelfLink,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -26,7 +26,7 @@ use super::relay::relay_path;
 use super::{Door, LookupError, Reads, cursor};
 use crate::Error;
 use crate::count;
-use crate::pg::rows::relay_status::Socket;
+pub use crate::pg::rows::relay_status::Socket;
 
 /// The order of a list; ties go by URL (`RelayPlace`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -98,10 +98,9 @@ impl RelayFilter {
         .collect()
     }
 
-    fn hash(&self) -> String {
+    /// The filters that the caller gave, by the names of the API, without the two that have a start value.
+    fn fields(&self) -> cursor::Fields {
         let mut f = cursor::Fields::new();
-        f.insert("scope", word(&self.scope));
-        f.insert("sort", word(&self.sort));
         for (name, set) in [
             ("state", words(&self.state)),
             ("health", words(&self.health)),
@@ -133,7 +132,35 @@ impl RelayFilter {
         if let Some(q) = &self.q {
             f.insert("q", q.as_str().into());
         }
+        f
+    }
+
+    fn hash(&self) -> String {
+        let mut f = self.fields();
+        f.insert("scope", word(&self.scope));
+        f.insert("sort", word(&self.sort));
         cursor::hash(&f)
+    }
+
+    /// The path `path` with this filter and what `more` adds as its parameters; none where the reader sees no secret path
+    /// and the filter names one.
+    fn links(&self, path: &str, hides_paths: bool, more: impl FnOnce(Link) -> Link) -> Links {
+        if hides_paths && self.url.as_ref().is_some_and(RelayUrl::secret_path) {
+            return Links::default();
+        }
+        let mut link = Link::to(path).fields(&self.fields());
+        // the relay of a URL is looked for in the whole registry
+        let start = match self.url {
+            Some(_) => Scope::Known,
+            None => Scope::default(),
+        };
+        if self.scope != start {
+            link = link.with("scope", &token(&self.scope));
+        }
+        if self.sort != Sort::default() {
+            link = link.with("sort", &token(&self.sort));
+        }
+        more(link).into()
     }
 
     /// Whether the item `i` of the relay `r` passes the filter. With `hides_paths` the `url` of a relay with
@@ -293,6 +320,9 @@ pub(super) async fn relays(
 ) -> Result<RelaysDoc, LookupError> {
     let limit = limit.max(1);
     let hash = filter.hash();
+    let links = filter.links("/v1/relays", door.hides_paths, |link| {
+        link.page(limit, after)
+    });
     let after: Option<Key> = after.map(|c| cursor::key(c, &hash)).transpose()?;
     let found = matching(door, collect, filter, now_ms, collections).await?;
     let matching = count(found.relays.len());
@@ -318,6 +348,7 @@ pub(super) async fn relays(
         plan: "relays".to_owned(),
         cost: Cost::default(),
         as_of_ms: found.as_of_ms,
+        links,
     })
 }
 
@@ -374,6 +405,11 @@ pub(super) async fn relay_counts(
             known: found.counts.known,
         },
         as_of_ms: found.as_of_ms,
+        links: filter.links("/v1/relays/count", door.hides_paths, |link| match by {
+            // the start value
+            RelaysBy::State => link,
+            by => link.with("by", &token(&by)),
+        }),
     })
 }
 

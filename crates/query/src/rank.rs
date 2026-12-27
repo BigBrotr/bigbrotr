@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AuthorRankRun, Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Page, RankDoc,
+    AuthorRankRun, Cost, EstimateMeaning, EstimateRun, EstimatedKey, Instead, Link, Page, RankDoc,
     RankEstimateDoc, RankEstimateFormat, RankFormat, RankOver, RankStatus, RankSurface, RankedKey,
     Sought,
 };
@@ -116,6 +116,8 @@ impl Walked {
 pub struct Walks {
     run: Walked,
     from: PubKey,
+    /// The most keys of the answer.
+    limit: u16,
     /// The nodes of the answer with their scores, the most visited first.
     first: Vec<(u32, f64)>,
     visits: u64,
@@ -141,6 +143,7 @@ pub async fn walk<G: AsRef<OutGraph> + Send + 'static>(
             Walks {
                 run,
                 from: from.key,
+                limit,
                 first: first.map(|node| (node, visits.score(node))).collect(),
                 visits: visits.total,
             }
@@ -219,10 +222,11 @@ impl Query {
                 return Err(ReadError::CutNotKept {
                     as_of: date(day.into()),
                     available: None,
-                    instead: Instead::Methods("/docs/methods#rank"),
+                    instead: Instead::Methods("rank"),
                 });
             }
-            let limit = u32::try_from(rows(limit)?).unwrap_or(u32::MAX);
+            let count = rows(limit)?;
+            let limit = u32::try_from(count).unwrap_or(u32::MAX);
             let mut filter = Fields::new();
             if let Some(least) = ask.min_rank {
                 filter.insert("min_rank", least.into());
@@ -230,10 +234,12 @@ impl Query {
             if let Some(key) = ask.pubkey {
                 filter.insert("pubkey", hex::encode(key.0).into());
             }
+            let asked = after;
             let after: Option<(u32, u32)> = after.map(|c| cursor::read(c, &filter)).transpose()?;
 
             let rest = Rest::of(budget);
             let as_of_ms = self.as_of().await?;
+            let link = Link::to("/v1/rank").fields(&filter).page(count, asked);
             let mut runs = self.converged(rest).await?;
             let run = match after {
                 None => runs.remove(0),
@@ -280,6 +286,7 @@ impl Query {
                     plan: "rank".to_owned(),
                     cost: Cost::default(),
                     as_of_ms,
+                    links: link.into(),
                 },
             })
         })
@@ -405,6 +412,10 @@ impl Query {
             walks: WALKS.get(),
             visits: walks.visits,
             items: items.collect::<Result<_, ReadError>>()?,
+            links: Link::to("/v1/rank")
+                .with("from", &hex::encode(walks.from.0))
+                .page(walks.limit.into(), None)
+                .into(),
         })
     }
 

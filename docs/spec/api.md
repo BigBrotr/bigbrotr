@@ -295,7 +295,7 @@ A statistic changes as late rows arrive. That is correct, and a researcher must 
 - `cut.as_of` is the last insert day included: the last day that is closed and whose statistics job has ended, never the current day. A request with `as_of=<insert day>` gets the rows as they were with that day as the last one included.
 - **A month of the monthly job has the day of its own run.** `overlap`, `replication_month` and `seen_only_here` count each month at once, and again only when it changed enough ([statistics.md#monthly-hold](statistics.md#monthly-hold)), so the months of one answer can be of different insert days. Every item of `overlap` and `replication`, and every item of `seen_on_no_other` and `overlap` of `relays/{relay}`, has `as_of`: the last insert day in its numbers (in `replication` with `count_by=seen_at_any_time` that of the cut). For `overlap`, and for `replication` with another `count_by`, `cut.as_of` is the newest day of the recorded months of the filter; when their first and last day differ, `cite` says both: their days are `as of insert days 2026-11-08 to 2026-12-09`. With no month in the table it is the last insert day of the job.
 - **Where `as_of` is exact.** The per-period tables keep `ins` in their key: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `facet_month`, `relay_first`, `restricted_served`, `arrival_spread`, `id_checks`, `zap_month`, `zap_signer_month`, `author_counts` (the roll-up list of [statistics.md#roll-up](statistics.md#roll-up)), and `seen_day`, `facet_day` and `cited_day`, which are never rolled up. For them the answer is exact for every insert day of the insert months that are not rolled up (at least the last 90 days) and for the last day of each rolled-up insert month, also after a rebuild ([statistics.md#reads](statistics.md#reads)); `ranked` of `cited` alone is of the ranking that the document names, and a rebuild counts it with the newest one. Another `as_of` gets `422 cut-not-kept` naming the days that can be asked. The denominators at an earlier cut (replication and the `coverage` of `events`) are computed again from `sessions` with `ended` before the cut, because sessions are never pruned ([statistics.md#coverage](statistics.md#coverage)).
-- **Where it is not.** `active_authors`, `overlap`, `seen_only_here`, `replication_month`, `holder_month`, `author_volume_month`, `author_cohort`, `author_dist`, `relay_list_stats`, `relay_census_day`, `relay_span`, `deletion`, `current`, the coverage tables, the month tables of v0.8 (`deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`), `relay_reach` (one row per relay and day, no insert day) and `rank` keep only their last state. A request to `/v1/stats/authors`, `/v1/stats/author-volume`, `/v1/stats/overlap`, `/v1/stats/deletion-compliance`, `/v1/stats/no-holder-left`, `/v1/stats/selective-absence`, `/v1/stats/relay-reach` or `/v1/rank`, or to `/v1/stats/replication` with `count_by` other than `seen_at_any_time`, with `as_of` gets `422 cut-not-kept`. The problem links what can answer instead: for `authors` and `overlap`, the SQL recipe that gives the number at a cut from the record ([Recipes](#sql-recipes), recipes 12 and 13); for every other resource of this list, which has no such recipe, the section of its table in [statistics.md](statistics.md) (for example `statistics.md#deletion-compliance`), so the problem never points to a recipe that answers another question. In the document of `relays/{relay}`, the parts that read such a table (`since`, `overlap`, `seen_on_no_other`, and from v0.10 `reach`) are `null` in an answer whose `as_of` is before the `as_of` of the current cut (the cut of the same request without `as_of`), and `missing` names each of them with the word `not_kept_per_insert_day` ([Missing words](#conventions)): `"missing": {"seen_on_no_other": "not_kept_per_insert_day", "overlap": "not_kept_per_insert_day"}`. An `as_of` equal to that of the current cut gives them as they are now, as no later state exists; while the table of such a part has already closed the day after that cut, which waits for another table of the answer, the part is `null` with the same word. So the command of their `cite`, which carries `--as-of <as_of>`, gives the same answer while no later insert day is complete; after one, it gives the same per-period parts, and these parts `null` with the word. The parts from per-period tables are exact for every `as_of`.
+- **Where it is not.** `active_authors`, `overlap`, `seen_only_here`, `replication_month`, `holder_month`, `author_volume_month`, `author_cohort`, `author_dist`, `relay_list_stats`, `relay_census_day`, `relay_span`, `deletion`, `current`, the coverage tables, the month tables of v0.8 (`deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`), `relay_reach` (one row per relay and day, no insert day) and `rank` keep only their last state. A request to `/v1/stats/authors`, `/v1/stats/author-volume`, `/v1/stats/overlap`, `/v1/stats/deletion-compliance`, `/v1/stats/no-holder-left`, `/v1/stats/selective-absence`, `/v1/stats/relay-reach` or `/v1/rank`, or to `/v1/stats/replication` with `count_by` other than `seen_at_any_time`, with `as_of` gets `422 cut-not-kept`. The problem links what can answer instead: for `authors` and `overlap`, the SQL recipe that gives the number at a cut from the record ([Recipes](#sql-recipes), recipes 12 and 13); for every other resource of this list, which has no such recipe, its block of the page "How it is counted" (for example `/docs/methods#deletion-compliance`, [Resources](#resources)), so the problem never points to a recipe that answers another question. In the document of `relays/{relay}`, the parts that read such a table (`since`, `overlap`, `seen_on_no_other`, and from v0.10 `reach`) are `null` in an answer whose `as_of` is before the `as_of` of the current cut (the cut of the same request without `as_of`), and `missing` names each of them with the word `not_kept_per_insert_day` ([Missing words](#conventions)): `"missing": {"seen_on_no_other": "not_kept_per_insert_day", "overlap": "not_kept_per_insert_day"}`. An `as_of` equal to that of the current cut gives them as they are now, as no later state exists; while the table of such a part has already closed the day after that cut, which waits for another table of the answer, the part is `null` with the same word. So the command of their `cite`, which carries `--as-of <as_of>`, gives the same answer while no later insert day is complete; after one, it gives the same per-period parts, and these parts `null` with the word. The parts from per-period tables are exact for every `as_of`.
 - `canon` is the version of the relay map the tables were built with ([data.md#canonical](data.md#canonical)); for `relay-reach`, whose table holds addresses, it is the newest version. `canon_removed` is the map version of the rows of removed months that a rebuild carried over ([statistics.md#rebuild](statistics.md#rebuild)), `null` when no table of the answer that counts relays has one; 0 is a version, the map before the first alias decision. `imports` lists the import runs (`imports.id`, the `import_id` values) whose rows are in the counts ([data.md#import](data.md#import)). A map reload or a removed import changes the cut, so the same `as_of` with another cut is a different number, and `cite` says so.
 - **One `cite` format**, defined here: `<source> · bigbrotr <version> · <question> <filter> · as of insert day <as_of> · map <canon>[ (removed months <canon_removed>)] · imports <list or none> · config <config_hash> · schema <schema> · <denominator> · <the CLI command that repeats the answer>`. `<source>` is `<name> (<npub>)`; with no name it is the `npub`, with no key the name, and with neither the words `unnamed installation` ("The cut names its source", below). The command is written `bigbrotr stats …`, the form of every surface ([cli.md#grammar](cli.md#grammar)). For a question kept per insert day it carries `--as-of <as_of>`, so a reader who runs it gets the same number. For a question that keeps only its last state (the list under "Where it is not" above) it has no `--as-of`, because the flag would get `422 cut-not-kept`; the number at an earlier cut is the SQL recipe or the section that the list names. `<list>` is the import ids joined by `, ` (`imports 1, 3`), so it never reads as one number with a thousands separator; the counts of the denominator have `,` between thousands (`1,301`). `cite` is a field: the CLI prints it unchanged under every `stats` answer, and the web prints it under every chart.
 - **The line of a count** ([Counting](#counts)) has the same form: `count <filter in words> · as of <the second of as_of_ms>` (`the start of this record` before the first acknowledged epoch), the relays of its `coverage` or `denominator none`, and `bigbrotr query '<filter>' --count`. The record grows, so the command gives the same number again only with `basis` `statistics`, where the line says `as of insert day <complete_to>`. A filter longer than 1,000 bytes, or one that names a relay whose path is a secret, stands as `filter <its hash>`.
@@ -368,7 +368,7 @@ Rules:
 
 - The CLI reads the engines directly; it never calls the HTTP API. Both build the document with the same Rust type (`core::doc`, [code.md#interfaces](code.md#interfaces)).
 - A page is `{"format", "items", "next", "plan", "as_of_ms"}` plus the fields of its object ([Pagination](#pagination)). The CLI prints one page as one document; `--cursor` asks for the next page, and `--all` follows `next` and prints one page per line.
-- From v0.6 every document has `links.self`: the path, with its parameters, that gives the same document again (for a statistic kept per insert day it holds `as_of`: the link that a paper cites). It is `null` when the filter came in a body (`POST /v1/events/query`: 1,000 ids are no URL), and for a relay whose path the caller may not see ([Access modes](#access)). A statistics document also has `links.methods`, the block of the page "How it is counted" (`/docs/methods#<question>`, [Resources](#resources)). Other links stand only where a client would build a relay path by hand. A path is relative (`/v1/…`), so the CLI prints the same document. Before v0.6 no route exists that a link could name, and a document has only the `links` that its example shows.
+- **Links.** `links` is the last key of every document that a `GET` gives, and `links.self` is the path that gives the same document again. It holds the parameters of the request but those with their start value, each in its one form: hex ids, a list with commas, an instant of `created_at` in seconds and one on the clock of this installation as `2026-11-28T14:03:11Z`. A span stays a span, `since=24h`; only the `at` of one event stands there as the instant that it gave. One thing more is in it: `as_of`, for a statistic kept per insert day, so the link that a paper cites gives the same numbers later. It is `null` when the filter came in a body (`POST /v1/events/query`: 1,000 ids are no URL), when the path would be longer than a request may have (8 KiB), and for a relay whose path the caller may not see ([Access modes](#access)). In `bigbrotr.resolve/1` it is the path of the object that the input names. A statistics document also has `links.methods`, the block of the page "How it is counted" (`/docs/methods#<question>`, [Resources](#resources)). Other links stand only where a client would build a relay path by hand. A path is relative (`/v1/…`) and written from the question, not from the request line, so the CLI prints the same document; a document that only a command prints has no `links`.
 - A resource document has no `ok` key: success is HTTP 2xx and exit 0. A failure is a `bigbrotr.problem/1` document on both surfaces: in the HTTP body, and on the stdout of the CLI with `--json` (the text for people goes to stderr, and the exit code is the one of [cli.md#exit-codes](cli.md#exit-codes)).
 - Commands that are not objects have documents of their own, defined in [cli.md](cli.md) and named by the rule above (`bigbrotr.doctor/1`, `bigbrotr.backup.run/1`); only these carry `ok`. The keys that tests read are fixed here too:
 
@@ -442,7 +442,7 @@ Release: v0.6.
 Every list is a page:
 
 ```json
-{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "marks_to": "2026-12-09", "until": 1796813837, "read_to": 1795874591, "next": "eyJrIjpb…", "plan": "events_key", "cost": { "rows": 41145, "ms": 97 }, "as_of_ms": 1796812937104 }
+{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "marks_to": "2026-12-09", "until": 1796813837, "read_to": 1795874591, "next": "eyJrIjpb…", "plan": "events_key", "cost": { "rows": 41145, "ms": 97 }, "as_of_ms": 1796812937104, "links": { "self": "/v1/events?authors=74b5e5ee…9742&kinds=1,30023&since=1793491200&until=1796813837&limit=2" } }
 ```
 
 - **The end is `next: null`, and nothing else is.** A page with a `next` can have fewer items than `limit`, also none, when its budget or its bytes ended first ([Read paths](#read-paths), "A short page"): ask again with `next`. Of the lists, only the events have such pages, and `stats cited`, whose items hold events.
@@ -469,9 +469,9 @@ History sync writes old events every day. A client that polls by `since=<last cr
 
 ```text
 $ curl -s 'http://localhost:7070/v1/events?kinds=1&sort=arrived_ms&limit=2'
-{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "marks_to": "2026-12-09", "until": null, "read_to": null, "behind_ms": 2000, "next": "eyJrIjpbMTc5NjgxMjkzNTEwNCwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "cost": { "rows": 28861, "ms": 165 }, "as_of_ms": 1796812937104 }
+{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "marks_to": "2026-12-09", "until": null, "read_to": null, "behind_ms": 2000, "next": "eyJrIjpbMTc5NjgxMjkzNTEwNCwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "cost": { "rows": 28861, "ms": 165 }, "as_of_ms": 1796812937104, "links": { "self": "/v1/events?kinds=1&sort=arrived_ms&limit=2" } }
 $ curl -s 'http://localhost:7070/v1/events?kinds=1&sort=arrived_ms&limit=500&cursor=eyJrIjpbMTc5NjgxMjkzNTEwNCwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9'
-{ "format": "bigbrotr.events/1", "items": [], "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "marks_to": null, "until": null, "read_to": null, "behind_ms": 2000, "next": "eyJrIjpbMTc5NjgxMjkzNzEwNCwiZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "cost": { "rows": 28861, "ms": 165 }, "as_of_ms": 1796812939104 }
+{ "format": "bigbrotr.events/1", "items": [], "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "marks_to": null, "until": null, "read_to": null, "behind_ms": 2000, "next": "eyJrIjpbMTc5NjgxMjkzNzEwNCwiZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZiJdLCJmIjoiYjcxYzA0ZDJlOWEzZjE4NSJ9", "plan": "arrival", "cost": { "rows": 28861, "ms": 165 }, "as_of_ms": 1796812939104, "links": { "self": "/v1/events?kinds=1&sort=arrived_ms&limit=500&cursor=eyJrIjpb…" } }
 ```
 
 - The sort key is (epoch number, id), oldest first. The cursor holds the position that the walk reached: every row up to it that the filter matches was on a page. The locator `by_arrival` has a row for each body row of every writer, the chain of collect and an import, never skipped, and acknowledged with the body ([data.md#locators](data.md#locators)). A writer takes the number of an epoch when it seals it, and the number stays open until the epoch is acknowledged ([flow.md#epoch-number](flow.md#epoch-number)). The walk reads up to **the end of the walk**: the last acknowledged epoch below every open one. So a row never appears at or below a position that a cursor has passed, also when two writers acknowledge out of the order of their numbers: a client that keeps the last `next` gets every new row once, also across a day on which the other locators were skipped and rebuilt. While a block of an import is open, the epochs that collect acknowledges above it wait for it on this walk, up to the time of one block (at most 1,000,000 rows: under a minute with one stream, estimate); an epoch of history holds it in the same way for the time of its chain (0.8 to 9 s, [flow.md#epoch-length](flow.md#epoch-length)), because its number is taken at its seal; every other read finds their rows at once.
@@ -507,12 +507,14 @@ $ curl -s 'http://localhost:7070/v1/events/count?kinds=7&%23e=9d2dc522bf353675b9
 { "format": "bigbrotr.count/1", "count": 409, "basis": "locator",
   "coverage": { "since": 1767225600, "until": null, "relays_covered": 1294, "relays_collected": 1482, "low_coverage": false },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · count kinds 7, 1 of #e · as of 2026-12-09 10:42:17 UTC · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,294 of 1,482 · bigbrotr query '{\"#e\":[\"9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b\"],\"kinds\":[7],\"sort\":\"created_at\"}' --count",
-  "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "plan": "tags", "cost": { "rows": 16947, "ms": 43 }, "as_of_ms": 1796812937104 }
+  "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "plan": "tags", "cost": { "rows": 16947, "ms": 43 }, "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/events/count?%23e=9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b&kinds=7" } }
 $ curl -s 'http://localhost:7070/v1/events/count?kinds=1&%23t=relays&since=2026-11&by=month'
 { "format": "bigbrotr.count/1", "count": 5210, "basis": "locator", "by": "month", "items": [ { "start": "2026-11-01", "count": 3987 }, { "start": "2026-12-01", "count": 1223 } ],
   "coverage": { "since": 1793491200, "until": null, "relays_covered": 1287, "relays_collected": 1482, "low_coverage": false },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · count 2026-11-01.., kinds 1, 1 of #t · as of 2026-12-09 10:42:17 UTC · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,287 of 1,482 · bigbrotr query '{\"#t\":[\"relays\"],\"kinds\":[1],\"since\":1793491200,\"sort\":\"created_at\"}' --count --by month",
-  "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "plan": "tags", "cost": { "rows": 16947, "ms": 43 }, "as_of_ms": 1796812937104 }
+  "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "plan": "tags", "cost": { "rows": 16947, "ms": 43 }, "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/events/count?%23t=relays&kinds=1&since=1793491200&by=month" } }
 ```
 
 **Two counts, two questions.** `/v1/events/count` counts the events of any filter that are stored now. [`/v1/stats/events`](#res-stats) has the events of each day or month up to the last closed day, by kind, NIP or family, from a table of the daily job: it is the one to cite, and it answers for the whole record inside every budget. One month has two numbers while its last events still arrive.
@@ -579,9 +581,9 @@ Every resource is served from v0.6. The column "Data from" gives the release who
 | `GET /v1/kinds?…` | the kind registry with the storage level of this installation ([Kinds](#res-kinds)) | the registry of the build, configuration | v0.4 |
 | `GET /openapi.json`, `GET /docs` | OpenAPI 3.1 schema, HTML reference | — | v0.6 |
 | `GET /docs/problems` | the error types | — | v0.6 |
-| `GET /docs/methods` | "How it is counted": one block per statistics question, printed from the list of the statistics index, so `links.methods` works on an installation with no way out | the list of the core | v0.6 |
+| `GET /docs/methods` | "How it is counted": one block per statistics question, printed from the list of the statistics index, one of the headline numbers and one of the ranking, so `links.methods` works on an installation with no way out | the list of the core | v0.6 |
 
-Every resource has its page in [web.md#pages](web.md#pages), except `POST /v1/events/query` and `GET /v1/events/count` (their CLI twins are `bigbrotr query` and `bigbrotr query --count`; the event list page reads `/v1/events`), `GET /v1` and `GET /v1/resolve` (the universal box of the pages is the resolver), and `/openapi.json`, `/docs` and `/docs/problems`, which are the reference itself.
+Every resource has its page in [web.md#pages](web.md#pages), except `POST /v1/events/query` and `GET /v1/events/count` (their CLI twins are `bigbrotr query` and `bigbrotr query --count`; the event list page reads `/v1/events`), `GET /v1` and `GET /v1/resolve` (the universal box of the pages is the resolver), and `/openapi.json`, `/docs`, `/docs/problems` and `/docs/methods`, which are the reference itself.
 
 **Every document of a public resource has a CLI twin, but for three.** `bigbrotr meta` prints `bigbrotr.meta/1`, `bigbrotr relay list --count-by <state|health|network|country>` prints `bigbrotr.relay_counts/1`, `bigbrotr relay show <relay> --nip11` prints `bigbrotr.nip11/1`, `bigbrotr kinds` prints `bigbrotr.kinds/1`, and `bigbrotr stats` with no question prints the statistics index. The three with no command are names of the HTTP surface: the index (`bigbrotr.index/1`), `resolve` (every read command takes any identifier itself) and one NIP-11 version (`bigbrotr.nip11_doc/1`). So the test `cli_equals_http` covers every other document of the public resources ([cli.md](cli.md)).
 
@@ -629,7 +631,7 @@ x-bigbrotr-as-of-ms: 1796812937104
   "versions": null,
   "references": { "cited_by_notes": 14, "reactions": 31, "reposts": 3, "zaps": 2 },
   "missing": {},
-  "links": { "relays": "/v1/events/9d2dc522…f06b/relays" }
+  "links": { "self": "/v1/events/9d2dc522…f06b", "relays": "/v1/events/9d2dc522…f06b/relays" }
 }
 ```
 
@@ -677,7 +679,8 @@ $ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e0445
   "missing": {},
   "next": "eyJrIjpbbnVsbCwid3NzOi8vYml0Y29pbmVyLnNvY2lhbCJdLCJmIjoiYzhhMWYwZTI3YjkzZDRhNiJ9",
   "plan": "id_index", "cost": { "rows": 31932, "ms": 48 },
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/events/9d2dc522…f06b/relays?presence=absent,unknown&limit=3" }
 }
 ```
 
@@ -722,7 +725,8 @@ $ curl -s 'http://localhost:7070/v1/events?authors=npub1wj67tmnqhygm8eejcpd66ns3
   "read_to": 1795874591,
   "next": "eyJrIjpbMTc5NTg3NDU5MSwiOWQyZGM1MjJiZjM1MzY3NWI5ZDNhNDBjNWMzOTIyODZlMDQ0NTQyOTY5MzNmZDJlZDk5MTRiNTVjYThiZjA2YiJdLCJmIjoiNDRlMGMxZjlhMmI3ZDM1NiJ9",
   "plan": "events_key", "cost": { "rows": 41145, "ms": 97 },
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/events?authors=74b5e5ee…9742&kinds=1,30023&since=1793491200&until=1796813837&limit=2" }
 }
 ```
 
@@ -731,7 +735,7 @@ Ids and signatures are shortened here; the API always returns them in full.
 ```text
 $ curl -s http://localhost:7070/v1/events/query -H 'content-type: application/json' \
   -d '{ "kinds": [1], "#t": ["relays"], "since": 1796083200, "limit": 2, "relay": "wss://relay.nostr.bg" }'
-{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "marks_to": "2026-12-09", "until": 1796813879, "read_to": null, "next": null, "plan": "tags", "cost": { "rows": 16947, "ms": 43 }, "as_of_ms": 1796812937104 }
+{ "format": "bigbrotr.events/1", "items": [ … ], "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "marks_to": "2026-12-09", "until": 1796813879, "read_to": null, "next": null, "plan": "tags", "cost": { "rows": 16947, "ms": 43 }, "as_of_ms": 1796812937104, "links": { "self": null } }
 ```
 
 The body is one filter, a JSON object with the keys of [Query encoding](#query-encoding), at most 64 KiB; `cursor` is a query parameter. One filter per request: a union of filters is the job of the archive relay.
@@ -749,9 +753,9 @@ Release: v0.4 (core, CLI `query`, `marks`, `skipped_kinds`); v0.6 (HTTP); v0.9 (
 <a id="res-relays"></a>
 ### Relays
 
-`GET /v1/relays` also takes `url=<relay URL>` (v0.6): the page then holds the one relay of that URL, or no item, with its `links.self`; it looks in the whole registry, unless `scope` is given too. A client that will not build a relay path by hand ([Relay paths](#relay-path)) asks the list; for a relay with no `%`, no IPv6 literal and no path segment `-`, the path is the URL with `://` written as `/`. For the full URL of a relay with `secret_path` it gives no item to a caller that is no `ops` token ([Access modes](#access)).
+`GET /v1/relays` also takes `relay=<relay URL>` (v0.6): the page then holds the one relay of that URL, or no item, with its `links.self`; it looks in the whole registry, unless `scope` is given too. A client that will not build a relay path by hand ([Relay paths](#relay-path)) asks the list; for a relay with no `%`, no IPv6 literal and no path segment `-`, the path is the URL with `://` written as `/`. For the full URL of a relay with `secret_path` it gives no item to a caller that is no `ops` token ([Access modes](#access)).
 
-`GET /v1/relays` filters: `scope` (`collected`, default: the relays with `collected` true; or `known`: every relay of the registry, the collected ones included; with collect off `collected` holds no relay, [web.md#relay-list](web.md#relay-list)), `state`, `health`, `network` (`clearnet`, `tor`, `i2p`, `loki`), `nip` (a NIP of `tested_nips` uses the tested value, any other NIP the declared value, [census.md#checks](census.md#checks)), `software`, `requires` (`auth`, `payment`; `payment`, `software` and a declared NIP are read from the NIP-11 document of a relay, and while the list does not read it (#2259), such a filter is refused with `400 invalid-filter` and the reason, never answered with an empty list), `q` (a part of the host, never of the path), `sort` (`events_30d`, `relay`, `open_p50_ms`, `last_check_ms`, from v0.5 `unexplained_share`: `removals.unexplained / removals.audited` of the last complete month, highest first, relays that are not audited last; and from v0.10 `reachable_share`: `reach.reachable_share`, highest first, relays not measured last), `limit`, `cursor`, `format=csv`.
+`GET /v1/relays` filters: `scope` (`collected`, default: the relays with `collected` true; or `known`: every relay of the registry, the collected ones included; with collect off `collected` holds no relay, [web.md#relay-list](web.md#relay-list)), `state`, `health`, `socket` (what the live socket of collect does: `probe`, `connected`, `backoff`, `refused`, `spent`, `revisit`), `network` (`clearnet`, `tor`, `i2p`, `loki`), `nip` (a NIP of `tested_nips` uses the tested value, any other NIP the declared value, [census.md#checks](census.md#checks)), `software`, `requires` (`auth`, `payment`; `payment`, `software` and a declared NIP are read from the NIP-11 document of a relay, and while the list does not read it (#2259), such a filter is refused with `400 invalid-filter` and the reason, never answered with an empty list), `q` (a part of the host, never of the path), `sort` (`events_30d`, `relay`, `open_p50_ms`, `last_check_ms`, from v0.5 `unexplained_share`: `removals.unexplained / removals.audited` of the last complete month, highest first, relays that are not audited last; and from v0.10 `reachable_share`: `reach.reachable_share`, highest first, relays not measured last), `limit`, `cursor`, `format=csv`.
 
 ```text
 $ curl -s 'http://localhost:7070/v1/relays?scope=known&network=tor&limit=2'
@@ -788,7 +792,8 @@ $ curl -s 'http://localhost:7070/v1/relays?scope=known&network=tor&limit=2'
   ],
   "next": "eyJrIjpbIndzOi8vbWx6cXFw…",
   "plan": "relays", "cost": { "rows": 25272, "ms": 68 },
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/relays?network=tor&scope=known&limit=2" }
 }
 ```
 
@@ -816,7 +821,8 @@ $ curl -s 'http://localhost:7070/v1/relays/count?by=network&scope=known'
   "items": [ { "value": "clearnet", "relays": 20911, "addresses": 11177, "addresses_cdn": 476 },
              { "value": "tor", "relays": 693, "addresses": 693, "addresses_cdn": 0 } ],
   "total": 21604, "addresses": 11870, "addresses_cdn": 476, "scopes": { "collected": 1482, "known": 21604 },
-  "as_of_ms": 1796812937104 }
+  "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/relays/count?scope=known&by=network" } }
 ```
 
 Release: v0.3 (CLI `relay list`: state, health, collection, `collected`, `last_check_ms`, `counts` with `addresses` and `scopes`); v0.4 (`events_30d`, `seen_on_no_other`); v0.5 (checks, `removals`, `sort=unexplained_share`); v0.6 (HTTP); v0.10 (`reach`, `sort=reachable_share`).
@@ -876,9 +882,9 @@ $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com
                   "history": { "t_from": 1609459200, "covered_share": 0.98, "last_status": "ok" },
                   "days": [ { "day": "2026-11-12", "events": 1302118 }, … ] },
   "missing": {},
-  "links": { "checks": "/v1/relays/wss/relay.example.com/-/checks", "nip11": "/v1/relays/wss/relay.example.com/-/nip11",
-             "sessions": "/v1/relays/wss/relay.example.com/-/sessions" },
-  "as_of_ms": 1796825190104
+  "as_of_ms": 1796825190104,
+  "links": { "self": "/v1/relays/wss/relay.example.com", "checks": "/v1/relays/wss/relay.example.com/-/checks",
+             "nip11": "/v1/relays/wss/relay.example.com/-/nip11", "sessions": "/v1/relays/wss/relay.example.com/-/sessions" }
 }
 ```
 
@@ -922,7 +928,8 @@ $ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/checks?type=op
       "server": null, "a": null, "aaaa": null, "verify": null, "not_after_ms": null, "issuer": null, "asn": null,
       "as_org": null, "prefix": null, "edge": null, "country": null, "at_ms": 1796809203000 }
   ],
-  "next": "eyJrIjpbMTc5NjgxMjQwMzAwMF0sImYiOiI3ZDNlMmE5MGM0YjFmNjU4In0", "plan": "checks", "cost": { "rows": 24125, "ms": 37 }, "as_of_ms": 1796812937104
+  "next": "eyJrIjpbMTc5NjgxMjQwMzAwMF0sImYiOiI3ZDNlMmE5MGM0YjFmNjU4In0", "plan": "checks", "cost": { "rows": 24125, "ms": 37 }, "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/relays/wss/relay.primal.net/-/checks?type=open&since=2026-12-08T00:00:00Z&limit=2" }
 }
 ```
 
@@ -939,7 +946,8 @@ $ curl -s 'http://localhost:7070/v1/relays/wss/relay.primal.net/-/sessions?limit
     { "id": 81266077, "method": "req", "access": "anon", "t_from": 1793491200, "t_to": 1795824000,
       "started_ms": 1795885500016, "ended_ms": 1795885711940, "found": 41022, "missing": 0, "status": "ok" }
   ],
-  "next": "eyJrIjpbMTc5NTg4NTUwMDAxNl0sImYiOiI1YTBjOWUyZDQxYjc4ZjMzIn0", "plan": "sessions", "cost": { "rows": 33819, "ms": 99 }, "as_of_ms": 1796812937104
+  "next": "eyJrIjpbMTc5NTg4NTUwMDAxNl0sImYiOiI1YTBjOWUyZDQxYjc4ZjMzIn0", "plan": "sessions", "cost": { "rows": 33819, "ms": 99 }, "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/relays/wss/relay.primal.net/-/sessions?limit=2" }
 }
 ```
 
@@ -950,14 +958,15 @@ $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com/-/nip11
                "first_fetched_ms": 1796302803000, "last_fetched_ms": 1796824803000 },
              { "sha256": "b7e2409c5d18f36a2c9e7b1d4f0a8356c1e9d27b5a4f8063e2d1c7b9a5f40e38",
                "first_fetched_ms": 1793538003000, "last_fetched_ms": 1796299203000 } ],
-  "next": null, "plan": "checks", "cost": { "rows": 24125, "ms": 37 }, "as_of_ms": 1796825200000 }
-
+  "next": null, "plan": "checks", "cost": { "rows": 24125, "ms": 37 }, "as_of_ms": 1796825200000,
+  "links": { "self": "/v1/relays/wss/relay.example.com/-/nip11" } }
 $ curl -s http://localhost:7070/v1/relays/wss/relay.example.com/-/nip11/1f0c7d5e9a3b48c2d6e1f4a7b0c39d82e5f6a1b4c7d0e3f69285a4b7c0d3e6f1
 { "format": "bigbrotr.nip11_doc/1", "relay": "wss://relay.example.com",
   "sha256": "1f0c7d5e9a3b48c2d6e1f4a7b0c39d82e5f6a1b4c7d0e3f69285a4b7c0d3e6f1", "fetched_ms": 1796824803000,
   "document": { "name": "relay.example.com", "software": "git+https://github.com/hoytech/strfry.git",
                 "supported_nips": [1, 2, 4, 9, 11, 22, 28, 40, 70, 77], "version": "1.0.4" },
-  "raw": null }
+  "raw": null,
+  "links": { "self": "/v1/relays/wss/relay.example.com/-/nip11/1f0c7d5e9a3b48c2d6e1f4a7b0c39d82e5f6a1b4c7d0e3f69285a4b7c0d3e6f1" } }
 ```
 
 Release: v0.3 (CLI `relay show` with `live`, `received`, `asked`, `alerts`; `--sessions`, `--checks` with the `open` and `read` checks); v0.4 (`collection` from the statistics tables); v0.5 (every check, `-/nip11`, `removals`, the census alert facts, `health_days`, the place and AS of `latency.vantage`); v0.6 (HTTP).
@@ -994,7 +1003,8 @@ $ curl -s http://localhost:7070/v1/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w
   "follows_change": { "since": "2026-11-09", "gained": 41, "lost": 9 },
   "complete_to": "2026-12-09",
   "missing": {},
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/authors/74b5e5ee…9742" }
 }
 ```
 
@@ -1193,7 +1203,8 @@ $ curl -s 'http://localhost:7070/v1/stats/relays/wss/relay.example.com?since=202
              "reachable_s": 2500200, "unreachable_s": 5400, "unknown_s": 86400, "refused_s": 0, "reachable_share": 0.9978448275862069,
              "checks": 1390, "open_p50_ms": 104, "read_p50_ms": 150, "open_values": 1387, "read_values": 1386 },
   "not_recorded": [], "missing": {},
-  "complete_to": "2026-12-09", "rebuilding": null, "kept": [], "cut": { … }, "cite": "…", "plan": "stats.relay", "cost": { "rows": 43402, "ms": 158 } }
+  "complete_to": "2026-12-09", "rebuilding": null, "kept": [], "cut": { … }, "cite": "…", "plan": "stats.relay", "cost": { "rows": 43402, "ms": 158 },
+  "links": { "self": "/v1/stats/relays/wss/relay.example.com?since=2026-10&until=2026-11&as_of=2026-12-09", "methods": "/docs/methods#relay" } }
 ```
 
 - `since` is the month of the oldest event that the entity table `relay_span` has of the relay; after a rebuild with removed months the table covers only the months still in the record ([statistics.md#rebuild](statistics.md#rebuild)). The other parts follow the filter. It is `null` for a relay on which no event was seen, with `not_collected` in `missing` when collect does not read the relay. `relay` is the canonical relay of the address that was asked for.
@@ -1211,13 +1222,15 @@ $ curl -s 'http://localhost:7070/v1/stats/replication?month=2026-11&kinds=1'
   "missing": {}, "complete_to": "2026-12-09", "rebuilding": null, "kept": [],
   "cut": { "as_of": "2026-12-09", "source": { "name": "observatory", "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj" }, "canon": 14, "canon_removed": null, "imports": [1], "config_hash": "e67d23e7820c", "schema": 8, "software": "0.4.0" },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · replication 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,301 of 1,482 · bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09",
-  "next": null, "plan": "stats.replication", "cost": { "rows": 66971, "ms": 195 } }
+  "next": null, "plan": "stats.replication", "cost": { "rows": 66971, "ms": 195 },
+  "links": { "self": "/v1/stats/replication?month=2026-11&kinds=1&as_of=2026-12-09", "methods": "/docs/methods#replication" } }
 $ curl -s 'http://localhost:7070/v1/stats/authors?period=month&since=2026-10&until=2026-11'
 { "format": "bigbrotr.stats.authors/1", "meaning": "…", "params": { "period": "month" }, "one_time_keys": 2940117,
   "items": [ { "start": "2026-10-01", "authors": 412004, "two_days": 263410 }, { "start": "2026-11-01", "authors": 431877, "two_days": 274002 } ],
   "coverage": [ { "month": "2026-10", "relays_covered": 1316, "relays_collected": 1508, "weighted_share": 0.92, "low_coverage": false },
                 { "month": "2026-11", "relays_covered": 1294, "relays_collected": 1482, "weighted_share": 0.91, "low_coverage": false } ],
-  "missing": {}, "complete_to": "2026-12-09", "rebuilding": null, "cut": { … }, "cite": "…", "next": null, "plan": "stats.authors", "cost": { "rows": 52023, "ms": 191 } }
+  "missing": {}, "complete_to": "2026-12-09", "rebuilding": null, "cut": { … }, "cite": "…", "next": null, "plan": "stats.authors", "cost": { "rows": 52023, "ms": 191 },
+  "links": { "self": "/v1/stats/authors?period=month&since=2026-10&until=2026-11", "methods": "/docs/methods#authors" } }
 $ curl -s 'http://localhost:7070/v1/stats/delay?month=2026-11&kinds=1'
 { "format": "bigbrotr.stats.delay/1", "meaning": "…", "params": {}, "not_recorded": [],
   "items": [ { "month": "2026-11", "kind": 1, "events": 9918932, "events_live": 5989067,
@@ -1233,7 +1246,8 @@ $ curl -s 'http://localhost:7070/v1/stats/delay?month=2026-11&kinds=1'
   "missing": {}, "complete_to": "2026-12-09", "rebuilding": null,
   "cut": { "as_of": "2026-12-09", "source": { "name": "observatory", "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj" }, "canon": 14, "canon_removed": null, "imports": [1], "config_hash": "e67d23e7820c", "schema": 8, "software": "0.5.0" },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.5.0 · delay 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats delay --month 2026-11 --kinds 1 --as-of 2026-12-09",
-  "next": null, "plan": "stats.delay", "cost": { "rows": 42884, "ms": 144 } }
+  "next": null, "plan": "stats.delay", "cost": { "rows": 42884, "ms": 144 },
+  "links": { "self": "/v1/stats/delay?month=2026-11&kinds=1&as_of=2026-12-09", "methods": "/docs/methods#delay" } }
 $ curl -s 'http://localhost:7070/v1/stats/deletions?month=2026-11'
 { "format": "bigbrotr.stats.deletions/1", "meaning": "…", "params": {},
   "targets": { "id": 301442, "id_not_stored": 18230, "coordinate": 52004, "vanish": 39 },
@@ -1242,7 +1256,8 @@ $ curl -s 'http://localhost:7070/v1/stats/deletions?month=2026-11'
   "missing": {}, "complete_to": "2026-12-09", "rebuilding": null,
   "cut": { "as_of": "2026-12-09", "source": { "name": "observatory", "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj" }, "canon": 14, "canon_removed": null, "imports": [1], "config_hash": "e67d23e7820c", "schema": 8, "software": "0.4.0" },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · deletions 2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats deletions --month 2026-11 --as-of 2026-12-09",
-  "next": null, "plan": "stats.deletions", "cost": { "rows": 59164, "ms": 184 } }
+  "next": null, "plan": "stats.deletions", "cost": { "rows": 59164, "ms": 184 },
+  "links": { "self": "/v1/stats/deletions?month=2026-11&as_of=2026-12-09", "methods": "/docs/methods#deletions" } }
 $ curl -s 'http://localhost:7070/v1/stats/overlap?month=2026-11&limit=1'
 { "format": "bigbrotr.stats.overlap/1", "meaning": "…",
   "params": { "group_containment": 0.99, "group_min_shared": 10000 },
@@ -1255,7 +1270,8 @@ $ curl -s 'http://localhost:7070/v1/stats/overlap?month=2026-11&limit=1'
   "missing": {}, "complete_to": "2026-12-09", "rebuilding": null, "kept": [],
   "cut": { "as_of": "2026-12-09", "source": { "name": "observatory", "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj" }, "canon": 14, "canon_removed": null, "imports": [1], "config_hash": "e67d23e7820c", "schema": 8, "software": "0.4.0" },
   "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · overlap 2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · denominator none · bigbrotr stats overlap --month 2026-11",
-  "next": "eyJrIjpbMjAyNjExLDE3LDQyXSwiZiI6IjVhMGU5YzI3ZDFiNGY2MzgiLCJjIjoiMjAyNi0xMi0wOSJ9", "plan": "stats.overlap", "cost": { "rows": 51542, "ms": 178 } }
+  "next": "eyJrIjpbMjAyNjExLDE3LDQyXSwiZiI6IjVhMGU5YzI3ZDFiNGY2MzgiLCJjIjoiMjAyNi0xMi0wOSJ9", "plan": "stats.overlap", "cost": { "rows": 51542, "ms": 178 },
+  "links": { "self": "/v1/stats/overlap?month=2026-11&limit=1", "methods": "/docs/methods#overlap" } }
 ```
 
 - `authors` counts authors: keys with a stored event of a kind that is not signed by one-time keys (445, 1059), active in a period when they have such an event with `created_at` in it ([statistics.md#author-day](statistics.md#author-day)). `one_time_keys` is the number of keys whose every stored event is of these kinds, as of the last month end, from `author_dist` ([statistics.md#author-dist](statistics.md#author-dist)): the table is computed once a month, so the count is older than the cut of the answer by up to a month; it is in no item. It is `null` with `not_yet` before the first run of that table. `two_days` is, for `period=month`, the authors with an event on two or more days of the month, from `author_cohort` ([statistics.md#author-cohort](statistics.md#author-cohort)), as of the same run: many keys of a month never write again, so the total alone reads as more people than stay. It is `null` for a day, for a week and for a month that had not ended at that run; before the first run, and at an earlier cut, `missing` names it as `items.two_days`.
@@ -1280,7 +1296,7 @@ $ curl -s http://localhost:7070/v1
               { "method": "GET", "path": "/v1/status", "document": "bigbrotr.status/1", "access": "ops" }, … ],
   "bulk": [ "bigbrotr export", "bigbrotr sql" ],
   "links": { "self": "/v1", "meta": "/v1/meta", "stats": "/v1/stats", "openapi": "/openapi.json",
-             "docs": "/docs", "problems": "/docs/problems" }
+             "docs": "/docs", "problems": "/docs/problems", "methods": "/docs/methods" }
 }
 ```
 
@@ -1288,7 +1304,7 @@ $ curl -s http://localhost:7070/v1
 - The limits of the caller are in `/v1/meta` alone, at `links.meta`: the anonymous values for an anonymous request, the values of the token else.
 - `bulk` names the paths for a read that passes the budget: this API has pages, not a download.
 
-`GET /v1/resolve?q=<any identifier>` says what an input is. It is the resolver of the universal box of the pages ([web.md#home](web.md#home)), for a program: `{"format": "bigbrotr.resolve/1", "input", "type", "id", "links": {"self"}}`, where `type` is `event`, `coordinate`, `author` or `relay`, `id` the canonical form (hex, the coordinate, the relay URL) and `links.self` the path of its document. A 64-character hex string that is both a stored event id and a key with events gives `type` `event` and a second entry under `also`, which is `[]` for every other input. An `nsec1…` input is refused (`400 invalid-filter`) and never logged. An input that is nothing stored is `404 not-found`, and so is a relay that is a candidate of the census: its title says "the census has not checked this URL yet", as the page of the box and `relay show` say. An identifier inside another text, as the link of another site, is found ([web.md#home](web.md#home)); a text that is no identifier (a kind, a hashtag, a NIP-05 name, a word) is `400 invalid-filter`. The full URL of a relay with `secret_path` is not found by a caller that is no `ops` token ([Access modes](#access)).
+`GET /v1/resolve?q=<any identifier>` says what an input is. It is the resolver of the universal box of the pages ([web.md#home](web.md#home)), for a program: `{"format": "bigbrotr.resolve/1", "input", "type", "id", "also", "links": {"self"}}`, where `type` is `event`, `coordinate`, `author` or `relay`, `id` the canonical form (hex, the coordinate, the relay URL) and `links.self` the path of its document. A 64-character hex string that is both a stored event id and a key with events gives `type` `event` and a second entry under `also`, which is `[]` for every other input. An `nsec1…` input is refused (`400 invalid-filter`) and never logged. An input that is nothing stored is `404 not-found`, and so is a relay that is a candidate of the census: its title says "the census has not checked this URL yet", as the page of the box and `relay show` say. An identifier inside another text, as the link of another site, is found ([web.md#home](web.md#home)); a text that is no identifier (a kind, a hashtag, a NIP-05 name, a word) is `400 invalid-filter`. The full URL of a relay with `secret_path` is not found by a caller that is no `ops` token ([Access modes](#access)).
 
 Test `index_lists_every_route`: every route of the router under `/v1` is in `routes` with the document name of its answer, and none else.
 
@@ -1357,7 +1373,8 @@ $ curl -s 'http://localhost:7070/v1/stats/summary?name=events_month&month=2026-1
                "compared": { "start": "2026-09-01", "value": 49870221 }, "change": 0.04646478306161908, "coverage_changed": false,
                "coverage": { "relays_covered": 1316, "relays_collected": 1508, "low_coverage": false },
                "links": { "now": "/v1/stats/events?by=all&period=month&month=2026-10" } } ],
-  "missing": {}, "complete_to": "2026-12-09", "rebuilding": null, "cut": { … }, "cite": "…", "next": null, "plan": "stats.summary", "cost": { "rows": 52319, "ms": 199 } }
+  "missing": {}, "complete_to": "2026-12-09", "rebuilding": null, "cut": { … }, "cite": "…", "next": null, "plan": "stats.summary", "cost": { "rows": 52319, "ms": 199 },
+  "links": { "self": "/v1/stats/summary?name=events_month&month=2026-10&as_of=2026-12-09", "methods": "/docs/methods#summary" } }
 ```
 
 - One item per headline and period, by `name` in the order of the list there, then `start`, oldest first. `first` and `last` are the oldest and the newest row that the log holds for the period, each `{value, as_of}`. The log writes a period while it is the last ended one or the one before, so `last` of an older period is the last value that was shown, about one period after `first`; a count is a whole number and a `share` is from 0 to 1 (`unit`); a later change of the past (an import, a rebuild) is no row of the log. `links.now` is the request that gives the number as it is now, where a question has that headline (the table above), else `null`. So a number quoted in March is read again in June as it was shown and as it is, also from a table that keeps only its last state.
@@ -1383,7 +1400,8 @@ $ curl -s 'http://localhost:7070/v1/kinds?kinds=1,1059,30023'
     { "kind_min": 1059, "kind_max": 1059, "name": "gift wrap", "nip": "59", "family": "message", "class": "regular", "level": "lean", "marks": ["encrypted", "restricted", "one_time_key"] },
     { "kind_min": 30023, "kind_max": 30023, "name": "long-form content", "nip": "23", "family": "note", "class": "addressable", "level": "full", "marks": ["text"] }
   ],
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/kinds?kinds=1,1059,30023" }
 }
 ```
 
@@ -1410,7 +1428,8 @@ Release: v0.4 (the core, the CLI); v0.6 (HTTP).
   "walks": 1000000,
   "visits": 6657805,
   "items": [ { "pubkey": "3bf0c63f…aefa459d", "position": 1, "rank": 100, "score": 0.1783 },
-             { "pubkey": "82341f88…fbfbe6a2", "position": 2, "rank": 78, "score": 0.0094 }, … ]
+             { "pubkey": "82341f88…fbfbe6a2", "position": 2, "rank": 78, "score": 0.0094 }, … ],
+  "links": { "self": "/v1/rank?from=3bf0c63f…aefa459d" }
 }
 ```
 
@@ -1427,11 +1446,13 @@ $ curl -s 'http://localhost:7070/v1/coverage?network=clearnet&limit=1'
                "windows": [ { "t_from": 1704067200, "t_to": 1796083200, "status": "ok" },
                             { "t_from": 1688169600, "t_to": 1704067200, "status": "interrupted" } ],
                "refused": 0 } ],
-  "complete_to": "2026-12-09", "next": "eyJrIjpb…", "plan": "coverage", "cost": { "rows": 32228, "ms": 56 }, "as_of_ms": 1796812937104 }
+  "complete_to": "2026-12-09", "next": "eyJrIjpb…", "plan": "coverage", "cost": { "rows": 32228, "ms": 56 }, "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/coverage?network=clearnet&limit=1" } }
 $ curl -s 'http://localhost:7070/v1/coverage?by=month&month=2026-11'
 { "format": "bigbrotr.coverage/1", "items": [ { "month": "2026-11", "relays_collected": 1482, "relays_covered": 1294, "partial": 92,
                "refused": 40, "paused": 12, "not_asked": 44, "weighted_share": 0.91, "low_coverage": false, "events": 58200000 } ],
-  "complete_to": "2026-12-09", "next": null, "plan": "coverage", "cost": { "rows": 32228, "ms": 56 }, "as_of_ms": 1796812937104 }
+  "complete_to": "2026-12-09", "next": null, "plan": "coverage", "cost": { "rows": 32228, "ms": 56 }, "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/coverage?by=month&since=2026-11-01&until=2026-11-30" } }
 ```
 
 - `by=relay`: one item per canonical relay and method that history asked, by relay URL, then method; a relay of `relay=` that is in the registry and was never asked has no item, and one that is not in the registry is `404 not-found`. The accesses (anonymous, with AUTH) are joined: a second is covered when one of them covers it.
@@ -1468,7 +1489,8 @@ $ curl -s http://localhost:7070/v1/meta
               "budget": { "max_rows_to_read": 20000000, "max_time_ms": 5000 },
               "quota": { "unit": "rows", "per_minute": 200000000, "requests_at_once": 4 } },
   "search_analyzer": null, "search_kinds": null, "search_progress": null,
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": { "self": "/v1/meta" }
 }
 ```
 
@@ -1549,7 +1571,8 @@ $ curl -s -H "authorization: Bearer $OPS" http://localhost:7070/v1/status
   "alerts_ended": [ { "name": "RefusedHigh", "severity": "warn", "since_ms": 1815061200000, "ended_ms": 1815084600000 } ],
   "warnings": [],
   "pending": [ { "name": "LiveLagHigh", "since_ms": 1815125880000, "fires_ms": 1815126180000 } ],
-  "wrong_values": [] }
+  "wrong_values": [],
+  "links": { "self": "/v1/status" } }
 ```
 
 - `verdict` is the ten-second answer: `ok`, `warn`, `fail`, `starting` (the roles started in the last 30 s and maintain has evaluated no rule yet, or the first row of collect comes, for which it has 2 min) or `unknown`, with its first reason and that reason's fix, by the rule of [flow.md#alerts](flow.md#alerts): `fail` when the disk is below the collection guard, when a role is `stale` or when a firing alert has severity `critical`; `warn` when a role is `late`, or for any other firing alert or warning; `unknown` when no rule was evaluated in the last 30 s ([flow.md#who-watches](flow.md#who-watches)); `ok` otherwise. One reason vocabulary on every surface: `reason` is the name of an alert or a warning of [flow.md#alerts](flow.md#alerts) (`RoleDown` for a stale role, `RoleLate` for a late one, `DiskLow`, `PartsHigh`, …), `null` when the verdict is `ok`, `starting` or `unknown`; the CLI prints the same name. With a record that this release cannot use, as after an upgrade that did not end, `status` of the command gives the reason `SchemaRefused`, which is no alert: its `value` says what the two schemas are and its `fix` how to go on, in place of the roles that cannot start on it. `value` is what gave the verdict: the value of that alert, `collect late 47 s: a write takes long`, or why the verdict is `unknown` (`maintain does not run`) or `starting` (`the first numbers of collect come in the first 2 min`); `null` when it is `ok`. Two states are `warn` with a `null` reason, as no rule fires: a collect that its operator stopped (`value` is `collect is stopped: no relay is read`) and one that waits for a prune (`collect waits for a prune: no relay is read until it ends`).
@@ -1586,7 +1609,8 @@ $ curl -s -H "authorization: Bearer $OPS" 'http://localhost:7070/v1/status/hours
       "memory_bytes": 1250000000 },
     { "events": null, "delay_p95_ms": null, "disk_free_bytes": null, "tables_bytes": null, "memory_bytes": null },
     { "events": null, "delay_p95_ms": 980, "disk_free_bytes": 903100000000, "tables_bytes": 312311206000,
-      "memory_bytes": 1210000000 } ] }
+      "memory_bytes": 1210000000 } ],
+  "links": { "self": "/v1/status/hours" } }
 ```
 
 - `last` is how far back: `day` (without the parameter), the last 24 hours by hour; `month`, the last 30 days by day; `all`, the last 392 days by two weeks, each from a Monday on. `from_ms` is the start of the first item and `step_ms` the length of each one, in UTC. The list has no hole and ends with the period of now; it begins with the first row when the installation is younger.
@@ -1644,7 +1668,7 @@ $ curl -s 'http://localhost:7070/v1/events?kinds=70000&limit=501'
 | type | status | When | What to do |
 |---|---|---|---|
 | `invalid-filter` | 400 | an unknown parameter, an invalid id, too many values, a `limit` above the maximum, a time that is no time value, a parameter that the question does not take; `errors[]` lists each field | fix the fields shown |
-| `cut-not-kept` | 422 | the request is well formed and this installation cannot answer it at that cut: an `as_of` outside the days that can be asked, or on a question that keeps only its last state ([Citing a number](#cut)). Fields: `as_of`, `available` (`from`, `to` and `month_ends`: the days that can be asked; `null` for a question with no kept day), and `recipe` (the number of the SQL recipe that gives the number at a cut from the record) or `methods` (the section of the table) | another day; the recipe |
+| `cut-not-kept` | 422 | the request is well formed and this installation cannot answer it at that cut: an `as_of` outside the days that can be asked, or on a question that keeps only its last state ([Citing a number](#cut)). Fields: `as_of`, `available` (`from`, `to` and `month_ends`: the days that can be asked; `null` for a question with no kept day), and `recipe` (the number of the SQL recipe that gives the number at a cut from the record) or `methods` (the block of `/docs/methods` that says how it is counted) | another day; the recipe |
 | `arrival-not-kept` | 422 | `sort=arrived_ms` with a cursor or an `arrived_since` before the window of the walk ([Following new data](#arrival)) | `bigbrotr export`, then `arrived_since` = the day after `as_of` in its `MANIFEST.json`, with no cursor |
 | `search-unavailable` | 422 | `search` while search is `disabled`, a `search` that gives no token, or one that asks only for kinds that the index does not hold ([Text search](#search)), v0.9 | — |
 | `cursor-filter-mismatch` | 400 | a cursor of another filter, or a cursor of a statistic whose table keeps only its last state and has a newer one ([Pagination](#pagination)), or of a ranking run whose keys are gone ([Rank](#res-rank)) | start again without a cursor |
@@ -2446,7 +2470,7 @@ Release: v0.9.
 | v0.3 | read-only SQL (`reader`, base `bb.*` views, recipes, `bigbrotr sql`); the documents `event`, `sightings`, `relays`, `relay`, `sessions`, `checks` (the `open` and `read` checks) on the CLI, with the four presence words, the five reasons of `unknown` and the author's write relays; the input forms hex, NIP-19 (`naddr` included) and coordinates; `status` with verdict, setup gaps and alerts |
 | v0.4 | the query core with budgets, cursors and `sort=arrived_ms` from an instant; one time grammar; `event_relays`; the names of the vocabulary on every document and view ([#names](#names)); `cut-not-kept`; `sql --dry-run`; `bb.help`; an export folder as a dataset, with `--public`, `README.md` and `stats/`; the documents `events`, `count`, `author`, `coverage` and the statistics questions of the first set (all but `delay`) with their cut, `as_of` and denominators; the statistics and current-state views; the page "question → view"; deletion, vanish and expiry marks; export files; the MCP documentation page; on the CLI and in the query core: the statistics index and `stats summary`, the kind registry, authors per kind, NIP and family (`author-volume`), `by` on the events question, `with=relays`, `--format csv`, `compare`, `retry_after_s` and `fits` in a problem |
 | v0.5 | `absent` from transitions, `gone` with its removal causes; removals by cause with their denominator and `sort=unexplained_share`; `stats delay` and the arrival delay of copies in `stats relay`; every check in the `checks` document; every census field, with `health_days` and the place and AS of `latency.vantage` in the relay document |
-| v0.6 | the HTTP API for every document, the index `GET /v1`, `GET /v1/stats` with its summary, `GET /v1/kinds` and `GET /v1/resolve`, `links.self` in every document, `url=` on the relay list, `/docs/methods`, OpenAPI with a `title` and a `description` on every field, ETags, `vary` and the cache rules, `HEAD`, compression, the statuses of the problems, the access modes `private` and `public`, tokens with the scopes `read` and `ops`, other origins in `public` mode, `format=csv`, `compare`, `with=relays`, the signed cookie, `reader_public`, the queues and the global anonymous cap, the `proxy` profile |
+| v0.6 | the HTTP API for every document, the index `GET /v1`, `GET /v1/stats` with its summary, `GET /v1/kinds` and `GET /v1/resolve`, `links.self` in every document, `relay=` on the relay list, `/docs/methods`, OpenAPI with a `title` and a `description` on every field, ETags, `vary` and the cache rules, `HEAD`, compression, the statuses of the problems, the access modes `private` and `public`, tokens with the scopes `read` and `ops`, other origins in `public` mode, `format=csv`, `compare`, `with=relays`, the signed cookie, `reader_public`, the queues and the global anonymous cap, the `proxy` profile |
 | v0.7 | the checks of the forms of `/v1`, the `--json` documents, the `bb.*` views and the export format; the forms are settled at the tag `0.1.0` and freeze at v1.0 |
 | v0.8 | `/v1/stats/arrival-spread`, `spot-checks`, `deletion-compliance`, `no-holder-left`, `selective-absence` and their documents ([statistics.md#v08](statistics.md#v08)) |
 | v0.9 | archive relay, NIP-50 search with analyzer v1, with `matching_at_most`, `search_kinds` and `search_progress`; the relay conformance test |

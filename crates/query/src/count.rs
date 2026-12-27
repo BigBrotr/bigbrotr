@@ -189,6 +189,7 @@ impl Query {
             plan: plan.as_str().to_owned(),
             cost: Cost::default(),
             as_of_ms: self.as_of().await?,
+            links: f.link_of_count(by),
         };
         if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {
             doc.missing = Missing(vec![("count".to_owned(), word)]);
