@@ -1063,7 +1063,6 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 .grid > .c-6 { grid-column: span 6; }
 .grid > .c-7 { grid-column: span 7; }
 .grid > .c-8 { grid-column: span 8; }
-.stack > * + * { margin-top: var(--s-7); }
 /* Under 900 px the grid is one column: 12 tracks would keep 11 gaps of 32 px, wider than a phone. */
 @media (max-width: 900px) { .grid { grid-template-columns: minmax(0, 1fr); } .grid > :is(*, .c-4, .c-5, .c-6, .c-7, .c-8) { grid-column: 1; } }
 
@@ -2130,7 +2129,9 @@ ul.inline.sub2 { margin-top: var(--s-1); font-size: var(--text-sm); line-height:
   .tbl.cmp th[scope="row"] { min-width: 96px; }
   .tbl.cmp td, .tbl.cmp thead th { min-width: 116px; overflow-wrap: anywhere; }
   .tbl.cmp td .nowrap, .tbl.cmp td .d { white-space: normal; }
-  .tbl.cmp thead th .url > .h { display: inline-block; max-width: 100%; }   /* whole under its scheme, where it has room there */
+  /* a host with no room beside its scheme stands whole under it */
+  .tbl.cmp thead th .url { display: inline; }
+  .tbl.cmp thead th .url > .h { display: inline-block; max-width: 100%; }
 }
 /* the health of several relays on one time axis: a name, then its strip of 30 day cells */
 .strips { display: grid; row-gap: var(--s-2); margin-top: var(--s-2); }

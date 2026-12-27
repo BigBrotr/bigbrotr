@@ -307,8 +307,14 @@ type Piece = (Form, (f64, f64));
 /// The pieces of a band: its windows in their forms. Where there are more than `most`, each of so many parts of the band has
 /// the form of the windows in it, and one with several forms is covered in part.
 fn pieces(axis: (u64, u64), spans: &[Span], most: usize) -> Vec<Piece> {
+    // the sessions of the last day ended before the day did: the rest of it is no hole
+    let is_rest = |span: &Span| {
+        let is_last = span.to == axis.1 && span.to - span.from < DAY;
+        span.result.is_none() && is_last && is_thin(span.place(axis))
+    };
     let pieces: Vec<Piece> = spans
         .iter()
+        .filter(|span| !is_rest(span))
         .map(|span| (span.form(), span.place(axis)))
         .collect();
     if pieces.len() <= most {
@@ -341,12 +347,16 @@ fn pieces(axis: (u64, u64), spans: &[Span], most: usize) -> Vec<Piece> {
 }
 
 /// The pieces over each other in the order of what they say: a window that an `ok` session covers is covered, whatever
-/// another session of it ended with; and a time never asked is seen, however short. Each form is one path.
+/// another session of it ended with. Each piece is seen, however short, and hides none beside it: a hatch lies under the
+/// windows, and a thin one breaks them too. Each form is one path.
 fn draw(pieces: &[Piece]) -> Drawing {
     let mut drawing = Drawing::bare("ch-band", SMALLEST, HEIGHT);
     drawing.has_ground = true;
+    let gaps = pieces.iter().filter(|(form, _)| *form == GAP);
+    let gaps: Vec<(f64, f64)> = gaps.map(|(_, at)| *at).collect();
+    hatch(&mut drawing, gaps.iter().copied().flat_map(never));
+    let (thin, mut under): (Vec<_>, Vec<_>) = gaps.into_iter().partition(|at| is_thin(*at));
     let mut paths: Vec<Path> = Vec::new();
-    let mut under: Vec<(f64, f64)> = Vec::new();
     for layer in [RUNNING, NOTHING, PARTLY, COVERED] {
         let places = pieces.iter().filter(|(form, _)| *form == layer);
         let places: Vec<(f64, f64)> = places.map(|(_, at)| seen(*at)).collect();
@@ -363,11 +373,9 @@ fn draw(pieces: &[Piece]) -> Drawing {
         under.extend(places);
     }
     drawing.push_paths((0.0, HEIGHT), paths);
-    let gaps = pieces.iter().filter(|(form, _)| *form == GAP);
-    let gaps: Vec<Hatch> = gaps.flat_map(|(_, at)| never(*at)).collect();
-    if !gaps.is_empty() {
-        drawing.marks.push(Mark::Hatches(gaps));
-    }
+    let breaks = thin.into_iter().map(seen);
+    let breaks = breaks.map(|(from, to)| Across::Share(Pc(from), Pc(to - from)));
+    hatch(&mut drawing, breaks);
     drawing
 }
 
@@ -377,31 +385,38 @@ fn piece(at: (f64, f64), (top, floor): (f64, f64)) -> String {
     format!("M{from} {floor}V{top}H{to}V{floor}Z")
 }
 
-/// The hatch of a time that nobody asked for: as wide as the time, and where a box may give it fewer than `HATCHED`
-/// pixels, these from its start on, or up to the end of the band.
-fn never((from, to): (f64, f64)) -> impl Iterator<Item = Hatch> {
+/// The hatch of a time that nobody asked for, as it lies under the windows: as wide as the time, and where a box may give
+/// it fewer than `HATCHED` pixels, these from its start on, or up to the end of the band.
+fn never((from, to): (f64, f64)) -> impl Iterator<Item = Across> {
     let is_short = (to - from) * SMALLEST < HATCHED;
     let least = match (from * SMALLEST + HATCHED).total_cmp(&SMALLEST) {
         Ordering::Greater => Across::Pixels(Pc(1.0), Px(HATCHED), Anchor::End),
         _ => Across::Pixels(Pc(from), Px(HATCHED), Anchor::Start),
     };
     let own = Across::Share(Pc(from), Pc(to - from));
-    let hatch = |x| Hatch {
+    is_short.then_some(least).into_iter().chain([own])
+}
+
+fn hatch(drawing: &mut Drawing, places: impl Iterator<Item = Across>) {
+    let hatches = places.map(|x| Hatch {
         x,
         y: Px(0.0),
         height: Px(HEIGHT),
         title: String::new(),
-    };
-    is_short
-        .then_some(least)
-        .into_iter()
-        .chain([own])
-        .map(hatch)
+    });
+    let hatches: Vec<Hatch> = hatches.collect();
+    if !hatches.is_empty() {
+        drawing.marks.push(Mark::Hatches(hatches));
+    }
+}
+
+fn is_thin(at: (f64, f64)) -> bool {
+    at.1 - at.0 < THIN
 }
 
 /// `at`, or `THIN` around its middle where it is thinner.
 fn seen(at: (f64, f64)) -> (f64, f64) {
-    if at.1 - at.0 >= THIN {
+    if !is_thin(at) {
         return at;
     }
     let from = (f64::midpoint(at.0, at.1) - THIN / 2.0).clamp(0.0, 1.0 - THIN);

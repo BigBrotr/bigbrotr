@@ -2154,6 +2154,14 @@ fn bands_table_twin() {
             }
         }
     }
+    // the lines of the years stand once, and each band shows them: a copy has the class of its own, no rule reaches into it
+    let years = |name: &str| {
+        found
+            .iter()
+            .filter(|t| t.name == name && t.is("yr"))
+            .count()
+    };
+    assert_eq!((years("g"), years("use")), (1, drawings.len() - 1));
     let text = words(&found);
     assert!(text.contains("41.4\u{a0}% covered") && text.contains("0\u{a0}% covered"));
     assert_eq!(
@@ -2181,8 +2189,8 @@ fn seen_at(marks: &[Mark], x: f64) -> &Mark {
 }
 
 // Property: a relay that was never asked is one hatch; windows that overlap show what covers the time; a window outside
-// the axis or with no length has no mark and no row; a gap of one second in six years is seen; and a list with no band
-// says so. Source of truth: the two rules of docs/spec/data.md#sessions, "a gap is unknown" and "only `ok` covers".
+// the axis or with no length has no mark and no row; a gap of one second in six years is seen and hides no window beside
+// it; the rest of the last day is no hole; and a list with no band says so. Source of truth: the two rules of docs/spec/data.md#sessions, "a gap is unknown" and "only `ok` covers".
 #[test]
 fn bands_of_odd_windows() {
     const FROM: u64 = 1_577_836_800; // 2020-01-01
@@ -2192,6 +2200,13 @@ fn bands_of_odd_windows() {
         let lines = band_lines(&frame("b"), (at(0), at(2000)), &[band]);
         let marks = said(&tags(lines.lines[0].as_str()), 160.0);
         (marks, table(&tags(lines.numbers.as_str())))
+    };
+    // what is seen at a place of a band of 160 px over so many days
+    let seen = |days: u64, windows: &[Window], x: f64| {
+        let band = Band::of_method(None, Method::Req, windows, 0.5);
+        let lines = band_lines(&frame("b"), (at(0), at(days)), &[band]).lines;
+        let line = tags(lines[0].as_str());
+        seen_at(&marks(&line, "", 160.0), x).class.clone()
     };
     let (marks, rows) = draw(&[]);
     assert_eq!(rows.len(), 1);
@@ -2225,6 +2240,26 @@ fn bands_of_odd_windows() {
         .fold(0.0, f64::max);
     assert!(near(widest, 12.0, 0.01), "{widest}");
     assert_eq!(seen_at(&marks, 80.0).class, "hatchbox");
+
+    // 40 days, 3.2 px, between a hole of one second and the rest of the last day; and one day between two long holes
+    let last = [
+        window(at(0), at(1960) - 1, Status::Ok),
+        window(at(1960), at(2000) - 800, Status::Refused),
+    ];
+    let one = [window(at(1000), at(1001), Status::Ok)];
+    for (windows, x, class) in [
+        (&last[..], 156.8, "hatchbox"),
+        (&last, 158.5, "cell-halffill"),
+        (&last, 159.9, "cell-halffill"),
+        (&one, 78.0, "hatchbox"),
+        (&one, 80.0, "cell-full"),
+        (&one, 82.0, "hatchbox"),
+    ] {
+        assert_eq!(seen(2000, windows, x), class, "{x}");
+    }
+    // half of a band is a hole, also where it is the rest of a day
+    let first = [window(at(0), at(1) + 1, Status::Ok)];
+    assert_eq!(seen(2, &first, 120.0), "hatchbox");
 
     for (axis, given) in [((at(0), at(9)), 0), ((at(9), at(9)), 1)] {
         let band = Band::of_method(None, Method::Req, &[], 0.0);
@@ -2262,10 +2297,10 @@ fn bands_of_many_windows() {
     let form = |m: Mark| (m.class, m.at[0].0, m.at[1].0);
     let drawn: Vec<_> = marks(&line, "", 160.0).into_iter().map(form).collect();
     let expected = [
+        ("hatchbox", 120.0, 160.0),
         ("cell-half", 40.0, 120.0),
         ("cell-halffill", 40.0, 120.0),
         ("cell-full", 0.0, 40.0),
-        ("hatchbox", 120.0, 160.0),
     ];
     let mut drawn = drawn.iter();
     for (class, from, to) in expected {

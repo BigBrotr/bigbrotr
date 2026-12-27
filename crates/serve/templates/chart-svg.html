@@ -9,7 +9,7 @@
 {%- when Mark::Vertical { x, y0, y1, class } -%}
 <line x1="{{ x }}" x2="{{ x }}" y1="{{ y0 }}" y2="{{ y1 }}" class="{{ class }}"/>
 {%- when Mark::Years { at, y0, y1 } -%}
-{%- if shared.1 -%}<g id="yr-{{ shared.0 }}" class="yr">{% for x in at %}<line x1="{{ x }}" x2="{{ x }}" y1="{{ y0 }}" y2="{{ y1 }}"/>{% endfor %}</g>{%- else -%}<use href="#yr-{{ shared.0 }}"/>{%- endif -%}
+{%- if shared.1 -%}<g id="yr-{{ shared.0 }}" class="yr">{% for x in at %}<line x1="{{ x }}" x2="{{ x }}" y1="{{ y0 }}" y2="{{ y1 }}"/>{% endfor %}</g>{%- else -%}<use href="#yr-{{ shared.0 }}" class="yr"/>{%- endif -%}
 {%- when Mark::Rect { x, y, height, class } -%}
 <rect {% call across(x) %}{% endcall %} y="{{ y }}" height="{{ height }}" class="{{ class }}"{% if class.starts_with("hatchbox") %} fill="url(#pat-{{ shared.0 }})"{% endif %}/>
 {%- when Mark::Hatches(hatches) -%}
