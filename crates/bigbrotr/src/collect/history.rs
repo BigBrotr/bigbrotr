@@ -67,12 +67,14 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{Class, EventId, Kind, Method, RelayId, SessionId, Window, refusal};
+use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_net::actor::status::{Outcome, Socket};
 use bigbrotr_net::actor::{Ids, LocalSet, Report, SessionEnd, Stop, Stored};
 use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_net::walk::PAGE_START;
 use bigbrotr_store::Store;
+use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::coverage::{Closed, Coverage, HistoryEnd, Revisited};
 use bigbrotr_store::dedupe::{self, NewestIds};
 use bigbrotr_store::pg;
@@ -164,6 +166,10 @@ pub(super) struct Setup {
     pub(super) sockets: Sockets,
     /// `since` as a `created_at`; `None`: `"none"`, history asks nothing.
     pub(super) since: Option<u64>,
+    /// History asks nothing below the bottom that it sets (docs/spec/collect.md#history-asks).
+    pub(super) keep: Keep,
+    /// The `config_log` row of the file, but its time and its bottom (`Setup::log`).
+    pub(super) logged: ConfigStart,
     pub(super) provenance: bool,
     /// The kinds of the history sessions when they are listed (`core::policy::Kinds::history`), `None` for every kind: a
     /// NIP-77 session asks only them (docs/spec/config.md#filters), so its local set holds only them, else each local
@@ -175,6 +181,33 @@ pub(super) struct Setup {
 }
 
 impl Setup {
+    /// The first second that history asks at `now`; `None`: it asks nothing.
+    pub(super) async fn bottom(
+        &self,
+        store: &Store,
+        now: SystemTime,
+    ) -> Result<Option<u64>, bigbrotr_store::Error> {
+        let Some(since) = self.since else {
+            return Ok(None);
+        };
+        keep::bottom(store, since, &self.keep, now).await.map(Some)
+    }
+
+    /// Writes the `config_log` row of a time from which history asks down to `bottom` (docs/spec/data.md#small-record).
+    pub(super) async fn log(
+        &self,
+        store: &Store,
+        at_ms: i64,
+        bottom: Option<u64>,
+    ) -> Result<(), bigbrotr_store::Error> {
+        let row = ConfigStart {
+            at_ms,
+            since: bottom.unwrap_or(u64::MAX),
+            ..self.logged.clone()
+        };
+        store.log_config(&row).await
+    }
+
     /// The URL of the registry row `url` when collect reads its relay: in the list, or any with `"discovered"`, and in
     /// the networks of the file.
     pub(super) fn reads(&self, url: &str) -> Option<RelayUrl> {
@@ -188,6 +221,8 @@ impl Setup {
 /// The parts of the role that the runner drives.
 pub(super) struct Parts {
     pub(super) store: Arc<Store>,
+    /// The first second that history asks, as the start wrote it; `None`: not read, or it asks nothing.
+    pub(super) bottom: Option<u64>,
     pub(super) hub: Hub,
     pub(super) toward: mpsc::UnboundedReceiver<Toward>,
     /// The report channel of the stage: the final rows of the runner's sessions go there.
@@ -363,6 +398,9 @@ pub(super) struct Runner {
     /// The last revisit of each relay that had one in the last 48 h: of the record at the first step, then as each ends;
     /// `None` before that step.
     revisited: Option<BTreeMap<RelayId, Revisited>>,
+    /// Of each relay, the top of its last revisit of all of the recent window (`revisit::whole`) in this run: live had a
+    /// break before the first one.
+    wholes: HashMap<RelayId, u64>,
     walks: revisit::Walks,
     /// The relays of the last line about cut daily walks.
     cut_walks: usize,
@@ -370,6 +408,8 @@ pub(super) struct Runner {
     stated_at: Option<SystemTime>,
     /// The events of the last closed day by relay, and the time of their last read; `None` before the first.
     gave: (Option<SystemTime>, HashMap<RelayId, u64>),
+    /// When this run read the first second that history asks, and that second (`bottom`).
+    bottom: (Option<SystemTime>, Option<u64>),
     /// The clock at the last step.
     now: SystemTime,
     spread: RandomState,
@@ -382,6 +422,7 @@ impl Runner {
         let (ended_tx, ended_rx) = mpsc::unbounded_channel();
         let (looked_tx, looked_rx) = mpsc::unbounded_channel();
         let (ready_tx, ready_rx) = mpsc::unbounded_channel();
+        let bottom = parts.bottom;
         Runner {
             parts,
             setup,
@@ -420,10 +461,12 @@ impl Runner {
             ready_tx,
             ready_rx,
             revisited: None,
+            wholes: HashMap::new(),
             walks: revisit::Walks::default(),
             cut_walks: 0,
             stated_at: None,
             gave: (None, HashMap::new()),
+            bottom: (None, bottom),
             now: UNIX_EPOCH,
             spread: RandomState::new(),
         }
@@ -518,7 +561,7 @@ impl Runner {
         };
         self.judge(&mut probes).await;
         self.expire(&probes);
-        if let Some(since) = self.setup.since
+        if let Some(since) = self.bottom().await
             && let Err(e) = self.plan(now, since, &probes).await
         {
             tracing::warn!(error = %e, "the plan did not run in this step");
@@ -871,6 +914,32 @@ impl Runner {
                 HashMap::new()
             }
         }
+    }
+
+    /// The first second that history asks, read again each `STATED_EVERY`: a round announces and removes months while
+    /// collect runs, and a duration moves with the calendar. While it cannot be read the last one stays; `None` before
+    /// the first read, and when history asks nothing.
+    async fn bottom(&mut self) -> Option<u64> {
+        let (read, was) = self.bottom;
+        if read.is_none_or(|at| self.now >= at + STATED_EVERY) {
+            match self.read_bottom(was).await {
+                Ok(bottom) => self.bottom = (Some(self.now), bottom),
+                Err(e) => {
+                    tracing::warn!(error = %e, "the first month of history is not read; read again at the next step");
+                }
+            }
+        }
+        self.bottom.1
+    }
+
+    /// The bottom now. One that differs from the last, `was`, goes into `config_log`, where each coverage reads it.
+    async fn read_bottom(&self, was: Option<u64>) -> Result<Option<u64>, bigbrotr_store::Error> {
+        let store = &self.parts.store;
+        let bottom = self.setup.bottom(store, self.now).await?;
+        if was.is_some() && was != bottom {
+            self.setup.log(store, unix_ms(self.now), bottom).await?;
+        }
+        Ok(bottom)
     }
 
     /// Tells every actor what its relay states now, each `STATED_EVERY`.
@@ -1247,6 +1316,7 @@ impl Runner {
         if let Some(revisited) = &mut self.revisited {
             revisited.retain(|_, r| r.started >= recent);
         }
+        self.wholes.retain(|_, top| *top >= recent);
         if self.setup.provenance {
             let plan = self.audits.take();
             self.audits = Some(self.audit_plan(plan, clock).await?);
@@ -1363,9 +1433,9 @@ impl Runner {
         Ok(())
     }
 
-    /// The first second of `month` that history asks.
-    fn bottom(&self, month: Partition) -> u64 {
-        month.start().max(self.setup.since.unwrap_or(0))
+    /// The first second of `month` that history asks, after the first read of the bottom.
+    fn asks_from(&self, month: Partition) -> u64 {
+        month.start().max(self.bottom.1.unwrap_or(0))
     }
 
     /// `plan` at `clock`: read from the record when there is none, its partitions again after `PRUNES_READ_S`.
@@ -1389,7 +1459,7 @@ impl Runner {
             Some(of_relay) => of_relay,
             None => {
                 let from = UNIX_EPOCH + Duration::from_secs(clock.saturating_sub(audit::ROUND_S));
-                let bottoms: Vec<u64> = months.iter().map(|m| self.bottom(*m)).collect();
+                let bottoms: Vec<u64> = months.iter().map(|m| self.asks_from(*m)).collect();
                 let mut of_relay: HashMap<RelayId, audit::Audits> = HashMap::new();
                 for (relay, bottom, started) in store.compared_since(from, &bottoms).await? {
                     let audits = of_relay.entry(relay).or_default();
@@ -1596,6 +1666,11 @@ impl Runner {
                 let revisited = self.revisited.as_ref().and_then(|all| all.get(&r.id));
                 let of_history = left.contains_key(&r.id);
                 let last = revisit::Last::of(r, revisited, of_history);
+                let whole = self.wholes.get(&r.id).copied();
+                let last = revisit::Last {
+                    whole: whole.filter(|top| self.live_reads(r.id, *top, last.top)),
+                    ..last
+                };
                 let recent = revisit::due(r.class, self.live_brings(r.id, r.class), last, clock);
                 if let Some(window) = recent {
                     return Some((r, window, false));
@@ -1674,8 +1749,24 @@ impl Runner {
         coming.chain(of_runs).filter(|r| r.audit).count()
     }
 
-    /// Whether live brings the recent events of `relay`: it has a live place, and as a `paged` relay it does not ignore
-    /// `limit:0` (docs/spec/collect.md#live).
+    /// Whether live has read `relay` with no break since `second`, so each event that came to it since then came to
+    /// collect too, also with an older date (docs/spec/collect.md#hourly-window). A relay that gave no event since `top`,
+    /// the top of its last revisit, is not known to send any: it can answer each ping and be mute.
+    fn live_reads(&self, relay: RelayId, second: u64, top: Option<u64>) -> bool {
+        let ms = |s: u64| i64::try_from(s.saturating_mul(1000)).unwrap_or(i64::MAX);
+        let (since, top) = (ms(second), ms(top.map_or(second, |t| t.max(second))));
+        let status = read_actors(&self.parts.actors)
+            .get(&relay)
+            .map(|a| a.status());
+        status.is_some_and(|s| {
+            !s.limit_zero_ignored
+                && s.live_since_ms.is_some_and(|began| began <= since)
+                && s.live_event_at_ms.is_some_and(|at| at >= top)
+        })
+    }
+
+    /// Whether a relay that is not of class `nip77` needs no daily walk: it has a live place, and as a `paged` relay it
+    /// does not ignore `limit:0` (docs/spec/collect.md#live).
     fn live_brings(&self, relay: RelayId, class: Class) -> bool {
         self.placed.live.contains(&relay)
             && !(class == Class::Paged
@@ -1823,6 +1914,9 @@ impl Runner {
             started: revisit.at,
             ended: unix_s(self.now),
         };
+        if let Some(top) = revisit::whole(&last) {
+            self.wholes.insert(relay, top);
+        }
         self.revisited.get_or_insert_default().insert(relay, last);
     }
 
@@ -1845,7 +1939,7 @@ impl Runner {
     fn compared(&mut self, relay: RelayId, window: Window, started: u64) {
         let now = unix_s(self.now);
         let mut months: Vec<Partition> = window.months().collect();
-        months.retain(|m| window.contains(self.bottom(*m)));
+        months.retain(|m| window.contains(self.asks_from(*m)));
         if let Some(plan) = &mut self.audits {
             let audits = plan.of_relay.entry(relay).or_default();
             (months.into_iter()).for_each(|m| audits.passed(m, started, now));

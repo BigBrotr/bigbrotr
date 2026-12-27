@@ -79,6 +79,18 @@ const CREDIT: u64 = 64 << 20;
 /// a test has many.
 const OWN_ADDRESS: &str = ".own.test";
 
+/// The `config_log` row of no file: this harness reads none.
+pub(super) fn no_file() -> ConfigStart {
+    ConfigStart {
+        at_ms: 0,
+        config_hash: [0; 32],
+        provenance: bigbrotr_core::doc::Provenance::All,
+        levels: serde_json::json!({ "default": "full" }),
+        since: 0,
+        networks: vec![Network::Clearnet],
+    }
+}
+
 /// The port of a tap before `relay`: each text frame of the role goes through `up`.
 async fn front(
     relay: std::net::SocketAddr,
@@ -204,6 +216,8 @@ struct Wiring {
     fail_first: Vec<(RelayId, Status)>,
     /// `Tapped::fail_walk` from before the runner starts.
     fail_walk: Vec<(RelayId, Status)>,
+    /// The key `keep` of the file.
+    keep: Keep,
     /// The history credit from before the runner starts, in bytes (`Role::credit` changes it later).
     credit: u64,
     /// The history credit of each step of the plan, set at its read of the clock: a step reads the credit after that.
@@ -289,6 +303,7 @@ impl Default for Wiring {
             first_step: 0,
             fail_first: Vec::new(),
             fail_walk: Vec::new(),
+            keep: Keep::default(),
             credit: CREDIT,
             credit_at: None,
             policy: KindPolicy::all(Level::Full),
@@ -875,6 +890,7 @@ impl Role {
         let runner = Runner::new(
             Parts {
                 store: Arc::clone(&store),
+                bottom: None,
                 hub,
                 toward,
                 stage: finals,
@@ -908,6 +924,8 @@ impl Role {
                 ),
                 sockets: wiring.sockets,
                 since: Some(since),
+                keep: wiring.keep,
+                logged: no_file(),
                 provenance: wiring.provenance,
                 kinds: bigbrotr_core::policy::Kinds::history(&wiring.policy).asked(),
                 every: wiring.every,
@@ -2164,6 +2182,7 @@ mod counts;
 mod credit;
 mod endpoints;
 mod failed;
+mod keep;
 mod neg;
 mod own;
 mod page;
