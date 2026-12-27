@@ -47,6 +47,10 @@ def docker(*args, text=None):
     return r.stdout.strip()
 
 
+def tags_of(image):
+    return set(docker("image", "inspect", image, "--format", "{{range .RepoTags}}{{println .}}{{end}}").split())
+
+
 @contextlib.contextmanager
 def release_image(image, root, work):
     """The image that init of a session runs, and how each image name of this build begins: IMAGE in the form of a
@@ -152,6 +156,11 @@ def guarded(line, own):
 def swapped(command, values):
     """The command with the values of this run in the place of those that stand on a page for the reader's own."""
     command = guide.IMAGE.sub(values["image"], command)
+    # The build of the image from the source: the tree of this run in the place of a download, and in the place of the
+    # compilation the image of the run, which the same `docker build` made.
+    command = command.replace("https://github.com/BigBrotr/bigbrotr", values["tree"])
+    if command.endswith("/deploy/build-image"):
+        command += " %s %s" % (values["runtime"], values["image"])
     return command.replace("/mnt/big", values["big"]).replace("/mnt/usb", values["usb"]).replace("/mnt/stick", values["usb"])
 
 
@@ -225,9 +234,11 @@ def run(commands, image, root):
         work = Path(work)
         with release_image(image, root, work) as (own, repository), \
                 engine_images(repository, work / "release/compose.yaml", work) as (files, tag):
-            values = {"image": own, "big": str(work / "big"), "usb": usb}
+            values = {"image": own, "big": str(work / "big"), "usb": usb, "tree": str(root), "runtime": image}
             (work / "big").mkdir()  # else `sudo install -d` of a page makes it for root, and no cleanup can remove it
             for name in dict.fromkeys(name for name, _, _ in commands):
+                # The session that builds the image runs its own one.
+                values["image"] = "guide-%d/bigbrotr:built" % os.getpid() if name == "run:source" else own
                 blocks = {}
                 for of, where, command in commands:
                     if of == name:
@@ -239,6 +250,7 @@ def run(commands, image, root):
                 env.update(LANG="C.UTF-8", TERM="xterm", NO_COLOR="1", COMPOSE_PROGRESS="plain",
                            COMPOSE_PROJECT_NAME=project, **files)
                 tag()  # the session before took the names away
+                before = tags_of(image)
                 try:
                     error = play(list(blocks.items()), folder, env, receiver, repository)
                 finally:
@@ -249,6 +261,8 @@ def run(commands, image, root):
                         subprocess.run(["docker", "rm", "--force", *cut.split()], capture_output=True)
                     subprocess.run(["docker", "compose", "-p", project, "down", "--volumes", "--remove-orphans"],
                                    capture_output=True, cwd=work)
+                    if name == "run:source":  # the names that deploy/build-image gave
+                        subprocess.run(["docker", "rmi", values["image"], *(tags_of(image) - before)], capture_output=True)
                 if error:
                     errors.append(error)
         if not errors and any("notify test" in command for _, _, command in commands):
