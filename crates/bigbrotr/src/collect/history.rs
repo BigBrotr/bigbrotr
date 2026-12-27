@@ -258,7 +258,7 @@ struct Run {
     range: Window,
     /// What it takes at its start: `memory::WALK`, or `memory::FIRST` with its local set.
     _charge: Charge,
-    /// A request of its own relay did not go out, or its actor reported its end `interrupted`.
+    /// Its actor reported its end `interrupted`, and nothing of this installation caused it.
     own_close: bool,
     /// The registry or the stop of collect ended it.
     stopped: bool,

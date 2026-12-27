@@ -973,6 +973,7 @@ async fn calls_in_flight_share_one_new_connection() {
                         probed_at: Some(t(DAY_START + u64::from(round * 32 + i))),
                         auth_required: Some(false),
                         broad_filters_refused: None,
+                        history_filter: None,
                     };
                     store.write_probe(a, t(DAY_START), &probe).await.map(|()| 1)
                 }

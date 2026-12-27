@@ -1348,7 +1348,7 @@ impl Stage {
                     let hub = self.hub.as_ref();
                     let left = hub.filter(|_| !is_audit);
                     open.claims = match left.and_then(|h| h.unpark(of, o.session, o.resumes)) {
-                        Some((mut claims, charge, started_ms)) => {
+                        Some((claims, charge, started_ms)) => {
                             open.charge = charge;
                             open.started_ms = open.started_ms.min(started_ms);
                             Some(claims)

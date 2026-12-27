@@ -16,10 +16,10 @@ mod sync {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::Duration;
 
-    use bigbrotr_core::policy::{Level, LiveLists};
+    use bigbrotr_core::policy::LiveLists;
     use bigbrotr_core::session::Status;
     use bigbrotr_core::{
-        Class, Event, EventId, Kind, KindPolicy, Method, PubKey, SessionId, Window,
+        Class, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, SessionId, Window,
     };
     use bigbrotr_net::actor::status::ReqFilter;
     use bigbrotr_net::actor::{
