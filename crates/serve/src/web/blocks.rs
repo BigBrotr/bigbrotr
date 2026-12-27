@@ -56,6 +56,25 @@ pub struct Choices {
     pub groups: Vec<(&'static str, Vec<Choice>)>,
 }
 
+/// One field of a form whose fields are the parameters of a document.
+#[derive(Clone, Debug, Template)]
+#[template(
+    source = r#"<div class="f{% if is_wide %} wide{% endif %}"><label for="{{ id }}">{{ label }}</label><input class="field" id="{{ id }}" name="{{ name }}" type="text" value="{{ fmt::field(value) }}" placeholder="{{ hint }}" spellcheck="false" autocomplete="off"{% if note.is_some() %} aria-describedby="n-{{ id }}"{% endif %}>{% if let Some(note) = note %}<span class="cap" id="n-{{ id }}">{{ note }}</span>{% endif %}</div>"#,
+    ext = "html"
+)]
+pub struct Field {
+    /// Its own in the page.
+    pub id: String,
+    pub name: String,
+    pub label: &'static str,
+    pub value: String,
+    /// An example.
+    pub hint: &'static str,
+    pub is_wide: bool,
+    /// What the reader has to know before he fills it.
+    pub note: Option<Html>,
+}
+
 /// The title line of a page: the kind of thing in words, then its id, and short facts under it.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
@@ -162,4 +181,4 @@ macro_rules! as_html {
         }
     )+};
 }
-as_html!(Title, Notice, Source, Info, Answer, Choices);
+as_html!(Title, Notice, Source, Info, Answer, Choices, Field);

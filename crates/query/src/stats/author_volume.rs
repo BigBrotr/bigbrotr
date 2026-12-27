@@ -33,7 +33,7 @@ pub(super) const TABLES: Tables = Tables {
 #[derive(Clone, Debug, Default)]
 pub struct AuthorVolumeAsk {
     pub range: Range,
-    /// With `kinds` only `by=kind`: the table has no count of the authors of a chosen set of kinds.
+    /// With `kinds` or `family` only `by=kind`: the table has no count of the authors of a chosen set of kinds.
     pub groups: GroupsAsk,
     pub sort: Sort,
     pub compare: Option<Compare>,
@@ -82,9 +82,13 @@ pub async fn author_volume(
     costed(q, budget, async {
         ask.range.check()?;
         let groups = Groups::read(&ask.groups)?;
-        if groups.by != By::Kind && !groups.kinds.is_empty() {
+        let some = [
+            ("kinds", !groups.kinds.is_empty()),
+            ("family", !groups.families.is_empty()),
+        ];
+        if let Some((field, _)) = some.iter().find(|(_, some)| *some && groups.by != By::Kind) {
             let reason = "needs by=kind: the authors of a set of kinds are not counted together";
-            return Err(bad("kinds", reason));
+            return Err(bad(field, reason));
         }
         if ask.sort == Sort::Events {
             one_period(&ask.range, Period::Month)?;

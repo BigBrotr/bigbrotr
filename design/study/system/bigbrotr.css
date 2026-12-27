@@ -1114,7 +1114,6 @@ main.wrap { padding-top: var(--s-6); padding-bottom: var(--s-8); }
 
 /* ---------- the end of a page: what is asked for, and never needed to read it ---------- */
 .folds { margin-top: var(--s-7); border-bottom: var(--hair) solid var(--line); }
-.folds:empty { display: none; }
 .folds > details { border-top: var(--hair) solid var(--line); padding: var(--s-3) 0; }
 .folds > details > summary { cursor: pointer; width: max-content; }
 .folds > details > summary:hover { color: var(--accent); }
@@ -1487,6 +1486,14 @@ dl.facts .d.long { white-space: normal; }
 /* the way back from a list to the thing it lists */
 .back { margin-top: var(--s-5); font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--muted); }
 .back + .title { margin-top: var(--s-2); }
+/* the pages that a reader of a question goes on to: one line each */
+.related > a { display: block; padding: var(--s-2) 0; text-decoration: none; }
+.related > a:hover { text-decoration: underline; }
+.related > a + a { border-top: var(--hair) solid var(--line); }
+.related > a .sign { margin-left: var(--s-1); }
+/* a chart that stands under its choices alone */
+.over > .choices { margin-top: 0; }
+.over > details.filters { margin: 0 0 var(--s-4); }
 /* the signed event: one click selects all of it, so it copies with no script */
 pre.code.signed { user-select: all; -webkit-user-select: all; }
 /* a block whose data was not recorded: the hatch is its ground, the words sit on a plate */

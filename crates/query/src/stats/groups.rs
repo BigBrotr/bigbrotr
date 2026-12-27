@@ -40,7 +40,7 @@ pub struct GroupsAsk {
 pub(super) struct Groups {
     pub(super) by: By,
     pub(super) kinds: Vec<u16>,
-    families: Vec<Family>,
+    pub(super) families: Vec<Family>,
 }
 
 impl Groups {
@@ -49,10 +49,10 @@ impl Groups {
         let mut families = ask.families.clone();
         families.sort_unstable_by_key(|f| f.as_str());
         families.dedup();
-        if !families.is_empty() && ask.by != By::Kind {
+        if !families.is_empty() && !matches!(ask.by, By::Kind | By::All) {
             return Err(bad(
                 "family",
-                "keeps the kinds of a family, so it needs by=kind",
+                "keeps the kinds of a family, so it needs by=kind or by=all",
             ));
         }
         if !families.is_empty() && !kinds.is_empty() {

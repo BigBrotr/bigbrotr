@@ -8,7 +8,7 @@ use std::cmp::Ordering;
 use std::fmt::Write;
 
 use askama::Template;
-use bigbrotr_core::time;
+use bigbrotr_core::time::{self, DayOrMonth};
 
 use super::html::Html;
 
@@ -239,6 +239,43 @@ pub fn change(now: u64, before: u64, period: &str) -> Html {
     })
 }
 
+/// How two months that stand side by side were read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Reading {
+    /// The change is that of what was counted.
+    Alike,
+    /// The month before has low coverage.
+    LowBefore,
+    /// The later one has it, and its own label says so.
+    LowNow,
+    /// Other parts of the relays gave the two.
+    Apart,
+}
+
+impl Reading {
+    /// `low`: the month before, and the later one. `has_changed`: the flag of the document, which also marks two shares of
+    /// the relays that are far from each other.
+    pub(super) fn of(low: (bool, bool), has_changed: bool) -> Reading {
+        match low {
+            (true, _) => Reading::LowBefore,
+            (false, true) => Reading::LowNow,
+            (false, false) if has_changed => Reading::Apart,
+            (false, false) => Reading::Alike,
+        }
+    }
+}
+
+/// `change`, or the value before alone, with the reason, where a percent would be that of the relays that were read.
+pub(super) fn against(now: u64, before: u64, period: &str, reading: Reading) -> Html {
+    let why = match reading {
+        Reading::Alike => return change(now, before, period),
+        Reading::LowBefore => ", low coverage",
+        Reading::LowNow => "",
+        Reading::Apart => ", read from other relays",
+    };
+    said(&format!("{period}: {}{why}", count(before)))
+}
+
 /// `part` of `whole`; 0 of nothing.
 pub(super) fn ratio(part: u64, whole: u64) -> f64 {
     float(part) / float(whole.max(1))
@@ -413,6 +450,29 @@ pub(super) fn first_day(year: i64, month: i64) -> i64 {
     let (era, yoe) = (year.div_euclid(400), year.rem_euclid(400));
     let doy = (153 * ((month + 9) % 12) + 2) / 5;
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468
+}
+
+/// The first day of a day or a month, `2026-11-28` or `2026-11`, in days since 1970-01-01.
+pub(super) fn first_of(text: &str) -> Option<i64> {
+    match DayOrMonth::parse(text).ok()? {
+        DayOrMonth::Day(day) | DayOrMonth::Month(day) => Some(day.days()),
+    }
+}
+
+/// The last day of the same.
+pub(super) fn last_day(text: &str) -> Option<i64> {
+    match DayOrMonth::parse(text).ok()? {
+        DayOrMonth::Day(day) => Some(day.days()),
+        DayOrMonth::Month(first) => {
+            let (year, month, _) = civil(first.days());
+            Some(month_after(year, month) - 1)
+        }
+    }
+}
+
+/// The first day of the month after a month.
+fn month_after(year: i64, month: i64) -> i64 {
+    first_day(year + month / 12, month % 12 + 1)
 }
 
 /// A delay after `created_at` as numbers and their units: `< 2 s` under 2 s, because `created_at` has whole seconds and
@@ -608,6 +668,24 @@ mod tests {
             }
         }
         out.replace("&nbsp;", " ").replace("&#60;", "<")
+    }
+
+    // Property: a percent stands beside a number only where the relays of the two months are the same ones; else the number
+    // before is there alone, with the reason unless the later month has it already. Source of truth:
+    // docs/spec/web.md#home, the rule of the change.
+    #[test]
+    fn a_change_of_the_relays_has_no_percent() {
+        let of =
+            |low, has_changed| text(&against(110, 100, "October", Reading::of(low, has_changed)));
+        assert!(of((false, false), false).contains("10 %"));
+        assert_eq!(
+            of((false, false), true),
+            "October: 100, read from other relays"
+        );
+        assert_eq!(of((false, true), true), "October: 100");
+        for now in [false, true] {
+            assert_eq!(of((true, now), true), "October: 100, low coverage");
+        }
     }
 
     // Property: a size has the largest unit that keeps a number above 1, and each rounding goes to the unit above at its

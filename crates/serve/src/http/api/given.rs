@@ -4,9 +4,9 @@
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    AUTHOR_SHARE, By, CheckType, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy, Headline,
-    Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Period, PresenceWord, REACH_DAYS, RELAY_SHARE,
-    Reference, RelayScope, RelayState, RelaysBy, words,
+    AUTHOR_SHARE, By, CheckType, Compare, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy,
+    Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Period, PresenceWord, REACH_DAYS,
+    RELAY_SHARE, Reference, RelayScope, RelayState, RelaysBy, words,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
@@ -86,7 +86,8 @@ sets! {
     OfKinds = [
         query("by", "Per", "What one item counts together. Without it: `kind`.", one_of(words::<By>())),
         kinds(),
-        families("The families of kinds of the registry; only with `by=kind`, and not beside `kinds`."),
+        families("The families of kinds of the registry; only with `by=kind` or `by=all`, and not beside \
+            `kinds`."),
         query("sort", "Sort", "The order: `start`, the oldest period first, or `events`, the most events first, for one \
             period alone. Without it: `start`.", one_of(words::<StatsSort>())),
     ];
@@ -96,6 +97,8 @@ sets! {
     HowFar = [query("last", "How far back", "The last 24 hours by hour, the last 30 days by day, or the last 392 \
         days by two weeks. Without it: `day`.", one_of(words::<Last>()))];
     Grouped = [query("period", "Period", "The length of the period of one item.", one_of(words::<Period>()))];
+    Against = [query("compare", "Compare", "The period that each item stands against: the one before, or the same one a year \
+        before. Without it: none.", one_of(words::<Compare>()))];
     CountedBy = [query("count_by", "Counted by", "How a relay counts as one that has the event.",
         one_of(words::<CountBy>()))];
     CitedBy = [query("reference", "Reference", "How an event refers to another one. Without it: in any of the ways, \

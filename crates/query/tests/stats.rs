@@ -658,6 +658,7 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
                 period,
                 compare,
                 as_of,
+                without_disk: false,
             };
             serde_json::to_value(stats::events(q, &ask, page, ANSWER).await?)
         }
@@ -1811,6 +1812,9 @@ mod stats_by {
                 .unwrap()
                 .contains("family machine, other")
         );
+
+        let together = whole(&db, &q, &of("--by all --family machine,other")).await;
+        assert_eq!(together["items"], json!([item(json!({}), 13, 15)]));
 
         // every period and group of the world, against the view
         for (by, key) in [

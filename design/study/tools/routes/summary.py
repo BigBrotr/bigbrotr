@@ -100,11 +100,7 @@ def page():
     cut = S.CITE_CUT
     use = W.use_numbers(f"bigbrotr {W.VERSION_MARK} · summary 2026-06..2026-11 · {cut} · denominator none · bigbrotr stats {CLI}",
                         link="/stats/summary?since=2026-06&until=2026-11",
-                        link_note="the first values never change; the values now are those of the day the link is opened",
-                        json=JSON, csv=JSON + "&format=csv",
-                        sql="SELECT name, start, insert_day, value\nFROM bb.headline_log\n"
-                            "WHERE start >= '2026-06-01' AND start < '2026-12-01'\nORDER BY name, start, insert_day;",
-                        cli=f"bigbrotr stats {CLI}")
+                        csv=JSON + "&format=csv")
     return ST.qpage("stats-summary.html", "/stats/summary", "The headline numbers over time", "size", json=JSON,
                     cli=f"bigbrotr stats {CLI}", facts=["the six numbers of the home", f"{d(MONTHS[0])} to {d(MONTHS[-1])}"],
                     answer_=W.provisional("q-108"), meaning_=MEANING, main=[table_block(), form], how=HOW, use_=use,
