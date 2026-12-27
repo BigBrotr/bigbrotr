@@ -20,7 +20,7 @@ use crate::rig::{A, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 use crate::run::killed;
 
 /// The monthly tables that count relays, whose rows of one key from two slices stay apart.
-const MONTHLY: [&str; 8] = [
+pub(crate) const MONTHLY: [&str; 8] = [
     "overlap",
     "seen_only_here",
     "replication_month",
@@ -31,7 +31,7 @@ const MONTHLY: [&str; 8] = [
     "selective_absence_author",
 ];
 /// The tables of the month end that count authors.
-const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
+pub(crate) const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
 
 /// The tables whose rows count canonical relays (docs/spec/statistics.md#rebuild, "a relay map reload").
 const OF_RELAYS: [&str; 25] = [
