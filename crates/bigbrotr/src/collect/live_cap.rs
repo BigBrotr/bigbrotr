@@ -170,12 +170,15 @@ mod tests {
     const NOVEMBER: u64 = 20_758;
     const STEP_S: u64 = 30;
 
+    /// The bytes that a relay sends live on a day of the run.
+    type TrueDay = fn(u32, u64) -> u64;
+
     /// A network whose relays send `true_day` bytes a day each, though the seed list says `said_day`, for `days` days
     /// under `cap`; collect starts again at the seconds of `restarts`. History takes what the quota of each day leaves.
     struct Net {
         relays: u32,
         said_day: u64,
-        true_day: fn(u32, u64) -> u64,
+        true_day: TrueDay,
         cap: u64,
         days: u64,
         restarts: Vec<u64>,
@@ -267,7 +270,7 @@ mod tests {
     #[test]
     fn the_cap_holds_for_a_month() {
         const GB: u64 = 1_000_000_000;
-        let nets: [(&str, u64, fn(u32, u64) -> u64); 4] = [
+        let nets: [(&str, u64, TrueDay); 4] = [
             ("as said", GB, |_, _| GB),
             ("ten times less", 10 * GB, |_, _| GB),
             ("ten times more", GB / 10, |_, _| GB),
