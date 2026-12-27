@@ -132,8 +132,15 @@ async fn a_rebuild_stays_in_the_part() {
 #[tokio::test]
 async fn a_removal_stays_in_the_part() {
     let rig = whole_rig().await;
-    for days in [220, 180, 0] {
-        crowd(&rig, 130_000, T - days * DAY).await;
+    // The 3 newest months of the record never go.
+    for (days, n) in [
+        (220, 130_000),
+        (180, 130_000),
+        (60, 1_000),
+        (30, 1_000),
+        (0, 130_000),
+    ] {
+        crowd(&rig, n, T - days * DAY).await;
     }
     rig.pg("DELETE FROM derived").await;
     let build = async || {
@@ -144,7 +151,9 @@ async fn a_removal_stays_in_the_part() {
     build().await;
     let months = "SELECT DISTINCT partition_id FROM system.parts WHERE database = currentDatabase() \
                   AND table = 'events' AND active ORDER BY partition_id";
-    assert_eq!(rig.read(months).await, ["202605", "202606", "202612"]);
+    let kept = ["202610", "202611", "202612"];
+    assert_eq!(rig.read(months).await[..2], ["202605", "202606"]);
+    assert_eq!(rig.read(months).await[2..], kept);
     let action = Action::Before {
         month: Month::parse("2026-06").unwrap(),
         since: History::LiveOnly,
@@ -157,14 +166,15 @@ async fn a_removal_stays_in_the_part() {
         written: "3 months".to_owned(),
         limit: Limit::Months(3),
     };
+    // With no collect: a removal waits until a running one has stopped its writes.
     let round = async |day| {
         let round = Box::pin(keep::round(rig.job(), &keep, after(day)));
-        rig.beside_collect(round).await.unwrap().unwrap()
+        round.await.unwrap().unwrap()
     };
     round(D).await;
     let last = round(D + 1).await;
     assert!(last.removed.is_some(), "{last:?}");
-    assert_eq!(rig.read(months).await, ["202612"]);
+    assert_eq!(rig.read(months).await, kept);
     holds_within(part());
 }
 
