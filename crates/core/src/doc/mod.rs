@@ -71,7 +71,7 @@ pub use coverage::{
 };
 pub use cut::{
     AnswerRange, Citation, Cited, Complete, CountBy, Cut, Denominator, FirstCount, KeptMonth,
-    METHODS, Question, Rebuilding, Source, thousands,
+    METHODS, Question, Rebuilding, Source, slug, thousands,
 };
 
 pub use event::{
@@ -385,7 +385,7 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
 }
 
 /// The type of a document: it knows the `format` that the document begins with.
-pub trait Named {
+pub trait Named: JsonSchema {
     /// `bigbrotr.<name>/<major>`, or an empty text for a type that is no document.
     fn format() -> String;
 }

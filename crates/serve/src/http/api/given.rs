@@ -58,6 +58,13 @@ sets! {
         it.", ObjectBuilder::new().schema_type(Type::String).pattern(Some("^[0-9a-fA-F]{64}$")).into())];
     /// `limit` and `cursor`.
     Paged = [limit(1), cursor()];
+    /// The same and `format`, of a list that is a file too.
+    PagedOrFile = [
+        limit(1),
+        cursor(),
+        query("format", "Format", "`csv`: the page as a file, one row per item. Without it: the JSON document.",
+            one_of(vec!["csv".into()])),
+    ];
     At = [query("at", "At", "The instant of the answer, on the clock of this installation. Without it: now.", time())];
     /// `since`, `until` and `month` over the clock of this installation.
     Between = [

@@ -919,6 +919,7 @@ The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz
 | `nip19` | core | no panic; decode then encode gives the input; a coordinate with any `d` value round-trips | v0.3 |
 | `time_value` | core | no panic at any request time; the first instant of a value is never after its last one; a span keeps its number and its unit, a day and a month their text | v0.3 |
 | `link_text` | core | no panic; the path of a document (`links.self`) is no longer than a request may be, has only the characters of a URL, and reads back as the names and the values that it was written with | v0.10 |
+| `slug_text` | core | no panic; a name or a filter in the name of a file has only `a-z0-9-`, never two `-` together or one at an end, and is no longer than its limit | v0.10 |
 | `folder_text` | core | no panic; the name of a level is one of the four; a signature of a manifest holds for the bytes, the key and the signature as they were made, and for none with one bit changed | v0.4 |
 | `stats_command` | core | no panic; the command that repeats or widens an answer of the statistics is its question, the arguments as they were given, then the day | v0.4 |
 | `parquet_pages` | jobs | no panic; the walk over the pages of a foreign Parquet file ends, with the same answer from a reader that gives one byte at a time | v0.4 |

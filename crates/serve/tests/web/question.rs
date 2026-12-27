@@ -70,6 +70,14 @@ async fn a_question_has_one_form() {
     let over_time = of("/v1/stats/events?by=all&period=month&since=2026-10&limit=400");
     let month = of("/v1/stats/events?by=all&period=month&month=2026-11&compare=previous");
     let families = of("/v1/stats/events?by=family&period=month&month=2026-11&sort=events");
+    // each document is a file too
+    let named = links(&page);
+    for document in [&over_time, &month, &families] {
+        let csv = format!("{document}&format=csv");
+        assert!(named.contains(&&*csv), "{csv}: {named:?}");
+        let file = asked(addr, &csv, OPS).await;
+        assert_eq!(file.header("content-type"), Some("text/csv; charset=utf-8"));
+    }
     let over_time = asked(addr, &over_time, OPS).await.ok();
     let month = asked(addr, &month, OPS).await.ok();
     let families = asked(addr, &families, OPS).await.ok();
