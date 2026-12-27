@@ -110,28 +110,36 @@ async fn role_counts_in_served_metrics() {
         net.publish(1, e.clone());
     }
     assert_eq!(net.pushed().len(), 200);
+    // Two tasks count an epoch: the writer its rows once the epoch is acknowledged, then the stage the verdicts that the
+    // acknowledgement brings. A scrape between the two has the rows and not the verdicts, so the wait is for one scrape
+    // with the counts of both.
+    let counted = [
+        (ADMITTED_NEW, 100.0),
+        (ADMITTED_KNOWN, 100.0),
+        (EVENTS_ROWS, 100.0),
+        (SIGHTINGS_ROWS, 200.0),
+    ];
     // Each scrape while the copies come in: a whole answer, no counter below the scrape before it.
     let last = std::sync::Mutex::new(first);
-    wait_until("the scrape counts 200 sightings rows", &c, || async {
-        let now = scrape(addr).await.unwrap();
-        let mut last = last.lock().unwrap();
-        assert_eq!(fallen(&last, &now), Vec::<String>::new());
-        *last = now;
-        last.get(SIGHTINGS_ROWS).copied() == Some(200.0)
-    })
+    wait_until(
+        "a scrape counts the 200 copies and their 300 rows",
+        &c,
+        || async {
+            let now = scrape(addr).await.unwrap();
+            let mut last = last.lock().unwrap();
+            assert_eq!(fallen(&last, &now), Vec::<String>::new());
+            *last = now;
+            let of = |(name, _): &(&str, f64)| last.get(*name).copied().unwrap_or(0.0);
+            counted.iter().map(of).sum::<f64>() >= 500.0
+        },
+    )
     .await;
     let samples = last.into_inner().unwrap();
     assert!(samples[CONNECTIONS] >= 2.0, "{samples:?}");
-    for name in [ADMITTED_NEW, ADMITTED_KNOWN] {
-        assert_eq!(samples.get(name).copied(), Some(100.0), "{samples:?}");
+    for (name, n) in counted {
+        assert_eq!(samples.get(name).copied(), Some(n), "{name}: {samples:?}");
     }
-    let in_events = count(&db, "SELECT count() FROM events").await;
-    assert_eq!(in_events, 100);
-    assert_eq!(
-        samples.get(EVENTS_ROWS).copied(),
-        Some(100.0),
-        "{samples:?}"
-    );
+    assert_eq!(count(&db, "SELECT count() FROM events").await, 100);
     assert_eq!(count(&db, "SELECT count() FROM sightings").await, 200);
 
     // No label value is a relay URL, an address, an event id or a key: the per-relay counts are in the session rows.
