@@ -1,5 +1,5 @@
 //! The coverage that collect's scheduler reads once from `sessions FINAL` (docs/spec/collect.md#history-asks,
-//! #recovery-windows, #sessions, #scheduler rule 3) and what history received (docs/spec/flow.md#status), as the
+//! #recovery-windows, #sessions, #scheduler rule 3) and what history received (docs/spec/flow.md#history-progress), as the
 //! ClickHouse user `collect`. The source of truth is a fold, written here from those rules and from the merge rule of
 //! the table (`ReplacingMergeTree(ended)` on the month of `started` and `(relay, method, id)`: the row with the latest
 //! `ended` stays), of the rows that the test inserts with SQL.
@@ -1803,8 +1803,8 @@ async fn history_received() {
 // live recovery; it counts in nothing that history received; what it covers is covered; it is an end of its relay with
 // its mark. The last revisit of a relay is its newest closed one by its start, with the asked window of its filter also
 // when it covered a part; an open one, one that ended before the instant and one whose filter names no window are not
-// it. A note that is no `true` marks nothing. A refused session of history that asked two months stops nothing either, and still gives the
-// top of the range. Read as the user `collect`. Source of truth: the rows below, by hand from
+// it. A note that is no `true` marks nothing. A refused session of history that asked two months stops nothing either,
+// and still gives the top of the range. Read as the user `collect`. Source of truth: the rows below, by hand from
 // docs/spec/collect.md#sessions, #recent-walk and #ranges.
 #[tokio::test]
 async fn revisits_apart() {
