@@ -17,7 +17,7 @@ The four counts add up to the relays that the installation collects.
 |---|---|
 | not asked | no read of the relay has covered the time of the event yet |
 | refused | the relay refused to answer for that time |
-| not provable | there was a read, but it cannot prove it: for example the kind is not collected, or the relay contradicts itself |
+| not provable | there was a read, but it cannot prove it: for example the kind is not collected, two answers of the relay do not agree, or the event is an old version, which a relay need not list |
 | restricted kind | relays give this kind only to its author or its receiver, after a login, and this installation is neither |
 | removed | you deleted that part of the data, or `keep` did |
 

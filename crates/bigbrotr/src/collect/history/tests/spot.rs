@@ -1895,7 +1895,7 @@ async fn deleted_target_after_request() {
     }
     role.stop().await;
     for (i, (relay, _)) in relays.iter().enumerate() {
-        let served = vec![(target.id, "served".to_owned())];
+        let served = [(target.id, "served".to_owned())];
         let due = usize::from(i < 2);
         assert_eq!(targets_of(&db, *relay).await, served[..due], "relay {i}");
         assert_eq!(times_asked(&net, i, &target.id), due, "relay {i}");

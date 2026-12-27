@@ -1070,7 +1070,8 @@ async fn replaced_version_is_unknown() {
         let said = presence_of(&db, &id, AT).await;
         let of = |relay: &str| said.iter().filter(|a| a.0 == relay).collect::<Vec<_>>();
         assert_eq!(of(url), [want], "{name}");
-        assert_eq!(presence(&db, url, &id, AT).await, [want.clone()], "{name}");
+        let one = presence(&db, url, &id, AT).await;
+        assert_eq!(one, std::slice::from_ref(want), "{name}");
         assert_eq!(
             of(holder),
             [&answer(holder, "served", "", None, &sighting("req", F1))],
