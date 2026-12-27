@@ -1,16 +1,16 @@
 //! The reads of each path (docs/spec/api.md#read-paths, #budget). A path that reads newest first walks its range of
-//! `created_at` in slices (`slice`), a batch of rows at a time, then the bodies of the batch on the key of `events`, one
-//! key range per locator row, with the whole filter as an exact condition. A batch ends at a whole (`created_at`, id
-//! prefix) group, and the bodies of a batch are only those of its groups, so the batches are disjoint and their pages
-//! follow each other in the order of the page: (`created_at` DESC, `id` ASC).
+//! `created_at` in slices (`slice`), a batch of rows at a time, then the bodies of the rows that the page lacks on the key
+//! of `events`, one key range per locator row, with the whole filter as an exact condition. Such a part of a batch ends at
+//! a whole (`created_at`, id prefix) group, and its bodies are only those of its groups, so the parts are disjoint and
+//! their pages follow each other in the order of the page: (`created_at` DESC, `id` ASC).
 //!
-//! Every statement on the record or a locator is estimated with `EXPLAIN ESTIMATE` before it runs: a slice before it is
-//! read, and every read that follows a batch before one of them is made. The estimates that are counted, one for each
-//! slice and one for each read that follows a batch, add up to at most the budget; a request that needs more is refused
-//! with `422 query-too-broad`, but for a walk by arrival, which ends there and keeps its rows (`arrival`). A page leaves
-//! a part of its budget for the marks of its items, read last (`marks`). ClickHouse holds the same limits on each
-//! statement (`max_rows_to_read`, `max_execution_time`, each with the overflow mode `throw`), and the memory of one query
-//! of its user.
+//! A read of a range is estimated with `EXPLAIN ESTIMATE` before it runs. A read by keys follows a part of a batch: a few
+//! keys are bounded by their number (`is_small`), more of them are estimated, before one of those reads is made. The
+//! estimates of the ranges and the rows that the engine read by keys count together, and what does not fit what is left of
+//! the budget is refused with `422 query-too-broad`, but for a walk by arrival, which ends there and keeps its rows
+//! (`arrival`). A page leaves a part of its budget for the marks of its items, read last (`marks`). ClickHouse holds the
+//! same limits on each statement (`max_rows_to_read`, `max_execution_time`, each with the overflow mode `throw`), and the
+//! memory of one query of its user.
 
 mod arrival;
 mod count;
@@ -38,14 +38,14 @@ use bigbrotr_store::lookup::Limit;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
-use self::estimate::Cost;
+use self::estimate::{Cost, of_keys};
 pub(crate) use self::marks::Asked;
 use self::marks::Versioned;
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
 use crate::filter::{Filter, coordinate_text, invalid};
 use crate::party::Share;
-use crate::plan::{self, Path, Table};
+use crate::plan::{self, BODY as OF_BODY, Path, SEEN as OF_SEEN, Table};
 use crate::search::Question;
 use crate::slice::{Slice, Slicer};
 use crate::{Budget, Estimate, Plan, Query, ReadError, TooBroad};
@@ -797,6 +797,16 @@ impl Batch {
     }
 }
 
+/// How many of `rows`, about `n`, end at a whole group: a page goes on after one.
+fn whole_groups<T>(rows: &[T], n: usize, is_one: impl Fn(&T, &T) -> bool) -> usize {
+    let n = n.min(rows.len());
+    let last = rows[..n].last();
+    let more = rows[n..].iter();
+    n + more
+        .take_while(|row| last.is_some_and(|last| is_one(last, row)))
+        .count()
+}
+
 /// The position after every id of a group.
 fn end_of((at, id): &Group) -> Key {
     let mut end = [0xff; 32];
@@ -809,7 +819,7 @@ fn end_of((at, id): &Group) -> Key {
     }
 }
 
-/// The reads of one request on one path, with the rows its estimates have taken from the budget.
+/// The reads of one request on one path, with the rows that they have taken from the budget.
 pub(crate) struct Reads<'q> {
     q: &'q Query,
     /// The core that was asked: `q` is its core of `reader` while a part is read that only a party gets.
@@ -819,8 +829,10 @@ pub(crate) struct Reads<'q> {
     /// The path of the first slice.
     first: Option<Plan>,
     budget: Budget,
-    /// The sum of the estimates of the reads so far.
+    /// The rows of the reads so far: the estimates of the ranges, and what the engine read by keys.
     spent: u64,
+    /// Whether each read by keys has its estimate, since the engine refused one of a few keys (`makes_again`).
+    estimates_all: bool,
     /// The rows and the time of the budget that the other reads of a page leave for the marks of its items.
     kept: (u64, Duration),
     /// The position that a walk by `created_at` has reached: each event of the filter up to it was given or is none.
@@ -941,6 +953,7 @@ impl<'q> Reads<'q> {
             first: None,
             budget,
             spent: 0,
+            estimates_all: false,
             kept: (0, Duration::ZERO),
             at: None,
             held: 0,
@@ -1240,8 +1253,10 @@ impl<'q> Reads<'q> {
         };
         let mut slicer = slicer(f.since, now(), self.budget.max_rows_to_read);
         let mut start = Start::first(page, f.until);
-        // The rows of the next statement that none before it gave.
+        // The rows of the next statement that none before it gave, and those of them that are decided together.
         let mut n = want.unwrap_or(BATCH).min(LISTED);
+        // and the row of the cursor again
+        let mut part = n + 1;
         let mut have = 0;
         let mut index = None;
         'slices: while slicer.reaches(start.at) {
@@ -1278,18 +1293,30 @@ impl<'q> Reads<'q> {
                 let mut decided = 0;
                 // The position after the rows that are decided, and whether the slice can have more.
                 let (last, has_more) = loop {
-                    // The rows of a search are many more than its page lacks.
-                    let to = if by_words { decided + n } else { groups.len() };
-                    let part = decided..to.min(groups.len());
-                    let of = (batch.part(part.clone()), &groups[part]);
-                    let read = self.decide(f, way, after, index.as_ref(), of);
+                    // A body costs more than the row that leads to it, so of the rows of a longer statement only those
+                    // are decided that the page lacks.
+                    let of = decided..decided + whole_groups(&groups[decided..], part, Group::eq);
+                    let of = (&batch.part(of.clone()), &groups[of]);
+                    let mut read = self.decide(f, way, after, index.as_ref(), of).await;
+                    if read.as_ref().is_err_and(|e| self.makes_again(e)) {
+                        read = self.decide(f, way, after, index.as_ref(), of).await;
+                    }
                     let Decided {
                         rows,
                         last,
                         n: read,
                         is_cut,
-                    } = read.await?;
+                    } = read?;
                     have += rows.len();
+                    part = want.map_or(BATCH, |want| {
+                        // an eighth more, for a row that gives no event
+                        let lacks = want.saturating_sub(have);
+                        let more = lacks.saturating_add(lacks / 8 + 1);
+                        match rows.len() * 2 < read {
+                            true => more.max((read * 2).min(BATCH)),
+                            false => more,
+                        }
+                    });
                     self.held += rows.iter().map(Item::bytes).sum::<u64>();
                     take(rows);
                     self.at = last.or(self.at);
@@ -1301,10 +1328,9 @@ impl<'q> Reads<'q> {
                         return Ok(());
                     }
                     decided += read;
-                    if is_cut || !by_words || decided == groups.len() {
-                        break (last, is_cut || decided < groups.len() || is_full);
+                    if is_cut || decided == groups.len() {
+                        break (last, is_cut || is_full);
                     }
-                    n = BATCH;
                 };
                 more = has_more;
                 // For a rare match the next statement is longer. A sorted one costs its range whatever its rows; one in
@@ -1448,7 +1474,7 @@ impl<'q> Reads<'q> {
         way: &Way,
         after: Option<Key>,
         index: Option<&Look>,
-        (batch, groups): (Batch, &[Group]),
+        (batch, groups): (&Batch, &[Group]),
     ) -> Result<Decided<T>, ReadError> {
         let relay = self.relay.clone();
         let room = self.room();
@@ -1462,10 +1488,14 @@ impl<'q> Reads<'q> {
                 let bodies = |n: usize, run: usize| {
                     body_reads::<T>(f, after, &words, (&locs[..n], run), &member, room)
                 };
+                let of_seen = if has_open_relay { OF_SEEN } else { 0 };
                 let (n, run) = self
-                    .fitting(f, groups, RUN, |n, run| {
-                        bodies(n, run).into_iter().chain(seen(n)).collect()
-                    })
+                    .fitting(
+                        f,
+                        groups,
+                        (RUN, of_keys(groups.len(), OF_BODY + of_seen)),
+                        |n, run| bodies(n, run).into_iter().chain(seen(n)).collect(),
+                    )
                     .await?;
                 let fetched = self.fetch_bodies(f, &bodies(n, run), room).await?;
                 let mut decided = Decided::of(fetched, &groups[..n])?;
@@ -1477,11 +1507,14 @@ impl<'q> Reads<'q> {
                 let ids: Vec<String> = groups.iter().map(|(_, id)| id.clone()).collect();
                 let prefixes: Vec<String> = ids.iter().map(|id| prefix(id)).collect();
                 let (n, _) = self
-                    .fitting(f, groups, TERMS.into(), |n, _| {
-                        vec![id_index(&prefixes[..n])]
-                    })
+                    .fitting(
+                        f,
+                        groups,
+                        (TERMS.into(), of_keys(groups.len(), OF_BODY)),
+                        |n, _| vec![id_index(&prefixes[..n])],
+                    )
                     .await?;
-                let locs: Vec<Loc> = self.fetch(&id_index(&prefixes[..n]), f).await?;
+                let locs: Vec<Loc> = self.read(&id_index(&prefixes[..n]), f).await?;
                 let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
                 if let Some(before) = index
                     && prefixes[..n].iter().any(|p| !found.contains(p.as_str()))
@@ -1499,7 +1532,9 @@ impl<'q> Reads<'q> {
                     let member = Member::Ids(&ids[..n]);
                     body_reads::<T>(f, after, &words, (&locs, run), &member, room)
                 };
-                let (n, run) = self.fitting(f, &groups[..n], RUN, bodies).await?;
+                let (n, run) = self
+                    .fitting(f, &groups[..n], (RUN, of_keys(n, OF_BODY)), bodies)
+                    .await?;
                 let fetched = self.fetch_bodies(f, &bodies(n, run), room).await?;
                 let mut decided = Decided::of(fetched, &groups[..n])?;
                 decided.rows = self.standing(f, decided.rows).await?;
@@ -1509,17 +1544,22 @@ impl<'q> Reads<'q> {
     }
 
     /// How many of the first rows of `groups` have following reads (`reads`, for the first n rows, in runs of `run`
-    /// neighbours; `TERMS`: one run) that fit what is left of the budget together, and the length of their runs; their
-    /// estimates are counted. A granule is read once for each run that has a row there: where the runs do not fit, the
-    /// rows are one run. While that does not fit, the first half of the rows, up to the end of a group; then `422`.
+    /// neighbours; `TERMS`: one run) that fit what is left of the budget together, and the length of their runs. They
+    /// read by keys, which take `rows` rows of one part for all of `groups`: so a few need no estimate (`is_small`), and
+    /// all count when they are made (`read`). A granule is read once for each run that has a row there: where the runs do
+    /// not fit, the rows are one run. While that does not fit, the first half of the rows, up to the end of a group; then
+    /// `422`.
     async fn fitting(
         &mut self,
         f: &Filter,
         groups: &[Group],
-        mut run: usize,
+        (mut run, rows): (usize, u64),
         reads: impl Fn(usize, usize) -> Vec<String>,
     ) -> Result<(usize, usize), ReadError> {
         let mut asked = groups.len();
+        if self.is_small(rows) {
+            return Ok((asked, run));
+        }
         loop {
             let mut n = asked;
             while n < groups.len() && groups[n] == groups[n - 1] {
@@ -1534,10 +1574,7 @@ impl<'q> Reads<'q> {
                     break;
                 }
             }
-            if let Some(sum) = sum
-                && self.has_room(sum)
-            {
-                self.spent += sum;
+            if sum.is_some_and(|sum| self.has_room(sum)) {
                 return Ok((n, run));
             }
             if run < n.min(TERMS.into()) {
@@ -1574,7 +1611,7 @@ impl<'q> Reads<'q> {
                 .collect();
             rows.retain(|r| current.contains(r.id()));
         }
-        self.estimate_seen(f, &rows).await?;
+        self.expect_seen(f, &rows).await?;
         let rows = self.seen_on_relay(f, rows).await?;
         self.standing(f, rows).await
     }
@@ -1582,9 +1619,10 @@ impl<'q> Reads<'q> {
     /// The `id_index` rows of the ids of `f`.
     async fn locs(&mut self, f: &Filter) -> Result<Vec<Loc>, ReadError> {
         let prefixes: Vec<String> = f.ids.iter().map(|i| hex::encode(&i.0[..8])).collect();
-        let sql = id_index(&prefixes);
-        self.estimate(&sql, f).await?;
-        self.fetch(&sql, f).await
+        let sql = [id_index(&prefixes)];
+        self.expect(&sql, f, of_keys(prefixes.len(), OF_BODY))
+            .await?;
+        self.read(&sql[0], f).await
     }
 
     /// The same, when none of the ids can be missing from the locator alone.
@@ -1620,9 +1658,14 @@ impl<'q> Reads<'q> {
         };
         let look = self.q.look(locator).await?;
         // `reader` has no policy that closes the other partition
-        let sql = format!("{rows} AND restricted = {partition}");
-        self.estimate(&sql, f).await?;
-        let locs: Vec<Loc> = self.fetch(&sql, f).await?;
+        let sql = [format!("{rows} AND restricted = {partition}")];
+        let locs: Vec<Loc> = if locator == Locator::IdIndex {
+            self.expect(&sql, f, of_keys(f.ids.len(), OF_BODY)).await?;
+            self.read(&sql[0], f).await?
+        } else {
+            self.estimate(&sql[0], f).await?;
+            self.fetch(&sql[0], f).await?
+        };
         let unfound = self.unfound.get_or_insert_with(|| Unfound {
             ids: f.ids.iter().copied().collect(),
             looks: Vec::new(),
@@ -1654,14 +1697,14 @@ impl<'q> Reads<'q> {
         let locs: Vec<Loc> = current.into_iter().map(|c| c.body).collect();
         let ids: Vec<String> = locs.iter().map(|l| l.idp.clone()).collect();
         let rows = self.bodies(f, page, &locs, &Member::Ids(&ids)).await?;
-        self.estimate_seen(f, &rows).await?;
+        self.expect_seen(f, &rows).await?;
         self.seen_on_relay(f, rows).await
     }
 
     /// The current version of each coordinate of `f`: the versions of
     /// each (kind, pubkey) from the key of `events`, the arrival of each version of an asked coordinate from the key
     /// of `sightings`, then the winner of each coordinate (docs/spec/data.md#current-state, future rule included). A
-    /// few statements for any number of coordinates, each estimated and bounded as every read of the path.
+    /// few statements for any number of coordinates, each bounded as every read of the path.
     async fn current_versions(&mut self, f: &Filter) -> Result<Vec<Current>, ReadError> {
         if let Some(current) = &self.current {
             return Ok(current.clone());
@@ -1703,8 +1746,9 @@ impl<'q> Reads<'q> {
                  WHERE (created_at, id) IN ({}) GROUP BY id",
                 keys.join(", ")
             );
-            self.estimate(&sql, f).await?;
-            arrivals.extend(self.fetch::<(String, i64)>(&sql, f).await?);
+            let sql = [sql];
+            self.expect(&sql, f, of_keys(chunk.len(), OF_SEEN)).await?;
+            arrivals.extend(self.read::<(String, i64)>(&sql[0], f).await?);
         }
         let current: Vec<Current> = current(&versions, &arrivals)
             .into_iter()
@@ -1728,7 +1772,7 @@ impl<'q> Reads<'q> {
     }
 
     /// The bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`, in page order, up to the
-    /// bytes of the page (`full`), read after the estimate of each statement.
+    /// bytes of the page (`full`).
     async fn bodies<T: Item>(
         &mut self,
         f: &Filter,
@@ -1739,9 +1783,7 @@ impl<'q> Reads<'q> {
         let room = self.room();
         let words = self.words(f, false);
         let reads = body_reads::<T>(f, page, &words, (locs, RUN), member, room);
-        for sql in &reads {
-            self.estimate(sql, f).await?;
-        }
+        self.expect(&reads, f, of_keys(locs.len(), OF_BODY)).await?;
         let Fetched { rows, is_cut } = self.fetch_bodies(f, &reads, room).await?;
         if is_cut {
             self.full = rows.last().map(Item::key).transpose()?;
@@ -1770,10 +1812,10 @@ impl<'q> Reads<'q> {
         all.iter().map(|c| format!(" AND {c}")).collect()
     }
 
-    /// The rows of `reads`, statements of `body_reads` for `room` that were counted, in page order: the first ones that
-    /// `room` holds. A page with no body yet takes one of any size.
+    /// The rows of `reads`, statements of `body_reads` for `room` that were let through, in page order: the first ones
+    /// that `room` holds. A page with no body yet takes one of any size.
     async fn fetch_bodies<T: Item>(
-        &self,
+        &mut self,
         f: &Filter,
         reads: &[String],
         room: u64,
@@ -1782,7 +1824,7 @@ impl<'q> Reads<'q> {
         // Behind the last row of a statement that found more, the others have rows that come too early.
         let mut end: Option<(Reverse<u64>, String)> = None;
         for sql in reads {
-            let of: Vec<T> = self.fetch(sql, f).await?;
+            let of: Vec<T> = self.read(sql, f).await?;
             let is_whole = |last: &&T| last.found() <= u64::try_from(of.len()).unwrap_or(u64::MAX);
             if let Some(last) = of.last().filter(|last| !is_whole(last)) {
                 let last = (Reverse(last.created_at()), last.id().to_owned());
@@ -1812,23 +1854,27 @@ impl<'q> Reads<'q> {
         f.relay.is_some() && self.plan != Plan::RelaySightings
     }
 
-    /// Estimates and counts the read of `seen_on_relay` for `rows`.
-    async fn estimate_seen<T: Item>(&mut self, f: &Filter, rows: &[T]) -> Result<(), ReadError> {
+    /// Lets the read of `seen_on_relay` for `rows` through.
+    async fn expect_seen<T: Item>(&mut self, f: &Filter, rows: &[T]) -> Result<(), ReadError> {
         if self.relay_is_condition(f) && !rows.is_empty() {
-            let sql = sightings(&self.relay, &keys(rows));
-            self.estimate(&sql, f).await?;
+            let sql = [sightings(&self.relay, &keys(rows))];
+            self.expect(&sql, f, of_keys(rows.len(), OF_SEEN)).await?;
         }
         Ok(())
     }
 
     /// `rows` that were seen on the relay of `f` (any address of it), for a path that is not the relay's own. The
-    /// caller has counted the estimate of this read.
-    async fn seen_on_relay<T: Item>(&self, f: &Filter, rows: Vec<T>) -> Result<Vec<T>, ReadError> {
+    /// caller has let this read through.
+    async fn seen_on_relay<T: Item>(
+        &mut self,
+        f: &Filter,
+        rows: Vec<T>,
+    ) -> Result<Vec<T>, ReadError> {
         if !self.relay_is_condition(f) || rows.is_empty() {
             return Ok(rows);
         }
         let sql = sightings(&self.relay, &keys(&rows));
-        let seen: HashSet<String> = self.fetch::<String>(&sql, f).await?.into_iter().collect();
+        let seen: HashSet<String> = self.read::<String>(&sql, f).await?.into_iter().collect();
         Ok(rows.into_iter().filter(|r| seen.contains(r.id())).collect())
     }
 
@@ -1912,17 +1958,44 @@ impl<'q> Reads<'q> {
         sql: &str,
         f: &Filter,
     ) -> Result<Vec<T>, ReadError> {
-        self.fetch_as(sql, f, READ).await
+        Ok(self.fetch_as(sql, f, READ).await?.0)
     }
 
-    /// The rows of `sql`, as the user of the query core, under the limits of the budget. The values of the tags and
-    /// the relay URL go as query parameters, never into the text. A limit that ClickHouse reached is `422`.
+    /// `fetch` of a read by keys that was let through (`fitting`, `expect`). It counts with the rows that the engine read
+    /// for it.
+    async fn read<T: clickhouse::RowOwned + clickhouse::RowRead>(
+        &mut self,
+        sql: &str,
+        f: &Filter,
+    ) -> Result<Vec<T>, ReadError> {
+        let (rows, read) = self.fetch_as(sql, f, READ).await?;
+        self.spent = self.spent.saturating_add(read);
+        Ok(rows)
+    }
+
+    /// Whether the reads that `e` ended are made again. The engine counted more rows for a few keys than they are taken
+    /// for (`is_small`), as in a month whose merges are far behind: from now on each read by keys has its estimate, which
+    /// cuts the rows to those that fit.
+    fn makes_again(&mut self, e: &ReadError) -> bool {
+        let is_over = matches!(
+            e,
+            ReadError::QueryTooBroad {
+                cause: TooBroad::RowLimit(Some(_)),
+                ..
+            }
+        );
+        is_over && !std::mem::replace(&mut self.estimates_all, true)
+    }
+
+    /// The rows of `sql`, as the user of the query core, under the limits of the budget, and those that the engine read for
+    /// them. The values of the tags and the relay URL go as query parameters, never into the text. A limit that ClickHouse
+    /// reached is `422`.
     async fn fetch_as<T: clickhouse::RowOwned + clickhouse::RowRead>(
         &self,
         sql: &str,
         f: &Filter,
         step: &str,
-    ) -> Result<Vec<T>, ReadError> {
+    ) -> Result<(Vec<T>, u64), ReadError> {
         // With a row limit the engine would refuse to plan an estimate of a range over it.
         let rows = (step == READ).then_some(self.budget.max_rows_to_read);
         let log = format!("query {} {step}", self.plan.as_str());
@@ -1966,7 +2039,7 @@ impl<'q> Reads<'q> {
             }
         }
         // The profile of `reader_public` gives each statement the time of a whole request.
-        let answer = tokio::time::timeout(left, query.fetch_all()).await;
+        let answer = tokio::time::timeout(left, query.fetch_counted()).await;
         match answer.unwrap_or(Err(clickhouse::error::Error::TimedOut)) {
             Ok(rows) => Ok(rows),
             // the hard limits of the budget

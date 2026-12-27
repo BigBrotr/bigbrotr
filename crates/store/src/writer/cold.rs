@@ -410,7 +410,8 @@ impl Cold {
 
     /// The horizon of a session, under the rule of `transition`.
     pub fn retention(&mut self, r: Retention) {
-        self.beside.entry(r.session).or_default().retention = Some(r);
+        let beside = self.beside.entry(r.session).or_default();
+        beside.retention = Some(r);
     }
 
     /// The bodies of `wanted` rows of `relay` arrived: the deletes wait for every cold row of the relay sent before

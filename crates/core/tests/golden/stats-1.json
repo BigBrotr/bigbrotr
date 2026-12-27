@@ -276,6 +276,13 @@
             "repost",
             "zap"
           ]
+        },
+        {
+          "name": "only",
+          "default": null,
+          "values": [
+            "stored"
+          ]
         }
       ],
       "denominator": null,

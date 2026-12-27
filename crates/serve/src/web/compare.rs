@@ -385,7 +385,12 @@ fn groups(columns: &[Column]) -> Vec<(&'static str, Vec<Row>)> {
         Some(match &column.known {
             Err(unknown) => state::unknown(unknown.words),
             Ok(known) => {
-                relay_facts::health(&known.doc).unwrap_or_else(|| state::unknown("not measured"))
+                let word = relay_facts::health(&known.doc);
+                let word = word.unwrap_or_else(|| state::unknown("not measured"));
+                match relay_facts::waits(&known.doc) {
+                    Some(waits) => cells::based(word, waits, None),
+                    None => word,
+                }
             }
         })
     });

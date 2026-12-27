@@ -1,9 +1,11 @@
 //! The text of `coverage` (docs/spec/cli.md#author-coverage-query): how much of the past the collected relays gave, a
-//! row for each month or for each relay and method.
+//! row for each month or for each relay.
 
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, Window};
+use bigbrotr_core::doc::{
+    CoverageDoc, CoverageItems, MethodCoverage, MonthRelays, RelayCoverage, Window,
+};
 
 use super::form::{
     Columns, DASH, Listing, count, day, or_dash, percent, percent_whole, ratio, rounded, secs_ms,
@@ -52,10 +54,13 @@ pub(crate) fn coverage(doc: &CoverageDoc, style: &Style, listing: &mut Listing) 
             }
         }
         CoverageItems::Relays(items) => {
-            let rows: Vec<Vec<String>> = items.iter().map(|r| relay(r, style)).collect();
+            let mut rows: Vec<Vec<String>> = items.iter().map(|r| relay(r, style)).collect();
+            if let ([one], true) = (items.as_slice(), style.tty) {
+                rows.extend(one.methods.iter().map(|of| method(of, style)));
+            }
             let columns = Columns {
-                header: &["RELAY", "METHOD", "COVERED", "REFUSED"],
-                right: &[2, 3],
+                header: &["RELAY", "COVERED", "REFUSED"],
+                right: &[1, 2],
                 from: &[],
                 cut: Some(0),
             };
@@ -131,26 +136,47 @@ fn month(m: &MonthRelays, style: &Style) -> Vec<String> {
 }
 
 fn relay(r: &RelayCoverage, style: &Style) -> Vec<String> {
-    let mut row = vec![
+    line(
         inert(&r.relay),
-        word(&r.method),
-        or_dash(r.covered_share, |share| {
+        (r.covered_share, r.refused),
+        &r.windows,
+        style,
+    )
+}
+
+/// What one method gave, under the row of its relay.
+fn method(of: &MethodCoverage, style: &Style) -> Vec<String> {
+    let name = format!("  by {}", word(&of.method));
+    line(name, (of.covered_share, of.refused), &of.windows, style)
+}
+
+fn line(
+    name: String,
+    (covered, refused): (Option<f64>, u64),
+    windows: &[Window],
+    style: &Style,
+) -> Vec<String> {
+    let mut row = vec![
+        name,
+        or_dash(covered, |share| {
             if style.tty {
                 percent(share)
             } else {
                 share.to_string()
             }
         }),
-        count(style, r.refused),
+        count(style, refused),
     ];
     let window = |w: &Window| {
         let (from, to) = (day(secs_ms(w.t_from)), day(secs_ms(w.t_to)));
         format!("{from} to {to} {}", word(&w.status).replace('_', " "))
     };
-    let shown = if style.tty { WINDOWS } else { r.windows.len() };
-    let mut windows: Vec<String> = r.windows.iter().take(shown).map(window).collect();
-    if r.windows.len() > shown {
-        windows.push(format!("{} more windows", r.windows.len() - shown));
+    let shown = if style.tty { WINDOWS } else { windows.len() };
+    let more = windows.len().saturating_sub(shown);
+    let mut windows: Vec<String> = windows.iter().take(shown).map(window).collect();
+    if more > 0 {
+        let things = if more == 1 { "window" } else { "windows" };
+        windows.push(format!("{more} more {things}"));
     }
     if !(style.tty && windows.is_empty()) {
         row.push(windows.join(", "));

@@ -346,7 +346,10 @@ fn changes_of_other_keys() {
             "kinds": null, "stored": null, "effects": effects,
         })
     };
-    let (every, census) = (&["collect", "census", "maintain"][..], &["census"][..]);
+    let (every, census) = (
+        &["collect", "census", "maintain", "serve"][..],
+        &["census"][..],
+    );
     let [a, b, c, d] = ["a", "b", "c", "d"].map(|n| format!("wss://{n}.example.com"));
     let hidden = "wss://nwc.example.com/…";
     let want = vec![
@@ -355,7 +358,7 @@ fn changes_of_other_keys() {
             json!([a, b]),
             json!([b, c, d]),
             "bigbrotr.toml:5",
-            &["collect", "census", "maintain", "migrate"],
+            &["collect", "census", "maintain", "migrate", "serve"],
             &[
                 &format!("added 2 items: {c}, {d}"),
                 &format!("removed 1 item: {a}"),
@@ -367,7 +370,7 @@ fn changes_of_other_keys() {
             json!(["clearnet", "tor"]),
             json!(["tor", "clearnet"]),
             "bigbrotr.toml:6",
-            &["collect", "census", "maintain", "migrate"],
+            &["collect", "census", "maintain", "migrate", "serve"],
             &["the same items in another order"],
         ),
         row(

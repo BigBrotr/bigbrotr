@@ -97,6 +97,7 @@ async fn next_of(run: &mut Run, id: SessionId) -> Report {
             | Report::Fetched { session, .. }
             | Report::Checkpoint { session, .. }
             | Report::Checked { session, .. }
+            | Report::Targets { session, .. }
             | Report::Samples { session, .. } => Some(*session),
             Report::SessionOpen(o) => Some(o.session),
             Report::SessionEnd(e) => Some(e.session),
@@ -797,4 +798,75 @@ async fn forged_sample_copies_are_violation() {
         end.rejected.get("bad_sig").copied().unwrap_or(0) >= 10,
         "{end:?}"
     );
+}
+
+/// What came of the targets of the session `id`, `None` when no request for them went out, and its end.
+async fn targets(run: &mut Run, id: SessionId) -> (Option<[BTreeSet<EventId>; 2]>, SessionEnd) {
+    let mut came = None;
+    loop {
+        match next_of(run, id).await {
+            Report::Targets { ids, .. } => {
+                let of = |outcome| {
+                    let of = ids.iter().filter(|c| c.outcome == outcome);
+                    of.map(|c| c.id).collect::<BTreeSet<EventId>>()
+                };
+                let lists = [IdOutcome::Served, IdOutcome::NotServed].map(of);
+                assert!(came.replace(lists).is_none(), "one report a session");
+            }
+            Report::Checked { reply: Some(r), .. } => r.send(Judged::Passed).unwrap(),
+            Report::Checkpoint { .. } => run.actor.check(id, Vec::new()),
+            Report::SessionEnd(end) => return (came, end),
+            _ => {}
+        }
+    }
+}
+
+/// The targets of deletion requests go out once by id, in a request of their own after the checks, and what came of them
+/// changes nothing of the session: one that the relay serves and one that it does not, in a NIP-77 session and in a walk
+/// that end `ok`, and in one that ends `inconsistent` by its samples. Those that collect gave another session are not
+/// asked.
+#[tokio::test(start_paused = true)]
+async fn targets_change_no_end() {
+    let corpus = synthetic(30);
+    let (net, _tap, mut run) = relay(&corpus, None, Play::pass()).await;
+    let (held, lost) = (corpus[0].id, made_up(0xd1).1);
+    let want = Some([set(&[held]), set(&[lost])]);
+    for (id, class, status) in [
+        (101, Class::Nip77, Status::Ok),
+        (102, Class::Paged, Status::Ok),
+        (103, Class::Nip77, Status::Inconsistent),
+    ] {
+        let id = SessionId(id);
+        run.actor.targets(SessionId(7), vec![corpus[1].id]);
+        run.actor.targets(id, vec![held, lost]);
+        let set_of = local(&corpus.iter().collect::<Vec<_>>());
+        run.actor.history(W, class, id, Some(set_of));
+        if class == Class::Nip77 {
+            let (before, reply) = to_samples(&mut run, id).await;
+            let sizes = before.iter().find_map(|r| match r {
+                Report::Need { local, shared, .. } => Some((*local, *shared)),
+                _ => None,
+            });
+            let oldest = corpus.iter().map(|e| e.created_at).min();
+            assert_eq!(sizes, Some((30, oldest)));
+            let elsewhere = if status == Status::Ok {
+                Vec::new()
+            } else {
+                vec![corpus[2].id]
+            };
+            let given = Samples {
+                elsewhere,
+                ..Samples::default()
+            };
+            reply.send(given).unwrap();
+        }
+        let before = asked(&net).len();
+        let (came, end) = targets(&mut run, id).await;
+        assert_eq!((came, end.status), (want.clone(), status), "{id:?}");
+        let now = asked(&net);
+        assert_eq!(now.last(), Some(&set(&[held, lost])), "{id:?}");
+        let checks = usize::from(status != Status::Ok);
+        assert!(now.len() <= before + 1 + checks, "{id:?}: once");
+        assert!(now.iter().all(|ids| !ids.contains(&corpus[1].id)));
+    }
 }
