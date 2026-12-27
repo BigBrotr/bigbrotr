@@ -166,15 +166,19 @@ pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
     on_core(global, out, async |core| {
         out.pages(
             &args.page,
-            |_| "no relay and no month matches".to_owned(),
+            // before the first counted day nothing was looked for: `when_counted` says it
+            |doc| match doc.first_count {
+                Some(_) => String::new(),
+                None => "no relay and no month matches".to_owned(),
+            },
             async |after| {
                 let limit = args.page.limit.unwrap_or(PAGE);
                 let doc = core.coverage(by, &filter, limit, after, Budget::OPERATOR);
                 let doc = doc.await.map_err(|e| Failure::read(&e))?;
                 let first = doc.first_count.as_ref().filter(|_| after.is_none());
-                // `-q` in a pipe has no text that could say why there is no month
+                // `-q` in a pipe has no text that could say why there is no row
                 let is_silent = out.style().quiet && !out.style().tty && !out.json();
-                if let Some(first) = first.filter(|_| by == By::Month && is_silent) {
+                if let Some(first) = first.filter(|_| is_silent) {
                     return Err(Failure::read(&ReadError::NoStatistics(first.clone())));
                 }
                 when_counted(out, first);

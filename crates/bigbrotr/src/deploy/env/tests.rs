@@ -29,6 +29,37 @@ fn planned(keys: &str, machine: u64) -> Result<Vec<Planned>, Refusal> {
     plan_of(&format!("[resources]\n{keys}"), "", machine).map(|plan| plan.files)
 }
 
+/// Property: the wrapper gives each command of `OWN` a container of its own, and a read and a word that is no command the
+/// service `reader`, wherever a global option stands, also one with its value in a word of its own. Source of truth: the
+/// global options of docs/spec/cli.md#rules, and docs/spec/deploy.md#wrapper.
+#[test]
+fn a_global_option_moves_no_command() {
+    let files = planned("memory = \"11GB\"", 4).ok().unwrap();
+    let wrapper = files.iter().find(|file| file.path == WRAPPER);
+    let (_, choice) = wrapper.unwrap().text.split_once("\nwords=\n").unwrap();
+    let (choice, _) = choice.split_once("\n# The last config env").unwrap();
+    let script = format!("words=\n{choice}\necho \"$reads\"");
+    let runs_in = |args: &[&str]| {
+        let mut sh = std::process::Command::new("sh");
+        let out = sh.args(["-c", &script, "bigbrotr"]).args(args).output();
+        String::from_utf8(out.unwrap().stdout).unwrap()
+    };
+    let own = OWN.iter().flat_map(|(_, commands)| *commands);
+    let own = own.map(|command| (*command, "\n"));
+    let reads = ["status", "relay show", "statz", "config chek"].map(|command| (command, "yes\n"));
+    for (command, want) in own.chain(reads) {
+        let words: Vec<&str> = command.split(' ').collect();
+        for option in [&["--json"][..], &["--color", "never"], &["--color=never"]] {
+            let before = [option, &words].concat();
+            let between = [&words[..1], option, &words[1..]].concat();
+            let after = [&words, option].concat();
+            for args in [before, between, after] {
+                assert_eq!(runs_in(&args), want, "{args:?}");
+            }
+        }
+    }
+}
+
 /// Property: a change that gives an engine another start changes the hash of that engine, so `status` names it as not
 /// applied before `docker compose up -d` stops it; a change that Compose does not make it again for changes neither.
 /// Source of truth: the lines of each engine in the release `compose.yaml` (docs/spec/deploy.md#compose-yaml), and that

@@ -84,15 +84,16 @@ fn named(input: &str) -> Result<Named, Failure> {
 }
 
 /// `word` in the place of a relay: the relays of the registry whose host has it, as commands. With no answer of the
-/// registry the forms alone.
+/// registry the forms alone: then nobody knows whether one has it.
 fn no_name(word: &str) -> Failure {
     let known = async {
         let pg = crate::postgres_url().ok()?;
-        let registry = Coordination::connect(&pg).await.ok()?;
+        let registry = Coordination::connect_now(&pg).await.ok()?;
         registry.relays_named(word, OFFERED).await.ok()
     };
-    let known = crate::started().ok().and_then(|r| r.block_on(known));
-    let known = known.unwrap_or_default();
+    let Some(known) = crate::started().ok().and_then(|r| r.block_on(known)) else {
+        return fail::bad_url(FORMS, LIST);
+    };
     let mut fix: Vec<String> = known
         .iter()
         .map(|url| format!("bigbrotr relay show {}", shell_word(url)))

@@ -112,6 +112,20 @@ async fn v010_exit_codes() {
             "{args:?}: {said}"
         );
     }
+    // nothing was counted, so no word says that nothing matches
+    let mut wrong = Vec::new();
+    for args in [&["coverage"][..], &["coverage", "--by", "month"]] {
+        let out = bigbrotr(args, &env, "");
+        let said = text(&out.stderr);
+        if said.contains("no relay and no month matches") {
+            wrong.push(format!("{args:?}: {said}"));
+        }
+    }
+    let out = bigbrotr(&["-q", "coverage"], &env, "");
+    if out.status.code() == Some(0) {
+        wrong.push(format!("-q coverage: exit 0, {:?}", text(&out.stderr)));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // the command that they name runs, also on a record with no event
     let out = bigbrotr(&["query", "{}", "--count", "--by", "kind"], &env, "");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));

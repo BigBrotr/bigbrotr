@@ -623,7 +623,8 @@ impl Out {
     }
 
     /// A list (docs/spec/cli.md#output), as text or with `--json` as one document a line. Where the whole of it is no
-    /// text, `none` says so on stderr, from its last page: no answer at all looks like a fault.
+    /// text, `none` says so on stderr, from its last page: no answer at all looks like a fault. An empty one: another
+    /// line has said why.
     pub(crate) async fn pages<D: Serialize>(
         &self,
         page: &Page,
@@ -642,7 +643,10 @@ impl Out {
             let text = self.people(text(doc, &self.style, &mut listing));
             is_empty &= text.is_empty();
             if is_empty && !more && !self.style.quiet {
-                self.line(&none(doc));
+                let none = none(doc);
+                if !none.is_empty() {
+                    self.line(&none);
+                }
             }
             Ok(text)
         })

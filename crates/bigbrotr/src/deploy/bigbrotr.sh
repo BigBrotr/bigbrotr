@@ -50,10 +50,17 @@ trap 'ended 143' TERM
 
 words=
 reads=
+value=
 for word; do
+  # the value of a global option is no word of the command
+  if [ -n "$value" ]; then
+    value=
+    continue
+  fi
   case $word in
     -h|--help|-V|--version) reads=yes; break ;;
     @not_with@|-[!-]*c*) reads=no ;;
+    --color) value=1 ;;
     -*) ;;
     *) words="$words$word " ;;
   esac
