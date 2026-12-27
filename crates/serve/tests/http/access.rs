@@ -1053,15 +1053,16 @@ async fn xff_used_from_trusted_proxy() {
     assert!(has_a_try(addr, file, "2001:db8:1:3::3").await);
 }
 
-/// `rows` checks of the last hour of one relay. The relay list aggregates every check of the last 30 days, in one
-/// statement whose filter drops none of these, so each page reads them all again.
+/// One relay, and `rows` look-ups of the country of one address. The relay list aggregates every look-up, of any age, in
+/// one statement whose filter drops none of these, so each page reads them all again.
 pub(crate) async fn checked(db: &TempDb, rows: u64) {
     world::registry(db, &[R::active(1, "wss://a.example.com", 1, "up")]).await;
     run(
         db,
         &format!(
-            "INSERT INTO checks (type, host, relay, at, method, status, ms) \
-             SELECT 'open', 1, 1, now64(3) - toIntervalSecond(number % 3600), 1, 'ok', 20 FROM numbers({rows})"
+            "INSERT INTO checks (type, host, relay, at, method, status, ip, ip_edition) \
+             SELECT 'geo', 1, 0, now64(3) - toIntervalSecond(number % 3600), 1, 'ok', toIPv6('198.51.100.1'), '2026-11' \
+             FROM numbers({rows})"
         ),
     )
     .await;
