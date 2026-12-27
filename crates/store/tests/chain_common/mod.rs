@@ -472,6 +472,11 @@ pub(crate) async fn month_starts(db: &TempDb, months: &[u32]) -> Vec<u64> {
     starts
 }
 
+/// The second after `start`, on a clock.
+pub(crate) fn second_ms(start: u64) -> i64 {
+    i64::try_from(start).unwrap() * 1_000 + 1_000
+}
+
 /// An event `n` of the month that starts at `start`, with `size` bytes of content and one `t` tag; its id is the
 /// id of that content.
 pub(crate) fn month_event(base: &Event, start: u64, n: usize, size: usize) -> Event {
@@ -517,10 +522,10 @@ pub(crate) struct Run {
 
 impl Run {
     pub(crate) async fn start(db: &TempDb, clock_ms: i64, cold_quota: u64) -> Run {
-        Run::start_hot(db, clock_ms, cold_quota, Hot::History(BTreeSet::new())).await
+        Run::start_hot(db, clock_ms, cold_quota, Hot::Recent).await
     }
 
-    /// `start` with the hot months `hot`.
+    /// `start` with other hot months.
     pub(crate) async fn start_hot(db: &TempDb, clock_ms: i64, cold_quota: u64, hot: Hot) -> Run {
         Run::of(db, db.writer().await, clock_ms, cold_quota, hot).await
     }
@@ -535,7 +540,6 @@ impl Run {
     ) -> Run {
         let clock = Manual::new(clock_ms);
         let (told, acked) = tokio::sync::mpsc::unbounded_channel();
-        let (_hot, hot) = tokio::sync::watch::channel(hot);
         let mut registry = prometheus_client::registry::Registry::default();
         let metrics = bigbrotr_store::metrics::register(&mut registry);
         let w = w.with_metrics(metrics).with_inputs(Inputs {
@@ -674,7 +678,7 @@ impl Feed {
 /// The writer of the random epochs: the hot months of `CLOCK0`, its own `Cold`.
 pub(crate) async fn random_writer(db: &TempDb) -> (Writer, Cold) {
     let w = db.writer().await.with_inputs(Inputs {
-        hot: tokio::sync::watch::channel(Hot::History(BTreeSet::new())).1,
+        hot: Hot::Recent,
         ..Inputs::default()
     });
     let cold = Cold::of(&w);

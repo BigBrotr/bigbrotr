@@ -2,8 +2,8 @@
 //! asks. The decisions are pure functions of plain inputs, so every rule is tested in depth without engines or
 //! sockets; the role reads the inputs, runs them and applies the result.
 //!
-//! - `plan`: which history windows open and close, which relay gets credit next, how a window is cut to the memory
-//!   left (rules 2 and 3, the order of history).
+//! - `plan`: which relay gets credit next, and which window its history asks (rules 2 and 3, the order of history).
+//! - `range`: how many months of it one session asks (docs/spec/collect.md#ranges).
 //! - `ladder`: the history wait of each relay whose history sessions fail or end `violation`: while it runs the
 //!   relay is not in the plan's relays (docs/spec/collect.md#history-wait).
 //! - `samples`: the ids of each spot check, never of a kind of the restricted set, and the class after a run of
@@ -23,6 +23,7 @@
 pub(crate) mod fetch;
 pub(crate) mod ladder;
 pub(crate) mod plan;
+pub(crate) mod range;
 pub(crate) mod registry;
 pub(crate) mod revisit;
 pub(crate) mod samples;

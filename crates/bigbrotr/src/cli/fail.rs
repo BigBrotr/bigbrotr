@@ -118,7 +118,7 @@ impl Failure {
     /// An error of the query core.
     pub(crate) fn read(e: &ReadError) -> Failure {
         match e {
-            ReadError::Store(e) => Failure::store(e),
+            ReadError::Store(e) if !e.is_busy() => Failure::store(e),
             ReadError::NoRelay { url } => Failure::no_relay(url),
             ReadError::RelayWaits { url } => {
                 let said = e.problem();
@@ -158,18 +158,6 @@ impl Failure {
             class: Class::NotFound,
             problem: Box::new(ProblemDoc::not_found(what, title, detail, fix)),
         }
-    }
-
-    /// A lookup table is being rebuilt, so "not found" cannot be said: a retry later can answer
-    /// (docs/spec/api.md#errors, `index-incomplete`; docs/spec/cli.md#exit-codes).
-    pub(crate) fn index_incomplete(detail: String, fix: Vec<String>) -> Failure {
-        Failure::new(
-            Class::Runtime,
-            ProblemType::IndexIncomplete,
-            "cannot answer now: the id index is being rebuilt".into(),
-            detail,
-            fix,
-        )
     }
 }
 

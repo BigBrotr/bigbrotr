@@ -3,12 +3,13 @@
 //! once for all the relays that gave them.
 
 use bigbrotr_core::doc::{
-    Cost, Nip11DocFormat, Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc,
+    Cost, Link, Nip11DocFormat, Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc,
 };
 use bigbrotr_core::url::{RelayUrl, canonical};
 use serde::Deserialize;
 
 use super::cursor::{self, Place};
+use super::relay::relay_path;
 use super::{Door, LookupError, Reads, registry};
 use crate::ch_error;
 use crate::writer::COLLECT_METHOD;
@@ -103,8 +104,10 @@ pub(super) async fn page(
         first_fetched_ms: v.first_ms,
         last_fetched_ms: v.last_ms,
     });
+    let link = Link::to(format!("{}/-/nip11", relay_path(&relay)));
     Ok(Nip11VersionsDoc {
         format: Nip11Format::V1,
+        links: link.page(limit, after).into(),
         relay,
         items: items.collect(),
         next,
@@ -139,8 +142,10 @@ pub(super) async fn one(
         .map_err(ch_error("read a NIP-11 document"))?;
     let (body, is_text) = body.ok_or(LookupError::NotFound)?;
     let document = is_text.then(|| serde_json::from_str(&body).ok()).flatten();
+    let link = Link::to(format!("{}/-/nip11/{sha256}", relay_path(&relay)));
     Ok(Nip11VersionDoc {
         format: Nip11DocFormat::V1,
+        links: link.into(),
         relay,
         sha256: version.sha256,
         fetched_ms: version.last_ms,

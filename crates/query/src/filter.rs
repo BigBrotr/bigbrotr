@@ -20,7 +20,7 @@ use crate::cursor::digest;
 /// The most values of one list: `ids`, `coordinates`, `authors`, `kinds`, and each tag (start value).
 pub const MAX_VALUES: usize = 1_000;
 /// The page size when the filter names none.
-pub const DEFAULT_LIMIT: u16 = 100;
+pub use bigbrotr_core::doc::DEFAULT_LIMIT;
 pub const MAX_LIMIT: u16 = 500;
 /// The most events of a page with their sightings.
 pub const MAX_LIMIT_WITH_RELAYS: u16 = 100;
@@ -561,6 +561,14 @@ impl Filter {
     /// `sort` always written, an empty list or an absent value left out. The page size and `with` are no part of it: a
     /// walk may change them and keep its cursor (docs/spec/api.md#arrival). The cursor binds a page to its hash.
     pub fn canonical(&self) -> String {
+        let mut map = self.map();
+        map.insert("sort".into(), Value::from(self.sort.as_str()));
+        // serde_json's map is a BTreeMap here (no preserve_order): the keys come out in byte order.
+        Value::Object(map).to_string()
+    }
+
+    /// The fields of the canonical JSON but `sort`.
+    fn map(&self) -> Map<String, Value> {
         let mut f = self.clone();
         f.normalize();
         sort(&mut f.ids);
@@ -606,9 +614,7 @@ impl Filter {
         if let Some(search) = &f.search {
             map.insert("search".into(), Value::from(search.as_str()));
         }
-        map.insert("sort".into(), Value::from(f.sort.as_str()));
-        // serde_json's map is a BTreeMap here (no preserve_order): the keys come out in byte order.
-        Value::Object(map).to_string()
+        map
     }
 
     /// Whether `ids` is its one field: a first page then reads every asked id, and no other field drops one.
