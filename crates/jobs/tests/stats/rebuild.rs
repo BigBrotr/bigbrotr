@@ -1377,6 +1377,26 @@ async fn trigger_after_a_level_raise() {
     assert!(trigger(&rig, D).await.is_none());
 }
 
+// Property: the mark of a level raise ends with its table and not with the run, so a run that stops after the table leaves
+// no second rebuild of it: `deletion` had ended, and the next run makes `list_span` alone. Source of truth: the epochs, one
+// more for each run that began a table.
+#[tokio::test]
+async fn a_raise_ends_with_its_table() {
+    let rig = rig().await;
+    rig.write(&[Ev::new(5, &hex32(1, 1), T, &hex32(2, 2), D)])
+        .await;
+    rig.pg("INSERT INTO level_raise (tbl, kind, raised, state) VALUES ('deletion', 5, to_timestamp(0), 'waiting'); \
+            DELETE FROM derived WHERE tbl = 'list_span'")
+        .await;
+    let reached = "SELECT EXISTS (SELECT 1 FROM derived WHERE tbl = 'deletion' AND epoch = 4 AND state = 'ok')";
+    killed(&rig, rebuild::trigger(rig.job(), after(D), ONE), reached).await;
+    let report = trigger(&rig, D).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let made: Vec<&str> = report.ended.iter().map(|ended| ended.table).collect();
+    assert_eq!(made, ["list_span"]);
+    assert!(has(&rig, "derived WHERE tbl = 'deletion' AND epoch = 4").await);
+}
+
 // Property: a table whose statement fails, in the fill of a month, in the run of a month of a monthly table or in a chunk
 // of a whole one, keeps its rows and says `rebuilding`; a table that reads it does not run, one that the months make
 // neither, and the others end; its job row is `failed`. The day job leaves such a table out, and the next trigger ends
