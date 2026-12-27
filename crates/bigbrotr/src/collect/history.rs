@@ -64,7 +64,7 @@ use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{Class, EventId, Kind, Method, RelayId, SessionId, Window, refusal};
 use bigbrotr_net::actor::status::{Outcome, Socket};
 use bigbrotr_net::actor::{Ids, LocalSet, Report, SessionEnd, Stop, Stored};
-use bigbrotr_net::addr::{LIVE_SOCKETS, Pause, Reach, Table};
+use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
 use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_net::walk::PAGE_START;
 use bigbrotr_store::Store;
@@ -234,6 +234,8 @@ struct Coming {
     of: Class,
     /// `None`: a session of the plan.
     revisit: Option<Revisit>,
+    /// The bytes that it takes for its local set before the read, which gives back what the set does not need.
+    set: u64,
 }
 
 impl Coming {
@@ -473,18 +475,21 @@ impl Runner {
 
     /// What the stopped sessions left leaves when no session goes on with it soon (docs/spec/collect.md#nip77, "An open
     /// piece"): of a relay that is no `nip77` one any more, of one whose host has a longer pause than `admit::PARKED`, of
-    /// each one after that time, and of all while the memory of collect is short.
+    /// each one that long after its pause, and of all while the memory of collect is short.
     fn expire(&self, probes: &BTreeMap<RelayId, pg::Probed>) {
         let hub = &self.parts.hub;
         let held = hub.account().held();
-        let stays = |relay: RelayId| {
-            let class = probes.get(&relay).and_then(|p| p.probe.class);
-            let url = self.parts.board.url(relay);
-            let pause = url.and_then(|u| self.parts.table.paused(&u));
-            let soon = |p: Pause| Duration::from_secs(p.wait_s.into()) <= admit::PARKED;
-            !held && class == Some(Class::Nip77) && pause.is_none_or(soon)
+        let pause = |relay| {
+            let url = self.parts.board.url(relay)?;
+            self.parts.table.paused(&url)
         };
-        self.forget(hub.expire(self.now, stays));
+        let stays = |relay| {
+            let class = probes.get(&relay).and_then(|p| p.probe.class);
+            let soon = |p: u32| Duration::from_secs(p.into()) <= admit::PARKED;
+            !held && class == Some(Class::Nip77) && pause(relay).is_none_or(|p| soon(p.wait_s))
+        };
+        let paused = |relay| pause(relay).is_some();
+        self.forget(hub.expire(self.now, stays, paused));
     }
 
     /// Tells the actors of `gone` that the ids of their stopped session are here no more.
@@ -1318,6 +1323,7 @@ impl Runner {
                 window,
                 of,
                 revisit: None,
+                set: 0,
             };
             self.prepare(relay, coming, charge, most);
         } else {
@@ -1349,7 +1355,8 @@ impl Runner {
         let most = match of {
             Lists::Neg => {
                 if !alone && !account.held() {
-                    self.parts.hub.make_room(relay, memory::LEAST);
+                    let back = self.coming.values().map(|c| c.set).sum();
+                    self.parts.hub.make_room(relay, memory::LEAST, back);
                 }
                 charge.set_room(alone)
             }
@@ -1518,6 +1525,7 @@ impl Runner {
                 window,
                 of: class,
                 revisit: Some(revisit),
+                set: 0,
             };
             self.prepare(r.id, coming, charge, most);
         }
@@ -1537,7 +1545,10 @@ impl Runner {
     /// Gets what `coming` needs before its session, on a task of its own: its local set of at most `most` ids
     /// (`newest_set`), or the `COUNT` of its relay. `charge` is what the session takes so far, and goes with what the task
     /// got.
-    fn prepare(&mut self, relay: RelayId, coming: Coming, charge: Charge, most: usize) {
+    fn prepare(&mut self, relay: RelayId, mut coming: Coming, charge: Charge, most: usize) {
+        if coming.neg() {
+            coming.set = charge.bytes().saturating_sub(memory::FIRST);
+        }
         self.coming.insert(relay, coming.clone());
         let tx = self.ready_tx.clone();
         let window = coming.window;
@@ -1598,6 +1609,7 @@ impl Runner {
             window,
             of,
             revisit,
+            ..
         } = coming;
         match (ready, revisit) {
             (Ready::Set(part, set), revisit) if may => {

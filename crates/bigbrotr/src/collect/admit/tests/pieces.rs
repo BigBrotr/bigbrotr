@@ -198,8 +198,8 @@ async fn an_open_piece_outlives_a_pause() {
 }
 
 // Property: what the stopped sessions left stays in half of the part of the NIP-77 sessions, the oldest leaves; it makes
-// room for a session of another relay, and none leaves when that is not enough; it leaves after an hour of the plan, and at
-// once when its relay does not stay. What a started session goes on with stays through all of it, until that session ends
+// room for a session of another relay, but not for what comes back by itself, and none leaves when that is not enough; it
+// leaves after an hour of the plan, which counts from the end of a pause, and at once when its relay does not stay. What a started session goes on with stays through all of it, until that session ends
 // unopened. The runner hears of each one that left, once. Source of truth: docs/spec/flow.md#history-memory (rule 5): a
 // room of 2.4 MB has a part of 1.8 MB, by hand.
 #[tokio::test]
@@ -228,24 +228,32 @@ async fn what_a_stop_left_leaves() {
 
     // 700 kB of these, 300 kB of a session that runs, and 450 kB that stay free.
     let running = charge(300_000);
-    hub.make_room(RelayId(5), 350_000);
+    hub.make_room(RelayId(5), 350_000, 0);
     assert_eq!(left(), [1, 3, 4], "it has room");
-    hub.make_room(RelayId(5), 2_000_000);
+    hub.make_room(RelayId(5), 2_000_000, 0);
     assert_eq!(left(), [1, 3, 4], "it has none in any case");
-    hub.make_room(RelayId(5), 512_000);
+    hub.make_room(RelayId(5), 512_000, 162_000);
+    assert_eq!(left(), [1, 3, 4], "it gets room soon");
+    hub.make_room(RelayId(5), 512_000, 161_999);
     assert_eq!(left(), [1, 4]);
-    hub.make_room(RelayId(4), 700_000);
+    hub.make_room(RelayId(4), 700_000, 0);
     assert_eq!(left(), [1, 4], "its own is no room");
 
-    let at = |s| SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + s);
-    assert_eq!(hub.expire(at(0), |_| true), [of(2), of(3)]);
+    let at = |s: u64| SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000 + s);
+    let all = |_| true;
+    let none = |_| false;
+    assert_eq!(hub.expire(at(0), all, none), [of(2), of(3)]);
     park(6, 100_000);
-    assert_eq!(hub.expire(at(3_599), |_| true), []);
-    assert_eq!(hub.expire(at(3_600), |_| true), [of(4)]);
+    assert_eq!(hub.expire(at(3_599), all, none), []);
+    assert_eq!(hub.expire(at(3_600), all, none), [of(4)]);
     assert_eq!(left(), [1, 6]);
-    assert_eq!(hub.expire(at(3_601), |r| r != RelayId(6)), [of(6)]);
+    assert_eq!(hub.expire(at(7_300), all, |r| r == RelayId(6)), []);
+    assert_eq!(hub.expire(at(10_899), all, none), []);
+    park(7, 100_000);
+    let stays = |r| r != RelayId(7);
+    assert_eq!(hub.expire(at(10_900), stays, none), [of(6), of(7)]);
     hub.end(SessionId(11));
-    assert_eq!(hub.expire(at(3_602), |_| true), [of(1)]);
+    assert_eq!(hub.expire(at(10_901), all, none), [of(1)]);
     assert_eq!(account.lists(Lists::Neg), 300_000);
     drop(running);
 }

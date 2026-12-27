@@ -153,8 +153,9 @@ pub(super) struct NegCheck {
     pub(super) reply: oneshot::Sender<Samples>,
 }
 
-/// The longest that a stopped session leaves its ids to the next one, in the time of the plan (start value): they cost
-/// memory that other relays need, and a relay that stays away longer compares its window again.
+/// The longest pause of a host that a stopped session leaves its ids for, and how long they wait for the next session
+/// after it, in the time of the plan (start values): they cost memory that other relays need, and a relay that stays
+/// away longer compares its window again.
 pub(super) const PARKED: Duration = Duration::from_secs(3_600);
 
 /// What a NIP-77 session leaves whose end came before that of its piece (`SessionEnd::parked`): the next session of the
@@ -163,7 +164,7 @@ struct Parked {
     relay: RelayId,
     /// The session was a revisit.
     revisit: bool,
-    /// The first step of the plan that found it.
+    /// The first step of the plan that found it, or the last one in a pause of its host.
     since: Option<SystemTime>,
     /// The session that the runner started to go on with it: it stays until that one opens.
     next: Option<SessionId>,
@@ -331,7 +332,10 @@ impl Hub {
         let mut s = self.state();
         let of = |p: &Parked| (p.relay, p.revisit) == (relay, revisit);
         let at = s.parked.iter().position(of)?;
-        let parked = Some(s.parked.remove(at)).filter(|_| resumes)?;
+        let parked = s.parked.remove(at);
+        if !resumes {
+            return None;
+        }
         s.unproved.extend(parked.unproved.map(|top| (session, top)));
         s.sampled.extend(parked.sampled.map(|ids| (session, ids)));
         s.holes.extend(parked.holes.map(|months| (session, months)));
@@ -354,16 +358,19 @@ impl Hub {
         std::mem::take(&mut s.gone)
     }
 
-    /// The step of the plan at `now`: what a session left leaves when its relay is none that `stays`, and after `PARKED`.
-    /// Returns as `goes_on`.
+    /// The step of the plan at `now`: what a session left leaves when its relay is none that `stays`, and `PARKED` after
+    /// the last step at which it was `paused`. Returns as `goes_on`.
     pub(super) fn expire(
         &self,
         now: SystemTime,
         stays: impl Fn(RelayId) -> bool,
+        paused: impl Fn(RelayId) -> bool,
     ) -> Vec<(RelayId, bool)> {
         let mut s = self.state();
         for p in &mut s.parked {
-            p.since.get_or_insert(now);
+            if p.since.is_none() || paused(p.relay) {
+                p.since = Some(now);
+            }
         }
         let over = |p: &Parked| {
             let waited = p.since.and_then(|at| now.duration_since(at).ok());
@@ -374,10 +381,14 @@ impl Hub {
     }
 
     /// A session of `relay` that takes `bytes` at its start wants to start: a relay that waits stops no other one, so what
-    /// the sessions of the others left makes room for it, the oldest first. Nothing leaves when that is not enough.
-    pub(super) fn make_room(&self, relay: RelayId, bytes: u64) {
+    /// the sessions of the others left makes room for it, the oldest first. `back` comes back by itself soon. Nothing
+    /// leaves when that is not enough.
+    pub(super) fn make_room(&self, relay: RelayId, bytes: u64, back: u64) {
         let mut s = self.state();
-        let lacks = || self.account.lacks(Lists::Neg, bytes);
+        let lacks = || {
+            let lacks = self.account.lacks(Lists::Neg, bytes);
+            lacks.saturating_sub(back)
+        };
         let other = |p: &Parked| p.relay != relay;
         let others = s.parked.iter().filter(|p| p.next.is_none() && other(p));
         if others.map(|p| p.charge.bytes()).sum::<u64>() < lacks() {

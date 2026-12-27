@@ -1897,8 +1897,12 @@ async fn fingerprint_path() {
     actors
         .until("the marker", Saw::Copy(second, marker.id, Check::Full))
         .await;
+    // The verdict of a live copy comes with the acknowledgement of its epoch, after its rows.
+    let counted = run.metrics.clone();
     run.until("every admitted copy is a sighting", || async {
-        sightings_of(&db, e).await == 3 && sightings_of(&db, marker).await == 1
+        sightings_of(&db, e).await == 3
+            && sightings_of(&db, marker).await == 1
+            && verdicts(&counted, "new") > 1
     })
     .await;
     let saw = actors.stop().await;

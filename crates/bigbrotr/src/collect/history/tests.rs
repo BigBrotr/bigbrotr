@@ -1905,7 +1905,8 @@ async fn down_relay_waits() {
 
 // scheduler::rate_limited_bodies_end (docs/spec/collect.md#backoff, rules 1, 3 and 4; #nip77, "An open piece";
 // #history-wait). Property: a body request refused with a host pause ends its NEG session `refused` and is no attempt of
-// its id: the next session goes on with the open piece, so the relay names its id once. The pause, not the history wait,
+// its id: after the first pause, of 1 h, the next session goes on with the open piece, so the relay names its id once; the
+// second pause is of 2 h, for which no piece stays, so the session after it compares its window again. The pause, not the history wait,
 // holds the relay back: no session of it starts while its pause runs, and a relay beside them loses nothing. Five NIP-77 replay relays of one server hold one event in each
 // month of `HISTORY`. Four answer every `REQ` with `ids` with `CLOSED rate-limited:` and 1 h as their own wait
 // (`Refusal::RateLimitedIds`); the fifth serves. A session row of the test covers each relay down to its month (the
@@ -2038,12 +2039,19 @@ async fn rate_limited_bodies_end() {
             asked.iter().all(|ids| *ids == BTreeSet::from([event.id])),
             "{relay:?}: {asked:?}"
         );
-        let named = {
+        let compares: Vec<bool> = {
             let t = tapped.lock().unwrap();
-            let of_it = |(of, _): &(&SessionId, _)| t.relay_of[of] == relay;
-            t.need.iter().filter(of_it).count()
+            let mut of_it: Vec<SessionId> = (t.relay_of.iter())
+                .filter_map(|(session, of)| (*of == relay).then_some(*session))
+                .collect();
+            of_it.sort_unstable();
+            of_it.iter().map(|s| t.need.contains_key(s)).collect()
         };
-        assert_eq!(named, 1, "{relay:?}: need lists");
+        assert_eq!(
+            compares[..PAUSES],
+            [true, false, true],
+            "{relay:?}: need lists"
+        );
     }
     assert!(
         ended

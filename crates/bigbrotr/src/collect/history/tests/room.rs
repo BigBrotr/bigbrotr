@@ -528,8 +528,10 @@ async fn stops(role: &mut Role, (relay, url): &(RelayId, RelayUrl), for_s: u64) 
 // room::waiting_relays_stop_no_other_relay. Property: what the stopped sessions of three relays left, whose hosts are in a
 // pause of 50 min, stops no other relay: three more get a NIP-77 session each beside them, and only as much leaves as these
 // need, the oldest first. Restricted: a part of 1.8 MB, of which 450 kB stay free at a start. A stopped session left 4,000
-// ids, 256 kB, a running one holds 256 kB and starts with 512 kB: the third one starts beside two others and one of the
-// stopped, and it is not alone in its kind. Hostile: the three give no answer. Source of truth:
+// ids, 260 kB with the hashes of those that it asked; a running one holds 256 kB and starts with 512 kB. So the second and
+// the third each need the room of one stopped session, and neither is alone in its kind. Hostile: none of the first three
+// answers, and none of the others ends. Race: the first of the others takes 450 kB for its set until that is read, which
+// costs no stopped session its ids. Source of truth:
 // docs/spec/flow.md#history-memory (rules 2 and 5), the sums by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn waiting_relays_stop_no_other_relay() {
@@ -540,8 +542,8 @@ async fn waiting_relays_stop_no_other_relay() {
     for ids in named.chunks(4_000) {
         own.add(&db, ids, nip77, None).await;
     }
-    for _ in 0..3 {
-        let relay = own.add(&db, &one_a_month(), nip77, None).await;
+    for events in synthetic_at(30, DEC_1 + 2 * DAY).chunks(10) {
+        let relay = own.add(&db, events, nip77, None).await;
         state(&db, relay, "blocked").await;
     }
     for (relay, _) in &own.relays {
