@@ -4,6 +4,8 @@
 use bigbrotr_core::doc::{
     CheckStatus, Limitation, MissingWord, Nip11Check, RelayDoc, StatsRelayDoc,
 };
+use bigbrotr_core::relay_lines;
+use bigbrotr_core::relay_state::Words;
 
 use super::fmt;
 use super::html::Html;
@@ -33,6 +35,17 @@ pub(super) fn cdn(doc: &RelayDoc) -> Option<&str> {
 /// Whether this installation measures the relay: a census round checks it.
 pub(super) fn is_measured(doc: &RelayDoc) -> bool {
     state::word("health", &doc.missing) != Some(MissingWord::NotMeasured)
+}
+
+/// The health word of a relay, and in its place the line of its refusal from the seventh day of a run on
+/// (docs/spec/census.md#refusals); `None` when it is not measured.
+pub(super) fn health(doc: &RelayDoc) -> Option<Html> {
+    let refuses = doc.refused.words.is_some_and(Words::refuses);
+    let line = relay_lines::refused(&doc.refused, &cells::lines()).filter(|_| refuses);
+    match line {
+        Some(line) => Some(state::unknown(&line)),
+        None => doc.health.map(|health| cells::health(health, doc.failing)),
+    }
 }
 
 /// The facts of a relay. `month` is the month of the shares over a month, which stands in the name of their rows.

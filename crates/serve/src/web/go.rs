@@ -354,15 +354,13 @@ impl GoPage {
         Kind(*kind).name()
     }
 
-    /// The search of the known relays for the host of `url`, where the list of relays is a page.
-    fn known(&self, url: &RelayUrl) -> Option<String> {
-        const LIST: &str = "/relays";
+    /// The search of the known relays for the host of `url`.
+    fn known(&self, url: &RelayUrl) -> String {
         let address = Address(vec![
             ("scope".to_owned(), "known".to_owned()),
             ("q".to_owned(), url.host().to_owned()),
         ]);
-        let is_there = self.page.context.leads(LIST);
-        is_there.then(|| address.to(LIST, &[], &[]))
+        address.to("/relays", &[], &[])
     }
 
     /// The command of the operator for the relay of `url`.

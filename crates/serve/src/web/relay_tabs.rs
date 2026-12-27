@@ -488,7 +488,7 @@ struct Collection {
     /// In place of every block for a relay that is not collected.
     missing: Option<Html>,
     removals: Vec<Removed>,
-    /// What the relay declares that it keeps; `None` while no NIP-11 document of it was read.
+    /// What the relay declares that it keeps; `None` while its document says no retention here.
     declared: Option<String>,
     delays: Vec<Delay>,
     vantage: Option<String>,
@@ -577,13 +577,8 @@ fn of_collection(
     removals.sort_by(|a, b| b.month.cmp(&a.month));
     let history = collection.and_then(|c| c.history.as_ref());
     let nip11 = doc.latest.nip11.as_ref();
-    let declared = nip11.filter(|nip11| nip11.status == CheckStatus::Ok);
-    let declared = declared.map(|nip11| {
-        let keeps = nip11.retention.as_deref().and_then(cells::retention);
-        keeps.map_or("The relay declares no retention.".to_owned(), |keeps| {
-            format!("The relay declares that it keeps {keeps}.")
-        })
-    });
+    let declared = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
+    let declared = declared.map(|keeps| format!("The relay declares that it keeps {keeps}."));
     let filter = of_relay(of);
     let bands = match (&coverage.items, &coverage.complete_to) {
         (CoverageItems::Relays(items), Some(to)) if !items.is_empty() => {
@@ -787,7 +782,8 @@ struct Documents {
     declared: Vec<(Html, Html)>,
     text: Option<String>,
     is_cut: bool,
-    /// The fields that changed with the current version, and its first day.
+    /// The fields that changed with the current version, and the last day of the one before: a document that comes
+    /// back has its first day before that.
     changed: Option<(String, Vec<Change>)>,
     versions: Vec<Version>,
     is_first: bool,
@@ -876,8 +872,8 @@ fn of_documents(
     };
     let since = versions
         .items
-        .first()
-        .map(|version| fmt::day_of(version.first_fetched_ms));
+        .get(1)
+        .map(|version| fmt::day_of(version.last_fetched_ms));
     let is_first = !of.address.has("cursor");
     let none = (versions.items.is_empty() && is_first).then(|| match nip11 {
         _ if !facts::is_measured(doc) => {

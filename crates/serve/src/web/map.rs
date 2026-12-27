@@ -12,7 +12,7 @@ use super::address::Address;
 use super::blocks::{Answer, Choice, Choices, Source, Title};
 use super::chart::{self, Chart, Compared, Frame, Rank, Ranking, Tables, Under, Whole};
 use super::fmt;
-use super::head::{Context, Share, Visit};
+use super::head::{Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::state;
@@ -128,7 +128,7 @@ impl<'a> MapPage<'a> {
             .find(|i| i.value.as_deref() == Some(CDN));
         let placed = placed(countries);
         let shown = has_geo && !placed.is_empty();
-        let chart = shown.then(|| ranked(&context, &placed, scope));
+        let chart = shown.then(|| ranked(&placed, scope));
         let cdn = cdn.map_or((0, 0), |i| (i.relays, i.addresses_cdn.unwrap_or(0)));
         MapPage {
             page: Page {
@@ -247,16 +247,14 @@ fn placed(countries: &RelayCountsDoc) -> Vec<&RelayCount> {
     countries.items.iter().filter(is_country).collect()
 }
 
-fn ranked(context: &Context, countries: &[&RelayCount], scope: &str) -> Chart {
-    let has_list = context.leads("/relays");
+fn ranked(countries: &[&RelayCount], scope: &str) -> Chart {
     let named: Vec<(&str, Option<String>, u64)> = countries
         .iter()
         .filter_map(|country| {
             let code = country.value.as_deref()?;
             let link = Address(vec![("country".to_owned(), code.to_owned())]);
             let link = link.to("/relays", &[], &[("scope", scope)]);
-            let link = has_list.then_some(link);
-            Some((code, link, country.relays))
+            Some((code, Some(link), country.relays))
         })
         .collect();
     let rows: Vec<Rank<'_>> = named

@@ -2,9 +2,12 @@
 
 use std::net::SocketAddr;
 
+use bigbrotr_core::Level;
+use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_serve::{http, web};
 use serde_json::Value;
 
-use crate::common::{OPS, asked, get};
+use crate::common::{OPS, asked, get, private, query_storing, start};
 use crate::first_day::first_hour;
 use crate::markup::{Tag, within};
 use crate::watched::{ALIAS, ONION, cell, hrefs, page, percent, rows, serve, watched, words};
@@ -416,4 +419,73 @@ async fn relay_list_before_the_first_closed_day() {
         "{says}"
     );
     assert!(says.contains(once), "{says}");
+}
+
+// Property: the SQL of the closed part gives the relays of the page, the aliases among them, and a list with a filter that
+// SQL does not have here names none. Source of truth: the rows that ClickHouse gives for the SQL, and `/v1/relays`.
+#[tokio::test]
+async fn relay_list_sql_is_the_list() {
+    let db = watched().await;
+    // the import has a pseudo relay, which is no relay of the registry
+    let logged = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
+        SELECT id, now64(3), 'active', multiIf(id = 22, 'alias', id IN (19, 20), 'dormant', 'active'), 'up', 'x' \
+        FROM relays FINAL WHERE network != 'import'";
+    crate::world::ch(&db, logged).await;
+    let addr = serve(&db).await;
+    for query in [
+        "",
+        "scope=known",
+        "scope=known&state=alias",
+        "state=dormant",
+        "network=tor",
+    ] {
+        let found = page(&asked(addr, &format!("/relays?{query}"), OPS).await);
+        let mut texts = found.iter().map(|t| t.text.as_str());
+        let sql = texts.find(|text| text.starts_with("SELECT url"));
+        let sql = sql.unwrap_or_else(|| panic!("no SQL: {query}"));
+        let rows: Vec<String> = db
+            .clickhouse()
+            .query(&format!(
+                "SELECT url FROM ({})",
+                sql.replace("bb.", &format!("{}.bb_", db.name()))
+            ))
+            .fetch_all()
+            .await
+            .unwrap();
+        let doc = json(addr, &format!("/v1/relays?sort=relay&limit=100&{query}")).await;
+        let items = doc["items"].as_array().unwrap().iter();
+        let mut wanted: Vec<&str> = items.map(|item| item["relay"].as_str().unwrap()).collect();
+        wanted.sort_unstable();
+        assert_eq!(rows, wanted, "{query}: {sql}");
+    }
+    let store = db.store_as(&db.reader().await).await;
+    let core = query_storing(&db, store, KindPolicy::all(Level::Skip)).await;
+    let pages = web::with_api(web::pages());
+    let off = start(private(&db, core).await, http::api(), pages).await;
+    for (addr, query) in [
+        (addr, "nip=77"),
+        (addr, "q=r1"),
+        (addr, "requires=auth"),
+        (off, "scope=collected"),
+    ] {
+        let found = page(&asked(addr, &format!("/relays?{query}"), OPS).await);
+        assert!(
+            !found.iter().any(|t| t.text.starts_with("SELECT url")),
+            "{query}"
+        );
+    }
+}
+
+// Property: the filter on a relay with a secret path leads to that relay, and its text hides the path. Source of truth: the
+// address of the request, and docs/spec/api.md#access for the `/…` form.
+#[tokio::test]
+async fn relay_filter_with_a_secret_path() {
+    let db = watched().await;
+    let path = "0123456789abcdef".repeat(4);
+    let target = format!("/relays?relay=wss://r1.example/{path}");
+    let found = page(&asked(serve(&db).await, &target, OPS).await);
+    let here = "/relays?relay=wss:%2F%2Fr1.example%2F".to_owned() + &path;
+    let link = found.iter().position(|t| t.get("href") == Some(&here));
+    let link = link.unwrap_or_else(|| panic!("no {here}: {:?}", hrefs(&found)));
+    assert!(words(&found[link..=link + 1]).contains("wss://r1.example/…"));
 }

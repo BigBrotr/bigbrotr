@@ -143,6 +143,10 @@ async fn relay_page_blocks() {
         let row = format!("{} | {}", day["day"].as_str().unwrap(), day["events"]);
         assert!(numbers.contains(&row), "{row}: {numbers:?}");
     }
+    let first = doc["collection"]["days"][0]["day"].as_str().unwrap();
+    let list = format!("/events?relay=wss:%2F%2Fr1.example&since={first}");
+    assert!(hrefs(&summary).contains(&list.as_str()), "{list}");
+    assert_eq!(asked(addr, &list, OPS).await.status, 200);
 
     let checks = shown(addr, &format!("{ONE}?view=checks")).await;
     let latest = table(&checks, "checks");
@@ -267,9 +271,9 @@ async fn relay_page_of_an_alias() {
     }
 }
 
-// Property: a relay that is down says since when, one that refuses says so in the place of its health, one behind a CDN is
-// at the edge of it, one that collect does not read says "not collected" on each part of the record and keeps the parts of
-// the census, and a time over Tor says so. Source of truth: the relays of `watched`, docs/spec/web.md#relay and
+// Property: a relay that is down says since when, one that refuses says so in the place of its health, one that waits says
+// so beside it, one behind a CDN is at the edge of it, one that collect does not read says "not collected" on each part of
+// the record and keeps the parts of the census, and a time over Tor says so. Source of truth: the relays of `watched`, docs/spec/web.md#relay and
 // docs/spec/census.md#refusals.
 #[tokio::test]
 async fn relay_page_of_each_state() {
@@ -289,7 +293,7 @@ async fn relay_page_of_each_state() {
     );
     let waits = of("/relays/wss/r3.example").await;
     assert!(
-        waits.contains("activewaiting (rate limit) until 20"),
+        waits.contains("activeupwaiting (rate limit) until 20"),
         "{waits}"
     );
     let cdn = of("/relays/wss/r5.example").await;
@@ -586,4 +590,63 @@ async fn relay_page_before_the_first_closed_day() {
     let both = format!("/relays/compare?r={url}&r=wss://r1.example");
     let both = page(&asked(addr, &both, OPS).await);
     assert!(!both.iter().any(|t| t.get("id") == Some("health")));
+}
+
+// Property: the pages claim nothing of a document that no field of the relay says: the retention that the relay states is
+// not "none", and after a document came back the change is not dated with its first fetch. Source of truth: the two
+// documents, by hand, fetched as A, B, A.
+#[tokio::test]
+async fn relay_documents_claim_what_is_known() {
+    let db = watched().await;
+    let now = bigbrotr_core::unix_ms(std::time::SystemTime::now());
+    let since = |days: i64| now - days * crate::world::DAY;
+    let a = br#"{"name":"nine","retention":[{"time":86400}]}"#;
+    let b = br#"{"name":"nine"}"#;
+    crate::world::fetched(&db, 9, a, &[since(50), since(1)]).await;
+    crate::world::fetched(&db, 9, b, &[since(30), since(20)]).await;
+    let addr = serve(&db).await;
+    let nine = "/relays/wss/r9.example";
+    let record = shown(addr, &format!("{nine}?view=collection")).await;
+    let record = words(within(&record, "removals"));
+    assert!(!record.contains("declares no retention"), "{record}");
+    let docs = shown(addr, &format!("{nine}?view=docs")).await;
+    let diff = words(within(&docs, "diff"));
+    let day = |ms: i64| web::fmt::day(ms.div_euclid(86_400_000));
+    assert!(diff.contains(&day(since(20))), "{diff}");
+    assert!(!diff.contains(&day(since(50))), "{diff}");
+}
+
+// Property: with the census off a relay with no closed day of rounds says that nothing here measures it, and never that a
+// round comes later. Source of truth: docs/spec/web.md#states ("Census off") and `missing` of the document.
+#[tokio::test]
+async fn relay_with_the_census_off() {
+    let db = watched().await;
+    crate::world::pg(&db, "DELETE FROM role_status WHERE role = 'census'").await;
+    let addr = serve(&db).await;
+    let doc = json(addr, "/v1/relays/wss/r8.example").await;
+    assert!(doc["health"].is_null(), "{doc}");
+    let found = shown(addr, "/relays/wss/r8.example").await;
+    let health = words(within(&found, "health"));
+    assert!(
+        health.contains("Health: not measured by this installation"),
+        "{health}"
+    );
+}
+
+// Property: the chart of the events ends with the last day of the relay's own count, also while another table of the
+// statistics is days behind: no day of the relay is left out. Source of truth: `collection.days` of the document.
+#[tokio::test]
+async fn relay_events_end_with_their_own_days() {
+    let db = watched().await;
+    let doc = json(serve(&db).await, "/v1/relays/wss/r1.example").await;
+    let days = doc["collection"]["days"].as_array().unwrap();
+    let last = days.last().unwrap();
+    let behind = "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+        SELECT tbl, done_ins - 20, epoch, canon, canon_removed, kept_months, state, now64(3) FROM derived_state FINAL \
+        WHERE tbl = 'coverage_month'";
+    crate::world::ch(&db, behind).await;
+    let found = shown(serve(&db).await, ONE).await;
+    let row = format!("{} | {}", last["day"].as_str().unwrap(), last["events"]);
+    let numbers = table(&found, "numbers");
+    assert!(numbers.contains(&row), "{row}: {numbers:?}");
 }

@@ -1,6 +1,8 @@
 //! Two to four relays side by side (docs/spec/web.md#compare): the facts of their pages in one table, each number with
 //! its own base, then what they have in common and their health on one axis of time.
 
+use std::collections::HashSet;
+
 use askama::Template;
 use axum::extract::RawQuery;
 use bigbrotr_core::doc::{MissingWord, Network, OverlapDoc, RelayDoc, RelayState, StatsRelayDoc};
@@ -47,12 +49,20 @@ pub(super) async fn compare(
         ..visit.page("Compare relays")
     };
     if !(LEAST..=MOST).contains(&given.len()) {
-        return Ok(Html::of(&FormPage::new(base, &given)));
+        return Ok(Html::of(&FormPage::new(base, &given, given.len())));
     }
     let now_ms = now_ms();
-    let mut columns = Vec::with_capacity(given.len());
-    for input in given {
-        columns.push(column(&visit, &address, input, now_ms).await?);
+    let mut columns: Vec<Column> = Vec::with_capacity(given.len());
+    for input in &given {
+        let next = column(&visit, &address, input, now_ms).await?;
+        // an alias beside its relay is that relay
+        let is_new = |url| columns.iter().all(|column| column.url() != Some(url));
+        if next.url().is_none_or(is_new) {
+            columns.push(next);
+        }
+    }
+    if columns.len() < LEAST {
+        return Ok(Html::of(&FormPage::new(base, &given, columns.len())));
     }
     let overlaps = overlaps(&visit, &columns).await?;
     Ok(Html::of(&ComparePage::new(
@@ -62,14 +72,10 @@ pub(super) async fn compare(
 
 /// The relays of the request, each once and in its order. A form sends its empty fields too.
 fn given<'a>(values: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
-    let mut given: Vec<&str> = Vec::new();
     let one = |text: &str| reference(text).map_or(text.to_owned(), |url| url.as_str().to_owned());
-    for value in values.map(str::trim).filter(|value| !value.is_empty()) {
-        if given.iter().all(|other| one(other) != one(value)) {
-            given.push(value);
-        }
-    }
-    given
+    let mut seen = HashSet::new();
+    let values = values.map(str::trim).filter(|value| !value.is_empty());
+    values.filter(|value| seen.insert(one(value))).collect()
 }
 
 /// One relay of the page.
@@ -77,6 +83,13 @@ struct Column {
     /// The address as every page writes it, a link where it has a page.
     name: Html,
     known: Result<Known, Unknown>,
+}
+
+impl Column {
+    /// The relay that its facts are of.
+    fn url(&self) -> Option<&RelayUrl> {
+        self.known.as_ref().ok().map(|known| &known.url)
+    }
 }
 
 struct Known {
@@ -181,7 +194,11 @@ async fn overlaps(visit: &Visit, columns: &[Column]) -> Result<Vec<Overlap>, Pro
                 limit: 1,
                 after: None,
             };
-            let doc = stats::overlap(visit.query(), &ask, page, visit.budget()).await?;
+            let doc = match stats::overlap(visit.query(), &ask, page, visit.budget()).await {
+                // no month has its run yet
+                Err(ReadError::NoStatistics { .. }) => return Ok(Vec::new()),
+                doc => doc?,
+            };
             let json = Address(vec![
                 ("month".to_owned(), month.clone()),
                 ("relay_a".to_owned(), first.url.as_str().to_owned()),
@@ -363,10 +380,9 @@ fn groups(columns: &[Column]) -> Vec<(&'static str, Vec<Row>)> {
     let health = columns.iter().map(|column| {
         Some(match &column.known {
             Err(unknown) => state::unknown(unknown.words),
-            Ok(known) => match known.doc.health {
-                Some(health) => cells::health(health, known.doc.failing),
-                None => state::unknown("not measured"),
-            },
+            Ok(known) => {
+                relay_facts::health(&known.doc).unwrap_or_else(|| state::unknown("not measured"))
+            }
         })
     });
     let mut groups = vec![(
@@ -406,13 +422,13 @@ struct FormPage {
     title: Html,
     tab: &'static str,
     list: &'static str,
-    /// What was given, in words.
+    /// How many relays were given, in words.
     given: String,
     fields: Vec<Html>,
 }
 
 impl FormPage {
-    fn new(base: Page, given: &[&str]) -> FormPage {
+    fn new(base: Page, given: &[&str], relays: usize) -> FormPage {
         let mut fields: Vec<Html> = given
             .iter()
             .take(MOST)
@@ -424,7 +440,7 @@ impl FormPage {
             title: title(),
             tab: "compare",
             list: relays::PATH,
-            given: match given.len() {
+            given: match relays {
                 0 => "No relay is given.".to_owned(),
                 1 => "One relay is given.".to_owned(),
                 n => format!("{n} relays are given."),

@@ -148,9 +148,9 @@ impl<'a> Filters<'a> {
         self.push(label, values);
     }
 
-    /// A filter that the page has no list of, only while the request has it: its value, `shown`, and the way out.
-    pub(super) fn only(&mut self, name: &str, shown: &str) {
-        let here = self.word(name, shown, shown, true);
+    /// A filter that the page has no list of, only while the request has it: its `value`, `shown`, and the way out.
+    pub(super) fn only(&mut self, name: &str, shown: &str, value: &str) {
+        let here = self.word(name, shown, value, true);
         let values = vec![self.all(name, false), here];
         self.push(name, values);
     }

@@ -399,7 +399,7 @@ fn choices(address: &Address, filter: &CoverageFilter) -> Html {
     let mut choices = Filters::new(address, PATH, &["by", "cursor"]);
     // What the page has no list of, only while the filter has it.
     if let Some(relay) = &filter.relay {
-        choices.only("relay", &relay.shown());
+        choices.only("relay", &relay.shown(), relay.as_str());
     }
     for (name, words) in SEVERAL {
         choices.several(name, words);

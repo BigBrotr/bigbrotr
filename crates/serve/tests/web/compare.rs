@@ -251,3 +251,50 @@ async fn four_relays_fit_a_page() {
     let rows = numbers.iter().filter(|t| t.name == "tr").count();
     assert_eq!(rows, 1 + 4 * 30);
 }
+
+// Property: an alias beside its relay is one relay: with no other one the page asks for more, and beside another one the
+// relay has one column. Source of truth: docs/spec/web.md#compare ("An alias is compared as its relay").
+#[tokio::test]
+async fn an_alias_beside_its_relay_is_one() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let found = compared(addr, &[ALIAS, "wss://r1.example"]).await;
+    let said = main(&found);
+    assert!(
+        said.contains("Compare takes two to four relays") && said.contains("One relay is given."),
+        "{said}"
+    );
+    let found = compared(addr, &["wss://r1.example", ALIAS, "wss://r2.example"]).await;
+    let rows = facts(&found);
+    assert_eq!(rows[0], ["Fact", "wss://r1.example", "wss://r2.example"]);
+}
+
+// Property: from the first closed day to the first run of the month of `overlap` the relays stand side by side, with no
+// word on the events that they share. Source of truth: docs/spec/web.md#compare, and the state of the table by hand.
+#[tokio::test]
+async fn compare_before_the_first_month() {
+    let db = watched().await;
+    ch(
+        &db,
+        "ALTER TABLE derived_state DELETE WHERE tbl = 'overlap' SETTINGS mutations_sync = 1",
+    )
+    .await;
+    let addr = serve(&db).await;
+    let found = compared(addr, &["wss://r1.example", "wss://r2.example"]).await;
+    assert_eq!(fact(&facts(&found), "Health").len(), 2);
+    assert!(!found.iter().any(|t| t.get("id") == Some("overlap")));
+}
+
+// Property: the health of a relay reads as on its page: a relay that waits keeps its word, and one that refuses for 7 days
+// or more has the line of its refusal in the place of it. Source of truth: docs/spec/census.md#refusals.
+#[tokio::test]
+async fn compared_health_of_a_refusal() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let found = compared(addr, &["wss://r3.example", "wss://r4.example"]).await;
+    let rows = facts(&found);
+    let health = fact(&rows, "Health");
+    assert_eq!(health[0], "up");
+    let refuses = "refuses this installation since 20";
+    assert!(health[1].starts_with(refuses), "{health:?}");
+}

@@ -4,7 +4,8 @@
 use askama::Template;
 use axum::extract::RawQuery;
 use bigbrotr_core::doc::{
-    CollectionRole, CollectionScope, Health, RelayItem, RelayScope, RelayState, RelaysDoc,
+    CollectionOf, CollectionRole, CollectionScope, Health, RelayItem, RelayScope, RelayState,
+    RelaysDoc,
 };
 use bigbrotr_core::{relay_state, shell_word};
 use bigbrotr_query::{RelayFilter, Requires, Sort, missing};
@@ -294,7 +295,11 @@ impl Columns<'_> {
         self.all.push(Column {
             label,
             head,
-            title: (path == "health").then_some(cells::HEALTH),
+            title: match path {
+                "health" => Some(cells::HEALTH),
+                "software" => Some(method),
+                _ => None,
+            },
             class,
             sort: self.sort(sort),
             cells: shown.collect(),
@@ -627,10 +632,7 @@ impl ListPage {
             },
             matching: doc.matching,
             rows: doc.items.iter().map(|item| row(context, item)).collect(),
-            compare: {
-                let compare = super::compare::PATH;
-                (is_directory && context.leads(compare)).then_some(compare)
-            },
+            compare: is_directory.then_some(super::compare::PATH),
             whole: PATH.to_owned(),
             sizes: SIZES.iter().map(size).collect(),
             first: (!is_first).then(|| own(&[])),
@@ -641,10 +643,11 @@ impl ListPage {
                 method: columns.iter().map(|c| fmt::said(c.method)).collect(),
                 sources: vec![Source {
                     json: context.json(json),
-                    sql: Some(sql(asked)),
+                    sql: sql(asked),
                     ..Source::new(&["bb.relay", "bigbrotr.relays/1"], doc.as_of_ms)
                 }],
-                cli: Some(asked.cli()),
+                // the command has no filter on one relay
+                cli: asked.filter.url.is_none().then(|| asked.cli()),
                 share: Some(Share {
                     path: PATH.to_owned(),
                     description: format!(
@@ -852,7 +855,7 @@ fn filters(asked: &Asked, doc: &RelaysDoc) -> Html {
     ];
     f.choice("scope", asked.scope(), &scopes);
     if let Some(url) = &asked.filter.url {
-        f.only("relay", &url.shown());
+        f.only("relay", &url.shown(), url.as_str());
     }
     f.several("network", &NETWORKS);
     if asked.runs(CollectionRole::Census) {
@@ -877,7 +880,7 @@ fn filters(asked: &Asked, doc: &RelaysDoc) -> Html {
         .collect();
     f.named("NIP", "nip", &nips);
     for country in &asked.filter.country {
-        f.only("country", country);
+        f.only("country", country, country);
     }
     let own = asked.address.0.iter();
     let is_kept = |(name, _): &&(String, String)| name != "q" && name != "cursor";
@@ -899,8 +902,36 @@ struct Find {
     given: Html,
 }
 
-/// The relays of the registry with the state and the health that the page prints.
-fn sql(asked: &Asked) -> String {
+/// The relays of the registry with the state and the health that the page prints; `None` for a list that `bb.relay` does
+/// not give.
+fn sql(asked: &Asked) -> Option<String> {
+    // every field by name: a new filter does not compile before it has its place here
+    let RelayFilter {
+        scope,
+        state: _,
+        health: _,
+        network: _,
+        sort: _,
+        socket,
+        nip,
+        software,
+        requires,
+        country,
+        url,
+        q,
+    } = &asked.filter;
+    let has_other = !(socket.is_empty() && country.is_empty())
+        || nip.is_some()
+        || software.is_some()
+        || requires.is_some()
+        || url.is_some()
+        || q.is_some();
+    let collected = *scope == RelayScope::Collected;
+    // the view has no word on `[collect] relays`, and none on a role that is off
+    let is_registry = asked.here.scope == CollectionOf::Registry;
+    if has_other || collected && !(is_registry && asked.runs(CollectionRole::Collect)) {
+        return None;
+    }
     let words = |values: Vec<String>| values.join(", ");
     let of = |name: &str| -> Vec<String> {
         let given = asked
@@ -909,8 +940,9 @@ fn sql(asked: &Asked) -> String {
             .flat_map(|value| value.split(','));
         given.map(fmt::sql_text).collect()
     };
-    let mut conditions = vec!["url = relay".to_owned()];
-    if asked.filter.scope == RelayScope::Collected && of("state").is_empty() {
+    // the pseudo relay of an import is no relay of the registry
+    let mut conditions = vec!["network != 'import'".to_owned()];
+    if collected {
         conditions.push("state = 'active'".to_owned());
     }
     for name in ["state", "network", "health"] {
@@ -919,8 +951,8 @@ fn sql(asked: &Asked) -> String {
             conditions.push(format!("{name} IN ({})", words(given)));
         }
     }
-    format!(
+    Some(format!(
         "SELECT url, network, state, state_reason, health\nFROM bb.relay\nWHERE {}\nORDER BY url",
         conditions.join(" AND ")
-    )
+    ))
 }

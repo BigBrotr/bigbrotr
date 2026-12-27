@@ -10,6 +10,7 @@ use bigbrotr_core::doc::{
     DayEvents, Health, HealthDay, MissingWord, RelayAlert, RelayDoc, RelayState, SeenOnNoOther,
     StatsRelayDoc,
 };
+use bigbrotr_core::relay_state::Words;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{relay_lines, shell_word};
@@ -25,7 +26,7 @@ use super::html::Html;
 use super::page::{Page, Place};
 use super::relay_cells as cells;
 use super::relay_facts::{self, Fact};
-use super::{about, fmt, relay, relay_tabs, state};
+use super::{about, events, fmt, relay, relay_tabs, state};
 use crate::http::api::now_ms;
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem, Relay, link};
@@ -276,13 +277,12 @@ fn head(context: &Context, doc: &RelayDoc, now_ms: i64) -> Vec<Html> {
         RelayState::Alias => "alias",
         RelayState::Blocked => "blocked by the operator of this installation",
     })];
-    // a relay that refuses gives no result, so the line of its refusal stands in the place of its health
-    match relay_lines::refused(&doc.refused, &cells::lines()) {
-        Some(line) => facts.push(state::unknown(&line)),
-        None => facts.extend(match doc.health {
-            Some(health) => Some(cells::health(health, doc.failing)),
-            None => Some(state::unknown("health not measured by this installation")),
-        }),
+    let health = relay_facts::health(doc);
+    facts
+        .push(health.unwrap_or_else(|| state::unknown("health not measured by this installation")));
+    if doc.refused.words == Some(Words::Paused) {
+        let waits = relay_lines::refused(&doc.refused, &cells::lines());
+        facts.extend(waits.map(|line| state::unknown(&line)));
     }
     facts.push(Html::text(doc.network.as_str()));
     let collected = if doc.collected {
@@ -459,6 +459,8 @@ struct Summary<'a> {
     health_to: String,
     events: Html,
     events_to: Option<String>,
+    /// The list of the events of these days.
+    events_list: Option<String>,
     operator: Operator<'a>,
 }
 
@@ -501,8 +503,10 @@ fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>
     let last = of.now_ms.div_euclid(fmt::DAY_MS) - 1;
     let to = stats.map(|stats| stats.complete.complete_to.as_str());
     let days = collection.and_then(|c| c.days.as_deref()).zip(to);
+    // the days of the relay can be ahead of the other tables
+    let days = days.map(|(days, to)| (days, days.last().map_or(to, |last| to.max(&last.day))));
     let events = match days {
-        Some((days, to)) => events(days, to),
+        Some((days, to)) => events_of_days(days, to),
         None => {
             let word = state::word("collection.days", &doc.missing);
             let word = word.unwrap_or(MissingWord::NotYet);
@@ -522,6 +526,14 @@ fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>
         health_to: fmt::day(last),
         events: events.figure,
         events_to: days.map(|(_, to)| to.to_owned()),
+        events_list: days.and_then(|(days, _)| {
+            // the document writes a secret path in its cut form
+            let list = Address(vec![
+                ("relay".to_owned(), of.url.as_str().to_owned()),
+                ("since".to_owned(), days.first()?.day.clone()),
+            ]);
+            Some(list.to(events::PATH, &[], &[]))
+        }),
         operator: Operator::new(doc, agent, contact),
     });
     let json = format!("{}?since={}", of.stats(), since_30_days(of.now_ms));
@@ -585,10 +597,11 @@ fn words(figure: Html) -> Chart {
 
 /// The rounds of the last 30 closed days, or the words for none.
 fn health(doc: &RelayDoc, last: i64) -> Chart {
-    let Some(days) = &doc.health_days else {
+    let days = doc.health_days.as_deref().unwrap_or_default();
+    if days.is_empty() && !relay_facts::is_measured(doc) {
         let word = MissingWord::NotMeasured;
         return words(state::block("Health", word, &why(word)));
-    };
+    }
     if days.is_empty() {
         return words(say("No closed day has a census round of this relay yet."));
     }
@@ -630,7 +643,7 @@ pub(super) fn day(day: &HealthDay) -> chart::Day<'_> {
 }
 
 /// The events of each of the 30 days up to `to`, the last closed day of the count: a day with none is a zero.
-fn events(days: &[DayEvents], to: &str) -> Chart {
+fn events_of_days(days: &[DayEvents], to: &str) -> Chart {
     let Some(last) = Date::parse_day(to).filter(|_| !days.is_empty()) else {
         return words(say(
             "No event dated in these 30 days was seen on this relay.",
