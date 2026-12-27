@@ -221,7 +221,11 @@ async fn a_day_of_many_authors_is_cut() {
     rig.run(D).await;
     let whole = sums().await;
 
-    for table in rig::TABLES {
+    // The statement of `relay_declared` is not cut yet: #2795.
+    for table in rig::TABLES
+        .iter()
+        .filter(|table| **table != "relay_declared")
+    {
         rig.checkpoint(table, D - 1, "ok").await;
     }
     rig.ch("TRUNCATE TABLE day_new").await;

@@ -1,6 +1,7 @@
 //! The day pass (docs/spec/statistics.md#day-job): the working tables that every step of a range of insert days reads.
 //! A rebuild runs the same files for one month of `created_at` at a time (docs/spec/statistics.md#rebuild).
 
+use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
 
 use bigbrotr_core::policy::RESTRICTED;
@@ -88,18 +89,18 @@ const STREAMED_SLICES: u64 = 4;
 
 /// What the working tables hold since the pass of the days that filled them last (docs/spec/statistics.md#pass-kept). It
 /// is the position of the job `day_pass`.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Held {
     days: (u16, u16),
     /// As `Wanted::tables`.
-    tables: Vec<String>,
+    tables: BTreeSet<String>,
     by: Made,
     /// The rows of each working table that has some.
     rows: Vec<(String, u64)>,
 }
 
 /// What the rows of the working tables depend on beside the closed insert days.
-#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 struct Made {
     /// The version of the relay map.
     canon: i32,
@@ -147,7 +148,7 @@ pub(super) async fn kept(
     let Some(held) = held.filter(|held| held.days == days) else {
         return Ok(None);
     };
-    let has_all = (wanted.iter()).all(|want| held.tables.iter().any(|table| table == want));
+    let has_all = wanted.iter().all(|&want| held.tables.contains(want));
     if !has_all || held.by != Made::now(job).await? || held.rows != rows_held(job).await? {
         return Ok(None);
     }
@@ -183,10 +184,9 @@ pub async fn pass(
     let slices = fill(job, session, tables, days, 0..=u64::MAX, k).await?;
     // With a removal or another map meanwhile the rows are of two states of the record.
     if by.removal.is_some() && by == Made::now(job).await? {
-        let tables = wanted.iter().map(|&table| table.to_owned()).collect();
         let held = Held {
             days,
-            tables,
+            tables: wanted.iter().map(|&table| table.to_owned()).collect(),
             by,
             rows: rows_held(job).await?,
         };
