@@ -5,10 +5,10 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Lines, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
 
 use bigbrotr_replay::cases::Cases;
 use serde_json::{Value, json};
@@ -19,167 +19,171 @@ use super::until;
 
 const RELAY: &str = "wss://relay.example.com";
 
-/// The programs that run in the service `reader`.
-fn programs(release: &Release) -> Vec<String> {
-    let top = docker(&["top", &release.container("reader"), "-eo", "pid,args"]);
+/// The programs that run in the container `reader`.
+fn programs(reader: &str) -> Vec<String> {
+    let top = docker(&["top", reader, "-eo", "pid,args"]);
     let lines = top.lines().skip(1);
     lines
         .filter_map(|l| l.trim().split_once(' ').map(|(_, args)| args.to_owned()))
         .collect()
 }
 
-/// The containers of commands that Docker makes during `act`, with what `act` gives. Docker keeps only its last 256
-/// events, 10 s of a busy host, so the stream is open before `act` starts, and a command in a container of the stack marks
-/// both ends in it.
-fn made_by<T>(release: &Release, act: impl FnOnce() -> T) -> (usize, T) {
-    let now = docker(&["info", "--format", "{{.SystemTime}}"]);
-    let project = format!("label=com.docker.compose.project={}", release.project);
-    let mut events = Command::new("docker")
-        .args(["events", "--since", now.trim(), "--filter", &project])
-        .args(["--filter", "event=create", "--filter", "event=exec_create"])
-        .args([
-            "--format",
-            "{{.Action}} {{index .Actor.Attributes \"com.docker.compose.oneoff\"}}",
-        ])
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut lines = BufReader::new(events.stdout.take().unwrap()).lines();
-    let mut made_up_to = |mark: &str| {
-        let exec = [&EXEC[..], &["clickhouse", "true", mark]].concat();
-        text(&release.compose(&exec), mark);
+/// The containers of commands that Docker makes, by its events. It keeps only the last 256 of them, 10 s of a busy host,
+/// so the stream stays open, and a command in the container of ClickHouse marks both ends of a look in it.
+struct Made {
+    events: Child,
+    lines: Lines<BufReader<ChildStdout>>,
+    marked: String,
+}
+
+impl Made {
+    fn of(release: &Release) -> Made {
+        let marked = release.container("clickhouse");
+        let now = docker(&["info", "--format", "{{.SystemTime}}"]);
+        let project = format!("label=com.docker.compose.project={}", release.project);
+        let mut events = Command::new("docker")
+            .args(["events", "--since", now.trim(), "--filter", &project])
+            .args(["--filter", "event=create", "--filter", "event=exec_create"])
+            .args([
+                "--format",
+                "{{.Action}} {{index .Actor.Attributes \"com.docker.compose.oneoff\"}}",
+            ])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let lines = BufReader::new(events.stdout.take().unwrap()).lines();
+        Made {
+            events,
+            lines,
+            marked,
+        }
+    }
+
+    /// The containers of commands that Docker makes during `act`, with what `act` gives.
+    fn by<T>(&mut self, act: impl FnOnce() -> T) -> (usize, T) {
+        self.up_to("before");
+        let done = act();
+        (self.up_to("after"), done)
+    }
+
+    fn up_to(&mut self, mark: &str) -> usize {
+        docker(&["exec", &self.marked, "true", mark]);
         let mark = format!("exec_create: true {mark} ");
         let mut made = 0;
         loop {
-            let line = lines.next().expect("docker events goes on").unwrap();
+            let line = self.lines.next().expect("docker events goes on").unwrap();
             if line.starts_with(&mark) {
                 return made;
             }
             made += usize::from(line == "create True");
         }
-    };
-    made_up_to("before");
-    let done = act();
-    let made = made_up_to("after");
-    events.kill().unwrap();
-    events.wait().unwrap();
-    (made, done)
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        let _ = self.events.kill();
+        let _ = self.events.wait();
+    }
+}
+
+/// `PROGRAM ARGS` in the install folder for each of `all`, at the same time.
+fn at_once(release: &Release, program: &str, all: &[Vec<&str>]) -> Vec<Output> {
+    std::thread::scope(|threads| {
+        let ends: Vec<_> = all
+            .iter()
+            .map(|args| threads.spawn(|| release.command(program, args).output().unwrap()))
+            .collect();
+        ends.into_iter().map(|end| end.join().unwrap()).collect()
+    })
 }
 
 fn status(release: &Release) -> Value {
     serde_json::from_str(&release.bigbrotr(&["status", "--json"])).unwrap()
 }
 
-/// Property: each command that only reads ends as in a container of its own, and Docker makes no container for it; it
-/// has no file of the installation but its two passwords and the copy of `bigbrotr.toml`.
-fn reads_at_once(release: &Release) {
+/// Property: each command that only reads ends as in a container of its own, and Docker makes no container for it, also
+/// when more of them come at one time than the service runs: those wait for their turn. A command that needs a file of
+/// the installation, or more memory than the service has, gets a container of its own.
+fn reads_at_once(release: &Release, made: &mut Made) {
     let id = "0".repeat(64);
     // `status disk` draws the first row of collect alone.
     until("collect has written its first row", || {
         !status(release)["disk"].is_null()
     });
-    for (args, codes) in [
-        (&["status"][..], &[0][..]),
-        (&["--json", "status", "disk"], &[0]),
-        (&["status", "census"], &[0, 1]),
-        (&["relay", "list"], &[0]),
-        (&["relay", "show", RELAY], &[0]),
-        (&["relay", "normalize", RELAY], &[0]),
+    let (reads, codes): (Vec<_>, Vec<_>) = [
+        (vec!["status"], &[0][..]),
+        (vec!["--json", "status", "disk"], &[0]),
+        (vec!["status", "census"], &[0, 1]),
+        (vec!["relay", "list"], &[0]),
+        (vec!["relay", "show", RELAY], &[0]),
+        (vec!["relay", "normalize", RELAY], &[0]),
         // 1 up to the first rebuild of the index of the day.
-        (&["event", &id], &[1, 4]),
-        (&["query", "{\"kinds\":[1]}"], &[0, 1]),
-        (&["health"], &[0, 1]),
-        (&["health", "serve"], &[0]),
-        (&["kinds"], &[0]),
-        (&["meta"], &[0]),
-        (&["stats"], &[0]),
+        (vec!["event", &id], &[1, 4]),
+        (vec!["query", "{\"kinds\":[1]}"], &[0, 1]),
+        (vec!["health"], &[0, 1]),
+        (vec!["health", "serve"], &[0]),
+        (vec!["kinds"], &[0]),
+        (vec!["meta"], &[0]),
+        (vec!["stats"], &[0]),
         // No seeds in this file.
-        (&["rank"], &[4]),
-        (&["sql", "SELECT count() FROM bb.event"], &[0]),
-        (&["schema", "json"], &[0]),
-        (&["completions", "bash"], &[0]),
-        (&["prune", "--help"], &[0]),
-        (&["--version"], &[0]),
-    ] {
-        let (made, out) = made_by(release, || {
-            release.command("./bigbrotr", args).output().unwrap()
-        });
+        (vec!["rank"], &[4]),
+        (vec!["sql", "SELECT count() FROM bb.event"], &[0]),
+        (vec!["schema", "json"], &[0]),
+        (vec!["completions", "bash"], &[0]),
+        (vec!["prune", "--help"], &[0]),
+        (vec!["--version"], &[0]),
+    ]
+    .into_iter()
+    .unzip();
+    let own = [
+        (vec!["config", "check"], 0),
+        (vec!["-c", "/etc/bigbrotr/bigbrotr.toml", "status"], 0),
+        (vec!["sql", "SELECT 1 AS x", "--out", "one.csv"], 0),
+        (vec!["rank", "--from", &id], 4),
+    ];
+    let (own, own_codes): (Vec<_>, Vec<_>) = own.into_iter().unzip();
+    let (containers, ends) = made.by(|| at_once(release, "./bigbrotr", &reads));
+    for ((args, codes), out) in reads.iter().zip(codes).zip(ends) {
         let said = String::from_utf8_lossy(&out.stderr);
         assert!(
             codes.contains(&out.status.code().unwrap()),
             "{args:?}: {:?} {said}",
             out.status
         );
-        assert_eq!(made, 0, "{args:?} started a container");
     }
-    for args in [
-        &["config", "check"][..],
-        &["-c", "/etc/bigbrotr/bigbrotr.toml", "status"],
-        &["sql", "SELECT 1 AS x", "--out", "one.csv"],
-    ] {
-        assert_eq!(made_by(release, || release.bigbrotr(args)).0, 1, "{args:?}");
+    assert_eq!(containers, 0, "a read started a container");
+    let (containers, ends) = made.by(|| at_once(release, "./bigbrotr", &own));
+    for ((args, code), out) in own.iter().zip(own_codes).zip(ends) {
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {said}");
     }
-    let from = ["rank", "--from", &id];
-    let (made, out) = made_by(release, || {
-        release.command("./bigbrotr", &from).output().unwrap()
-    });
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert_eq!((made, out.status.code()), (1, Some(4)), "{said}");
+    assert_eq!(containers, own.len(), "{own:?}");
     assert_eq!(
         fs::read_to_string(release.dir.join("one.csv")).unwrap(),
         "\"x\"\r\n1\r\n"
     );
 }
 
-/// The seconds of a read in the service `reader` and in a container of its own, for the person who reads the log: a
-/// loaded host makes no rule of them.
-fn seconds(release: &Release) {
-    for args in [
-        &["status"][..],
-        &["relay", "list"],
-        &["-c", "/etc/bigbrotr/bigbrotr.toml", "status"],
-    ] {
-        let mut took: Vec<f64> = (0..5)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                release.bigbrotr(args);
-                start.elapsed().as_secs_f64()
-            })
-            .collect();
-        took.sort_by(f64::total_cmp);
-        eprintln!("./bigbrotr {}: {took:.2?} s", args.join(" "));
-    }
-    let id = release.container("reader");
-    let used = docker(&["stats", "--no-stream", "--format", "{{.MemUsage}}", &id]);
-    eprintln!("the service reader at rest: {used}");
-    // 200 MB of an answer, and three screens beside it.
-    let large = "./bigbrotr sql \"SELECT number, repeat('x', 100) AS x FROM numbers(2000000)\" >large & \
-                 ./bigbrotr status >/dev/null & ./bigbrotr relay list >/dev/null & ./bigbrotr stats --help >/dev/null & wait";
-    text(
-        &release.command("sh", &["-c", large]).output().unwrap(),
-        "a large read",
-    );
-    let size = fs::metadata(release.dir.join("large")).unwrap().len();
-    let peak = docker(&["exec", &id, "cat", "/sys/fs/cgroup/memory.peak"]);
-    eprintln!(
-        "the service reader at its peak: {} bytes, with an answer of {size} bytes",
-        peak.trim()
-    );
-}
-
-/// Property: more reads at one time than the service runs wait for their turn, and each has its answer. Source of truth:
-/// the exit codes.
-fn many_reads_at_once(release: &Release) {
-    let many =
-        "for i in $(seq 12); do (./bigbrotr relay list >/dev/null || echo wrong) & done; wait";
-    let out = release.command("sh", &["-c", many]).output().unwrap();
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(String::from_utf8_lossy(&out.stdout), "", "{said}");
+/// Property: an answer larger than the memory of the service goes through it as it comes, beside other reads. Source of
+/// truth: the bytes that came, `mem_limit` of its container and the exit codes.
+fn a_large_answer_goes_through(release: &Release) {
+    let rows = "SELECT number, repeat('x', 1000) AS x FROM numbers(300000)";
+    let mut read = release.command("./bigbrotr", &["sql", rows]);
+    let mut read = read.stdout(Stdio::piped()).spawn().unwrap();
+    std::thread::scope(|threads| {
+        threads.spawn(|| release.bigbrotr(&["status"]));
+        threads.spawn(|| release.bigbrotr(&["relay", "list"]));
+        let mut answer = read.stdout.take().unwrap();
+        let bytes = std::io::copy(&mut answer, &mut std::io::sink()).unwrap();
+        assert!(bytes > 300_000_000, "{bytes}");
+    });
+    assert!(read.wait().unwrap().success());
 }
 
 /// Property: a read whose answer does not fit in the memory of the service ends with 137 and says so, with the way that
 /// has no such limit; the service goes on. Source of truth: `mem_limit` of its container.
-fn a_read_that_does_not_fit(release: &Release) {
+fn a_read_that_does_not_fit(release: &Release, made: &mut Made) {
     let row = "SELECT groupArray(number) FROM numbers(8000000)";
     let out = release
         .command("./bigbrotr", &["sql", row])
@@ -188,11 +192,7 @@ fn a_read_that_does_not_fit(release: &Release) {
     let said = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(137), "{said}");
     assert!(said.contains("docker compose run --rm cli"), "{said}");
-    assert_eq!(
-        made_by(release, || status(release)).0,
-        0,
-        "the service goes on"
-    );
+    assert_eq!(made.by(|| status(release)).0, 0, "the service goes on");
 }
 
 /// Property: in the service `reader` nothing can be written: a command that writes finds no password for it, and with
@@ -229,13 +229,8 @@ fn the_reader_cannot_write(release: &Release) {
     }
 
     let id = release.container("reader");
-    for args in [
-        &[
-            "relay",
-            "block",
-            "wss://relay.example.com",
-            "--confirm=relay.example.com",
-        ][..],
+    let writes = [
+        &["relay", "block", RELAY, "--confirm=relay.example.com"][..],
         &["relay", "add", "wss://other.example.com"],
         &["migrate"],
         &["prune", "--before", "2025-01", "--confirm=2025-01"],
@@ -243,11 +238,9 @@ fn the_reader_cannot_write(release: &Release) {
         &["key", "show"],
         &["token", "list"],
         &["config", "env"],
-    ] {
-        let out = release
-            .command("docker", &[&["exec", &id, "bigbrotr"], args].concat())
-            .output()
-            .unwrap();
+    ]
+    .map(|args| [&["exec", &id, "bigbrotr"], args].concat());
+    for (args, out) in writes.iter().zip(at_once(release, "docker", &writes)) {
         assert_ne!(
             out.status.code(),
             Some(0),
@@ -294,7 +287,7 @@ fn the_reader_cannot_write(release: &Release) {
 /// Property: after an edit the wrapper answers from a container of its own, which sees the edit: `status` says that the
 /// generated files are stale, then that the roles do not run them, and it is the service `reader` again, a new
 /// container, after the one way of docs/spec/config.md#reload.
-fn an_edit_ends_the_reader(release: &Release) {
+fn an_edit_ends_the_reader(release: &Release, made: &mut Made) {
     let path = release.dir.join("bigbrotr.toml");
     let toml = fs::read_to_string(&path).unwrap();
     let before = release.container("reader");
@@ -303,41 +296,47 @@ fn an_edit_ends_the_reader(release: &Release) {
     let edited = toml.replacen("# bandwidth = \"5MB/s\"", "bandwidth = \"4MB/s\"", 1);
     assert_ne!(edited, toml);
     fs::write(&path, &edited).unwrap();
-    let (made, doc) = made_by(release, || status(release));
+    let (containers, doc) = made.by(|| status(release));
     assert_eq!(
-        (made, &doc["generated_current"]),
+        (containers, &doc["generated_current"]),
         (1, &json!(false)),
         "{doc}"
     );
     fs::write(&path, &toml).unwrap();
     assert_eq!(
-        made_by(release, || status(release)).0,
+        made.by(|| status(release)).0,
         0,
         "the file is the last one again"
     );
 
     fs::write(&path, &edited).unwrap();
     release.bigbrotr(&["config", "env"]);
-    let (made, doc) = made_by(release, || status(release));
+    let (containers, doc) = made.by(|| status(release));
     assert_eq!(
-        (made, &doc["generated_current"]),
+        (containers, &doc["generated_current"]),
         (1, &json!(true)),
         "{doc}"
     );
     release.up();
     assert_ne!(release.container("reader"), before);
-    let (made, doc) = made_by(release, || status(release));
-    assert_eq!((made, &doc["config_applied"]), (0, &json!(true)), "{doc}");
+    let (containers, doc) = made.by(|| status(release));
+    assert_eq!(
+        (containers, &doc["config_applied"]),
+        (0, &json!(true)),
+        "{doc}"
+    );
 
-    // A target of the alerts, whose content no run reads, counts by its name.
+    // Which container answers is the same for every command that reads. A target of the alerts, whose content no run
+    // reads, counts by its name.
+    let mut version = || made.by(|| release.bigbrotr(&["--version"])).0;
     let url = release.dir.join("secrets/heartbeat_url");
     release.secret("heartbeat_url", "http://127.0.0.1:1/");
-    assert_eq!(made_by(release, || status(release)).0, 1);
+    assert_eq!(version(), 1);
     fs::remove_file(url).unwrap();
     text(&release.compose(&["stop", "reader"]), "stop");
-    assert_eq!(made_by(release, || status(release)).0, 1, "it does not run");
+    assert_eq!(version(), 1, "it does not run");
     text(&release.compose(&["start", "reader"]), "start");
-    assert_eq!(made_by(release, || status(release)).0, 0);
+    assert_eq!(version(), 0);
 }
 
 /// `./bigbrotr ARGS` as the leader of a process group of its own, as a shell starts it.
@@ -362,42 +361,32 @@ fn kill(args: &[&str]) {
 /// wrapper alone gets it: nothing but the program of the service runs in its container.
 fn a_killed_read_ends(release: &Release) {
     let long = "SELECT max(number) FROM numbers(1000000000000000)";
-    for (signal, group) in [
-        ("-KILL", true),
-        ("-KILL", false),
-        ("-HUP", true),
-        ("-TERM", false),
-        ("-INT", true),
-    ] {
-        let mut child = started(release, &["sql", long]);
-        until("the read runs", || {
-            programs(release).iter().any(|p| p.contains("numbers("))
-        });
-        let pid = child.id();
-        kill(&[
-            signal,
-            "--",
-            &if group {
-                format!("-{pid}")
-            } else {
-                pid.to_string()
-            },
-        ]);
-        let code = child.wait().unwrap().code();
-        let want = match signal {
-            "-KILL" => None,
-            "-HUP" => Some(129),
-            "-INT" => Some(130),
-            _ => Some(143),
-        };
-        assert_eq!(code, want, "{signal}");
-        until("the read ends", || programs(release).len() == 1);
+    let reader = release.container("reader");
+    let ends = [
+        ("-KILL", true, None),
+        ("-KILL", false, None),
+        ("-HUP", true, Some(129)),
+        ("-TERM", false, Some(143)),
+        ("-INT", true, Some(130)),
+    ];
+    let mut reads = ends.map(|_| started(release, &["sql", long]));
+    until("the reads run", || {
+        let programs = programs(&reader);
+        programs.iter().filter(|p| p.contains("numbers(")).count() == ends.len()
+    });
+    for ((signal, group, _), read) in ends.iter().zip(&reads) {
+        let of = if *group { "-" } else { "" };
+        kill(&[signal, "--", &format!("{of}{}", read.id())]);
     }
+    for ((signal, _, code), read) in ends.iter().zip(&mut reads) {
+        assert_eq!(read.wait().unwrap().code(), *code, "{signal}");
+    }
+    until("the reads end", || programs(&reader).len() == 1);
     // A pipe that takes one line of a long answer.
     let first = "./bigbrotr sql 'SELECT number FROM numbers(100000000)' | head -n 1";
     let mut sh = release.command("sh", &["-c", first]);
     assert_eq!(sh.output().unwrap().stdout, b"{\"number\":0}\n");
-    until("the read ends", || programs(release).len() == 1);
+    until("the read ends", || programs(&reader).len() == 1);
     let running = "SELECT count() FROM system.processes WHERE user = 'reader'";
     until("ClickHouse ends its statement", || {
         release.admin(running) == "0\n"
@@ -432,19 +421,21 @@ fn a_closed_terminal_leaves_no_container(release: &Release) {
         all.lines().map(str::to_owned).collect::<Vec<_>>()
     };
     let near_runs = format!("{near} running");
-    let ends: Vec<Option<i32>> = ["-HUP", "-TERM", "-INT"]
-        .into_iter()
-        .map(|signal| {
-            let mut child = started(release, &["status", "--watch"]);
-            until("the command runs", || {
-                left().iter().filter(|l| l.ends_with(" running")).count() == 2
-            });
-            kill(&[signal, "--", &format!("-{}", child.id())]);
-            let code = child.wait().unwrap().code();
-            until("its container is gone", || left() == [near_runs.clone()]);
-            code
-        })
+    let signals = ["-HUP", "-TERM", "-INT"];
+    let mut commands = signals.map(|_| started(release, &["status", "--watch"]));
+    until("the commands run", || {
+        left().iter().filter(|l| l.ends_with(" running")).count() == signals.len() + 1
+    });
+    for (signal, command) in signals.iter().zip(&commands) {
+        kill(&[signal, "--", &format!("-{}", command.id())]);
+    }
+    let ends: Vec<Option<i32>> = commands
+        .iter_mut()
+        .map(|command| command.wait().unwrap().code())
         .collect();
+    until("their containers are gone", || {
+        left() == [near_runs.clone()]
+    });
     docker(&["rm", "--force", &near]);
     assert_eq!(ends, [Some(129), Some(143), Some(130)]);
 }
@@ -452,7 +443,7 @@ fn a_closed_terminal_leaves_no_container(release: &Release) {
 /// Property: on a terminal the service `reader` answers as a container with that terminal: the marks and the colours of
 /// its locale, the width of its window. A command has the name that the person typed: `./bigbrotr` in the folder,
 /// `bigbrotr` where a link of the PATH names the wrapper; each command of the screen then runs as it is printed.
-fn printed_commands_run_as_printed(release: &Release) {
+fn printed_commands_run_as_printed(release: &Release, made: &mut Made) {
     let on_terminal = |variables: &[(&str, &str)], line: &str| {
         let mut script = release.command("script", &["-qec", line, "/dev/null"]);
         script
@@ -460,10 +451,8 @@ fn printed_commands_run_as_printed(release: &Release) {
             .envs(variables.iter().copied());
         text(&script.output().unwrap(), line)
     };
-    let (made, shown) = made_by(release, || {
-        on_terminal(&[("LANG", "C.UTF-8")], "./bigbrotr status")
-    });
-    assert_eq!(made, 0);
+    let (containers, shown) = made.by(|| on_terminal(&[("LANG", "C.UTF-8")], "./bigbrotr status"));
+    assert_eq!(containers, 0);
     assert!(shown.contains('●') && shown.contains('\u{1b}'), "{shown}");
     let plain = on_terminal(&[("LANG", "C"), ("NO_COLOR", "1")], "./bigbrotr status");
     assert!(plain.is_ascii() && !plain.contains('\u{1b}'), "{plain}");
@@ -480,7 +469,7 @@ fn printed_commands_run_as_printed(release: &Release) {
     fs::create_dir_all(&bin).unwrap();
     std::os::unix::fs::symlink(release.dir.join("bigbrotr"), bin.join("bigbrotr")).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-    for (name, folder) in [("./bigbrotr", &release.dir), ("bigbrotr", &bin)] {
+    let named = |name: &str, folder: &Path| {
         let sh = |line: &str| {
             let mut sh = release.command("sh", &["-c", line]);
             sh.env("PATH", &path).current_dir(folder).output().unwrap()
@@ -500,7 +489,11 @@ fn printed_commands_run_as_printed(release: &Release) {
         assert_eq!(refused.status.code(), Some(2));
         let help = text(&sh(&format!("{name} status --help")), "help");
         assert!(help.contains(&format!("Usage: {name} status")), "{help}");
-    }
+    };
+    std::thread::scope(|threads| {
+        threads.spawn(|| named("./bigbrotr", &release.dir));
+        threads.spawn(|| named("bigbrotr", &bin));
+    });
 }
 
 /// Property: a second folder with the project name of the first is refused before it touches it, and the way forward
@@ -612,33 +605,41 @@ fn a_question_on_a_terminal(release: &Release) {
     assert_eq!(docker(&["ps", "--all", "--quiet", "--filter", &name]), "");
 }
 
-/// All the cases on one stack: its start is most of the time.
-pub(super) fn cases(release: &Release) -> Cases {
+/// The cases of the service `reader` on one stack. What does not depend on what came before it runs at the same time as
+/// its like: most of the time of a case is the start of clients of Docker and of containers.
+pub(super) fn cases(release: &Release) {
     let mut cases = Cases::default();
-    cases.run("reads_at_once", || reads_at_once(release));
-    cases.run("seconds", || seconds(release));
-    cases.run("many_reads_at_once", || many_reads_at_once(release));
+    let made = &mut Made::of(release);
+    cases.run("reads_at_once", || reads_at_once(release, made));
+    cases.run("a_large_answer_goes_through", || {
+        a_large_answer_goes_through(release);
+    });
     cases.run("a_read_that_does_not_fit", || {
-        a_read_that_does_not_fit(release)
+        a_read_that_does_not_fit(release, made);
     });
     cases.run("the_reader_cannot_write", || {
-        the_reader_cannot_write(release)
+        the_reader_cannot_write(release);
     });
     cases.run("printed_commands_run_as_printed", || {
-        printed_commands_run_as_printed(release)
+        printed_commands_run_as_printed(release, made);
     });
     cases.run("a_killed_read_ends", || a_killed_read_ends(release));
+    cases.run("a_project_of_another_folder", || {
+        a_project_of_another_folder(release);
+    });
+}
+
+/// The cases of the commands that get a container of their own.
+pub(super) fn cases_of_own_containers(release: &Release) {
+    let mut cases = Cases::default();
+    let made = &mut Made::of(release);
     cases.run("a_closed_terminal_leaves_no_container", || {
         a_closed_terminal_leaves_no_container(release);
     });
-    cases.run("a_project_of_another_folder", || {
-        a_project_of_another_folder(release)
-    });
     cases.run("a_question_on_a_terminal", || {
-        a_question_on_a_terminal(release)
+        a_question_on_a_terminal(release);
     });
     cases.run("an_edit_ends_the_reader", || {
-        an_edit_ends_the_reader(release)
+        an_edit_ends_the_reader(release, made);
     });
-    cases
 }

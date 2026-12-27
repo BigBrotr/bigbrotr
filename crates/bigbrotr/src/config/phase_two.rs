@@ -4,7 +4,6 @@
 use bigbrotr_core::Level;
 use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_jobs::io::keep::Limit;
 use bigbrotr_store::disk::AUTO_FLOOR;
 use serde_json::{Value, json};
 
@@ -15,8 +14,7 @@ use super::kinds::{Left, Rule, SearchKinds};
 use super::{
     AS_THE_LARGEST, Config, Connections, Cores, Derived, DiskFreeMin, File, Finding, GB,
     HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, Part, Relays, SOCKET, Seeds, Setting, Split,
-    WORKING_MEMORY, Window, build, census, derived, derived::history_wanted, keys, kinds, serve,
-    size,
+    WORKING_MEMORY, build, census, derived, derived::history_wanted, keys, kinds, serve, size,
 };
 
 impl File {
@@ -121,26 +119,6 @@ impl File {
                 gb(cap),
             );
             self.warn("resources.transfer_per_month", "transfer", message);
-        }
-        if let Limit::Months(n) = config.keep.limit
-            && collects
-        {
-            // `keep` counts back from the end of the record, which is this month at the latest.
-            let kept = self.today.months_ago(n).month_start();
-            let older = match derived.since {
-                Window::All => true,
-                Window::LiveOnly => false,
-                Window::From(day) => day < kept,
-            };
-            if older {
-                let message = format!(
-                    "since = \"{}\" is older than keep = \"{keep}\": history fetches months that maintain then \
-                     removes; write since = \"{keep}\"",
-                    config.since,
-                    keep = config.keep.written,
-                );
-                self.warn("collect.since", "since-keep", message);
-            }
         }
         if !config.provenance {
             self.warn(
