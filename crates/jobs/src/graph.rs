@@ -280,32 +280,6 @@ pub async fn run(
     ran
 }
 
-/// Every key in parts of the same range, one for each `2 × k` of `rows`: keys look random, so the
-/// parts hold about the same rows, and one that does not fit is cut (docs/spec/statistics.md#slice-cut).
-fn parts(rows: u64, k: u64) -> Vec<Keys> {
-    const FIRSTS: u64 = 1 << 16;
-    let parts = rows.div_ceil(k.saturating_mul(2).max(1)).clamp(1, FIRSTS);
-    let first = |part: u64| {
-        let mut key = [0; 32];
-        // Below 2^16, for `part` is below `parts`.
-        let head = u16::try_from(part * FIRSTS / parts).unwrap_or(u16::MAX);
-        key[..2].copy_from_slice(&head.to_be_bytes());
-        key
-    };
-    (0..parts)
-        .map(|part| {
-            let mut q = [0xff; 32];
-            if part + 1 < parts {
-                // The head of the next part is above 0, so this one ends one below it.
-                let next = first(part + 1);
-                let head = u16::from_be_bytes([next[0], next[1]]) - 1;
-                q[..2].copy_from_slice(&head.to_be_bytes());
-            }
-            Keys { p: first(part), q }
-        })
-        .collect()
-}
-
 /// What `rank_counts.sql` says of the graph.
 #[derive(Clone, Copy, Debug, Row, Deserialize)]
 struct Found {
@@ -344,7 +318,7 @@ impl Run<'_> {
 
         const ROWS: &str = "list_rows";
         let rows: Vec<u64> = self.rows(ROWS, &[("kind", 3.into())]).await?;
-        let parts = parts(rows.iter().sum(), self.k);
+        let parts = Keys::even(rows.iter().sum(), self.k.saturating_mul(2));
         let cut = [("cut", self.cut.into())];
         let restricted = RESTRICTED.map(|kind| kind.0).to_vec();
         let of_targets = [("cut", self.cut.into()), ("restricted", restricted.into())];
@@ -578,37 +552,7 @@ impl Drop for Wanted {
 
 #[cfg(test)]
 mod tests {
-    use super::{Keys, Need, parts};
-
-    // Property: the parts follow each other over every key, one for each 2 K rows, at most one for each pair of first
-    // bytes; a part is cut in two halves without a gap down to one key. Source of truth: the ranges written here.
-    #[test]
-    fn parts_hold_every_key() {
-        let keys = |p: u16, q: u16| {
-            let mut keys = Keys {
-                p: [0; 32],
-                q: [0xff; 32],
-            };
-            keys.p[..2].copy_from_slice(&p.to_be_bytes());
-            keys.q[..2].copy_from_slice(&q.to_be_bytes());
-            keys
-        };
-        assert_eq!(parts(0, 10), [keys(0, 0xffff)]);
-        assert_eq!(parts(20, 10), [keys(0, 0xffff)]);
-        assert_eq!(parts(21, 10), [keys(0, 0x7fff), keys(0x8000, 0xffff)]);
-        let thirds = [keys(0, 0x5554), keys(0x5555, 0xaaa9), keys(0xaaaa, 0xffff)];
-        assert_eq!(parts(50, 10), thirds);
-        let most = parts(u64::MAX, 1);
-        assert_eq!(most.len(), 65_536);
-        assert_eq!(most.last(), Some(&keys(0xffff, 0xffff)));
-        let halves = keys(0, 0xffff).halves();
-        assert_eq!(halves, [keys(0, 0x7fff), keys(0x8000, 0xffff)]);
-        let one = Keys {
-            p: [7; 32],
-            q: [7; 32],
-        };
-        assert_eq!(one.halves(), []);
-    }
+    use super::Need;
 
     // Property: a graph is over the bound from its first byte above it, and one whose nodes or edges a `u32` cannot number
     // always.

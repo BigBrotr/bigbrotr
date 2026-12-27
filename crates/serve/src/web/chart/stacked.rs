@@ -1,8 +1,10 @@
 //! Stacked columns: the parts of a whole, period by period.
 
+use super::axis::{centre, index};
 use super::columns::{BAR, known, label_largest, label_last, last, lit, slot, top};
 use super::draw::{
-    Anchor, Drawing, Form, Mark, Part, Pc, Px, Scale, Text, cut, portions, spread, width,
+    Anchor, Drawing, Form, Mark, Part, Path, Pc, Px, Scale, Text, block, cut, portions, spread,
+    width,
 };
 use super::hit::draw_hits;
 use super::{
@@ -110,6 +112,7 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
     draw_gaps(&mut drawing, whole, n, (top, scale.height));
 
     let mut places = Vec::new();
+    let mut paths = PARTS.map(|(class, _)| Path::line(class.to_owned(), String::new()));
     for (k, whole) in wholes.iter().enumerate() {
         let Some(sum) = whole.number() else { continue };
         if let Value::Low(_) = whole {
@@ -133,20 +136,20 @@ fn draw(plot: &Plot<'_>, parts: &[Column], all: &Column, n: usize, narrow: bool)
             BAR
         };
         let heights = portions(&shares, scale.height_of(sum));
-        for ((class, _), height) in PARTS.into_iter().zip(heights) {
+        let half = wide / 2.0 / index(n);
+        let across = (centre(k, n) - half, centre(k, n) + half);
+        let down = |y: f64| 1.0 - (scale.floor() - y) / scale.height;
+        for (path, height) in paths.iter_mut().zip(heights) {
+            let under = floor;
             floor -= height;
             places.push(floor + height / 2.0);
             if height > 0.0 {
-                drawing.marks.push(Mark::Rect {
-                    x: slot(k, n, wide),
-                    y: Px(floor),
-                    height: Px(height),
-                    class,
-                });
+                path.d.push_str(&block(across, (down(floor), down(under))));
             }
         }
         places.push(floor);
     }
+    drawing.push_paths((scale.floor() - scale.height, scale.height), paths);
     if beside.is_empty() {
         if let Some(last) = last {
             label_last(&mut drawing, &scale, top, n, narrow, last);

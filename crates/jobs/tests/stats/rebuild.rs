@@ -1049,8 +1049,8 @@ async fn kept_rows_name_their_relay_map() {
             let stands = match table.as_str() {
                 table if MONTHS_OF_RELAYS.contains(&table) => format!(" {version} 0 ok"),
                 table if OF_RELAYS.contains(&table) => format!(" {version} none ok"),
-                // The prune took lists, so these two are built again, with the loaded map.
-                "list_span" | "write_relay_span" => format!(" {version} none ok"),
+                // The prune took lists, so this one is built again, with the loaded map.
+                "list_span" => format!(" {version} none ok"),
                 _ => " 0 none ok".to_owned(),
             };
             assert!(checkpoint.ends_with(&stands), "{table}: {checkpoint}");
@@ -1320,20 +1320,20 @@ async fn triggers() {
     let again = rebuilt(&rig).await;
     assert!(again.iter().all(|table| OF_RELAYS.contains(&&table[..])));
     for (table, checkpoint) in checkpoints(&rig).await {
-        // These tables read the lists or the sessions of a relay too, and a month without its sightings waits for 30
-        // days.
-        let waits = [
-            "deletion_compliance",
-            "no_holder_left",
-            "seen_only_here",
-            "selective_absence",
-            "selective_absence_author",
-        ];
-        let is_moved = OF_RELAYS.contains(&table.as_str()) && !waits.contains(&table.as_str());
-        let canon = u8::from(is_moved);
+        let canon = u8::from(OF_RELAYS.contains(&table.as_str()));
         let stands = format!(" {} {canon} none ok", D + 1);
         assert!(checkpoint.ends_with(&stands), "{table}: {checkpoint}");
     }
+    // These tables read the lists or the sessions of a relay too, and a month without its sightings waits for 30 days.
+    let waits = [
+        "deletion_compliance",
+        "no_holder_left",
+        "seen_only_here",
+        "selective_absence",
+        "selective_absence_author",
+    ];
+    let wait = "SELECT tbl FROM derived_state FINAL WHERE moved_months != [] ORDER BY tbl";
+    assert_eq!(rig.read(wait).await, waits);
     pairs("1").await;
     assert_eq!(
         rig.read("SELECT DISTINCT r1, r2 FROM overlap").await,

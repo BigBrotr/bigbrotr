@@ -2,10 +2,11 @@
 
 use bigbrotr_serve::{http, web};
 
+use crate::chart::{marks, seen_at};
 use crate::common::{OPS, app, asked, start};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::world;
-use crate::world::ch;
+use crate::world::{R, ch, registry};
 
 /// The words of the cells of each row of the table in `block`.
 fn rows(page: &[Tag], block: &str) -> Vec<Vec<String>> {
@@ -80,6 +81,14 @@ async fn coverage_parts_add_up() {
         }
     }
 
+    // the line under the chart names closed months alone, and the numbers end on 9 December
+    let low = said(within(&page, "months"));
+    let low = low.rsplit("Low coverage").next().unwrap();
+    assert!(
+        low.contains("November 2026") && !low.contains("December 2026"),
+        "{low}"
+    );
+
     let relays = asked(addr, "/v1/coverage", OPS).await.ok();
     let items = relays["items"].as_array().unwrap();
     assert!(!items.is_empty(), "{relays}");
@@ -146,6 +155,116 @@ async fn one_row_per_relay() {
     let methods = rows(&tags(own.text()), "history");
     let methods: Vec<&str> = methods.iter().map(|row| row[0].as_str()).collect();
     assert_eq!(methods, ["neg", "req"]);
+}
+
+// Property: a page of twelve months and of 20 relays with long addresses keeps its budget, with 13 windows and 6 gaps for
+// each relay, with three times of other looks in every 60 days, with a window or a gap on each day of seven years, and with
+// ten stopped windows and a short hole before each of them (`0`). Source of truth: "100 KB" of docs/spec/web.md#speed.
+#[tokio::test]
+async fn coverage_fits_a_page() {
+    for days in [365, 60, 2, 0] {
+        let db = world().await;
+        let name = |n: u32| {
+            format!("wss://relay-{n}.a-long-name-of-a-provider.europe-west4.example/inbox/of/{n}")
+        };
+        let relays: Vec<R> = (100..140)
+            .map(|n| R::active(n, &name(n), n, "up"))
+            .collect();
+        registry(&db, &relays).await;
+        // each is collected to the last day, and a month has relays that covered a part, refused, were paused or not asked
+        for sql in [
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             SELECT 1000 + number, 100 + number, 'anon', 'req', '{}', 1793491200, 1796860000, \
+                    toDateTime64('2026-12-09 01:00:00', 3, 'UTC') AS at, at + 100, 'ok' FROM numbers(40)",
+            "INSERT INTO coverage_month (relay, month, access, method, covered_s, window_s, kinds_skipped, statuses, as_of) \
+             SELECT 100 + number % 40, toYYYYMM(addMonths(toDate('2026-01-01'), intDiv(number, 40))), 'anon', 'req', \
+                    [2592000, 1000000, 0, 0][1 + number % 5], 2592000, [], \
+                    map(['ok', 'interrupted', 'refused_auth', 'refused'][1 + number % 5], 3), 20796 \
+             FROM numbers(480) WHERE number % 5 < 4",
+        ] {
+            ch(&db, sql).await;
+        }
+        // half of each period is covered, a window failed after it, and nobody asked for the rest; the other method
+        // failed everywhere
+        let sql = format!(
+            "INSERT INTO coverage_span WITH {days} * 86400 AS period, \
+                    arrayMap(k -> toUInt64(1577836800 + k * period), range(intDiv(219024000, period) + 1)) AS starts, \
+                    toUInt64(intDiv(period, 2)) AS half, toUInt64(intDiv(period, 3)) AS third \
+             SELECT 100 + number % 40, 'anon', if(number < 40, 'req', 'neg'), \
+                    if(number < 40, arrayMap(t -> (t, least(t + half, 1796860800), []), starts), []), \
+                    [], arrayMap(t -> (t + half, t + half + third, 'interrupted'), arrayPopBack(starts)), 20796 \
+             FROM numbers(80)"
+        );
+        let stopped = "INSERT INTO coverage_span \
+             SELECT 100 + number, 'anon', 'req', [], [], \
+                    arrayMap(k -> (toUInt64(1577923200 + k * 21896000), toUInt64(1577919600 + (k + 1) * 21896000), \
+                                   ['interrupted', 'saturated', 'refused'][1 + k % 3]), range(10)), 20796 \
+             FROM numbers(40)";
+        let sql = if days == 0 { stopped } else { &sql };
+        ch(&db, sql).await;
+        let addr = start(app(&db).await, http::api(), web::pages()).await;
+        let page = asked(addr, "/coverage", OPS).await;
+        assert_eq!(page.status, 200, "{}", page.text());
+        let found = tags(page.text());
+        assert_eq!(rows(&found, "relays").len(), 20);
+        let months = rows(&found, "nums-months");
+        assert_eq!(months.len(), 12);
+        assert!(months[1][3..7].iter().all(|n| n != "0"), "{months:?}");
+        let bytes = page.text().len();
+        assert!(bytes < 100_000, "{days}: {bytes}");
+    }
+}
+
+// Property: the list and the page of a relay say the same of its band. Eleven seconds that were read up to a point, in years
+// that are covered, colour no pixel; their time stands in the title of the band and beside the months of the windows. Source
+// of truth: the rows written here, eleven windows of one second.
+#[tokio::test]
+async fn seconds_are_no_months_on_both_pages() {
+    let db = world().await;
+    let relays: Vec<R> = (100..120)
+        .map(|n| R::active(n, &format!("wss://relay{n}.example"), n, "up"))
+        .collect();
+    registry(&db, &relays).await;
+    let sql = "INSERT INTO coverage_span \
+         WITH arrayMap(k -> toUInt64(1577836800 + k * 19900000), range(12)) AS starts \
+         SELECT 100 + number, 'anon', 'req', \
+                arrayMap(k -> (starts[k], if(k = 12, toUInt64(1796860800), starts[k + 1] - 1), []), range(1, 13)), [], \
+                arrayMap(k -> (starts[k + 1] - 1, starts[k + 1], 'saturated'), range(1, 12)), 20796 FROM numbers(20)";
+    ch(&db, sql).await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let list = asked(addr, "/coverage?limit=20", OPS).await;
+    let list = tags(list.text());
+    let own = asked(addr, "/relays/wss/relay105.example?view=collection", OPS).await;
+    let own = tags(own.text());
+    let row = within(&list, "relays");
+    let link = |t: &Tag| t.get("href") == Some("/relays/wss/relay105.example");
+    let row = &row[row.iter().position(link).unwrap()..];
+    let said_of = |row: &[Tag]| {
+        let band = &row[row.iter().position(|t| t.is("ch-band")).unwrap()..];
+        let title = band.iter().find(|t| t.name == "title").unwrap();
+        let drawn = marks(band, "", 160.0);
+        let colours: Vec<String> = (0..160)
+            .map(|x| seen_at(&drawn, f64::from(x) + 0.5).class.clone())
+            .collect();
+        let cell = |t: &Tag| t.get("data-k") == Some("stopped windows");
+        let cell = &row[row.iter().position(cell).unwrap()..];
+        let end = cell.iter().position(|t| t.name == "/td").unwrap();
+        (title.text.clone(), colours, said(&cell[..end]))
+    };
+    let (title, colours, stopped) = said_of(row);
+    assert!(
+        title.ends_with(" · covered up to a point: 11 seconds"),
+        "{title}"
+    );
+    assert!(
+        colours.iter().all(|class| class == "cell-full"),
+        "{colours:?}"
+    );
+    assert!(
+        stopped.ends_with("8 more\u{a0}· 11 seconds in all"),
+        "{stopped}"
+    );
+    assert_eq!(said_of(within(&own, "history")), (title, colours, stopped));
 }
 
 // Property: where the read of one of the two lists fails, its notice stands in its place and the other list is there;

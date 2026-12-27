@@ -802,7 +802,7 @@ async fn measure(
     net.close_history();
     let (served, _, _) = run.settle(DURING + 3, up_ms, row0::COPIES).await?;
     let ranks = ranks(&run.ch, net)?;
-    let sessions = row0::held(&run.ch, RECORD, HARNESS, store, &ranks)?;
+    let sessions = row0::held(&run.ch, RECORD, HARNESS, store, &ranks, row0::server_bound)?;
     let completeness = Completeness {
         missing: served.missing + sessions.missing,
         extra: served.extra + sessions.extra,
