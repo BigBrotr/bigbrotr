@@ -79,6 +79,7 @@ fn events_page() -> EventsDoc {
         ],
         "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "until": 1_810_286_159, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
         "plan": "by_author", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_810_285_200_000_i64,
+        "links": { "self": null }
     }))
     .unwrap()
 }

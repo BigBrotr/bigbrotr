@@ -12,11 +12,8 @@ use utoipa::IntoResponses;
 use utoipa::openapi::RefOr;
 use utoipa::openapi::response::Response as Described;
 
-use super::share::{BUSY_RETRY_S, Standing};
+use super::share::Standing;
 
-/// How long a client waits before it asks again for what an index of a marked day misses (start value): maintain
-/// starts the rebuild of a marked day at its next tick.
-const INDEX_RETRY_S: u32 = 60;
 /// The way on from `token-required` that only a serve with the pages has.
 pub(super) const LOG_IN: &str = "log in at /login";
 
@@ -35,28 +32,13 @@ impl Problem {
     }
 
     fn new(kind: ProblemType, title: &str, detail: &str, fix: &[&str]) -> Problem {
-        Problem {
-            doc: Box::new(ProblemDoc::new(
-                kind,
-                title.to_owned(),
-                detail.to_owned(),
-                fix.iter().map(|f| (*f).to_owned()).collect(),
-            )),
-            standing: None,
-        }
+        let fix = fix.iter().map(|f| (*f).to_owned()).collect();
+        ProblemDoc::new(kind, title.to_owned(), detail.to_owned(), fix).into()
     }
 
     /// `404 not-found`: `detail` says what is absent, never the bytes that were asked for.
     pub fn not_found(what: Sought, detail: &str) -> Problem {
-        Problem {
-            doc: Box::new(ProblemDoc::not_found(
-                what,
-                "Not found".to_owned(),
-                detail.to_owned(),
-                Vec::new(),
-            )),
-            standing: None,
-        }
+        ProblemDoc::not_found(what, "Not found".to_owned(), detail.to_owned(), Vec::new()).into()
     }
 
     /// A path that names nothing: no route has it, or a part of it is not in the form that its route takes.
@@ -151,29 +133,28 @@ impl Problem {
 
     /// `503 busy`: the queue of the class of the caller is full.
     pub fn busy() -> Problem {
-        Problem::new(
-            ProblemType::Busy,
+        Problem::waits(
             "Too many requests at once",
             "too many reads of this class of readers run or wait",
-            &["wait for Retry-After"],
         )
-        .again_in(BUSY_RETRY_S)
     }
 
     /// `503 busy`: the graph of the ranking is on its way into memory, and the time of the request is over.
     pub(crate) fn reading_graph() -> Problem {
-        Problem::new(
-            ProblemType::Busy,
+        Problem::waits(
             "The graph is being read",
             "the follow graph of the ranking is being read into memory, for every estimate until the next run",
-            &["wait for Retry-After"],
         )
-        .again_in(BUSY_RETRY_S)
     }
 
     fn again_in(mut self, s: u32) -> Problem {
         self.doc.retry_after_s = Some(s);
         self
+    }
+
+    fn waits(title: &str, detail: &str) -> Problem {
+        let fix = vec!["wait for Retry-After".to_owned()];
+        ProblemDoc::busy(title.to_owned(), detail.to_owned(), fix).into()
     }
 
     /// `500 internal`: a fault of this process.
@@ -226,6 +207,15 @@ impl Problem {
     }
 }
 
+impl From<ProblemDoc> for Problem {
+    fn from(doc: ProblemDoc) -> Problem {
+        Problem {
+            doc: Box::new(doc),
+            standing: None,
+        }
+    }
+}
+
 impl From<ReadError> for Problem {
     fn from(e: ReadError) -> Problem {
         Problem::of(&e)
@@ -243,15 +233,7 @@ impl Problem {
             }
             _ => {}
         }
-        let problem = Problem {
-            doc: Box::new(e.problem()),
-            standing: None,
-        };
-        match e {
-            ReadError::IndexIncomplete { .. } => problem.again_in(INDEX_RETRY_S),
-            ReadError::Store(e) if e.is_busy() => problem.again_in(BUSY_RETRY_S),
-            _ => problem,
-        }
+        e.problem().into()
     }
 }
 

@@ -5,8 +5,8 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    Cost, CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, Network, Page,
-    ProblemField, RelayCoverage, RelayState, Sought, Window,
+    Cost, CoverageDoc, CoverageFormat, CoverageItems, Link, MonthRelayCounts, MonthRelays, Network,
+    Page, ProblemField, RelayCoverage, RelayState, Sought, Window,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
@@ -108,6 +108,22 @@ impl CoverageFilter {
         }
     }
 
+    /// The path of the coverage by `by` with this filter.
+    fn link(&self, by: By) -> Link {
+        let mut fields = self.fields(by);
+        if by == By::default() {
+            fields.remove("by");
+        }
+        // this resource takes a day or a month
+        for end in ["since", "until"] {
+            let day = fields.get(end).and_then(Value::as_u64);
+            if let Some(day) = day.and_then(|second| i32::try_from(second / DAY_S).ok()) {
+                fields.insert(end, json!(date(day)));
+            }
+        }
+        Link::to("/v1/coverage").fields(&fields)
+    }
+
     /// The fields that the caller gave, for the hash of a cursor.
     fn fields(&self, by: By) -> Fields {
         let mut fields = Fields::new();
@@ -188,6 +204,7 @@ impl Query {
             f.check(by)?;
             let limit = rows(limit)?;
             let as_of_ms = self.as_of().await?;
+            let link = f.link(by).page(limit, after);
             // the rest is of closed days alone, where `as_of_ms` moves with each epoch
             let read = Box::pin(self.closed_coverage(by, f, limit, after, budget));
             let asked = (by, f, limit, after);
@@ -202,6 +219,7 @@ impl Query {
                     plan: "coverage".to_owned(),
                     cost: Cost::default(),
                     as_of_ms,
+                    links: link.into(),
                 },
             }))
         })

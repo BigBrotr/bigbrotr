@@ -2,10 +2,10 @@
 //! as the `cite` line prints it.
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::doc::{Compare, ProblemField};
+use bigbrotr_core::doc::{Compare, Link, ProblemField, Question};
 use bigbrotr_core::shell_word;
 use bigbrotr_core::time::{Date, DayOrMonth};
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{RelayUrl, relay_path};
 
 use crate::ReadError;
 use crate::denominator::{month_name, month_of};
@@ -171,13 +171,20 @@ pub(super) fn unrestricted(asked: &[u16]) -> Result<Vec<u16>, ReadError> {
     }
 }
 
-/// The filter of an answer as its `cite` line prints it: in words, and as the arguments of the command that repeats
-/// it. The arguments are one text for one filter, so the cursor is bound to them.
+/// A parameter of a request and its value.
+type Arg = (&'static str, String);
+
+/// The start values that the command of a `cite` line names all the same.
+const START_WORDS: [(&str, &str); 2] = [("period", "day"), ("reference", "any")];
+
+/// The filter of an answer as the answer says it: in words and as the arguments of the command that repeats it for the
+/// `cite` line, and as the parameters of the path that does. The arguments are one text for one filter, so the cursor is
+/// bound to them.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Filter {
     object: Option<String>,
     words: Vec<String>,
-    args: Vec<String>,
+    args: Vec<Arg>,
     /// The answer has numbers of the months that `compare` names too.
     pub(super) compare: Option<Compare>,
 }
@@ -187,15 +194,14 @@ impl Filter {
         self.words.push(word);
     }
 
-    /// `value` is one word of a shell.
-    pub(super) fn arg(&mut self, flag: &str, value: &str) {
-        self.args.push(format!("{flag} {value}"));
+    /// The parameter `name`, whose flag has hyphens in place of `_`.
+    pub(super) fn arg(&mut self, name: &'static str, value: &str) {
+        self.args.push((name, value.to_owned()));
     }
 
-    /// The one thing that the question is about, before its filter: `url`, and the same as one word of a shell.
-    pub(super) fn object(&mut self, url: &str, word: &str) {
+    /// The one thing that the question is about, before its filter.
+    pub(super) fn object(&mut self, url: &str) {
         self.object = Some(url.to_owned());
-        self.args.push(word.to_owned());
     }
 
     pub(super) fn range(&mut self, range: &Range) {
@@ -205,13 +211,13 @@ impl Filter {
             (Some(month), Some(until))
                 if month == until && matches!(range.since, Some(When::Month(_))) =>
             {
-                self.arg("--month", &month);
+                self.arg("month", &month);
                 self.word(month);
             }
             (since, until) => {
-                for (flag, end) in [("--since", &since), ("--until", &until)] {
+                for (name, end) in [("since", &since), ("until", &until)] {
                     if let Some(end) = end {
-                        self.arg(flag, end);
+                        self.arg(name, end);
                     }
                 }
                 let [since, until] = [since, until].map(Option::unwrap_or_default);
@@ -225,30 +231,33 @@ impl Filter {
             let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
             // `, ` and never `,`: two kinds must not read as one number with a thousands separator
             self.word(format!("kinds {}", kinds.join(", ")));
-            self.arg("--kinds", &kinds.join(","));
+            self.arg("kinds", &kinds.join(","));
         }
     }
 
-    /// The relay `url` of the parameter `name`, `relay_a`, whose flag has hyphens in place of `_`.
-    pub(super) fn relay(&mut self, name: &str, url: &RelayUrl) {
+    /// The relay `url` of the parameter `name`, `relay_a`.
+    pub(super) fn relay(&mut self, name: &'static str, url: &RelayUrl) {
         self.word(format!("{name} {}", url.as_str()));
-        let flag = format!("--{}", name.replace('_', "-"));
-        self.arg(&flag, &shell_word(url.as_str()));
+        self.arg(name, url.as_str());
     }
 
     pub(super) fn compare(&mut self, compare: Option<Compare>) {
         if let Some(compare) = compare {
             self.word(format!("compare {}", compare.as_str()));
-            self.arg("--compare", compare.as_str());
+            self.arg("compare", compare.as_str());
         }
         self.compare = compare;
     }
 
     /// The read parameter `name` when it is not the start value: `cite` names the value of each one beside the filter.
-    pub(super) fn read<T: PartialEq + ToString>(&mut self, name: &str, value: &T, start: &T) {
+    pub(super) fn read<T: PartialEq + ToString>(
+        &mut self,
+        name: &'static str,
+        value: &T,
+        start: &T,
+    ) {
         if value != start {
-            let flag = format!("--{}", name.replace('_', "-"));
-            self.arg(&flag, &value.to_string());
+            self.arg(name, &value.to_string());
         }
     }
 
@@ -262,7 +271,23 @@ impl Filter {
     }
 
     pub(super) fn args(&self) -> String {
-        self.args.join(" ")
+        let object = self.object.iter().map(|url| shell_word(url).into_owned());
+        let args = self.args.iter().map(|(name, value)| {
+            let flag = name.replace('_', "-");
+            format!("--{flag} {}", shell_word(value))
+        });
+        object.chain(args).collect::<Vec<_>>().join(" ")
+    }
+
+    /// The path of `question` with this filter: a page of a question has its name, `relay` that of its relay.
+    pub(super) fn link(&self, question: Question) -> Link {
+        let path = match &self.object {
+            Some(url) => format!("/v1/stats/relays/{}", relay_path(url)),
+            None => format!("/v1/stats/{}", question.word()),
+        };
+        let args = self.args.iter();
+        let args = args.filter(|(name, value)| !START_WORDS.contains(&(*name, value)));
+        args.fold(Link::to(path), |link, (name, value)| link.with(name, value))
     }
 }
 

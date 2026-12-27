@@ -4,15 +4,15 @@
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    AUTHOR_SHARE, By, CheckType, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy, Headline,
-    Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Period, PresenceWord, REACH_DAYS, RELAY_SHARE,
-    Reference, RelayScope, RelayState, RelaysBy, words,
+    AUTHOR_SHARE, By, CheckType, Compare, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy,
+    Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Period, PresenceWord, REACH_DAYS,
+    RELAY_SHARE, Reference, RelayScope, RelayState, RelaysBy, words,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
 use bigbrotr_query::stats::{MAX_REACH_DAYS, Sort as StatsSort, SpotCheckSort};
-use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Requires, Sort};
+use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Requires, Socket, Sort};
 use serde_json::{Value, json};
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
 use utoipa::openapi::schema::{
@@ -96,16 +96,19 @@ sets! {
     HowFar = [query("last", "How far back", "The last 24 hours by hour, the last 30 days by day, or the last 392 \
         days by two weeks. Without it: `day`.", one_of(words::<Last>()))];
     Grouped = [query("period", "Period", "The length of the period of one item.", one_of(words::<Period>()))];
+    Against = [query("compare", "Compare", "The period that each item stands against: the one before, or the same one a year \
+        before. Without it: none.", one_of(words::<Compare>()))];
     CountedBy = [query("count_by", "Counted by", "How a relay counts as one that has the event.",
         one_of(words::<CountBy>()))];
     CitedBy = [query("reference", "Reference", "How an event refers to another one. Without it: in any of the ways, \
         and an author counts once.", one_of(words::<Reference>()))];
     /// Which relays, for a list and for a count.
     Matching = [
-        query("scope", "Scope", "The part of the registry. Without it: the collected relays, and with `url` every known \
+        query("scope", "Scope", "The part of the registry. Without it: the collected relays, and with `relay` every known \
             one.", one_of(words::<RelayScope>())),
         query("state", "State", "The states in the registry.", list(one_of(words::<RelayState>()))),
         query("health", "Health", "The verdicts of the census.", list(one_of(words::<Health>()))),
+        query("socket", "Socket", "What the live socket of collect to the relay does.", list(one_of(words::<Socket>()))),
         query("network", "Network", "The networks.", list(one_of(words::<Network>()))),
         query("nip", "NIP", "A NIP that the relay has: as the census tested it where it tests the NIP, else as the relay \
             says.", whole(0, 65_535)),

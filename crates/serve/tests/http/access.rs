@@ -663,6 +663,10 @@ async fn pages_of(addr: SocketAddr, what: &str, url: &str, token: Option<&str>) 
 /// `doc` without the values of the moment and the cursors.
 fn settled(doc: Value) -> Value {
     match doc {
+        // the cursor that this page was asked with
+        Value::String(path) if path.starts_with("/v1/") => {
+            json!(path.split("cursor=").next().unwrap())
+        }
         Value::Array(items) => Value::Array(items.into_iter().map(settled).collect()),
         Value::Object(fields) => {
             let moment = ["as_of_ms", "at_ms", "behind_ms", "cost", "next", "plan"];
@@ -698,8 +702,8 @@ fn without_left_out(mut doc: Value, left_out: &Value) -> Value {
     doc
 }
 
-/// `doc` as a caller gets it who may not see a secret path: `/…` in place of the path, no links to its relay, and a set
-/// of relays in the order of what it shows.
+/// `doc` as a caller gets it who may not see a secret path: `/…` in place of the path, no links to its relay, no path of
+/// a document that is about it, and a set of relays in the order of what it shows.
 fn hidden(doc: Value) -> Value {
     let names = |v: &Value| KEYS.iter().any(|key| v.to_string().contains(key));
     match doc {
@@ -717,8 +721,15 @@ fn hidden(doc: Value) -> Value {
             Value::Array(items)
         }
         Value::Object(fields) => {
-            let of = |(name, v): (String, Value)| {
+            let is_list = fields
+                .get("format")
+                .is_some_and(|f| f != "bigbrotr.relay/1");
+            let of = |(name, mut v): (String, Value)| {
                 let gone = name == "links" && names(&v);
+                if gone && is_list {
+                    v["self"] = Value::Null;
+                    return (name, v);
+                }
                 (name, if gone { Value::Null } else { hidden(v) })
             };
             Value::Object(fields.into_iter().map(of).collect())

@@ -7,7 +7,7 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AccessMode, Network, Provenance, Source, every_key_required, thousands};
+use super::{AccessMode, Links, Network, Provenance, Source, every_key_required, thousands};
 use crate::policy::KindRuns;
 
 format_word!(MetaFormat, "bigbrotr.meta/1");
@@ -40,6 +40,7 @@ pub struct MetaDoc {
     pub search_progress: Option<u8>,
     /// The time of the answer, Unix ms.
     pub as_of_ms: i64,
+    pub links: Links,
 }
 
 /// The software of this installation.

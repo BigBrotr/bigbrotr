@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
-    CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Cost, Denominator, EventItem,
-    Missing, MissingWord, Question, Reference, StatsPage,
+    CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Denominator, EventItem, Missing,
+    MissingWord, Question, Reference,
 };
 use bigbrotr_core::{EventId, Kind, Level};
 use clickhouse::Row;
@@ -61,7 +61,7 @@ pub async fn cited(
     costed(q, budget, async {
     let word = ask.reference.word();
     let mut filter = Filter::default();
-    filter.arg("--reference", word);
+    filter.arg("reference", word);
     filter.word(format!("reference {word}"));
 
     let r = Reads::new(q, budget);
@@ -120,6 +120,7 @@ pub async fn cited(
     };
     let places = u64::try_from(places).unwrap_or(u64::MAX);
     let next = has_next.then(|| frame.next([before.saturating_add(places)]));
+    let page = frame.page(next);
     Ok(CitedDoc {
         format: CitedFormat::V1,
         meaning: CitedMeaning::Sentence,
@@ -130,11 +131,7 @@ pub async fn cited(
         missing,
         complete: frame.complete(),
         citation: frame.citation(Denominator::None),
-        page: StatsPage {
-            next,
-            plan: "stats.cited".to_owned(),
-            cost: Cost::default(),
-        },
+        page,
     })
     })
     .await

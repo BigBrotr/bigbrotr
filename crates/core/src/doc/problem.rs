@@ -4,6 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::cut::METHODS;
 use super::{RankOver, RankRun, RankSurface, present};
 use crate::visible_json;
 
@@ -330,7 +331,7 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "u8")]
     pub recipe: Option<u8>,
-    /// `cut-not-kept` of a question with no such recipe: the section of the documentation about its table.
+    /// `cut-not-kept` of a question with no such recipe: the path of the block that says how it is counted.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -364,7 +365,16 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "Quota")]
     pub quota: Option<Quota>,
-    /// `search-building`: the share of the text index that is built, 0 to 100.
+    // docs/spec/api.md#errors.
+    /// `index-incomplete`: the insert days whose rows are written again, `YYYY-MM-DD`; `[]` for a whole table.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Vec<String>")]
+    pub insert_days: Option<Vec<String>>,
+    /// `index-incomplete`, `search-building`: how much of the table or of the text index is built, 0 to 100.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -412,6 +422,11 @@ pub struct ProblemDoc {
     pub request_id: Option<String>,
 }
 
+/// The wait of `index-incomplete`: a marked day takes seconds, a month of a whole table some minutes.
+const INDEX_RETRY_S: u32 = 60;
+/// The wait of `busy`: about the time that one anonymous statement may take.
+const BUSY_RETRY_S: u32 = 5;
+
 impl ProblemDoc {
     /// A problem with no field of its type.
     pub fn new(kind: ProblemType, title: String, detail: String, fix: Vec<String>) -> ProblemDoc {
@@ -434,6 +449,7 @@ impl ProblemDoc {
             address: None,
             needs: None,
             quota: None,
+            insert_days: None,
             progress: None,
             state: None,
             last: None,
@@ -449,6 +465,31 @@ impl ProblemDoc {
         ProblemDoc {
             what: Some(what),
             ..ProblemDoc::new(ProblemType::NotFound, title, detail, fix)
+        }
+    }
+
+    /// `index-incomplete`: a table that finds events is written again, whole or for `insert_days`, and `progress` percent
+    /// of it is there.
+    pub fn index_incomplete(
+        title: String,
+        detail: String,
+        fix: Vec<String>,
+        insert_days: Vec<String>,
+        progress: u8,
+    ) -> ProblemDoc {
+        ProblemDoc {
+            insert_days: Some(insert_days),
+            progress: Some(progress),
+            retry_after_s: Some(INDEX_RETRY_S),
+            ..ProblemDoc::new(ProblemType::IndexIncomplete, title, detail, fix)
+        }
+    }
+
+    /// `busy`: as many reads run at once as may.
+    pub fn busy(title: String, detail: String, fix: Vec<String>) -> ProblemDoc {
+        ProblemDoc {
+            retry_after_s: Some(BUSY_RETRY_S),
+            ..ProblemDoc::new(ProblemType::Busy, title, detail, fix)
         }
     }
 
@@ -501,11 +542,11 @@ impl ProblemDoc {
                 None,
                 format!("SQL recipe {n} gives the number at a cut from the record"),
             ),
-            Instead::Methods(section) => (
-                None,
-                Some(section.to_owned()),
-                format!("{section} says what the table keeps"),
-            ),
+            Instead::Methods(block) => {
+                let path = format!("{METHODS}#{block}");
+                let says = format!("{path} says what the question keeps");
+                (None, Some(path), says)
+            }
         };
         ProblemDoc {
             as_of: Some(as_of),
@@ -527,7 +568,7 @@ impl ProblemDoc {
 pub enum Instead {
     /// The number of the SQL recipe that computes it from the record.
     Recipe(u8),
-    /// No recipe: the section of the table, `statistics.md#<anchor>`.
+    /// No recipe: the block of the page "How it is counted", by the word of its question.
     Methods(&'static str),
 }
 

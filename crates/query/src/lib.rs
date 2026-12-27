@@ -61,7 +61,7 @@ use crate::error::date;
 
 pub use bigbrotr_store::lookup::{
     CheckFilter, Collect, EventRelayFilter, FirstRelays, RelayFilter, Relays, Requires, Scope,
-    SessionFilter, Sort,
+    SessionFilter, Socket, Sort,
 };
 pub use bigbrotr_store::reading::{RowCount, in_a_slot};
 pub use count::Number;
@@ -301,6 +301,7 @@ impl Query {
         path: Option<Path>,
         budget: Budget,
     ) -> Result<EventsDoc, ReadError> {
+        let links = f.link(after);
         // a walk goes on as it began: with no end when its `since` was later than the end that a list had then
         let f = &match after {
             Some(after) if after.is_of(f) => f.clone(),
@@ -327,6 +328,7 @@ impl Query {
                     plan: first_plan(*fixed, f).as_str().to_owned(),
                     cost: Cost::default(),
                     as_of_ms: self.as_of().await?,
+                    links,
                 },
             };
             if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {

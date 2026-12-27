@@ -5,9 +5,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    ContentGroups, Cost, Denominator, Form, GROUP_CONTAINMENT, GROUP_MIN_SHARED, Missing,
-    MonthGroups, NotStored, OverlapDoc, OverlapFormat, OverlapMeaning, OverlapPair, OverlapParams,
-    Question, StatsPage, share,
+    ContentGroups, Denominator, Form, GROUP_CONTAINMENT, GROUP_MIN_SHARED, Missing, MonthGroups,
+    NotStored, OverlapDoc, OverlapFormat, OverlapMeaning, OverlapPair, OverlapParams, Question,
+    share,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row;
@@ -185,6 +185,7 @@ pub async fn overlap(
         });
         let items: Vec<OverlapPair> = items.collect();
         let mut missing = Missing::default();
+        let page = frame.page(next);
         Ok(q.give(OverlapDoc {
             format: OverlapFormat::V1,
             meaning: OverlapMeaning::Sentence,
@@ -208,11 +209,7 @@ pub async fn overlap(
             complete: frame.complete(),
             kept: kept_months(kept),
             citation: frame.citation(Denominator::None),
-            page: StatsPage {
-                next,
-                plan: "stats.overlap".to_owned(),
-                cost: Cost::default(),
-            },
+            page,
         }))
     })
     .await
@@ -283,11 +280,11 @@ fn filter(ask: &OverlapAsk) -> Filter {
     }
     if ask.group_containment.to_bits() != GROUP_CONTAINMENT.to_bits() {
         filter.word(format!("group_containment {}", ask.group_containment));
-        filter.arg("--group-containment", &ask.group_containment.to_string());
+        filter.arg("group_containment", &ask.group_containment.to_string());
     }
     if ask.group_min_shared != GROUP_MIN_SHARED {
         filter.word(format!("group_min_shared {}", ask.group_min_shared));
-        filter.arg("--group-min-shared", &ask.group_min_shared.to_string());
+        filter.arg("group_min_shared", &ask.group_min_shared.to_string());
     }
     filter
 }

@@ -4,9 +4,8 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    Cost, DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields,
-    DeletionComplianceFormat, DeletionComplianceItem, DeletionComplianceMeaning, Missing,
-    MissingWord, NoParams, Question, StatsPage,
+    DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields, DeletionComplianceFormat,
+    DeletionComplianceItem, DeletionComplianceMeaning, Missing, MissingWord, NoParams, Question,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row as ChRow;
@@ -130,6 +129,7 @@ pub async fn deletion_compliance(
         let mut missing = Missing::default();
         let items = frame.known(q, items, ("items", needs), &mut missing);
         let params = NoParams {};
+        let page = frame.page(next);
         Ok(q.give(DeletionComplianceDoc {
             format: DeletionComplianceFormat::V1,
             meaning: DeletionComplianceMeaning::Sentence,
@@ -139,11 +139,7 @@ pub async fn deletion_compliance(
             complete: frame.complete(),
             kept: kept_months(frame.kept("deletion_compliance", &runs)),
             citation: frame.citation_with(&params)?,
-            page: StatsPage {
-                next,
-                plan: "stats.deletion_compliance".to_owned(),
-                cost: Cost::default(),
-            },
+            page,
         }))
     })
     .await
