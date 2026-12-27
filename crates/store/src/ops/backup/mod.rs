@@ -43,7 +43,7 @@ use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::job::{BackupEnd, BackupError, TargetRoom};
 use crate::pg::rows::{backup_proof, job, repeats};
-use crate::{Error, Store, ch_error, interrupt, pg_error};
+use crate::{Error, Store, ch_error, disk, interrupt, pg_error};
 
 /// A command waits this long for the job lock `backup`, then exits 1 and names the holder (start value).
 pub const LOCK_WAIT: Duration = Duration::from_secs(60);
@@ -1081,6 +1081,7 @@ async fn backup(
         bigbrotr: env!("CARGO_PKG_VERSION").to_owned(),
         database: record,
         bytes_written: written + postgres.bytes + config_bytes,
+        rebuilt_bytes: disk::rebuilt_bytes(store).await?,
         schema: manifest::SchemaVersions {
             clickhouse: ch_schema,
             postgres: pg_schema,

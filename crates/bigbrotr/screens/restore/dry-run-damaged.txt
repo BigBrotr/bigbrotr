@@ -6,4 +6,7 @@ damaged  sightings March 2026: pieces/sightings/202603/2027-04-01T0910Z at the
          target lacks 2 of its 31 files; it stays empty ✗
 damaged  events March 2026: pieces/events/202603/2027-04-01T0910Z at the target
          lacks 2 of its 31 files; it comes from the backup 2027-05-15T0911Z ✗
+room     2.40 TB are free: enough for the backup, but 550.00 GB are missing for
+         the 610.00 GB that are built again after it and the 240.00 GB that stay
+         free. History and what is built again wait until there is room !
 stop     do not stop: a restore starts again at zero: run it in tmux
