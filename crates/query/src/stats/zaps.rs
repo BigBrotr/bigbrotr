@@ -15,7 +15,7 @@ use super::ask::{Filter, Paging, Range};
 use super::cited::unknown;
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad};
 use super::months::{broken, list};
-use crate::cost::answered;
+use crate::cost::{answered, costed};
 use crate::denominator::month_name;
 use crate::{Budget, Query, ReadError};
 
@@ -166,7 +166,8 @@ pub async fn zaps(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<ZapsDoc, ReadError> {
-    answered(q, (ask, page), budget, async {
+    let has_targets = ask.target_type.is_some() || ask.target.is_some();
+    let read = async {
         ask.range.check()?;
         let types = ask.types()?;
         let mut filter = Filter::new(Period::Month);
@@ -226,8 +227,13 @@ pub async fn zaps(
             page,
         });
         doc.map_err(broken(VIEW))
-    })
-    .await
+    };
+    if has_targets {
+        // the items hold the public keys of persons: no later reader gets this answer
+        costed(q, budget, read).await
+    } else {
+        answered(q, (ask, page), budget, read).await
+    }
 }
 
 /// The rows of `frame` in a table whose alias is `t`.
@@ -310,23 +316,36 @@ async fn named(
     months: &[Signed],
 ) -> Result<(Vec<Zaps>, Option<String>), ReadError> {
     let types: Vec<String> = types.iter().map(|t| format!("'{}'", t.word())).collect();
-    let target = target.map(|t| format!(" AND t.target = unhex('{}')", hex::encode(t.bytes())));
+    let types = types.join(", ");
+    let of_target = target.map(|t| format!(" AND t.target = unhex('{}')", hex::encode(t.bytes())));
+    let of_target = of_target.unwrap_or_default();
     let (from, after) = frame.key.map(after).unwrap_or_default();
-    let sql = format!(
-        "SELECT toUInt32(t.month) AS month, toUInt8(t.target_type) AS target_type, lower(hex(t.target)) AS target, \
-                sum(t.receipts) AS receipts, sum(t.msat) AS msat, {MEDIAN} AS p50_msat, sum(t.invalid) AS invalid, \
-                sum(t.repeated) AS repeated, sum(t.implausible) AS implausible, \
-                (sum(t.self_n), sum(t.self_msat)) AS own, (sum(t.recv_n), sum(t.recv_msat)) AS receiver_signed \
-         FROM bigbrotr.zap_month AS t FINAL \
-         WHERE {of} AND t.month >= {from} AND t.target_type IN ({types}){target} \
-         GROUP BY t.month, t.target_type, t.target {after} \
-         ORDER BY month, target_type, msat DESC, target LIMIT {limit}",
-        of = of_frame(frame),
-        types = types.join(", "),
-        target = target.unwrap_or_default(),
-        limit = frame.limit + 1,
-    );
-    let mut found: Vec<Named> = r.rows("zap receipts by target", &sql, &[]).await?;
+    let left = months.iter().map(|m| m.month);
+    let left: Vec<u32> = left.filter(|month| u64::from(*month) >= from).collect();
+    // the rows of one target lie together; those of every target of a type are many, and a page ends in its first months
+    let whole = if target.is_some() { left.len() } else { 1 };
+    let mut found: Vec<Named> = Vec::new();
+    for span in left.chunks(whole.max(1)) {
+        let (Some(first), Some(last)) = (span.first(), span.last()) else {
+            break;
+        };
+        let limit = frame.limit + 1 - found.len();
+        let sql = format!(
+            "SELECT toUInt32(t.month) AS month, toUInt8(t.target_type) AS target_type, lower(hex(t.target)) AS target, \
+                    sum(t.receipts) AS receipts, sum(t.msat) AS msat, {MEDIAN} AS p50_msat, sum(t.invalid) AS invalid, \
+                    sum(t.repeated) AS repeated, sum(t.implausible) AS implausible, \
+                    (sum(t.self_n), sum(t.self_msat)) AS own, (sum(t.recv_n), sum(t.recv_msat)) AS receiver_signed \
+             FROM bigbrotr.zap_month AS t FINAL \
+             WHERE {of} AND t.month BETWEEN {first} AND {last} AND t.target_type IN ({types}){of_target} \
+             GROUP BY t.month, t.target_type, t.target {after} \
+             ORDER BY month, target_type, msat DESC, target LIMIT {limit}",
+            of = of_frame(frame),
+        );
+        found.extend(r.rows::<Named>("zap receipts by target", &sql, &[]).await?);
+        if found.len() > frame.limit {
+            break;
+        }
+    }
     let has_next = found.len() > frame.limit;
     found.truncate(frame.limit);
     let last = found.last().filter(|_| has_next);
