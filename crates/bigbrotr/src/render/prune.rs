@@ -50,12 +50,15 @@ fn plan(doc: &PruneDoc, style: &Style) -> String {
     match doc.what.as_str() {
         "months" | "provenance" => drop_plan(&mut s, doc, style),
         "import" => import_plan(&mut s, doc, style),
+        "author" if keeps_out(doc) => keep_out_plan(&mut s, doc),
         _ => match &doc.marked {
             Some(marked) => marked_plan(&mut s, doc, marked, style),
             None => rewrite_plan(&mut s, doc, style),
         },
     }
-    s.row("backup", &held(doc, style));
+    if !keeps_out(doc) {
+        s.row("backup", &held(doc, style));
+    }
     // The forms that remove events (docs/spec/collect.md#prune-pause).
     if doc.what != "provenance" && doc.to.is_none() {
         let waits = [
@@ -116,15 +119,24 @@ fn result(doc: &PruneDoc, style: &Style) -> String {
     match doc.what.as_str() {
         "months" | "provenance" => dropped(&mut s, doc, free, style),
         "import" => undone(&mut s, doc, style),
+        "author" if keeps_out(doc) => s.done(
+            true,
+            "no event was stored; the author stays out from now on",
+        ),
         _ => rewritten(&mut s, doc, style),
     }
     s.end()
 }
 
-/// Whether the plan found a row to remove or to rewrite.
+/// Whether the plan found a row to remove or to rewrite, or an author to keep out.
 fn found(doc: &PruneDoc) -> bool {
     let run = doc.import.as_ref().is_some_and(|i| i.source.is_some());
-    run || !doc.months.is_empty() || !doc.samples_months.is_empty()
+    run || !doc.months.is_empty() || !doc.samples_months.is_empty() || keeps_out(doc)
+}
+
+/// Whether the removal is that of an author with no stored event, for what comes later.
+fn keeps_out(doc: &PruneDoc) -> bool {
+    doc.author.is_some() && doc.months.is_empty() && doc.removed_at_ms.is_none()
 }
 
 fn nothing(doc: &PruneDoc) -> String {
@@ -150,8 +162,11 @@ fn nothing(doc: &PruneDoc) -> String {
         ("months", ..) => format!("nothing to drop before {before}"),
         ("provenance", ..) => format!("no sightings and no transitions to drop before {before}"),
         ("author", _, Some(npub), _) => {
+            let on = doc.removed_at_ms.map_or_else(String::new, |ms| {
+                format!(" on {}", Date::from_days(ms.div_euclid(86_400_000)))
+            });
             format!(
-                "nothing to remove: no stored event of author {}",
+                "nothing to remove: author {} was removed{on}, and what it dated up to then stays away",
                 inert(npub)
             )
         }
@@ -401,7 +416,7 @@ fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
     s.row("plan", &lines);
     let mut frees = compacted(doc, style);
     frees.push(vec![
-        "statistics keep these rows until the next rebuild".to_owned(),
+        "statistics keep these rows until bigbrotr rebuild <table>".to_owned(),
     ]);
     s.row("frees", &frees);
     for group in kind_groups(doc) {
@@ -416,6 +431,19 @@ fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             )]],
         );
     }
+}
+
+/// `--author` of a key with no stored event (docs/spec/data.md#stays-removed).
+fn keep_out_plan(s: &mut Screen<'_>, doc: &PruneDoc) {
+    let npub = inert(doc.author.as_deref().unwrap_or_default());
+    let lines = [
+        format!("author {npub}"),
+        "no event of the author is stored;".to_owned(),
+        "from now on no relay and no import brings one in, and".to_owned(),
+        "stats selective-absence does not name the author;".to_owned(),
+        "what the author dates later is collected as before".to_owned(),
+    ];
+    s.row("plan", &lines.map(|line| vec![line]));
 }
 
 /// What maintain writes in a second when it compacts a partition, measured on the full-density month

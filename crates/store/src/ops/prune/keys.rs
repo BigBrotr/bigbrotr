@@ -150,8 +150,16 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
                 progress: lacks.progress,
             });
         }
+        let removed_at_ms = match select {
+            Select::Author(_) => last_start(store, select).await?,
+            Select::Kind { .. } | Select::Id(_) => None,
+        };
+        // An author is removed for the time to come too (docs/spec/data.md#stays-removed), so the action has its row.
+        let is_first = matches!(select, Select::Author(_)) && removed_at_ms.is_none();
         return Ok(Plan {
+            form: is_first.then_some(Form::Keys(select)),
             events: Some(0),
+            removed_at_ms,
             ..Plan::default()
         });
     }
@@ -179,6 +187,18 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         events: Some(n),
         ..Plan::default()
     })
+}
+
+/// The start of the newest action on `select`, in Unix milliseconds; `None`: there was none.
+async fn last_start(store: &Store, select: Select) -> Result<Option<i64>, Error> {
+    store
+        .clickhouse()
+        .query("SELECT maxOrNull(toUnixTimestamp64Milli(at)) FROM prune_log WHERE what = ? AND arg = ?")
+        .bind(select.what())
+        .bind(select.arg())
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the last removal of the author"))
 }
 
 /// The look at `id_index` before `select` is read through it; `None` for a selection that reads no locator.

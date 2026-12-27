@@ -424,6 +424,9 @@ pub struct PruneDoc {
     pub import: Option<ImportDoc>,
     /// The author of `--author`, `npub1…`.
     pub author: Option<String>,
+    /// Of an author with no stored event: the start of the last action that removed the author, in Unix milliseconds, and
+    /// then this one does nothing; `null` when there was none, and then this one keeps the author out from now on.
+    pub removed_at_ms: Option<i64>,
     /// The event of `--id`, lower-case hex.
     pub event: Option<String>,
     pub dry_run: bool,
@@ -447,7 +450,7 @@ pub struct PruneDoc {
     /// The statistics tables that are not built, as before their first rebuild and after a restore, when the plan removes
     /// whole months: they never count what goes now. Empty for another form.
     pub not_counted_by: Vec<String>,
-    /// The `prune_log` id of this action; `null` in a dry run, with nothing to remove, with no `created_at` month to
+    /// The `prune_log` id of this action; `null` in a dry run, with nothing to do, with no `created_at` month to
     /// drop (a drop of `samples` alone needs no marker), and for `--kinds`, where each kind has an id of its own.
     pub id: Option<u64>,
     /// The `prune_log` ids of the actions that had stopped in the middle and that this run finished first.
@@ -1071,7 +1074,7 @@ async fn can_drop(store: &Store) -> Result<(), Error> {
 /// What one `prune_log` row removes or rewrites, read from the engine before it runs, then what its run did.
 #[derive(Default)]
 struct Plan {
-    /// The row to log; `None` with nothing to remove, or with only `samples` months.
+    /// The row to log; `None` with nothing to do, or with only `samples` months.
     form: Option<Form>,
     /// A drop: the months removed. The other forms: the partitions touched.
     months: Vec<u32>,
@@ -1084,6 +1087,7 @@ struct Plan {
     marked: Option<MarkedDoc>,
     /// `--import`: the run.
     import: Option<ImportDoc>,
+    removed_at_ms: Option<i64>,
     /// The id of the row, once it is written.
     id: Option<u64>,
     /// The rebuild jobs that the run queued.
@@ -1136,6 +1140,7 @@ impl Action {
             marked: plans.iter().find_map(|p| p.marked.clone()),
             import: plans.iter().find_map(|p| p.import.clone()),
             author: None,
+            removed_at_ms: plans.iter().find_map(|p| p.removed_at_ms),
             event: None,
             dry_run,
             months: union(|p| &p.months),

@@ -1,0 +1,4 @@
+$ bigbrotr prune --author npub1sg6…63m
+✓ nothing to remove: author
+  npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m was removed on
+  2027-05-20, and what it dated up to then stays away

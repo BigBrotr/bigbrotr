@@ -295,7 +295,7 @@ async fn copy_after_prune_stores_its_body() {
 
 // collect::a_removed_author_stays_away. Property: what `prune --author` removed beside a running collect does not come back
 // by a copy of a relay, whoever sends it and when: before the pause, while collect stops, and after the resume from
-// another relay. What the author dates after the removal is stored as before, and so is the event of another author. Relay
+// another relay. Nor does the event of an author who had none stored at the removal come in. What the author dates after the removal is stored as before, and so is the event of another author. Relay
 // A sends E and F every 100 ms from before the prune to the end. B's copy of E comes on the same socket before G, so when
 // G is in the record the copy was judged. Sources of truth: docs/spec/data.md#stays-removed; `events` and `sightings` by
 // SQL; `doctor --json`.
@@ -339,17 +339,24 @@ async fn a_removed_author_stays_away() {
     })
     .await;
 
-    let action = prune::Action::Author(e.pubkey);
-    let (ch, pg) = (clickhouse_admin_url(&db), postgres_url(&db));
-    let run = tokio::spawn(async move {
-        let store = Store::connect(&ch, &pg).await?;
-        let name = action.name();
-        prune::apply(&store, action, Some(&name), false).await
-    });
-    assert_eq!(done(&db, run).await.events, Some(1));
-    logged(&c, "collect starts", 2).await;
-    live_open(&db, &c, 2).await;
+    let never_seen = of(2, now() - 60, "of an author with no stored event");
+    for (at, (author, stored)) in [(e.pubkey, 1), (never_seen.pubkey, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        let action = prune::Action::Author(author);
+        let (ch, pg) = (clickhouse_admin_url(&db), postgres_url(&db));
+        let run = tokio::spawn(async move {
+            let store = Store::connect(&ch, &pg).await?;
+            let name = action.name();
+            prune::apply(&store, action, Some(&name), false).await
+        });
+        assert_eq!(done(&db, run).await.events, Some(stored));
+        logged(&c, "collect starts", at + 2).await;
+        live_open(&db, &c, 2).await;
+    }
     let g = of(0, now() + 1, "of the author, after the removal");
+    net.publish(1, never_seen.clone());
     net.publish(1, e.clone());
     net.publish(1, g.clone());
     wait_until("G acknowledged", &c, || async {
@@ -359,9 +366,11 @@ async fn a_removed_author_stays_away() {
     let _ = stop.send(());
     resend.await.unwrap();
     stop_clean(&db, c).await;
-    assert_eq!(bodies(&db, &e).await, 0);
-    for relay in ids {
-        assert_eq!(sightings(&db, &e, relay, "live").await, 0);
+    for gone in [&e, &never_seen] {
+        assert_eq!(bodies(&db, gone).await, 0);
+        for &relay in &ids {
+            assert_eq!(sightings(&db, gone, relay, "live").await, 0);
+        }
     }
     assert_eq!((bodies(&db, &f).await, bodies(&db, &g).await), (1, 1));
 }

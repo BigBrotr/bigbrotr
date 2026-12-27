@@ -595,6 +595,14 @@ fn of_an_author() -> Value {
     )
 }
 
+/// A prune of an author with no stored event.
+fn of_no_event() -> Value {
+    with(
+        of_an_author(),
+        json!({ "months": [], "events": 0, "rows": 0, "bytes": 0, "rebuilds": [] }),
+    )
+}
+
 fn largest_prune() -> Value {
     let months: Vec<u32> = (2020..2040).map(|y| y * 100 + 6).chain([0, 1]).collect();
     let kind = |kind| {
@@ -659,6 +667,20 @@ fn prunes() -> Vec<Reference> {
             "prune/author",
             "bigbrotr prune --author npub1sg6…63m",
             of_an_author(),
+        ),
+        of(
+            "prune/author-not-stored",
+            "bigbrotr prune --author npub1sg6…63m",
+            of_no_event(),
+        ),
+        of(
+            "prune/author-again",
+            "bigbrotr prune --author npub1sg6…63m",
+            // 2027-05-20 12:00:00 UTC
+            with(
+                of_no_event(),
+                json!({ "id": null, "free_bytes": null, "removed_at_ms": 1_810_814_400_000_i64 }),
+            ),
         ),
         of(
             "prune/id",
