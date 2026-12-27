@@ -481,7 +481,15 @@ impl Answer for CitedDoc {
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        Vec::new()
+        let run = self.ranking.iter().map(|run| {
+            format!(
+                "the authors that run {} of the ranking, of insert day {}, puts closer to its seeds than a key picked at \
+                 random",
+                run.run,
+                inert_line(&run.as_of)
+            )
+        });
+        some("ranked", run.collect()).into_iter().collect()
     }
 }
 
@@ -497,6 +505,9 @@ impl Paged for CitedDoc {
             .map(|i| {
                 let event = i.event.as_ref();
                 let mut row = vec![count(style, i.authors)];
+                if !style.tty {
+                    row.push(n(i.ranked));
+                }
                 row.extend([i.replies, i.quotes, i.reactions, i.reposts, i.zaps].map(n));
                 row.push(or_dash(event, |e| e.kind.to_string()));
                 row.push(if style.tty {
@@ -507,11 +518,14 @@ impl Paged for CitedDoc {
                 let author = event.map(|e| npub(&e.pubkey));
                 let text =
                     event.map(|e| or_dash(e.content.as_deref(), |text| content(text, style)));
+                // beside the event: 80 columns have no room for one more
+                let ranked = i.ranked.map(|n| format!("{} ranked{DOT}", count(style, n)));
+                let ranked = ranked.unwrap_or_default();
                 match (author, text) {
                     (Some(author), Some(text)) if style.tty => {
-                        row.push(format!("{}: {text}", short(&author)));
+                        row.push(format!("{ranked}{}: {text}", short(&author)));
                     }
-                    (None, _) if style.tty => row.push("not in this record".to_owned()),
+                    (None, _) if style.tty => row.push(format!("{ranked}not in this record")),
                     // a pipe has a field for each
                     (author, text) => row.extend([or_dash(author, |a| a), or_dash(text, |t| t)]),
                 }
