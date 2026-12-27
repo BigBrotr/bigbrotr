@@ -66,7 +66,8 @@ pub async fn sliced(
     in_parts(job, session, statement, slice, bounds, |part| {
         Box::pin(cut(job, fill, part))
     })
-    .await
+    .await?;
+    Ok(())
 }
 
 /// The statement of one part of a fill: an `INSERT INTO <table>_slice … SELECT`, with the parameters that every part has.
@@ -82,7 +83,7 @@ pub(crate) type Cut<'a, P> = Pin<Box<dyn Future<Output = Result<Vec<P>, Error>> 
 
 /// Puts the rows of the part `whole` in the target of `statement`, each once. `bounds` gives the parameters that name a
 /// part. A part that finds too little memory goes in the parts that `cut` makes of it, in their order, which together hold
-/// its rows once; when there are none, the failure of the part is that of the fill.
+/// its rows once; when there are none, the failure of the part is that of the fill. Returns how many parts it took.
 ///
 /// The proof of the lock before `<table>_slice` is made new keeps a run that lost its lock from emptying the one that
 /// the run with the lock fills now; the one before the attach keeps its rows out of the tables of that run.
@@ -93,10 +94,11 @@ pub(crate) async fn in_parts<'a, P: Copy>(
     whole: P,
     bounds: impl Fn(P) -> Vec<(&'static str, Value)>,
     cut: impl Fn(P) -> Cut<'a, P>,
-) -> Result<(), Error> {
+) -> Result<usize, Error> {
     let kind = statement.target.table();
     // The next part is the last one, so the parts of a part go in its place.
     let mut parts = vec![whole];
+    let mut filled = 0;
     while let Some(part) = parts.pop() {
         session.prove().await?;
         place::slice(job.store, statement.target).await?;
@@ -119,8 +121,9 @@ pub(crate) async fn in_parts<'a, P: Copy>(
         }
         session.prove().await?;
         place::add_slice(job.store, statement.target).await?;
+        filled += 1;
     }
-    Ok(())
+    Ok(filled)
 }
 
 /// The parts of `slice`, in order, which hold each counted row of it once: the range packed again with half of its rows
@@ -215,60 +218,14 @@ fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
     Some((low, high))
 }
 
-/// Whether the engine refused the statement its memory: `MEMORY_LIMIT_EXCEEDED`, or `CANNOT_WRITE_AFTER_BUFFER_CANCELED`,
-/// with which the same refusal answers when another thread of the statement was writing at that moment
-/// (docs/spec/statistics.md#slice-cut). The text of the engine can quote the bytes of an id, and of a text that is not
-/// UTF-8 the client keeps the code alone, with no full stop after it.
+/// Whether the engine refused the statement its memory (docs/spec/statistics.md#slice-cut).
 pub(in crate::stats) fn is_over_memory(error: &Error) -> bool {
-    matches!(
-        error,
-        Error::Store(bigbrotr_store::Error::ClickHouse {
-            source: clickhouse::error::Error::BadResponse(text),
-            ..
-        }) if matches!(text.split('.').next(), Some("Code: 241" | "Code: 734"))
-    )
+    matches!(error, Error::Store(error) if error.is_over_memory())
 }
 
 #[cfg(test)]
 mod tests {
-    use clickhouse::error::Error as Engine;
-
-    use super::{between, is_over_memory};
-    use crate::Error;
-
-    // Property: a refusal of memory is known by its two codes, with the text of the engine and without it, and no other
-    // code is one. Source of truth: the forms that the client gave for one statement on ClickHouse 26.8.73.10, and the
-    // two texts of code 734 that a fill at a memory limit gave there.
-    #[test]
-    fn over_memory_by_its_code() {
-        let refused = |text: &str| {
-            is_over_memory(&Error::Store(bigbrotr_store::Error::ClickHouse {
-                at: "a test".to_owned(),
-                source: Engine::BadResponse(text.to_owned()),
-            }))
-        };
-        assert!(refused(
-            "Code: 241. DB::Exception: Query memory limit exceeded: would use 38.15 MiB"
-        ));
-        assert!(refused("Code: 241"));
-        for place in ["JoiningTransform", "FillingRightJoinSide"] {
-            assert!(refused(&format!(
-                "Code: 734. DB::Exception: Cannot write to canceled buffer: While executing {place}. \
-                 (CANNOT_WRITE_AFTER_BUFFER_CANCELED)"
-            )));
-        }
-        for other in [
-            "Code: 24",
-            "Code: 2410",
-            "Code: 73",
-            "Code: 243. DB::Exception: Cannot reserve 1.00 MiB, not enough space",
-            "Code: 60. DB::Exception: Code: 241.",
-            "Code: 60. DB::Exception: Code: 734.",
-            "",
-        ] {
-            assert!(!refused(other), "{other}");
-        }
-    }
+    use super::between;
 
     // Property: no id lies between the two parts of a second, and the lowest and the highest id are in different parts,
     // so each cut makes both smaller; one id cannot be cut. Source of truth: the ids written here.

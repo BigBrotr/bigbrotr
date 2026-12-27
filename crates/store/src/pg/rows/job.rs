@@ -407,7 +407,7 @@ pub async fn take(c: &impl GenericClient, name: &str, at: SystemTime) -> Result<
     .collect()
 }
 
-/// The rows `ids` ended at `at`: `done`, or `failed`.
+/// Those of the rows `ids` that still run ended at `at`: `done`, or `failed`.
 pub async fn end(
     c: &impl GenericClient,
     ids: &[i64],
@@ -416,7 +416,7 @@ pub async fn end(
 ) -> Result<(), Error> {
     let state = if done { State::Done } else { State::Failed };
     c.execute(
-        "UPDATE job SET state = $2, ended = $3 WHERE id = ANY($1)",
+        "UPDATE job SET state = $2, ended = $3 WHERE id = ANY($1) AND state = 'running'",
         &[&ids, &state.as_str(), &at],
     )
     .await
@@ -897,12 +897,19 @@ pub struct JobsDone {
     pub incomplete: Vec<(String, SystemTime)>,
     /// The oldest mark of an insert day whose rows a read index can lack.
     pub marked_since: Option<SystemTime>,
+    /// Each of the asked jobs whose newest run has not ended, with its `STARTS`.
+    pub starts: BTreeMap<String, i64>,
 }
+
+/// The key, in the checkpoint of a job of maintain that runs or that a kill ended, of how many times it began since a
+/// run of it ended.
+pub const STARTS: &str = "starts";
 
 /// The facts of `Coordination::jobs_done`, in one statement.
 async fn jobs_done(
     c: &impl GenericClient,
     tables: &[&str],
+    jobs: &[&str],
     now: SystemTime,
 ) -> Result<JobsDone, Error> {
     let at = "read how far the jobs are";
@@ -915,8 +922,19 @@ async fn jobs_done(
                     ARRAY(SELECT tbl FROM derived WHERE state <> 'ok' ORDER BY coalesce(since, updated), tbl), \
                     ARRAY(SELECT coalesce(since, updated) FROM derived WHERE state <> 'ok' \
                           ORDER BY coalesce(since, updated), tbl), \
-                    (SELECT min(since) FROM marked_day)",
-            &[&tables, &COMPACT, &WAITS_SINCE, &BACKUP, &BACKUP_RUN, &now],
+                    (SELECT min(since) FROM marked_day), \
+                    (SELECT jsonb_object_agg(name, checkpoint -> $8) FROM job \
+                     WHERE name = ANY($7) AND checkpoint -> $8 IS NOT NULL)",
+            &[
+                &tables,
+                &COMPACT,
+                &WAITS_SINCE,
+                &BACKUP,
+                &BACKUP_RUN,
+                &now,
+                &jobs,
+                &STARTS,
+            ],
         )
         .await
         .map_err(pg_error(at))?;
@@ -929,6 +947,13 @@ async fn jobs_done(
             .zip(get::<Vec<SystemTime>>(&row, 4, at)?)
             .collect(),
         marked_since: get(&row, 5, at)?,
+        starts: json(&row, 6, at)?
+            .as_ref()
+            .and_then(|all| all.as_object())
+            .into_iter()
+            .flatten()
+            .filter_map(|(job, starts)| Some((job.clone(), starts.as_i64()?)))
+            .collect(),
     })
 }
 
@@ -1113,11 +1138,16 @@ impl Coordination {
         .await
     }
 
-    /// How far the jobs of maintain are at `now`; `tables`: those of the day job of this build. A row of another table
-    /// does not count.
-    pub async fn jobs_done(&self, tables: &[&str], now: SystemTime) -> Result<JobsDone, Error> {
+    /// How far the jobs of maintain are at `now`; `tables`: those of the day job of this build, and `jobs` those whose
+    /// starts are asked. A row of another one does not count.
+    pub async fn jobs_done(
+        &self,
+        tables: &[&str],
+        jobs: &[&str],
+        now: SystemTime,
+    ) -> Result<JobsDone, Error> {
         self.run(Again::Always, |c| async move {
-            let done = jobs_done(&c, tables, now).await;
+            let done = jobs_done(&c, tables, jobs, now).await;
             (c, done)
         })
         .await

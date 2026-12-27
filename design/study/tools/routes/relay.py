@@ -674,7 +674,7 @@ def docs_view():
                         + f'<pre class="code"><code>{W.esc(DOC)}</code></pre>',
                         aside=f"fetched {W.at(NIP11_AT)}", span=7,
                         source=W.src(["bigbrotr.docs"], json=f"{JSON}/-/nip11/4f1c9a2e77d0", sql="SELECT d.first_at, d.body\nFROM bb.relay_health_day(relay = 'wss://relay.damus.io') h\nJOIN bigbrotr.docs d ON d.sha256 = h.doc\nORDER BY h.day DESC\nLIMIT 1;")),
-                W.block("diff", f"What changed on {W.day('2026-11-30')}",
+                W.block("diff", f"What changed after {W.day('2026-11-30')}",
                         W.table(dcols, drows, form="list", size="", dense=True)
                         + W.cap("Fields the relay changed between the two versions; volatile fields left out."),
                         span=5, source=W.src(["bigbrotr.docs"], json=f"{JSON}/-/nip11", sql="SELECT DISTINCT d.sha256, d.first_at, d.body\nFROM bb.relay_health_day(relay = 'wss://relay.damus.io') h\nJOIN bigbrotr.docs d ON d.sha256 = h.doc\nORDER BY d.first_at DESC;")),

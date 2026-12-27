@@ -61,6 +61,17 @@ pub(crate) const TABLES: [&str; 32] = [
     "relay_declared",
 ];
 
+/// Every working table that the steps of the day job read, and the two columns that a step asks for.
+pub(crate) const WORKING: [&str; 7] = [
+    "day_pairs",
+    "day_events",
+    "day_new",
+    "day_tags",
+    "day_faults",
+    "facets",
+    "receipt",
+];
+
 pub(crate) const A: &str = "wss://a.example";
 pub(crate) const B: &str = "wss://b.example";
 /// Another address of the relay `A`.
@@ -294,23 +305,25 @@ impl Rig {
     }
 
     /// Runs the job at 00:15 UTC after the insert day `day`, within `limits`, until no day waits or a step fails;
-    /// returns what all the runs did. A run works on a day, or writes a row of `deletion_log`, exactly when `day::due`
-    /// says so.
+    /// returns what all the runs did. A run works on a day, or writes a row of `deletion_log` or those of
+    /// `headline_log`, exactly when `day::due` says so.
     pub(crate) async fn run_k(&self, day: i32, limits: impl Into<Limits>) -> Report {
         let limits = limits.into();
         let mut all = Report::default();
-        let logged = async || -> i32 {
-            let sql = "SELECT coalesce(max(done_ins), 0) FROM derived WHERE tbl = 'deletion_log'";
-            self.db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+        let logs = async || -> (i32, bool) {
+            let sql = "SELECT coalesce((SELECT done_ins FROM derived WHERE tbl = 'deletion_log'), 0), \
+                       coalesce((SELECT (checkpoint->>'open')::bool FROM job WHERE name = 'headline'), false)";
+            let row = self.db.postgres().query_one(sql, &[]).await.unwrap();
+            (row.get(0), row.get(1))
         };
         loop {
-            let before = logged().await;
+            let before = logs().await;
             let due = day::due(self.job(), after(day)).await.unwrap();
             let run = Box::pin(day::run(self.job(), after(day), limits));
             let report = self.beside_collect(run).await.unwrap();
             let report = report.unwrap_or_else(|| panic!("another run holds the working tables"));
             let worked = !report.days.is_empty() || !report.failed.is_empty();
-            assert_eq!(due, worked || logged().await > before);
+            assert_eq!(due, worked || logs().await != before);
             all.closed = report.closed;
             all.days.extend(report.days);
             all.failed.extend(report.failed);
