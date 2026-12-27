@@ -85,6 +85,11 @@ impl RowCount {
         self.rows.fetch_add(rows, Ordering::Relaxed);
     }
 
+    /// The same for the request of this task, if it is one: rows that it read from PostgreSQL.
+    pub fn add_here(rows: u64) {
+        let _ = COUNT.try_with(|count| count.add(rows));
+    }
+
     /// The rows of the statements that ended so far.
     pub fn rows(&self) -> u64 {
         self.rows.load(Ordering::Relaxed)

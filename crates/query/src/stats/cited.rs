@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
-    CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Denominator, EventItem, Missing,
-    MissingWord, Only, Question, Reference,
+    AuthorRankRun, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Denominator,
+    EventItem, Missing, MissingWord, Only, Question, Reference,
 };
 use bigbrotr_core::{EventId, Kind, Level};
 use bigbrotr_store::pg::rows::marked_day::Locator;
@@ -42,6 +42,9 @@ struct Counted {
     place: u64,
     id: String,
     authors: u64,
+    ranked: u64,
+    /// The run that `ranked` is of (`rank_runs`); 0: none.
+    run: u32,
     counts: (u64, u64, u64, u64, u64),
 }
 
@@ -85,8 +88,8 @@ pub async fn cited(
             SELECT id8 FROM bigbrotr.id_index WHERE id8 IN (SELECT toFixedString(substring(target, 1, 8), 8) {of_day}))"
     );
     let sql = format!(
-        "SELECT place, lower(hex(target)) AS id, authors, counts \
-         FROM (SELECT row_number() OVER (ORDER BY authors DESC, target) AS place, target, authors, \
+        "SELECT place, lower(hex(target)) AS id, authors, ranked, run, counts \
+         FROM (SELECT row_number() OVER (ORDER BY authors DESC, target) AS place, target, authors, ranked, run, \
                       (replies, quotes, reactions, reposts, zaps) AS counts {of_day}) \
          WHERE place > {before}{} ORDER BY place LIMIT {}",
         if ask.only.is_some() { &*stored_ids } else { "" },
@@ -106,6 +109,7 @@ pub async fn cited(
     let mut last = found.last().map(|c| c.place);
 
     let mut missing = Missing::default();
+    let mut ranking = None;
     let mut known = |(field, reference): (&str, Reference)| {
         let word = unknown(q, reference);
         missing.0.extend(word.map(|word| (field.to_owned(), word)));
@@ -123,12 +127,21 @@ pub async fn cited(
         missing.0.extend(marks.0);
         // the index has an event that a prune took until its rebuild
         found.retain(|c| ask.only.is_none() || events.contains_key(&c.id));
+        // A day is counted with one run, so the first row names it for all.
+        let run = found.first().map_or(0, |c| c.run);
+        if q.ranks && run != 0 {
+            ranking = r.within(q.run(run, r.rest)).await?.as_ref().map(AuthorRankRun::from);
+        }
+        if ranking.is_none() && !found.is_empty() {
+            missing.0.push(("items.ranked".to_owned(), MissingWord::NotMeasured));
+        }
         let items = found.into_iter().map(|c| {
             let event = events.remove(&c.id);
             let n = c.counts;
             CitedEvent {
                 id: c.id,
                 authors: c.authors,
+                ranked: ranking.is_some().then_some(c.ranked),
                 replies: replies.then_some(n.0),
                 quotes: quotes.then_some(n.1),
                 reactions: reactions.then_some(n.2),
@@ -152,6 +165,7 @@ pub async fn cited(
             reference: ask.reference,
             only: ask.only,
         },
+        ranking,
         items,
         missing,
         complete: frame.complete(),

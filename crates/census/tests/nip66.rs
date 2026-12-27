@@ -1366,9 +1366,10 @@ mod nip66 {
     }
 
     // Property: the texts and the lists of a hostile NIP-11 document are bounded: 64 tags of one list, each value once,
-    // at most 128 characters and no control character in a text, no content above 16 KiB; a list of a wrong type and a
-    // document that is not in the rows give nothing, and the event stays. Source of truth: docs/spec/nip66.md#layer-1,
-    // #extended; the documents are written here.
+    // at most 128 characters and no control character in a text, no content above 16 KiB; a list of a wrong type, a list
+    // of NIPs over the 4,096 bytes that a fact keeps and a document that is not in the rows give nothing, and the event
+    // stays. Source of truth: docs/spec/nip66.md#layer-1, #extended, docs/spec/census.md#nip11-rules; the documents are
+    // written here.
     #[test]
     fn hostile_document() {
         let p = Publish {
@@ -1383,12 +1384,20 @@ mod nip66 {
         let long = "a".repeat(129);
         let many: Vec<String> = (0..5_000).map(|i| format!("topic {i}")).collect();
         let t = event(
-            &json!({"tags": many, "attributes": many, "supported_nips": (0..5_000).collect::<Vec<u16>>()}),
+            &json!({"tags": many, "attributes": many, "supported_nips": (0..1_000).collect::<Vec<u16>>()}),
         );
         for name in ["t", "W", "N"] {
             assert_eq!(named(&t, name).len(), 64, "{name}");
         }
         assert_eq!(t.content, "", "more than 16 KiB");
+        let nips = |n: u16| {
+            event(&json!({ "tags": ["a"], "supported_nips": (0..n).collect::<Vec<u16>>() }))
+        };
+        // 0 to 999 take 3,891 bytes as JSON, and 5 more for each number after them
+        let (whole, over) = (nips(1_041), nips(1_042));
+        assert_eq!(named(&whole, "N").len(), 64);
+        assert_eq!(named(&over, "N"), Tags::new(), "over 4,096 bytes");
+        assert_eq!(named(&over, "t"), [["a"]]);
         let texts = json!([&long, "a\nb", "", "a", "a", "\u{7f}", &long[1..]]);
         let t = event(&json!({
             "tags": texts, "attributes": texts, "supported_nips": [1, 1, 11],

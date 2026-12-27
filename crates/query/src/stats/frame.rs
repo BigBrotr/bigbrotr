@@ -22,9 +22,7 @@ use super::ask::{Filter, Paging, Range, first_day, next_month};
 use super::compare::Months;
 use super::cursor::Cursor;
 use crate::complete::Ground;
-use crate::denominator::{
-    self, Weights, month_kindless_weighed, month_name, month_of, month_weighed,
-};
+use crate::denominator::{self, Weights, month_kindless_weighed, month_name, month_weighed};
 use crate::doors::{USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
@@ -536,20 +534,50 @@ pub(super) async fn states(
     Ok((states, holds_nothing))
 }
 
-/// The last insert day of the daily table `table`, and the months from `first` of that day up to it that are not
-/// recorded, as `first_off` gives them. `None` before the first closed day.
-pub(super) async fn newest(
-    r: Reads<'_>,
-    table: &'static str,
-    first: impl FnOnce(u16) -> u32,
-) -> Result<Option<(u16, BTreeMap<u32, u16>)>, ReadError> {
-    let off = r.within(r.q.unrecorded_days(r.rest)).await?;
-    let tables = [&[table][..], written(&off)].concat();
-    let Ok(day) = r.within(r.q.last_day(&tables, r.rest)).await? else {
-        return Ok(None);
-    };
-    let months = (first(day), month_of(day));
-    Ok(Some((day, first_off(r, &off, months, day).await?)))
+/// The last insert day of daily tables, read once for all of them.
+pub(super) struct Closed {
+    done: Vec<(String, u16)>,
+    /// The days without provenance.
+    off: Vec<Days>,
+}
+
+impl Closed {
+    pub(super) async fn of(r: Reads<'_>, tables: &[&str]) -> Result<Closed, ReadError> {
+        let off = r.within(r.q.unrecorded_days(r.rest)).await?;
+        let sql = format!(
+            "SELECT toString(tbl), done_ins FROM bigbrotr.derived_state FINAL WHERE tbl IN ('{}')",
+            [tables, &WRITTEN].concat().join("', '")
+        );
+        let done = r.rows("last day of the tables", &sql, &[]).await?;
+        Ok(Closed { done, off })
+    }
+
+    /// The last insert day of `table`: that of the days that say what is recorded too, when some days have no
+    /// provenance. `None` before the first closed day.
+    pub(super) fn day(&self, table: &str) -> Option<u16> {
+        let days = std::iter::once(table).chain(written(&self.off).iter().copied());
+        let day = |table: &str| {
+            let of = self.done.iter().find(|(name, _)| name == table);
+            of.map_or(0, |(_, day)| *day)
+        };
+        days.map(day).min().filter(|day| *day > 0)
+    }
+
+    /// The months from `first` to `last` that are not recorded up to the insert day `day`, as `first_off` gives them.
+    pub(super) async fn off(
+        &self,
+        r: Reads<'_>,
+        months: (u32, u32),
+        day: u16,
+    ) -> Result<BTreeMap<u32, u16>, ReadError> {
+        first_off(r, &self.off, months, day).await
+    }
+
+    /// Whether some insert day from `first` to `last` has no provenance.
+    pub(super) fn is_off(&self, (first, last): (u16, u16)) -> bool {
+        let mut off = self.off.iter();
+        off.any(|(from, to)| *from <= last && first <= *to)
+    }
 }
 
 /// The recorded months from `from` to `to` that `table`, one of the job of a month, holds by its SQL `month`, each with

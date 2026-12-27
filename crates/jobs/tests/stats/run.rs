@@ -237,6 +237,12 @@ async fn a_statement_that_does_not_fit_is_cut() {
                 '', 0, 'full', {D} FROM numbers(100000)"
     ))
     .await;
+    // A third of the authors stand in a ranking.
+    rig.ch("INSERT INTO rank_runs (run, converged) VALUES (7, 1)")
+        .await;
+    rig.ch("INSERT INTO rank (run, below, pubkey) \
+         SELECT 7, 0, pubkey FROM events GROUP BY pubkey HAVING cityHash64(pubkey) % 3 = 0")
+        .await;
     let made = async |table: &str, store: &Store| {
         let names = [table];
         let run = rebuild::run(rig.job_on(store), &names, Removed::Keep, after(D), ONE);
@@ -252,6 +258,10 @@ async fn a_statement_that_does_not_fit_is_cut() {
             table != "cited_day" || whole[0].starts_with("3000 "),
             "{whole:?}"
         );
+        if table == "cited_day" {
+            let ranked = "SELECT sum(ranked) > 0 AND sum(ranked) < sum(authors), min(run), max(run) FROM cited_day";
+            assert_eq!(rig.read(ranked).await, ["1 7 7"]);
+        }
         // With three quarters of what the largest statement took, and no spill.
         let peak: Vec<u64> = (rig.db)
             .query_log(
@@ -425,7 +435,7 @@ pub(crate) async fn killed<T>(rig: &Rig, run: impl Future<Output = T>, reached: 
 }
 
 /// Polls `run` until `seen` gives a value.
-async fn during<T, S>(
+pub(crate) async fn during<T, S>(
     mut run: Pin<&mut impl Future<Output = T>>,
     seen: impl Future<Output = S>,
 ) -> S {
