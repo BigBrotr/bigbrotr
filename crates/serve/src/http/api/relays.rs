@@ -28,7 +28,7 @@ pub(super) fn routes(routes: Routes) -> Routes {
 }
 
 /// The parameters that say which relays, in every resource that lists or counts them.
-fn matching(p: &mut Params) -> RelayFilter {
+pub(crate) fn matching(p: &mut Params) -> RelayFilter {
     let text = |text: &str| Ok(text.to_owned());
     let scope = p.one("scope", params::word);
     let mut filter = RelayFilter {
@@ -152,7 +152,7 @@ async fn nip11_version(
 }
 
 /// 32 bytes in hex.
-fn hash(text: &str) -> Result<[u8; 32], String> {
+pub(crate) fn hash(text: &str) -> Result<[u8; 32], String> {
     match decode(text) {
         Ok(Input::Hex(bytes)) => Ok(bytes.0),
         _ => Err("not 64 lower-case hex characters".to_owned()),

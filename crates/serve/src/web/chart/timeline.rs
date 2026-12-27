@@ -285,7 +285,7 @@ fn numbers(frame: &Frame<'_>, sightings: &[Arrival<'_>]) -> Html {
             (Method::Import, _) => Cell::Note("imported".to_owned()),
         };
         vec![
-            Cell::Name(fmt::visible(s.relay)),
+            Cell::Name(fmt::visible(s.relay), 1),
             Cell::Text(s.presence.to_owned()),
             Cell::Text(s.method.as_str().to_owned()),
             Cell::Text(fmt::moment(s.first_seen_ms, To::Milli)),
