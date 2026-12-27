@@ -31,6 +31,8 @@ pub struct Derived {
     pub canon_removed: Option<i32>,
     /// Months (YYYYMM) that a monthly job keeps because their source was removed.
     pub kept_months: Vec<i32>,
+    /// Months (YYYYMM) of a monthly table that still count by an older map than `canon`.
+    pub moved_months: Vec<i32>,
     /// The insert day up to which rows are rolled up; of `by_arrival`, up to which they are gone.
     pub rolled: i32,
     pub state: State,
@@ -47,6 +49,7 @@ impl Derived {
             canon: 0,
             canon_removed: None,
             kept_months: Vec::new(),
+            moved_months: Vec::new(),
             rolled: 0,
             state,
             updated,
@@ -59,7 +62,8 @@ pub async fn get(c: &impl GenericClient, tbl: &str) -> Result<Option<Derived>, E
     let at = "read a derived checkpoint";
     let row = c
         .query_opt(
-            "SELECT tbl, done_ins, epoch, canon, canon_removed, kept_months, rolled, state, updated \
+            "SELECT tbl, done_ins, epoch, canon, canon_removed, kept_months, rolled, state, updated, \
+                    moved_months \
              FROM derived WHERE tbl = $1",
             &[&tbl],
         )
@@ -76,6 +80,7 @@ pub async fn get(c: &impl GenericClient, tbl: &str) -> Result<Option<Derived>, E
             rolled: column(&r, 6, at)?,
             state: column(&r, 7, at)?,
             updated: column(&r, 8, at)?,
+            moved_months: column(&r, 9, at)?,
         })
     })
     .transpose()
@@ -97,12 +102,13 @@ pub(crate) async fn names(c: &impl GenericClient) -> Result<Vec<String>, Error> 
 pub async fn put(c: &impl GenericClient, d: &Derived) -> Result<(), Error> {
     c.execute(
         "INSERT INTO derived AS d (tbl, done_ins, epoch, canon, canon_removed, kept_months, rolled, state, since, \
-           updated) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $8 <> 'ok' THEN $9::timestamptz END, $9) \
+           updated, moved_months) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $8 <> 'ok' THEN $9::timestamptz END, $9, $10) \
          ON CONFLICT (tbl) DO UPDATE SET \
            since = CASE WHEN EXCLUDED.state <> 'ok' THEN coalesce(d.since, EXCLUDED.updated) END, done_ins = EXCLUDED.done_ins, epoch = EXCLUDED.epoch, \
            canon = EXCLUDED.canon, canon_removed = EXCLUDED.canon_removed, kept_months = EXCLUDED.kept_months, \
-           rolled = EXCLUDED.rolled, state = EXCLUDED.state, updated = EXCLUDED.updated",
+           rolled = EXCLUDED.rolled, state = EXCLUDED.state, updated = EXCLUDED.updated, \
+           moved_months = EXCLUDED.moved_months",
         &[
             &d.tbl,
             &d.done_ins,
@@ -113,6 +119,7 @@ pub async fn put(c: &impl GenericClient, d: &Derived) -> Result<(), Error> {
             &d.rolled,
             &d.state.as_str(),
             &d.updated,
+            &d.moved_months,
         ],
     )
     .await

@@ -4,7 +4,7 @@
 //! monthly table and a whole table of the month end again. `trigger` finds the tables that need it; `asked` rebuilds the
 //! one that a person names (docs/spec/cli.md#rebuild), and `leaving` says what `--drop-removed` takes out of it.
 
-mod moved;
+pub(super) mod moved;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime};
@@ -631,10 +631,7 @@ async fn needed(
         let stands = row.as_ref().is_some_and(|row| {
             row.state != State::Rebuilding && !(table.is_sum() && row.state == State::Failed)
         });
-        let is_moved = match row.filter(|_| table.relays()) {
-            Some(row) => moved::counts_by(session, table, &row).await? != canon,
-            None => false,
-        };
+        let is_moved = table.relays() && row.is_some_and(|row| row.canon != canon);
         let marks = level_raise::due(session, name, now).await?;
         let lists = match table {
             Table::Day(step) => step.lists(),
@@ -1460,6 +1457,7 @@ impl Rebuild<'_> {
                 row.done_ins = read.done;
                 row.canon = read.canon;
                 row.canon_removed = canon_removed;
+                row.moved_months.clear();
                 row.state = State::Ok;
                 epoch = row.epoch;
             })

@@ -599,6 +599,7 @@ async fn with_state(pg: &impl GenericClient, tbl: Locator, state: State) -> Resu
             canon: 0,
             canon_removed: None,
             kept_months: Vec::new(),
+            moved_months: Vec::new(),
             rolled: 0,
             state,
             updated,
@@ -615,8 +616,9 @@ pub(super) async fn copy_state(store: &Store, row: &Derived) -> Result<(), Error
     store
         .clickhouse()
         .query(
-            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
-             SELECT ?, ?, ?, ?, ?, ?, ?, fromUnixTimestamp64Milli(?)",
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, moved_months, state, \
+               updated) \
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, fromUnixTimestamp64Milli(?)",
         )
         .bind(&row.tbl)
         .bind(row.done_ins)
@@ -624,6 +626,7 @@ pub(super) async fn copy_state(store: &Store, row: &Derived) -> Result<(), Error
         .bind(row.canon)
         .bind(row.canon_removed)
         .bind(&row.kept_months)
+        .bind(&row.moved_months)
         .bind(row.state.as_str())
         .bind(ms)
         .execute()

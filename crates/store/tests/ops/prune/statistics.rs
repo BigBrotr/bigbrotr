@@ -95,6 +95,7 @@ async fn stands(db: &TempDb, table: &str, state: State, done_ins: i32, canon: i3
         canon,
         canon_removed: None,
         kept_months: Vec::new(),
+        moved_months: Vec::new(),
         rolled: 0,
         state,
         updated: SystemTime::now(),

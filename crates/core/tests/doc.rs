@@ -2555,11 +2555,11 @@ fn quoted_value(text: &str, key: &str) -> String {
 }
 
 /// Property: `Cut::cite` writes the one `cite` format of api.md#cut, character for character, with and without
-/// `canon_removed`; the command ends with `--as-of <as_of>` only for a question kept per insert day; months that were
+/// `canon_removed` and `canon_old_months`; the command ends with `--as-of <as_of>` only for a question kept per insert day; months that were
 /// counted on more than one day have the first and the last one; the slot of a v0.8 question is its `params` as
 /// `name value` pairs, or `params none`.
 /// Source of truth: the example cut and its `cite` line in the text of api.md#cut, the two `cite` lines of
-/// the screens of cli.md#stats, the template `map <canon>[ (removed months <canon_removed>)]` and the table of the denominator slot
+/// the screens of cli.md#stats, the template `map <canon>[ (removed months <canon_removed>; <n> months by an older one)]` and the table of the denominator slot
 /// of api.md#cut.
 #[test]
 fn cite_format() {
@@ -2589,6 +2589,22 @@ fn cite_format() {
     let want = line.replace(" · map 14 · ", " · map 14 (removed months 12) · ");
     assert_ne!(want, line);
     assert_eq!(removed.cite(&replication), want);
+    let old = |months: &[&str]| months.iter().map(|&m| m.to_owned()).collect::<Vec<_>>();
+    let both = Cut {
+        canon_old_months: old(&["2026-09", "2026-10"]),
+        ..removed
+    };
+    let want = line.replace(
+        " · map 14 · ",
+        " · map 14 (removed months 12; 2 months by an older one) · ",
+    );
+    assert_eq!(both.cite(&replication), want);
+    let one = Cut {
+        canon_old_months: old(&["2026-09"]),
+        ..cut.clone()
+    };
+    let want = line.replace(" · map 14 · ", " · map 14 (1 month by an older one) · ");
+    assert_eq!(one.cite(&replication), want);
 
     // The citations that the screens of `stats events` and `stats replication` end with, in lines of a terminal.
     let printed = ["stats/events", "stats/replication"].map(|screen| {

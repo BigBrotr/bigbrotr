@@ -528,6 +528,7 @@ SELECT table_name, as_of, state FROM bb.derived_state ORDER BY table_name
 | canon | UInt32 | Relay map version the table was built with. |
 | canon_removed | Nullable(UInt32) | Oldest relay map version of the rows that a rebuild kept for removed months; NULL when it kept none. |
 | kept_months | Array(Date) | Months kept because their source was removed, each as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040. |
+| moved_months | Array(Date) | Months that still count by an older relay map than canon, in the form of kept_months. |
 | state | Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3) | ok, rebuilding or failed. |
 | updated | DateTime64(3) | When the row was written, UTC milliseconds. |
 

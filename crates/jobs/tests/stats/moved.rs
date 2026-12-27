@@ -299,7 +299,7 @@ fn on(relay: u32, author: &str, at: u64, n: u64) -> Ev {
 
 // Property: another map moves also the months in which the changed address has no sighting: a list that names it says
 // what the author declared, and a horizon that an audit found on it holds for every copy of its relay. These months run
-// again 30 days after their last run, and until then the table names the map before. Source of truth: `rebuild::run`,
+// again 30 days after their last run, and until then the table names them. Source of truth: `rebuild::run`,
 // and the one author and the one horizon written here.
 #[tokio::test]
 async fn months_without_a_sighting() {
@@ -323,13 +323,13 @@ async fn months_without_a_sighting() {
     months(&rig).await;
     rig.map(&[(5, 1)], 1).await;
     moved(&rig, D).await;
-    let canon = "SELECT DISTINCT canon FROM derived_state FINAL \
+    let canon = "SELECT DISTINCT canon, moved_months != [] FROM derived_state FINAL \
                  WHERE tbl IN ('seen_only_here', 'no_holder_left', 'replication_month', 'deletion_compliance')";
-    assert_eq!(rig.read(canon).await, ["0"]);
+    assert_eq!(rig.read(canon).await, ["1 1"]);
 
     rig.run(D + 30).await;
     months(&rig).await;
-    assert_eq!(rig.read(canon).await, ["1"]);
+    assert_eq!(rig.read(canon).await, ["1 0"]);
     let counts = async || {
         let mut all = Vec::new();
         for sql in [
@@ -421,8 +421,8 @@ async fn a_removal_beside_the_repair() {
 }
 
 // Property: a month in which the changed address has 1% of the pairs runs again at once, and one in which it has less
-// waits until 30 days after its last run; the table names the map before until both ran. Source of truth: the events
-// written here, 1 of 100 in October and 1 of 101 in September.
+// waits until 30 days after its last run; the table names it until then. Source of truth: the events written here, 1 of
+// 100 in October and 1 of 101 in September.
 #[tokio::test]
 async fn one_percent_of_a_month() {
     let rig = five(false).await;
@@ -440,10 +440,10 @@ async fn one_percent_of_a_month() {
     moved(&rig, D).await;
     let relays = "SELECT month, arraySort(groupUniqArray(relay)) FROM seen_only_here WHERE month < 202611 \
                   GROUP BY month ORDER BY month";
-    let canon = "SELECT canon FROM derived_state FINAL WHERE tbl = 'seen_only_here'";
+    let canon = "SELECT canon, moved_months FROM derived_state FINAL WHERE tbl = 'seen_only_here'";
     assert_eq!(rig.read(relays).await, ["202609 [2,5]", "202610 [1,2]"]);
-    assert_eq!(rig.read(canon).await, ["0"]);
-    for (day, september, version) in [(D + 29, "[2,5]", "0"), (D + 30, "[1,2]", "1")] {
+    assert_eq!(rig.read(canon).await, ["1 [202609]"]);
+    for (day, september, version) in [(D + 29, "[2,5]", "1 [202609]"), (D + 30, "[1,2]", "1 []")] {
         rig.run(day).await;
         months(&rig).await;
         assert_eq!(rig.read(relays).await[0], format!("202609 {september}"));
@@ -499,6 +499,36 @@ async fn a_list_that_lost_its_relays() {
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D).await);
 }
 
+// Property: the tables that a repair made for itself and that a kill left are gone after the next run of the day job, and
+// no other table is. Source of truth: the names of the tables before.
+#[tokio::test]
+async fn what_a_kill_left_goes() {
+    const NAMES: &str =
+        "SELECT name FROM system.tables WHERE database = currentDatabase() ORDER BY name";
+    let rig = five(true).await;
+    rig.write(&[on(5, &hex32(0xa1, 1), T, 1)]).await;
+    rig.run(D).await;
+    let before = rig.read(NAMES).await;
+    for (name, like) in [
+        ("relay_day_was", "relay_day"),
+        ("relay_span_now", "relay_span"),
+        ("sightings_part", "sightings"),
+        ("events_part", "events"),
+        ("events_slice", "events"),
+    ] {
+        let sql = format!("CREATE TABLE {name} AS {like}");
+        rig.db.clickhouse().query(&sql).execute().await.unwrap();
+    }
+    let sql = "CREATE DICTIONARY canon_was (relay UInt64, canonical UInt32) PRIMARY KEY relay SOURCE(NULL()) \
+               LAYOUT(HASHED()) LIFETIME(0)";
+    rig.db.clickhouse().query(sql).execute().await.unwrap();
+    rig.run(D + 1).await;
+    let of_a_repair = |name: &String| before.contains(name) || !name.ends_with("_slice");
+    let after: Vec<String> = rig.read(NAMES).await;
+    let after: Vec<&String> = after.iter().filter(|name| of_a_repair(name)).collect();
+    assert_eq!(after, before.iter().collect::<Vec<_>>());
+    assert!(!rig.read(NAMES).await.contains(&"events_slice".to_owned()));
+}
 /// The days of `drawn_days`: notes and lists of eight authors, with what a repair could count otherwise than a rebuild. A
 /// note is dated in the hundred days before its insert day or on that day, and it is on one or two of the relays 1 and 2,
 /// or on one or two of the small ones too; a live row that came in the last seconds of a day can be written after

@@ -119,18 +119,6 @@ impl Touches {
     }
 }
 
-/// The relay map that the rows of `table` count by, or for a monthly table the one that its marks name.
-pub(super) async fn counts_by(
-    session: &Session,
-    table: Table,
-    row: &Derived,
-) -> Result<i32, Error> {
-    match table {
-        Table::Month(table) => marks::counts_by(session, table.name, row.canon).await,
-        _ => Ok(row.canon),
-    }
-}
-
 /// Brings each of `tables` to the loaded map. `None`: another process works on one of them, and nothing changed. It waits
 /// while a day of the day job or a month of the monthly tables runs.
 pub(super) async fn run(
@@ -156,9 +144,8 @@ pub(super) async fn run(
         let table = find(name)?;
         let row = derived::get(&session.pg, name).await?;
         let row = row.ok_or_else(|| not_built(name))?;
-        let was = counts_by(&session, table, &row).await?;
         groups
-            .entry((was, row.done_ins))
+            .entry((row.canon, row.done_ins))
             .or_default()
             .push((table, row));
     }
@@ -174,13 +161,32 @@ pub(super) async fn run(
         };
         let ran = group.run(&tables, &mut done).await;
         // The copies can be a large part of the disk, so they go after an error too, which is the one to report.
-        let swept = group.sweep(&tables).await;
+        let swept = sweep(job, &session).await;
         ran.and(swept)?;
     }
     for lock in &locks {
         session.unlock(lock).await?;
     }
     Ok(Some(done))
+}
+
+/// Drops what a repair made for itself, also one that was killed. `session` holds `day_pass`, and proves it before the
+/// first drop: the tables of a run that lost it are those of the next one.
+pub(in crate::stats) async fn sweep(job: Job<'_>, session: &Session) -> Result<(), Error> {
+    const KIND: &str = "moved_left";
+    let parts = [MAP, MOVED, LOST, SIGHTINGS, EVENTS].map(|(name, _)| format!("{name}_part"));
+    let slices = [SIGHTINGS, EVENTS].map(|(name, _)| format!("{name}_slice"));
+    let sums = SUMS.iter().chain([&SPAN]);
+    let asides = sums.flat_map(|table| [format!("{table}_was"), format!("{table}_now")]);
+    let names: Vec<String> = parts.into_iter().chain(slices).chain(asides).collect();
+    let sql = "SELECT name FROM system.tables WHERE database = currentDatabase() \
+               AND name IN {names:Array(String)} ORDER BY name";
+    let left: Vec<String> = run::read(job, sql, &[("names", names.into())], KIND).await?;
+    session.prove().await?;
+    for name in left {
+        place::drop_left(job.store, session, &name).await?;
+    }
+    place::drop_canon_was(job.store).await
 }
 
 /// The tables that count by the map `was` up to the insert day `day`.
@@ -266,21 +272,6 @@ impl Group<'_> {
     async fn gone(&self) -> Result<(Vec<u32>, Vec<u32>), Error> {
         let of_events = months_of(self.job, FROM_EVENTS).await?;
         Ok((of_events, months_of(self.job, FROM_SIGHTINGS).await?))
-    }
-
-    /// Drops what the group made for itself.
-    async fn sweep(&self, tables: &[(Table, Derived)]) -> Result<(), Error> {
-        let store = self.job.store;
-        for (part, _) in [MAP, MOVED, LOST, SIGHTINGS, EVENTS] {
-            place::drop_part(store, part).await?;
-        }
-        for (part, _) in [SIGHTINGS, EVENTS] {
-            place::drop_slice(store, self.session, part).await?;
-        }
-        for (table, _) in tables {
-            place::drop_asides(store, table.name()).await?;
-        }
-        place::drop_canon_was(store).await
     }
 
     fn ended(&self, table: &'static str, epoch: i32) -> Ended {

@@ -1074,6 +1074,7 @@ async fn checkpoint_rows() {
         canon: 3,
         canon_removed: Some(0),
         kept_months: vec![202_611, 202_612],
+        moved_months: vec![202_610],
         rolled: 20_700,
         state: derived::State::Rebuilding,
         updated: t(DAY_START),
@@ -1089,13 +1090,14 @@ async fn checkpoint_rows() {
     assert_eq!(
         dump(pg, "derived").await,
         [
-            "(relay_day,20796,2,3,0,\"{202611,202612}\",20700,failed,\"2026-12-09 00:00:00+00\",\"2026-12-09 \
+            "(relay_day,20796,2,3,0,\"{202611,202612}\",{202610},20700,failed,\"2026-12-09 00:00:00+00\",\"2026-12-09 \
              00:01:00+00\")"
         ]
     );
     let done = Derived {
         canon_removed: None,
         kept_months: vec![],
+        moved_months: vec![],
         state: derived::State::Ok,
         ..d.clone()
     };
@@ -1103,7 +1105,7 @@ async fn checkpoint_rows() {
     assert_eq!(derived::get(pg, "relay_day").await.unwrap(), Some(done));
     assert_eq!(
         dump(pg, "derived").await,
-        ["(relay_day,20796,2,3,,{},20700,ok,,\"2026-12-09 00:00:00+00\")"]
+        ["(relay_day,20796,2,3,,{},{},20700,ok,,\"2026-12-09 00:00:00+00\")"]
     );
 
     // invariant_day

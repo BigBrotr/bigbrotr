@@ -391,7 +391,7 @@ async fn rebuild_during_a_request() {
         db.postgres()
             .batch_execute(&format!(
                 "CREATE OR REPLACE VIEW derived AS SELECT tbl, done_ins, epoch, canon, canon_removed, kept_months, \
-                 rolled, {state} AS state, {updated} AS updated FROM derived_row"
+                 moved_months, rolled, {state} AS state, {updated} AS updated FROM derived_row"
             ))
             .await
             .unwrap();

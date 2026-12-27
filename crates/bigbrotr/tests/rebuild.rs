@@ -1164,8 +1164,12 @@ async fn rows_that_need_a_removed_month() {
     assert!(shown.starts_with(OTHERS), "{shown}");
     let lists = "SELECT toString(count()) FROM events WHERE kind = 10002";
     assert_eq!(rows(&db, lists).await, BTreeSet::from(["0".to_owned()]));
-    for table in ["write_relay_span", "relay_lag", "relay_first"] {
-        let shown = ran(&db, &collect, &["rebuild", table]).await;
+    for of in [
+        &["rebuild", "write_relay_span"],
+        &["rebuild", "relay_lag"],
+        &["rebuild", "relay_first"],
+    ] {
+        let shown = ran(&db, &collect, of).await;
         assert!(!shown.contains("other months"), "{shown}");
     }
     assert!(of_author().await, "{:?}", rows(&db, LAG).await);

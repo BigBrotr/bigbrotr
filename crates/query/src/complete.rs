@@ -79,6 +79,7 @@ impl Query {
             as_of: date(day),
             source: self.source.clone(),
             canon: ground.canon,
+            canon_old_months: Vec::new(),
             canon_removed: None,
             imports: ground.imports,
             config_hash: ground.config_hash,

@@ -194,12 +194,17 @@ pub(in crate::stats) async fn aside(store: &Store, next: Next, name: &str) -> Re
     run(store, &rename, table, &format!("set_{name}")).await
 }
 
-/// Drops what `aside` left of `table`.
-pub(in crate::stats) async fn drop_asides(store: &Store, table: &str) -> Result<(), Error> {
-    for name in ["was", "now"] {
-        drop_aside(store, table, name).await?;
+/// Drops `name`, a table that a job made for itself.
+pub(in crate::stats) async fn drop_left(
+    store: &Store,
+    session: &Session,
+    name: &str,
+) -> Result<(), Error> {
+    if let Some(table) = name.strip_suffix("_slice") {
+        return drop_slice(store, session, table).await;
     }
-    Ok(())
+    let drop = format!("DROP TABLE IF EXISTS {name} {NO_DROP_LIMIT}");
+    run(store, &drop, name, "drop_left").await
 }
 
 async fn drop_aside(store: &Store, table: &str, name: &str) -> Result<(), Error> {
