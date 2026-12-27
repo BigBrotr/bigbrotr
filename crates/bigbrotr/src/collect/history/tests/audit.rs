@@ -916,3 +916,64 @@ async fn a_pruned_author_stays_removed() {
     let first = (audits[0].status.as_str(), audits[0].compared);
     assert_eq!((first, audits[0].covered.0), (("ok", 12), DEC_1));
 }
+
+// Property: a relay that drops a kind goes on dropping it: the few ids of the kind that it lost since the audit that
+// found the horizon of the kind are below the next horizon, and no holes. Oracles: the events that the relay holds and
+// lost; docs/spec/data.md#transitions ("The horizon of a kind").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_horizon_of_a_kind_goes_on() {
+    let db = TempDb::new().await;
+    let t = DEC_1 + 3 * DAY_S;
+    let holds: Vec<Event> = (0..12).map(|i| shown_at(DEC_1 + 600 * i)).collect();
+    let first = of_kinds(&[16; 12], t);
+    let later = of_kinds(&[16; 5], t + 100);
+    let class = ReplayClass::Nip77(Nip77::default());
+    let net = replay(holds.clone(), Vec::new(), class).await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let known: Vec<(&Event, RelayId)> = holds.iter().chain(&first).map(|e| (e, r)).collect();
+    given(&db, &known).await;
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    // The relay gave 5 more of the kind the day after, and holds none of them any more.
+    let after = i64::try_from((START_S + DAY_S + DAY_S / 2) * 1_000).unwrap();
+    let copies: Vec<_> = later.iter().map(|e| (e, r, after)).collect();
+    sightings_given(&db, &copies, Method::Neg).await;
+    role.skip(DAY);
+    audited(&mut role, &db, r, 2).await;
+    role.stop().await;
+    let rows = horizons(&db, r).await;
+    assert_eq!(rows[0].2, 12);
+    assert_eq!(transitions(&db, r, "gone").await, Vec::new());
+}
+
+// Property: events that their author let expire are no horizon of their kind: the relay keeps the kind. Oracles: the
+// expiration of each event; docs/spec/statistics.md#removal-causes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn what_expired_is_no_horizon() {
+    let db = TempDb::new().await;
+    let t = DEC_1 + 3 * DAY_S;
+    let holds: Vec<Event> = (0..12).map(|i| shown_at(DEC_1 + 600 * i)).collect();
+    let key = &fixtures::keys()[0];
+    let expired: Vec<Event> = (0..12)
+        .map(|i| {
+            let tags = vec![vec!["expiration".to_owned(), (t + i + 60).to_string()]];
+            fixtures::signed(key, t + i, Kind(16), tags, String::new())
+        })
+        .collect();
+    let class = ReplayClass::Nip77(Nip77::default());
+    let net = replay(holds.clone(), Vec::new(), class).await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let known: Vec<(&Event, RelayId)> = holds.iter().chain(&expired).map(|e| (e, r)).collect();
+    given(&db, &known).await;
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    role.stop().await;
+    assert_eq!(horizons(&db, r).await, Vec::new());
+    assert_eq!(transitions(&db, r, "gone").await.len(), 12);
+}
