@@ -547,6 +547,7 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         | Report::Asked { session }
         | Report::Checkpoint { session, .. }
         | Report::Checked { session, .. }
+        | Report::Targets { session, .. }
         | Report::Samples { session, .. } => sessions.get(session).copied(),
         Report::Mark { .. } => None,
     }

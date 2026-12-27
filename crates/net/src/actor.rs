@@ -338,6 +338,12 @@ pub enum Report {
         ids: Vec<CheckedId>,
         reply: Option<oneshot::Sender<Judged>>,
     },
+    /// What came of each target that collect gave `session` (`Handle::targets`), when their request went out: before the
+    /// end of the session.
+    Targets {
+        session: SessionId,
+        ids: Vec<CheckedId>,
+    },
     /// With `Shared::evidence`: one dial of the live or the history socket (the history socket also carries the
     /// spot checks and the body fetches). A dial that found no live place on any address (`DialError::Revisit`), or
     /// that met the pause of the host (`DialError::Paused`), tried no connection and gives none.
@@ -744,6 +750,7 @@ pub struct Handle {
     control: watch::Sender<Control>,
     work: mpsc::UnboundedSender<Work>,
     checks: mpsc::UnboundedSender<Check>,
+    targets: mpsc::UnboundedSender<Check>,
     status: Arc<watch::Sender<status::Status>>,
     clock: Arc<dyn Clock>,
     /// The table and the relay of `Status::host_wait`.
@@ -841,6 +848,14 @@ impl Handle {
     /// to test, the check passes.
     pub fn check(&self, session: SessionId, ids: Vec<EventId>) {
         let _ = self.checks.send(Check { session, ids });
+    }
+
+    /// The targets of deletion requests that `session` asks once by id after its checks
+    /// (docs/spec/collect.md#spot-checks), named before the answer to one of its checks. What came of them is
+    /// `Report::Targets`; it tests no claim, so the session ends as without them. A session that ends before its request
+    /// can go out asks none.
+    pub fn targets(&self, session: SessionId, ids: Vec<EventId>) {
+        let _ = self.targets.send(Check { session, ids });
     }
 
     /// A body fetch by id for `session`, in the same queue: at most 500 ids per filter, one filter at a time. The ids
@@ -984,6 +999,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let (control, controls) = watch::channel(Control::default());
     let (work, queue) = mpsc::unbounded_channel();
     let (checks, answers) = mpsc::unbounded_channel();
+    let (targets, targeted) = mpsc::unbounded_channel();
     let kinds = Arc::new(Kinds::of(&shared.policy));
     let history_kinds = Arc::new(Kinds::history(&shared.policy));
     let skips_stored = shared
@@ -1024,7 +1040,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let history = History::new(
         ctx.clone(),
         queue,
-        answers,
+        (answers, targeted),
         stopped.clone(),
         control.subscribe(),
     );
@@ -1044,6 +1060,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         control,
         work,
         checks,
+        targets,
         status,
         clock,
         table,
@@ -1180,6 +1197,16 @@ struct Running {
 }
 
 impl Running {
+    /// Counts the copies, the cost and the rejects of `other`, a request beside the ones of this session.
+    fn takes(&mut self, other: Running) {
+        self.cost += other.cost;
+        self.found = self.found.saturating_add(other.found);
+        for (reason, n) in other.rejected {
+            let count = self.rejected.entry(reason).or_default();
+            *count = count.saturating_add(n);
+        }
+    }
+
     /// The end of `within` for the request that went out last.
     fn until(&self) -> Option<Duration> {
         self.within

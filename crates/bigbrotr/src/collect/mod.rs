@@ -23,6 +23,7 @@ mod lists;
 mod memory;
 pub(crate) mod metrics;
 mod relays;
+mod removals;
 mod rows;
 mod scheduler;
 mod spot;

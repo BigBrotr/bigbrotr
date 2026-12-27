@@ -16,10 +16,13 @@ const DAY_S: u64 = 24 * HOUR_S;
 /// other one once a week.
 const YOUNG_S: u64 = 30 * DAY_S;
 
+/// The longest time between two passes over a month.
+pub(crate) const ROUND_S: u64 = 7 * DAY_S;
+
 /// How long after one pass over `month` the next one is due.
 fn period(month: Window, now: u64) -> u64 {
     let young = month.t_from.saturating_add(YOUNG_S) > now || month.contains(now);
-    if young { DAY_S } else { 7 * DAY_S }
+    if young { DAY_S } else { ROUND_S }
 }
 
 /// The audits of one relay.
@@ -130,6 +133,12 @@ impl Audits {
         m.pass.map_or(u64::MAX, |(_, below)| below)
     }
 
+    /// A session of the pass over `month` wrote nothing: the whole pass begins again in an hour.
+    pub(crate) fn again(&mut self, month: Window, now: u64) {
+        let due = now.saturating_add(HOUR_S);
+        self.months.insert(month.t_from, Month { due, pass: None });
+    }
+
     /// The audit of `asked`, a part of one month, that ran from `started` to `now` ended with `end`.
     pub(crate) fn ended(&mut self, asked: Window, (started, now): (u64, u64), end: End) {
         self.turn = now.saturating_add(now.saturating_sub(started).min(HOUR_S));
@@ -193,7 +202,10 @@ mod tests {
                 continue;
             }
             if let Some(w) = audits.due(relay, 0, |_| false, false, now) {
-                asked.entry(plan::month(w.t_from).t_from).or_default().push(w);
+                asked
+                    .entry(plan::month(w.t_from).t_from)
+                    .or_default()
+                    .push(w);
                 free = now + 60;
                 audits.ended(w, (now, free), End::Covered(w));
             }
@@ -227,7 +239,10 @@ mod tests {
     #[test]
     fn a_pass_and_its_ends() {
         let [october, november, december] = MONTHS;
-        let relay = relay(vec![window(october, november + 10 * DAY_S), window(november + 12 * DAY_S, NOW)]);
+        let relay = relay(vec![
+            window(october, november + 10 * DAY_S),
+            window(november + 12 * DAY_S, NOW),
+        ]);
         let mut audits = Audits::default();
         audits.passed(plan::month(december), NOW - DAY_S + 100, NOW);
         let due = |a: &mut Audits, now| a.due(&relay, 0, |_| false, false, now);
@@ -244,7 +259,10 @@ mod tests {
         assert_eq!(due(&mut audits, NOW + 100), Some(plan::month(october)));
         audits.ended(plan::month(october), (NOW + 100, NOW + 100), End::Refused);
         let newest = window(december, NOW + 101 - 600);
-        assert_eq!(due(&mut audits, NOW + 101).map(|w| w.t_from), Some(newest.t_from));
+        assert_eq!(
+            due(&mut audits, NOW + 101).map(|w| w.t_from),
+            Some(newest.t_from)
+        );
         audits.ended(newest, (NOW + 101, NOW + 102), End::Covered(newest));
         assert_eq!(due(&mut audits, NOW + 102), None);
         assert_eq!(due(&mut audits, NOW + 100 + HOUR_S), Some(below));
@@ -255,8 +273,8 @@ mod tests {
         assert_eq!(audits.months[&november].due, NOW + 7 * DAY_S);
 
         let mut fresh = Audits::default();
-        let not_removed = |m: u64| m == november || m == december;
-        let of = |a: &mut Audits, since| a.due(&relay, since, not_removed, false, NOW);
+        let is_removed = |m: u64| m == november || m == december;
+        let of = |a: &mut Audits, since| a.due(&relay, since, is_removed, false, NOW);
         assert_eq!(of(&mut fresh, 0), Some(plan::month(october)));
         assert_eq!(of(&mut fresh, november), None);
         // History has its turn for as long as the audit took.

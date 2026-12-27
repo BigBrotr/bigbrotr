@@ -7,7 +7,7 @@
 //! says what came of each id (`Report::Checked`), and with the claim of each id (`Sampled`) that says how each check
 //! went and gives its `samples` rows, which wait in the stage for the final row of the session.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
@@ -18,6 +18,7 @@ use bigbrotr_store::coverage::Held;
 use bigbrotr_store::dedupe::KnownId;
 use bigbrotr_store::writer::{Claim, SampleOutcome, SampleRow};
 
+use super::removals::Audited;
 use super::scheduler::samples::{self, Known, Reservoir};
 use crate::metrics::{SpotKind, SpotResult};
 
@@ -73,6 +74,8 @@ pub(super) struct Claims {
     /// The session stopped before the end of its window (docs/spec/collect.md#nip77, "Pieces").
     pub(super) cut: bool,
     needs: Needs,
+    /// Of an audit: what its reconciliation says of the ids that the relay gave before.
+    pub(super) audited: Option<Audited>,
     verdict: Option<Verdict>,
 }
 
@@ -120,12 +123,14 @@ pub(super) enum Verdict {
 
 /// What the end of a NIP-77 session hands on: the `neg` sightings of its need ids, and the bodies of its wanted ids
 /// that came while it waited, whose rows now go (`Stage::verdict`).
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub(super) struct Ended {
     pub(super) sightings: Vec<KnownId>,
     pub(super) arrived: Vec<KnownId>,
     /// The known ids that the relay did not serve: those of `arrived` among them give no sighting.
     pub(super) unserved: HashSet<EventId>,
+    /// Of an audit whose samples passed.
+    pub(super) audited: Option<Audited>,
 }
 
 impl Claims {
@@ -141,6 +146,7 @@ impl Claims {
             twice: false,
             cut: false,
             needs: Needs::default(),
+            audited: None,
             verdict: None,
         }
     }
@@ -152,6 +158,9 @@ impl Claims {
     /// The need ids `known` of a finished piece; `twice`: another piece can have named one of them.
     pub(super) fn need(&mut self, known: Vec<KnownId>, twice: bool) {
         self.twice |= twice;
+        if let Some(audited) = &mut self.audited {
+            known.iter().for_each(|k| audited.holds(k.created_at()));
+        }
         let announced = Arc::make_mut(&mut self.announced);
         if announced.is_empty() {
             *announced = known;
@@ -238,12 +247,20 @@ impl Claims {
     /// (docs/spec/collect.md#nip77, "When a body arrives"): its sighting and the delete of its row wait for the end
     /// too. It is a need id whose body is known now, so the need sample can take it.
     pub(super) fn hold(&mut self, known: KnownId) {
+        if let Some(audited) = &mut self.audited {
+            audited.holds(known.created_at());
+        }
         Arc::make_mut(&mut self.arrived).push(known);
     }
 
-    /// A have id. The actor names each one of a session once.
-    pub(super) fn have(&mut self, created_at: u64, id: EventId) {
-        self.have.offer((created_at, id));
+    /// The have ids of a finished piece. The actor names each one of a session once.
+    pub(super) fn have(&mut self, ids: Vec<(EventId, u64)>) {
+        for (id, created_at) in &ids {
+            self.have.offer((*created_at, *id));
+        }
+        if let Some(audited) = &mut self.audited {
+            audited.have(ids.into_iter().map(|(id, at)| (at, id)));
+        }
     }
 
     /// For `Report::Samples`: the sample of the need ids whose body is known, at most 20 at random, and the have ids that
@@ -280,6 +297,7 @@ impl Claims {
         let mut announced = Arc::unwrap_or_clone(std::mem::take(&mut self.announced));
         let arrived = Arc::unwrap_or_clone(std::mem::take(&mut self.arrived));
         let unserved = std::mem::take(&mut self.needs).unserved;
+        let audited = (self.audited.take()).filter(|_| verdict == Verdict::Passed);
         let sightings = if verdict == Verdict::Passed {
             if !unserved.is_empty() {
                 announced.retain(|k| !unserved.contains(&k.id()));
@@ -292,6 +310,7 @@ impl Claims {
             sightings,
             arrived,
             unserved,
+            audited,
         };
         Some((verdict, ended))
     }
@@ -345,6 +364,32 @@ impl Named {
         }
     }
 
+    /// The seconds of them.
+    pub(super) fn seconds(&self) -> BTreeSet<u64> {
+        match self {
+            Named::Returned { ids, .. } => ids.values().copied().collect(),
+            Named::Announced(lists) => {
+                let ids = lists.iter().flat_map(|l| l.iter());
+                ids.map(KnownId::created_at).collect()
+            }
+        }
+    }
+
+    /// Those of `ids`, a short list, that it holds: a session can announce 1,000,000 ids.
+    pub(super) fn among(&self, ids: impl IntoIterator<Item = EventId>) -> HashSet<EventId> {
+        let mut asked: HashSet<EventId> = ids.into_iter().collect();
+        match self {
+            Named::Returned { .. } => {
+                asked.retain(|id| self.returned(id));
+                asked
+            }
+            Named::Announced(lists) => {
+                let ids = lists.iter().flat_map(|l| l.iter()).map(KnownId::id);
+                ids.filter(|id| asked.contains(id)).collect()
+            }
+        }
+    }
+
     /// A walk returned `id`.
     fn returned(&self, id: &EventId) -> bool {
         match self {
@@ -355,20 +400,8 @@ impl Named {
 
     /// Takes them out of `held`.
     fn leave_out(&self, held: &mut Vec<Held>) {
-        match self {
-            Named::Returned { .. } => held.retain(|h| !self.returned(&h.id)),
-            Named::Announced(lists) => {
-                // `held` is the short side: a session can announce 1,000,000 ids.
-                let asked: HashSet<EventId> = held.iter().map(|h| h.id).collect();
-                let named: HashSet<EventId> = lists
-                    .iter()
-                    .flat_map(|l| l.iter())
-                    .map(KnownId::id)
-                    .filter(|id| asked.contains(id))
-                    .collect();
-                held.retain(|h| !named.contains(&h.id));
-            }
-        }
+        let named = self.among(held.iter().map(|h| h.id));
+        held.retain(|h| !named.contains(&h.id));
     }
 }
 
@@ -454,6 +487,14 @@ pub(super) fn missing_known(
     (count, samples::random(&missing, seed))
 }
 
+/// The targets of deletion requests that a session asks after its checks (docs/spec/collect.md#spot-checks): those whose
+/// request its relay gave first up to `to_ms`.
+#[derive(Debug)]
+pub(super) struct Targets {
+    pub(super) sampled: Sampled,
+    pub(super) to_ms: i64,
+}
+
 /// The ids that one check asks, by their claim.
 #[derive(Debug)]
 pub(super) struct Sampled(pub(super) Vec<(SpotKind, Vec<Known>)>);
@@ -515,6 +556,7 @@ impl Sampled {
                 SpotKind::Need => Claim::Announced,
                 SpotKind::Have | SpotKind::Walk => Claim::Known,
                 SpotKind::Elsewhere => Claim::Elsewhere,
+                SpotKind::DeletedTarget => Claim::DeletedTarget,
                 // The probe is no session.
                 SpotKind::Probe => continue,
             };
@@ -557,8 +599,8 @@ mod tests {
     use bigbrotr_store::dedupe::{KnownId, Recent};
 
     use super::{
-        Arc, Asked, AskedKinds, CheckedId, Claims, Ended, IdOutcome, Known, Named, Sampled,
-        Stretch, Verdict,
+        Arc, Asked, AskedKinds, CheckedId, Claims, IdOutcome, Known, Named, Sampled, Stretch,
+        Verdict,
     };
     use crate::metrics::{SpotKind, SpotResult};
 
@@ -1053,7 +1095,7 @@ mod tests {
                 c.need(vec![*k], false);
             }
             for k in &held {
-                c.have(k.created_at(), k.id());
+                c.have(vec![(k.id(), k.created_at())]);
             }
             assert!(c.waits());
             c.hold(held[5]);
@@ -1089,17 +1131,11 @@ mod tests {
             } else {
                 Vec::new()
             };
-            assert_eq!(
-                ended,
-                Ended {
-                    sightings,
-                    arrived: vec![held[5]],
-                    unserved: HashSet::new(),
-                },
-                "{status:?}"
-            );
+            assert_eq!(ended.sightings, sightings, "{status:?}");
+            assert_eq!(ended.arrived, vec![held[5]], "{status:?}");
+            assert_eq!(ended.unserved, HashSet::new(), "{status:?}");
             assert!(!c.waits());
-            assert_eq!(c.verdict(Status::Ok), None, "once");
+            assert!(c.verdict(Status::Ok).is_none(), "once");
         }
         // Asked, and the runner stopped before anybody answered.
         let mut c = Claims::new(9, AskedKinds::default());
@@ -1112,13 +1148,8 @@ mod tests {
         c.hold(held[5]);
         let (verdict, ended) = c.verdict(Status::Ok).unwrap();
         assert_eq!(verdict, Verdict::Unproved);
-        assert_eq!(
-            ended,
-            Ended {
-                sightings: Vec::new(),
-                arrived: vec![held[5]],
-                unserved: HashSet::new(),
-            }
-        );
+        assert_eq!(ended.sightings, Vec::new());
+        assert_eq!(ended.arrived, vec![held[5]]);
+        assert_eq!(ended.unserved, HashSet::new());
     }
 }

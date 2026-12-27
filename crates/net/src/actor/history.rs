@@ -31,8 +31,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
-    CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, IdOutcome, LocalSet, Note, Report, Running,
-    delivery, report_ends, stop_signal, write,
+    CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, IdOutcome, LocalSet, Note, Report,
+    Running, delivery, report_ends, stop_signal, write,
 };
 use crate::addr::{Kind, Reach, RequestSlot, Table};
 use crate::auth::{self, Nip42};
@@ -88,6 +88,7 @@ pub(super) struct History<R> {
     ctx: Ctx<R>,
     queue: mpsc::UnboundedReceiver<Work>,
     checks: mpsc::UnboundedReceiver<Check>,
+    targets: mpsc::UnboundedReceiver<Check>,
     stopped: watch::Receiver<Option<super::Stop>>,
     /// The hold of collect (`Handle::hold_history`): no request goes out while it holds.
     control: watch::Receiver<Control>,
@@ -262,7 +263,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     pub(super) fn new(
         ctx: Ctx<R>,
         queue: mpsc::UnboundedReceiver<Work>,
-        checks: mpsc::UnboundedReceiver<Check>,
+        (checks, targets): (
+            mpsc::UnboundedReceiver<Check>,
+            mpsc::UnboundedReceiver<Check>,
+        ),
         stopped: watch::Receiver<Option<super::Stop>>,
         control: watch::Receiver<Control>,
     ) -> Self {
@@ -270,6 +274,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             ctx,
             queue,
             checks,
+            targets,
             stopped,
             control,
             socket: None,
@@ -607,9 +612,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
             }
         };
-        let ended = self.ctx.shared.clock.unix_ms();
         drop(reserve);
         self.credit(&None);
+        if matches!(
+            outcome.status,
+            Status::Ok | Status::Inconsistent | Status::Saturated
+        ) {
+            self.ask_targets(session, &mut sub, &mut s).await;
+        }
+        let ended = self.ctx.shared.clock.unix_ms();
         self.unsubscribe(&sub).await;
         // A walk that `stop` ended says nothing of the page that was out. A cut that is kept stays until a probe: a walk
         // finds a lower one again, and a relay that leaves events out of its answers would lower it with each walk.
@@ -750,6 +761,49 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .await;
         let sent = s.sent.is_some();
         (answer, sent.then_some(served))
+    }
+
+    /// Asks the targets that collect named for `session` (`Handle::targets`), once and by id, and gives it what came of
+    /// them. It counts in no rule of the session: only its copies, its cost and its rejects are of it. Nothing goes out
+    /// at credit 0.
+    async fn ask_targets(&mut self, session: SessionId, sub: &mut Sub, s: &mut Running) {
+        let mut ids = Vec::new();
+        while let Ok(named) = self.targets.try_recv() {
+            // Those of a session that ended before are dropped.
+            if named.session == session {
+                ids = named.ids;
+            }
+        }
+        if ids.is_empty() {
+            return;
+        }
+        let Ok(reserve) = self
+            .reserve(ids.len().saturating_mul(EVENT_BYTES_START))
+            .await
+        else {
+            return;
+        };
+        let at = self.ctx.shared.clock.unix_ms();
+        let filter = Filter::default();
+        let mut r = (self.ctx).running(session, s.access, Method::Req, filter, at);
+        r.asked = s.asked;
+        let (mut reserve, mut outcomes) = (Some(reserve), Outcomes::default());
+        for chunk in ids.chunks(self.ctx.ids_per_request()) {
+            let (answer, served) = self.by_ids(chunk.to_vec(), sub, &mut r, &mut reserve).await;
+            if let Some(served) = served {
+                outcomes.once(chunk, &served, &answer, r.sent_ms);
+            }
+            if !matches!(answer, Answer::Eose) {
+                break;
+            }
+        }
+        drop(reserve);
+        self.credit(&None);
+        s.takes(r);
+        if !outcomes.0.is_empty() {
+            let ids = outcomes.0;
+            self.ctx.report(Report::Targets { session, ids }).await;
+        }
     }
 
     /// Gives collect what came of the ids of a spot check of `session`, when a request went out.

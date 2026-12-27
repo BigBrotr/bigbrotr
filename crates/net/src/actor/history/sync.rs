@@ -1027,13 +1027,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 status
             };
         };
-        self.unsubscribe(&sub).await;
-        s.cost += r.cost;
-        s.found = s.found.saturating_add(r.found);
-        for (reason, n) in r.rejected {
-            let count = s.rejected.entry(reason).or_default();
-            *count = count.saturating_add(n);
+        s.takes(r);
+        if matches!(status, Status::Ok | Status::Inconsistent) {
+            self.ask_targets(session, &mut sub, s).await;
         }
+        self.unsubscribe(&sub).await;
         status
     }
 

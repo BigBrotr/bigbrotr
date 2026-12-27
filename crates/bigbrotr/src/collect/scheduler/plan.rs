@@ -371,6 +371,15 @@ pub(crate) fn month(t: u64) -> Window {
     }
 }
 
+/// The months up to the one of `clock`, the oldest first.
+pub(crate) fn months_until(clock: u64) -> Vec<Window> {
+    let whole = Window {
+        t_from: 0,
+        t_to: clock.saturating_add(1),
+    };
+    months(whole).map(month).collect()
+}
+
 /// 2040-01-01 00:00 UTC: every second from it on is in partition 1 (docs/spec/data.md#partitions).
 const PARTITION_1_START: u64 = 2_208_988_800;
 

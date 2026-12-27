@@ -53,10 +53,7 @@ fn sql(of: &str) -> String {
 impl Store {
     /// Those of `ids`, events of replaceable and addressable kinds with their `created_at`, that the record holds and
     /// knows no newer version of. A body that the record does not hold is of no known address, so it is not in the answer.
-    pub async fn newest_versions(
-        &self,
-        ids: &[(u64, EventId)],
-    ) -> Result<HashSet<EventId>, Error> {
+    pub async fn newest_versions(&self, ids: &[(u64, EventId)]) -> Result<HashSet<EventId>, Error> {
         let at = "read the versions of the ids of a relay";
         let mut newest = HashSet::new();
         for ids in ids.chunks(IDS) {

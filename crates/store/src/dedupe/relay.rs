@@ -147,21 +147,21 @@ async fn relay_rows(
 /// The seconds of one statement of `lost_ids`, under the 262,144 bytes of a statement (`max_query_size`).
 const SECONDS: usize = 10_000;
 
-/// Those of the asked ids that `relay` lost, by the record: `relay_ids` leaves them out, so a session that finds one of
-/// them on the relay is the proof of its return. The asked ids have a `created_at` among `seconds`, and `is_asked` says
-/// which they are.
+/// The ids that `relay` lost, by the record, with a `created_at` among `seconds` of `[from, to)`: `relay_ids` leaves them
+/// out, so a session that finds one of them on the relay is the proof of its return. `seconds` is not made for a relay
+/// that lost nothing there.
 pub async fn lost_ids(
     store: &Store,
     relay: RelayId,
-    seconds: &BTreeSet<u64>,
-    is_asked: impl Fn(&EventId) -> bool,
+    (from, to): (u64, u64),
+    seconds: impl FnOnce() -> BTreeSet<u64>,
 ) -> Result<Vec<(u64, EventId)>, Error> {
-    let (Some(first), Some(last)) = (seconds.first(), seconds.last()) else {
+    let removals = Removals::of(store, (from, to), relay).await?;
+    if removals.lost_none() {
         return Ok(Vec::new());
-    };
-    let removals = Removals::of(store, (*first, last.saturating_add(1)), relay).await?;
+    }
     let marked: HashSet<u64> = removals.marks.values().map(|m| m.created_at).collect();
-    let seconds: Vec<u64> = (seconds.iter().copied())
+    let seconds: Vec<u64> = (seconds().into_iter())
         .filter(|at| marked.contains(at) || removals.below(*at).is_some())
         .collect();
     let at = "read the ids that a relay lost";
@@ -188,7 +188,6 @@ pub async fn lost_ids(
         }
         lost.extend(open.settle(true));
     }
-    lost.retain(|(_, id)| is_asked(id));
     Ok(lost)
 }
 

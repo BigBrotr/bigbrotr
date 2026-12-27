@@ -382,7 +382,7 @@ impl<'a> Harness<'a> {
         )
         .await;
         for id in sightings().await {
-            tally.sighted(id);
+            tally.sighted(id, 0);
         }
 
         let end = tally.end(

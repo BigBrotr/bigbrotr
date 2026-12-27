@@ -14,6 +14,8 @@
 //!   (docs/spec/collect.md#nip77, "Unserved ids").
 //! - `revisit`: when a relay is asked again for its recent window, by which window, and the part of the request budget
 //!   of its host that the daily walks take (docs/spec/collect.md#recent-walk).
+//! - `audit`: when the set of a NIP-77 relay is compared again with ours in a month that history covered
+//!   (docs/spec/collect.md#audit).
 //! - `registry`: the actors that a read of the registry stops (docs/spec/collect.md#relays).
 //! - `share`: how many `wanted` rows a relay may have, and whether it may start a NIP-77 session
 //!   (docs/spec/flow.md#wanted-share).

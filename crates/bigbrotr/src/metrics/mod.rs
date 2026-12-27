@@ -132,7 +132,7 @@ pub(crate) fn reference_registry() -> Registry {
     registry
 }
 
-/// The `kind` of a spot check; `deleted_target` comes with v0.8 (docs/spec/flow.md#metrics, "spot checks").
+/// The `kind` of a spot check (docs/spec/flow.md#metrics, "spot checks").
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum SpotKind {
     Need,
@@ -140,15 +140,18 @@ pub(crate) enum SpotKind {
     Walk,
     Elsewhere,
     Probe,
+    /// It tests no claim: passed, when the relay no longer serves the target.
+    DeletedTarget,
 }
 
 impl SpotKind {
-    const EVERY: [SpotKind; 5] = [
+    const EVERY: [SpotKind; 6] = [
         SpotKind::Need,
         SpotKind::Have,
         SpotKind::Walk,
         SpotKind::Elsewhere,
         SpotKind::Probe,
+        SpotKind::DeletedTarget,
     ];
 
     pub(crate) fn word(self) -> &'static str {
@@ -158,6 +161,7 @@ impl SpotKind {
             SpotKind::Walk => "walk",
             SpotKind::Elsewhere => "elsewhere",
             SpotKind::Probe => "probe",
+            SpotKind::DeletedTarget => "deleted_target",
         }
     }
 }

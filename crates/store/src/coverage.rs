@@ -47,6 +47,9 @@ pub const HISTORY: &str =
 /// recovery that follows.
 pub const REVISIT: &str = "JSONExtractBool(filter, 'revisit')";
 
+/// An audit of a month that history covered, by the note of its `filter` (docs/spec/collect.md#audit): a revisit too.
+const AUDIT: &str = "JSONExtractBool(filter, 'audit')";
+
 /// The window `[asked.1, asked.2)` of `created_at` that a closed `req` or `neg` row of `sessions` stands for: the
 /// written one; when that covers nothing, the asked one, `[since, until + 1)` of `filter`
 /// (docs/spec/data.md#sessions). JSONExtract alone reads `"123"`, `1.5` and `true` as numbers; collect writes both as
@@ -355,8 +358,68 @@ impl Store {
         Ok(out)
     }
 
-    /// Per relay, its newest closed revisit that ended at or after `since`. One whose filter names no window below its
-    /// `t_to` is not in it.
+    /// The NIP-77 sessions that ended `ok` at or after `since` and compared the set of their relay down to one of
+    /// `bottoms`, the first seconds that history asks of the months: an audit or a session of history. Per relay and bottom
+    /// the start of the newest, in Unix seconds.
+    pub async fn compared_since(
+        &self,
+        since: SystemTime,
+        bottoms: &[u64],
+    ) -> Result<Vec<(RelayId, u64, u64)>, Error> {
+        let rows: Vec<(u32, u64, u32)> = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT relay, t_from, toUnixTimestamp(max(started)) FROM sessions FINAL \
+                 WHERE method = 'neg' AND status = 'ok' AND t_from < t_to AND t_from IN ? \
+                   AND ended >= fromUnixTimestamp64Milli(?) AND ({AUDIT} OR NOT {REVISIT}) \
+                 GROUP BY relay, t_from"
+            ))
+            .bind(bottoms)
+            .bind(unix_ms(since))
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the last audits"))?;
+        let row = |(relay, bottom, started)| (RelayId(relay), bottom, u64::from(started));
+        Ok(rows.into_iter().map(row).collect())
+    }
+
+    /// The partitions whose events a prune took by whole months, and the partition below which one took events by their
+    /// kind, 0 for none (docs/spec/data.md#prune): history does not ask these seconds again, and a comparison of ids there
+    /// would bring back what went.
+    pub async fn pruned_partitions(&self) -> Result<(HashSet<u32>, u32), Error> {
+        let (months, below): (Vec<u32>, u32) = self
+            .clickhouse()
+            .query(
+                "SELECT groupUniqArrayArrayIf(JSONExtract(arg, 'Array(UInt32)'), what IN ('months', 'provenance', 'keep')), \
+                   maxIf(if(JSONHas(arg, 'before'), toUInt32(JSONExtractUInt(arg, 'before')), \
+                            toYYYYMM(addMonths(toDate(at, 'UTC'), 1))), what = 'kind') \
+                 FROM prune_log FINAL",
+            )
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the months that a prune took"))?;
+        Ok((months.into_iter().collect(), below))
+    }
+
+    /// The start of the newest history session of `relay` that ended `ok` and started before the second `before`, in Unix
+    /// seconds.
+    pub async fn last_ok(&self, relay: RelayId, before: u64) -> Result<Option<u64>, Error> {
+        let started: u32 = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT toUnixTimestamp(max(started)) FROM sessions FINAL \
+                 WHERE relay = ? AND {HISTORY} AND status = 'ok' AND toUnixTimestamp(started) < ?"
+            ))
+            .bind(relay.0)
+            .bind(before)
+            .fetch_one()
+            .await
+            .map_err(ch_error("read the last history session of a relay"))?;
+        Ok((started > 0).then_some(u64::from(started)))
+    }
+
+    /// Per relay, its newest closed revisit of the recent window that ended at or after `since`: no audit. One whose
+    /// filter names no window below its `t_to` is not in it.
     pub async fn revisits(&self, since: SystemTime) -> Result<BTreeMap<RelayId, Revisited>, Error> {
         type Raw = (u32, u8, u64, u64, u64, i64, i64);
         let rows: Vec<Raw> = self
@@ -365,7 +428,7 @@ impl Store {
                 "SELECT relay, toUInt8(status), JSONExtractUInt(filter, 'since') AS since, t_from, t_to, \
                    toUnixTimestamp64Milli(started) AS started_ms, toUnixTimestamp64Milli(ended) AS ended_ms \
                  FROM sessions FINAL \
-                 WHERE {HISTORY} AND {REVISIT} AND status != 'open' AND ended_ms >= ? \
+                 WHERE {HISTORY} AND {REVISIT} AND NOT {AUDIT} AND status != 'open' AND ended_ms >= ? \
                    AND JSONHas(filter, 'since') AND since < t_to \
                  ORDER BY relay, started_ms DESC, id DESC LIMIT 1 BY relay"
             ))

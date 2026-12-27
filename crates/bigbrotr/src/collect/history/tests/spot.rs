@@ -1549,6 +1549,8 @@ async fn late_event_not_asked() {
 async fn checker(db: &TempDb, whole: usize) -> Checker {
     Checker {
         whole,
+        since_ms: 0,
+        targets: HashMap::new(),
         store: Arc::new(db.store_as("collect").await),
         hub: Hub::new().0,
         actors: Actors::default(),
