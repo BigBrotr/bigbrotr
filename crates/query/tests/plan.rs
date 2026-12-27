@@ -6,6 +6,7 @@
 
 mod common;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::EventId;
@@ -19,8 +20,9 @@ use common::fixture::{A2, A3, A4, Ev, TWIN1, fixture, id_of, insert_events, tag}
 use common::whole::Whole as _;
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, bodies, by, counted, database, direct, filter, ids_of,
-    next_of, now, query, rebuild, rows, run, too_broad, with_limit,
+    next_of, now, query, query_on, rebuild, rows, run, too_broad, with_limit,
 };
+use futures_util::future::join_all;
 
 /// The author of the 1,000 addresses of `limits_run`.
 const A5: &str = "5555555555555555555555555555555555555555555555555555555555555555";
@@ -364,6 +366,16 @@ async fn mixed() -> (TempDb, u64) {
     (db, end)
 }
 
+/// One page of `cheapest_path`: its place among the pages, its ids, and the rows that the engine read for it. A page that
+/// is not whole stopped at the limit of its path.
+#[derive(Debug)]
+struct Page {
+    at: usize,
+    ids: Vec<String>,
+    is_whole: bool,
+    rows: u64,
+}
+
 // Property: for filters of one to four fields the core takes a path whose page reads at most twice the rows of the best
 // path of the filter, a rare field after a popular one, two popular fields and a quiet relay among them, and the page is
 // the same. Source of truth: `system.query_log` of the engine for the rows of each path, read one by one. A path stops at
@@ -373,16 +385,6 @@ async fn mixed() -> (TempDb, u64) {
 #[tokio::test]
 async fn cheapest_path() {
     let (db, end) = mixed().await;
-    let q = query(&db).await;
-    // the engine remembers the granules with no match, so the same read a second time counts fewer rows
-    let reader = db.reader().await;
-    run(
-        &db,
-        &format!(
-            "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', use_query_condition_cache = 0"
-        ),
-    )
-    .await;
     let few = r##""#t": ["few"]"##;
     let many = r##""#t": ["many"]"##;
     let cited = r##""#p": ["many"]"##;
@@ -398,7 +400,7 @@ async fn cheapest_path() {
     let loud = r#""relay": "wss://r1.example.com""#;
     let (one, rare) = (r#""kinds": [1]"#, r#""kinds": [30023]"#);
     let time = &format!(r#""since": {}"#, end - 20 * 86_400);
-    let (mut starts, mut asked) = (Vec::new(), Vec::new());
+    let (mut asks, mut asked) = (Vec::new(), Vec::new());
     for fields in [
         &[one][..],
         &[&author],
@@ -424,41 +426,83 @@ async fn cheapest_path() {
             r#"{{{}, "until": {end}, "limit": 20}}"#,
             fields.join(", ")
         ));
-        let mut pages = Vec::new();
-        let paths = plan::paths(&f);
-        let mut names: Vec<String> = paths.iter().map(ToString::to_string).collect();
-        names.push("chosen".to_owned());
-        for path in paths.into_iter().map(Some).chain([None]) {
+        let first = asks.len();
+        asks.extend(
+            plan::paths(&f)
+                .into_iter()
+                .map(|path| (f.clone(), Some(path))),
+        );
+        asks.push((f, None));
+        let fields: String = fields.join(", ").chars().take(80).collect();
+        asked.push((fields, first..asks.len()));
+    }
+
+    // The pages do not wait for each other. The log tells the reads of one reader apart by their time, so each lane has a
+    // reader of its own.
+    let next = AtomicUsize::new(0);
+    let lane = async |n: usize| {
+        let reader = db.reader_beside(n).await;
+        // the engine remembers the granules with no match, so the same read a second time counts fewer rows
+        run(
+            &db,
+            &format!(
+                "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', use_query_condition_cache = 0"
+            ),
+        )
+        .await;
+        let q = query_on(&db, db.store_as(&reader).await).await;
+        let (mut starts, mut pages) = (Vec::new(), Vec::new());
+        loop {
+            let at = next.fetch_add(1, Ordering::Relaxed);
+            let Some((f, path)) = asks.get(at) else { break };
             starts.push(Reads::from_now(&db).await);
             let budget = Budget {
                 max_rows_to_read: path.as_ref().map_or(ANSWER.max_rows_to_read, |_| 300_000),
                 ..ANSWER
             };
             let page = q
-                .events_by(&f, Newest::OfAnyDate, None, path, budget)
+                .events_by(f, Newest::OfAnyDate, None, path.clone(), budget)
                 .await
                 .unwrap();
-            pages.push((ids_of(&page), page.read_to.is_none()));
+            let ids = ids_of(&page);
+            pages.push(Page {
+                at,
+                is_whole: ids.len() == 20 || page.read_to.is_none(),
+                ids,
+                rows: 0,
+            });
         }
-        let fields = fields.join(", ");
-        let (chosen, _) = pages.last().unwrap();
-        for (page, is_end) in &pages {
-            let is_whole = page.len() == 20 || *is_end;
-            assert!(chosen.starts_with(page), "{fields}: {pages:?}");
-            assert!(!is_whole || page == chosen, "{fields}: {pages:?}");
+        if let Some(first) = starts.first() {
+            let reads = first.of_each_by(&db, &reader, &starts).await;
+            for (page, reads) in pages.iter_mut().zip(&reads) {
+                page.rows = rows(reads);
+            }
         }
-        asked.push((fields.chars().take(80).collect::<String>(), names));
-    }
-    let reads = starts[0].of_each(&db, &starts).await;
-    let mut reads = reads.iter().map(|reads| rows(reads));
+        pages
+    };
+    let pages = join_all((0..4).map(lane)).await;
+    let mut pages: Vec<Page> = pages.into_iter().flatten().collect();
+    pages.sort_by_key(|page| page.at);
+
     let mut table = Vec::new();
     let mut is_cheap = true;
-    for (fields, names) in asked {
-        let costs: Vec<(String, u64)> = names.into_iter().zip(&mut reads).collect();
-        let (chosen, paths) = costs.split_last().unwrap();
+    for (fields, of) in asked {
+        let (chosen, by_path) = pages[of.clone()].split_last().unwrap();
+        for page in by_path {
+            assert!(chosen.ids.starts_with(&page.ids), "{fields}: {pages:?}");
+            assert!(
+                !page.is_whole || page.ids == chosen.ids,
+                "{fields}: {pages:?}"
+            );
+        }
+        let names = asks[of].iter().filter_map(|(_, path)| path.as_ref());
+        let paths: Vec<(String, u64)> = names
+            .map(ToString::to_string)
+            .zip(by_path.iter().map(|page| page.rows))
+            .collect();
         let best = paths.iter().map(|(_, rows)| *rows).min().unwrap();
-        is_cheap &= chosen.1 <= 2 * best;
-        table.push(format!("{} of {best}: {paths:?}: {fields}", chosen.1));
+        is_cheap &= chosen.rows <= 2 * best;
+        table.push(format!("{} of {best}: {paths:?}: {fields}", chosen.rows));
     }
     assert!(is_cheap, "{table:#?}");
 }

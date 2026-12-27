@@ -162,8 +162,8 @@ impl TempDb {
         let shared = format!("REVOKE ALL ON {name}.* FROM {}", OWN.join(", "));
         let (_, _, revoked) = Box::pin(async {
             tokio::join!(
-                self.make_user("collect"),
-                self.make_user("census"),
+                self.make_user("collect", "collect"),
+                self.make_user("census", "census"),
                 self.clickhouse().query_raw(&shared).execute(),
             )
         })
@@ -531,20 +531,33 @@ impl TempDb {
         self.reader_of(&self.reader_public, "reader_public").await
     }
 
+    /// One more reader, the user `TempDb::own("reader_<n>")`: `system.query_log` tells its statements from those of the
+    /// readers beside it. A test asks once for each `n`.
+    pub async fn reader_beside(&self, n: usize) -> String {
+        self.is_migrated("reader");
+        self.make_user("reader", &format!("reader_{n}")).await
+    }
+
     async fn reader_of(&self, made: &tokio::sync::OnceCell<String>, role: &str) -> String {
+        self.is_migrated(role);
+        made.get_or_init(|| self.make_user(role, role))
+            .await
+            .clone()
+    }
+
+    fn is_migrated(&self, role: &str) {
         assert!(
             self.holds == Holds::Migrated,
             "the {role} of {} needs a migrated pair (TempDb::new)",
             self.name
         );
-        made.get_or_init(|| self.make_user(role)).await.clone()
     }
 
-    /// Makes the user `TempDb::own(role)` by the statements of the ClickHouse migrations that make the user `role`, in
+    /// Makes the user `TempDb::own(name)` by the statements of the ClickHouse migrations that make the user `role`, in
     /// the order of the files, with its name in the place of `role`, as `migrate` runs them in this database. Grants
     /// that follow each other go in one statement: the engine runs the access statements of all tests one by one.
-    async fn make_user(&self, role: &str) -> String {
-        let user = self.own(role);
+    async fn make_user(&self, role: &str, name: &str) -> String {
+        let user = self.own(name);
         let ch = self.clickhouse();
         let target = Target::of(self.store.clickhouse())
             .await

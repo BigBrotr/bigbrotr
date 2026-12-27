@@ -7,7 +7,7 @@ use bigbrotr_core::csv::Items;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, DeletionComplianceDoc, DeletionsDoc,
     NoHolderLeftDoc, OverlapDoc, RelayReachDoc, RelaysDoc, ReplicationDoc, SelectiveAbsenceDoc,
-    SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsSummaryDoc,
+    SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsSummaryDoc, ZapTarget, Zaps, ZapsDoc,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -160,6 +160,21 @@ fn equals_json() {
     let name = "stats.selective_absence";
     check::<SelectiveAbsenceDoc>(name, &golden(name));
     check::<RelayReachDoc>("stats.relay_reach", &golden("stats.relay_reach"));
+    check::<ZapsDoc>("stats.zaps", &golden("stats.zaps"));
+    // a month with no number first: a cell of each number is empty, and `missing` says why
+    let mut zaps = golden("stats.zaps");
+    zaps["items"][0] = json!(Zaps::not_measured(
+        "2026-10".to_owned(),
+        (Some(ZapTarget::Receiver), None),
+        2
+    ));
+    check::<ZapsDoc>("stats.zaps, not known", &zaps);
+    let doc: ZapsDoc = serde_json::from_value(zaps).unwrap();
+    let (rows, _) = Items::of(&doc).unwrap().rows(&doc).unwrap();
+    let first = format!("\"2026-10\",\"p\",{}2,\"{{", ",".repeat(11));
+    assert!(rows.starts_with(&first), "{rows}");
+    let why = "\"\"receipts\"\":\"\"not_measured\"\"";
+    assert_eq!(rows.matches(why).count(), 1, "{rows}");
     let mut relays = golden("relays");
     check::<RelaysDoc>("relays", &relays);
     // stranger text, an empty one, and objects that are null
