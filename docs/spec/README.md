@@ -19,7 +19,7 @@ This folder is the specification of BigBrotr: the decided design, one version on
 | [config.md](config.md) | `bigbrotr.toml`: the rule of a default and every default with its reason, the line between `init` and the file (the four questions, the flags), every table and key, levels and the `encrypted` storage group, provenance, prune and keep, constants, `config check`, five example files |
 | [cli.md](cli.md) | every command: grammar, flags, output, JSON contract, exit codes |
 | [api.md](api.md) | HTTP API: resources, parameters, errors, pagination, access modes, read-only SQL, export files, archive relay |
-| [web.md](web.md) | the web interface: pages, states, technology, operator view, demo snapshot |
+| [web.md](web.md) | the web interface: pages, states, technology, operator view |
 | [deploy.md](deploy.md) | Compose install, the static binary as the CLI, sizing, disk thresholds, backup, verify and restore, upgrade, hardening, monitoring, staging |
 | [security.md](security.md) | the threat model and its rules with their tests |
 | [code.md](code.md) | crates, dependency rules, interfaces between crates, errors, logs, metric names, tests, load test, replay server, gate |
@@ -424,7 +424,6 @@ They have no field. [web.md](web.md) owns their use; they are here so that one s
 | The numbers | the table twin of a chart | "Data", "Table" |
 | context line | the line of a page that says whose view this is and the time of the data | "banner", "header" |
 | operator login · log out | the token session | "sign in" (no account exists) |
-| Snapshot of D, not live | the demo | "demo", "sample data" |
 
 <a id="closed-lists"></a>**The closed lists.** A value that is not in its list is a bug. A list has one spelling. "Open" means: a release may add a value, and a
 client accepts a value that it does not know.

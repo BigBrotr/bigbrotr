@@ -58,7 +58,6 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `census` | the relay registry: the `open` and `read` check, health and the life cycle (v0.3); discovery, every check, NIP-66 publication (v0.5) | v0.3 |
 | `maintain` | compaction, backups and the daily backup verify step, the alert rules and notifications, scrub, locator rebuilds (v0.3); statistics jobs and `keep` (v0.4) | v0.3 |
 | `serve` | HTTP API and web interface (v0.6); archive relay (v0.9) | v0.6 |
-| `serve snapshot --out <dir> [--event <id>]` | write the static demo snapshot of the aggregate pages ([web.md#demo](web.md#demo)) | v0.6 |
 | `migrate [--dry-run] [--confirm=<migration>] [--no-backup]` | apply pending schema migrations, then exit; `--dry-run` prints the plan and applies nothing | v0.1 |
 | **Set up** | | |
 | `init [--yes] [--force] [--secrets] [--backup <url>] [--restore <url>] [answer flags]` | four questions, then write `compose.yaml`, `bigbrotr.toml`, `.env`, `secrets/`, `deploy/`, the data folder, `bigbrotr` and `README`; with `--restore` no question, and a folder for a backup ([init](#init)) | v0.3 |
