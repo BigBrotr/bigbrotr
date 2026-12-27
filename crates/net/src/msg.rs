@@ -20,7 +20,7 @@ pub struct Malformed;
 pub enum RelayMsg<'a> {
     /// `["EVENT", sub, event]`: `event` is the bytes of the third element as received, for `admit`.
     Event { sub: String, event: &'a [u8] },
-    /// `["EOSE", sub]`.
+    /// `["EOSE", sub]`, or with a third element: the array of the hints of NIP-67, which are read past.
     Eose { sub: String },
     /// `["CLOSED", sub, message]` or `["CLOSED", sub, message, params]`. The message is relay text: read for its
     /// prefix, never logged. `params` is the fourth element of NIP-01 when it is a string (the milliseconds of
@@ -91,7 +91,15 @@ impl<'a> RelayMsg<'a> {
             }
             "EOSE" => {
                 r.token(b',')?;
-                RelayMsg::Eose { sub: r.string()? }
+                let sub = r.string()?;
+                if r.next_is(b',') {
+                    r.token(b',')?;
+                    if !r.next_is(b'[') {
+                        return Err(NegError::Malformed);
+                    }
+                    r.value()?;
+                }
+                RelayMsg::Eose { sub }
             }
             "CLOSED" => {
                 r.token(b',')?;

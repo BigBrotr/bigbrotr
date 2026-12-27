@@ -297,7 +297,7 @@ impl Second {
     async fn collected(&self, archive: &Archive) -> Role {
         let (from, to) = (archive.start, archive.start + 2 * DAY);
         read_down_to(&self.db, &self.relays, to).await;
-        let role = Role::spawn(&self.env, &[], Stdio::null());
+        let role = Role::spawn(&self.env, &["-v"], Stdio::null());
         let covered = format!(
             "SELECT count() FROM (SELECT relay FROM sessions FINAL WHERE method IN ('req', 'neg') AND status = 'ok' \
              AND t_from < {to} AND t_to > {from} GROUP BY relay \
