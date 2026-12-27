@@ -6,8 +6,10 @@ use std::time::{Duration, SystemTime};
 
 use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
-use bigbrotr_core::doc::{CountDoc, Instead, Sought};
+use bigbrotr_core::doc::{CountDoc, Instead, Sought, Source};
 use bigbrotr_core::nip19::decode;
+use bigbrotr_core::policy::{KindPolicy, Level};
+use bigbrotr_core::time::created_day;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::{Budget, Newest, ReadError};
 use bigbrotr_serve::http::{
@@ -23,7 +25,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::api::{answer, in_time};
-use crate::common::{ANSWER, Answer, HOUR, OPS, READ, app, bare, get, limited, send, start};
+use crate::common::{
+    ANSWER, Answer, HOUR, OPS, READ, app, bare, get, limited, private, query_of, send, start,
+};
 use crate::record::whole::Whole as _;
 
 /// The insert day of the fixture: 2026-11-28.
@@ -1099,6 +1103,69 @@ async fn openapi_names_the_routes() {
             (&"/v1/probe/events/{id}".to_owned(), vec![&"get".to_owned()]),
         ]
     );
+}
+
+// Property (`http::csv_file_name_is_safe`): the name of a file has the installation, the question, its filter and its cut,
+// each in the characters `a-z0-9-`, so neither the name that an operator wrote nor a value of the filter ends the header
+// or starts another one; with no name, or one with no such character, it has the 8 characters after `npub1`. A secret
+// path of a relay is not in it. Source of truth: docs/spec/api.md#res-stats ("As a file, and against another period") and
+// the cut of the JSON twin.
+#[tokio::test]
+async fn csv_file_name_is_safe() {
+    let db = crate::recorded::world().await;
+    let reader = db.reader().await;
+    let npub = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
+    let key = "f1e2d3c4b5a6f7e8d9c0b1a2f3e4d5c6b7a8f9e0d1c2b3a4f5e6d7c8b9a0f1e2";
+    let long = "x".repeat(40);
+    for (name, npub, slug) in [
+        (
+            Some("Obs \"1\"/x\r\nset-cookie: a"),
+            Some(npub),
+            "obs-1-x-set-cookie-a",
+        ),
+        (Some("Obs \"1\"/x\n"), None, "obs-1-x"),
+        (Some(&*long), None, &long[..32]),
+        (Some("\u{65e5}\u{672c}"), Some(npub), "180cvv07"),
+        (None, Some(npub), "180cvv07"),
+        (None, None, "unnamed"),
+    ] {
+        let source = Source {
+            name: name.map(str::to_owned),
+            npub: npub.map(str::to_owned),
+        };
+        let store = db.store_as(&reader).await;
+        let core = query_of(&db, store, KindPolicy::all(Level::Full), source).await;
+        let addr = start(private(&db, core).await, http::api(), Pages::default()).await;
+        for (path, says) in [
+            ("/v1/stats/replication?month=2026-11", "replication-2026-11"),
+            (
+                "/v1/stats/events?since=2026-10&until=2026-11&kinds=1,7",
+                "events-2026-10-2026-11-kinds-1-7",
+            ),
+            ("/v1/stats/delay", "delay"),
+            (
+                "/v1/relays?software=a%22%0D%0Ax:%20y",
+                "relays-software-a-x-y",
+            ),
+            (
+                &format!("/v1/relays?relay=wss://paid.example.com/{key}"),
+                "relays-relay-wss-paid-example-com",
+            ),
+        ] {
+            let doc = answer(addr, path).await.ok();
+            let as_of = match doc["cut"]["as_of"].as_str() {
+                Some(day) => day.to_owned(),
+                None => created_day(doc["as_of_ms"].as_u64().unwrap() / 1000),
+            };
+            let with = if path.contains('?') { '&' } else { '?' };
+            let file = answer(addr, &format!("{path}{with}format=csv")).await;
+            assert_eq!(file.status, 200, "{path}: {}", file.text());
+            let want = format!("attachment; filename=\"bigbrotr-{slug}-{says}-as-of-{as_of}.csv\"");
+            assert_eq!(file.header("content-disposition"), Some(&*want), "{path}");
+            assert_eq!(file.header("content-type"), Some("text/csv; charset=utf-8"));
+            assert_eq!(file.header("set-cookie"), None);
+        }
+    }
 }
 
 // Property: a browser keeps an answer to a token and asks again with its tag, for a statistic also when a later day has

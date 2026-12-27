@@ -4,9 +4,9 @@
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    AUTHOR_SHARE, By, CheckType, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy, Headline,
-    Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Period, PresenceWord, REACH_DAYS, RELAY_SHARE,
-    Reference, RelayScope, RelayState, RelaysBy, words,
+    AUTHOR_SHARE, By, CheckType, Compare, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy,
+    Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Period, PresenceWord, REACH_DAYS,
+    RELAY_SHARE, Reference, RelayScope, RelayState, RelaysBy, words,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
@@ -58,6 +58,13 @@ sets! {
         it.", ObjectBuilder::new().schema_type(Type::String).pattern(Some("^[0-9a-fA-F]{64}$")).into())];
     /// `limit` and `cursor`.
     Paged = [limit(1), cursor()];
+    /// The same and `format`, of a list that is a file too.
+    PagedOrFile = [
+        limit(1),
+        cursor(),
+        query("format", "Format", "`csv`: the page as a file, one row per item. Without it: the JSON document.",
+            one_of(vec!["csv".into()])),
+    ];
     At = [query("at", "At", "The instant of the answer, on the clock of this installation. Without it: now.", time())];
     /// `since`, `until` and `month` over the clock of this installation.
     Between = [
@@ -96,6 +103,7 @@ sets! {
     HowFar = [query("last", "How far back", "The last 24 hours by hour, the last 30 days by day, or the last 392 \
         days by two weeks. Without it: `day`.", one_of(words::<Last>()))];
     Grouped = [query("period", "Period", "The length of the period of one item.", one_of(words::<Period>()))];
+    Against = [query("compare", "Compared with", "Each item against that of the period before, `previous`, or of the same         period one year before, `year`: `compared`, `change` and `coverage_changed`.", one_of(words::<Compare>()))];
     CountedBy = [query("count_by", "Counted by", "How a relay counts as one that has the event.",
         one_of(words::<CountBy>()))];
     CitedBy = [query("reference", "Reference", "How an event refers to another one. Without it: in any of the ways, \

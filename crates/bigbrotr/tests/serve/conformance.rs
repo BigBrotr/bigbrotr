@@ -13,10 +13,10 @@ use super::record::{self, DAY, HOUR, MIN, R};
 use super::{Folder, installed, ops, page, serving, status_of};
 
 /// A document of the table, the command that prints it and the request that gives it.
-struct Pair {
-    schema: &'static str,
-    args: Vec<String>,
-    path: String,
+pub(super) struct Pair {
+    pub(super) schema: &'static str,
+    pub(super) args: Vec<String>,
+    pub(super) path: String,
     /// The value at a pointer of the document: the fixture is in the answer, so two empty ones are no proof.
     holds: (&'static str, Value),
 }
@@ -218,7 +218,7 @@ async fn ranking(db: &TempDb, author: &str, day: u16) {
 
 /// Every row of the table with a command and a route, the presence of the event at the second `at`. The arguments of a
 /// command are cut at its spaces.
-fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
+pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
     let relay = "/v1/relays/wss/relay.example.com";
     let of = |schema, args: &str, path: String, pointer, value: Value| Pair {
         schema,
@@ -459,7 +459,7 @@ const OF_THE_FOLDER: [&str; 4] = [
 ];
 
 /// The JSON `text` with `null` for the value of every key `name`, and those values.
-fn blanked(text: &str, name: &str) -> (String, Vec<Value>) {
+pub(super) fn blanked(text: &str, name: &str) -> (String, Vec<Value>) {
     let key = format!("\"{name}\":");
     let (mut out, mut values, mut rest) = (String::new(), Vec::new(), text);
     while let Some(at) = rest.find(&key) {
@@ -500,7 +500,7 @@ fn unescaped(text: &str) -> String {
 }
 
 /// The text of a document without the values that change between two reads of one state.
-fn settled(text: &str) -> String {
+pub(super) fn settled(text: &str) -> String {
     let (text, _) = blanked(text.trim_end(), "as_of_ms");
     let (text, _) = blanked(&text, "cost");
     unescaped(&blanked(&text, "heartbeat_age_s").0)

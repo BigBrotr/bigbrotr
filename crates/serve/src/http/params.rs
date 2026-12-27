@@ -94,10 +94,7 @@ impl<S: Sync> FromRequestParts<S> for Counted {
     type Rejection = Problem;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Counted, Problem> {
-        let mut p = Params {
-            pairs: pairs(parts.uri.query().unwrap_or_default())?,
-            errors: Vec::new(),
-        };
+        let mut p = Params::of(parts)?;
         let by = p.one("by", word);
         let names = p.pairs.iter().map(|(name, _)| name);
         let of_a_list = names.filter(|name| OF_A_LIST.contains(&name.as_str()));
@@ -116,22 +113,40 @@ impl<S: Sync> FromRequestParts<S> for Counted {
 /// The parameters of a route that asks no filter. A handler takes each one by its name, then calls `done`: a name that
 /// it did not take and each value that was refused are `400 invalid-filter`, all of them in one answer.
 pub struct Params {
+    asked: AsFile,
     pairs: Vec<(String, String)>,
     errors: Vec<ProblemField>,
+}
+
+/// A request that a file can answer: its path and its parameters, as they were given.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct AsFile {
+    pub(super) path: String,
+    pub(super) given: Vec<(String, String)>,
 }
 
 impl<S: Sync> FromRequestParts<S> for Params {
     type Rejection = Problem;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Params, Problem> {
-        Ok(Params {
-            pairs: pairs(parts.uri.query().unwrap_or_default())?,
-            errors: Vec::new(),
-        })
+        Params::of(parts)
     }
 }
 
 impl Params {
+    fn of(parts: &Parts) -> Result<Params, Problem> {
+        let pairs = pairs(parts.uri.query().unwrap_or_default())?;
+        let asked = AsFile {
+            path: parts.uri.path().to_owned(),
+            given: pairs.clone(),
+        };
+        Ok(Params {
+            asked,
+            pairs,
+            errors: Vec::new(),
+        })
+    }
+
     /// The value of `name` as `read` reads it.
     pub fn one<T>(
         &mut self,
@@ -209,12 +224,27 @@ impl Params {
         Page {
             limit: limit.unwrap_or(DEFAULT_LIMIT),
             cursor: self.one("cursor", |text| Ok(text.to_owned())),
+            file: None,
+        }
+    }
+
+    /// `limit`, `cursor`, and the `format=csv` of a list that is a file too.
+    pub fn page_or_file(&mut self) -> Page {
+        let is_file = self.one("format", |text| match text {
+            "csv" => Ok(()),
+            _ => Err("not csv: with no format the answer is JSON".to_owned()),
+        });
+        Page {
+            file: is_file.map(|()| self.asked.clone()),
+            ..self.page()
         }
     }
 
     /// Ends the reading of the parameters: the refusal of every one that was not taken or not read.
     pub fn done(self) -> Result<(), Problem> {
-        let Params { pairs, mut errors } = self;
+        let Params {
+            pairs, mut errors, ..
+        } = self;
         for (name, _) in pairs {
             if !errors.iter().any(|e| e.field == name) {
                 errors.push(ProblemField::new(
@@ -245,6 +275,8 @@ impl Params {
 pub struct Page {
     pub limit: u16,
     cursor: Option<String>,
+    /// The request, where it asks for the page as a file.
+    pub(super) file: Option<AsFile>,
 }
 
 impl Page {

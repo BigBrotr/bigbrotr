@@ -132,15 +132,21 @@ pub(crate) async fn query_over(db: &TempDb, store: Store) -> Query {
 
 /// `query_over` of an installation with these levels of the kinds. It collects while one of them is kept.
 pub(crate) async fn query_storing(db: &TempDb, store: Store, kinds: KindPolicy) -> Query {
+    query_of(db, store, kinds, Source::default()).await
+}
+
+/// `query_storing` of the installation `source`.
+pub(crate) async fn query_of(
+    db: &TempDb,
+    store: Store,
+    kinds: KindPolicy,
+    source: Source,
+) -> Query {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let collect = Collect {
         runs: kinds != KindPolicy::all(Level::Skip),
         own_hosts: Default::default(),
         relays: Relays::Discovered,
-    };
-    let source = Source {
-        name: None,
-        npub: None,
     };
     Query::new(store, coordination, collect, kinds, source)
         .await

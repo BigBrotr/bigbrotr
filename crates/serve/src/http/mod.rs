@@ -1,6 +1,6 @@
 //! The HTTP surface (docs/spec/api.md): one router, and the rules that every route shares. A route is one handler that
 //! asks the query core one question (`api`). The rest is here once: the parameters (`params`), the path of a relay
-//! (`relay_path`), the document and its `etag` (`document`), the errors (`problem`), who asks (`caller`), from where
+//! (`relay_path`), the document and its `etag` (`document`), a list as a file (`list`), the errors (`problem`), who asks (`caller`), from where
 //! (`client`, `origins`) and how much (`share`), the headers and the log (`front`), the listener and its limits (`conn`).
 
 pub(crate) mod api;
@@ -9,6 +9,7 @@ mod client;
 mod conn;
 mod document;
 mod front;
+mod list;
 mod openapi;
 mod origins;
 pub mod params;
@@ -34,6 +35,7 @@ pub(crate) use conn::Peer;
 pub use document::Document;
 pub(crate) use front::OwnPage;
 pub use front::Relay;
+pub use list::List;
 pub use params::Asked;
 pub use problem::Problem;
 pub use relay_path::link;

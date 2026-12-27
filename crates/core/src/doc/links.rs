@@ -2,6 +2,7 @@
 //! They are written from the question that was read, so a command and a route give the same ones.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -93,6 +94,12 @@ impl Link {
     /// The path; `None` for one that is too long for a request.
     pub fn path(self) -> Option<String> {
         Some(self.0).filter(|path| path.len() <= MAX_TARGET)
+    }
+}
+
+impl fmt::Display for Link {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
     }
 }
 
