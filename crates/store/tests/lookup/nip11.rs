@@ -7,7 +7,8 @@ use serde_json::{Value, json};
 
 use crate::fixture;
 use crate::world::{
-    DAY, HOUR, MIN, NOW, R, Status, discovered, fetched, pg, placed, registry, status, url,
+    Chk, DAY, HOUR, MIN, NOW, R, Status, checks, discovered, fetched, pg, placed, registry, status,
+    url,
 };
 
 // Property (`lookup::relay_counts`): for each `by` and each scope the items hold the relays and the distinct addresses
@@ -19,6 +20,11 @@ use crate::world::{
 async fn relay_counts() {
     let db = fixture::database().await;
     placed(&db, NOW - MIN).await;
+    let asks = Chk {
+        auth: 1,
+        ..Chk::census("read", 2, 2, NOW - MIN, "fail").reason("auth-required")
+    };
+    checks(&db, &[asks]).await;
     let store = db.store_as(&db.reader().await).await;
     let ask = |filter: RelayFilter, by: RelaysBy| {
         let store = &store;
@@ -119,6 +125,27 @@ async fn relay_counts() {
         ask(filter, RelaysBy::Country).await,
         (json!([["DE", 2, 2, 0], ["cdn", 2, 0, 1]]), json!([4, 2, 1]))
     );
+    for (filter, relays) in [
+        (
+            RelayFilter {
+                nip: Some(42),
+                ..of(Scope::Known)
+            },
+            1,
+        ),
+        (
+            RelayFilter {
+                country: vec!["US".to_owned()],
+                ..of(Scope::Known)
+            },
+            2,
+        ),
+    ] {
+        let list = lookup::relays(&store, &discovered(), &filter, 100, None, NOW).await;
+        assert_eq!(list.unwrap().matching, relays, "{filter:?}");
+        let (_, top) = ask(filter, RelaysBy::Health).await;
+        assert_eq!(top[0], json!(relays));
+    }
     let nothing = RelayFilter {
         q: Some("no such relay".to_owned()),
         ..of(Scope::Known)
