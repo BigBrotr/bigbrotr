@@ -212,8 +212,9 @@ async fn a_removal_stays_in_the_part() {
     .await;
     rig.pg(&format!("UPDATE derived SET done_ins = {D}")).await;
     let before = Before::now();
-    let months = "SELECT DISTINCT partition_id FROM system.parts WHERE database = currentDatabase() \
-                  AND table = 'events' AND active ORDER BY partition_id";
+    // The newest profile, contact list and relay list of an author stay (docs/spec/data.md#present-state).
+    let months = "SELECT DISTINCT toYYYYMM(toDateTime(created_at)) AS month FROM events \
+                  WHERE kind NOT IN (0, 3, 10002) ORDER BY month";
     let kept = ["202610", "202611", "202612"];
     assert_eq!(rig.read(months).await[..2], ["202605", "202606"]);
     assert_eq!(rig.read(months).await[2..], kept);
