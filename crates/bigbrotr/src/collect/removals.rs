@@ -222,12 +222,11 @@ pub(super) async fn gone(
         proved.gone.extend_from_slice(&ids[n..]);
     }
     if below > 0 {
-        skipped.sort_unstable();
         proved.horizons.push(Horizon {
             t_from: window.t_from,
             t_min: whole,
             n: count(below),
-            skipped,
+            skipped: closed(skipped),
         });
     }
     Ok(proved)
@@ -260,6 +259,41 @@ fn all_but(Kind(kind): Kind) -> Vec<(u16, u16)> {
     below.into_iter().chain(above).collect()
 }
 
+/// The runs in order, those that touch as one: `retention.kind` reads from their gap the one kind that they leave out.
+fn closed(mut runs: Vec<(u16, u16)>) -> Vec<(u16, u16)> {
+    runs.sort_unstable();
+    let mut all: Vec<(u16, u16)> = Vec::new();
+    for (first, last) in runs {
+        match all.last_mut() {
+            Some((_, end)) if end.checked_add(1) == Some(first) => *end = last,
+            _ => all.push((first, last)),
+        }
+    }
+    all
+}
+
 fn count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: when each other kind that an audit asked has a horizon of its own, the row of the whole relay leaves out
+    // every kind but one, as two runs with that kind between them, and touching runs are one: the column `kind` of
+    // `retention` names it by the end of the first run. Source of truth: the runs by hand, for a session of the kinds 1
+    // and 7.
+    #[test]
+    fn runs_that_touch_are_one() {
+        let kinds = AskedKinds {
+            asked: Some(vec![1, 7]),
+            skipped: Vec::new(),
+        };
+        let mut skipped = kinds.not_claimed();
+        skipped.push((1, 1));
+        assert_eq!(closed(skipped), [(0, 6), (8, u16::MAX)]);
+        assert_eq!(closed(all_but(Kind(0))), [(1, u16::MAX)]);
+        assert_eq!(closed(Vec::new()), []);
+    }
 }
