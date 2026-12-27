@@ -78,10 +78,7 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
     if is_first {
         costs(&mut s, doc);
         open(&mut s, doc, style);
-        s.push_str(
-            "more: bigbrotr config check -v
-",
-        );
+        s.push_str("more: bigbrotr config check -v\n");
     } else if doc.kinds.is_empty() {
         effects(&mut s, doc, style);
         values(&mut s, doc, style);

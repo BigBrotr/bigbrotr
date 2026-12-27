@@ -2,7 +2,7 @@
 //! health, the vantage and the canary, every value a field of `bigbrotr.status.census/1`. Ages are counted to
 //! `as_of_ms`, so the text depends on the document alone. The networks, the last 24 h and the write probe are not printed.
 
-use bigbrotr_census::status::{CensusStatusDoc, PublishRelay, RoundStatus};
+use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{Health, RelayState};
 use bigbrotr_core::service::Service;
 
@@ -196,10 +196,19 @@ fn answer(doc: &CensusStatusDoc, style: &Style, up: u64, active: u64) -> (String
                 age_between(at, doc.as_of_ms)
             );
             // a few that a relay did not take go again by themselves; one that takes less than it refuses needs a person
-            let mut relays = doc.publish.relays.iter();
-            match relays.find(|of| of.refused > of.taken) {
-                Some(of) => (format!("{why} {}", refuses(of, style)), Next::Said),
-                None => (why, Next::Nothing),
+            let refuse = doc.publish.relays.iter().filter(|of| of.refused > of.taken);
+            match refuse.count() {
+                0 => (why, Next::Nothing),
+                1 => {
+                    let one = "One relay refuses most publications, for the reason in its row `publish`: ask its \
+                               operator, or take it out of relays in [census.publish].";
+                    (format!("{why} {one}"), Next::Said)
+                }
+                n => {
+                    let all = "relays refuse most publications, for the reasons in their rows `publish`: ask their \
+                               operators, or take them out of relays in [census.publish].";
+                    (format!("{why} {n} {all}"), Next::Said)
+                }
             }
         }
         (None, _) => {
@@ -207,16 +216,6 @@ fn answer(doc: &CensusStatusDoc, style: &Style, up: u64, active: u64) -> (String
             (why.to_owned(), Next::Nothing)
         }
     }
-}
-
-fn refuses(of: &PublishRelay, style: &Style) -> String {
-    let all = of.taken.saturating_add(of.refused);
-    format!(
-        "{} refused {} of {}: ask its operator, or take it out of relays in [census.publish].",
-        inert_line(&of.relay),
-        count(style, of.refused),
-        counted(style, all, "publication", "publications")
-    )
 }
 
 /// The loop: whether it runs, its last check, its round and its pace.
