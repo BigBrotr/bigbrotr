@@ -194,8 +194,11 @@ fn page(visit: &Visit, base: Page, question: Question<'_>, counted: Option<&Coun
         place: Some(Place::Statistics),
         numbers: charts.map(|chart| chart.numbers.clone()).collect(),
         method: how,
-        // the last part of the line is the command that repeats it
-        cli: cited.as_ref().and_then(Cited::command),
+        // the last part of the line is the command that repeats it, and a long one stands there alone
+        cli: cited
+            .as_ref()
+            .and_then(Cited::command)
+            .filter(|_| !over_time::is_long(question.address)),
         cited,
         share: Some(Share {
             path: question.path.to_owned(),
