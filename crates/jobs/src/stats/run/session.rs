@@ -2,7 +2,7 @@
 //! that rests on a lock goes through it. The client never connects again, so an answer on it proves that the session
 //! has held its locks since it took them.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -16,9 +16,9 @@ use crate::Error;
 
 pub struct Session {
     pub(crate) pg: Client,
-    /// The tables of which this session made the `<table>_slice` of the last statement, which ended well: nothing writes
-    /// into it any more.
-    slices: Mutex<BTreeSet<String>>,
+    /// The tables whose `<table>_slice` this session filled last with a statement that ended well, each with the table that
+    /// the slice is a copy of: nothing writes into it any more.
+    slices: Mutex<BTreeMap<String, String>>,
 }
 
 impl Session {
@@ -34,15 +34,17 @@ impl Session {
         })
     }
 
-    /// `is_free`: the statement that filled the `<table>_slice` of `of` has ended, and the next one can take the table.
-    /// Returns whether it could before.
-    pub(super) fn slice(&self, of: &str, is_free: bool) -> bool {
+    /// Takes `<table>_slice` for the next statement. Returns whether it can be used again: it is a copy of `of`, and the
+    /// statement that filled it has ended.
+    pub(super) fn take_slice(&self, table: &str, of: &str) -> bool {
         let mut slices = self.slices.lock().unwrap_or_else(PoisonError::into_inner);
-        let was_free = slices.remove(of);
-        if is_free {
-            slices.insert(of.to_owned());
-        }
-        was_free
+        slices.remove(table).is_some_and(|made| made == of)
+    }
+
+    /// The statement that filled `<table>_slice`, a copy of `of`, has ended well.
+    pub(super) fn free_slice(&self, table: &str, of: String) {
+        let mut slices = self.slices.lock().unwrap_or_else(PoisonError::into_inner);
+        slices.insert(table.to_owned(), of);
     }
 
     /// Takes the job lock `name` when it is free. It ends with the session, so a crash frees it.

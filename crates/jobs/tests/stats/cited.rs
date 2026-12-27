@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
-use bigbrotr_jobs::stats::run::Limits;
+use bigbrotr_jobs::stats::run::{Limits, Session};
 
 use crate::rig::{D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
 
@@ -232,4 +232,37 @@ async fn one_place_for_an_event() {
         format!("{D} any {second} 2 2 0 0 0 0"),
     ];
     assert_eq!(rig.read(&of_all).await, want);
+}
+
+// Property: a run whose first pass left a table out brings the next day in a second pass, and its counts are those of a
+// run for each day. Source of truth: the two references written here.
+#[tokio::test]
+async fn two_passes_of_one_run() {
+    let rig = Rig::new().await;
+    let other = Session::open(rig.job()).await.unwrap();
+    assert!(other.try_lock("day:kind_day").await.unwrap());
+    let target = hex32(0xf0, 1);
+    let mut events = Vec::new();
+    for (n, day) in [(1, D), (2, D + 1)] {
+        rig.epoch(day, 1).await;
+        events.push(Ev::new(1, &hex32(1, n), T, &hex32(0xe0, n), day).tag(&["e", &target]));
+    }
+    rig.write(&events).await;
+    let limits = Limits {
+        pass: 1,
+        ..ONE.into()
+    };
+    let report = rig.run_k(D + 1, limits).await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(
+        report
+            .days
+            .iter()
+            .filter(|done| done.pass.is_some())
+            .count(),
+        2
+    );
+    let rows = "SELECT ins, ref, authors FROM cited_day FINAL ORDER BY ins, ref";
+    let of = |day: i32| [format!("{day} any 1"), format!("{day} reply 1")];
+    assert_eq!(rig.read(rows).await, [of(D), of(D + 1)].concat());
 }

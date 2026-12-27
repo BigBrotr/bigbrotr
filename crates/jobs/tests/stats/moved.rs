@@ -582,7 +582,8 @@ impl Drawn {
 // authors, rows written after midnight, months with no sighting of a changed address, a horizon and a request to vanish on
 // a small relay, and a removal of whole months in the middle, every table that counts relays equals its rebuild after each
 // of two relay maps, where an alias parts and other addresses join. The monthly tables do so once their months ran, 30 days
-// later. Source of truth: `rebuild::run`, whose rows the other tests compare with direct queries.
+// later, and the spread of the arrivals after two more maps, the second one after another removal. Source of truth:
+// `rebuild::run`, whose rows the other tests compare with direct queries.
 #[tokio::test]
 async fn drawn_days() {
     let rig = five(true).await;
@@ -630,5 +631,20 @@ async fn drawn_days() {
     let rebuilt = of_one_day(rebuilt(&rig, &OTHERS, day).await, day);
     for (table, rows) in now {
         assert_eq!(rows, rebuilt[table], "{table}");
+    }
+
+    // The spread of the arrivals is counted 8 days after them, so only now a map can move it; then whole months go.
+    for (version, map) in [(4, [(5, 1), (6, 1), (8, 8)]), (5, [(5, 5), (6, 7), (9, 9)])] {
+        if version == 5 {
+            prune_before(&rig, "2026-11").await;
+        }
+        rig.map(&map, version).await;
+        moved(&rig, day).await;
+        let now = seen(&rig, &SUMS).await;
+        assert!(now.values().all(|rows| !rows.is_empty()), "{now:?}");
+        let rebuilt = crate::moved::rebuilt(&rig, &SUMS, day).await;
+        for (table, rows) in now {
+            assert_eq!(rows, rebuilt[table], "{table}, the map {version}");
+        }
     }
 }

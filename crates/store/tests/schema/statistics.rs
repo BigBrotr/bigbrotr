@@ -54,9 +54,13 @@ pub(crate) const V010: [&str; 7] = [
     "zap_signer_month",
 ];
 
-/// The three of them that no rebuild gives again: tables of the record, each column with its codec
-/// (docs/spec/data.md#tables).
-const RANKING: [&str; 3] = ["rank", "rank_edges", "rank_runs"];
+/// The three of them that no rebuild gives again, each column with its codec: the runs are of the record; the keys and
+/// the follows of a run are not, as the next run makes them (docs/spec/data.md#tables).
+const RANKING: [(&str, &str); 3] = [
+    ("rank", "derived"),
+    ("rank_edges", "derived"),
+    ("rank_runs", "record"),
+];
 
 /// The table of docs/spec/statistics.md#relay-reach, which names one codec per column.
 pub(crate) const REACH: &str = "relay_reach";
@@ -151,12 +155,12 @@ async fn stats_tables_sync() {
         .chain(V08)
         .chain(V010)
     {
-        if !RANKING.contains(&table) {
+        if RANKING.iter().all(|(name, _)| *name != table) {
             assert_eq!(of(table), ["derived", "1", "1", "", "ZSTD(3)"], "{table}");
         }
     }
-    for table in RANKING {
-        assert_eq!(of(table), ["record", "1", "1", "", ""], "{table}");
+    for (table, class) in RANKING {
+        assert_eq!(of(table), [class, "1", "1", "", ""], "{table}");
     }
     for table in WORKING
         .into_iter()

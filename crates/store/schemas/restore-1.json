@@ -233,7 +233,7 @@
         },
         "name": {
           "title": "Name",
-          "description": "The partition in words: `March 2026`, `before 2020`, `run 12`.",
+          "description": "The partition in words: `March 2026`, `before 2020`.",
           "type": "string"
         },
         "partition": {

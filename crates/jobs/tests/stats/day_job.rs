@@ -392,7 +392,7 @@ async fn slices_equal_one_pass() {
     let pairs = rig.read("SELECT count() FROM day_pairs").await;
     assert_eq!(pairs, ["6000"], "the alias makes no pair of its own");
 
-    let logged: Vec<(String, String)> = rig.db.query_log(slices, 4 + 4 * 8).await;
+    let logged: Vec<(String, String)> = rig.db.query_log(slices, 4 + 3 * 3 + 8).await;
     let bounds = |kind: &str| -> Vec<(u64, u64)> {
         logged[4..]
             .iter()
@@ -400,26 +400,30 @@ async fn slices_equal_one_pass() {
             .map(|(_, query)| bounds(query))
             .collect()
     };
-    let slices = bounds("day_pairs");
-    assert_eq!(bounds("day_events"), slices);
-    assert_eq!(bounds("day_new"), slices);
-    assert_eq!(bounds("day_tags"), slices);
-    assert!(slices.len() > 8, "{slices:?}");
-    let mut rows = 0;
-    for pair in slices.windows(2) {
-        assert!(pair[0].1 < pair[1].0, "{slices:?}");
-    }
-    for (a, b) in &slices {
-        let count = format!(
-            "SELECT (SELECT count() FROM sightings WHERE created_at BETWEEN {a} AND {b}) \
-             + (SELECT count() FROM events WHERE created_at BETWEEN {a} AND {b})"
-        );
-        let n: u64 = rig.read(&count).await[0].parse().unwrap();
-        assert!(n <= K, "{a} to {b}: {n} rows");
-        rows += n;
-    }
+    // The three that read in the order of the keys take 4 K rows at once.
+    let wide = bounds("day_pairs");
+    assert_eq!(bounds("day_events"), wide);
+    assert_eq!(bounds("day_new"), wide);
+    let narrow = bounds("day_tags");
+    assert!(narrow.len() > 8 && wide.len() > 2, "{narrow:?} {wide:?}");
     let all = "SELECT (SELECT count() FROM sightings) + (SELECT count() FROM events)";
-    assert_eq!(rig.read(all).await, [rows.to_string()]);
+    let all = rig.read(all).await;
+    for (slices, most) in [(narrow, K), (wide, 4 * K)] {
+        let mut rows = 0;
+        for pair in slices.windows(2) {
+            assert!(pair[0].1 < pair[1].0, "{slices:?}");
+        }
+        for (a, b) in &slices {
+            let count = format!(
+                "SELECT (SELECT count() FROM sightings WHERE created_at BETWEEN {a} AND {b}) \
+                 + (SELECT count() FROM events WHERE created_at BETWEEN {a} AND {b})"
+            );
+            let n: u64 = rig.read(&count).await[0].parse().unwrap();
+            assert!(n <= most, "{a} to {b}: {n} rows");
+            rows += n;
+        }
+        assert_eq!(all, [rows.to_string()]);
+    }
 }
 
 /// The one range of `created_at` that every read of `query` names. The log holds the value of a parameter as
