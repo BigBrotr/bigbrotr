@@ -296,14 +296,15 @@ const HELD_PIECE: usize = 64 << 20;
 /// session of its window counted unserved (docs/spec/collect.md#nip77): when the pairs of that session without a
 /// sighting are at most its `missing`, those in its `unserved` are exempt, and all of them when its `missing` is above
 /// the limit of that list. An exempt pair counts in `unserved`. A sighting counts whenever it was written, also after
-/// the session row. `extra` is a check of the served log alone, so it is 0 here. `bound` holds the memory of the count.
+/// the session row. `extra` is a check of the served log alone, so it is 0 here. `bound` gives the memory of the count,
+/// asked just before it: the load of the pairs takes its time, and the limit of the server moves (`server_bound`).
 pub fn held(
     ch: &Ch,
     record: &str,
     harness: &str,
     store: &Store,
     relays: &[(u32, usize)],
-    bound: Bound,
+    bound: impl FnOnce(&Ch) -> io::Result<Bound>,
 ) -> io::Result<Completeness> {
     ch.query(&format!("TRUNCATE TABLE {harness}.history"))?;
     if relays.is_empty() {
@@ -367,7 +368,7 @@ pub fn held(
     );
     let counts = ch.query(&format!(
         "SELECT countIf(exempt = 0), countIf(exempt = 1) FROM ({judged}) {}",
-        bound.settings()
+        bound(ch)?.settings()
     ))?;
     let mut counts = counts.split_whitespace().map(str::parse::<u64>);
     let (Some(Ok(missing)), Some(Ok(unserved))) = (counts.next(), counts.next()) else {

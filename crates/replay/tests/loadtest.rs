@@ -581,8 +581,8 @@ const PLANTED: row0::Bound = row0::Bound {
 // checks the queries over held history), and with none given both carry the one that the rule makes of one reading of
 // the server: no query of row 0 runs with no memory limit (#2025: a query asked 2.90 GiB of a server of 2.83 GiB).
 // Source of truth: the numbers planted here, the rule of `row0_bound_follows_the_server_memory` and the settings of
-// each query in `system.query_log`. The limit of the server is no truth here: ClickHouse moves it while it runs, so a
-// reading of the test can be another one than that of the check.
+// each query in `system.query_log`; for the reading of the server, the memory of its container: ClickHouse moves the
+// limit while it runs, so a reading of the test can be another one than that of the check, and never above that memory.
 #[test]
 fn row0_queries_carry_their_bound() {
     let db = TempCh::new();
@@ -607,7 +607,12 @@ fn row0_queries_carry_their_bound() {
     assert_eq!((c.missing, c.extra), (1, 0));
     let rows = row0_settings(ch, name, 4);
     let query = rows[2].0;
-    assert!(query > 0, "no limit: {rows:?}");
+    let whole = "SELECT toUInt64(value) FROM system.asynchronous_metrics WHERE metric = 'CGroupMemoryTotal'";
+    let whole: u64 = ch.query(whole).unwrap().trim().parse().unwrap();
+    assert!(
+        query > 0 && query <= whole / 2,
+        "a server in {whole} bytes: {rows:?}"
+    );
     let ruled = (query, (query / 3).min(1_000_000_000), "grace_hash".into());
     assert_eq!(rows[2..], [ruled.clone(), ruled], "missing and extra");
 }
@@ -2952,7 +2957,8 @@ mod row0 {
         let relays: Vec<(u32, usize)> = (0..store.relays())
             .map(|r| (u32::try_from(r + 1).unwrap(), r))
             .collect();
-        let c = held(&db.ch, &db.name, &db.name, store, &relays, super::PLANTED).unwrap();
+        let planted = |_: &_| Ok(super::PLANTED);
+        let c = held(&db.ch, &db.name, &db.name, store, &relays, planted).unwrap();
         assert_eq!(c.extra, 0);
         (c.missing, c.unserved)
     }
