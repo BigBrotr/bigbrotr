@@ -5,7 +5,9 @@ use bigbrotr_core::doc::CollectStatus;
 use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
 
-use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio};
+use super::super::form::{
+    age_between, bytes, count, disk_size, minute, percent_whole, ratio, rounded,
+};
 use super::super::inert::inert;
 use super::super::screen::Screen;
 use super::{LABEL, NO_COLLECT, Next, days_left, history_done, late, relays, runs};
@@ -88,11 +90,16 @@ fn progress(s: &mut Screen<'_>, c: &CollectStatus, style: &Style) {
         s.row("end", &[std::iter::once(days).chain(set_by).collect()]);
     }
     let mut came: Vec<String> = Vec::new();
-    came.extend((h.received_events).map(|n| format!("{} events", count(style, n))));
-    came.extend(
-        (h.received_bytes.filter(|_| style.detail))
-            .map(|n| format!("{} without the events asked by id", disk_size(n))),
-    );
+    if let Some(n) = h.received_events {
+        let short = rounded(style, n).filter(|_| !style.detail);
+        came.push(format!(
+            "{} events",
+            short.unwrap_or_else(|| count(style, n))
+        ));
+    }
+    if let Some(n) = h.received_bytes.filter(|_| style.detail) {
+        came.push(format!("{} without the events asked by id", disk_size(n)));
+    }
     came.push(format!(
         "{:.1} MB/s in the last hour",
         h.bytes_per_s_1h.max(0.0) / 1e6

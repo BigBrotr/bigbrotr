@@ -216,10 +216,10 @@ fn received(role: &Role) -> Option<(u64, u64)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_received() {
     let db = TempDb::new().await;
-    let held = synthetic_at(30, OCT_15);
+    let notes = (0..30).map(|i| bigbrotr_replay::sized_at(400, OCT_15 + i));
     let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: held,
-        relays: 1,
+        corpus: notes.collect(),
+        relays: 3,
         rate: Rate::off(),
         hostile: Vec::new(),
         classes: vec![ReplayClass::Paged; 3],
@@ -231,22 +231,19 @@ async fn history_received() {
     for (relay, _) in &relays {
         write_class(&db, *relay, Class::Paged).await;
     }
-    let mut events = 0;
     for n in [2, 3] {
         let mut role = Role::start(&db, &relays[..n], OCT_1).await;
+        let tally = role.tally.clone();
         role.until(format!("the history of {n} relays is done"), || async {
-            done_by_sql(&db, &relays.iter().map(|r| r.0).collect::<Vec<_>>())
-                .await
-                .len()
-                == n
+            let reading = crate::collect::stages::Reading::default();
+            usize::try_from(tally.collect(now_ms(), &reading).relays.history_done).unwrap() == n
         })
         .await;
         steps_on(&mut role, 2).await;
         let (sessions, found, bytes) = received_by_sql(&db).await;
         assert!(sessions >= u64::try_from(n).unwrap());
         assert_eq!(received(&role), Some((found, bytes)), "{n} relays");
-        assert!(found >= u64::try_from(30 * n).unwrap() && found > events);
-        events = found;
+        assert_eq!(found, u64::try_from(30 * n).unwrap(), "of {bytes} bytes");
         role.stop().await;
     }
 }

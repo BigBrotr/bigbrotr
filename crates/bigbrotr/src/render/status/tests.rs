@@ -4,8 +4,8 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NextJob,
-    Pending, RoleState, Sightings, StatusDoc,
+    Alert, AlertSeverity, CollectStatus, Delivery, HistoryWaits, Imported, Missing, MissingWord,
+    NextJob, Pending, RoleState, Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -343,7 +343,9 @@ fn no_stages() -> CollectDoc {
 fn behind() -> CollectDoc {
     let mut doc = stages();
     doc.lag.live_p95_s = Some(31.2);
-    doc.collect.as_mut().unwrap().bottleneck = "engine".to_owned();
+    let c = doc.collect.as_mut().unwrap();
+    c.bottleneck = "engine".to_owned();
+    c.history.held_by = Some("database".to_owned());
     doc
 }
 
@@ -405,6 +407,7 @@ fn full_memory(is_late: bool) -> HistoryDoc {
     let mut doc = history_with_credit();
     doc.memory_bytes = doc.memory_limit_bytes.map(|limit| limit / 100 * 93);
     doc.held_by = vec![Input::Memory];
+    doc.collect.as_mut().unwrap().history.held_by = Some("memory".to_owned());
     if is_late {
         late(&mut doc.collect);
         doc.verdict = late_verdict();
@@ -424,6 +427,36 @@ fn first_history() -> HistoryDoc {
     (h.waits.relay_wait, h.waits.sockets) = (0, 1_490);
     h.held_by = Some("sockets".to_owned());
     doc
+}
+
+/// History at its full speed with `change` of the part of collect, as `status` reads it.
+fn full_speed(change: impl FnOnce(&mut Value)) -> HistoryDoc {
+    let mut p = part(NOW);
+    change(&mut p);
+    let mut doc = build(&rows(governor(NOW, Some(p))), &derived().limits(), NOW)
+        .unwrap()
+        .history_part()
+        .unwrap();
+    doc.cold_quota_bytes = 512_000_000;
+    doc
+}
+
+/// History takes all of `bandwidth`.
+fn history_at_bandwidth() -> HistoryDoc {
+    full_speed(|p| {
+        p["stages"]["sockets"]["history_bytes_60s"] = json!(294_000_000);
+        p["history"]["bytes_per_s_1h"] = json!(4.8e6);
+    })
+}
+
+/// Most of the relays that are left wait for hosts that take more than `requests_per_minute`.
+fn history_at_the_pace() -> HistoryDoc {
+    full_speed(|p| {
+        p["history"]["waits"] = json!({
+            "asked": 38, "host_pace": 412, "host_pace_at_key": 390, "hourly_connections": 12,
+            "relay_wait": 138, "memory": 0, "sockets": 1
+        });
+    })
 }
 
 /// History under way: the credit is half its cap and no input holds it.
@@ -808,6 +841,8 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     for (name, typed, doc) in [
         ("status/history", "", slow_history()),
         ("status/history-first", "", first_history()),
+        ("status/history-bandwidth", "", history_at_bandwidth()),
+        ("status/history-pace", "", history_at_the_pace()),
         ("status/history-with-credit", "", history_with_credit()),
         ("status/history-memory", "", full_memory(false)),
         ("status/history-late", "", full_memory(true)),
@@ -1196,6 +1231,20 @@ fn largest_history() -> HistoryDoc {
     let mut held = slow_history();
     (held.wanted, held.wanted_max) = (LARGEST, LARGEST);
     held.held_by = vec![Input::Transfer];
+    let h = &mut held.collect.as_mut().unwrap().history;
+    h.held_by = Some("transfer".to_owned());
+    h.received_events = Some(LARGEST);
+    h.bytes_per_s_1h = 1e13;
+    (h.days_left, h.end) = (Some(u32::MAX), Some("relay.example.com.".repeat(14)));
+    h.waits = HistoryWaits {
+        asked: u32::MAX,
+        host_pace: u32::MAX,
+        host_pace_at_key: u32::MAX,
+        hourly_connections: u32::MAX,
+        relay_wait: u32::MAX,
+        memory: u32::MAX,
+        sockets: u32::MAX,
+    };
     // Live alone uses the rest of the month: the longest sentence.
     held.transfer = Some(DayTransfer {
         today_bytes: LARGEST,

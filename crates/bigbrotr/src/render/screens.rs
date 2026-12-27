@@ -1038,7 +1038,14 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.collect/1",
         "`status` and `status history` print it",
-        "/collect/history /collect/relays/history /collect/relays/history_done",
+        "/collect/history/bytes_per_s_1h /collect/history/days_left /collect/history/end /collect/history/reached \
+         /collect/history/received_bytes /collect/history/received_events /collect/history/waits \
+         /collect/relays/history /collect/relays/history_done",
+    ),
+    (
+        "bigbrotr.status.collect/1",
+        "the word for what holds history has it: at its limit it has its own words",
+        "/stages/sockets/history_bytes_60s",
     ),
     (
         "bigbrotr.status.collect/1",

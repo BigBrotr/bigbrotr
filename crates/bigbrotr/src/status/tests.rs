@@ -500,7 +500,7 @@ fn history_part_names_what_holds() {
     let out = text::history(&calm.history_part().unwrap(), &TTY);
     assert!(
         out.starts_with(
-            "History is as fast as the relays answer. No setting makes it faster. Nothing to do.\n"
+            "History is as fast as the relays answer. No setting makes it faster. Nothing to\ndo.\n"
         ),
         "{out}"
     );
