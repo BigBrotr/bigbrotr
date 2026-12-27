@@ -1,46 +1,33 @@
 //! `/stats/events`: how many events were seen, by day or by month, of every kind or of some (`bigbrotr.stats.events/1`).
 
-use std::time::SystemTime;
+use std::collections::BTreeMap;
 
-use askama::Template;
-use axum::extract::RawQuery;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Redirect, Response};
-use bigbrotr_core::Kind;
-use bigbrotr_core::doc::{
-    AnswerRange, By, Compare, EventsPerPeriod, MissingWord, MonthCoverage, Period, StatsEventsDoc,
-};
+use bigbrotr_core::doc::{By, Compare, EventsPerPeriod, EventsThen, Period, StatsEventsDoc};
 use bigbrotr_core::time::Date;
-use bigbrotr_core::unix_ms;
 use bigbrotr_query::ReadError;
-use bigbrotr_query::missing::Reason;
-use bigbrotr_query::stats::{
-    self, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, When, insert_day,
-};
+use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Sort, insert_day};
 
-use super::over_time::{OverTime, is_long, most_days};
-use super::{Counted, Field, Question, TIMES, silent};
-use crate::http::Problem;
-use crate::http::api::stats::{paging, range};
+use super::count::{
+    Denominator, LastMonth, Months, Point, Said, Then, against, coverage_of, heads, kind_said,
+    of_which, reading, then_said,
+};
+use super::over_time::{Line, OverTime, is_long, most_days};
+use super::own::{Own, word};
+use super::{Asks, Block, Body, Counted, Question};
+use crate::http::api::stats::range;
 use crate::http::params::{self, Params};
-use crate::web::address::Address;
-use crate::web::blocks::{Answer, Choice, Choices, Notice, Source, failed};
-use crate::web::chart::{self, Chart, Compared, Frame, Rank, Ranking, Tables, Value, Whole};
-use crate::web::fmt::{self, DAY_MS, Reading};
+use crate::web::blocks::{Choice, Choices, Notice, Source, failed};
+use crate::web::chart::{self, Compared, Frame, Rank, Ranking, Whole};
+use crate::web::fmt;
 use crate::web::head::{Context, Visit};
-use crate::web::home::{all, last_month, month_before, month_said};
+use crate::web::home::{all, month_said};
 use crate::web::html::Html;
-use crate::web::page::Page;
 use crate::web::state;
 
-pub(in crate::web) const PATH: &str = "/stats/events";
-const JSON: &str = "/v1/stats/events";
-/// The start of a request for every period.
-const EVERY: &str = "all";
 /// The rows of the list of what the answer is made of; the document has them all.
 const PARTS: usize = 8;
-/// The kinds or families of a filter that the words of the page name; the form has them all.
-const NAMED: usize = 8;
+/// The kinds of a request that have a chart each; the sum of more has one.
+const SIDE_BY_SIDE: std::ops::RangeInclusive<usize> = 2..=6;
 
 const HOW: [&str; 4] = [
     "An event counts once, however many relays had it, in the day and the month that its author wrote in it \
@@ -53,17 +40,17 @@ const HOW: [&str; 4] = [
 ];
 
 /// What the page asks: the parameters of the document as the reader gave them.
-struct Asked {
-    own: Address,
+pub(super) struct Events {
+    own: Own,
     ask: EventsAsk,
-    /// Days since 1970-01-01.
-    today: i64,
+    /// What the answer is split by.
+    parts: By,
     /// The days of the chart at most.
     days: u16,
 }
 
 /// The documents of the page.
-struct Read {
+pub(super) struct Read {
     over_time: StatsEventsDoc,
     month: Option<OfMonth>,
 }
@@ -72,170 +59,82 @@ struct Read {
 struct OfMonth {
     /// `2026-11`.
     month: String,
-    /// Its events against those of the month before.
+    /// Its events against those of another month.
     total: Result<StatsEventsDoc, ReadError>,
-    /// Its events by family, or by kind where the request names some.
+    /// Its events by what they are.
     parts: Result<StatsEventsDoc, ReadError>,
 }
 
-/// A period of the chart.
-struct Point {
-    /// Its first day, days since 1970-01-01.
-    start: i64,
-    events: u64,
-    is_low: bool,
-    /// How its month was read is known.
-    is_covered: bool,
-    is_closed: bool,
-}
+impl Asks for Events {
+    const NAME: &'static str = "events";
+    const PATH: &'static str = "/stats/events";
+    const NUMBERS: &'static str = "The events by day and by month";
+    type Read = Read;
 
-pub(in crate::web) async fn events(
-    visit: Visit,
-    RawQuery(query): RawQuery,
-    tables: Tables,
-    mut p: Params,
-) -> Result<Response, Problem> {
-    let given = params::pairs(query.as_deref().unwrap_or_default())?;
-    let own = Address::of(&given);
-    if own.0 != given {
-        // a form sends its empty fields too
-        return Ok(Redirect::to(&own.to(PATH, &[], &[])).into_response());
-    }
-    p.one("tables", params::word::<String>);
-    let ask = EventsAsk {
-        range: range(&mut p),
-        groups: GroupsAsk {
-            by: By::All,
-            kinds: p.list("kinds", params::number),
-            families: p.list("family", params::word),
-        },
-        sort: Sort::Start,
-        period: p.one("period", params::word),
-        compare: None,
-        as_of: p.one("as_of", insert_day),
-        without_disk: true,
-    };
-    let days = most_days(&own);
-    let mut of_page = p.page();
-    if !own.has("limit") {
-        of_page.limit = days;
-    }
-    let asked = Asked {
-        own,
-        ask,
-        today: unix_ms(SystemTime::now()).div_euclid(DAY_MS),
-        days,
-    };
-    let read = match p.read() {
-        Ok(()) => asked.read(&visit, paging(&of_page)).await,
-        Err(e) => Err(e),
-    };
-    let base = Page {
-        tables,
-        ..visit.page("")
-    };
-    let notice = match read {
-        Ok(read) => return Ok(asked.page(&visit, base, &read).await?.into_response()),
-        Err(ReadError::InvalidFilter { errors }) => {
-            // the form keeps what was written, and each link leads out of it
-            let fields = asked.question(Vec::new()).fields;
-            let mut right = asked;
-            let is_wrong = |name: &str| errors.iter().any(|error| error.field == name);
-            right.own.0.retain(|(name, _)| !is_wrong(name));
-            let page = super::page(
-                &visit,
-                base,
-                Question {
-                    errors: &errors,
-                    fields,
-                    ..right.question(Vec::new())
-                },
-                None,
-            );
-            return Ok(crate::web::answer(StatusCode::BAD_REQUEST, page));
+    fn of(own: Own, p: &mut Params) -> Events {
+        let days = most_days(&own.address);
+        let mut kinds: Vec<u16> = p.list("kinds", params::number);
+        kinds.sort_unstable();
+        kinds.dedup();
+        let ask = EventsAsk {
+            range: range(p),
+            groups: GroupsAsk {
+                by: By::All,
+                kinds,
+                families: p.list("family", params::word),
+            },
+            sort: Sort::Start,
+            period: p.one("period", params::word),
+            compare: p.one("compare", params::word),
+            as_of: p.one("as_of", insert_day),
+            without_disk: true,
+        };
+        let is_part = !ask.groups.kinds.is_empty() || !ask.groups.families.is_empty();
+        let parts = p.one("by", |text| match params::word(text)? {
+            By::All => Err("one of family, nip, kind".to_owned()),
+            by if is_part && by != By::Kind => Err("only by=kind with a filter".to_owned()),
+            by => Ok(by),
+        });
+        let start = if is_part { By::Kind } else { By::Family };
+        Events {
+            own,
+            ask,
+            parts: parts.unwrap_or(start),
+            days,
         }
-        Err(ReadError::NoStatistics(first)) => {
-            let (text, fix) = (first.when(), None);
-            let why = Reason { text, fix };
-            state::block("The events by day and by month", MissingWord::NotYet, &why)
-        }
-        Err(e) => return Err(e.into()),
-    };
-    let page = super::page(&visit, base, asked.question(vec![notice]), None);
-    Ok(page.into_response())
-}
-
-/// The first day of the month of `start`, `2026-11`.
-fn month_of(day: i64) -> String {
-    let day = fmt::day(day);
-    day.get(..7).unwrap_or(&day).to_owned()
-}
-
-/// How the month of `start` was read; `None`: not known.
-fn coverage_of<'a>(coverage: &'a [MonthCoverage], start: &str) -> Option<&'a MonthCoverage> {
-    let month = start.get(..7).unwrap_or(start);
-    coverage.iter().find(|of| of.month == month)
-}
-
-fn is_low(coverage: &[MonthCoverage], start: &str) -> bool {
-    coverage_of(coverage, start).is_some_and(|of| of.low_coverage)
-}
-
-/// Beside a number of a month that few relays gave.
-fn low(is_low: bool) -> &'static str {
-    if is_low { " (low coverage)" } else { "" }
-}
-
-impl Asked {
-    fn is_by_month(&self) -> bool {
-        self.ask.period == Some(Period::Month)
     }
 
-    fn given(&self, name: &str) -> Option<&str> {
-        self.own
-            .0
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| &**v)
+    fn own(&self) -> &Own {
+        &self.own
     }
 
-    /// Some kinds are left out.
-    fn is_part(&self) -> bool {
-        let GroupsAsk {
-            kinds, families, ..
-        } = &self.ask.groups;
-        !kinds.is_empty() || !families.is_empty()
+    fn own_mut(&mut self) -> &mut Own {
+        &mut self.own
     }
 
-    async fn read(&self, visit: &Visit, page: Paging<'_>) -> Result<Read, ReadError> {
+    async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
-        let over_time = stats::events(q, &self.ask, page, budget).await?;
-        let month = self.last_month(&over_time.citation.cut.as_of);
-        // no statistics are of a month before 1970
-        let Some((month, when)) = month.and_then(|m| When::parse(&m).ok().map(|when| (m, when)))
-        else {
+        let paging = self.own.paging(self.rows());
+        let ask = self.with(self.split());
+        let over_time = stats::events(q, &ask, paging, budget).await?;
+        let Some((month, range)) = self.own.last_month(&over_time.citation.cut.as_of) else {
             return Ok(Read {
                 over_time,
                 month: None,
             });
         };
         let total = EventsAsk {
-            range: Range {
-                since: Since::At(when),
-                until: Some(when),
-            },
+            range,
             period: Some(Period::Month),
-            compare: Some(Compare::Previous),
+            compare: self.ask.compare.or(Some(Compare::Previous)),
             ..self.ask.clone()
         };
         let parts = EventsAsk {
-            groups: GroupsAsk {
-                by: if self.is_part() { By::Kind } else { By::Family },
-                ..total.groups.clone()
-            },
+            range,
+            period: Some(Period::Month),
             sort: Sort::Events,
             compare: None,
-            ..total.clone()
+            ..self.with(self.parts)
         };
         let total = stats::events(q, &total, all(), budget);
         let parts = stats::events(q, &parts, all(), budget);
@@ -250,110 +149,106 @@ impl Asked {
         })
     }
 
-    /// The day on which the numbers end at the latest: that of `as_of`, or yesterday.
-    fn newest(&self) -> i64 {
-        self.ask.as_of.map_or(self.today - 1, i64::from)
-    }
-
-    /// The first and the last day of the periods of the document, whose ends are `range`: a month is in it with its first
-    /// day, and then whole.
-    fn span(&self, range: &AnswerRange) -> (i64, i64) {
-        let from = range.since.as_deref().and_then(fmt::first_of);
-        // the numbers begin with 1970
-        let from = from.unwrap_or_default();
-        let to = fmt::last_day(&range.until).unwrap_or_default();
-        if !self.is_by_month() {
-            return (from, to);
+    fn question(&self) -> Question {
+        let own = &self.own;
+        let mut fields = own.time_fields(true);
+        fields.insert(3, own.field("kinds", "Only the kinds", "1, 30023"));
+        if is_long(&own.address) {
+            fields.push(own.field("period", "One column for each", "day, month"));
         }
-        let month = month_before(from, 0);
-        let from = if month == from {
-            from
-        } else {
-            month_before(from, -1)
-        };
-        (from, month_before(to, -1) - 1)
+        Question {
+            choices: self.choices(),
+            fields,
+            ..Question::default()
+        }
     }
 
-    /// The last month, `2026-11`, that is closed at the end of the insert day `as_of` and ends in the request; `None` for a
-    /// request that begins after it.
-    fn last_month(&self, as_of: &str) -> Option<String> {
-        let closed = last_month(as_of)?;
-        let named = self.given("month").or(self.given("until"));
-        let named = named.and_then(last_month);
-        let month = named.map_or(closed.clone(), |named| named.min(closed));
-        let from = self.given("month").or(self.given("since"));
-        (from.and_then(fmt::first_of) <= fmt::last_day(&month)).then_some(month)
+    fn shown<'a>(&'a self, context: &Context, read: &'a Read) -> (Question, Counted<'a>) {
+        let doc = &read.over_time;
+        let counted = Counted {
+            complete: &doc.complete,
+            citation: &doc.citation,
+        };
+        let points = self.points(doc);
+        let span = self.own.span(&doc.range, self.period());
+        let month = read.month.as_ref();
+        let mut question = Question {
+            answer: self.answer(&points, month),
+            silent: state::word("items", &doc.missing),
+            how: HOW.map(fmt::said).into(),
+            sources: self.sources(context, read, span, counted.as_of_ms()),
+            ..self.question()
+        };
+        if question.silent.is_none() {
+            let next = doc.page.next.as_deref();
+            if !points.is_empty() || span.0 <= span.1.min(counted.last_day()) {
+                let (over_time, next) = self.over_time(doc, &points, span, next);
+                question.draw(over_time, &counted, next);
+            }
+            if points.is_empty() && question.answer.is_none() {
+                // no 0: nothing says whether the relays were asked for a time with no event
+                question.notices = vec![self.nothing(span, counted.last_day())];
+            }
+        }
+        if let Some(of) = month {
+            let total = of.total.as_ref().ok();
+            let line = total.and_then(|doc| Denominator::of(&doc.coverage, &of.month));
+            question.under = line.map(|line| line.line(context)).into_iter().collect();
+            question.parts = self.parts(context, of).into_iter().collect();
+        }
+        (question, counted)
+    }
+}
+
+impl Events {
+    fn period(&self) -> Period {
+        self.ask.period.unwrap_or(Period::Day)
+    }
+
+    /// The kinds of the request have a chart each.
+    fn is_side_by_side(&self) -> bool {
+        SIDE_BY_SIDE.contains(&self.ask.groups.kinds.len())
+    }
+
+    /// What an item of the chart counts.
+    fn split(&self) -> By {
+        if self.is_side_by_side() {
+            By::Kind
+        } else {
+            By::All
+        }
+    }
+
+    /// The items of the document of the chart.
+    fn rows(&self) -> u16 {
+        if self.is_side_by_side() {
+            all().limit
+        } else {
+            self.days
+        }
+    }
+
+    fn with(&self, by: By) -> EventsAsk {
+        EventsAsk {
+            groups: GroupsAsk {
+                by,
+                ..self.ask.groups.clone()
+            },
+            ..self.ask.clone()
+        }
+    }
+
+    /// Some kinds are left out.
+    fn is_part(&self) -> bool {
+        !self.ask.groups.kinds.is_empty() || !self.ask.groups.families.is_empty()
     }
 
     /// `events of kinds 1, 7`, the words after the number `n`.
     fn what(&self, n: u64) -> String {
         let events = fmt::things(n, "event");
-        match self.of_which() {
+        match of_which(&self.own) {
             Some(which) => format!("{events} of {which}"),
             None => events,
-        }
-    }
-
-    fn of_which(&self) -> Option<String> {
-        let GroupsAsk {
-            kinds, families, ..
-        } = &self.ask.groups;
-        let (one, many, words) = if families.is_empty() {
-            let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
-            ("kind", "kinds", kinds)
-        } else {
-            let families = families.iter().map(|f| f.as_str().to_owned());
-            ("the family", "the families", families.collect())
-        };
-        match words.len() {
-            0 => None,
-            1 => Some(format!("{one} {}", words.join(", "))),
-            n if n > NAMED => {
-                let first = words.get(..NAMED)?.join(", ");
-                Some(format!(
-                    "{many} {first} and {} more",
-                    fmt::count(u64::try_from(n - NAMED).unwrap_or_default())
-                ))
-            }
-            _ => Some(format!("{many} {}", words.join(", "))),
-        }
-    }
-
-    /// The question with what can be asked of it, and no number.
-    fn question(&self, notices: Vec<Html>) -> Question<'_> {
-        let mut fields = vec![
-            ("since", "From", "2026-01, 2026-11-28, all"),
-            ("until", "To", "2026-12, 2026-12-08"),
-            ("month", "Only the month", "2026-11"),
-            ("kinds", "Only the kinds", "1, 30023"),
-            ("as_of", "As counted on", "2026-12-08"),
-        ];
-        if is_long(&self.own) {
-            fields.push(("period", "One column for each", "day, month"));
-        }
-        let field = |(name, label, hint): (&'static str, _, _)| Field {
-            id: format!("f-{name}"),
-            name: name.to_owned(),
-            label,
-            value: self.own.values(name).collect::<Vec<_>>().join(", "),
-            hint,
-            is_wide: false,
-            note: None,
-        };
-        Question {
-            name: "events",
-            path: PATH,
-            address: &self.own,
-            answer: None,
-            notices,
-            errors: &[],
-            choices: self.choices(),
-            fields: fields.into_iter().map(field).collect(),
-            chart: None,
-            next: None,
-            under: None,
-            parts: None,
-            how: Vec::new(),
         }
     }
 
@@ -361,188 +256,151 @@ impl Asked {
         let own = &self.own;
         let every = Choice {
             text: "every kind".to_owned(),
-            href: own.to(PATH, &["kinds", "family", "cursor"], &[]),
+            href: own.to(&["kinds", "family", "by", "cursor"], &[]),
             is_here: false,
         };
-        if is_long(own) {
+        if is_long(&own.address) {
             // each other link would have the filter once more: the form, which is open, has it once
             return Choices {
                 groups: vec![("Kinds", vec![every])],
             };
         }
-        // so many months, the one that still runs with them: the same start by day and by month
-        let back = |months: i64| Some(month_of(month_before(self.newest(), months - 1)));
-        // the one with no start is what a request with none has
-        let spans = if self.is_by_month() {
-            let every = Some(EVERY.to_owned());
-            [("3 months", back(3)), ("12 months", None), ("all", every)]
-        } else {
-            [
-                ("30 days", None),
-                ("3 months", back(3)),
-                ("12 months", back(12)),
-            ]
-        };
-        let since = self.given("since");
-        let has_end = own.has("until") || own.has("month");
-        let spans = spans.map(|(text, start)| {
-            let start = start.as_deref();
-            Choice {
-                text: text.to_owned(),
-                href: own.to(PATH, &TIMES, &[("since", start.unwrap_or_default())]),
-                is_here: !has_end && start == since,
-            }
-        });
-        // the days of the whole record are more than a chart can show
-        let has_every = since == Some(EVERY);
-        let without: &[&str] = if has_every { &TIMES } else { &["cursor"] };
-        let by = [("by day", ""), ("by month", "month")].map(|(text, period)| Choice {
-            text: text.to_owned(),
-            href: own.to(PATH, without, &[("period", period)]),
-            is_here: self.is_by_month() != period.is_empty(),
-        });
-        let mut groups = vec![("Period", spans.into()), ("One column", by.into())];
-        if let Some(which) = self.of_which() {
+        let by = [("by day", Period::Day), ("by month", Period::Month)];
+        let mut groups = vec![
+            ("Period", own.spans(self.period())),
+            ("One column", own.by(&by, self.period(), Period::Day)),
+        ];
+        if let Some(which) = of_which(own) {
             let these = Choice {
                 text: which,
-                href: own.to(PATH, &["cursor"], &[]),
+                href: own.to(&["cursor"], &[]),
                 is_here: true,
             };
             groups.push(("Kinds", vec![every, these]));
         }
+        groups.push(("The numbers", own.compared()));
         Choices { groups }
     }
 
-    async fn page(&self, visit: &Visit, base: Page, read: &Read) -> Result<Html, Problem> {
-        let doc = &read.over_time;
-        let points = self.points(doc);
-        let counted = Counted {
-            complete: &doc.complete,
-            citation: &doc.citation,
-            document: self.document(),
-        };
-        let span = self.span(&doc.range);
-        let mut question = self.question(Vec::new());
-        question.answer = self.answer(&points, read.month.as_ref());
-        question.how = HOW.map(fmt::said).into();
-        if let Some(word) = state::word("items", &doc.missing) {
-            question.notices = vec![silent(visit, "The events", word).await?];
-        } else {
-            let has_period = !points.is_empty() || span.0 <= span.1.min(counted.last_day());
-            question.chart = has_period.then(|| self.over_time(&points, span));
-            if points.is_empty() && question.answer.is_none() {
-                // no 0: nothing says whether the relays were asked for a time with no event
-                question.notices = vec![self.nothing(span, counted.last_day())];
-            }
+    fn months<'a>(&self, doc: &'a StatsEventsDoc) -> Months<'a> {
+        Months {
+            period: self.period(),
+            as_of: &doc.citation.cut.as_of,
+            coverage: &doc.coverage,
         }
-        let of_month = read.month.as_ref();
-        question.under = of_month.and_then(|of| read_from(&base.context, of));
-        question.parts = of_month.and_then(|of| self.parts(&base.context, of));
-        question.next = doc.page.next.as_deref();
-        let as_of_ms = counted.as_of_ms();
-        let page = Page {
-            as_of_ms: Some(as_of_ms),
-            sources: self.sources(&base.context, read, &counted, span, as_of_ms),
-            ..base
-        };
-        Ok(super::page(visit, page, question, Some(&counted)))
     }
 
+    /// The events of each period, those of the kinds side by side together.
     fn points(&self, doc: &StatsEventsDoc) -> Vec<Point> {
-        let closed = last_month(&doc.citation.cut.as_of).unwrap_or_default();
-        let items = doc.items.iter().flatten();
-        let point = |item: &EventsPerPeriod| {
-            Some(Point {
-                start: Date::parse_day(&item.start)?.days(),
-                events: item.numbers.events,
-                is_low: is_low(&doc.coverage, &item.start),
-                is_covered: coverage_of(&doc.coverage, &item.start).is_some(),
-                is_closed: !self.is_by_month()
-                    || item.start.get(..7).is_some_and(|month| *month <= *closed),
-            })
-        };
-        items.filter_map(point).collect()
+        let months = self.months(doc);
+        let mut sums: BTreeMap<&str, u64> = BTreeMap::new();
+        for item in doc.items.iter().flatten() {
+            *sums.entry(&item.start).or_default() += item.numbers.events;
+        }
+        let points = sums.into_iter();
+        points
+            .filter_map(|(start, events)| months.point(start, events))
+            .collect()
     }
 
-    fn over_time(&self, points: &[Point], span: (i64, i64)) -> OverTime {
-        let value = |point: &Point| {
-            let events = fmt::float(point.events);
-            match (point.is_closed, point.is_low) {
-                (false, _) => Value::so_far(events),
-                (true, true) => Value::Low(events),
-                (true, false) => Value::Whole(events),
-            }
+    /// The chart, and the way to the periods after it.
+    fn over_time(
+        &self,
+        doc: &StatsEventsDoc,
+        points: &[Point],
+        span: (i64, i64),
+        next: Option<&str>,
+    ) -> (OverTime, Option<String>) {
+        let items = || doc.items.iter().flatten();
+        let cells = |item: &EventsPerPeriod| {
+            let events = |then: &EventsThen| fmt::count(then.numbers.events);
+            let cells = against(item.against.as_ref(), events);
+            Some((Date::parse_day(&item.start)?.days(), cells))
         };
-        OverTime {
-            is_by_month: self.is_by_month(),
+        let mut over_time = OverTime {
+            period: self.period(),
             what: "Events seen",
             unit: "events",
             span,
             most_days: self.days,
-            values: points.iter().map(|p| (p.start, value(p))).collect(),
+            lines: Vec::new(),
+            is_one_whole: false,
+            heads: heads(self.ask.compare),
             none: "no event seen",
+        };
+        if !self.is_side_by_side() {
+            over_time.lines = vec![Line {
+                name: String::new(),
+                values: points.iter().map(Point::drawn).collect(),
+                beside: items().filter_map(cells).collect(),
+            }];
+            let next = next.map(|next| self.own.to(&[], &[("cursor", next)]));
+            return (over_time, next);
         }
+        // the document can end between two kinds of one period, which is then on the page after it
+        let last = next
+            .and_then(|_| items().next_back())
+            .map(|item| &*item.start);
+        let months = self.months(doc);
+        let of_kind = |kind: &u16| {
+            let own = items().filter(|item| item.group.kind == Some(*kind));
+            let own = || own.clone().filter(|item| Some(&*item.start) != last);
+            let points = own().filter_map(|item| months.point(&item.start, item.numbers.events));
+            Line {
+                name: kind_said(*kind),
+                values: points.map(|point| point.drawn()).collect(),
+                beside: own().filter_map(cells).collect(),
+            }
+        };
+        over_time.lines = self.ask.groups.kinds.iter().map(of_kind).collect();
+        let next = last.map(|start| self.own.to(&["cursor", "month"], &[("since", start)]));
+        (over_time, next)
     }
 
     /// The events of the last closed month; while it has none, those of the last period that has some.
     fn answer(&self, points: &[Point], month: Option<&OfMonth>) -> Option<Html> {
-        let Some(of) = month else {
-            return self.last_period(points);
-        };
-        let total = match &of.total {
-            Ok(total) => total,
-            Err(e) => {
-                let of = format!("The events of {}", month_said(&of.month));
-                return Some(failed(&of, e));
-            }
-        };
-        let coverage = &total.coverage;
-        let Some(item) = total.items.as_ref()?.first() else {
-            return self.last_period(points);
-        };
-        let events = item.numbers.events;
-        let has_low = is_low(coverage, &of.month);
-        let change = item.against.as_ref().and_then(|against| {
-            let before = against.compared.as_ref()?;
-            let (_, name, _) = fmt::civil(Date::parse_day(&before.start)?.days());
-            let is_known = [&*of.month, &*before.start].map(|m| coverage_of(coverage, m).is_some());
-            let reading = match is_known {
-                [true, true] => Reading::of(
-                    (is_low(coverage, &before.start), has_low),
-                    against.coverage_changed,
-                ),
-                _ => Reading::Unknown,
-            };
-            let then = before.numbers.events;
-            Some(fmt::against(events, then, fmt::month_name(name), reading))
+        let month = month.map(|of| LastMonth {
+            month: &of.month,
+            now: of.total.as_ref().map(|total| self.now(total)),
+            is_low: of.total.as_ref().is_ok_and(|total| {
+                coverage_of(&total.coverage, &of.month).is_some_and(|of| of.low_coverage)
+            }),
         });
-        let newest = points.last().and_then(|point| {
-            let words = match (self.is_by_month(), point.is_closed) {
-                (false, _) => format!("on {}{}", fmt::day_said(point.start), low(point.is_low)),
-                (true, false) => format!("in {} so far", month_said(&month_of(point.start))),
-                (true, true) => return None,
-            };
-            Some((fmt::number(point.events), words))
-        });
-        let answer = Answer {
-            value: fmt::rounded(events),
-            words: fmt::said(&format!(
-                "{} seen in {}{}",
-                self.what(events),
-                month_said(&of.month),
-                low(has_low)
-            )),
-            change,
-            also: newest.into_iter().collect(),
+        let said = Said {
+            period: self.period(),
+            what: &|n| format!("{} seen", self.what(n)),
+            of: "The events",
+            also: None,
         };
-        Some(answer.into())
+        // the sum of the kinds side by side is in no document
+        let points = if self.is_side_by_side() { &[] } else { points };
+        said.answer(points, month.as_ref())
+    }
+
+    /// The events of a month, and those that it stands against.
+    fn now(&self, total: &StatsEventsDoc) -> Option<(u64, Option<Then>)> {
+        let item: &EventsPerPeriod = total.items.as_ref()?.first()?;
+        let then = item.against.as_ref().and_then(|against| {
+            let then = against.compared.as_ref()?;
+            let months = (&*then.start, &*item.start);
+            Some(Then {
+                value: then.numbers.events,
+                month: then_said(&then.start, self.ask.compare),
+                reading: reading(&total.coverage, months, against.coverage_changed),
+            })
+        });
+        Some((item.numbers.events, then))
     }
 
     /// In the place of the answer: no event of the request has a date in its time.
     fn nothing(&self, (from, to): (i64, i64), cut: i64) -> Html {
         // by month the periods start after the request does, when it starts inside a month
-        let since = self.given("since").and_then(fmt::first_of).unwrap_or(from);
-        let until = self.given("until").and_then(fmt::last_day);
+        let since = self
+            .own
+            .given("since")
+            .and_then(fmt::first_of)
+            .unwrap_or(from);
+        let until = self.own.given("until").and_then(fmt::last_day);
         let last = until.map_or(cut, |until| until.min(cut));
         let why = if since > cut {
             format!("The numbers end on {}.", fmt::day_said(cut))
@@ -563,100 +421,85 @@ impl Asked {
         .into()
     }
 
-    /// The events of the last day or month that has any, while the last closed month has none.
-    fn last_period(&self, points: &[Point]) -> Option<Html> {
-        let last = points.last()?;
-        let when = match (self.is_by_month(), last.is_closed) {
-            (false, _) => format!("on {}", fmt::day_said(last.start)),
-            (true, true) => format!("in {}", month_said(&month_of(last.start))),
-            (true, false) => format!("in {} so far", month_said(&month_of(last.start))),
+    /// The families or NIPs of the month, or the kinds, each with its share; nothing for one alone.
+    fn parts(&self, context: &Context, of: &OfMonth) -> Option<Block> {
+        let block = |body| Block {
+            id: "parts",
+            head: format!("What they were, {}", month_said(&of.month)),
+            body,
+            is_wide: false,
         };
-        let before = points.iter().rev().nth(1);
-        let before = before.filter(|p| !self.is_by_month() && p.start + 1 == last.start);
-        let answer = Answer {
-            value: fmt::rounded(last.events),
-            words: fmt::said(&format!(
-                "{} seen {when}{}",
-                self.what(last.events),
-                low(last.is_low)
-            )),
-            change: before.map(|before| {
-                let day = fmt::day_short(before.start);
-                let reading = if last.is_covered {
-                    Reading::of((before.is_low, last.is_low), false)
-                } else {
-                    Reading::Unknown
-                };
-                fmt::against(last.events, before.events, &day, reading)
-            }),
-            also: Vec::new(),
-        };
-        Some(answer.into())
-    }
-
-    /// The families of the month, or the kinds of the request, each with its share; nothing for one alone.
-    fn parts(&self, context: &Context, of: &OfMonth) -> Option<(String, Result<Chart, Html>)> {
-        let head = format!("What they were, {}", month_said(&of.month));
         let parts = match &of.parts {
             Ok(parts) => parts,
-            Err(e) => return Some((head, Err(failed("What they were", e)))),
+            Err(e) => return Some(block(Body::Html(failed("What they were", e)))),
         };
         let items = parts.items.as_ref().filter(|items| items.len() > 1)?;
-        let named: Vec<(String, String, u64)> = items
+        let named: Vec<(String, Option<String>, u64)> = items
             .iter()
-            .filter_map(|item| {
-                let (name, href) = match (item.group.kind, item.group.family) {
-                    (Some(kind), _) => {
+            .map(|item| {
+                let (name, href) = match (&item.group.kind, item.group.family, &item.group.nip) {
+                    (Some(kind), ..) => {
                         let with = [("kinds", &*kind.to_string())];
-                        let own = || self.own.to(PATH, &["family", "cursor"], &with);
-                        let name = format!("kind {kind} {}", Kind(kind).name());
-                        let href = context.kind(kind).unwrap_or_else(own);
-                        (name.trim_end().to_owned(), href)
+                        let own = || self.own.to(&["family", "by", "cursor"], &with);
+                        let href = context.kind(*kind).unwrap_or_else(own);
+                        (kind_said(*kind), Some(href))
                     }
-                    (None, family) => {
-                        let family = family?.as_str();
-                        let href = self.own.to(PATH, &["cursor"], &[("family", family)]);
-                        (family.to_owned(), href)
+                    (None, Some(family), _) => {
+                        let family = family.as_str();
+                        let href = self.own.to(&["by", "cursor"], &[("family", family)]);
+                        (family.to_owned(), Some(href))
                     }
+                    (None, None, Some(Some(nip))) => (format!("NIP-{nip}"), None),
+                    (None, None, _) => ("defined by no NIP".to_owned(), None),
                 };
-                Some((name, href, item.numbers.events))
+                (name, href, item.numbers.events)
             })
             .collect();
         let rows: Vec<Rank<'_>> = named
             .iter()
             .map(|(name, href, events)| Rank {
                 name,
-                link: Some(href),
+                link: href.as_deref(),
                 value: *events,
                 before: None,
             })
             .collect();
-        let things = if self.is_part() {
-            "Kind"
-        } else {
-            "Family of kinds"
-        };
         let frame = Frame {
             id: "made-of",
             what: "What the events are",
             is_narrow: false,
         };
         let ranking = Ranking {
-            things,
+            things: match self.parts {
+                By::Nip => "NIP that defines the kind",
+                By::Family => "Family of kinds",
+                By::Kind | By::All => "Kind",
+            },
             unit: "Events",
             whole: Whole::Parts(rows.iter().map(|row| row.value).sum()),
             rows: PARTS,
             compared: Compared::Nothing,
         };
-        Some((head, Ok(chart::ranked(&frame, &ranking, &rows))))
+        let mut chart = chart::ranked(&frame, &ranking, &rows);
+        if !self.is_part() {
+            let by = [("by family", ""), ("by NIP", "nip"), ("by kind", "kind")];
+            let here = self.own.given("by").unwrap_or_default();
+            let by = by.map(|(text, value)| Choice {
+                text: text.to_owned(),
+                href: self.own.to(&["cursor"], &[("by", value)]) + "#parts",
+                is_here: here == value || here == "family" && value.is_empty(),
+            });
+            let groups = vec![("What they are split by", by.into())];
+            let lines = vec![Choices { groups }.into(), chart.figure];
+            chart.figure = Html::of(&super::Lines { lines });
+        }
+        Some(block(Body::Chart(chart)))
     }
 
-    /// One line for each document, with the request that gives it.
     fn sources(
         &self,
         context: &Context,
         read: &Read,
-        counted: &Counted<'_>,
         span: (i64, i64),
         as_of_ms: i64,
     ) -> Vec<Source> {
@@ -665,39 +508,52 @@ impl Asked {
             sql,
             ..Source::new(&views, as_of_ms).of_list(context.json(json))
         };
-        let mut sources = vec![source(counted.document.clone(), self.sql(span))];
+        let mut sources = vec![source(self.document(), self.sql(span))];
         // a long filter is not written once more for each of the others
-        if let Some(of) = read.month.as_ref().filter(|_| !is_long(&self.own)) {
-            let without = ["tables", "since", "until", "limit", "cursor"];
+        if let Some(of) = read.month.as_ref().filter(|_| !is_long(&self.own.address)) {
+            let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
             let of_month = |by, last| {
-                let with = [("by", by), ("period", "month"), ("month", &*of.month), last];
-                source(self.own.to(JSON, &without, &with), None)
+                let with = [("by", by), ("period", "month"), last];
+                source(self.own.of_month(&of.month, &with), None)
             };
-            let split = if self.is_part() { "kind" } else { "family" };
-            sources.push(of_month("all", ("compare", "previous")));
-            sources.push(of_month(split, ("sort", "events")));
+            let split = match self.parts {
+                By::Nip => "nip",
+                By::Family => "family",
+                By::Kind | By::All => "kind",
+            };
+            sources.push(of_month("all", ("compare", compare)));
+            let parts = [
+                ("by", split),
+                ("period", "month"),
+                ("compare", ""),
+                ("sort", "events"),
+            ];
+            sources.push(source(self.own.of_month(&of.month, &parts), None));
         }
         sources
     }
 
     /// The address of the document of the chart.
     fn document(&self) -> String {
-        let period = if self.is_by_month() { "month" } else { "day" };
-        let limit = self.days.to_string();
-        let limit = self.given("limit").unwrap_or(&limit);
+        let by = if self.is_side_by_side() {
+            "kind"
+        } else {
+            "all"
+        };
+        let limit = self.own.limit(self.rows()).to_string();
         let with = [
-            ("by", "all"),
-            ("period", period),
-            ("since", self.given("since").unwrap_or_default()),
-            ("limit", limit),
+            ("by", by),
+            ("period", word(self.period())),
+            ("since", self.own.given("since").unwrap_or_default()),
+            ("limit", &*limit),
         ];
-        self.own.to(JSON, &["tables"], &with)
+        self.own.document(&[], &with)
     }
 
     /// The statement over the documented view that gives the periods of the document. It names their end: the view has the
     /// events with a date after the numbers too.
     fn sql(&self, (from, to): (i64, i64)) -> Option<String> {
-        if self.own.has("as_of") {
+        if self.own.address.has("as_of") {
             // the views have the newest numbers alone
             return None;
         }
@@ -716,7 +572,7 @@ impl Asked {
             let families: Vec<&str> = families.iter().map(|f| f.as_str()).collect();
             parts.push(format!("family IN ('{}')", families.join("', '")));
         }
-        let (start, name) = if self.is_by_month() {
+        let (start, name) = if self.period() == Period::Month {
             ("toStartOfMonth(day) AS month", "month")
         } else {
             ("day", "day")
@@ -728,42 +584,24 @@ impl Asked {
     }
 }
 
-/// How many of the collected relays gave the month of the answer.
-fn read_from(context: &Context, of: &OfMonth) -> Option<Html> {
-    #[derive(Template)]
-    #[template(
-        source = r#"{{ covered }} of {{ collected }} collected relays {% if let Some(href) = href %}<a href="{{ href }}">covered</a>{% else %}covered{% endif %} {{ month }}{% if is_low %}: low coverage{% endif %}"#,
-        ext = "html"
-    )]
-    struct ReadFrom {
-        covered: Html,
-        collected: Html,
-        href: Option<String>,
-        month: String,
-        is_low: bool,
-    }
-    let coverage = coverage_of(&of.total.as_ref().ok()?.coverage, &of.month)?;
-    Some(Html::of(&ReadFrom {
-        covered: fmt::number(coverage.relays_covered),
-        collected: fmt::number(coverage.relays_collected),
-        href: context.to("/coverage", &format!("?month={}", of.month)),
-        month: month_said(&of.month),
-        is_low: coverage.low_coverage,
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web::address::Address;
 
     // Property: where the read of the month or of its parts failed, a notice stands in the place of that block, and no
     // number of another day is given for the month. Source of truth: docs/spec/web.md#speed, "A block whose read fails".
     #[test]
     fn a_failed_read_takes_its_block_alone() {
-        let asked = Asked {
-            own: Address(Vec::new()),
+        let asked = Events {
+            own: Own {
+                path: Events::PATH,
+                address: Address(Vec::new()),
+                today: 20_797,
+                page: params::Page::default(),
+            },
             ask: EventsAsk::default(),
-            today: 20_797,
+            parts: By::Family,
             days: 400,
         };
         let failed = || {
@@ -779,7 +617,7 @@ mod tests {
         };
         let day = Point {
             start: 20_796,
-            events: 7,
+            value: 7,
             is_low: false,
             is_covered: true,
             is_closed: true,
@@ -791,15 +629,16 @@ mod tests {
             "{answer}"
         );
         assert!(!answer.contains("9 December"), "{answer}");
-        let (head, parts) = asked.parts(&Context::default(), &of).unwrap();
-        assert_eq!(head, "What they were, November 2026");
-        let parts = parts.map(|chart| chart.figure).unwrap_err();
+        let block = asked.parts(&Context::default(), &of).unwrap();
+        assert_eq!(block.head, "What they were, November 2026");
+        let Body::Html(parts) = block.body else {
+            panic!("a chart of a read that failed");
+        };
         assert!(
             parts
                 .as_str()
                 .contains("What they were: not read this time"),
             "{parts}"
         );
-        assert!(read_from(&Context::default(), &of).is_none());
     }
 }

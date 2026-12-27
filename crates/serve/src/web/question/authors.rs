@@ -1,0 +1,277 @@
+//! `/stats/authors`: how many keys signed an event, by day, week or month (`bigbrotr.stats.authors/1`). Each period is a
+//! count of its own: a month is not the sum of its days.
+
+use bigbrotr_core::doc::{AuthorsDoc, AuthorsPerPeriod, AuthorsThen, Compare, Period};
+use bigbrotr_core::time::Date;
+use bigbrotr_query::ReadError;
+use bigbrotr_query::stats::{self, AuthorsAsk, insert_day};
+
+use super::count::{
+    Denominator, LastMonth, Months, Point, Said, Then, against, coverage_of, heads, reading,
+    then_said,
+};
+use super::over_time::{Line, MOST_DAYS, OverTime};
+use super::own::{Own, word};
+use super::{Asks, Counted, Question};
+use crate::http::api::stats::range;
+use crate::http::params::{self, Params};
+use crate::web::blocks::{Choices, Source};
+use crate::web::chart::Value;
+use crate::web::fmt;
+use crate::web::head::{Context, Visit};
+use crate::web::home::all;
+use crate::web::html::Html;
+use crate::web::state;
+
+const HOW: [&str; 5] = [
+    "A key counts once in a period when an event of it has its date in that period. The date is the one that the author wrote \
+     in the event (created_at).",
+    "The day, the week and the month are three counts, each exact. A month is not the sum of its days: a key that signed on \
+     ten days counts once in the month. A week starts on Monday, UTC.",
+    "A key is not a person: one person can hold many, and a program signs too.",
+    "The one-time keys are counted apart. A group message (kind 445) and a gift wrap (kind 1059) are signed by a fresh key \
+     each, so a key with no other event is no author.",
+    "Low coverage: fewer than 0.8 of the collected relays gave the month, by their number or weighted by their events.",
+];
+
+pub(super) struct Authors {
+    own: Own,
+    ask: AuthorsAsk,
+}
+
+pub(super) struct Read {
+    over_time: AuthorsDoc,
+    /// The last closed month of the request, against another one.
+    month: Option<(String, Result<AuthorsDoc, ReadError>)>,
+}
+
+impl Asks for Authors {
+    const NAME: &'static str = "authors";
+    const PATH: &'static str = "/stats/authors";
+    const NUMBERS: &'static str = "The keys that signed an event";
+    type Read = Read;
+
+    fn of(own: Own, p: &mut Params) -> Authors {
+        let ask = AuthorsAsk {
+            range: range(p),
+            period: p.one("period", params::word),
+            compare: p.one("compare", params::word),
+            as_of: p.one("as_of", insert_day),
+        };
+        Authors { own, ask }
+    }
+
+    fn own(&self) -> &Own {
+        &self.own
+    }
+
+    fn own_mut(&mut self) -> &mut Own {
+        &mut self.own
+    }
+
+    async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
+        let (q, budget) = (visit.query(), visit.budget());
+        let over_time = stats::authors(q, &self.ask, self.own.paging(MOST_DAYS), budget).await?;
+        let month = match self.own.last_month(&over_time.citation.cut.as_of) {
+            Some((month, range)) => {
+                let ask = AuthorsAsk {
+                    range,
+                    period: Some(Period::Month),
+                    compare: self.ask.compare.or(Some(Compare::Previous)),
+                    as_of: None,
+                };
+                Some((month, stats::authors(q, &ask, all(), budget).await))
+            }
+            None => None,
+        };
+        Ok(Read { over_time, month })
+    }
+
+    fn question(&self) -> Question {
+        let own = &self.own;
+        let by = [
+            ("by day", Period::Day),
+            ("by week", Period::Week),
+            ("by month", Period::Month),
+        ];
+        Question {
+            choices: Choices {
+                groups: vec![
+                    ("Period", own.spans(self.period())),
+                    ("One column", own.by(&by, self.period(), Period::Day)),
+                    ("The numbers", own.compared()),
+                ],
+            },
+            fields: own.time_fields(false),
+            ..Question::default()
+        }
+    }
+
+    fn shown<'a>(&'a self, context: &Context, read: &'a Read) -> (Question, Counted<'a>) {
+        let doc = &read.over_time;
+        let counted = Counted {
+            complete: &doc.complete,
+            citation: &doc.citation,
+        };
+        let months = Months {
+            period: self.period(),
+            as_of: &doc.citation.cut.as_of,
+            coverage: &doc.coverage,
+        };
+        let items = || doc.items.iter().flatten();
+        let points: Vec<Point> = items()
+            .filter_map(|item| months.point(&item.start, item.authors))
+            .collect();
+        let mut question = Question {
+            answer: self.answer(&points, read.month.as_ref()),
+            silent: state::word("items", &doc.missing),
+            how: HOW.map(fmt::said).into(),
+            sources: self.sources(context, read, counted.as_of_ms()),
+            ..self.question()
+        };
+        if question.silent.is_none() {
+            let next = doc.page.next.as_deref();
+            let next = next.map(|next| self.own.to(&[], &[("cursor", next)]));
+            question.draw(self.over_time(doc, &points), &counted, next);
+        }
+        if let Some((month, Ok(total))) = &read.month {
+            let line = Denominator::of(&total.coverage, month);
+            question.under.extend(line.map(|line| line.line(context)));
+        }
+        question.under.extend(one_time(doc));
+        (question, counted)
+    }
+}
+
+impl Authors {
+    fn period(&self) -> Period {
+        self.ask.period.unwrap_or(Period::Day)
+    }
+
+    /// By month the keys with an event on two days or more have a line beside all of them: many keys of a month never write
+    /// again.
+    fn over_time(&self, doc: &AuthorsDoc, points: &[Point]) -> OverTime {
+        let items = || doc.items.iter().flatten();
+        let cells = |item: &AuthorsPerPeriod| {
+            let authors = |then: &AuthorsThen| fmt::count(then.authors);
+            let cells = against(item.against.as_ref(), authors);
+            Some((Date::parse_day(&item.start)?.days(), cells))
+        };
+        let mut lines = vec![Line {
+            name: String::new(),
+            values: points.iter().map(Point::drawn).collect(),
+            beside: items().filter_map(cells).collect(),
+        }];
+        if self.period() == Period::Month && self.ask.compare.is_none() {
+            let of = |(point, item): (&Point, &AuthorsPerPeriod)| {
+                let value = item.two_days.map(|n| point.drawn_as(fmt::float(n)));
+                (
+                    point.start,
+                    value.unwrap_or(Value::None("not yet: after the end of the month")),
+                )
+            };
+            if let [all] = lines.as_mut_slice() {
+                "signed an event".clone_into(&mut all.name);
+            }
+            lines.push(Line {
+                name: "on two days or more".to_owned(),
+                values: points.iter().zip(items()).map(of).collect(),
+                beside: Vec::new(),
+            });
+        }
+        OverTime {
+            period: self.period(),
+            what: "Keys that signed an event",
+            unit: "keys",
+            span: self.own.span(&doc.range, self.period()),
+            most_days: MOST_DAYS,
+            lines,
+            is_one_whole: true,
+            heads: heads(self.ask.compare),
+            none: "no key seen",
+        }
+    }
+
+    fn answer(
+        &self,
+        points: &[Point],
+        month: Option<&(String, Result<AuthorsDoc, ReadError>)>,
+    ) -> Option<Html> {
+        let total = month.and_then(|(_, total)| total.as_ref().ok());
+        let item = total.and_then(|total| total.items.as_ref()?.first());
+        let two_days = item.and_then(|item| item.two_days);
+        let month = month.map(|(month, total)| LastMonth {
+            month,
+            now: total.as_ref().map(|total| self.now(total)),
+            is_low: total.as_ref().is_ok_and(|total| {
+                coverage_of(&total.coverage, month).is_some_and(|of| of.low_coverage)
+            }),
+        });
+        let said = Said {
+            period: self.period(),
+            what: &|n| format!("{} that signed an event", fmt::things(n, "key")),
+            of: "The keys",
+            also: two_days.map(|n| (fmt::number(n), "of them on two days or more".to_owned())),
+        };
+        said.answer(points, month.as_ref())
+    }
+
+    /// The keys of a month, and those that it stands against.
+    fn now(&self, total: &AuthorsDoc) -> Option<(u64, Option<Then>)> {
+        let item = total.items.as_ref()?.first()?;
+        let then = item.against.as_ref().and_then(|against| {
+            let then = against.compared.as_ref()?;
+            let months = (&*then.start, &*item.start);
+            Some(Then {
+                value: then.authors,
+                month: then_said(&then.start, self.ask.compare),
+                reading: reading(&total.coverage, months, against.coverage_changed),
+            })
+        });
+        Some((item.authors, then))
+    }
+
+    fn sources(&self, context: &Context, read: &Read, as_of_ms: i64) -> Vec<Source> {
+        let views = ["bb.active_authors", "bb.coverage_month"];
+        let source = |json: String, sql: Option<String>| Source {
+            sql,
+            ..Source::new(&views, as_of_ms).of_list(context.json(json))
+        };
+        let period = word(self.period());
+        let limit = self.own.limit(MOST_DAYS).to_string();
+        let document = self
+            .own
+            .document(&[], &[("period", period), ("limit", &*limit)]);
+        let (from, to) = self.own.span(&read.over_time.range, self.period());
+        let sql = format!(
+            "SELECT start, authors\nFROM bb.active_authors\nWHERE period = '{period}' AND start >= '{}' AND start <= '{}'\nORDER BY start",
+            fmt::day(from),
+            fmt::day(to)
+        );
+        let mut sources = vec![source(document, Some(sql))];
+        if let Some((month, _)) = &read.month {
+            let compare = self.ask.compare.unwrap_or(Compare::Previous).as_str();
+            let with = [("period", "month"), ("compare", compare)];
+            sources.push(source(self.own.of_month(month, &with), None));
+        }
+        sources
+    }
+}
+
+/// The keys that are in no number of the page.
+fn one_time(doc: &AuthorsDoc) -> Option<Html> {
+    Some(match doc.one_time_keys {
+        Some(1) => fmt::said("1 one-time key is counted apart."),
+        Some(keys) => fmt::said(&format!(
+            "{} one-time keys are counted apart.",
+            fmt::count(keys)
+        )),
+        None => {
+            let word = state::word("one_time_keys", &doc.missing)?;
+            fmt::said(&format!(
+                "The one-time keys, which are counted apart: {}.",
+                word.label()
+            ))
+        }
+    })
+}

@@ -1,0 +1,73 @@
+//! The kinds of a question that has an item for each month and kind: with none asked for the page is of the notes, and its
+//! list of the last month leads to every other kind.
+
+use super::count::of_which;
+use super::own::Own;
+use crate::http::params::{self, Params};
+use crate::web::blocks::Choice;
+
+/// The kind of a page whose request names none.
+pub(super) const NOTE: u16 = 1;
+/// The kinds that have a chart each.
+const MOST: usize = 6;
+
+pub(super) struct Kinds(Vec<u16>);
+
+impl Kinds {
+    pub(super) fn of(p: &mut Params) -> Kinds {
+        let mut kinds: Vec<u16> = p.list("kinds", params::number);
+        kinds.sort_unstable();
+        kinds.dedup();
+        if kinds.len() > MOST {
+            p.refuse("kinds", "more than 6 kinds beside each other");
+        }
+        Kinds(kinds)
+    }
+
+    pub(super) fn shown(&self) -> Vec<u16> {
+        if self.0.is_empty() {
+            vec![NOTE]
+        } else {
+            self.0.clone()
+        }
+    }
+
+    /// The one of the large number.
+    pub(super) fn first(&self) -> u16 {
+        self.0.first().copied().unwrap_or(NOTE)
+    }
+
+    /// As the parameter of the document.
+    pub(super) fn text(&self) -> String {
+        let kinds: Vec<String> = self.shown().iter().map(u16::to_string).collect();
+        kinds.join(",")
+    }
+
+    pub(super) fn choices(&self, own: &Own) -> Vec<Choice> {
+        let notes = Choice {
+            text: "notes".to_owned(),
+            href: own.to(&["kinds", "cursor"], &[]),
+            is_here: self.0.is_empty(),
+        };
+        let these = of_which(own).filter(|_| !self.0.is_empty());
+        let these = these.map(|text| Choice {
+            text,
+            href: own.to(&["cursor"], &[]),
+            is_here: true,
+        });
+        [notes].into_iter().chain(these).collect()
+    }
+
+    /// A document with a next page can end between two kinds of one month: that month is then on the page after it. The month,
+    /// and the page. `last`: the month of the last item.
+    pub(super) fn cut<'a>(
+        &self,
+        own: &Own,
+        next: Option<&str>,
+        last: impl FnOnce() -> Option<&'a str>,
+    ) -> (Option<&'a str>, Option<String>) {
+        let last = next.and_then(|_| last());
+        let next = last.map(|month| own.to(&["cursor", "month"], &[("since", month)]));
+        (last, next)
+    }
+}

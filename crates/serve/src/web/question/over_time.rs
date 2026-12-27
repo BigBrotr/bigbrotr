@@ -1,14 +1,17 @@
-//! The chart of a question over time (docs/spec/web.md#stats-page): a column for each day or month up to the end of its
+//! The chart of a question over time (docs/spec/web.md#stats-page): a column for each day, week or month up to the end of its
 //! numbers, also for one that has none, and no more of them than a page has room for.
 
+use bigbrotr_core::doc::Period;
+
+use super::own::{self, Own, week_of};
 use crate::web::address::Address;
-use crate::web::chart::{self, Axis, Chart, Frame, Plot, Value};
+use crate::web::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
 use crate::web::fmt;
 
 /// The periods of a chart at most, by day and by month. An author can write any date, so two events can be a century
 /// apart, and a period with no event takes a place too. The days are a year and the month before it, each with up to
 /// `DAY_BYTES` of the page (docs/spec/web.md#speed).
-const MOST_DAYS: u16 = 400;
+pub(super) const MOST_DAYS: u16 = 400;
 const DAY_BYTES: usize = 155;
 const MOST_MONTHS: i64 = 120;
 /// A chart with more periods has one form: the page has no bytes for two (docs/spec/web.md#speed).
@@ -37,9 +40,20 @@ pub(super) fn most_days(own: &Address) -> u16 {
     days.max(31)
 }
 
-/// The numbers of a question by day or by month.
+/// One thing that a chart follows over time.
+#[derive(Default)]
+pub(super) struct Line {
+    /// Told from the others by it; empty for one alone.
+    pub name: String,
+    /// The periods that have a value, by their first day, the oldest first.
+    pub values: Vec<(i64, Value)>,
+    /// What the numbers say of a period beside its value, a cell for each of the heads.
+    pub beside: Vec<(i64, Vec<String>)>,
+}
+
+/// The numbers of a question by day, week or month.
 pub(super) struct OverTime {
-    pub is_by_month: bool,
+    pub period: Period,
     /// What the chart shows, "Events seen", before "by day" or "by month".
     pub what: &'static str,
     /// What is counted, "events".
@@ -48,8 +62,11 @@ pub(super) struct OverTime {
     pub span: (i64, i64),
     /// The days that there is room for.
     pub most_days: u16,
-    /// The periods that have a value, by their first day, the oldest first.
-    pub values: Vec<(i64, Value)>,
+    /// One: columns. More of one whole: a line for each on one scale. More of their own: a small chart for each.
+    pub lines: Vec<Line>,
+    pub is_one_whole: bool,
+    /// The heads of what stands beside each value.
+    pub heads: Vec<String>,
     /// The words of a period that has none.
     pub none: &'static str,
 }
@@ -66,17 +83,18 @@ pub(super) struct Earlier {
 
 impl Earlier {
     /// The same question up to the last period that has no room.
-    pub(super) fn to(&self, own: &Address, path: &str) -> String {
-        own.to(path, &["cursor"], &[("until", &self.until)])
+    pub(super) fn to(&self, own: &Own) -> String {
+        own.to(&["cursor"], &[("until", &self.until)])
     }
 }
 
 impl OverTime {
     /// The place of the period of `day` among all the periods since the year 0.
     fn place(&self, day: i64) -> i64 {
-        match (self.is_by_month, fmt::civil(day)) {
-            (true, (year, month, _)) => year * 12 + month - 1,
-            (false, _) => day,
+        match (self.period, fmt::civil(day)) {
+            (Period::Month, (year, month, _)) => year * 12 + month - 1,
+            (Period::Week, _) => week_of(day).div_euclid(7),
+            (Period::Day, _) => day,
         }
     }
 
@@ -85,38 +103,62 @@ impl OverTime {
     /// nothing is known of the periods after its last one.
     pub(super) fn draw(mut self, cut: i64, goes_on: bool) -> (Chart, Option<Earlier>) {
         let (from, to) = self.span;
-        let last = self.values.last().map(|(start, _)| *start);
+        let last = self.lines.iter().filter_map(|line| line.values.last());
+        let last = last.map(|(start, _)| *start).max();
         let end = match last {
             Some(last) if goes_on => last,
             Some(last) => to.min(cut).max(last),
             None => to.min(cut),
         };
         let end = self.place(end);
-        let most = if self.is_by_month {
-            MOST_MONTHS
-        } else {
-            i64::from(self.most_days)
+        let most = match self.period {
+            Period::Day => i64::from(self.most_days),
+            Period::Week => i64::from(MOST_DAYS),
+            Period::Month => MOST_MONTHS,
         };
         let least = end + 1 - most;
-        let early = self
-            .values
-            .partition_point(|(start, _)| self.place(*start) < least);
-        let shown = self.values.split_off(early);
-        let first = shown.first().map_or(from, |(start, _)| *start);
+        let mut lines = std::mem::take(&mut self.lines);
+        let mut early: Vec<i64> = Vec::new();
+        for line in &mut lines {
+            let of = line
+                .values
+                .partition_point(|(start, _)| self.place(*start) < least);
+            early.extend(line.values.drain(..of).map(|(start, _)| start));
+        }
+        let first = lines.iter().filter_map(|line| line.values.first());
+        let first = first.map(|(start, _)| *start).min().unwrap_or(from);
         let first = self.place(first).max(least);
 
-        let mut rest = shown.into_iter().peekable();
-        let values: Vec<Value> = (first..=end)
-            .map(|place| {
-                let own = rest.next_if(|(start, _)| self.place(*start) == place);
-                own.map_or(Value::None(self.none), |(_, value)| value)
+        let places = first..=end;
+        let n = places.clone().count();
+        let series: Vec<Series<'_>> = lines
+            .iter()
+            .map(|line| {
+                let mut rest = line.values.iter().peekable();
+                let values = places.clone().map(|place| {
+                    let own = rest.next_if(|(start, _)| self.place(*start) == place);
+                    own.map_or(Value::None(self.none), |(_, value)| value.clone())
+                });
+                Series {
+                    name: &line.name,
+                    values: values.collect(),
+                }
             })
             .collect();
-        let (x, period, by) = if self.is_by_month {
-            let (year, month) = (first.div_euclid(12), first.rem_euclid(12) + 1);
-            (Axis::Months { year, month }, "Month", "month")
-        } else {
-            (Axis::Days { first }, "Day", "day")
+        let (x, period, by) = match self.period {
+            Period::Month => {
+                let (year, month) = (first.div_euclid(12), first.rem_euclid(12) + 1);
+                (Axis::Months { year, month }, "Month", "month")
+            }
+            // the place of a week is that of its Monday
+            Period::Week => (
+                Axis::Weeks {
+                    first: first * 7 + 4,
+                },
+                "Week",
+                "week",
+            ),
+            Period::Day => (Axis::Days { first }, "Day", "day"),
         };
         let plot = Plot {
             x,
@@ -126,28 +168,50 @@ impl OverTime {
         let frame = Frame {
             id: "over-time",
             what: &format!("{} by {by}", self.what),
-            is_narrow: values.len() > TWO_FORMS,
+            is_narrow: n > TWO_FORMS,
         };
-        (chart::columns(&frame, &plot, &values), self.earlier(most))
+        let mut chart = match series.as_slice() {
+            [one] => chart::columns(&frame, &plot, &one.values),
+            many if self.is_one_whole => chart::series(&frame, &plot, many),
+            many => chart::multiples(&frame, &plot, many),
+        };
+        if !self.heads.is_empty() && n > 0 {
+            let cells: Vec<Vec<Vec<String>>> = lines
+                .iter()
+                .map(|line| {
+                    let mut rest = line.beside.iter().peekable();
+                    while rest
+                        .next_if(|(start, _)| self.place(*start) < first)
+                        .is_some()
+                    {}
+                    let cells = places.clone().map(|place| {
+                        let own = rest.next_if(|(start, _)| self.place(*start) == place);
+                        own.map(|(_, cells)| cells.clone()).unwrap_or_default()
+                    });
+                    cells.collect()
+                })
+                .collect();
+            chart.numbers = chart::numbers_beside(&frame, &plot, &series, (&self.heads, &cells));
+        }
+        (chart, self.earlier(&early, most))
     }
 
-    /// Of the periods that are left, those that `draw` took no value of.
-    fn earlier(&self, most: i64) -> Option<Earlier> {
-        let (first, last) = (self.values.first()?.0, self.values.last()?.0);
+    /// Of the periods `early`, which have no room.
+    fn earlier(&self, early: &[i64], most: i64) -> Option<Earlier> {
+        let (first, last) = (*early.iter().min()?, *early.iter().max()?);
         let last = fmt::day(last);
         let (year, month, _) = fmt::civil(first);
-        Some(if self.is_by_month {
-            Earlier {
+        Some(match self.period {
+            Period::Month => Earlier {
                 most: format!("{most} months"),
                 first: fmt::month_said(year, month),
                 until: last.get(..7).unwrap_or(&last).to_owned(),
-            }
-        } else {
-            Earlier {
-                most: format!("{most} days"),
+            },
+            Period::Week | Period::Day => Earlier {
+                most: format!("{most} {}s", own::word(self.period)),
                 first: fmt::day_said(first),
                 until: last,
-            }
+            },
         })
     }
 }
@@ -155,18 +219,29 @@ impl OverTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::params::Page;
 
     /// 2026-12-09.
     const CUT: i64 = 20_796;
 
     fn over_time(is_by_month: bool, span: (i64, i64), starts: &[i64]) -> OverTime {
         OverTime {
-            is_by_month,
+            period: if is_by_month {
+                Period::Month
+            } else {
+                Period::Day
+            },
             what: "Events seen",
             unit: "events",
             span,
             most_days: MOST_DAYS,
-            values: starts.iter().map(|at| (*at, Value::Whole(7.0))).collect(),
+            lines: vec![Line {
+                name: String::new(),
+                values: starts.iter().map(|at| (*at, Value::Whole(7.0))).collect(),
+                beside: Vec::new(),
+            }],
+            is_one_whole: false,
+            heads: Vec::new(),
             none: "no event seen",
         }
     }
@@ -228,7 +303,12 @@ mod tests {
     // no room for. Source of truth: docs/spec/web.md#stats-page, "400 days or 120 months at most".
     #[test]
     fn a_chart_has_room_for_so_many() {
-        let own = Address(vec![("since".to_owned(), "1970-01".to_owned())]);
+        let own = Own {
+            path: "/stats/events",
+            address: Address(vec![("since".to_owned(), "1970-01".to_owned())]),
+            today: CUT + 1,
+            page: Page::default(),
+        };
         let room = CUT + 1 - i64::from(MOST_DAYS);
         let (chart, earlier) =
             over_time(false, (0, CUT), &[0, 900, room - 1, room, CUT]).draw(CUT, false);
@@ -240,7 +320,7 @@ mod tests {
         );
         let until = fmt::day(room - 1);
         assert_eq!(
-            earlier.to(&own, "/stats/events"),
+            earlier.to(&own),
             format!("/stats/events?since=1970-01&until={until}")
         );
         let (_, none) = over_time(false, (0, CUT), &[room, CUT]).draw(CUT, false);
@@ -259,6 +339,6 @@ mod tests {
             (&*earlier.most, &*earlier.first),
             ("120 months", "February 1970")
         );
-        assert!(earlier.to(&own, "/x").ends_with("until=2016-12"));
+        assert!(earlier.to(&own).ends_with("until=2016-12"));
     }
 }

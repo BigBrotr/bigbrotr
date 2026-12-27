@@ -255,6 +255,12 @@ fn table(frame: &Frame<'_>, head: Vec<Head>, rows: Vec<Vec<Cell>>) -> Html {
 
 /// The table of the values of `columns`: a row for each period, with the words of its values at its end.
 fn numbers(frame: &Frame<'_>, plot: &Plot<'_>, n: usize, columns: &[Column]) -> Html {
+    let (head, rows) = numbers_of(plot, n, columns);
+    table(frame, head, rows)
+}
+
+/// The head and the rows of `numbers`.
+fn numbers_of(plot: &Plot<'_>, n: usize, columns: &[Column]) -> (Vec<Head>, Vec<Vec<Cell>>) {
     let mut rows: Vec<Vec<Cell>> = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     for k in 0..n {
@@ -284,6 +290,36 @@ fn numbers(frame: &Frame<'_>, plot: &Plot<'_>, n: usize, columns: &[Column]) -> 
                 Some(Cell::Gap(columns, _)) => *columns += 1,
                 _ => row.push(Cell::Note(note)),
             }
+        }
+    }
+    (head, rows)
+}
+
+/// The numbers of `series`, each with columns of words beside its values: `heads` for each series, and for each period a cell
+/// of each head.
+pub fn numbers_beside(
+    frame: &Frame<'_>,
+    plot: &Plot<'_>,
+    series: &[Series<'_>],
+    (heads, cells): (&[String], &[Vec<Vec<String>>]),
+) -> Html {
+    let (mut columns, n) = named(series);
+    if let [(name, _)] = columns.as_mut_slice() {
+        plot.unit.clone_into(name);
+    }
+    let (mut head, mut rows) = numbers_of(plot, n, &columns);
+    // from the last one on, so that the places of the others hold
+    for (at, cells) in cells.iter().enumerate().rev() {
+        let after = at + 2;
+        head.splice(after..after, heads.iter().cloned().map(Head::Number));
+        for (k, row) in rows.iter_mut().enumerate() {
+            if let Some(Cell::Gap(columns, _)) = row.last_mut() {
+                *columns += heads.len();
+                continue;
+            }
+            let mut own = cells.get(k).cloned().unwrap_or_default();
+            own.resize(heads.len(), String::new());
+            row.splice(after..after, own.into_iter().map(Cell::Number));
         }
     }
     table(frame, head, rows)
