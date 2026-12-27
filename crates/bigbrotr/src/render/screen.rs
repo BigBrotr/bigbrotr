@@ -2,6 +2,7 @@
 //! its line, each way forward on a line of its own; in a pipe one tab-separated record for each line of facts, never
 //! cut. `Screen` is the one place that measures and breaks a line, so no renderer counts columns.
 
+use bigbrotr_core::service::{only_reads, way};
 use bigbrotr_query::status::ScreenLine;
 
 use super::form::DOT;
@@ -15,12 +16,17 @@ pub(crate) const WIDTH: usize = 80;
 /// The columns of a state after its label: the mark, a space and the word.
 const STATE: usize = 12;
 
+/// The facts of a row that says nothing.
+const EMPTY: [&str; 4] = ["none", "none yet", "0", "\u{2014}"];
+
 /// What a renderer says, line by line. The terminal, a pipe and the status page (`lines`) lay out the same words.
 pub(crate) struct Screen<'a> {
     style: &'a Style,
     /// The column where the text starts, after the label.
     at: usize,
     said: Vec<Said>,
+    /// The commands said so far: each stands once on a screen.
+    given: Vec<String>,
 }
 
 enum Said {
@@ -45,12 +51,21 @@ impl<'a> Screen<'a> {
             style,
             at,
             said: Vec::new(),
+            given: Vec::new(),
         }
     }
 
     /// `label`, then the facts. On a terminal each group starts a line of its own.
     pub(crate) fn row(&mut self, label: &str, groups: &[Vec<String>]) {
         self.said.push(Said::Row(label.to_owned(), groups.to_vec()));
+    }
+
+    /// `row`; one whose facts are all empty only with `-v`.
+    pub(crate) fn some_row(&mut self, label: &str, groups: &[Vec<String>]) {
+        let mut facts = groups.iter().flatten();
+        if self.style.detail || facts.any(|f| !EMPTY.contains(&f.as_str())) {
+            self.row(label, groups);
+        }
     }
 
     /// `row` with the mark of a check before the label; a line of facts has the columns of it.
@@ -101,10 +116,21 @@ impl<'a> Screen<'a> {
     }
 
     /// The ways forward under what they mend: each a whole command, never cut; a longer one goes on under its first
-    /// word.
+    /// word. First those that change something, after `fix:`, then those that only read, after `more:`; none that
+    /// stands above.
     pub(crate) fn fix<T: AsRef<str>>(&mut self, indent: usize, commands: &[T]) {
-        let commands = commands.iter().map(|c| c.as_ref().to_owned());
-        self.said.push(Said::Fix(indent, commands.collect()));
+        let mut new: Vec<String> = commands.iter().map(|c| c.as_ref().to_owned()).collect();
+        new.retain(|c| !self.given.contains(c));
+        new.sort_by_key(|c| only_reads(c));
+        self.given.extend(new.iter().cloned());
+        self.said.push(Said::Fix(indent, new));
+    }
+
+    /// The last line of a screen: the command with the rest, if it does not stand above.
+    pub(crate) fn more(&mut self, command: &str) {
+        if !self.given.iter().any(|c| c == command) {
+            self.row("more", &[vec![command.to_owned()]]);
+        }
     }
 
     /// `head`, then a sentence broken between its words, each line after the first under the first word. In a pipe
@@ -280,13 +306,21 @@ impl Layout<'_> {
     }
 
     fn fix(&mut self, indent: usize, commands: &[String]) {
-        for (i, command) in commands.iter().enumerate() {
+        let mut last = "";
+        for command in commands {
+            let name = way(command);
             if !self.style.tty {
-                self.line(&format!("fix\t{}", named(command)));
+                self.line(&format!("{name}\t{}", named(command)));
                 continue;
             }
-            let head = if i == 0 { "fix: " } else { "" };
-            self.text(&format!("{:indent$}{head:<5}", ""), command);
+            let head = format!("{name}: ");
+            let head = if name == last {
+                " ".repeat(head.len())
+            } else {
+                head
+            };
+            last = name;
+            self.text(&format!("{:indent$}{head}", ""), command);
         }
     }
 

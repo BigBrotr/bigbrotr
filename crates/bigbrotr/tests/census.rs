@@ -657,32 +657,32 @@ mod status {
         // backend_start has microseconds; the document has whole ms.
         assert!((since - started).abs() <= 1, "{since} {started}");
 
-        let out = bigbrotr(&["status", "census"], &admin);
+        let shown = |args: &[&str]| {
+            let out = bigbrotr(args, &admin);
+            assert_eq!(out.status.code(), Some(0));
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let labels = |text: &str| -> Vec<String> {
+            let label = |l: &str| l.split('\t').next().unwrap().to_owned();
+            text.lines().map(label).collect()
+        };
+        let text = shown(&["status", "census"]);
+        let detail = shown(&["status", "census", "-v"]);
         drop(held);
-        assert_eq!(out.status.code(), Some(0));
-        let text = String::from_utf8(out.stdout).unwrap();
-        let labels: Vec<&str> = text
-            .lines()
-            .map(|l| l.split('\t').next().unwrap())
-            .collect();
-        assert_eq!(
-            labels,
-            [
-                "answer",
-                "census",
-                "registry",
-                "active",
-                "dormant",
-                "blocked",
-                "clearnet",
-                "vantage",
-                "checks",
-                "last 24 h",
-                "probe",
-                "publish"
-            ],
-            "{text}"
-        );
+        let short = [
+            "answer", "census", "registry", "active", "dormant", "blocked",
+        ];
+        assert_eq!(labels(&text), [&short[..], &["more"]].concat(), "{text}");
+        let more = [
+            "clearnet",
+            "vantage",
+            "checks",
+            "last 24 h",
+            "probe",
+            "publish",
+            "canary",
+        ];
+        assert_eq!(labels(&detail), [&short[..], &more].concat(), "{detail}");
         assert!(
             text.contains(&format!(
                 "registry\t{} relays\t2 candidates waiting\t1 expired\t{} aliases\n",
@@ -981,7 +981,7 @@ mod status {
                 {"state": "dormant", "health": "down", "relays": 1}
             ])
         );
-        let out = bigbrotr(&["status", "census"], &env);
+        let out = bigbrotr(&["status", "census", "-v"], &env);
         assert_eq!(out.status.code(), Some(0));
         let text = String::from_utf8(out.stdout).unwrap();
         for line in [
@@ -1117,7 +1117,7 @@ mod census_status {
             (&serde_json::json!(0), &serde_json::json!(0)),
             "{doc}"
         );
-        let out = bigbrotr(&["status", "census"], &env);
+        let out = bigbrotr(&["status", "census", "-v"], &env);
         assert_eq!(
             out.status.code(),
             Some(0),

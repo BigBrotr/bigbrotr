@@ -1319,6 +1319,11 @@ impl Coordination {
     /// The last insert day of the last run of `month` (YYYYMM) for the table `table`, also of a run that found nothing
     /// to write. `None` before the first one, and for a position that this binary cannot read.
     pub async fn month_run(&self, table: &str, month: u32) -> Result<Option<u16>, Error> {
+        Ok(self.month_runs(table).await?.get(&month).copied())
+    }
+
+    /// `month_run` of every month that had a run for the table `table`.
+    pub async fn month_runs(&self, table: &str) -> Result<BTreeMap<u32, u16>, Error> {
         let name = &monthly(table);
         let runs = self
             .run(Again::Always, |c| async move {
@@ -1326,8 +1331,11 @@ impl Coordination {
                 (c, runs)
             })
             .await?;
-        let day = runs.as_ref().and_then(|runs| runs.get(month.to_string()));
-        Ok(day.and_then(|day| u16::try_from(day.as_u64()?).ok()))
+        let runs = runs.as_ref().and_then(serde_json::Value::as_object);
+        let run = |(month, day): (&String, &serde_json::Value)| {
+            Some((month.parse().ok()?, day.as_u64()?.try_into().ok()?))
+        };
+        Ok(runs.into_iter().flatten().filter_map(run).collect())
     }
 
     /// The headlines of the newest insert day that had their turn.

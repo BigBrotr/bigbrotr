@@ -2,6 +2,7 @@
 //! then one line for each group of checks, with the mark of the group first. In a pipe each check is a record of its
 //! own: the word of its mark, the group, the check and its value.
 
+use bigbrotr_core::service::way;
 use bigbrotr_store::ops::doctor::{
     CensusRounds, ConfigState, Data, DoctorDoc, Finding, HostProbe, InvariantsPart, NotChecked,
     ROLES_STOPPED, Severity,
@@ -112,7 +113,7 @@ fn found(s: &mut Screen<'_>, f: &Finding, style: &Style) {
     if !style.tty {
         s.line(&format!("{mark}\t{}\t{detail}", inert(&f.key)));
         for fix in &f.fix {
-            s.line(&format!("fix\t{}\t{}", inert(&f.key), inert(fix)));
+            s.line(&format!("{}\t{}\t{}", way(fix), inert(&f.key), inert(fix)));
         }
         return;
     }

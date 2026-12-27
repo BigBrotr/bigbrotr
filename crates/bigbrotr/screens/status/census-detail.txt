@@ -23,5 +23,7 @@ publish   on · 2,115 events kept · 4,230 of their sends acknowledged
           12 waiting
           68 active relays not announced: checked less often than every 2 h, no
           live socket
+publish   wss://relay.damus.io · 2,115 taken · 6 wait for the first try
+publish   wss://relay.primal.net · 2,115 taken · 6 wait for the first try
 canary    pool of 9, asked now:
           wss://nos.lol · wss://relay.damus.io · wss://relay.primal.net

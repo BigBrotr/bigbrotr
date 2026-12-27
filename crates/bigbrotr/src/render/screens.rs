@@ -434,6 +434,131 @@ fn colour_is_on_the_mark_of_a_terminal() {
     assert!(coloured > 100, "{coloured} marks have a colour");
 }
 
+/// The commands that change nothing, by hand from docs/spec/cli.md#tree and the reference of Compose: of this binary,
+/// then of Compose.
+const READ: [&[&str]; 2] = [
+    &[
+        "status",
+        "doctor",
+        "health",
+        "config check",
+        "relay show",
+        "relay list",
+        "backup list",
+        "stats",
+        "rank",
+    ],
+    &["logs", "ps"],
+];
+
+// Property (`render::a_fix_changes_something`): on every screen a command after `fix:` is no command that only reads,
+// and one after `more:` is no other; each stands as it is in the record of a pipe. Source of truth:
+// docs/spec/cli.md#first-screen, rule 4; `READ`.
+#[test]
+fn a_fix_changes_something() {
+    let (mut wrong, mut looks, mut steps) = (Vec::new(), 0, 0);
+    for screen in all() {
+        for line in screen.in_a_pipe().iter().flat_map(|text| text.lines()) {
+            let mut fields = line.split('\t');
+            let head = fields.next().unwrap();
+            let Some(command) = fields.next_back() else {
+                continue;
+            };
+            let (rest, reads) = match command.split_once(' ') {
+                Some(("bigbrotr", rest)) => (rest, READ[0]),
+                Some(("docker", rest)) => (rest.trim_start_matches("compose "), READ[1]),
+                _ => ("", READ[0]),
+            };
+            let reads = reads.iter().any(|read| rest.starts_with(read));
+            let is_command = command.starts_with("bigbrotr ") || command.starts_with("docker ");
+            match head {
+                "fix" => steps += 1,
+                "more" if is_command => looks += 1,
+                _ => continue,
+            }
+            if reads != (head == "more") && (reads || is_command) {
+                wrong.push(format!("{}: {line}", screen.name));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(looks > 20 && steps > 20, "{looks} looks, {steps} steps");
+}
+
+// Property (`render::no_empty_row`): no screen of `status` or of a part has a row whose every fact is none, zero or
+// absent; the same screen with `-v` has the rows that go. Source of truth: docs/spec/cli.md#first-screen, rule 6; the
+// words of a value that is not there, by hand.
+#[test]
+fn no_empty_row() {
+    let is_empty = |fact: &str| ["none", "none yet", "0", "\u{2014}", "0 relays"].contains(&fact);
+    let empty = |text: &str| -> Vec<String> {
+        let rows = text.lines().filter(|line| {
+            let mut facts = line.split('\t');
+            facts.next();
+            let facts: Vec<&str> = facts.collect();
+            !facts.is_empty() && facts.into_iter().all(is_empty)
+        });
+        rows.map(str::to_owned).collect()
+    };
+    let mut wrong = Vec::new();
+    let mut under_v = BTreeSet::new();
+    for screen in all() {
+        if !screen.typed.starts_with("bigbrotr status") {
+            continue;
+        }
+        let asked = screen.typed.ends_with(" -v");
+        if !asked {
+            let rows = screen
+                .in_a_pipe()
+                .iter()
+                .flat_map(|text| empty(text))
+                .collect::<Vec<_>>();
+            wrong.extend(
+                rows.into_iter()
+                    .map(|row| format!("{}: {row}", screen.name)),
+            );
+        }
+        let detail = Style {
+            detail: true,
+            ..PIPE
+        };
+        if screen.reads() {
+            under_v.extend(empty(&screen.text(&detail)));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    for row in ["alerts\tnone", "last ok\tnone yet", "daily\tnone"] {
+        assert!(under_v.contains(row), "{row}: {under_v:?}");
+    }
+}
+
+// Property (`render::a_problem_is_named_once`): no command stands twice on a screen of `status` or of one of its parts,
+// and the alert that the verdict names has no second line. Source of truth: docs/spec/cli.md#first-screen, rule 4.
+#[test]
+fn a_problem_is_named_once() {
+    let mut fixes = 0;
+    for screen in all()
+        .iter()
+        .filter(|s| s.typed.starts_with("bigbrotr status"))
+    {
+        let text = screen.in_a_pipe().unwrap();
+        let mut given = BTreeSet::new();
+        for line in text.lines() {
+            let (head, command) = line.split_once('\t').unwrap_or((line, ""));
+            if ["fix", "more", "try"].contains(&head) {
+                assert!(given.insert(command), "{}: {line}", screen.name);
+                fixes += 1;
+            }
+        }
+        let verdict = text.lines().find_map(|line| line.strip_prefix("verdict\t"));
+        let reason = verdict.and_then(|facts| facts.split(['\t', ':']).nth(1));
+        if let Some(reason) = reason.filter(|_| !screen.typed.ends_with(" -v")) {
+            assert_eq!(text.matches(reason).count(), 1, "{}: {reason}", screen.name);
+        }
+    }
+    assert!(fixes > 60, "{fixes}");
+}
+
 /// The words of the program for its own parts.
 const OF_THE_BUILDER: [&str; 10] = [
     "bucket", "canary", "chain", "cold", "credit", "dedupe", "epoch", "governor", "permits",
@@ -555,7 +680,7 @@ fn no_calm_beside_an_alert() {
                 "" => (Value::Null, json!([])),
                 name => (
                     json!(name),
-                    json!(["docker compose logs collect --tail 50"]),
+                    json!(["docker compose up -d --no-recreate collect"]),
                 ),
             };
             json!({ "state": state, "reason": reason, "value": "a \u{1b}[2J value", "fix": fix })
@@ -625,7 +750,7 @@ fn relay_show_names_the_other_views() {
     for screen in all().iter().filter(shown) {
         let text = screen.text(&TTY);
         let (_, more) = text
-            .split_once("\nmore: ")
+            .rsplit_once("\nmore: ")
             .unwrap_or_else(|| panic!("{}: {text}", screen.name));
         let commands: Vec<String> = more
             .lines()
@@ -1047,11 +1172,6 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.status/1",
         "the line `setup` names one page with every step, and an alert has its fix",
         "/setup/*/fix /alerts/*/doc /warnings/*/doc",
-    ),
-    (
-        "bigbrotr.status/1",
-        "the line `stored` has them with the events of the imports",
-        "/seen/events",
     ),
     (
         "bigbrotr.status/1",
