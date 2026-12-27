@@ -728,7 +728,7 @@ async fn answer_file_is_not_bounded_by_result_bytes() {
             &format!(
                 "SELECT result_bytes, ProfileEvents['ExternalProcessingCompressedBytesTotal'] FROM system.query_log \
                  WHERE current_database = ? AND type = 'QueryFinish' AND user = 'reader' \
-                 AND position(query, '{marker}') > 0"
+                 AND startsWith(query, 'WITH ') AND position(query, '{marker}') > 0"
             ),
             1,
         )
