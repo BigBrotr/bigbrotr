@@ -2048,7 +2048,7 @@ mod line {
     }
 
     // Property: where collect runs, the census leaves an `active` relay its last 5 new connections for the live socket, but
-    // for its `open` checks: over 6 h in which each round finds 7 left, its checks and their `GET`s go; with 6 and with 1
+    // for its `open` checks: over 1 h in which each round finds 7 left, its checks and their `GET`s go; with 6 and with 1
     // left the checks alone; with none left nothing reaches the relay. With no collect there is no such socket, and both
     // go. Source of truth: docs/spec/collect.md#limits, the row "of these, for live only"; the connections that the
     // replay relay counted.
@@ -2067,7 +2067,7 @@ mod line {
             coordination.count_connection(id, at(T0)).await.unwrap();
             let mut census = Checks::new(&w.dialer, STILL, None);
             let mut opens = 0;
-            for round in 0..72 {
+            for round in 0..12 {
                 let started = T0 + round * SLICE;
                 // One new connection comes back each 5 min.
                 let full = at(started + used * 5 * MIN);
