@@ -295,7 +295,7 @@ pub async fn forget_import(c: &impl GenericClient, id: u64, run: NonZeroU16) -> 
              + coalesce((checkpoint ->> 'new_before')::bigint, 0)), 0)::bigint AS n \
              FROM gone WHERE checkpoint ? 'started_ms') \
          INSERT INTO job (name, args, state, started, ended) \
-         SELECT $2, jsonb_build_object('events', n, 'months', '[]'::jsonb, 'prune', $3::text), 'done', now(), now() FROM counted \
+         SELECT $2, jsonb_build_object('events', n, 'prune', $3::text), 'done', now(), now() FROM counted \
          WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $2 AND args ->> 'prune' = $3::text)",
         &[
             &BodyWriter::Import(run).to_string(),
@@ -308,18 +308,55 @@ pub async fn forget_import(c: &impl GenericClient, id: u64, run: NonZeroU16) -> 
     Ok(())
 }
 
-/// `went` events of the partition `p` went with the import that the prune `id` undoes. The row names each partition that
-/// it has, so a step that runs again takes none twice.
-pub async fn uncount(c: &impl GenericClient, id: u64, p: u32, went: u64) -> Result<(), Error> {
+/// A delete of `n` events of the partition `p` by the prune of an import, with `absent` of its keys not here before it.
+pub struct Going {
+    pub p: u32,
+    pub n: u64,
+    pub absent: u64,
+}
+
+/// Before the delete `going`: when the prune `id` stops in it, the next start knows by these numbers whether it ran.
+pub async fn goes(c: &impl GenericClient, id: u64, going: Going) -> Result<(), Error> {
+    let [n, absent] = [going.n, going.absent].map(|n| i64::try_from(n).unwrap_or(i64::MAX));
     c.execute(
-        "UPDATE job SET args = args || jsonb_build_object('events', (args ->> 'events')::bigint - $3, \
-           'months', (args -> 'months') || to_jsonb($4::bigint)) \
-         WHERE name = $1 AND args ->> 'prune' = $2 AND NOT (args -> 'months') @> to_jsonb($4::bigint)",
+        "UPDATE job SET args = args || jsonb_build_object('going', jsonb_build_array($3::bigint, $4::bigint, $5::bigint)) \
+         WHERE name = $1 AND args ->> 'prune' = $2",
+        &[&RECOUNT, &id.to_string(), &i64::from(going.p), &n, &absent],
+    )
+    .await
+    .map_err(pg_error("name the events that go with an import"))?;
+    Ok(())
+}
+
+/// The delete in which the prune `id` stopped: no `uncount` came after its `goes`.
+pub async fn going(c: &impl GenericClient, id: u64) -> Result<Option<Going>, Error> {
+    let at = "read the events that go with an import";
+    let row = c
+        .query_opt(
+            "SELECT (args -> 'going' ->> 0)::bigint, (args -> 'going' ->> 1)::bigint, (args -> 'going' ->> 2)::bigint \
+             FROM job WHERE name = $1 AND args ->> 'prune' = $2 AND args ? 'going'",
+            &[&RECOUNT, &id.to_string()],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    row.map(|r| {
+        let of: [i64; 3] = [get(&r, 0, at)?, get(&r, 1, at)?, get(&r, 2, at)?];
+        let [p, n, absent] = of.map(|n| u64::try_from(n).unwrap_or(0));
+        let p = u32::try_from(p).unwrap_or(0);
+        Ok(Going { p, n, absent })
+    })
+    .transpose()
+}
+
+/// `n` events went with the import that the prune `id` undoes: the delete of `goes` has ended.
+pub async fn uncount(c: &impl GenericClient, id: u64, n: u64) -> Result<(), Error> {
+    c.execute(
+        "UPDATE job SET args = (args - 'going') || jsonb_build_object('events', (args ->> 'events')::bigint - $3) \
+         WHERE name = $1 AND args ->> 'prune' = $2",
         &[
             &RECOUNT,
             &id.to_string(),
-            &i64::try_from(went).unwrap_or(i64::MAX),
-            &i64::from(p),
+            &i64::try_from(n).unwrap_or(i64::MAX),
         ],
     )
     .await

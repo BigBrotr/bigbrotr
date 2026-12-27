@@ -63,7 +63,7 @@ pub(crate) fn restore(doc: &PlanDoc, style: &Style) -> String {
     s
 }
 
-/// The room on the disk for the record and for what comes after it. A backup that does not fit alone has no plan.
+/// The room on the disk for the record and for what comes after it. A backup whose restore would not end there has no plan.
 fn room(room: &Room, style: &Style) -> String {
     if !style.tty {
         return format!(

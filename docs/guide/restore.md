@@ -42,7 +42,8 @@ The list marks the one to take: the last one made. When it says that backups are
 
 Then restore, by the id of the list or by a tag. The dry run shows the plan, with each month that lacks a file and the room
 on the disk: a restore needs the size of the backup and 1.1 times its largest month, and with less it is refused before
-anything is written. The real one asks for the id, or takes it from `--confirm`:
+anything is written. PostgreSQL is not in that sum: on the same disk, leave a few GB more for it. The real restore asks
+for the id, or takes it from `--confirm`:
 
 <!-- test: run:restore -->
 ```sh

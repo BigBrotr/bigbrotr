@@ -383,18 +383,29 @@ pub(super) async fn pointers(
     Ok(removed)
 }
 
-/// Step 3: the events of the keys. The number of the stored events is less by those that went, whatever the run counted
-/// as new (docs/spec/data.md#recount): of each partition at once, inside the pause, as collect can get one again after it.
-/// Returns the events removed, each id once.
+/// Step 3: the events of the keys, one partition at a time, inside the pause. Each delete takes the events that it removes
+/// off the number of the stored ones (docs/spec/data.md#recount): also those that came back since a stop, which their
+/// writer counted again. Returns the events removed, each id once.
 pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
+    let pg = store.postgres();
+    let of = |p: u32| gone(id, &[p], Table::Events, "id");
+    if let Some(job::Going { p, n, absent }) = job::going(pg, id).await? {
+        let ran = of(p).count(store).await? == 0 || went(store, id, p).await? > absent;
+        job::uncount(pg, id, if ran { n } else { 0 }).await?;
+    }
     let months = keys::months(store, id).await?;
     let mut removed = 0;
     for p in room::smallest_first(store, "events", months).await? {
-        let of_month = gone(id, &[p], Table::Events, "id");
-        removed += of_month.delete(store, lock).await?;
-        let went = went(store, id, p).await?;
-        lock.prove().await?;
-        job::uncount(store.postgres(), id, p, went).await?;
+        let n = of(p).count(store).await?;
+        if n > 0 {
+            // Before `goes`: a stop for room can last long, and collect then sees these events again.
+            room::check(store, "events", p, None).await?;
+            let absent = went(store, id, p).await?;
+            lock.prove().await?;
+            job::goes(pg, id, job::Going { p, n, absent }).await?;
+            removed += of(p).delete(store, lock).await?;
+            job::uncount(pg, id, n).await?;
+        }
     }
     Ok(removed)
 }

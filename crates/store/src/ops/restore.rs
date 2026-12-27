@@ -39,7 +39,7 @@ use super::stop::Stop;
 use super::view_tables;
 use super::{
     Begin, Facts, LOCATORS, OFF_DAYS, OpsReport, PER_PARTITION, Plan, REBUILT, doctor, gigabytes,
-    sighted, thousands,
+    gigabytes_to_free, sighted, thousands,
 };
 use crate::disk::{self, DiskFreeMin, PartitionSize, Volume};
 use crate::migrations::users::{UserError, set_users};
@@ -276,7 +276,7 @@ fn too_small(m: &Manifest, volume: Volume, from: Option<&str>) -> Error {
         fix: format!(
             "free {} there, or name a folder on a larger disk in BIGBROTR_DATA of .env and start the engines there: \
              bigbrotr config env && docker compose up -d clickhouse postgres; then {}",
-            gigabytes(needs.saturating_sub(volume.free)),
+            gigabytes_to_free(needs.saturating_sub(volume.free)),
             command(&m.id, from)
         ),
     }
