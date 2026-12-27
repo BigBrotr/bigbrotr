@@ -389,12 +389,14 @@ async fn horizon_hole_return() {
 }
 
 // Property: an audit that its visit ends is whole, and the next one goes on below it: the audits of a month lie end to end
-// down to its bottom, each `ok`, also over a restart in the middle, with `compared` the local ids in its own window; an id that the relay lost gets its
-// `gone` row from the audit whose window holds it, or is in the horizon of that audit when it is older than all that the
-// relay has there. The bodies that the audit itself got count as held: the relay gets 60 old events after history covered
-// the month, and nothing asks it for them before the audit. Hostile: a visit of 0, so each audit has one piece.
-// Oracles: the events that the relay holds and lost; `sessions FINAL`, `retention` and `transitions`, read with SQL of
-// these tests; docs/spec/collect.md#audit.
+// down to its bottom, each `ok`, also over a restart that stops one of them once its bodies came. `compared` is the size
+// of the local set in the window of the audit, which holds what the stopped one brought. An id that the relay lost gets
+// its `gone` row from the audit whose window holds it, or is in the horizon of that audit when it is older than all that
+// the relay has there. The bodies that the audit itself got count as held: the relay gets 60 old events after history
+// covered the month, and nothing asks it for them before the audits. Hostile: a visit of 0, so each audit has one piece;
+// a stop in the middle of an audit. Oracles: the events that the relay holds and lost, and those of the relay that the
+// first role left in `events`; `sessions FINAL`, `retention` and `transitions`, read with SQL of these tests;
+// docs/spec/collect.md#audit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_visit_leaves_the_rest_of_the_month() {
     let db = TempDb::new().await;
@@ -411,7 +413,32 @@ async fn a_visit_leaves_the_rest_of_the_month() {
         ReplayClass::Nip77(Nip77::default()),
     )
     .await;
-    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    // While `cuts`, the second audit that asks bodies gets them, and then no answer about its samples.
+    let (cuts, is_cut) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (on, cut) = (Arc::clone(&cuts), Arc::clone(&is_cut));
+    let (asked, with_bodies) = (AtomicU64::new(0), AtomicU64::new(0));
+    let port = front(net.addr(0), move |text| {
+        if !on.load(Ordering::SeqCst) {
+            return Up::Pass(text.to_owned());
+        }
+        if text.starts_with(r#"["NEG-OPEN""#) {
+            asked.store(0, Ordering::SeqCst);
+        } else if by_id(text) {
+            let first = asked.fetch_add(1, Ordering::SeqCst) == 0;
+            let audits =
+                with_bodies.fetch_add(u64::from(first), Ordering::SeqCst) + u64::from(first);
+            if !first && audits == 2 {
+                cut.store(true, Ordering::SeqCst);
+                return Up::Later(Vec::new());
+            }
+        }
+        Up::Pass(text.to_owned())
+    })
+    .await;
+    let relays = vec![fronted(&db, port, Class::Nip77).await];
     let r = relays[0].0;
     let known: Vec<(&Event, RelayId)> = held.iter().chain(&lost).map(|e| (e, r)).collect();
     given(&db, &known).await;
@@ -425,10 +452,31 @@ async fn a_visit_leaves_the_rest_of_the_month() {
     for e in &late {
         net.publish(0, e.clone());
     }
+    cuts.store(true, Ordering::SeqCst);
     role.skip(DAY);
-    audited(&mut role, &db, r, 1).await;
+    role.until("the samples of the second audit with bodies", || async {
+        is_cut.load(Ordering::SeqCst)
+    })
+    .await;
     let first_step = role.steps();
     role.stop().await;
+    cuts.store(false, Ordering::SeqCst);
+    let first = audits(&db, r).await;
+    let (stopped, before) = first.split_last().unwrap();
+    assert_eq!(stopped.status, "interrupted", "{first:?}");
+    assert!(before.iter().all(|a| a.status == "ok") && !before.is_empty());
+    // The bodies of the stopped audit are in the record, so in the local set of the next one.
+    let ids: Vec<String> = late.iter().map(|e| hex::encode(e.id.0)).collect();
+    let stored: Vec<String> = db
+        .clickhouse()
+        .query("SELECT DISTINCT lower(hex(id)) FROM events WHERE has(?, lower(hex(id)))")
+        .bind(ids)
+        .fetch_all()
+        .await
+        .unwrap();
+    let came: Vec<&Event> = (late.iter())
+        .filter(|e| stored.contains(&hex::encode(e.id.0)))
+        .collect();
     let mut role = Role::start_with(
         &db,
         &relays,
@@ -446,13 +494,15 @@ async fn a_visit_leaves_the_rest_of_the_month() {
     role.stop().await;
 
     let mut audits = audits(&db, r).await;
-    // The stop can end one, which covers nothing.
+    // A stop ends one, which covers nothing.
     audits.retain(|a| a.covered.0 < a.covered.1);
     let bottom = audits.iter().position(|a| a.covered.0 == DEC_1).unwrap();
     audits.truncate(bottom + 1);
     assert!(audits.len() > 1, "{audits:?}");
     let mut top = audits[0].covered.1;
     let (mut gone, mut below) = (Vec::new(), Vec::new());
+    let known: Vec<&Event> = held.iter().chain(&lost).collect();
+    let mut brought = 0;
     for a in &audits {
         assert_eq!((a.status.as_str(), a.covered.1), ("ok", top), "{audits:?}");
         top = a.covered.0;
@@ -462,8 +512,13 @@ async fn a_visit_leaves_the_rest_of_the_month() {
                 .filter(|e| (a.covered.0..a.covered.1).contains(&e.created_at));
             of.map(|e| (*e).clone()).collect()
         };
-        let known: Vec<&Event> = held.iter().chain(&lost).collect();
-        assert_eq!(a.compared, u64::try_from(within(&known).len()).unwrap());
+        let mut local = known.clone();
+        if a.id > stopped.id {
+            local.extend(&came);
+        }
+        let compared = within(&local).len();
+        assert_eq!(a.compared, u64::try_from(compared).unwrap(), "{a:?}");
+        brought += compared - within(&known).len();
         let holds = within(&held.iter().chain(&late).collect::<Vec<_>>());
         let oldest = holds.iter().map(|e| e.created_at).min();
         let t_min = oldest.unwrap_or(a.covered.1);
@@ -480,6 +535,7 @@ async fn a_visit_leaves_the_rest_of_the_month() {
         }
         gone.extend(holes.iter().map(|e| (hex::encode(e.id.0), a.id)));
     }
+    assert!(brought > 0, "the stopped audit brought bodies: {audits:?}");
     gone.sort();
     let of_these = |id: &u64| audits.iter().any(|a| a.id == *id);
     let mut horizons = horizons(&db, r).await;
