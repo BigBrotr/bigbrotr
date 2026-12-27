@@ -282,7 +282,10 @@ async fn directory_choice() {
 
     let collection = page(&asked(addr, "/relays?view=collection", OPS).await);
     let main = words(within(&collection, "main"));
-    assert!(!main.contains(line) && !main.contains("not tested"), "{main}");
+    assert!(
+        !main.contains(line) && !main.contains("not tested"),
+        "{main}"
+    );
 }
 
 // Property (`web::directory_missing_columns`): a view has no column of a field that no relay has, and no empty one: with

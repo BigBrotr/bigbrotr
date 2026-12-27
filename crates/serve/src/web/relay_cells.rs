@@ -321,7 +321,11 @@ pub(super) fn path_of(network: Network, cdn: Option<&str>) -> Option<&'static st
 pub(super) fn access(access: &RelayAccess) -> Html {
     let named = |asks: &[Asks]| match asks.is_empty() {
         true => "nothing".to_owned(),
-        false => asks.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", "),
+        false => asks
+            .iter()
+            .map(|a| a.as_str())
+            .collect::<Vec<_>>()
+            .join(", "),
     };
     let stated = access.stated.as_deref().map(named);
     let stated = stated.map_or("no NIP-11 document is read".to_owned(), |asks| {
@@ -348,7 +352,9 @@ pub(super) fn keeps(keeps: &RelayKeeps, declared: Option<&str>) -> Html {
 
 /// The same limit alone, with the day of the last audit.
 pub(super) fn measured_horizon(keeps: &RelayKeeps) -> Html {
-    let audited = keeps.audited_ms.map(|at| format!("audited {}", fmt::day_of(at)));
+    let audited = keeps
+        .audited_ms
+        .map(|at| format!("audited {}", fmt::day_of(at)));
     let measured = fmt::said(&keeps.measured_label());
     match audited {
         Some(audited) => based(measured, fmt::said(&audited), None),
@@ -359,7 +365,10 @@ pub(super) fn measured_horizon(keeps: &RelayKeeps) -> Html {
 /// `1,204 events in 30d, up to 2026-12-08`: the direct messages that the relay gave to this installation.
 pub(super) fn of_dm(dm: &DmWithoutAuth) -> String {
     let events = fmt::counted(dm.events, "event");
-    format!("{events} of kinds 4 and 1059 in {}, up to {}", dm.last, dm.as_of)
+    format!(
+        "{events} of kinds 4 and 1059 in {}, up to {}",
+        dm.last, dm.as_of
+    )
 }
 
 /// What a relay says it keeps: `90 d for kinds 1, 7; 365 d for every other kind`.

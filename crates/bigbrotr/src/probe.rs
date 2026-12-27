@@ -3,8 +3,8 @@
 //! subscription), and its `bigbrotr.relay.probe/1` document. The actor dials
 //! through the dial guard with the addresses of the engines refused, and through the per-relay and per-host budget
 //! of `net::addr`, as the actors of collect. Before the probe every check of the census runs on the relay once
-//! (`census::by_hand`), and a relay whose `open` failed gets no probe: no second connection to a relay that is down. The ids of step 4 (`step_ids`) and the row of a result (`row`) are those
-//! of the probe of collect too.
+//! (`census::by_hand`), and a relay whose `open` failed gets no probe: no second connection to a relay that is down.
+//! The ids of step 4 (`step_ids`) and the row of a result (`row`) are those of the probe of collect too.
 //!
 //! The budget of new connections that collect, the census and the CLI share (docs/spec/collect.md#limits): before its
 //! first dial the command reads the pause of the host and the budgets of the relay and of its host, then counts that
@@ -1824,8 +1824,9 @@ pub(crate) mod tests {
         }
     }
 
-    /// The documents of `relay check`: a relay that is down, one that serves everything, one that passes no step while a collect uses
-    /// it, and one that sends invalid events, or newer ones than asked, with the largest numbers there are.
+    /// The documents of `relay check`: a relay that is down, one that serves everything, one that passes no step while
+    /// a collect uses it, and one that sends invalid events, or newer ones than asked, with the largest numbers there
+    /// are.
     fn checks() -> [ProbeDoc; 5] {
         // 2026-12-09 22:14:07 UTC.
         let at = UNIX_EPOCH + Duration::from_secs(1_796_854_447);

@@ -220,9 +220,9 @@ async fn listed_url_enters_with_its_log_row() {
 // blocked with health unknown and a relay-block log row from their state; a candidate is removed and a blocked relay
 // with its discovery columns takes its place; an unknown URL gets its host and a blocked relay of source operator; a
 // relay that is blocked already gets no write. unblock makes the one that was active so again, and each other one dormant
-// with recheck_at = now, with the same id and a relay-unblock log row; an unblock of a relay that is not blocked, or of an unknown URL, writes nothing. Nothing
-// reaches ClickHouse: a user transition writes PostgreSQL only (docs/spec/census.md#registry-writes). Source of truth:
-// the rows read with SQL in both engines.
+// with recheck_at = now, with the same id and a relay-unblock log row; an unblock of a relay that is not blocked, or of
+// an unknown URL, writes nothing. Nothing reaches ClickHouse: a user transition writes PostgreSQL only
+// (docs/spec/census.md#registry-writes). Source of truth: the rows read with SQL in both engines.
 #[tokio::test]
 async fn block_and_unblock() {
     let db = TempDb::new().await;

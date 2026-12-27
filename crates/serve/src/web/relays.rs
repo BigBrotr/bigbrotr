@@ -660,7 +660,11 @@ impl ListPage {
             },
             matching: doc.matching,
             csv: source.csv.clone(),
-            rows: doc.items.iter().map(|item| row(context, item, is_directory)).collect(),
+            rows: doc
+                .items
+                .iter()
+                .map(|item| row(context, item, is_directory))
+                .collect(),
             compare: is_directory.then_some(super::compare::PATH),
             whole: PATH.to_owned(),
             sizes: SIZES.iter().map(size).collect(),
@@ -728,7 +732,11 @@ fn row(context: &Context, item: &RelayItem, is_directory: bool) -> Row {
     let dm = item.dm_without_auth.as_ref().filter(|_| is_directory);
     Row {
         relay: match dm {
-            Some(dm) => cells::based(link, Html::text(DmWithoutAuth::LABEL), Some(cells::of_dm(dm))),
+            Some(dm) => cells::based(
+                link,
+                Html::text(DmWithoutAuth::LABEL),
+                Some(cells::of_dm(dm)),
+            ),
             None => link,
         },
         host: fmt::visible(host),

@@ -460,8 +460,9 @@ async fn no_write_while_collect_uses() {
 
 // Property: each `REQ` and `NEG-OPEN` of a check adds 1 to `requests_day` of the relay, and each refused answer 1 to
 // its word in `refusals_day`: a check of a relay that answers `rate-limited:` adds 1 and pauses its host, so the next
-// one opens no socket; a check of one that refuses the upgrade adds 1 and no request. Neither gives a class. Source of truth: the requests in the log of the
-// replay relay, its answers, and docs/spec/collect.md#limits, the refusal measure.
+// one opens no socket; a check of one that refuses the upgrade adds 1 and no request. Neither gives a class. Source of
+// truth: the requests in the log of the replay relay, its answers, and docs/spec/collect.md#limits, the refusal
+// measure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn counts_requests_and_refusals() {
     // The day counters start again at 00:00 UTC: a run that meets it starts again.

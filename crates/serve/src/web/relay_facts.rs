@@ -185,7 +185,11 @@ pub(super) fn facts(
 
     let declared = doc.declared_by.as_ref();
     let authors = declared.map(|d| {
-        let names = if d.authors == 1 { "author names it" } else { "authors name it" };
+        let names = if d.authors == 1 {
+            "author names it"
+        } else {
+            "authors name it"
+        };
         cells::based(fmt::number(d.authors), Html::text(names), None)
     });
     fact(
@@ -247,7 +251,11 @@ fn reads(access: &RelayAccess) -> Html {
                 Asks::Auth => "a login (NIP-42)",
                 Asks::Payment => "a payment",
             };
-            let from = if seen(asks) { "as it asked here" } else { "as declared" };
+            let from = if seen(asks) {
+                "as it asked here"
+            } else {
+                "as declared"
+            };
             format!("{what}, {from}")
         })
         .collect();

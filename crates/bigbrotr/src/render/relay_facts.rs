@@ -259,7 +259,8 @@ fn reach(style: &Style, doc: &RelayDoc) -> Option<Line> {
     Some(("reach", vec![facts]))
 }
 
-/// The lines of the last checks of its setup: `nip11`, `ssl`, `dns · http`, `net · geo`. No line for a check that never ran.
+/// The lines of the last checks of its setup: `nip11`, `ssl`, `dns · http`, `net · geo`. No line for a check that never
+/// ran.
 fn setup(style: &Style, doc: &RelayDoc) -> Vec<Line> {
     let l = &doc.latest;
     let failed = |status: CheckStatus, reason: Option<&String>, text: Option<&String>| {
