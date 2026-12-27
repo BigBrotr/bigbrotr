@@ -9,11 +9,11 @@ use bigbrotr_core::unix_ms;
 use serde::Deserialize;
 
 use super::bulk::{self, Ids};
-use super::rebuild::{self, Left, Rows};
+use super::rebuild::{self, Left, OF_PART, Rows, insert_in_parts};
 use super::restore::lost;
 use super::{Hooks, LOCATORS, REBUILT, open_postgres, view_tables};
 use crate::calendar::day;
-use crate::client::IN_TRANSACTION;
+use crate::client::{IN_TRANSACTION, Query};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::pg::Connection;
@@ -263,6 +263,7 @@ pub async fn rebuild_marked_with(
 /// transaction: a skip that marks the day before the delete had its bodies in `events` before it, and this insert reads
 /// them; a skip after it waits for the commit and then writes a new mark. The second insert reads only the parts of
 /// `events` made since the first read (new bodies, merges), so the epoch transaction of a skip waits seconds at most.
+/// Each insert goes in parts where one does not fit (`insert_in_parts`).
 /// Returns false where a `Kill` of `hooks` stopped it.
 async fn rebuild_day(
     store: &Store,
@@ -274,7 +275,7 @@ async fn rebuild_day(
     let (tbl, ins) = (mark.tbl, mark.ins);
     let ch = bulk::limited(store.clickhouse());
     let rows = Rows::of(connection.client().await?, tbl).await?;
-    let at = || ch_error(format!("rebuild the insert day {ins} of {}", tbl.as_str()));
+    let at = format!("rebuild the insert day {ins} of {}", tbl.as_str());
     let before: Vec<String> = ch
         .query(
             "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'events' AND active",
@@ -282,11 +283,9 @@ async fn rebuild_day(
         .fetch_all()
         .await
         .map_err(ch_error("read the parts of events"))?;
-    ids.tag(ch.query(&rows.insert("ins = ?")), "repair")
-        .bind(ins)
-        .execute()
-        .await
-        .map_err(at())?;
+    let of_day = rows.insert(&format!("ins = ? AND {OF_PART}"));
+    let bind = |query: Query| query.bind(ins);
+    insert_in_parts(&ch, ids, "repair", &of_day, bind, &at).await?;
     if hooks.halted(|s| *s == DayStep::Inserted).await {
         return Ok(false);
     }
@@ -310,15 +309,9 @@ async fn rebuild_day(
     // With no row, another process rebuilt the day and deleted the mark since the list was read.
     if deleted > 0 {
         let ch = ch.with_patience(IN_TRANSACTION);
-        ids.tag(
-            ch.query(&rows.insert_of_parts("ins = ? AND NOT has(?, _part)")),
-            "repair",
-        )
-        .bind(ins)
-        .bind(&before)
-        .execute()
-        .await
-        .map_err(at())?;
+        let new = rows.insert_of_parts(&format!("ins = ? AND NOT has(?, _part) AND {OF_PART}"));
+        let bind = |query: Query| query.bind(ins).bind(&before);
+        insert_in_parts(&ch, ids, "repair", &new, bind, &at).await?;
     }
     tx.commit().await.map_err(pg_error(pg_at))?;
     Ok(true)
