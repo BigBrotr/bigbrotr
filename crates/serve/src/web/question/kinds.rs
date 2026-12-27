@@ -1,7 +1,6 @@
 //! The kinds of a question that has an item for each month and kind: with none asked for the page is of the notes, and its
 //! list of the last month leads to every other kind.
 
-use super::count::of_which;
 use super::own::Own;
 use crate::http::params::{self, Params};
 use crate::web::blocks::Choice;
@@ -49,9 +48,14 @@ impl Kinds {
             href: own.to(&["kinds", "cursor"], &[]),
             is_here: self.0.is_empty(),
         };
-        let these = of_which(own).filter(|_| !self.0.is_empty());
-        let these = these.map(|text| Choice {
-            text,
+        // the chart is of the kinds, also where the request names a family for the table
+        let these = match self.0.as_slice() {
+            [] => None,
+            [_] => Some("kind"),
+            _ => Some("kinds"),
+        };
+        let these = these.map(|word| Choice {
+            text: format!("{word} {}", self.text().replace(',', ", ")),
             href: own.to(&["cursor"], &[]),
             is_here: true,
         });

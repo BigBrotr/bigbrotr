@@ -226,10 +226,13 @@ impl Delays {
     fn answer(&self, doc: &StatsDelayDoc, month: &str) -> Option<Html> {
         let item = self.item(doc, month).filter(|item| item.events_live > 0)?;
         let things = self.things(2);
+        // the value says the whole of it for a half that came before its date
+        let is_before = item.p50_s.is_some_and(|step| step.to_s() == 0);
+        let after = if is_before { "" } else { "after its date, " };
         let answer = Answer {
             value: under(item.p50_s),
             words: fmt::said(&format!(
-                "after its date, half of the {things} of {} had arrived here",
+                "{after}half of the {things} of {} that came live had arrived here",
                 month_said(month)
             )),
             change: None,

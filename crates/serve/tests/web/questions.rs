@@ -533,7 +533,7 @@ async fn questions_equal_documents() {
     );
     assert!(
         words(&delay).contains(&format!(
-            "{under} after its date, half of the notes of November 2026"
+            "{under} after its date, half of the notes of November 2026 that came live"
         )),
         "{}",
         words(&delay)
@@ -809,5 +809,57 @@ async fn the_summary_is_the_log() {
     assert_eq!(
         of_events,
         events.iter().map(of_document).collect::<Vec<_>>()
+    );
+}
+
+// Property (`web::a_question_says_what_it_shows`): the chart of a request begins with it, also where the months that it
+// stands against are not recorded; the row of the kinds names those of the chart; a list is read as its example is
+// written; and the headline numbers of an installation that collects nothing say why there are none. Source of truth: the
+// rows written here, and docs/spec/web.md#stats-page and #states.
+#[tokio::test]
+async fn a_question_says_what_it_shows() {
+    let db = a_year().await;
+    for sql in [
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+         SELECT 20150 + number * 30, 1, 20170 + number * 25, 50, 1, 0 FROM numbers(4)",
+        "INSERT INTO seen_day (ins, month, events) \
+         SELECT 20170 + number * 25, toStartOfMonth(toDate(20150 + number * 30)), 50 FROM numbers(4)",
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+         ('2025-03-10 00:00:00', 'off', '{\"default\":\"full\"}', 0), \
+         ('2025-06-20 00:00:00', 'all', '{\"default\":\"full\"}', 0)",
+    ] {
+        ch(&db, sql).await;
+    }
+    let addr = open(&db).await;
+    let relays = page(addr, "/stats/replication?compare=year").await;
+    let doc = document(addr, &relays, 0).await;
+    assert!(!doc["not_recorded"].as_array().unwrap().is_empty(), "{doc}");
+    let seen = rows(&relays, "nums-over-time");
+    assert_eq!((seen.len(), &*seen[0][0]), (12, "2026-01"));
+
+    let volume = page(addr, "/stats/author-volume?kinds=7&family=note").await;
+    let text = words(within(&volume, "over-time"));
+    assert!(text.contains("noteskind 7"), "{text}");
+
+    let written = "/stats/summary?name=events_month,%20authors_month";
+    let written = asked(addr, written, OPS).await;
+    let clean = "/stats/summary?name=events_month,authors_month";
+    assert_eq!(
+        (written.status, written.header("location")),
+        (303, Some(clean))
+    );
+    page(addr, clean).await;
+
+    let census = TempDb::new().await;
+    governor::upsert(census.postgres(), &tick()).await.unwrap();
+    census.postgres().batch_execute(ROLES).await.unwrap();
+    let store = census.store_as(&census.reader().await).await;
+    let core = query_storing(&census, store, KindPolicy::all(Level::Skip)).await;
+    let pages = web::with_api(web::pages());
+    let addr = start(private(&census, core).await, http::api(), pages).await;
+    let text = words(&page(addr, "/stats/summary").await);
+    assert!(
+        text.contains("this installation runs only the census"),
+        "{text}"
     );
 }

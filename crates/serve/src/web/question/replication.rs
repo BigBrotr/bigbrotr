@@ -222,6 +222,10 @@ impl OnRelays {
         let (last, next) = self.kinds.cut(&self.own, doc.page.next.as_deref(), || {
             items().next_back().map(|item| &*item.month)
         });
+        let span = match self.ask.count_by {
+            CountBy::SeenAtAnyTime => self.own.span(&doc.range, Period::Month),
+            _ => self.own.span_of_ended(&doc.range, &doc.citation.cut.as_of),
+        };
         let line = |kind: u16| {
             let own = || {
                 let of_kind = items().filter(move |item| item.kind == kind);
@@ -240,7 +244,9 @@ impl OnRelays {
             let mut values: Vec<(i64, Value)> = own()
                 .filter_map(|item| Some((day_of(&item.month)?, value(item))))
                 .collect();
+            // with `compare` the list has the months that those of the request stand against too
             let off = doc.not_recorded.iter().filter_map(|month| day_of(month));
+            let off = off.filter(|day| (span.0..=span.1).contains(day));
             values.extend(off.map(|day| (day, Value::None(NOT_RECORDED))));
             values.sort_by_key(|(day, _)| *day);
             let cells = |item: &Replication| {
@@ -265,10 +271,7 @@ impl OnRelays {
             period: Period::Month,
             what: "Events on one relay",
             unit: "% on one relay",
-            span: match self.ask.count_by {
-                CountBy::SeenAtAnyTime => self.own.span(&doc.range, Period::Month),
-                _ => self.own.span_of_ended(&doc.range, &doc.citation.cut.as_of),
-            },
+            span,
             most_days: MOST_DAYS,
             lines: self.kinds.shown().into_iter().map(line).collect(),
             is_one_whole: false,
@@ -333,11 +336,11 @@ impl OnRelays {
             also: vec![
                 (
                     fmt::number_of(n.relays_p50, unit),
-                    "or fewer had half of them".to_owned(),
+                    "at most, for half of them".to_owned(),
                 ),
                 (
                     fmt::number_of(n.relays_p90, unit),
-                    "or fewer had 90 % of them".to_owned(),
+                    "at most, for 90 % of them".to_owned(),
                 ),
             ],
         };

@@ -172,7 +172,9 @@ impl Asks for Summary {
         let document = self
             .own
             .document(&[], &[("name", &*names.join(",")), ("limit", &*limit)]);
+        let word = doc.missing.0.first().map(|(_, word)| *word);
         let question = Question {
+            silent: word.filter(|_| doc.items.is_empty()),
             how: HOW.map(fmt::said).into(),
             next: doc
                 .page
