@@ -4,6 +4,7 @@ use askama::Template;
 
 use super::axis::index;
 use super::draw::{HATCH_MIN, Px, trimmed};
+use super::hit::have_targets;
 use super::{Column, Frame, LOW, Plot, Series, Value, gaps, named, number, numbers, run, silent};
 use crate::web::html::Html;
 
@@ -40,16 +41,18 @@ struct Hatch {
     width: Px,
     y: Px,
     height: Px,
-    title: String,
+    /// The words under a pointer.
+    title: Option<String>,
 }
 
 /// One small line for each series, with a scale of its own: a tile, or a row of a list. The last value has its mark.
 pub fn sparklines(frame: &Frame<'_>, plot: &Plot<'_>, series: &[Series<'_>]) -> Sparklines {
     let (columns, n) = named(series);
+    let has_words = have_targets(columns.len(), n);
     let lines = columns
         .iter()
         .enumerate()
-        .map(|(row, column)| Html::of(&spark(frame, plot, row, column, n)))
+        .map(|(row, column)| Html::of(&spark(frame, plot, row, column, (n, has_words))))
         .collect();
     Sparklines {
         lines,
@@ -62,7 +65,7 @@ fn spark<'a>(
     plot: &Plot<'_>,
     row: usize,
     column: &'a Column,
-    n: usize,
+    (n, has_words): (usize, bool),
 ) -> Spark<'a> {
     let (name, values) = column;
     let most = values.iter().filter_map(Value::number).fold(0.0, f64::max);
@@ -111,7 +114,7 @@ fn spark<'a>(
             width,
             y: Px(1.0),
             height: Px(FLOOR - 1.0),
-            title: format!("{words} · {}", run(plot, first, last)),
+            title: has_words.then(|| format!("{words} · {}", run(plot, first, last))),
         }
     });
     let low = values.iter().enumerate().filter_map(|(k, v)| match v {
@@ -122,7 +125,7 @@ fn spark<'a>(
                 width,
                 y: Px(y(*v)),
                 height: Px(FLOOR - y(*v)),
-                title: format!("{} · {} · {LOW}", plot.x.key(k), number(*v)),
+                title: has_words.then(|| format!("{} · {} · {LOW}", plot.x.key(k), number(*v))),
             })
         }
         _ => None,

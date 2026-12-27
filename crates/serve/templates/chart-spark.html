@@ -3,12 +3,12 @@
 <path d="{{ d }}" class="line c-ink"/>
 {%- endfor -%}
 {%- for hatch in hatches -%}
-<rect x="{{ hatch.x }}" y="{{ hatch.y }}" width="{{ hatch.width }}" height="{{ hatch.height }}" class="hatchbox" fill="url(#pat-{{ id }}-{{ row }})"><title>{{ hatch.title }}</title></rect>
+<rect x="{{ hatch.x }}" y="{{ hatch.y }}" width="{{ hatch.width }}" height="{{ hatch.height }}" class="hatchbox" fill="url(#pat-{{ id }}-{{ row }})">{% if let Some(title) = hatch.title %}<title>{{ title }}</title>{% endif %}</rect>
 {%- endfor -%}
 {%- if !lows.is_empty() -%}
 <g class="hatchbox lowbar" fill="url(#pat-{{ id }}-{{ row }})">
 {%- for low in lows -%}
-<rect x="{{ low.x }}" y="{{ low.y }}" width="{{ low.width }}" height="{{ low.height }}"><title>{{ low.title }}</title></rect>
+<rect x="{{ low.x }}" y="{{ low.y }}" width="{{ low.width }}" height="{{ low.height }}">{% if let Some(title) = low.title %}<title>{{ title }}</title>{% endif %}</rect>
 {%- endfor -%}
 </g>
 {%- endif -%}

@@ -594,9 +594,13 @@ fn table_twin_equals_marks() {
     let unit = (20.0 - line.iter().map(|p| p.1).fold(f64::MAX, f64::min)) / 10_425_010.0;
     let drawn: Vec<&Vec<String>> = rows
         .iter()
-        .filter(|r| r[1] != "not recorded" && r[3] != "low coverage")
+        .filter(|r| r[1] != "not recorded" && r[3].is_empty())
         .collect();
     assert_eq!(line.len(), drawn.len());
+    // the day that runs is a ring at its value, and no point of the line
+    let ring = marks.iter().find(|m| m.class.contains("band-out"));
+    let runs = number(&rows[9][1]) * unit;
+    assert!(near(20.0 - ring.unwrap().at[0].1, runs, 0.02), "{runs}");
     for ((_, y), row) in line.iter().zip(drawn) {
         assert!(near(20.0 - y, number(&row[1]) * unit, 0.02), "{row:?}: {y}");
         assert_eq!(row[2], "0.5");
