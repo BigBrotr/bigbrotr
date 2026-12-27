@@ -157,10 +157,11 @@ async fn one_row_per_relay() {
 }
 
 // Property: a page of twelve months and of 20 relays with long addresses keeps its budget, with 13 windows and 6 gaps for
-// each relay, and with a window or a gap on each day of seven years. Source of truth: "100 KB" of docs/spec/web.md#speed.
+// each relay, with a window or a gap on each day of seven years, and with ten stopped windows and a short hole before each
+// of them (`0`). Source of truth: "100 KB" of docs/spec/web.md#speed.
 #[tokio::test]
 async fn coverage_fits_a_page() {
-    for days in [365, 2] {
+    for days in [365, 2, 0] {
         let db = world().await;
         let name = |n: u32| {
             format!("wss://relay-{n}.a-long-name-of-a-provider.europe-west4.example/inbox/of/{n}")
@@ -193,7 +194,13 @@ async fn coverage_fits_a_page() {
                     [], arrayMap(t -> (t + half, t + half + third, 'interrupted'), arrayPopBack(starts)), 20796 \
              FROM numbers(80)"
         );
-        ch(&db, &sql).await;
+        let stopped = "INSERT INTO coverage_span \
+             SELECT 100 + number, 'anon', 'req', [], [], \
+                    arrayMap(k -> (toUInt64(1577923200 + k * 21896000), toUInt64(1577919600 + (k + 1) * 21896000), \
+                                   ['interrupted', 'saturated', 'refused'][1 + k % 3]), range(10)), 20796 \
+             FROM numbers(40)";
+        let sql = if days == 0 { stopped } else { &sql };
+        ch(&db, sql).await;
         let addr = start(app(&db).await, http::api(), web::pages()).await;
         let page = asked(addr, "/coverage", OPS).await;
         assert_eq!(page.status, 200, "{}", page.text());
