@@ -441,19 +441,7 @@ fn record(c: &mut Columns<'_>) {
             if !item.collected {
                 return None;
             }
-            let Some(history) = &item.history else {
-                return Some(state::unknown("not asked"));
-            };
-            let share = history.covered_share.map(fmt::share)?;
-            let from = history.t_from.map(bigbrotr_core::time::created_day);
-            let from = from.map(|day| {
-                let month = day.get(..7).unwrap_or(&day);
-                cells::with("from {}", fmt::said(month))
-            });
-            Some(match from {
-                Some(from) => cells::based(share, from, None),
-                None => share,
-            })
+            cells::history(item.history.as_ref())
         },
     );
 }

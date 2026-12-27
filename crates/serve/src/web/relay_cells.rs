@@ -3,7 +3,7 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    CheckStatus, Health, KindRange, Network, OpenSuccess, Reach, RelayReach, Removals,
+    CheckStatus, Health, History, KindRange, Network, OpenSuccess, Reach, RelayReach, Removals,
     RetentionEntry, SeenOnNoOther, Vantage, WriteProbe,
 };
 use bigbrotr_core::relay_lines::Form;
@@ -27,6 +27,19 @@ struct Joined<'a> {
 
 pub(super) fn joined(parts: &[Html]) -> Html {
     Html::of(&Joined { parts })
+}
+
+/// The parts of one line with a dot between them.
+pub(super) fn dotted(parts: &[Html]) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = "{% for part in parts %}{% if !loop.first %}&nbsp;· {% endif %}{{ part }}{% endfor %}",
+        ext = "html"
+    )]
+    struct Dotted<'a> {
+        parts: &'a [Html],
+    }
+    Html::of(&Dotted { parts })
 }
 
 /// `words` with `value` in the place of the first `{}`.
@@ -168,6 +181,22 @@ pub(super) fn gone(removals: Option<&Removals>) -> Html {
             with("of {} ids", fmt::rounded(audited)),
             None,
         )
+    })
+}
+
+/// The part of the wanted past that history sessions covered, and its oldest month.
+pub(super) fn history(history: Option<&History>) -> Option<Html> {
+    let Some(history) = history else {
+        return Some(state::unknown("not asked"));
+    };
+    let share = history.covered_share.map(fmt::share)?;
+    let from = history.t_from.map(bigbrotr_core::time::created_day);
+    Some(match from {
+        Some(day) => {
+            let month = day.get(..7).unwrap_or(&day);
+            based(share, with("from {}", fmt::said(month)), None)
+        }
+        None => share,
     })
 }
 

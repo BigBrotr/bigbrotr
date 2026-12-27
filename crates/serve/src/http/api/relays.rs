@@ -151,7 +151,7 @@ async fn nip11_version(
 }
 
 /// 32 bytes in hex.
-fn hash(text: &str) -> Result<[u8; 32], String> {
+pub(crate) fn hash(text: &str) -> Result<[u8; 32], String> {
     match decode(text) {
         Ok(Input::Hex(bytes)) => Ok(bytes.0),
         _ => Err("not 64 lower-case hex characters".to_owned()),

@@ -291,19 +291,25 @@ struct Stopped {
     months: String,
 }
 
-fn stopped(window: &Window) -> Stopped {
-    let status = match window.status {
+/// The status of a session beside its lens: how much of its window it covers.
+pub(super) fn status(status: Status) -> Html {
+    let lens = match status {
+        Status::Ok => Lens::Ok,
         Status::Open => Lens::Open,
         status if status.covers_nothing() => Lens::Down,
         _ => Lens::Part,
     };
+    state::lens(lens, status.as_str())
+}
+
+fn stopped(window: &Window) -> Stopped {
     let month = |second: u64| {
         let day = created_day(second);
         day.get(..7).unwrap_or(&day).to_owned()
     };
     let (from, to) = (month(window.t_from), month(window.t_to.saturating_sub(1)));
     Stopped {
-        status: state::lens(status, window.status.as_str()),
+        status: status(window.status),
         months: if from == to {
             from
         } else {

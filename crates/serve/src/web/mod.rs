@@ -34,6 +34,9 @@ mod person;
 mod reference;
 mod relay;
 mod relay_cells;
+mod relay_facts;
+mod relay_page;
+mod relay_tabs;
 mod relays;
 pub mod state;
 pub mod status;
@@ -61,6 +64,7 @@ pub fn pages() -> Pages {
         .public(author::PATH, get(author::author))
         .public(map::PATH, get(map::map))
         .public(relays::PATH, get(relays::relays))
+        .public(relay_page::PATH, get(relay_page::relay))
         .public(coverage::PATH, get(coverage::coverage))
         .public(events::PATH, get(events::events).post(events::ask))
         .public(event::PATH, get(event::event))
