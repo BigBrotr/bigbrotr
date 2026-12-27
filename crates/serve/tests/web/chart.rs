@@ -680,6 +680,12 @@ fn said_day(text: &str) -> String {
     }
 }
 
+/// `2025-02-28`, the day before `2025-03-01`.
+fn day_before(day: &str) -> String {
+    let days = bigbrotr_core::time::Date::parse_day(day).unwrap().days();
+    bigbrotr_core::time::created_day(u64::try_from(days - 1).unwrap() * DAY)
+}
+
 /// `tags` without the targets: what a reader sees before a pointer is on the chart.
 fn at_rest(tags: Vec<Tag>) -> Vec<Tag> {
     let mut open = 0;
@@ -716,9 +722,13 @@ fn twins() -> Vec<(&'static str, Vec<(String, String)>)> {
         compared(html, targets(html, form), of)
     };
     let bands = pairs(&year_of_bands(), "strips", &|row| {
+        let [first, end] = [&row[1], &row[2]].map(|at| &at[..10]);
         vec![format!(
             "{} · {} · {} to {}",
-            row[0], row[3], row[1], row[2]
+            row[0],
+            row[3],
+            said_day(first),
+            said_day(&day_before(end))
         )]
     });
 
@@ -2077,7 +2087,7 @@ fn year_of_bands() -> String {
 fn bands_table_twin() {
     let found = tags(year_of_bands().as_str());
     let rows = table(&found);
-    // the days of the year at which each row starts and ends
+    // the days of the year at which each row starts and ends; under a pointer stand the first and the last day of it
     let expected = [
         ("req", "2025-01-01", "2025-03-01", "ok", 0.0, 59.0),
         ("req", "2025-03-01", "2025-04-01", "interrupted", 59.0, 90.0),
@@ -2122,13 +2132,14 @@ fn bands_table_twin() {
                     span.title,
                     format!(
                         "{method} · {result} · {} to {}",
-                        midnight(from),
-                        midnight(to)
+                        said_day(from),
+                        said_day(&day_before(to))
                     )
                 );
+                // a path gives its places in ten thousandths of its box
                 assert!(
-                    near(span.at[0].0, first / 365.0 * width, 0.01)
-                        && near(span.at[1].0, last / 365.0 * width, 0.01),
+                    near(span.at[0].0, first / 365.0 * width, 0.05)
+                        && near(span.at[1].0, last / 365.0 * width, 0.05),
                     "{span:?}"
                 );
                 let class = match (*result, method) {
@@ -2213,17 +2224,8 @@ fn bands_of_odd_windows() {
         .iter()
         .map(|m| m.at[1].0 - m.at[0].0)
         .fold(0.0, f64::max);
-    assert!(near(widest, 10.0, 0.01), "{widest}");
+    assert!(near(widest, 12.0, 0.01), "{widest}");
     assert_eq!(seen_at(&marks, 80.0).class, "hatchbox");
-
-    // as many windows as a year of daily sessions with a result that changes gives, each with its row
-    let many: Vec<Window> = (0..2000)
-        .map(|day| {
-            let status = [Status::Ok, Status::Saturated][usize::try_from(day % 2).unwrap()];
-            window(at(day), at(day + 1), status)
-        })
-        .collect();
-    assert_eq!(draw(&many).1.len(), 2000);
 
     for (axis, given) in [((at(0), at(9)), 0), ((at(9), at(9)), 1)] {
         let band = Band::of_method(None, Method::Req, &[], 0.0);
@@ -2231,6 +2233,61 @@ fn bands_of_odd_windows() {
         assert!(found.iter().any(|t| t.text == "Nothing to draw."));
         assert!(found.iter().all(|t| t.name != "svg" && t.name != "table"));
     }
+}
+
+// Property: a band with more windows than it has room for has 40 parts at most, each in the form of what it holds: one with
+// a covered day and a day that was not is covered up to a point. A chart has words for 60 windows: the widest ones of each
+// band, and a band with fewer leaves its room to the others. Source of truth: the days and the windows, counted by hand.
+#[test]
+fn bands_of_many_windows() {
+    const FROM: u64 = 1_577_836_800; // 2020-01-01
+    let at = |day: u64| FROM + day * DAY;
+    let axis = (at(0), at(2000));
+    // 500 days that are covered, 1,000 of which every second one is, and 500 that nobody asked for
+    let days: Vec<Window> = (0..1500)
+        .map(|day| {
+            let is_ok = day < 500 || day % 2 == 0;
+            window(at(day), at(day + 1), if is_ok { Status::Ok } else { Status::Saturated })
+        })
+        .collect();
+    let band = |windows| Band::of_method(Some(ONION), Method::Req, windows, 0.5);
+    let lines = band_lines(&frame("b"), axis, &[band(&days)]);
+    assert_eq!(table(&tags(lines.numbers.as_str())).len(), 1501);
+    let line = tags(lines.lines[0].as_str());
+    assert_eq!(under_a_pointer(&line).len(), 1, "a day is too thin");
+    let form = |m: Mark| (m.class, m.at[0].0, m.at[1].0);
+    let drawn: Vec<_> = marks(&line, "", 160.0).into_iter().map(form).collect();
+    let expected = [
+        ("cell-half", 40.0, 120.0),
+        ("cell-halffill", 40.0, 120.0),
+        ("cell-full", 0.0, 40.0),
+        ("hatchbox", 120.0, 160.0),
+    ];
+    let mut drawn = drawn.iter().filter(|(class, ..)| class != "yr");
+    for (class, from, to) in expected {
+        let next = drawn.next().unwrap();
+        assert_eq!(next.0, class);
+        assert!(near(next.1, from, 0.01) && near(next.2, to, 0.01), "{next:?}");
+    }
+    assert_eq!(drawn.next(), None);
+
+    // 30 windows of one width, and 29 of which the last one is twice as wide
+    let of = |n: u64, last: u64| -> Vec<Window> {
+        let month = |k: u64| window(at(k * 60), at((k + 1) * 60), Status::Interrupted);
+        let last = window(at((n - 1) * 60), at((n - 1 + last) * 60), Status::Interrupted);
+        (0..n - 1).map(month).chain([last]).collect()
+    };
+    let (one, even, odd) = (of(1, 30), of(30, 1), of(29, 2));
+    let bands = [band(&one), band(&even), band(&odd), band(&even)];
+    let lines = band_lines(&frame("b"), (at(0), at(1800)), &bands).lines;
+    let words: Vec<Vec<String>> = lines
+        .iter()
+        .map(|line| under_a_pointer(&tags(line.as_str())))
+        .collect();
+    let each: Vec<usize> = words.iter().map(Vec::len).collect();
+    assert_eq!(each, [1, 19, 19, 19]);
+    let wide = words[2].last().unwrap();
+    assert!(wide.ends_with("7 August 2024 to 4 December 2024"), "{wide}");
 }
 
 fn arrival(relay: &str, method: Method, delay_ms: i64) -> Arrival<'_> {

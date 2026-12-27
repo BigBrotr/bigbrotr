@@ -319,10 +319,10 @@ struct Relay {
     refused: u64,
 }
 
-/// A window that no `ok` session covers: its status and the months it is of.
+/// Windows that no `ok` session covers, one after the other with one status: the months of each.
 struct Stopped {
     status: Html,
-    months: String,
+    months: Vec<String>,
 }
 
 /// The status of a session beside its lens: how much of its window it covers.
@@ -336,20 +336,27 @@ pub(super) fn status(status: Status) -> Html {
     state::lens(lens, status.as_str())
 }
 
-fn stopped(window: &Window) -> Stopped {
+fn stopped(windows: &[&Window]) -> Vec<Stopped> {
     let month = |second: u64| {
         let day = created_day(second);
         day.get(..7).unwrap_or(&day).to_owned()
     };
-    let (from, to) = (month(window.t_from), month(window.t_to.saturating_sub(1)));
-    Stopped {
-        status: status(window.status),
-        months: if from == to {
+    let months = |window: &&Window| {
+        let (from, to) = (month(window.t_from), month(window.t_to.saturating_sub(1)));
+        if from == to {
             from
         } else {
             format!("{from} to {to}")
-        },
-    }
+        }
+    };
+    let runs = windows.chunk_by(|a, b| a.status == b.status);
+    let run = |run: &[&Window]| {
+        Some(Stopped {
+            status: status(run.first()?.status),
+            months: run.iter().map(months).collect(),
+        })
+    };
+    runs.filter_map(run).collect()
 }
 
 /// The relays with their bands on one axis.
@@ -418,14 +425,14 @@ pub(super) fn relays(
     let drawn = chart::band_lines(&frame, axis, &bands);
     let rows = rows.iter().zip(drawn.lines).map(|(row, band)| {
         let windows = row.windows.iter().filter(|w| w.status != Status::Ok);
-        let all: Vec<Stopped> = windows.map(stopped).collect();
+        let all: Vec<&Window> = windows.collect();
         Relay {
             relay: relay::link(context, &row.relay.relay),
             method: row.method,
             band,
             covered: row.covered.map(fmt::share),
             more: all.len().saturating_sub(STOPPED),
-            stopped: all.into_iter().take(STOPPED).collect(),
+            stopped: stopped(all.get(..STOPPED).unwrap_or(&all)),
             refused: row.refused,
         }
     });

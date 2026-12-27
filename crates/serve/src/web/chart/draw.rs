@@ -201,14 +201,11 @@ pub(super) struct Drawing {
     pub unnamed: Vec<&'static str>,
     /// What a letter of the y axis stands for: "M is a million".
     pub scale: &'static str,
+    /// Its hatches lie over other marks, on the ground of the page: nothing shows through them.
+    pub has_ground: bool,
     /// The boxes of the texts so far, for the smallest box of the form: left, right, top, bottom.
     taken: Vec<[f64; 4]>,
-    /// The spans so far, from and to as fractions of the plot, in the smallest box.
-    spans: Vec<(f64, f64)>,
 }
-
-/// The widest box of a drawing: the page.
-const WIDEST: f64 = 1136.0;
 
 impl Drawing {
     /// A form with room for labels of `left` and `right` pixels beside its plot. Its smallest box is 236 px, a column of a
@@ -239,8 +236,8 @@ impl Drawing {
             hits: Vec::new(),
             unnamed: Vec::new(),
             scale: "",
+            has_ground: false,
             taken: Vec::new(),
-            spans: Vec::new(),
         }
     }
 
@@ -339,43 +336,6 @@ impl Drawing {
             _ => (middle, Anchor::Middle),
         };
         Some(Across::Pixels(Pc(at), Px(least), anchor))
-    }
-
-    /// A span of time in its form, `least` pixels wide at least in every box: where a box may give it fewer, the pixels
-    /// lie under the span itself. Over another span it stands on the ground of the page from `top` on, so that one does not
-    /// show through it.
-    pub(super) fn span(
-        &mut self,
-        (from, to): (f64, f64),
-        least: f64,
-        (top, height): (f64, f64),
-        form: &[(&'static str, f64, f64)],
-    ) {
-        let own = Across::Share(Pc(from), Pc(to - from));
-        let under = self.widened((from, to), least, (0.0, 1.0));
-        // no box shows the own width of a span that is under `least` in the widest one
-        let is_shown = under.is_none() || (to - from) * WIDEST > least;
-        let more = under.as_ref().map_or(0.0, |_| least / self.plot());
-        let place = (from - more, to + more);
-        let is_over = |other: &(f64, f64)| place.0 < other.1 && other.0 < place.1;
-        let plate = self.spans.iter().any(is_over).then_some("plate");
-        self.spans.push(place);
-        for x in under.into_iter().chain(is_shown.then_some(own)) {
-            self.marks.extend(plate.map(|class| Mark::Rect {
-                x,
-                y: Px(top),
-                height: Px(height),
-                class,
-            }));
-            for (class, y, height) in form {
-                self.marks.push(Mark::Rect {
-                    x,
-                    y: Px(*y),
-                    height: Px(*height),
-                    class,
-                });
-            }
-        }
     }
 
     /// The hatch over `from..to` (fractions of the plot) of a drawing with one form for boxes of many widths: it covers

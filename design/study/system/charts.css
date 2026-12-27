@@ -166,6 +166,8 @@
 .ch .cell-ring { fill: none; stroke: var(--err); stroke-width: 1.5; }
 .ch .cell-half { fill: none; stroke: var(--warn); stroke-width: 1; }
 .ch .cell-halffill { fill: var(--warn); }
+/* the windows of a band are one path for each form, stretched with it: their outlines are not */
+.ch path:is(.cell-ring, .cell-half, .band-out) { vector-effect: non-scaling-stroke; }
 /* the lens is the sign of the page's sheet (signs.svg), 12 px, with the colours of signs.css */
 .ch use.lens { fill: currentColor; }
 .ch .st-ok { color: var(--ok); }

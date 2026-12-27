@@ -5,7 +5,7 @@ use bigbrotr_serve::{http, web};
 use crate::common::{OPS, app, asked, start};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::world;
-use crate::world::ch;
+use crate::world::{R, ch, registry};
 
 /// The words of the cells of each row of the table in `block`.
 fn rows(page: &[Tag], block: &str) -> Vec<Vec<String>> {
@@ -136,6 +136,51 @@ async fn one_row_per_relay() {
     let methods = rows(&tags(own.text()), "history");
     let methods: Vec<&str> = methods.iter().map(|row| row[0].as_str()).collect();
     assert_eq!(methods, ["neg", "req"]);
+}
+
+// Property: a page of twelve months and of 20 relays with long addresses keeps its budget, with 13 windows and 6 gaps for
+// each relay, and with a window or a gap on each day of seven years. Source of truth: "100 KB" of docs/spec/web.md#speed.
+#[tokio::test]
+async fn coverage_fits_a_page() {
+    for days in [365, 2] {
+        let db = world().await;
+        let name = |n: u32| {
+            format!("wss://relay-{n}.a-long-name-of-a-provider.europe-west4.example/inbox/of/{n}")
+        };
+        let relays: Vec<R> = (100..140)
+            .map(|n| R::active(n, &name(n), n, "up"))
+            .collect();
+        registry(&db, &relays).await;
+        ch(
+            &db,
+            "INSERT INTO coverage_month (relay, month, access, method, covered_s, window_s, kinds_skipped, statuses, as_of) \
+             SELECT 100 + number % 40, toYYYYMM(addMonths(toDate('2026-01-01'), intDiv(number, 40))), 'anon', 'req', \
+                    [0, 1000000, 2592000][1 + number % 3], 2592000, [], map(if(number % 3 = 0, 'refused', 'ok'), 3), 20796 \
+             FROM numbers(480)",
+        )
+        .await;
+        // half of each period is covered, a window failed after it, and nobody asked for the rest; the other method
+        // failed everywhere
+        let sql = format!(
+            "INSERT INTO coverage_span WITH {days} * 86400 AS period, \
+                    arrayMap(k -> toUInt64(1577836800 + k * period), range(intDiv(219024000, period) + 1)) AS starts, \
+                    toUInt64(intDiv(period, 2)) AS half, toUInt64(intDiv(period, 3)) AS third \
+             SELECT 100 + number % 40, 'anon', if(number < 40, 'req', 'neg'), \
+                    if(number < 40, arrayMap(t -> (t, least(t + half, 1796860800), []), starts), []), \
+                    [], arrayMap(t -> (t + half, t + half + third, 'interrupted'), arrayPopBack(starts)), 20796 \
+             FROM numbers(80)"
+        );
+        ch(&db, &sql).await;
+        let addr = start(app(&db).await, http::api(), web::pages()).await;
+        let page = asked(addr, "/coverage", OPS).await;
+        assert_eq!(page.status, 200, "{}", page.text());
+        std::fs::write(format!("/work/scratch/2749/cov{days}.html"), page.text()).unwrap();
+        let found = tags(page.text());
+        assert_eq!(rows(&found, "relays").len(), 20);
+        assert_eq!(rows(&found, "nums-months").len(), 12);
+        let bytes = page.text().len();
+        assert!(bytes < 100_000, "{days}: {bytes}");
+    }
 }
 
 // Property: where the read of one of the two lists fails, its notice stands in its place and the other list is there;
