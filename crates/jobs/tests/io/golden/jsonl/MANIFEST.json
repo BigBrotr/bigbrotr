@@ -751,7 +751,7 @@
         {
           "name": "late",
           "type": "VARCHAR",
-          "meaning": "Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified; no for any other."
+          "meaning": "Class of an arrival an hour late or more: sync in a burst of old events, backdated when another address was asked before and had no such event, else unclassified; no for any other."
         },
         {
           "name": "events",
@@ -1130,10 +1130,10 @@
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 19086,
+      "bytes": 19088,
       "rows": null,
       "created_at": null,
-      "sha256": "dce8d2c819140a65fb13f4b737406f6eeb2e7da9c15977c82c17f49366bf05c9"
+      "sha256": "efa9205d5ce50786fa0d029553fb35193c9babbdd46d5c701b847eef7fff2f6d"
     },
     {
       "path": "checks/part-0000.parquet",

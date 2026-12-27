@@ -129,8 +129,6 @@ struct AuthorPage<'a> {
     person: Person,
     declared: Vec<Declared>,
     found: Vec<(&'a FoundOn, Html, Option<String>)>,
-    /// The relays not declared with 90 % of the events or more, whose events come from authors who declare them.
-    holds_most: Vec<&'a FoundOn>,
     kinds: Vec<Kept>,
     /// The kinds as a ranked list, the most events first.
     ranked: Html,
@@ -163,16 +161,12 @@ impl<'a> AuthorPage<'a> {
         let seen_on = |relay: &str| relay::whole(relay).map(|_| address(&[("relay", relay)]));
         let list = doc.relay_list.as_deref().unwrap_or_default();
         let found_on = doc.found_on.as_deref().unwrap_or_default();
-        let total = doc.events.map_or(0, |events| events.total);
         let found = found_on.iter().take(RELAYS).map(|found| {
             (
                 found,
                 relay::link(&context, &found.relay),
                 seen_on(&found.relay),
             )
-        });
-        let holds_most = doc.listed().filter(|found| {
-            !found.declared && u128::from(found.events) * 10 >= u128::from(total) * 9
         });
         let kinds: Vec<Kept> = doc
             .kinds
@@ -215,7 +209,6 @@ impl<'a> AuthorPage<'a> {
                 .map(|item| declared(&context, item, seen_on(&item.relay)))
                 .collect(),
             found: found.collect(),
-            holds_most: holds_most.collect(),
             absent: absent(doc, activity.is_some()),
             ranked: ranked(&kinds),
             kinds,
@@ -244,17 +237,10 @@ impl<'a> AuthorPage<'a> {
         fmt::created_at(*seconds)
     }
 
-    fn share(&self, found: &FoundOn) -> Html {
-        let total = self.doc.events.map_or(0, |events| events.total);
-        fmt::share(fmt::ratio(found.events, total))
-    }
-
+    /// The share of the events of the relay whose authors declare it.
     fn declared_share(&self, found: &FoundOn) -> Html {
-        found.declared_share.map_or_else(Html::default, fmt::share)
-    }
-
-    fn link(&self, url: &str) -> Html {
-        relay::link(&self.page.context, url)
+        let unknown = || self.unknown("not counted yet");
+        found.declared_share.map_or_else(unknown, fmt::share)
     }
 
     /// Why a field of the document is null.
@@ -604,9 +590,9 @@ fn method(doc: &AuthorDoc) -> Vec<Html> {
         ),
         (
             found,
-            "A relay that holds most of the author’s events and is not declared is listed only when most of its \
-             events come from authors who declare it: an aggregator or an inbox relay holds them because other \
-             clients send them there.",
+            "By authors who declare it: the share of the events of the relay whose authors name the relay in their \
+             own list. A low share says that other people’s clients send the events there, as to a relay that \
+             collects from others, or to one that takes replies for its users.",
         ),
         (
             doc.profile.is_some(),
@@ -896,9 +882,6 @@ mod tests {
                 "2 kind 7 reaction 590 32.1 %",
             ],
         );
-        // 1,771 of 1,840 events on a relay that is declared, 1,102 on one that is not: neither is listed apart
-        assert!(!page.contains("Not declared, holds"), "{page}");
-
         // a secret path that the document hides is in no link
         let mut hidden = golden();
         hidden.found_on.as_mut().unwrap()[0].relay = "wss://relay.damus.io/…".to_owned();
@@ -923,21 +906,21 @@ mod tests {
         ));
     }
 
-    // Property (`web::author_blocks_equal_document`): a relay with 90 % of the events that the author does not declare is
-    // listed only when most of its events come from authors who declare it. Source of truth: the threshold 0.5 of
-    // docs/spec/web.md#author.
+    // Property (`web::author_blocks_equal_document`): each relay is in the one list, whoever declares it, with the share of
+    // its events whose authors declare it; one that is not counted says so. Source of truth: the document.
     #[test]
-    fn an_aggregator_is_not_listed() {
+    fn every_relay_is_in_one_list() {
         let mut doc = golden();
         let found = &mut doc.found_on.as_mut().unwrap()[1];
-        found.events = 1_700;
-        found.declared_share = Some(0.49);
-        let page = |doc: &AuthorDoc| text(doc, Some("found"), Operator::default());
-        assert!(!page(&doc).contains("Not declared, holds"));
-        doc.found_on.as_mut().unwrap()[1].declared_share = Some(0.5);
-        let listed = page(&doc);
-        let wanted = "relay.example.net · 1,700 events ( 92.4 % ) · 50.0 % of the events it holds";
-        assert!(listed.contains(wanted), "{listed}");
+        (found.events, found.declared_share) = (1_700, Some(0.02));
+        let page = text(&doc, Some("found"), Operator::default());
+        assert!(page.contains("relay.example.net 1,700 no 2.0 %"), "{page}");
+        doc.found_on.as_mut().unwrap()[1].declared_share = None;
+        let page = text(&doc, Some("found"), Operator::default());
+        assert!(
+            page.contains("relay.example.net 1,700 no not counted yet"),
+            "{page}"
+        );
     }
 
     // Property (`web::author_what_is_kept`): each kind stands under its level, the encrypted ones apart, and the line of

@@ -531,7 +531,8 @@ async fn events_before_the_months() {
         done(&db, table, D + 1, "ok").await;
     }
     let earlier = at(D, [Denominator::Of(of_month((11, 14), 0.7, true))]);
-    assert_eq!(kindless(&q, &[202_509], D).await, earlier);
+    let days = month_kindless(&q, &[202_509], D, small).await;
+    assert_eq!(days.unwrap(), earlier);
     let current = at(D + 1, [Denominator::Of(of_month((12, 14), 0.7, true))]);
     let days = month_kindless(&q, &[202_509], D + 1, small).await;
     assert_eq!(days.unwrap(), current);
