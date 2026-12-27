@@ -1,7 +1,7 @@
 //! The events that a relay was expected to hold and does not: `selective_absence` and `selective_absence_author`
 //! (docs/spec/statistics.md#selective-absence).
 
-use crate::deletions::{Audit, Given, Gone, Horizon, relays, say};
+use crate::deletions::{Audit, Below, Given, Gone, Horizon, relays, say};
 use crate::overlap::{MONTH, START, monthly_rows, run};
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
 
@@ -46,7 +46,8 @@ WITH
   last AS (SELECT id, r, max(at) AS at FROM copies GROUP BY id, r),
   below AS (SELECT e.id AS id, t.relay AS r FROM ev AS e CROSS JOIN retention AS t
             LEFT JOIN last AS c ON c.id = e.id AND c.r = t.relay
-            WHERE t.t_from <= e.created_at AND e.created_at < t.t_min AND t.at > c.at),
+            WHERE t.t_from <= e.created_at AND e.created_at < t.t_min AND t.at > c.at
+              AND NOT arrayExists(k -> k.1 <= e.kind AND e.kind <= k.2, t.skipped)),
   small AS (SELECT e.id AS id, l.relay AS r FROM ev AS e CROSS JOIN relay_latest AS l INNER JOIN docs AS d ON d.sha256 = l.doc
             WHERE position(d.facts, 'max_content_length\":10}') > 0 AND e.content_len > 10),
   lost AS (SELECT t.id AS id, t.relay AS r FROM transitions AS t
@@ -121,6 +122,8 @@ async fn selective_absence_equals_direct() {
         (2_021, 33, "", r_and(33), vec![]),
         // 36 gave the event again after its horizon.
         (2_022, 36, there, r_and(36), vec![36]),
+        // The audit of its horizon did not ask this kind.
+        (2_023, 36, missing, r_and(36), vec![]),
         (2_015, 34, missing, r_and(34), vec![]),
         (2_016, 35, "", r_and(35), vec![]),
         // Deleted, expired, and an author who vanished from R.
@@ -236,6 +239,7 @@ async fn selective_absence_equals_direct() {
         (2_021, 33, Horizon(LATER)),
         (2_022, 36, Horizon(LATER)),
         (2_022, 36, Given("req", LATER + 60)),
+        (2_023, 36, Below("anon", "[(2023, 2023)]", LATER)),
     ] {
         say(&rig, relay, of(kind), says).await;
     }

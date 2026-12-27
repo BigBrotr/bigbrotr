@@ -138,7 +138,7 @@ const TYPES: &[(&str, &str)] = &[
     ("kind", "UInt16"),
     ("kind_list", "String"),
     ("kinds", "Array(UInt16)"),
-    ("kinds_skipped", "Array(Tuple(UInt16, UInt16))"),
+    ("kinds_skipped", "Array(Tuple(first UInt16, last UInt16))"),
     ("l1", "Float64"),
     ("last_created_at", "UInt64"),
     ("last_seen", "Nullable(DateTime64(3))"),

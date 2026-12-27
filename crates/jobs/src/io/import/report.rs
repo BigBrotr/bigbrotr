@@ -465,7 +465,7 @@ impl fmt::Display for Report {
         }
         writeln!(
             f,
-            "  skipped   {} of a skip kind: counted, not stored",
+            "  skipped   {} of a skip kind or pruned by name: counted, not stored",
             thousands(e.skipped)
         )?;
         if e.too_large > 0 {
