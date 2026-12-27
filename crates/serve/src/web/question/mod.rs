@@ -8,7 +8,8 @@ mod over_time;
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    Citation, Complete, MissingWord, ProblemField, QUESTIONS, Rebuilding, StatsQuestion, Theme,
+    Citation, Complete, METHODS, MissingWord, ProblemField, QUESTIONS, Rebuilding, StatsQuestion,
+    Theme,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
@@ -86,6 +87,16 @@ impl Counted<'_> {
     }
 }
 
+/// The block of a question on the page of the methods: its parameters and its views.
+#[derive(Template)]
+#[template(
+    source = r#"The parameters and the views: <a href="{{ href }}">how every question is counted</a>."#,
+    ext = "html"
+)]
+struct Method {
+    href: String,
+}
+
 /// A page to go on to.
 struct Next {
     href: String,
@@ -149,7 +160,10 @@ fn page(visit: &Visit, base: Page, question: Question<'_>, counted: Option<&Coun
         }
         notices.extend(counted.complete.rebuilding.as_ref().map(rebuilt));
         notices.extend(behind(day, now_ms));
-        let line = format!("The numbers are counted once a day, and complete to {day}.");
+        let line = format!(
+            "The numbers are counted once a day, and complete to {}.",
+            cut.as_of
+        );
         how.insert(0, fmt::said(&line));
         let with = [("since", counted.since), ("as_of", &*cut.as_of)];
         let built = of.and_then(|of| of.built.as_ref());
@@ -158,6 +172,13 @@ fn page(visit: &Visit, base: Page, question: Question<'_>, counted: Option<&Coun
             line: counted.citation.cite.clone(),
             link: is_kept.then(|| question.address.to(question.path, &["tables"], &with)),
         });
+    }
+    if let Some(built) = of.and_then(|of| of.built.as_ref())
+        && context.to(METHODS, "").is_some()
+    {
+        how.push(Html::of(&Method {
+            href: built.question.methods(),
+        }));
     }
     notices.extend(question.notices);
     if !question.errors.is_empty() {

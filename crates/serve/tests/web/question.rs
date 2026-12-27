@@ -291,16 +291,24 @@ async fn a_question_ends_where_its_numbers_do() {
     let (text, table, _) = read("since=2026-12&kinds=12345").await;
     assert!(
         text.contains(
-            "No events of kind 12345 seen None has a date from 1 December 2026 to 9 December 2026."
+            "No events of kind 12345 seenNone has a date from 1 December 2026 to 9 December 2026."
         ),
         "{text}"
     );
     assert!(text.contains("no event seen"), "{text}");
     assert_eq!(table.len(), 9);
 
-    let (text, _, _) = read("since=2027-01").await;
+    // a month that still runs, with none before it
+    let (text, _, _) = read("period=month&kinds=9999").await;
     assert!(
-        text.contains("No events seen The numbers end on 9 December 2026."),
+        text.contains("10 events of kind 9999 seen in December 2026 so far"),
+        "{text}"
+    );
+    // a request after the numbers has no period to draw
+    let late = asked(addr, "/stats/events?since=2027-01", OPS).await;
+    let text = words(within(&tags(late.text()), "main"));
+    assert!(
+        text.contains("No events seenThe numbers end on 9 December 2026."),
         "{text}"
     );
 
@@ -377,17 +385,17 @@ async fn a_question_with_absurd_dates_is_one_page() {
         (
             "since=1970-01&kinds=9999",
             500,
-            "its last 500 days. Those before them, from 1 January 1970 on",
+            "back 500 days at most. Earlier ones, from 1 January 1970 on",
         ),
         (
             "since=1970-01&until=2106-02-07&kinds=9999",
             500,
-            "its last 500 days. Those before them, from 1 January 1970 on",
+            "back 500 days at most. Earlier ones, from 1 January 1970 on",
         ),
         (
             "since=1970-01&period=month",
             120,
-            "its last 120 months. Those before them, from January 1970 on",
+            "back 120 months at most. Earlier ones, from January 1970 on",
         ),
         ("since=2025-12", 500, ""),
         ("since=2020-12", 500, ""),
@@ -400,7 +408,7 @@ async fn a_question_with_absurd_dates_is_one_page() {
         assert!(periods <= most, "{query}: {periods}");
         let text = words(within(&of, "over-time"));
         assert!(text.contains(early), "{query}: {text}");
-        assert_eq!(text.contains("Those before them"), !early.is_empty());
+        assert_eq!(text.contains("Earlier ones"), !early.is_empty());
         assert!(bytes < 125_000, "{query}: {bytes}");
     }
     // back to the first event, one page after the other
@@ -411,11 +419,9 @@ async fn a_question_with_absurd_dates_is_one_page() {
         assert_eq!(page.status, 200, "{at}");
         let of = tags(page.text());
         ends.push(rows(&of, "nums-over-time").pop().unwrap());
-        let links = within(&of, "over-time")
-            .iter()
-            .filter(|tag| tag.name == "a");
-        let earlier = links.filter(|tag| tag.text.contains("Those before them"));
-        match earlier.last().and_then(|link| link.get("href")) {
+        let mut links = within(&of, "over-time").iter();
+        let earlier = links.find(|tag| tag.name == "a" && tag.text.contains("Earlier ones"));
+        match earlier.and_then(|link| link.get("href")) {
             Some(href) => at = href.replace("&amp;", "&"),
             None => break,
         }

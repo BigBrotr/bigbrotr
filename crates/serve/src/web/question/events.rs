@@ -296,10 +296,11 @@ impl Asked {
         Some(named.map_or(closed.clone(), |named| named.min(closed)))
     }
 
-    /// `events of kinds 1, 7`.
-    fn what(&self) -> String {
+    /// `events of kinds 1, 7`, the words after the number `n`.
+    fn what(&self, n: u64) -> String {
+        let events = if n == 1 { "event" } else { "events" };
         self.of_which()
-            .map_or("events".to_owned(), |which| format!("events of {which}"))
+            .map_or(events.to_owned(), |which| format!("{events} of {which}"))
     }
 
     fn of_which(&self) -> Option<String> {
@@ -473,10 +474,10 @@ impl Asked {
         }
     }
 
-    /// The events of the last closed month; while it has none, those of the last day.
+    /// The events of the last closed month; while it has none, those of the last period that has some.
     fn answer(&self, points: &[Point], month: Option<&OfMonth>) -> Option<Html> {
         let Some(of) = month else {
-            return self.last_day(points);
+            return self.last_period(points);
         };
         let total = match &of.total {
             Ok(total) => total,
@@ -487,7 +488,7 @@ impl Asked {
         };
         let coverage = &total.coverage;
         let Some(item) = total.items.as_ref()?.first() else {
-            return self.last_day(points);
+            return self.last_period(points);
         };
         let events = item.numbers.events;
         let has_low = is_low(coverage, &of.month);
@@ -517,7 +518,7 @@ impl Asked {
             value: fmt::rounded(events),
             words: fmt::said(&format!(
                 "{} seen in {}{}",
-                self.what(),
+                self.what(events),
                 month_said(&of.month),
                 low(has_low)
             )),
@@ -537,25 +538,28 @@ impl Asked {
             format!("None has a date from {from} to {to}.")
         };
         Notice {
-            lead: format!("No {} seen", self.what()),
+            lead: format!("No {} seen", self.what(0)),
             lines: vec![fmt::said(&why)],
             ..Notice::default()
         }
         .into()
     }
 
-    /// The events of the last day, while no month has a number.
-    fn last_day(&self, points: &[Point]) -> Option<Html> {
-        let last = points.last();
-        let last = last.filter(|last| last.is_closed && !self.is_by_month())?;
+    /// The events of the last day or month that has any, while the last closed month has none.
+    fn last_period(&self, points: &[Point]) -> Option<Html> {
+        let last = points.last()?;
+        let when = match (self.is_by_month(), last.is_closed) {
+            (false, _) => format!("on {}", fmt::day_said(last.start)),
+            (true, true) => format!("in {}", month_said(&month_of(last.start))),
+            (true, false) => format!("in {} so far", month_said(&month_of(last.start))),
+        };
         let before = points.iter().rev().nth(1);
-        let before = before.filter(|before| before.start + 1 == last.start);
+        let before = before.filter(|p| !self.is_by_month() && p.start + 1 == last.start);
         let answer = Answer {
             value: fmt::rounded(last.events),
             words: fmt::said(&format!(
-                "{} seen on {}{}",
-                self.what(),
-                fmt::day_said(last.start),
+                "{} seen {when}{}",
+                self.what(last.events),
                 low(last.is_low)
             )),
             change: before.map(|before| {
