@@ -32,7 +32,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::testkit::{self, Chains, TempDb};
-use bigbrotr_store::writer::{Ack, ColdBytes, Hot, Lanes, SessionMethod, SessionRow};
+use bigbrotr_store::writer::{Ack, ColdBytes, Epoch, Hot, Lanes, SessionMethod, SessionRow};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::registry::Registry;
@@ -1708,13 +1708,21 @@ async fn sightings_by_writer_as(db: &TempDb, copies: &[(&Event, RelayId)], metho
 
 /// `sightings_by_writer_as` with the instant at which each relay gave its copy, in Unix ms.
 async fn sightings_given(db: &TempDb, copies: &[(&Event, RelayId, i64)], method: Method) {
+    in_next_epoch(db, |epoch| {
+        for (e, relay, recv_ms) in copies {
+            epoch.push(admitted(e, *relay, method, *recv_ms).unwrap(), Seen::New);
+        }
+    })
+    .await;
+}
+
+/// Commits what `fill` puts in the epoch after the last one, through the writer.
+async fn in_next_epoch(db: &TempDb, fill: impl FnOnce(&mut Epoch)) {
     let mut writer = db.writer().await;
     let next = "SELECT coalesce(max(epoch), 0) + 1 FROM batch";
     let next: i64 = db.postgres().query_one(next, &[]).await.unwrap().get(0);
     let mut epoch = testkit::epoch(u64::try_from(next).unwrap());
-    for (e, relay, recv_ms) in copies {
-        epoch.push(admitted(e, *relay, method, *recv_ms).unwrap(), Seen::New);
-    }
+    fill(&mut epoch);
     let now = crate::date::now_ms();
     testkit::seal(&mut epoch, now, now);
     writer.commit(&epoch).await.unwrap();

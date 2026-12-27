@@ -4,8 +4,10 @@
 
 use std::sync::atomic::AtomicBool;
 
-use bigbrotr_core::Kind;
+use bigbrotr_core::doc::Provenance;
+use bigbrotr_core::{Access, Kind};
 use bigbrotr_replay::fixtures;
+use bigbrotr_store::dedupe::known::known_ids;
 
 use super::samples::fronted;
 use super::spot::{elsewhere, hidden_at, of_kinds, shown_at};
@@ -37,6 +39,18 @@ async fn given(db: &TempDb, copies: &[(&Event, RelayId)]) {
     let before = i64::try_from((START_S - HOUR_S) * 1_000).unwrap();
     let copies: Vec<_> = copies.iter().map(|&(e, r)| (e, r, before)).collect();
     sightings_given(db, &copies, Method::Neg).await;
+}
+
+/// `relay` announced the event `of`, whose body the record has, to an authenticated session before the first step.
+async fn announced_to_auth(db: &TempDb, relay: RelayId, of: &Event) {
+    let known = known_ids(db.store(), Provenance::All, &[of.id]).await;
+    let at = i64::try_from((START_S - HOUR_S) * 1_000).unwrap();
+    in_next_epoch(db, |epoch| {
+        for id in known.unwrap() {
+            epoch.push_announced(id, relay, Access::Auth, at);
+        }
+    })
+    .await;
 }
 
 /// The `transitions` rows of `relay` with `state`, as they are stored: the ids, and the sessions that wrote them.
@@ -599,17 +613,10 @@ async fn what_auth_alone_gave_is_not_gone() {
     .await;
     let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
     let r = relays[0].0;
-    let known: Vec<(&Event, RelayId)> = holds.iter().chain([&secret]).map(|e| (e, r)).collect();
+    let known: Vec<(&Event, RelayId)> = holds.iter().map(|e| (e, r)).collect();
     given(&db, &known).await;
-    let id = hex::encode(secret.id.0);
-    for sql in [
-        format!(
-            "INSERT INTO sightings SELECT created_at, id, relay, 'live_auth', src, first_seen, ins, kind FROM sightings WHERE id = unhex('{id}')"
-        ),
-        format!("DELETE FROM sightings WHERE id = unhex('{id}') AND method = 'neg'"),
-    ] {
-        db.clickhouse().query(&sql).execute().await.unwrap();
-    }
+    given(&db, &[(&secret, elsewhere(&db).await)]).await;
+    announced_to_auth(&db, r, &secret).await;
     let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
     covered(&mut role, &db, r, DEC_1).await;
     role.skip(DAY);
