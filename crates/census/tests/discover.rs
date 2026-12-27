@@ -656,7 +656,7 @@ async fn a_body_of_an_older_day_is_read() {
 
 // Property: the read of every insert day comes only when an event that arrived is missing. A body whose level holds no URL
 // is there, so it asks for none; its richer copy beside it gives its URLs. Source of truth: the levels of
-// docs/spec/data.md#levels; the statements in `system.query_log`: a read and a count, and one read more for an older day.
+// docs/spec/data.md#levels; the statements in `system.query_log`: a count and a read, and one read more for an older day.
 #[tokio::test]
 async fn a_body_with_no_url_is_not_missing() {
     let db = TempDb::new().await;
@@ -675,13 +675,55 @@ async fn a_body_with_no_url_is_not_missing() {
             days: (day, day),
             epochs: Some((epoch - 1, epoch)),
         };
-        let found = store.mentions(Events::Contacts, arrived).await.unwrap();
+        let of = [Events::RelayLists, Events::Contacts, Events::Monitors];
+        let there = store.arrived_of(&of, arrived).await.unwrap();
+        assert_eq!(there, [(Events::Contacts, Some(1))], "{epoch}");
+        let found = store.mentions(Events::Contacts, arrived, there[0].1);
+        let found = found.await.unwrap();
         assert_eq!((found.events, found.urls), want, "{epoch}");
     }
     let statements: Vec<String> = db
         .query_log(
             "SELECT query_id FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
                AND startsWith(query_id, concat('bulk:', current_database, ':discover.'))",
+            7,
+        )
+        .await;
+    assert_eq!(statements.len(), 7, "{statements:?}");
+}
+
+// Property: a pass reads `by_arrival` once to count what arrived for the lists, the contacts and the monitors together,
+// and once more for each of them that got an event; with nothing new it does not read it. Source of truth: the events
+// written here, and the statements in `system.query_log`.
+#[tokio::test]
+async fn one_count_for_every_source() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    let list = |name: &str| format!("[['r', 'wss://{name}.example.com']]");
+    let monitor = |name: &str| format!("[['d', 'wss://{name}.example.com']]");
+    let of = |names: &str| urls(names.chars().map(|c| format!("wss://{c}.example.com")));
+    // With no position yet the first pass reads whole days.
+    event(&db, 1, 10_002, TODAY, &list("a"), "").await;
+    let mut passes = vec![(written(&store, T0).await, [1, 0, 0])];
+    event(&db, 2, 10_002, TODAY, &list("b"), "").await;
+    event(&db, 3, 3, TODAY, "[]", r#"{"wss://c.example.com": {}}"#).await;
+    event(&db, 4, 30_166, TODAY, &monitor("d"), "").await;
+    passes.push((written(&store, T0 + 10 * MIN).await, [1, 1, 1]));
+    event(&db, 5, 30_166, TODAY, &monitor("e"), "").await;
+    passes.push((written(&store, T0 + 20 * MIN).await, [0, 0, 1]));
+    event(&db, 6, 1, TODAY, "[]", "a note").await;
+    passes.push((written(&store, T0 + 30 * MIN).await, [0; 3]));
+    passes.push((written(&store, T0 + 40 * MIN).await, [0; 3]));
+    for (report, want) in passes {
+        assert_eq!(read(&report), want);
+    }
+    assert_eq!(candidates(&db, "%").await, of("abcde"));
+    // The three kinds: a count and three reads; one kind: a count and a read; a note alone: a count; nothing: none.
+    let statements: Vec<String> = db
+        .query_log(
+            "SELECT query_id FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+               AND startsWith(query_id, concat('bulk:', current_database, ':discover.')) \
+               AND position(query, 'by_arrival') > 0",
             7,
         )
         .await;

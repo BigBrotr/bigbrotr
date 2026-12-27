@@ -2,7 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::doc::{IndexStep, RoleState, StopReason, VerdictState};
+use bigbrotr_core::RelayId;
+use bigbrotr_core::doc::{IndexStep, RelayState, RoleState, StopReason, VerdictState};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state;
@@ -774,6 +775,71 @@ async fn relay(db: &TempDb, url: &str, share: Option<f32>) -> i32 {
         .await
         .unwrap();
     id
+}
+
+// Property: a tick reads the rows that a rule needs and gets the inputs of all rows: it leaves out the row of a relay
+// that nobody asks and that counted nothing today, and takes that of a relay that is not `active` and was refused today.
+// The ids are those of the `active` relays, with a list only of these. Source of truth: the inputs from every row
+// (`relay_statuses`) and the registry as the census reads it.
+#[tokio::test]
+async fn rows_of_the_rules_are_enough() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    row::upsert(pg, &governor(NOW - 1_000, Some(part(NOW - 2_000))))
+        .await
+        .unwrap();
+    let mut of = Vec::new();
+    for (name, state, day, refused) in [
+        ("asked", "active", NOW - 3 * DAY_MS, 9_i64),
+        ("busy", "active", NOW, 2),
+        ("recheck", "dormant", NOW, 3),
+        ("old", "dormant", NOW - DAY_MS, 9),
+        ("shut", "blocked", NOW - 9 * DAY_MS, 9),
+    ] {
+        let url = format!("wss://{name}.example.org");
+        let id = relay(&db, &url, Some(0.3)).await;
+        pg.execute(
+            "UPDATE relay_status SET day = ($2::timestamptz AT TIME ZONE 'UTC')::date, \
+               refusals_day = jsonb_build_object('429', $3::bigint) WHERE relay = $1",
+            &[&id, &at(day), &refused],
+        )
+        .await
+        .unwrap();
+        pg.execute("UPDATE relay SET state = $2 WHERE id = $1", &[&id, &state])
+            .await
+            .unwrap();
+        of.push((url, id));
+    }
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let rows = read(&mut c, at(NOW)).await.unwrap();
+    let every = c.relay_statuses().await.unwrap();
+    let needed = c.relay_statuses_of_rules(at(NOW)).await.unwrap();
+    let ids = |l: &[Listed]| -> Vec<i32> { l.iter().map(|l| l.row.tick.relay).collect() };
+    assert_eq!(
+        (every.len(), ids(&needed)),
+        (5, vec![of[0].1, of[1].1, of[2].1])
+    );
+
+    let census = db.store().census_relays().await.unwrap().relays;
+    let active = census.iter().filter(|r| r.state == RelayState::Active);
+    let active: Vec<RelayId> = active.map(|r| r.id).collect();
+    assert_eq!(c.active_relays(None).await.unwrap(), active);
+    let list = ["busy", "old", "unknown"].map(|name| format!("wss://{name}.example.org"));
+    let list = list.each_ref().map(String::as_str);
+    let listed = c.active_relays(Some(&list)).await.unwrap();
+    assert_eq!(listed, [active[1]]);
+    assert!(c.active_relays(Some(&[])).await.unwrap().is_empty());
+
+    let collected = active.iter().map(|r| i32::try_from(r.0).unwrap());
+    let beside = Beside {
+        collected: collected.collect(),
+        ..Beside::default()
+    };
+    let of_every = inputs(&rows, &every, &derived(), &beside, NOW).unwrap();
+    assert_eq!(of_every.refused_hosts, (2, 2));
+    assert_eq!(of_every.shares.len(), 2);
+    let of_needed = inputs(&rows, &needed, &derived(), &beside, NOW).unwrap();
+    assert_eq!(of_needed, of_every);
 }
 
 // Property: from the status rows in PostgreSQL, read by a login that may only read, a `governor` row with credit 0, an

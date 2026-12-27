@@ -283,6 +283,10 @@ pub enum RankSurface {
     /// The graph needs more than `memory` / 16, so the job does not run.
     #[serde(rename = "over_memory_bound")]
     OverTheMemoryBound,
+    /// The keys of the last run are gone, after a restore or a broken part: a new run follows when the statistics are
+    /// complete.
+    #[serde(rename = "computed_anew")]
+    ComputedAnew,
     #[serde(rename = "ready")]
     Ready,
 }

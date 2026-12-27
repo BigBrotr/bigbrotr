@@ -77,6 +77,14 @@ impl Events {
         format!("epoch > {after} AND epoch <= {to} AND {}", self.kinds())
     }
 
+    /// The word of `discovered_source` for a URL of the source.
+    pub fn word(self) -> &'static str {
+        match self {
+            Events::RelayLists | Events::Contacts | Events::Links => "event",
+            Events::Monitors => "nip66",
+        }
+    }
+
     /// The URL texts of one row, in their order in the event.
     fn urls(self) -> &'static str {
         match self {
@@ -144,10 +152,8 @@ impl Mentions {
 }
 
 const MENTIONS: &str = "read the URLs of the stored events";
-const ARRIVALS: &str = "count the events that arrived";
 
-/// The position of a source in `job`: `discover:event`, `discover:nip66`, `discover:links`,
-/// `discover:directory:<name>`.
+/// The position of a source in `job`: `discover:event`, `discover:links`, `discover:directory:<name>`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Position {
     #[serde(flatten)]
@@ -333,29 +339,54 @@ impl Store {
         Ok(look.proves_miss(&later).is_ok())
     }
 
+    /// The sources of `sources` that got an event in `arrived`, each with their number, from one read of `by_arrival` for
+    /// all of them. Whole days are not counted: they give every source, with `None`.
+    pub async fn arrived_of(
+        &self,
+        sources: &[Events],
+        arrived: Arrived,
+    ) -> Result<Vec<(Events, Option<u64>)>, Error> {
+        let Some((after, to)) = arrived.epochs else {
+            return Ok(sources.iter().map(|&source| (source, None)).collect());
+        };
+        let each = |form: fn(Events) -> String, by: &str| -> String {
+            let of: Vec<String> = sources.iter().map(|&source| form(source)).collect();
+            of.join(by)
+        };
+        let counts: Vec<u64> = self
+            .pass_query(&format!(
+                "SELECT [{}] FROM by_arrival WHERE epoch > {after} AND epoch <= {to} AND ({})",
+                each(
+                    |s| format!("uniqExactIf(created_at, id8, {})", s.kinds()),
+                    ", "
+                ),
+                each(|s| s.kinds().to_owned(), " OR ")
+            ))
+            .await?
+            .fetch_one()
+            .await
+            .map_err(ch_error("count the events that arrived"))?;
+        let of = sources.iter().copied().zip(counts.into_iter().map(Some));
+        Ok(of.filter(|(_, n)| *n != Some(0)).collect())
+    }
+
     /// The URLs that the events of `source` in `arrived` name, by arrival and never by `created_at`, so an old event that
     /// arrived today is read today. Each text comes once, the ones that the most events name first.
     ///
     /// The insert days of what arrived bound the read. They are those of the epochs, and some bodies have an older one: a
     /// richer body keeps the first insert day of its id (docs/spec/data.md#events), and a cut epoch that collect completes
-    /// later has no `batch` row. So a read that found fewer events than arrived runs again over every day.
-    pub async fn mentions(&self, source: Events, arrived: Arrived) -> Result<Mentions, Error> {
+    /// later has no `batch` row. So a read that found fewer events than `there`, the count of `arrived_of`, runs again over
+    /// every day.
+    pub async fn mentions(
+        &self,
+        source: Events,
+        arrived: Arrived,
+        there: Option<u64>,
+    ) -> Result<Mentions, Error> {
         let (mentions, found) = self
             .mentions_in(source, Some(arrived.days), arrived.epochs)
             .await?;
-        let Some((after, to)) = arrived.epochs else {
-            return Ok(mentions);
-        };
-        let there: u64 = self
-            .pass_query(&format!(
-                "SELECT uniqExact(created_at, id8) FROM by_arrival WHERE {}",
-                source.arrival_rows(after, to)
-            ))
-            .await?
-            .fetch_one()
-            .await
-            .map_err(ch_error(ARRIVALS))?;
-        if found >= there {
+        if there.is_none_or(|there| found >= there) {
             return Ok(mentions);
         }
         let (mentions, _) = self.mentions_in(source, None, arrived.epochs).await?;

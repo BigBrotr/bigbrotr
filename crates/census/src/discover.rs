@@ -159,33 +159,25 @@ impl Report {
     }
 }
 
-/// The sources that share a position: the job row, what it reads, the word of `discovered_source`, and whether a pass
-/// reads what arrived since the last one. Links are read by closed insert day: they are in every kind, so a read costs
-/// the tags of each event that arrived, and one read of a day costs less than one an hour.
+/// The sources that share a position: the job row, what it reads, and whether a pass reads what arrived since the last
+/// one. One position for the three kinds of the first, so that one read counts what arrived for all of them. Links are
+/// read by closed insert day: they are in every kind, so a read costs the tags of each event that arrived, and one read
+/// of a day costs less than one an hour.
 struct Stream {
     job: &'static str,
     events: &'static [Events],
-    source: &'static str,
     by_arrival: bool,
 }
 
-const STREAMS: [Stream; 3] = [
+const STREAMS: [Stream; 2] = [
     Stream {
         job: "discover:event",
-        events: &[Events::RelayLists, Events::Contacts],
-        source: "event",
-        by_arrival: true,
-    },
-    Stream {
-        job: "discover:nip66",
-        events: &[Events::Monitors],
-        source: "nip66",
+        events: &[Events::RelayLists, Events::Contacts, Events::Monitors],
         by_arrival: true,
     },
     Stream {
         job: "discover:links",
         events: &[Events::Links],
-        source: "event",
         by_arrival: false,
     },
 ];
@@ -343,10 +335,11 @@ impl<'a> Sorter<'a> {
 
     /// Reads the sources of `stream` in what `arrived`.
     async fn read(&mut self, stream: &Stream, arrived: Arrived) -> Result<(), Error> {
-        for source in stream.events {
-            let mut mentions = self
-                .store
-                .mentions(*source, arrived)
+        let store = self.store;
+        let there = store.arrived_of(stream.events, arrived).await;
+        for (source, there) in there.map_err(Error::Store)? {
+            let mut mentions = store
+                .mentions(source, arrived, there)
                 .await
                 .map_err(Error::Store)?;
             let mut distinct = 0;
@@ -356,9 +349,9 @@ impl<'a> Sorter<'a> {
                     break;
                 }
                 distinct += number(part.len());
-                self.take(stream.source, part).await?;
+                self.take(source.word(), part).await?;
             }
-            let row = self.report.row(*source);
+            let row = self.report.row(source);
             row.events += mentions.events;
             row.urls += mentions.urls;
             row.distinct += distinct;
