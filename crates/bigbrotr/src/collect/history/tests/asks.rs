@@ -866,6 +866,7 @@ pub(super) async fn runner_alone(
             seeds: Arc::default(),
             sockets: super::SOCKETS,
             since,
+            keep: Keep::default(),
             provenance: true,
             kinds: None,
             every: Duration::from_millis(200),

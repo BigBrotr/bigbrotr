@@ -76,6 +76,7 @@ use bigbrotr_core::permit::Credit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
 use bigbrotr_core::{Class, EventId, Kind, Method, RelayId, SessionId, Window, refusal};
+use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_net::actor::status::{Outcome, Socket};
 use bigbrotr_net::actor::{self, Ids, LocalSet, Report, SessionEnd, Stop, Stored};
 use bigbrotr_net::addr::{LIVE_SOCKETS, Reach, Table};
@@ -189,6 +190,8 @@ pub(super) struct Setup {
     pub(super) sockets: Sockets,
     /// `since` as a `created_at`; `None`: `"none"`, history asks nothing.
     pub(super) since: Option<u64>,
+    /// History asks nothing below the bottom that it sets (docs/spec/collect.md#history-asks).
+    pub(super) keep: Keep,
     pub(super) provenance: bool,
     /// The kinds of the history sessions when they are listed (`core::policy::Kinds::history`), `None` for every kind: a
     /// NIP-77 session asks only them (docs/spec/config.md#filters), so its local set holds only them, else each local
@@ -525,6 +528,8 @@ pub(super) struct Runner {
     /// The last revisit of each relay that had one in the last 48 h: of the record at the first step, then as each ends;
     /// `None` before that step.
     revisited: Option<BTreeMap<RelayId, Revisited>>,
+    /// Of each relay, the top of its last revisit of all of the recent window (`revisit::whole`).
+    wholes: HashMap<RelayId, u64>,
     walks: revisit::Walks,
     /// The relays of the last line about cut daily walks.
     cut_walks: usize,
@@ -535,6 +540,8 @@ pub(super) struct Runner {
     stated_at: Option<SystemTime>,
     /// The events of the last closed day by relay, and the time of their last read; `None` before the first.
     gave: (Option<SystemTime>, HashMap<RelayId, u64>),
+    /// When the bottom that `keep` sets was read, and the bottom (`keep_bottom`).
+    kept: (Option<SystemTime>, u64),
     /// The clock at the last step.
     now: SystemTime,
     spread: RandomState,
@@ -586,12 +593,14 @@ impl Runner {
             ready_tx,
             ready_rx,
             revisited: None,
+            wholes: HashMap::new(),
             walks: revisit::Walks::default(),
             cut_walks: 0,
             ready: Vec::new(),
             sweep: Sweep::default(),
             stated_at: None,
             gave: (None, HashMap::new()),
+            kept: (None, 0),
             now: UNIX_EPOCH,
             spread: RandomState::new(),
         }
@@ -689,6 +698,7 @@ impl Runner {
             self.pump();
         }
         if let Some(since) = self.setup.since {
+            let since = since.max(self.keep_bottom().await);
             if let Err(e) = self.plan(now, since, &probes).await {
                 tracing::warn!(error = %e, "the plan did not run in this step");
             }
@@ -1117,6 +1127,20 @@ impl Runner {
         }
     }
 
+    /// The bottom that `keep` sets, read again each `STATED_EVERY`: a round announces and removes months while collect
+    /// runs, and a duration moves with the calendar. While the record does not answer the last one stays.
+    async fn keep_bottom(&mut self) -> u64 {
+        if (self.kept.0).is_none_or(|at| self.now >= at + STATED_EVERY) {
+            match keep::bottom(&self.parts.store, &self.setup.keep, self.now).await {
+                Ok(bottom) => self.kept = (Some(self.now), bottom),
+                Err(e) => {
+                    tracing::warn!(error = %e, "the bottom that keep sets is not read; read again at the next step");
+                }
+            }
+        }
+        self.kept.1
+    }
+
     /// Tells every actor what its relay states now, each `STATED_EVERY`.
     async fn state_again(&mut self) {
         if self
@@ -1535,11 +1559,15 @@ impl Runner {
         let recent = clock.saturating_sub(revisit::RECENT_S);
         if self.revisited.is_none() {
             let since = UNIX_EPOCH + Duration::from_secs(recent);
-            self.revisited = Some(self.parts.store.revisits(since).await?);
+            let revisited = self.parts.store.revisits(since).await?;
+            let whole = |(relay, r): (&RelayId, &Revisited)| Some((*relay, revisit::whole(r)?));
+            self.wholes = revisited.iter().filter_map(whole).collect();
+            self.revisited = Some(revisited);
         }
         if let Some(revisited) = &mut self.revisited {
             revisited.retain(|_, r| r.started >= recent);
         }
+        self.wholes.retain(|_, top| *top >= recent);
         let actors: Vec<RelayId> = read_actors(&self.parts.actors).keys().copied().collect();
         let placed = |r: &RelayId| actors.contains(r) || self.ending.contains_key(r);
         self.cuts.retain(|r, _| placed(r));
@@ -1933,7 +1961,10 @@ impl Runner {
             })
             .filter_map(|r| {
                 let revisited = self.revisited.as_ref().and_then(|all| all.get(&r.id));
-                let last = revisit::Last::of(r, revisited, left.contains_key(&r.id));
+                let last = revisit::Last {
+                    whole: self.wholes.get(&r.id).copied(),
+                    ..revisit::Last::of(r, revisited, left.contains_key(&r.id))
+                };
                 let window = revisit::due(r.class, self.live_brings(r.id, r.class), last, clock)?;
                 Some((r, window))
             })
@@ -2133,6 +2164,9 @@ impl Runner {
             started: revisit.at,
             ended: unix_s(self.now),
         };
+        if let Some(top) = revisit::whole(&last) {
+            self.wholes.insert(relay, top);
+        }
         self.revisited.get_or_insert_default().insert(relay, last);
     }
 

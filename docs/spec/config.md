@@ -432,7 +432,7 @@ One grammar for durations in `since` and `keep`, the same on the command line ([
 | `since` further forward | history stops asking for the oldest months | no row is deleted |
 | `since` in the future | error | — |
 | event with `created_at` before 2020 or after 2040 | kept in one of the two overflow partitions ([data.md#partitions](data.md#partitions)) | it does not open new partitions |
-| `since` older than `keep` | warning: history would fetch months that maintain then removes | no error: an import or a republished event can still arrive |
+| `since` older than `keep` | history asks from the first month that `keep` keeps ([#keep](#keep)) | no older month is asked; an import or a republished event can still bring one |
 
 Release: v0.2 (`since`), v0.4 (`keep`)
 
@@ -1320,7 +1320,7 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 |---|---|
 | unknown or renamed key; wrong type; missing unit; unknown unit | `provenance = "off"` (refetch cost, reads that show "not recorded") |
 | `[search] kinds = []`; credentials in a relay URL; a URL that the URL rules refuse; the `[serve] url` in a list of relays | `skip` inside an open default for a kind that relays keep (audit refetch); proposes `meta` |
-| `since` in the future; `keep` below 3 months | `since` older than `keep`; a `keep` size below the 3 newest months; a `keep` size that the data stays above once every month that goes is gone; a `keep` size at which the free space falls below the history guard |
+| `since` in the future; `keep` below 3 months | a `keep` size below the 3 newest months; a `keep` size that the data stays above once every month that goes is gone; a `keep` size at which the free space falls below the history guard |
 | unknown level; `lean` or a class rule for ephemeral kinds; kind out of 0 to 65535; partly overlapping ranges | a file that stores an event with kind 5 or 62 below `full` |
 | a relay in a list of the file whose network `networks` does not hold; a secret key (`nsec1…`) in a value: the message never shows it | `memory` above the RAM of the machine; `memory` below the computed need (names the relays out of live, or the sockets that history lacks) |
 | `memory` below what the services need together (rule `smallest-memory`), or below parts that the file sets (rule `memory-parts`, which names the keys); a part of `[resources.memory_parts]` below the least of its service; a `connections` number that the collect share cannot hold beside the message pool, working memory and the pool floor | expected live traffic above `transfer_per_month` |

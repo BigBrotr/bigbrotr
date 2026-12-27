@@ -647,6 +647,7 @@ async fn not_applied_in_this_build() {
         }
         for key in [
             "collect.since",
+            "collect.keep",
             "resources.bandwidth",
             "resources.connections",
             "resources.new_connections_per_second",

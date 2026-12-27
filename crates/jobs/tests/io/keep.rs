@@ -742,6 +742,41 @@ async fn an_announced_month_is_exported() {
     rig.removes(&four, JULY + 2 * DAY, "2026-02").await;
 }
 
+// Property: the bottom of history (docs/spec/collect.md#history-asks) is the start of the first month that a duration
+// keeps, or of the month after the newest one that a round announced or removed. It rises with the announcement, stays
+// after the removal, when the data is below the size again, and with `off`; an announcement that no round takes back
+// counts until 7 days past its time. With no round and no duration it is 0. Source of truth: the months planted here and
+// the rounds of this test; docs/spec/config.md#keep.
+#[tokio::test]
+async fn bottom_of_history() {
+    let rig = Rig::new().await;
+    rig.fill_others().await;
+    let bottom = async |keep: &Keep, now: u64| {
+        let read = keep::bottom(rig.db.store(), keep, at(now)).await;
+        read.unwrap()
+    };
+    let start = |name: &str| month(name).start_s();
+    assert_eq!(bottom(&off(), JULY).await, 0);
+    assert_eq!(bottom(&months(4), JULY - 1).await, start("2026-02"));
+    assert_eq!(bottom(&months(4), JULY).await, start("2026-03"));
+    assert_eq!(bottom(&months(1_200), JULY).await, 0);
+
+    let keep = size(rig.bytes().await - rig.bytes_of(&["202601"]).await / 2);
+    assert_eq!(bottom(&keep, JULY).await, 0);
+    rig.quiet(&keep, JULY).await;
+    assert_eq!(bottom(&keep, JULY).await, start("2026-02"));
+    assert_eq!(bottom(&keep, JULY + 8 * DAY).await, start("2026-02"));
+    assert_eq!(bottom(&keep, JULY + 8 * DAY + 1).await, 0);
+    assert_eq!(bottom(&off(), JULY).await, 0);
+
+    rig.removes(&keep, JULY + DAY, "2026-01").await;
+    assert_eq!(rig.announced().await, None);
+    for keep in [&keep, &size(u64::MAX), &off()] {
+        assert_eq!(bottom(keep, JULY + DAY).await, start("2026-02"), "{keep:?}");
+    }
+    assert_eq!(bottom(&months(4), JULY + DAY).await, start("2026-03"));
+}
+
 // Property: `plan` and a round refuse a duration below 3 months with exit 2, and the round removes nothing; at 3 months
 // the plan stands. A size that the 3 newest months alone exceed asks for no month, though older ones are there, and the
 // plan gives the bytes of those three; at exactly their bytes it asks for every older month and for none of the three.

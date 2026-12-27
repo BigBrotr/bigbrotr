@@ -595,6 +595,45 @@ async fn nip77_relay_asked_each_hour() {
     }
 }
 
+// Property: a NIP-77 relay with a live place is asked its last 48 h by its first revisit and then, each hour, only the
+// time from 1 h below its last top. Source of truth: `sessions FINAL`, read with SQL of these tests;
+// docs/spec/collect.md#scheduler ("Revisits and audit"), the windows by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nip77_live_relay_asked_from_its_top() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(20, START_S - 60),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let wiring = Wiring {
+        plan_net: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring).await;
+    each_has(&mut role, &db, &relays, 5).await;
+    role.stop().await;
+    let rows = ended(&db, relay).await;
+    let revisits: Vec<&Ended> = (rows.iter())
+        .filter(|r| r.revisit && r.status == "ok")
+        .collect();
+    assert!(revisits.len() >= 3, "{rows:?}");
+    let (from, top) = revisits[0].asked;
+    assert_eq!(from, top - 48 * HOUR_S, "{rows:?}");
+    for pair in revisits.windows(2) {
+        assert_eq!(pair[1].asked.0, pair[0].asked.1 - HOUR_S, "{rows:?}");
+        assert!(pair[1].asked.1 >= pair[0].asked.1 + HOUR_S, "{rows:?}");
+    }
+}
+
 // Property: the local set of a NIP-77 revisit is the newest part of its window that fits the ids it may hold, with
 // exactly the ids that the record has of the relay there: of 300 ids, one each 576 s of 48 h but for the last 5, which
 // share the last second, from the whole window at 300 down to that second, which stays whole when it holds more than it

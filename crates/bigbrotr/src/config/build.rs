@@ -8,9 +8,6 @@ pub(super) fn not_applied(key: &str) -> Option<&'static str> {
     match key {
         "collect.networks" => Some("collect opens clearnet relays only (#756)"),
         "collect.auth" => Some("collect answers no AUTH challenge (#756)"),
-        "collect.keep" => {
-            Some("history of this build still fetches the months that keep removes (#2140)")
-        }
         _ => None,
     }
 }

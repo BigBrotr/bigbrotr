@@ -18,6 +18,7 @@ use bigbrotr_store::ops::prune::{self, History, Kept, Month, statistics};
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::{Store, disk};
+use clickhouse::{RowOwned, RowRead};
 
 use crate::Error;
 use crate::stats::run::{self, FROM_EVENTS, Job, Session, pg_failed};
@@ -117,6 +118,30 @@ pub async fn plan(job: Job<'_>, keep: &Keep, now: SystemTime) -> Result<Plan, Er
     read(job, &Session::open(job).await?, keep, now).await
 }
 
+/// The first second that history asks with `keep` (docs/spec/collect.md#history-asks): the start of the latest of the
+/// first month that a duration keeps, the month after the newest one that a round removed, and the month after the
+/// announced one; 0 with none. From stored rows alone, so it stays up when a removal brought the data below a size. With
+/// `off` it is that of the removals: no removed month comes back.
+pub async fn bottom(store: &Store, keep: &Keep, now: SystemTime) -> Result<u64, Error> {
+    const SQL: &str = "SELECT max(arrayMax(JSONExtract(arg, 'Array(UInt32)'))) FROM prune_log WHERE what = 'keep'";
+    let kept = match keep.limit {
+        Limit::Months(n) => Record::read(store, now).await?.first_kept(n),
+        Limit::Off | Limit::Size(_) => 0,
+    };
+    let newest: Vec<u32> = select(store, SQL, &[]).await?;
+    let removed = newest.into_iter().filter(|&m| m > 0).map(|m| number(m) + 1);
+    let announced = if keep.limit == Limit::Off {
+        None
+    } else {
+        let args = job::stored_args(store, JOB).await.map_err(Error::Store)?;
+        near(announcement_of(args), now).map(|(m, _)| m + 1)
+    };
+    match removed.chain(announced).fold(kept, u32::max) {
+        0 => Ok(0),
+        first => Ok(month(first.max(EPOCH))?.start_s()),
+    }
+}
+
 /// The round of a day. `now` is the time at which it was due, so the round of the next day finds the 24 h of its
 /// announcement over. It finishes a prune that stopped in the middle, removes the announced month when its time has
 /// come and `keep` still asks for it, and announces the next one, or takes the announcement back. `None`: another
@@ -206,13 +231,13 @@ async fn read(
                 fix: format!("keep = \"{NEWEST} months\" or longer"),
             }));
         }
-        Limit::Months(n) => by_duration(job, &Record::read(job, now).await?, n, now).await?,
-        Limit::Size(size) => by_size(job, &Record::read(job, now).await?, size).await?,
+        Limit::Months(n) => by_duration(job, &Record::read(job.store, now).await?, n, now).await?,
+        Limit::Size(size) => by_size(job, &Record::read(job.store, now).await?, size).await?,
     };
     let Some(&first) = go.first() else {
         return Ok(plan);
     };
-    let announced = announced(session, now).await?;
+    let announced = near(announcement(session).await?, now);
     let next = match announced.filter(|(m, _)| go.contains(m)) {
         Some((m, at_ms)) => Removal {
             month: month(m)?,
@@ -245,8 +270,8 @@ struct Record {
 }
 
 impl Record {
-    async fn read(job: Job<'_>, now: SystemTime) -> Result<Record, Error> {
-        let partitions = disk::partitions(job.store).await?;
+    async fn read(store: &Store, now: SystemTime) -> Result<Record, Error> {
+        let partitions = disk::partitions(store).await?;
         let mut held: Vec<u32> = partitions
             .iter()
             .filter(|p| p.table == "events")
@@ -255,7 +280,7 @@ impl Record {
             .filter(|m| (FIRST..END).contains(m))
             .collect();
         held.sort_unstable();
-        let reached = reached(job, &held).await?;
+        let reached = reached(store, &held).await?;
         let running = running(now);
         let calendar = running.saturating_sub(NEWEST - 1);
         // With no month that the record reached, none goes.
@@ -270,6 +295,11 @@ impl Record {
             end,
             bytes: partitions.iter().map(|p| p.bytes).sum(),
         })
+    }
+
+    /// The first month that a duration of `n` months keeps.
+    fn first_kept(&self, n: u32) -> u32 {
+        self.end.saturating_sub(n).min(self.newest)
     }
 
     /// The bytes of the months that never go.
@@ -289,7 +319,7 @@ async fn by_duration(
     n: u32,
     now: SystemTime,
 ) -> Result<(Vec<u32>, Plan), Error> {
-    let first_kept = record.end.saturating_sub(n).min(record.newest);
+    let first_kept = record.first_kept(n);
     let (old, kept): (Vec<u32>, Vec<u32>) = record.held.iter().partition(|&&m| m < first_kept);
     let mut plan = Plan {
         first_kept: Some(month(first_kept.max(EPOCH))?),
@@ -432,7 +462,7 @@ async fn large(store: &Store, months: &[u32], newest: u64) -> Result<Vec<(u32, u
 
 /// The newest months of the record, newest first, at most 3, by what arrived: a month counts when an event of it came in
 /// that month or later. Anyone can write an event with a date in the future; alone in its month it moves nothing.
-async fn reached(job: Job<'_>, held: &[u32]) -> Result<Vec<u32>, Error> {
+async fn reached(store: &Store, held: &[u32]) -> Result<Vec<u32>, Error> {
     const SQL: &str = "SELECT ins FROM events \
                        WHERE created_at >= {from:UInt64} AND created_at < {to:UInt64} AND ins >= {day:UInt16} LIMIT 1";
     let mut reached = Vec::new();
@@ -443,7 +473,7 @@ async fn reached(job: Job<'_>, held: &[u32]) -> Result<Vec<u32>, Error> {
             ("to", to.into()),
             ("day", (from / 86_400).into()),
         ];
-        let arrived: Vec<u16> = run::read(job, SQL, &params, "keep").await?;
+        let arrived: Vec<u16> = select(store, SQL, &params).await?;
         if !arrived.is_empty() {
             reached.push(m);
         }
@@ -499,19 +529,31 @@ pub async fn announcement(session: &Session) -> Result<Option<KeepNext>, Error> 
     let args = job::queued_args(&session.pg, JOB)
         .await
         .map_err(Error::Store)?;
-    Ok(args.and_then(|args| serde_json::from_value(args).ok()))
+    Ok(announcement_of(args))
+}
+
+fn announcement_of(args: Option<serde_json::Value>) -> Option<KeepNext> {
+    args.and_then(|args| serde_json::from_value(args).ok())
 }
 
 /// The announced month and its time. `None` with no announcement, and with one whose time is not near `now`: more than
 /// 24 h ahead (the clock was set back) or long past (`LATE_MS`).
-async fn announced(session: &Session, now: SystemTime) -> Result<Option<(u32, i64)>, Error> {
-    let args = announcement(session).await?;
+fn near(announced: Option<KeepNext>, now: SystemTime) -> Option<(u32, i64)> {
     let now = unix_ms(now);
     let near = now.saturating_sub(LATE_MS)..=now.saturating_add(DAY_MS);
-    Ok(args.filter(|a| near.contains(&a.at_ms)).and_then(|a| {
-        let month = Month::parse(&a.month).ok()?;
-        Some((number(month.value()), a.at_ms))
-    }))
+    let next = announced.filter(|a| near.contains(&a.at_ms))?;
+    let month = Month::parse(&next.month).ok()?;
+    Some((number(month.value()), next.at_ms))
+}
+
+/// The rows of `sql`, which waits for no go-ahead.
+async fn select<T: RowOwned + RowRead>(
+    store: &Store,
+    sql: &str,
+    params: run::Params<'_>,
+) -> Result<Vec<T>, Error> {
+    let query = run::open(store, sql, params, "keep")?;
+    query.fetch_all().await.map_err(run::failed("keep"))
 }
 
 /// Writes the announcement that `plan` asks for in place of the one before, or takes that one back.
