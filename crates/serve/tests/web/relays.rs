@@ -50,7 +50,8 @@ async fn json(addr: SocketAddr, target: &str) -> Value {
 // refuses since 3 days waits with its last check, one that refuses since 10 says so in the place of its health, one with
 // no evidence that still holds is `unknown` with the time of its last check, one that nobody audited is "not audited", and
 // a relay behind a CDN has its health like any other. The number of the relays that covered the month stands once, in the
-// head of the column, and each count of relays has its addresses and its CDN addresses beside it. Source of truth:
+// head of the column, and each count of relays has its addresses and its CDN addresses beside it. The file of the page has
+// its relays, in its order. Source of truth:
 // `/v1/relays` over the same socket, and the words of docs/spec/census.md#refusals for the two refusals of `watched`.
 #[tokio::test]
 async fn relay_list_fields() {
@@ -72,6 +73,15 @@ async fn relay_list_fields() {
         "last check",
     ];
     assert_eq!(labels(&list), columns);
+    let links = hrefs(&page);
+    let csv = links.iter().find(|href| href.ends_with("&format=csv"));
+    let csv = csv.unwrap_or_else(|| panic!("no file: {links:?}"));
+    let file = asked(addr, csv, OPS).await;
+    assert_eq!(file.header("content-type"), Some("text/csv; charset=utf-8"));
+    let of_file = file.text().split_terminator("\r\n").skip(1);
+    let of_file: Vec<&str> = of_file.map(|row| row.split(',').next().unwrap()).collect();
+    let of_page: Vec<String> = list.iter().map(|(url, _)| format!("\"{url}\"")).collect();
+    assert_eq!(of_file, of_page);
     for (item, (url, row)) in items.iter().zip(&list) {
         assert_eq!(item["relay"], url.as_str());
         let since = item["live"]["refused_since_ms"].as_i64();

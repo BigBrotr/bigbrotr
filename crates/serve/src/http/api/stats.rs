@@ -82,6 +82,7 @@ async fn events(caller: Caller, mut p: Params) -> Listed<StatsEventsDoc> {
         period: p.one("period", params::word),
         compare: p.one("compare", params::word),
         as_of: p.one("as_of", insert_day),
+        without_disk: false,
     };
     let page = p.page_or_file();
     p.done()?;
@@ -381,7 +382,7 @@ async fn relay_reach(caller: Caller, mut p: Params) -> Listed<RelayReachDoc> {
     Ok(List::of(page, caller.query().source(), doc))
 }
 
-fn range(p: &mut Params) -> Range {
+pub(crate) fn range(p: &mut Params) -> Range {
     let (since, until) = p.range(|text, _| When::parse(text));
     Range { since, until }
 }
@@ -394,7 +395,7 @@ fn groups(p: &mut Params) -> GroupsAsk {
     }
 }
 
-fn paging(page: &Page) -> Paging<'_> {
+pub(crate) fn paging(page: &Page) -> Paging<'_> {
     Paging {
         limit: page.limit,
         after: page.after(),
