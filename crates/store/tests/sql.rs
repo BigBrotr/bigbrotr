@@ -664,23 +664,17 @@ async fn two_settings_and_the_error_first() {
     let secrets = reader_secrets(&db);
     let marker = fresh_name();
     items(&db, &secrets, &[&format!("SELECT 1 AS x /* {marker} */")]).await;
-    db.clickhouse()
-        .query("SYSTEM FLUSH LOGS")
-        .execute()
-        .await
-        .unwrap();
     let settings: Vec<(String, String)> = db
-        .clickhouse()
-        .query(
-            "SELECT name, value FROM (SELECT Settings FROM system.query_log WHERE type = 'QueryFinish' \
-             AND user = 'reader' AND position(query, ?) > 0) ARRAY JOIN mapKeys(Settings) AS name, \
-             mapValues(Settings) AS value WHERE name IN ('wait_end_of_query', \
-             'cancel_http_readonly_queries_on_client_close') OR name LIKE 'output_format%' ORDER BY name",
+        .query_log(
+            &format!(
+                "SELECT name, value FROM (SELECT Settings FROM system.query_log WHERE current_database = ? \
+                 AND type = 'QueryFinish' AND user = 'reader' AND position(query, '{marker}') > 0) \
+                 ARRAY JOIN mapKeys(Settings) AS name, mapValues(Settings) AS value WHERE name IN ('wait_end_of_query', \
+                 'cancel_http_readonly_queries_on_client_close') OR name LIKE 'output_format%' ORDER BY name"
+            ),
+            1,
         )
-        .bind(&marker)
-        .fetch_all()
-        .await
-        .unwrap();
+        .await;
     assert_eq!(
         settings,
         [(
@@ -729,21 +723,19 @@ async fn answer_file_is_not_bounded_by_result_bytes() {
     let strings = 20_000 * 1_008;
     assert!(rows.received_bytes() > strings, "{}", rows.received_bytes());
 
-    db.clickhouse()
-        .query("SYSTEM FLUSH LOGS")
-        .execute()
-        .await
-        .unwrap();
-    let (result_bytes, file_bytes): (u64, u64) = db
-        .clickhouse()
-        .query(
-            "SELECT result_bytes, ProfileEvents['ExternalProcessingCompressedBytesTotal'] FROM system.query_log \
-             WHERE type = 'QueryFinish' AND user = 'reader' AND query = ?",
+    let counted: Vec<(u64, u64)> = db
+        .query_log(
+            &format!(
+                "SELECT result_bytes, ProfileEvents['ExternalProcessingCompressedBytesTotal'] FROM system.query_log \
+                 WHERE current_database = ? AND type = 'QueryFinish' AND user = 'reader' \
+                 AND startsWith(query, 'WITH ') AND position(query, '{marker}') > 0"
+            ),
+            1,
         )
-        .bind(&statement)
-        .fetch_one()
-        .await
-        .unwrap();
+        .await;
+    let [(result_bytes, file_bytes)] = counted[..] else {
+        panic!("{counted:?}")
+    };
     assert!(
         result_bytes < 1_000_000 && file_bytes > 50 * result_bytes,
         "result {result_bytes}, file {file_bytes}"
@@ -1306,22 +1298,16 @@ async fn format_clause_is_refused() {
 
     // What ClickHouse ran of all these as reader, beside the checks: the allowed statements, each once, and no
     // refused one. The log cuts a long statement, so each is known by its first 50,000 bytes.
-    db.clickhouse()
-        .query("SYSTEM FLUSH LOGS")
-        .execute()
-        .await
-        .unwrap();
     let head = |statement: &str| statement[..statement.len().min(50_000)].to_owned();
     let ran: Vec<String> = db
-        .clickhouse()
-        .query(
-            "SELECT query FROM system.query_log WHERE user = 'reader' AND type = 'QueryFinish' \
-             AND startsWith(query, ?)",
+        .query_log(
+            &format!(
+                "SELECT query FROM system.query_log WHERE current_database = ? AND user = 'reader' \
+                 AND type = 'QueryFinish' AND startsWith(query, '{marker}')"
+            ),
+            allowed.len(),
         )
-        .bind(&marker)
-        .fetch_all()
-        .await
-        .unwrap();
+        .await;
     let mut ran: Vec<String> = ran.iter().map(|q| head(q)).collect();
     ran.sort();
     let mut want: Vec<String> = allowed
@@ -1600,21 +1586,15 @@ async fn form_setting_is_refused() {
 
     // What ClickHouse ran of all these as reader, beside the checks: the statements that gave their rows, each
     // once, and no refused one.
-    db.clickhouse()
-        .query("SYSTEM FLUSH LOGS")
-        .execute()
-        .await
-        .unwrap();
     let mut ran: Vec<String> = db
-        .clickhouse()
-        .query(
-            "SELECT query FROM system.query_log WHERE user = 'reader' AND type = 'QueryFinish' \
-             AND startsWith(query, ?)",
+        .query_log(
+            &format!(
+                "SELECT query FROM system.query_log WHERE current_database = ? AND user = 'reader' \
+                 AND type = 'QueryFinish' AND startsWith(query, '{marker}')"
+            ),
+            want.len(),
         )
-        .bind(&marker)
-        .fetch_all()
-        .await
-        .unwrap();
+        .await;
     ran.sort();
     want.sort();
     assert_eq!(ran, want);

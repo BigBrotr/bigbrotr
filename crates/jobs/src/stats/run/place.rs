@@ -181,11 +181,6 @@ pub(in crate::stats) async fn canon_was(store: &Store, version: i32) -> Result<(
     run(store, &create, CANON_WAS, "create").await
 }
 
-pub(in crate::stats) async fn drop_canon_was(store: &Store) -> Result<(), Error> {
-    let drop = format!("DROP DICTIONARY IF EXISTS {CANON_WAS}");
-    run(store, &drop, CANON_WAS, "drop").await
-}
-
 /// Sets `<table>_next` aside as `<table>_<name>`.
 pub(in crate::stats) async fn aside(store: &Store, next: Next, name: &str) -> Result<(), Error> {
     let table = next.table;
@@ -194,12 +189,18 @@ pub(in crate::stats) async fn aside(store: &Store, next: Next, name: &str) -> Re
     run(store, &rename, table, &format!("set_{name}")).await
 }
 
-/// Drops what `aside` left of `table`.
-pub(in crate::stats) async fn drop_asides(store: &Store, table: &str) -> Result<(), Error> {
-    for name in ["was", "now"] {
-        drop_aside(store, table, name).await?;
-    }
-    Ok(())
+/// Drops `name`, a table or the dictionary that a job made for itself.
+pub(in crate::stats) async fn drop_left(
+    store: &Store,
+    session: &Session,
+    name: &str,
+) -> Result<(), Error> {
+    let drop = match name.strip_suffix("_slice") {
+        Some(table) => return drop_slice(store, session, table).await,
+        None if name == CANON_WAS => format!("DROP DICTIONARY IF EXISTS {CANON_WAS}"),
+        None => format!("DROP TABLE IF EXISTS {name} {NO_DROP_LIMIT}"),
+    };
+    run(store, &drop, name, "drop_left").await
 }
 
 async fn drop_aside(store: &Store, table: &str, name: &str) -> Result<(), Error> {

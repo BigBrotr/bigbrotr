@@ -189,6 +189,7 @@ pub(super) struct State {
     canon: u32,
     canon_removed: Option<u32>,
     kept_months: Vec<u32>,
+    moved_months: Vec<u32>,
     is_rebuilding: bool,
     updated_ms: i64,
 }
@@ -203,6 +204,7 @@ impl State {
             canon: 0,
             canon_removed: None,
             kept_months: Vec::new(),
+            moved_months: Vec::new(),
             is_rebuilding: false,
             updated_ms: 0,
         }
@@ -331,12 +333,12 @@ impl<const N: usize> Frame<N> {
         let to = if tables.by_run.is_some() { newest } else { day };
         let range = range(to);
         let (days, months) = (range.days(to), range.months(to));
+        let of_answer = Months::of(months, filter.compare);
         if tables.by_run.is_none() {
-            let months = Months::of(months, filter.compare);
-            let first_off = first_off(r, &off, months.span(), day).await?;
-            not_recorded.extend(first_off.into_keys().filter(|month| months.has(*month)));
+            let first_off = first_off(r, &off, of_answer.span(), day).await?;
+            not_recorded.extend(first_off.into_keys().filter(|month| of_answer.has(*month)));
         }
-        let cut = cut(r, day, &states).await?;
+        let cut = cut(r, day, &states, |month| of_answer.has(month)).await?;
         let mut link = filter.link(question);
         if question.per_insert_day() {
             link = link.with("as_of", &date(day.into()));
@@ -559,7 +561,7 @@ pub(super) async fn states(
 ) -> Result<(BTreeMap<String, State>, bool), ReadError> {
     let names = names.concat();
     let sql = format!(
-        "SELECT toString(tbl) AS tbl, done_ins, canon, canon_removed, kept_months, \
+        "SELECT toString(tbl) AS tbl, done_ins, canon, canon_removed, kept_months, moved_months, \
          toBool(state = 'rebuilding') AS is_rebuilding, \
          toUnixTimestamp64Milli(updated) AS updated_ms FROM bigbrotr.derived_state FINAL WHERE derived_state.tbl IN ('{}')",
         names.join("', '")
@@ -679,11 +681,12 @@ async fn first_kept(r: Reads<'_>) -> Result<Option<u16>, ReadError> {
     Ok((first > 0).then_some(kept))
 }
 
-/// The cut at the end of the insert day `day`.
+/// The cut at the end of the insert day `day` of an answer with the months of which `has` is true.
 pub(super) async fn cut(
     r: Reads<'_>,
     day: u16,
     states: &BTreeMap<String, State>,
+    has: impl Fn(u32) -> bool,
 ) -> Result<Cut, ReadError> {
     let end = format!("toDateTime64({}, 3, 'UTC')", (u32::from(day) + 1) * 86_400);
     let found: Vec<Ground> = r.rows("cut of the answer", &Ground::sql(&end), &[]).await?;
@@ -699,11 +702,14 @@ pub(super) async fn cut(
         }
     };
     let canon = of_relays().map(version).min();
+    let old = of_relays().flat_map(|s| s.moved_months.iter().copied());
+    let old: BTreeSet<u32> = old.filter(|month| has(*month)).collect();
     let schema = migrations::list(Engine::ClickHouse).last();
     Ok(Cut {
         as_of: date(day.into()),
         source: r.q.source.clone(),
         canon: canon.or(done().map(|s| s.canon).min()).unwrap_or_default(),
+        canon_old_months: old.into_iter().map(month_name).collect(),
         canon_removed: of_relays().filter_map(|s| s.canon_removed).min(),
         imports: ground.imports,
         config_hash: ground.config_hash,

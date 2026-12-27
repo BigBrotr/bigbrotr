@@ -983,6 +983,7 @@ async fn derived_lag() {
             canon: 0,
             canon_removed: None,
             kept_months: Vec::new(),
+            moved_months: Vec::new(),
             rolled: 0,
             state,
             updated: at(ms),

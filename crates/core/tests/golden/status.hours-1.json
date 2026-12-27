@@ -7,6 +7,7 @@
   "items": [
     {
       "events": 412877,
+      "events_hours": 1,
       "delay_p95_ms": 1240,
       "disk_free_bytes": 903400000000,
       "tables_bytes": 312004118000,
@@ -14,6 +15,7 @@
     },
     {
       "events": null,
+      "events_hours": null,
       "delay_p95_ms": null,
       "disk_free_bytes": null,
       "tables_bytes": null,
@@ -21,6 +23,7 @@
     },
     {
       "events": null,
+      "events_hours": null,
       "delay_p95_ms": 980,
       "disk_free_bytes": 903100000000,
       "tables_bytes": 312311206000,

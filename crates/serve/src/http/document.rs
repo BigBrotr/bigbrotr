@@ -1,6 +1,7 @@
 //! A resource as an answer (docs/spec/api.md#documents, #conventions): its JSON, and the `etag` by which a reader
 //! asks again.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -96,8 +97,9 @@ fn facts(body: &[u8]) -> Result<Facts, serde_json::Error> {
     for (key, value) in &object {
         let key = key.as_str();
         if !(VOLATILE.contains(&key) || has_cut && VOLATILE_OF_A_CUT.contains(&key)) {
+            let value = without_instant(key, value)?;
             // A key is a Rust field name and a value is JSON, so `:` and `,` cannot move a byte between two pairs.
-            for part in [key, ":", value.get(), ","] {
+            for part in [key, ":", &value, ","] {
                 hash.update(part.as_bytes());
             }
         }
@@ -110,6 +112,18 @@ fn facts(body: &[u8]) -> Result<Facts, serde_json::Error> {
         as_of,
         of_a_cut,
     })
+}
+
+/// The text of a value for the `etag`. The coverage of a count has an `as_of_ms` of its own, which moves with each read
+/// of it (docs/spec/api.md#count-windows).
+fn without_instant<'a>(key: &str, value: &'a RawValue) -> Result<Cow<'a, str>, serde_json::Error> {
+    let value = value.get();
+    if key != "coverage" || !value.starts_with('{') {
+        return Ok(Cow::Borrowed(value));
+    }
+    let mut coverage: BTreeMap<String, &RawValue> = serde_json::from_str(value)?;
+    coverage.remove("as_of_ms");
+    serde_json::to_string(&coverage).map(Cow::Owned)
 }
 
 /// Whether `if-none-match` holds the tag of `response`, by the weak comparison of RFC 9110, 13.1.2.

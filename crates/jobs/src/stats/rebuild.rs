@@ -4,7 +4,7 @@
 //! monthly table and a whole table of the month end again. `trigger` finds the tables that need it; `asked` rebuilds the
 //! one that a person names (docs/spec/cli.md#rebuild), and `leaving` says what `--drop-removed` takes out of it.
 
-mod moved;
+pub(super) mod moved;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime};
@@ -234,7 +234,7 @@ impl Table {
     /// that it reads, now.
     fn keeps(self) -> bool {
         match self {
-            Table::Day(step) => step.by_month() && step.month.is_some(),
+            Table::Day(step) => step.month.is_some() && (step.by_month() || step.lists().is_some()),
             Table::Month(_) => true,
             Table::Whole(_) => false,
         }
@@ -639,10 +639,7 @@ async fn needed(
         let stands = row.as_ref().is_some_and(|row| {
             row.state != State::Rebuilding && !(table.is_sum() && row.state == State::Failed)
         });
-        let is_moved = match row.filter(|_| table.relays()) {
-            Some(row) => moved::counts_by(session, table, &row).await? != canon,
-            None => false,
-        };
+        let is_moved = table.relays() && row.is_some_and(|row| row.canon != canon);
         let marks = level_raise::due(session, name, now).await?;
         let lists = match table {
             Table::Day(step) => step.lists(),
@@ -682,19 +679,31 @@ fn tags_of(name: &str) -> Option<&'static [u16]> {
 }
 
 /// Whether a prune action took lists of `step` since its last rebuild: until the next one a day would count by them.
-pub(super) async fn is_pruned(job: Job<'_>, session: &Session, step: &Step) -> Result<bool, Error> {
-    let Some(kinds) = step.lists() else {
-        return Ok(false);
-    };
-    Ok(last_prune(job, kinds).await? > pruned(session, step.table).await?)
+pub(super) async fn is_pruned(
+    job: Job<'_>,
+    session: &Session,
+    step: &'static Step,
+) -> Result<bool, Error> {
+    Ok(match last_prune(job, step).await? {
+        Some(last) => last > pruned(session, step.table).await?,
+        None => false,
+    })
 }
 
-/// The last prune action that took events or sightings of `kinds`: a day writes only the authors with a new version, so the versions
-/// that a prune took stay in a table of lists until its rebuild (docs/spec/statistics.md#lists).
-async fn last_prune(job: Job<'_>, kinds: &[u16]) -> Result<u64, Error> {
+/// The last prune action that took events or sightings of the lists of `step`: a day writes only the authors with a new
+/// version, so the versions that a prune took stay in the table until its rebuild (docs/spec/statistics.md#lists). A
+/// table that keeps the lists of a removed month needs none after such a removal. `None`: it is no table of lists.
+async fn last_prune(job: Job<'_>, step: &'static Step) -> Result<Option<u64>, Error> {
     const FILE: &str = "last_prune";
-    let last: Vec<u64> = run::read(job, sql::load(FILE)?, &[("kinds", kinds.into())], FILE).await?;
-    Ok(last.first().copied().unwrap_or(0))
+    let Some(kinds) = step.lists() else {
+        return Ok(None);
+    };
+    let params = [
+        ("kinds", kinds.into()),
+        ("keeps", Table::Day(step).keeps().into()),
+    ];
+    let last: Vec<u64> = run::read(job, sql::load(FILE)?, &params, FILE).await?;
+    Ok(Some(last.first().copied().unwrap_or(0)))
 }
 
 /// The `last_prune` at the last rebuild of `table`; 0: before every one.
@@ -1200,10 +1209,7 @@ impl Rebuild<'_> {
         self.begins(old, read.done, None);
         let lost = uncounted(self.job, step.table).await?;
         let without = self.without().await?;
-        let last_prune = match step.lists() {
-            Some(kinds) => Some(last_prune(self.job, kinds).await?),
-            None => None,
-        };
+        let last_prune = last_prune(self.job, step).await?;
         let rows = Rows {
             days: (0, insert_day(read.done)?),
             seconds: (0, u64::MAX),
@@ -1213,9 +1219,29 @@ impl Rebuild<'_> {
             slices: &[],
             source: Source::RECORD,
         };
-        let next = place::next(self.job.store, step.table).await?;
-        step::fill(self.job, self.session, step, rows).await?;
+        let keeps = Table::Day(step).keeps();
+        let next = loop {
+            let next = place::next(self.job.store, step.table).await?;
+            if !keeps {
+                step::fill(self.job, self.session, step, rows).await?;
+                break next;
+            }
+            let gone = months_of(self.job, FROM_EVENTS).await?;
+            let kept = |month: &&u32| !self.removed.drops(**month);
+            let kept: Vec<u32> = gone.iter().filter(kept).copied().collect();
+            let into = format!("{}_next", step.table);
+            self.back(step.table, &into, &kept).await?;
+            step::fill(self.job, self.session, step, rows).await?;
+            // As in `by_month`.
+            if months_of(self.job, FROM_EVENTS).await? == gone {
+                break next;
+            }
+            (self.tell)(Said::Again);
+        };
         self.session.prove().await?;
+        if keeps {
+            statistics::forget(self.job.store, step.table, &without).await?;
+        }
         place::exchange(self.job.store, next).await?;
         (self.tell)(Said::InPlace);
         if let Some(prune) = last_prune {
@@ -1433,6 +1459,11 @@ impl Rebuild<'_> {
                 table: name.to_owned(),
             });
         }
+        if let Table::Day(step) = table
+            && step.rests_on_sources()
+        {
+            step::keep_sources(self.session, step).await?;
+        }
         // Before the table: a run that stops between the two leaves it `rebuilding`, so it is made again with no mark.
         if let Some((_, marks)) = self.raises.iter().find(|(raised, _)| *raised == name) {
             level_raise::end(self.session, name, marks, self.now).await?;
@@ -1445,6 +1476,7 @@ impl Rebuild<'_> {
                 row.done_ins = read.done;
                 row.canon = read.canon;
                 row.canon_removed = canon_removed;
+                row.moved_months.clear();
                 row.state = State::Ok;
                 epoch = row.epoch;
             })
