@@ -775,10 +775,6 @@ async fn refused_by_name() {
             json!(["target_type", "target", "kinds"]),
         ),
         (
-            format!("/v1/stats/zaps?target=nsec1{}", "marker".repeat(10)),
-            json!(["target"]),
-        ),
-        (
             "/v1/stats/events?as_of=2026-12".to_owned(),
             json!(["as_of"]),
         ),
@@ -807,6 +803,16 @@ async fn refused_by_name() {
             );
         }
     }
+    // a secret key in the place of a public one: the answer says what it is, and has no part of it
+    let target = format!("/v1/stats/zaps?target=nsec1{}", "marker".repeat(10));
+    let answer = asked(addr, &target, OPS).await;
+    assert_eq!(answer.status, 400, "{}", answer.text());
+    assert_eq!(answer.json()["errors"][0]["field"], "target");
+    let text = answer.text();
+    assert!(
+        text.contains("a secret key") && !text.contains("marker"),
+        "{text}"
+    );
 }
 
 // Property (`http::index_incomplete`): while an insert day of the id index waits for its rebuild, an event that the index
