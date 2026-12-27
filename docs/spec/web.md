@@ -234,11 +234,11 @@ Relays   List · By country and network · Compare
 Tor · NIP-77 tested · Search (NIP-50) · Paid · Largest
 view directory|collection · scope collected|known · network clearnet|tor|i2p|loki · health up|down|unknown
 requires auth|payment · NIP 77 tested|42 tested|50 declared|45 declared · [ a part of a host ]   411 match
-[ ] relay                      health  reachable, 30 d   open, median 24 h  access         writes          keeps                    declared by      software, NIPs
-[ ] wss://relay.damus.io       up      99.2 % of 696 h   88 ms              open           accepted, kept  90 d measured            41,200 authors   strfry 1.0.4 · 11 42 45 50 77
-[ ] wss://nostr.wine           up      98.8 % of 690 h   142 ms             auth, payment  not tested      not audited              9,120 authors    nostr-rs-relay 0.9.0 · 11 42
-[ ] ws://b4voatfe…ct52c63.onion up     97.1 % of 696 h   1.9 s              open           accepted, kept  365 d declared           212 authors      strfry 1.0.4 · 11 77
-[ ] wss://nostr.oxtr.dev       down    61.0 % of 696 h   —                  open           refused         not audited              1,004 authors    strfry 1.0.4 · 11
+[ ] relay                      health  reachable, 30 d   open, median 24 h  access         writes             keeps                    declared by      software, NIPs
+[ ] wss://relay.damus.io       up      99.2 % of 696 h   88 ms              open           stored, kept 24 h  90 d measured            41,200 authors   strfry 1.0.4 · 11 42 45 50 77
+[ ] wss://nostr.wine           up      98.8 % of 690 h   142 ms             auth, payment  not tested         not audited              9,120 authors    nostr-rs-relay 0.9.0 · 11 42
+[ ] ws://b4voatfe…ct52c63.onion up     97.1 % of 696 h   1.9 s              open           stored, kept 24 h  no limit seen            212 authors      strfry 1.0.4 · 11 77
+[ ] wss://nostr.oxtr.dev       down    61.0 % of 696 h   —                  open           refused            not audited              1,004 authors    strfry 1.0.4 · 11
 Compare the ticked relays                                    1–4 of 411 · sorted by reachable, 30 d, then URL · 50 · 100 · 500 rows · Next page →
 JSON: /v1/relays?scope=collected&network=clearnet,tor&sort=reachable_share
 
