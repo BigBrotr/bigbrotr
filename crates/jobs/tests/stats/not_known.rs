@@ -6,7 +6,7 @@ use bigbrotr_core::nip19::Input;
 use bigbrotr_core::policy::Selector;
 use bigbrotr_core::{EventId, Kind, KindPolicy, Level, PubKey};
 use bigbrotr_query::stats::{self, Paging};
-use bigbrotr_query::{Collect, Query, RankAsk, Relays};
+use bigbrotr_query::{Collect, Filter, Query, RankAsk, Relays};
 use bigbrotr_store::coordination::Coordination;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -186,6 +186,15 @@ async fn no_zero_with_kind_7_at_meta() {
             docs.extend(
                 doc.ok()
                     .map(|doc| ("author", serde_json::to_value(doc).unwrap())),
+            );
+        }
+        if !is_known {
+            let of_author = format!(r##"{{"kinds": [7], "#p": ["{author}"]}}"##);
+            let of_author = Filter::parse(of_author.as_bytes(), 0).unwrap();
+            let count = json_of(q.count(&of_author, None, ANSWER).await);
+            assert_eq!(
+                (&count["count"], &count["missing"]["count"]),
+                (&Value::Null, &json!("not_measured"))
             );
         }
         let reaction = Input::Event(EventId(bytes(&hex32(0x07, 1))));

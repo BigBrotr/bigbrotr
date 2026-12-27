@@ -424,7 +424,8 @@ mod tests {
     }
 
     // Property: `--count` prints the bare number in a pipe; with every kind of the filter at `skip`, or with none that keeps
-    // the tag of the filter, there is no number, and never 0. Source of truth: docs/spec/api.md#counts and docs/spec/cli.md#output ("Not measured").
+    // the tag of the filter, there is no number, and never 0. Source of truth: docs/spec/api.md#counts and
+    // docs/spec/cli.md#output ("Not measured").
     #[test]
     fn a_count_that_cannot_be_said() {
         let doc = |count: Option<u64>, skipped: &[u16]| -> CountDoc {
