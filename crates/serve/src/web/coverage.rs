@@ -7,8 +7,8 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use bigbrotr_core::doc::{
-    CollectionRole, CoverageDoc, CoverageItems, MethodCoverage, MonthRelays, RelayCoverage,
-    StatusDoc, Window,
+    CollectionRole, CoverageDoc, CoverageItems, HistoryReach, MethodCoverage, MonthRelays,
+    RelayCoverage, StatusDoc, Window,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::{self, Axis, End, Time, created_day};
@@ -408,7 +408,7 @@ pub(super) fn relays(
         band: Band<'a>,
         relay: &'a RelayCoverage,
         method: &'static str,
-        history: Option<String>,
+        history: Option<&'a HistoryReach>,
         windows: &'a [Window],
         covered: Option<f64>,
         refused: u64,
@@ -418,7 +418,7 @@ pub(super) fn relays(
             band: Band::of_relay(relay),
             relay,
             method: "",
-            history: Some(relay.history.to_string()),
+            history: Some(&relay.history),
             windows: &relay.windows,
             covered: relay.covered_of_asked,
             refused: relay.refused,
@@ -480,14 +480,9 @@ pub(super) fn relays(
         covered: match &row.history {
             None => row.covered.map(fmt::share),
             Some(history) => {
-                let missing = row.covered.filter(|share| *share < 1.0);
-                let missing =
-                    missing.map(|share| cells::with("{} of the asked time", fmt::share(share)));
-                let history = fmt::said(history);
-                Some(match missing {
-                    Some(missing) => cells::based(history, missing, None),
-                    None => history,
-                })
+                let part = row.covered.filter(|share| *share < 1.0);
+                let part = part.map(|share| cells::with("{} of the asked time", fmt::share(share)));
+                Some(cells::reach(history, part))
             }
         },
         stopped,

@@ -438,7 +438,7 @@ fn record(c: &mut Columns<'_>) {
                  All of it is all that the relay gave: a relay can drop old events and not say so.";
     c.push(
         "history",
-        ("history", one_line("History"), "num", about),
+        ("history", one_line("History"), "w", about),
         None,
         |item| {
             item.collected

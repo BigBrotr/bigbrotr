@@ -3,8 +3,8 @@
 
 use askama::Template;
 use bigbrotr_core::doc::{
-    CheckStatus, Health, History, KindRange, Network, OpenSuccess, Reach, RelayReach, Removals,
-    RetentionEntry, SeenOnNoOther, Vantage, WriteProbe, software_name,
+    CheckStatus, Health, History, HistoryReach, KindRange, Network, OpenSuccess, Reach, RelayReach,
+    Removals, RetentionEntry, SeenOnNoOther, Vantage, WriteProbe, software_name,
 };
 use bigbrotr_core::relay_lines::Form;
 use bigbrotr_core::relay_state::Failing;
@@ -183,13 +183,22 @@ pub(super) fn gone(removals: Option<&Removals>) -> Html {
 
 /// How far back history has read the relay, and whether it goes on.
 pub(super) fn history(history: Option<&History>) -> Html {
-    let reach = history.map(|h| h.reach).unwrap_or_default();
-    let (read, next) = reach.words();
-    if reach.t_from.is_none() && next.is_none() {
+    reach(&history.map(|h| h.reach).unwrap_or_default(), None)
+}
+
+/// The words of `of`: what is read, and under it what comes next, with `more`.
+pub(super) fn reach(of: &HistoryReach, more: Option<Html>) -> Html {
+    let (read, next) = of.words();
+    if of.t_from.is_none() && next.is_none() && more.is_none() {
         return state::unknown(&read);
     }
     let read = fmt::said(&read);
-    next.map_or(read.clone(), |next| based(read, fmt::said(&next), None))
+    let next = next.map(|next| fmt::said(&next));
+    let under: Vec<Html> = next.into_iter().chain(more).collect();
+    if under.is_empty() {
+        return read;
+    }
+    based(read, dotted(&under), None)
 }
 
 pub(super) fn not_audited() -> Html {
