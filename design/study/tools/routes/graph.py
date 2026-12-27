@@ -299,7 +299,7 @@ ZAPS_HOW = [
     f"Needs kind {d(9735)} at <code>lean</code> or <code>full</code>: the amount and the zap request are in its tags.",
     "Another installation collects from other relays and sees other receipts.",
 ]
-ZAPS_RELATED = [("The ranking", "/rank"), ("How many events were seen?", "/stats/events"), ("Which kinds are in use?", "/kinds")]
+ZAPS_RELATED = [("The ranking", "/rank"), ("How many events were published?", "/stats/events"), ("Which kinds are in use?", "/kinds")]
 ZAPS_FACTS = [f"kind {d(9735)}", d(S.MONTH), '<code>"verified": false</code>']
 ZAPS_CLAIM = ('<p class="say claim">A receipt is a claim of its publisher: BigBrotr does not ask the receiver\'s LNURL server '
               "and does not check the signature of the zap request inside it.</p>")

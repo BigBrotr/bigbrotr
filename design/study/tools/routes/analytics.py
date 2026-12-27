@@ -494,7 +494,7 @@ NHL_RELATED = [("Why did events go from relays?", "/stats/gone"), ("What do rela
 def nhl_answer():
     m11, m10 = NHL[S.MONTH], NHL[ST.PREV]
     return ST.answer([
-        dict(label=f"No audited holder still has it, {d(S.MONTH)}", num=n(m11[3]),
+        dict(label=f"Events that no audited holder still has, {d(S.MONTH)}", num=n(m11[3]),
              lines=[f"of {n(m11[0])} kind {d(1)} events with a holder", ST.before(n(m10[3]))]),
         dict(label="Not audited", num=n(m11[1]), lines=["a holder had no audit after its first sighting", "unknown, not held"]),
         dict(label="Gone for a stated cause", num=n(m11[2]), lines=["retention, superseded, deleted, expired", "out of the set"]),

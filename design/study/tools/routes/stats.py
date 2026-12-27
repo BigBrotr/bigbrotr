@@ -373,7 +373,7 @@ def events_kinds():
 def events_page():
     months = chart_block("per-month", "Events per month", "stats-events-month", denom=denom(S.MONTH),
                          aside=f"by <code>created_at</code> month{SEP}{d('2025-12')} to {d('2026-12')}")
-    return qpage("stats-events.html", "/stats/events", "How many events were seen?", "size",
+    return qpage("stats-events.html", "/stats/events", "How many events were published?", "size",
                  json=EVENTS_JSON, cli=f"bigbrotr stats {EVENTS_CLI}",
                  facts=["by <code>created_at</code>", f"{d('2025-12')} to {d('2026-12')}"],
                  answer_=events_answer(), meaning_=EVENTS_MEANING,
@@ -531,7 +531,7 @@ AUTHORS_HOW = [
     "These counts keep only their last state: a month read today holds the keys of the events that arrived since.",
     OTHER_HERE,
 ]
-AUTHORS_RELATED = [("How many events were seen?", "/stats/events"), ("How many keys use each kind?", "/stats/authors-per-kind"),
+AUTHORS_RELATED = [("How many events were published?", "/stats/events"), ("How many keys use each kind?", "/stats/authors-per-kind"),
                    ("Do keys come back?", "/stats/cohorts")]
 
 
@@ -604,7 +604,7 @@ DEL_HOW = [
     "<code>as_of</code> they are not shown.",
     OTHER_HERE,
 ]
-DEL_RELATED = [("Why did events go from relays?", "/stats/gone"), ("How many events were seen?", "/stats/events"),
+DEL_RELATED = [("Why did events go from relays?", "/stats/gone"), ("How many events were published?", "/stats/events"),
                ("Which kinds are in use?", "/kinds")]
 
 
@@ -1016,7 +1016,7 @@ DELAY_HOW = [
     "The times are measured at this host, on the relays it holds live sockets to: another host sees other delays.",
 ]
 DELAY_RELATED = [("Which relays deliver first?", "/stats/first-arrival"), ("On how many relays was each event seen?", "/stats/replication"),
-                 ("How many events were seen?", "/stats/events")]
+                 ("How many events were published?", "/stats/events")]
 
 
 def delay_answer(month=S.MONTH):
@@ -1100,7 +1100,7 @@ def catalogue():
     us, de = S.COUNTRIES[0], S.COUNTRIES[1]
     tor = dict((x[0], x[1]) for x in S.NETWORKS)["tor"]
     return [
-        ("size", "/stats/events", "How many events were seen?", f"{n(ev[S.MONTH])} in {m}; {n(LAST_DAY)} on {day}",
+        ("size", "/stats/events", "How many events were published?", f"{n(ev[S.MONTH])} in {m}; {n(LAST_DAY)} on {day}",
          "stats-spark-events", W.change(ev[S.MONTH] / ev[PREV] - 1), None),
         ("size", "/stats/summary", "The headline numbers over time", f"{n(6)} numbers, each month since {d('2026-01')}", None, "", "q-108"),
         ("size", "/stats/events?group=family", "Which kinds of event, by NIP and family?",
@@ -1229,7 +1229,7 @@ def behind_page():
                               f"{a('/coverage', 'covered')} {d(S.MONTH)} at this cut; {d(S.MONTH_OPEN)} so far: "
                               f"{n(BEHIND_COV[S.MONTH_OPEN][1])} of {n(BEHIND_COV[S.MONTH_OPEN][0])}"),
                        aside=f"by <code>created_at</code> day{SEP}complete to {d(BEHIND_TO)}{SEP}{lag} behind")
-    return qpage("stats-events-behind.html", "/stats/events", "How many events were seen?", "size", json=json,
+    return qpage("stats-events-behind.html", "/stats/events", "How many events were published?", "size", json=json,
                  cli=f"bigbrotr stats {cli}", facts=["by <code>created_at</code>", f"{lag} behind"], complete=BEHIND_TO,
                  note=note, answer_=tiles, meaning_=EVENTS_MEANING,
                  main=[days, change_block("/stats/events", events_form("day", "2026-11-09", "2026-12-08", complete=BEHIND_TO),
@@ -1376,7 +1376,7 @@ def as_of_page():
                                 f"{d(S.MONTH)} at that cut"),
                          aside=f"by <code>created_at</code> month{SEP}cut ins ≤ {d(AS_OF_DAY)}", when=f"insert day {W.day(AS_OF_DAY)}")
     cover = coverage_block(EVENTS_THEN, "Events", json, cov=COV_AT_CUT, when=f"insert day {W.day(AS_OF_DAY)}", span=12)
-    return qpage("stats-events-as-of.html", "/stats/events", "How many events were seen?", "size", json=json,
+    return qpage("stats-events-as-of.html", "/stats/events", "How many events were published?", "size", json=json,
                  cli=f"bigbrotr stats {cli} --as-of {AS_OF_DAY}",
                  facts=["by <code>created_at</code>", f"{d('2025-12')} to {d(S.MONTH)}"],
                  complete_words=f"as of insert day {W.day(AS_OF_DAY)}",
