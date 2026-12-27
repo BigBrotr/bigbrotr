@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
-use bigbrotr_store::discover::{Arrived, Events};
+use bigbrotr_store::discover::{Arrived, Cut, Events};
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, SAMPLE, Scope, Verify};
@@ -733,11 +733,15 @@ async fn discovery_limits_of_its_login() {
             days: (20_000, 20_001),
             epochs: Some((1, 2)),
         };
-        let there = store.arrived_of(&[Events::Links], arrived).await;
-        assert!(there.unwrap().is_empty());
-        let found = store.mentions(Events::Links, arrived, Some(0)).await;
-        let mut found = found.unwrap();
-        assert_eq!((found.events, found.next(1).await.unwrap().len()), (0, 0));
+        let cuts = store.arrived_of(&[Events::Links], arrived, 1).await;
+        assert!(cuts.unwrap().is_empty());
+        let cut = Cut {
+            source: Events::Links,
+            authors: (0, 255),
+            events: 0,
+        };
+        let found = store.mentions(arrived, &cut).await.unwrap();
+        assert_eq!((found.events, found.texts.len()), (0, 0));
         let memory: String = db
             .clickhouse()
             .query(

@@ -34,9 +34,9 @@ async fn no_chart_reads_raw_events() {
     let document = format!("/v1/authors/{AUTHOR}");
     let latest = format!("/v1/events?authors={AUTHOR}&limit=10");
     let doors = [
-        ("/", 18),
+        ("/", 17),
         ("/coverage", 13),
-        ("/map", 4),
+        ("/map", 2),
         ("/status", 1),
         ("/status?last=month", 1),
         ("/status?last=all", 1),

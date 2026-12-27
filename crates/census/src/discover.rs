@@ -30,7 +30,8 @@ use bigbrotr_net::msg::{ClientMsg, Filter, RelayMsg};
 use bigbrotr_net::refused::{self, Answer};
 use bigbrotr_store::census_reads::CensusRelay;
 use bigbrotr_store::discover::{
-    Arrived, EVENT_URLS, Events, Mention, Position, Queue, READ_URLS, UpTo, candidate,
+    Arrived, EVENT_URLS, Events, Mention, Position, Queue, READ_BYTES, READ_EVENTS, READ_URLS,
+    UpTo, candidate,
 };
 use bigbrotr_store::ops::doctor::{Day, last_closed};
 use bigbrotr_store::{Store, chain};
@@ -60,10 +61,6 @@ const DAY_MS: i64 = 86_400_000;
 /// The largest answer of a directory: about 100,000 URLs (start value).
 const DIRECTORY_MAX: usize = 4 << 20;
 const JSON: &str = "application/json";
-
-/// The bytes of the URL texts that the subscription keeps between two passes (start value,
-/// docs/spec/census.md#sources): `READ_URLS` texts of a usual length take 2 MB, of the longest one 400 MB.
-const HEARD_BYTES: usize = 16 << 20;
 
 /// The relays of the own subscription at most (docs/spec/census.md#sources).
 pub const SUBSCRIPTIONS: usize = 20;
@@ -336,26 +333,22 @@ impl<'a> Sorter<'a> {
     /// Reads the sources of `stream` in what `arrived`.
     async fn read(&mut self, stream: &Stream, arrived: Arrived) -> Result<(), Error> {
         let store = self.store;
-        let there = store.arrived_of(stream.events, arrived).await;
-        for (source, there) in there.map_err(Error::Store)? {
-            let mut mentions = store
-                .mentions(source, arrived, there)
-                .await
-                .map_err(Error::Store)?;
-            let mut distinct = 0;
+        let cuts = store.arrived_of(stream.events, arrived, READ_EVENTS).await;
+        for cut in cuts.map_err(Error::Store)? {
+            let mentions = store.mentions(arrived, &cut).await.map_err(Error::Store)?;
+            let row = self.report.row(cut.source);
+            row.events += mentions.events;
+            row.urls += mentions.urls;
+            row.distinct += number(mentions.texts.len());
+            self.report.capped.extend(mentions.capped);
+            let mut texts = mentions.texts.into_iter();
             loop {
-                let part = mentions.next(PART).await.map_err(Error::Store)?;
+                let part: Vec<Mention> = texts.by_ref().take(PART).collect();
                 if part.is_empty() {
                     break;
                 }
-                distinct += number(part.len());
-                self.take(source.word(), part).await?;
+                self.take(cut.source.word(), part).await?;
             }
-            let row = self.report.row(source);
-            row.events += mentions.events;
-            row.urls += mentions.urls;
-            row.distinct += distinct;
-            self.report.capped.append(&mut mentions.capped);
         }
         let (from, to) = arrived.days;
         self.report.days = Some(match self.report.days {
@@ -539,7 +532,7 @@ pub(crate) struct Discoverer<'a, R> {
 struct Heard {
     /// The URL texts, at most `READ_URLS`, each with its source and its first event.
     urls: HashMap<String, (&'static str, EventId)>,
-    /// The bytes of `urls`, at most `HEARD_BYTES`.
+    /// The bytes of `urls`, at most `READ_BYTES`.
     bytes: usize,
     capped: Vec<EventId>,
     left: LeftOut,
@@ -550,7 +543,7 @@ struct Heard {
 struct LeftOut {
     /// Longer than any URL of the rules.
     too_long: u64,
-    /// `READ_URLS` or `HEARD_BYTES` had no room for them: one can be a URL that no source names again.
+    /// `READ_URLS` or `READ_BYTES` had no room for them: one can be a URL that no source names again.
     no_room: u64,
 }
 
@@ -974,7 +967,7 @@ fn note(heard: &mut Heard, event: &Event) {
         if heard.urls.contains_key(text) {
             continue;
         }
-        if heard.urls.len() >= READ_URLS || heard.bytes + text.len() > HEARD_BYTES {
+        if heard.urls.len() >= READ_URLS || heard.bytes + text.len() > READ_BYTES {
             heard.left.no_room += 1;
             continue;
         }
