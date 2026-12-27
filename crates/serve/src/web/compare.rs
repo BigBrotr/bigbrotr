@@ -281,8 +281,9 @@ impl ComparePage {
             is_narrow: false,
         };
         let first = last + 1 - i64::try_from(DAYS).unwrap_or_default();
-        let health =
-            (!strips.is_empty()).then(|| chart::health_strip(&frame, first, DAYS, &strips));
+        // before the first closed day the strips would all be empty
+        let is_measured = strips.iter().any(|strip| !strip.days.is_empty());
+        let health = is_measured.then(|| chart::health_strip(&frame, first, DAYS, &strips));
         let context = &base.context;
         let as_of_ms = known().map(|known| known.doc.as_of_ms).max();
         let source = |format: &str, json: String| Source {

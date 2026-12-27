@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use serde_json::Value;
 
 use crate::common::{OPS, asked, get};
+use crate::first_day::first_hour;
 use crate::markup::{Tag, within};
 use crate::watched::{ALIAS, ONION, cell, hrefs, page, percent, rows, serve, watched, words};
 
@@ -77,11 +78,11 @@ async fn relay_list_fields() {
             "wss://r2.example" => {
                 let of = &item["failing"];
                 let (failed, checks) = (&of["failed"], &of["checks"]);
-                let says = format!("up{failed} of {checks} checks failed since ");
+                let says = format!("up {failed} of {checks} checks failed since ");
                 assert!(health.starts_with(&says), "{says}: {health}");
             }
             "wss://r6.example" => {
-                assert!(health.starts_with("unknownlast check at 20"), "{health}");
+                assert!(health.starts_with("unknown last check at 20"), "{health}");
                 assert_eq!(item["health"], "unknown");
             }
             _ => assert_eq!(item["health"], health, "{url}"),
@@ -93,7 +94,7 @@ async fn relay_list_fields() {
         let events = item["events_30d"].as_u64().unwrap().to_string();
         assert_eq!(cell(row, "events seen, 30 d"), events);
         let alone = item["seen_on_no_other"]["share"].as_f64().map(percent);
-        let shown = cell(row, "on no other relay").trim_end_matches("low coverage");
+        let shown = cell(row, "on no other relay").trim_end_matches(" low coverage");
         if let Some(alone) = alone {
             assert_eq!(shown, alone, "{url}");
         } else {
@@ -181,23 +182,23 @@ async fn directory_fields() {
             of => {
                 let hours = (of["measured_s"].as_f64().unwrap() / 3_600.0).round();
                 let share = percent(of["reachable_share"].as_f64().unwrap());
-                assert_eq!(reach, format!("{share}of {hours} h"));
+                assert_eq!(reach, format!("{share} of {hours} h"));
             }
         }
         let open = cell(row, "open, median 24 h");
         match item["open_p50_ms"].as_u64() {
             None => assert_eq!(open, "—", "{url}"),
             Some(ms) if ms < 1_000 => {
-                let edge = if item["cdn"].is_null() { "" } else { "edge" };
+                let edge = if item["cdn"].is_null() { "" } else { " edge" };
                 assert_eq!(open, format!("{ms} ms{edge}"));
             }
             // 1,940 ms of the relay 2, and 2,340 ms of the one on Tor
-            Some(_) if url == ONION => assert_eq!(open, "2.3 stor"),
+            Some(_) if url == ONION => assert_eq!(open, "2.3 s tor"),
             Some(_) => assert_eq!(open, "1.9 s"),
         }
     }
     let of_cdn = row(&list, "wss://r5.example");
-    assert_eq!(cell(of_cdn, "open, median 24 h"), "12 msedge");
+    assert_eq!(cell(of_cdn, "open, median 24 h"), "12 ms edge");
 
     // a time compares only inside one network: with two the list has no way to sort by it
     assert!(
@@ -371,7 +372,7 @@ async fn relay_list_pages() {
     assert_eq!(cell(row(&known, ALIAS), "state"), "alias");
     assert_eq!(
         cell(row(&known, "wss://r19.example"), "state"),
-        "dormantdown"
+        "dormant down"
     );
 
     let part = page(&asked(addr, "/relays?q=r1.example", OPS).await);
@@ -388,4 +389,31 @@ async fn relay_list_pages() {
     ] {
         assert_eq!(asked(addr, wrong, OPS).await.status, 400, "{wrong}");
     }
+}
+
+// Property: before the first closed day the collection says once that the daily counts are not here yet, and has no
+// column of them; every relay still has its row. Source of truth: docs/spec/web.md#relay-list, and the first hour of
+// `first_day`, by hand.
+#[tokio::test]
+async fn relay_list_before_the_first_closed_day() {
+    let db = first_hour().await;
+    let addr = serve(&db).await;
+    let doc = asked(addr, "/v1/relays?limit=50", OPS).await.ok();
+    let items = doc["items"].as_array().unwrap();
+    assert!(!items.is_empty());
+    assert!(items.iter().all(|item| item["events_30d"].is_null()));
+    let found = page(&asked(addr, "/relays?view=collection", OPS).await);
+    let rows = list(&found);
+    assert_eq!(rows.len(), items.len());
+    let labels = labels(&rows);
+    assert!(!labels.contains(&"events seen, 30 d"), "{labels:?}");
+    assert!(!labels.contains(&"on no other relay"), "{labels:?}");
+    let says = words(within(&found, "list"));
+    let once = "With no value here: events seen, 30 d; on no other relay. not yet: after the next closed day";
+    assert_eq!(
+        says.matches("not yet: after the next closed day").count(),
+        1,
+        "{says}"
+    );
+    assert!(says.contains(once), "{says}");
 }

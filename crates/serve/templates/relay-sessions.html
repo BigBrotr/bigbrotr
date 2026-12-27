@@ -13,9 +13,9 @@
   </tbody></table>
   {%- endif %}
 </section>
+{{ filters }}
 <section class="block" id="list" aria-labelledby="h-list">
   <div class="head"><h2 id="h-list">Sessions, newest first</h2></div>
-  {{ filters }}
   {%- if rows.is_empty() %}
   <p class="say">No session of this relay is in this filter.</p>
   {%- else %}

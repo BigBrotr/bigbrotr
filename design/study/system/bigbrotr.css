@@ -434,7 +434,7 @@ dl.facts > dd.w { font-family: var(--font-text); }
 .tbl td.wrap { white-space: normal; overflow-wrap: anywhere; min-width: calc(14ch + var(--s-4)); }   /* a long stored value (a tag value, a URL) breaks anywhere, in a column that holds 14 letters at least */
 .tbl th:last-child, .tbl td:last-child { padding-right: 0; }
 .tbl th.num, .tbl td.num { text-align: right; }
-.tbl > tbody:last-child > tr:last-child > td { border-bottom: 0; }
+.tbl > tbody:last-child > tr:last-child > :is(td, th) { border-bottom: 0; }
 /* The row that the URL names (#anchor, :target) is selected; .sel is the same row in a picture.
    The sign is the soft ground and a violet edge of 2 px. Its text stays in the columns of the other rows: the
    ground goes on 10 px past the first and the last cell, and the edge stands 12 px left of the text, in the air

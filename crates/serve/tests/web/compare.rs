@@ -86,7 +86,7 @@ async fn compare_cells_equal_documents() {
             Some(share) => {
                 let s = |field: &str| stats["reach"][field].as_f64().unwrap();
                 let hours = ((s("reachable_s") + s("unreachable_s")) / 3_600.0).round();
-                format!("{}of {hours} h", percent(share))
+                format!("{} of {hours} h", percent(share))
             }
         };
         assert_eq!(fact(&rows, "Reachable, 30 d")[i], reach, "{url}");

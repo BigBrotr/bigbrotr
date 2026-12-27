@@ -52,7 +52,7 @@ pub(super) fn with(words: &str, value: Html) -> Html {
 pub(super) fn based(value: Html, base: Html, title: Option<String>) -> Html {
     #[derive(Template)]
     #[template(
-        source = r#"{% if let Some(title) = title %}<span title="{{ title }}">{{ value }}</span>{% else %}{{ value }}{% endif %}<span class="under">{{ base }}</span>"#,
+        source = r#"{% if let Some(title) = title %}<span title="{{ title }}">{{ value }}</span>{% else %}{{ value }}{% endif %} <span class="under">{{ base }}</span>"#,
         ext = "html"
     )]
     struct Based {
@@ -164,7 +164,7 @@ pub(super) fn no_other_split(o: &SeenOnNoOther) -> String {
 
 fn low_coverage() -> Html {
     #[derive(Template)]
-    #[template(source = r#"<span class="under">low coverage</span>"#, ext = "html")]
+    #[template(source = r#" <span class="under">low coverage</span>"#, ext = "html")]
     struct Low;
     Html::of(&Low)
 }

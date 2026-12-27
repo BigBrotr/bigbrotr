@@ -263,7 +263,7 @@ The line of totals is `counts` of the document, each relay count with its distin
 - "declared by": the authors whose current kind 10002 lists the relay, seen there or not (I7 and q-116: `authors` of `relay_list_stats`, class `relay`; not built yet: #2670).
 - "software, NIPs": the NIP-11 software and the declared NIPs; a NIP that this installation saw work ([census.md#checks](census.md#checks)) is in the strong weight, and the title of the head says so. The NIP filter uses the tested value for 42 and 77 and the declared value for the others, and says which.
 - One line under the relay name, only when true: "serves direct-message kinds without AUTH" (q-144: a row of kind 4 or 1059 in `restricted_served`; the table also holds kinds 78 and 30078, which are application data and set no flag; not built yet: #2670).
-- A column is drawn when a relay of the page has a value in it, so a fact that this installation has of no relay takes no place. "health" always stands.
+- A column is drawn when a relay of the page has a value in it, so a fact that this installation has of no relay takes no place.
 
 **The columns of the collection.**
 
@@ -272,6 +272,7 @@ The line of totals is `counts` of the document, each relay count with its distin
 - "gone with no cause": the events of the last complete month that the relay did not return to an audit, with no removal cause in the record (`removals.unexplained`), as a share of the ids that the audit compared there, with that count. Removals for the causes that the NIPs allow are on the relay page, never in this column. A relay with no audit reads "not audited". The column sorts with `sort=unexplained_share`.
 - "history covered": a summary of the history sessions of the relay, not of the presence of events.
 - "last check": `last_check_ms` and its reason from `last_check_reason`. A relay in a refusal pause shows its last check that ran before the pause, with its age.
+- A column with no value in any relay of the page is not drawn; one line under the table names those columns with the word of the document ("not yet: after the next closed day"), once and not in each row.
 
 **Presets, filters, compare.**
 
@@ -299,41 +300,40 @@ One page for two readers. A person who chooses a relay asks: does it answer, how
 ```text
 http://localhost:7070/relays/wss/relay.damus.io
 Relay wss://relay.damus.io
-active · up · clearnet · collected: live and history · known since 2024-03-11 · aliases /nostr /inbox
-Reachable 99.2 % of 696 h in 30 days · open 88 ms (median, 24 h) · open to read and write · 31.4 M events seen in 30 days · declared by 41,200 authors
-Reachable, 30 d  99.2 % of 696 h measured   Open, median 24 h  88 ms · read 131 ms   Events seen, 30 d  31.4 M   Keeps  90 d measured · declared 90 d
+active · up · clearnet · collected · known since 2024-03-11 · aliases /nostr /inbox
+99.2 % reachable, of 696 h measured in 30 days
+88 ms to open, median of 24 h · 31.4 M events seen in 30 days
 Summary · Checks · Collection · Sessions · Documents
 ```
 
 | Part | Content | Reads | Data from |
 |---|---|---|---|
 | Title and facts | URL; one line: state with its reason, health, network, collected or not, known since, aliases, "same host also as <twin>"; the refusal words of [census.md#refusals](census.md#refusals) with the pause in force when they apply; the alert facts about the relay | `/v1/relays/{relay}`: `state`, `state_reason`, `health`, `collected`, `aliases`, `twin`, `discovered`, `refused`, `alerts` | v0.3 |
-| Answer line | one sentence: the reachable share with its hours, the open median, the access, the events seen in 30 days, the authors that declare it; a part whose field has no data is left out | the fields of the fact sheet | v0.3; reach v0.10 |
-| Figures | Reachable, 30 d · Open, median 24 h · Events seen, 30 d · Keeps; before reach has data the first figure is "Open success, 7 days" with its counts | `reach`, `open_success`, `latency`, `collection`; q-119 | v0.3; v0.4; reach v0.10 |
+| Answer | on the Summary: the reachable share with the hours that it rests on; under it the open median and the events seen in 30 days. A part whose field has no data is left out. Before reach has data the first part is the open success of 7 days with its counts, and before a round is judged the health word with the time of its check | `reach`, `open_success`, `health`, `latency`, `collection.events_30d` | v0.3; reach v0.10 |
 
 The tabs are `?view=`; the Summary is the page without the parameter.
 
 | Tab | Block | Content | Reads | Data from |
 |---|---|---|---|---|
-| Summary | Fact sheet | six groups. **Reach**: the reachable share with its hours, the open and read medians of 24 h, the place among the relays of its network (q-121), and once "measured from AS 24940, area u0, IPv4 and IPv6" (`latency.vantage`). **Access**: `open`, `auth` or `payment`; the write probe as three facts (retained, accepted, stored) or "not tested"; the NIP-11 limits. **Keeps**: the measured retention horizon (q-119) beside the declared `retention`; the share gone with no cause, of the ids audited. **Holds**: events seen in 30 days; the share on no other relay; the share of new events that it delivered first (q-117). **Who writes there**: the authors that declare it (I7); the share of its events from them (`declared_share`). **Software**: software and version, NIPs declared and tested, the country, or "behind CDN <provider>" | `/v1/relays/{relay}`, `/v1/stats/relays/{relay}` | v0.3 to v0.5 |
-| Summary | Health, 30 days | open and read, daily median; a strip of the rounds of each day by outcome: answered, `limited`, failed, refused and unknown; days with no round grey ("census stopped: unknown"); open success in 7 days as counts (attempted, ok; `limited`, refused and unknown left out) | `health_days` (`relay_health_day`), `open_success` | v0.5 |
+| Summary | Fact sheet | six groups, each fact as "name: value", with its base beside it. **Reach**: the reachable share with its hours, the open and read medians of 24 h, the place among the relays of its network (q-121), and once "measured from AS 24940, area u0, IPv4 and IPv6" (`latency.vantage`). **Access**: `open`, `auth` or `payment`; the write probe as three facts (retained, accepted, stored) or "not tested"; the NIP-11 limits. **Keeps**: the measured retention horizon (q-119) beside the declared `retention`; the share gone with no cause, of the ids audited. **Holds**: events seen in 30 days; the share on no other relay; the share of new events that it delivered first (q-117). **Who writes there**: the authors that declare it (I7); the share of its events from them (`declared_share`). **Software**: software and version, NIPs declared and tested, the country, or "behind CDN <provider>" | `/v1/relays/{relay}`, `/v1/stats/relays/{relay}` | v0.3 to v0.5 |
+| Summary | Health, 30 days | open and read, daily median; a strip of the rounds of each day by outcome: answered, `limited`, failed, refused and unknown; days with no round grey ("census stopped: unknown"); before the first closed day one sentence says so, and no empty strip is drawn | `health_days` (`relay_health_day`), `open_success` | v0.5 |
 | Summary | Events seen, 30 days | events seen on this relay per `created_at` day (`relay_day`) | `collection.days` | v0.4 |
 | Summary | On no other relay | the share of its events of the last complete month seen on no other collected relay, "among 1,294 relays that covered 2026-11", split by whether the author declares the relay; for a month older than 30 days, "other relays may have held these events before their retention" | `collection.seen_on_no_other` | v0.4 |
 | Summary | For the operator of this relay | what this installation is to the relay, below | `live`, `asked`, `received`, `latency.vantage`; `[identity]` of `/v1/meta` | v0.3 |
-| Checks | Latest checks | one row per check type with status, reason and detail; `open` with its phases (DNS apart, TCP, TLS, upgrade), the family and the TCP outcome of each family; host-level checks marked "shared by the host"; an address in the CDN ranges as "behind CDN <provider>", with no country and its ASN as "edge network"; the write probe as three facts or "write probe off"; then every check of 30 days | `…/-/checks` | v0.5 |
-| Collection | Removals | per month: events gone by cause (retention, superseded, deleted, expired, unexplained), events back, ids audited, the unexplained share or "not audited"; the NIP-11 `retention` that the relay declares beside the `retention` count; the view of the gone events (`bb.transition`) | `/v1/stats/relays/{relay}` | v0.5 |
-| Collection | Arrival delay on this relay | per month, the delay of the first live arrival on this relay behind the first live arrival anywhere, in milliseconds, for authors that declare the relay; the head says once "measured from this host" | `/v1/stats/relays/{relay}`: `arrival_delay` | v0.5 |
-| Collection | History coverage | one band per method (`req`, `neg`) on the `created_at` axis, coloured by session result; the gaps left empty with the legend "never asked = unknown, not empty"; the percentage next to the band | `…/-/sessions` (v0.3 data); `/v1/coverage?relay=` (v0.4 data) | v0.3; v0.4 |
+| Checks | Latest checks | one row per check type with status, reason and detail; `open` with its phases (DNS apart, TCP, TLS, upgrade), the family and the TCP outcome of each family; host-level checks marked "shared by the host"; an address in the CDN ranges as "behind CDN <provider>", with no country and its ASN as "edge network"; the write probe as three facts or "write probe off"; then every check of 30 days, one of collect (`round` 0) as "of collect" | `latest`; `…/-/checks` | v0.5 |
+| Collection | Removals | per month, the newest 12: events gone by cause (retention, superseded, deleted, expired, unexplained), events back, ids audited, the unexplained share or "not audited"; the NIP-11 `retention` that the relay declares, when a document of it was read; the view of the gone events (`bb.transition`) | `/v1/stats/relays/{relay}` | v0.5 |
+| Collection | Arrival delay on this relay | per month, the delay of the first live arrival on this relay behind the first live arrival anywhere, in milliseconds, for authors that declare the relay; the head says once "measured from this host"; with no month of it the block is not drawn | `/v1/stats/relays/{relay}`: `arrival_delay` | v0.5 |
+| Collection | History coverage | one band per method (`req`, `neg`) on the `created_at` axis, coloured by session result; the gaps left empty with the legend "never asked = unknown, not empty"; the percentage next to the band; before the first closed day `collection.history` in words, or "not asked" | `…/-/sessions` (v0.3 data); `/v1/coverage?relay=` (v0.4 data) | v0.3; v0.4 |
 | Collection | Spot checks | the two shares of the spot checks per month, each with its counts and `not_checkable` beside it; "fewer than 20 answers" in place of a share | `/v1/stats/spot-checks?relay=` | v0.8 |
 | Collection | Deletion compliance | per month: targets told, still served, still announced, removed, unknown | `/v1/stats/deletion-compliance?relay=` | v0.8 |
 | Collection | Selective absence | per kind: expected, missing as never or refused and as removed, with denominators; the author cells that pass the thresholds, each with the list of other explanations; the relay's stated limits | `/v1/stats/selective-absence?relay=` | v0.8 |
-| Sessions | Sessions by status, 7 days | a table method × status with the meaning of each status (`inconsistent` and `refused` included); then every session | `…/-/sessions` | v0.3 |
+| Sessions | Sessions by status, 7 days | a table method × status with the meaning of each status (`inconsistent` and `refused` included), counted from the newest 500 sessions of 7 days, and it says when there are more; then every session | `…/-/sessions` | v0.3 |
 | Documents | NIP-11 document | declared NIPs beside tested NIPs; `limitation` and `retention` as the relay states them; the current document as escaped text, the time fetched, a diff against the previous version | `latest.nip11`, `tested_nips`; `…/-/nip11` | v0.5 |
 
-Four rows of the fact sheet come from the statistics plan (#2285): the place among the relays of its network (q-121, a read of `relay_reach` of the window), the measured retention (q-119, `bb.retention_horizon`), the first-arrival share (q-117, `arrived_first` of `arrived_live` in `relay_first`) and the authors that declare the relay (I7, `authors` of `relay_list_stats`, class `relay`). Fields provisional: their names in the relay document. A row whose field does not exist is not drawn.
+Not built yet: #2670, which gives the relay document their fields: the place among the relays of its network (q-121, a read of `relay_reach` of the window), the measured retention (q-119, `bb.retention_horizon`), the first-arrival share (q-117, `arrived_first` of `arrived_live` in `relay_first`) and the authors that declare the relay (I7, `authors` of `relay_list_stats`, class `relay`). A row whose field has no value is not drawn.
 
-- **One number for "is it reachable".** The headline is the reachable share of `reach`, with the hours it rests on. The open success of 7 days and the rounds per day are its detail, in "Health, 30 days". Before reach has data the answer line starts with the health word, and the first figure is the open success of 7 days.
-- **Why tabs.** The Summary reads two documents, besides `/v1/meta`, which every page reads for its context line and `serve` keeps in memory, one copy for each class of caller. A page with every block reads six, and ten at v0.10, each against the anonymous quota ([api.md#access](api.md#access)), and it is twice as long on a phone.
+- **One number for "is it reachable".** The headline is the reachable share of `reach`, with the hours it rests on. The open success of 7 days is its detail in the fact sheet, and the rounds of each day in "Health, 30 days".
+- **Why tabs.** The Summary reads two documents (the statistics with `since=` 30 days ago, so that they do not count every month), besides `/v1/meta`, which every page reads for its context line and `serve` keeps in memory, one copy for each class of caller. A page with every block reads six, and ten at v0.10, each against the anonymous quota ([api.md#access](api.md#access)), and it is twice as long on a phone.
 - **For the operator of this relay.** The block speaks to the person who runs the relay:
 
 ```text
@@ -348,7 +348,7 @@ Contact of this installation: ops@example.org
   The second line is `live`, `latency.checks` (the census checks of 24 h) and `received.last_24h` (what the relay sent, repeats of known events included). The third line is `asked`, in the words of `relay show` ([cli.md#relay](cli.md#relay)); with `asked` null it is not printed. The contact is `[identity] contact`; with none set the line is not printed. With a refusal in force the block opens with the refusal line and "The pause is respected: no request until 11:12 UTC."
 - The place a network time was measured from stands once, in the Reach group. Health and the events seen say no more of whose view they are: the context line says it ([#context-rule](#context-rule)).
 
-The page of an alias shows "alias of <relay>" with the link and the date of the test, and nothing else.
+The page of an alias shows "alias of <relay>" with the link and the date of the test (`alias_at_ms`), and nothing else.
 
 A known relay that is not collected (`collected: false`: it is not `active`, `[collect] relays` is a list that does not name it, or collect is off) shows the census parts (title and facts, the Reach, Access and Software groups, health, the Checks and Documents tabs) and says "not collected" on every block of the record (the Holds and Keeps groups, events seen, the Collection and Sessions tabs). A relay that no census round checks (outside a `[collect] relays` list) says "not measured by this installation" on the census parts too.
 
@@ -360,10 +360,10 @@ Release: v0.6; the blocks of v0.8 with their data; reach v0.10.
 `/relays/compare?r=<url>&r=<url>` puts two to four relays side by side. It is the third tab of Relays, and the target of the compare form of the relay list.
 
 - One column per relay, one row per fact, in the six groups of the fact sheet of [#relay](#relay). Each number keeps its own base ("99.2 % of 696 h").
-- Under the table, per pair, the overlap in words: "70.8 % of the events of relay.damus.io are also on nos.lol; 79.3 % the other way", from the stored pair (`relay_a` and `relay_b` of `/v1/stats/overlap`). A pair outside the stored set says "not in the stored set" and names SQL recipe 13.
-- The health strips of 30 days, one under the other on one time axis.
+- Under the table, per pair, the overlap of the last complete month in words: "70.8 % of the events of relay.damus.io are also on nos.lol; 79.3 % the other way", from the stored pair (`relay_a` and `relay_b` of `/v1/stats/overlap`). A pair outside the stored set says "not in the stored set" and names SQL recipe 13.
+- The health strips of 30 days, one under the other on one time axis. In "The numbers" the address of a relay stands once, beside all its days.
 - A latency row is shown only when every relay is on one network; else the row says "not compared across networks".
-- A relay that is not in the registry has its column with "not known here" and the URL rules that applied. With one relay, or more than four, the page says how many it takes and shows the list link.
+- A relay that is not in the registry has its column with "not known here" and the URL rules that applied. An alias is compared as its relay. With fewer than two relays, or more than four, the page says how many it takes, with the list link and four fields to write the addresses in.
 - The page reads, per relay, `/v1/relays/{relay}` and `/v1/stats/relays/{relay}`: the documents of `bigbrotr relay show` and `bigbrotr stats relay`. It has no document of its own.
 - On a phone the table scrolls sideways with its first column fixed; two relays fit.
 

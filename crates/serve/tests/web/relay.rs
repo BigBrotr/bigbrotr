@@ -8,6 +8,7 @@ use bigbrotr_serve::{http, web};
 use serde_json::Value;
 
 use crate::common::{AGENT, OPS, app, asked, get, start};
+use crate::first_day::first_hour;
 use crate::markup::{Tag, within};
 use crate::watched::{ALIAS, ONION, TWIN, cell, hrefs, page, percent, rows, serve, watched, words};
 
@@ -85,7 +86,7 @@ async fn relay_page_blocks() {
     let month = alone["month"].as_str().unwrap();
     let alone_share = percent(alone["share"].as_f64().unwrap());
     for fact in [
-        format!("Reachable, 30 d: {share}of {hours} h"),
+        format!("Reachable, 30 d: {share} of {hours} h"),
         format!("Answered, 7 d: {} of {judged} round", o["ok"]),
         format!("Open, median 24 h: {open} ms"),
         format!("Read, median 24 h: {read} ms"),
@@ -147,7 +148,7 @@ async fn relay_page_blocks() {
     let latest = table(&checks, "checks");
     let of_open = &doc["latest"]["open"];
     let row = format!(
-        "open | ok | {} UTC | {} ms · v4 192.0.2.45 · tcp 61 ms, tls 22 ms, upgrade 8 ms; dns apart, 18 ms | relay",
+        "open | ok | {} | {} ms · v4 192.0.2.45 · tcp 61 ms, tls 22 ms, upgrade 8 ms; dns apart, 18 ms | relay",
         second(&of_open["at_ms"]),
         of_open["ms"]
     );
@@ -549,4 +550,37 @@ async fn relay_page_to_share() {
             "{description}"
         );
     }
+}
+
+// Property: before the first closed day each tab says what it has: the summary has no share and no empty chart, the checks
+// say that no round ran, the collection says the covered part of the document or that nothing was asked, and claims
+// nothing of a NIP-11 document that was not read; the comparison draws no empty strips. Source of truth: the document of
+// the relay over the same socket.
+#[tokio::test]
+async fn relay_page_before_the_first_closed_day() {
+    let db = first_hour().await;
+    let addr = serve(&db).await;
+    // no census round came to this one
+    let (url, path) = ("wss://r4.example", "wss/r4.example");
+    let doc = json(addr, &format!("/v1/relays/{path}")).await;
+    assert!(doc["latest"]["nip11"].is_null() && doc["latest"]["open"].is_null());
+    let shown = async |view: &str| page(&asked(addr, &format!("/relays/{path}{view}"), OPS).await);
+    let summary = shown("").await;
+    assert!(words(within(&summary, "health")).contains("No closed day has a census round"));
+    let checks = words(within(&shown("?view=checks").await, "checks"));
+    assert!(
+        checks.contains("No census round has checked this relay yet."),
+        "{checks}"
+    );
+    let tab = shown("?view=collection").await;
+    assert!(!words(within(&tab, "removals")).contains("declares"));
+    let history = words(within(&tab, "history"));
+    let says = match doc["collection"]["history"]["covered_share"].as_f64() {
+        None => "The past of this relay: not asked.".to_owned(),
+        Some(share) => format!("The past of this relay: {} from", percent(share)),
+    };
+    assert!(history.contains(&says), "{says}: {history}");
+    let both = format!("/relays/compare?r={url}&r=wss://r1.example");
+    let both = page(&asked(addr, &both, OPS).await);
+    assert!(!both.iter().any(|t| t.get("id") == Some("health")));
 }

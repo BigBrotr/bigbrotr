@@ -219,6 +219,8 @@ struct Latest {
 #[template(path = "relay-checks.html")]
 struct Checks {
     latest: Vec<Latest>,
+    /// Why there is no check.
+    none: Html,
     pace: Option<String>,
     filters: Html,
     rows: Vec<Check>,
@@ -229,7 +231,8 @@ struct Checks {
 struct Check {
     kind: String,
     status: Html,
-    round: u32,
+    /// `None` for a check that collect wrote of a connection of its own.
+    round: Option<u32>,
     reason: Option<String>,
     text: Option<String>,
     ms: Option<Html>,
@@ -241,7 +244,7 @@ impl Check {
         Check {
             kind: word(&item.kind),
             status: check_status(item.status),
-            round: item.round,
+            round: (item.round > 0).then_some(item.round),
             reason: item.reason.as_deref().map(fmt::visible),
             text: item.reason_text.as_deref().map(stranger),
             ms: item.ms.map(cells::latency),
@@ -279,7 +282,10 @@ fn latest(doc: &RelayDoc) -> Vec<Latest> {
         let parts: Vec<Html> = std::iter::once(reason).chain(found).flatten().collect();
         all.push(Latest {
             name,
-            ran: Some((check_status(status), fmt::instant(at_ms, To::Second))),
+            ran: Some((
+                check_status(status),
+                fmt::said(&fmt::moment(at_ms, To::Second)),
+            )),
             detail: cells::dotted(&parts),
             level,
         });
@@ -383,7 +389,8 @@ fn latest(doc: &RelayDoc) -> Vec<Latest> {
         let of = (c.at_ms, c.status, &c.reason, &c.reason_text);
         row("geo", ADDRESS, Some(of), vec![place.and_then(said)]);
     }
-    if probe.is_none() && facts::is_measured(doc) {
+    // a relay with no check yet has no row of the probe alone
+    if probe.is_none() && !all.is_empty() {
         all.push(Latest {
             name: "write",
             ran: None,
@@ -453,6 +460,12 @@ fn of_checks(of: &Of<'_>, doc: &RelayDoc, checks: &ChecksDoc, list: &List) -> Pa
         .map(|pace| format!("checked every {} min", pace.interval_s / 60));
     let html = Html::of(&Checks {
         latest: latest(doc),
+        none: if facts::is_measured(doc) {
+            Html::text("No census round has checked this relay yet.")
+        } else {
+            let word = state::unknown("not measured by this installation");
+            cells::with("The checks of this relay: {}.", word)
+        },
         pace,
         filters: filters.into(),
         rows: checks.items.iter().map(Check::new).collect(),
@@ -475,11 +488,14 @@ struct Collection {
     /// In place of every block for a relay that is not collected.
     missing: Option<Html>,
     removals: Vec<Removed>,
-    /// What the relay declares that it keeps.
+    /// What the relay declares that it keeps; `None` while no NIP-11 document of it was read.
     declared: Option<String>,
     delays: Vec<Delay>,
     vantage: Option<String>,
     bands: Option<Html>,
+    /// The part that is covered, or that nothing was asked: in the place of the bands, which come with a closed day.
+    history: Html,
+    is_asked: bool,
 }
 
 /// The events of a month that an audit did not get back, by cause.
@@ -559,8 +575,15 @@ fn of_collection(
     let mut removals: Vec<&Removals> =
         months.map_or_else(|| one.into_iter().collect(), |m| m.iter().collect());
     removals.sort_by(|a, b| b.month.cmp(&a.month));
+    let history = collection.and_then(|c| c.history.as_ref());
     let nip11 = doc.latest.nip11.as_ref();
-    let declared = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
+    let declared = nip11.filter(|nip11| nip11.status == CheckStatus::Ok);
+    let declared = declared.map(|nip11| {
+        let keeps = nip11.retention.as_deref().and_then(cells::retention);
+        keeps.map_or("The relay declares no retention.".to_owned(), |keeps| {
+            format!("The relay declares that it keeps {keeps}.")
+        })
+    });
     let filter = of_relay(of);
     let bands = match (&coverage.items, &coverage.complete_to) {
         (CoverageItems::Relays(items), Some(to)) if !items.is_empty() => {
@@ -586,6 +609,8 @@ fn of_collection(
         ),
         vantage: cells::vantage(&doc.latency.vantage),
         bands,
+        history: cells::history(history).unwrap_or_else(|| state::unknown("not yet")),
+        is_asked: history.is_some(),
     });
     let json = Address(vec![("relay".to_owned(), of.url.as_str().to_owned())]);
     let json = json.to("/v1/coverage", &[], &[]);

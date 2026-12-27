@@ -254,6 +254,8 @@ struct Columns<'a> {
     items: &'a [RelayItem],
     asked: &'a Asked,
     all: Vec<Column>,
+    /// The columns that no relay of the page has a value in, by the word of the document for them.
+    unsaid: Vec<(&'static str, Vec<&'static str>)>,
 }
 
 impl Columns<'_> {
@@ -276,7 +278,15 @@ impl Columns<'_> {
     ) {
         let (label, head, class, method) = column;
         let cells: Vec<Option<Html>> = self.items.iter().map(cell).collect();
-        if cells.iter().all(Option::is_none) && self.asked.view == View::Directory {
+        if cells.iter().all(Option::is_none) {
+            let word = self.items.first();
+            let word = word.and_then(|item| state::word(path, &item.missing));
+            if let Some(word) = word.filter(|_| self.asked.view == View::Collection) {
+                match self.unsaid.iter_mut().find(|(of, _)| *of == word.label()) {
+                    Some((_, columns)) => columns.push(label),
+                    None => self.unsaid.push((word.label(), vec![label])),
+                }
+            }
             return;
         }
         let shown = cells.into_iter().zip(self.items);
@@ -301,11 +311,12 @@ fn two_lines(first: &str, second: &str) -> [String; 2] {
     [first.to_owned(), second.to_owned()]
 }
 
-fn columns(items: &[RelayItem], asked: &Asked, now_ms: i64) -> Vec<Column> {
+fn columns<'a>(items: &'a [RelayItem], asked: &'a Asked, now_ms: i64) -> Columns<'a> {
     let mut c = Columns {
         items,
         asked,
         all: Vec::new(),
+        unsaid: Vec::new(),
     };
     let checks = asked.runs(CollectionRole::Census);
     let collects = asked.runs(CollectionRole::Collect);
@@ -394,7 +405,7 @@ fn columns(items: &[RelayItem], asked: &Asked, now_ms: i64) -> Vec<Column> {
             },
         );
     }
-    c.all
+    c
 }
 
 /// The columns of what the record has of each relay.
@@ -557,6 +568,7 @@ struct ListPage {
     order: &'static str,
     matching: u64,
     columns: Vec<Column>,
+    unsaid: Vec<(&'static str, Vec<&'static str>)>,
     rows: Vec<Row>,
     /// The page that puts relays side by side; `None` for a view with no form.
     compare: Option<&'static str>,
@@ -571,7 +583,11 @@ impl ListPage {
     fn new(base: Page, asked: &Asked, doc: &RelaysDoc, now_ms: i64) -> ListPage {
         let context = &base.context;
         let is_directory = asked.view == View::Directory;
-        let columns = columns(&doc.items, asked, now_ms);
+        let Columns {
+            all: columns,
+            unsaid,
+            ..
+        } = columns(&doc.items, asked, now_ms);
         let own = |with: &[(&str, &str)]| asked.address.to(PATH, &["cursor"], with);
         let json = asked.json();
         let size = |rows: &u16| Size {
@@ -641,6 +657,7 @@ impl ListPage {
                 ..base
             },
             columns,
+            unsaid,
         }
     }
 
