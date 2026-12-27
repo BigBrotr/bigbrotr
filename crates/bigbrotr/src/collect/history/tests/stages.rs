@@ -292,6 +292,23 @@ fn history_days_left() {
     assert_eq!(said(full), (Some(4), Some("bandwidth".to_owned())));
     let below = left(&|p, _| p["history"]["bytes_per_s_1h"] = rate(89).into());
     assert_eq!(said(below), of_host);
+    // Each other limit that all relays share: a host that ends gives its part to the others too.
+    let of_all = |word: &str| (Some(4), Some(word.to_owned()));
+    let waits = |word: &'static str| {
+        move |p: &mut serde_json::Value, _: &mut Governor| {
+            p["history"]["waits"][word] = 1_700.into()
+        }
+    };
+    assert_eq!(said(left(&waits("sockets"))), of_all("sockets"));
+    assert_eq!(said(left(&waits("memory"))), of_all("memory"));
+    let engine = left(&|_, g| g.p = Some(301.0));
+    assert_eq!(said(engine), of_all("database"));
+    let verify = left(&|p, _| p["stages"]["admission"]["verify_busy_share"] = 0.95.into());
+    assert_eq!(said(verify), of_all("processor"));
+    // The limits of each host alone.
+    for word in ["asked", "host_pace", "hourly_connections", "relay_wait"] {
+        assert_eq!(said(left(&waits(word))), of_host, "{word}");
+    }
 
     let not_known = (None, None);
     let first_hour = left(&|p, _| p["history"]["ends"] = serde_json::Value::Null);

@@ -1009,12 +1009,21 @@ mod tests {
                     ..calm
                 },
             ),
-            // The governor cut the credit for the engine, and history has all of what is left.
+            // A credit that rises again after a start, and history has all of it: nothing says that the engine is slow.
+            (
+                "credit",
+                Inputs {
+                    history_bytes: 80 * MB,
+                    credit: Some(80 * MB),
+                    ..calm
+                },
+            ),
             (
                 "database",
                 Inputs {
                     history_bytes: 80 * MB,
                     credit: Some(80 * MB),
+                    merges: Some(0.95),
                     ..calm
                 },
             ),

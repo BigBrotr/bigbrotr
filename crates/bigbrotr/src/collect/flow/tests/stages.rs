@@ -649,3 +649,76 @@ async fn rule_values_from_state() {
     assert_eq!(net.counters(0).requests.len(), asked, "no walk went out");
     role.stop().await;
 }
+
+// Property: a relay that has none of its new connections left counts for them alone, also while the dial of its walk
+// waits: the host has answered no request, so its pace holds nothing. Source of truth: docs/spec/flow.md#history-progress
+// (the rows `host_pace` and `hourly_connections`); the requests that the replay relay counts. The clock of the table
+// stands, so the wait ends in no test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dial_that_waits_is_no_pace_of_its_host() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(20),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![bigbrotr_replay::Class::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (relay, url) = relays(&db, &net, 1).await.remove(0);
+    let clock: Arc<dyn Clock> = Arc::new(Standing);
+    let table = Table::new(Arc::clone(&clock), &NetMetrics::default());
+    let wiring = Wiring {
+        hot: Hot::Every,
+        cold_quota: store_chain::COLD_QUOTA_MAX,
+        cold_per_relay: config::COLD_PER_RELAY,
+        clock: wall(),
+        stage: Arc::new(store_chain::Wall),
+        checks: false,
+        table: Some((table.clone(), clock)),
+    };
+    // One calm tick gives a credit far above the page of the walk.
+    let limits = governor::Limits {
+        max: 1 << 30,
+        ..calm()
+    };
+    let mut role = Role::start_with(&db, Counter::from(0), limits, wiring).await;
+    role.spawn(relay, &url);
+    role.live(relay, Status::Open).await;
+    let mut at = SystemTime::now() + Duration::from_secs(10);
+    role.tick(at).await;
+
+    // No new connection for an hour; no request of this minute is taken.
+    table.told(&url, now_ms() + 3_600_000, 0);
+    assert_eq!(table.reach(&url), bigbrotr_net::addr::Reach::Wait);
+    let window = bigbrotr_core::Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 20,
+    };
+    read_actors(&role.actors)[&relay].history(
+        window,
+        bigbrotr_core::Class::Paged,
+        SessionId(1_000_000),
+        None,
+    );
+    reached("the dial waits for a new connection", || async {
+        read_actors(&role.actors)[&relay].status().host_wait
+    })
+    .await;
+    role.tally.history(Progress {
+        relays: BTreeSet::from([relay]),
+        left: BTreeMap::from([(relay, Wait::Connection)]),
+        ..Progress::default()
+    });
+    at += Duration::from_secs(10);
+    role.tick(at).await;
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let rows = crate::status::read(&mut c, at).await.unwrap();
+    let limits = crate::status::tests::derived().limits();
+    let v = crate::status::build(&rows, &limits, unix_ms(at)).unwrap();
+    let waits = v.inputs().unwrap().waits;
+    role.stop().await;
+    assert_eq!((waits.host_pace, waits.hourly_connections), (0, 1));
+}

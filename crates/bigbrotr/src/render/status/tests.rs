@@ -1977,3 +1977,25 @@ fn collect_says_what_limits_it() {
         }
     }
 }
+
+// Property: a minute after a start, on an engine at rest, both screens say in the same sentence that history gets faster,
+// and none blames the database. Source of truth: docs/spec/flow.md#governor, the credit of six calm ticks from 0.
+#[test]
+fn a_rising_credit_blames_no_database() {
+    let mut p = part(NOW);
+    p["since_ms"] = json!(NOW - 60_000);
+    p["stages"]["permits"]["history_bytes"] = json!(190_000_000);
+    let mut g = governor(NOW, Some(p));
+    g.credit = g.cap / 20 * 6;
+    let v = build(&rows(g), &derived().limits(), NOW).unwrap();
+    let held_by = &v.doc.roles.collect.as_ref().unwrap().history.held_by;
+    assert_eq!(held_by.as_deref(), Some("credit"));
+    let says = "History goes on at 30 % of its full speed and gets faster.";
+    for screen in [
+        collect(&v.collect_part().unwrap(), &PIPE),
+        super::history::history(&v.history_part().unwrap(), &PIPE),
+    ] {
+        assert!(screen.contains(says), "{screen}");
+        assert!(!screen.contains("database writes"), "{screen}");
+    }
+}

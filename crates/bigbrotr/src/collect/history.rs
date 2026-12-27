@@ -1439,7 +1439,7 @@ impl Runner {
             .keys()
             .filter_map(|r| held_hosts.get(r).cloned())
             .collect();
-        let mut progress = self.progress(&inputs, &left, holding, now_ms);
+        let mut progress = self.progress(&inputs, holding, now_ms);
         let of_revisits = self.revisit(&mut inputs, &live, &left, &mut asked);
         let mut relays = std::mem::take(&mut inputs.relays);
         relays.retain(|r| asked.contains(&r.id));
