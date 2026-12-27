@@ -18,5 +18,5 @@ wss://relay.example.org                          ○ absent     2026-12-05 14:20
   served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of
   session 81711502 (retention)
 wss://relay.example.net                          ○ absent     2026-12-05 14:20
-  below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)
+  below the kind 1 horizon 2026-11-29 00:00:00 of session 81711502 (retention)
 next: --cursor eyJrIjpbbnVsbCwid3NzOi8vYml0Y29pbmVyLnNvY2lhbCJdLCJmIjoiYzhhMWYwZTI3YjkzZDRhNiJ9
