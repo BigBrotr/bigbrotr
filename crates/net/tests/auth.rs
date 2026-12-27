@@ -647,6 +647,44 @@ mod auth {
         }
     }
 
+    /// Property: a probe behind a login takes one new connection of the budget of its relay, whether the relay takes the key
+    /// or answers `OK false`, and one `AUTH`. With the login it gives the place of its socket back at its end, and the next
+    /// window asks anonymously first on a new one. Source of truth: the connections and the frames of the tap; the table
+    /// that every dial goes through; docs/spec/collect.md#auth, #limits.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_behind_a_login_takes_one_connection() {
+        for taken in [true, false] {
+            let net = replay(config(synthetic(3), 0, vec![Hostile::AuthRead])).await;
+            let play = Play {
+                up: Box::new(move |text| match text.starts_with(r#"["AUTH""#) {
+                    true if !taken => {
+                        let no = ok(text, false, "restricted: not a member");
+                        Up::Later(vec![(Duration::ZERO, no)])
+                    }
+                    _ => Up::Pass(text.to_owned()),
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let mut run = spawn_history_identity(tap.addr, Some(identity(signer(), None)));
+            let counted = run.table.new_connections();
+            let got = run.actor.probe(Vec::new()).await.unwrap().probe;
+            let class = if taken { Class::Paged } else { Class::Live };
+            assert_eq!((got.class, got.auth_required), (class, !taken));
+            assert_eq!(run.metrics.connections_opened.get(), 1, "taken {taken}");
+            assert_eq!(counted.len(), 1, "taken {taken}");
+            assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "taken {taken}");
+
+            run.actor
+                .history(WINDOW, Class::Paged, SessionId(100), None);
+            let window = run.open().await;
+            assert_eq!(window.access, Access::Anon, "taken {taken}");
+            assert_eq!(run.table.host_sockets(&run.url), 1, "taken {taken}");
+            let opened = run.metrics.connections_opened.get();
+            assert_eq!(opened, 1 + u64::from(taken), "taken {taken}");
+        }
+    }
+
     /// Property: what the relay serves to the key only is never an anonymous copy, also after a probe that ended with no
     /// result behind its login (a `CLOSED` with `rate-limited:`): the next window reads anonymously on a socket that sent
     /// no `AUTH`. Source of truth: the frames of each connection; docs/spec/collect.md#auth.

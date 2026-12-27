@@ -163,8 +163,13 @@ impl Nip42 {
         self.sent == Sent::Accepted
     }
 
+    /// The socket is authenticated, or can be from one moment to the next: not one that the relay answered `OK false`.
+    pub(crate) fn may_be_in(&self) -> bool {
+        self.waits() || self.accepted()
+    }
+
     /// An `AUTH` went out on the socket, whatever its answer.
-    pub(crate) fn sent(&self) -> bool {
+    fn sent(&self) -> bool {
         self.sent != Sent::None
     }
 }

@@ -480,9 +480,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// A socket that sent an `AUTH` closes: the next request reads anonymously on a new one.
+    /// A socket that is or can be authenticated closes: the next request reads anonymously on a new one. One whose `AUTH`
+    /// the relay did not take stays: a second connection would tell nothing more.
     async fn leave_auth(&mut self) {
-        if self.nip42.sent() {
+        if self.nip42.may_be_in() {
             self.close().await;
             self.nip42 = Nip42::default();
         }
@@ -1596,7 +1597,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks). A history session `s` that had its
     /// `Report::Asked` waits for no new connection (`redials`). `Err` as `dial`; `Unsent` also for that; `NoPermit` at
     /// credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back, and when the socket that
-    /// sent its `AUTH` is gone: a new one reads anonymously, and the session of the walk has `access = auth`.
+    /// was authenticated is gone: a new one reads anonymously, and the session of the walk has `access = auth`.
     async fn open(
         &mut self,
         s: Option<&Running>,
@@ -1605,7 +1606,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if let Some(socket) = self.socket.take() {
             return Ok(socket);
         }
-        if self.nip42.sent() {
+        if self.nip42.may_be_in() {
             return Err(Answer::Lost);
         }
         if s.is_some_and(|s| s.asked == Some(true)) && !self.redials() {
