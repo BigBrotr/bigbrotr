@@ -21,7 +21,7 @@ async fn asked(db: &TempDb, relay: RelayId) -> Vec<(String, u64)> {
 
 // failed::other_windows_first (#2513). Property: a relay whose session of 2023-11 fails its check twice finishes its
 // other months first, and the failed month is asked again only after them; a role that starts again asks that month and
-// nothing else. The tap gives the first three ends with 2023-11, the one month with a need list, as `inconsistent`: that
+// nothing else. The tap gives the first three ends with 2023-11, the one month in which the relay holds an event, as `inconsistent`: that
 // of the range of 2 months, after which each month is asked alone, and two of the month. Restart: a clean stop after
 // the last failure loses the wait, which is in RAM, and not the window. Oracle: `sessions FINAL` read with SQL of this
 // test; docs/spec/collect.md#history-wait, #history-asks.
@@ -279,7 +279,8 @@ async fn ok_revisit_ends_no_wait() {
     for (window, revisit) in [(november, None), (recent, Some(revisit))] {
         let failed = revisit.is_none();
         let class = (Class::Nip77, Class::Nip77);
-        let local = Some(Vec::new());
+        let asks = read_actors(&runner.parts.actors)[&r].asks();
+        let local = Some((Vec::new(), asks));
         let charge = Charge::default();
         assert!(
             runner

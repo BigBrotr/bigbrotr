@@ -1037,16 +1037,10 @@ impl Rebuild<'_> {
                 };
                 for table in tables {
                     let name = table.step.table;
-                    let part = if table.step.part().is_some() {
-                        "part"
-                    } else {
-                        "next"
-                    };
                     let rows = Rows {
                         days: (first, insert_day(table.read.done)?),
                         seconds: (*seconds.start(), *seconds.end()),
                         asked: (month, month),
-                        into: &format!("{name}_{part}"),
                         without: &[],
                         limits: self.limits,
                         slices: &slices,
@@ -1204,7 +1198,6 @@ impl Rebuild<'_> {
             days: (0, insert_day(read.done)?),
             seconds: (0, u64::MAX),
             asked: (0, u32::MAX),
-            into: &format!("{}_next", step.table),
             without: &without,
             limits: self.limits,
             slices: &[],

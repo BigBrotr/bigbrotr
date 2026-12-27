@@ -17,8 +17,10 @@
 //! or a history walk that the relay refused with `auth-required:` or `restricted:` goes out once more, as a new
 //! session with `access = auth`, after the one `AUTH` of its socket got `OK true`.
 
+mod asks;
 mod history;
 mod live;
+mod own;
 pub mod status;
 
 use std::collections::{BTreeMap, HashMap};
@@ -34,9 +36,7 @@ use bigbrotr_core::doc::Limitation;
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
 use bigbrotr_core::policy::{KindClass, KindList, Kinds, LiveLists};
 use bigbrotr_core::refusal::{Pause, Refusal};
-use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::verify::{Admitted, Reject, admit};
 use bigbrotr_core::{
@@ -49,6 +49,7 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::Span;
 
 use crate::addr::{Clock, Kind, REQUESTS_PER_MINUTE_MAX, RequestSlot, Table};
+use crate::auth::Identity;
 use crate::bandwidth::Bandwidth;
 use crate::dial::{self, DialError, Family, Guard, Kept, Phases, Resolve, Socket};
 use crate::msg::{Filter, RelayMsg};
@@ -57,9 +58,13 @@ use crate::probe::Probed;
 use crate::refused::{self, Answer};
 use crate::verify::Verify;
 use crate::walk::{Gap, PAGE_MAX, PAGE_START};
+pub use asks::HistoryAsks;
+use asks::HistoryFilter;
 use history::{Check, History, Work};
 use live::Actor;
-use status::Outcome;
+use own::Own;
+pub use own::OwnFault;
+use status::{Fault, Outcome, ReqFilter};
 
 /// The 1% rule: a session ends `violation` when its bad ids and signatures are more than `Limits::invalid_permille`
 /// of the copies it received and at least this many.
@@ -99,6 +104,12 @@ pub struct Limits {
     /// The need and have ids that a reconciliation keeps at most before its window is cut
     /// (docs/spec/flow.md#neg-lists).
     pub neg_kept_max: usize,
+    /// A NIP-77 session that asks its relay for longer ends after its piece, so that other relays get its place
+    /// (docs/spec/collect.md#nip77, "Pieces").
+    pub visit: Duration,
+    /// The ids without a body that the first piece of a NIP-77 session is to have, before the relay served one
+    /// (docs/spec/collect.md#nip77, "Pieces").
+    pub piece_first: u64,
     /// Seconds without an answer inside a request: a history request ends `interrupted`
     /// (docs/spec/collect.md#req-walk, rule 8). `silent_tor_s` is the limit of a Tor relay.
     pub silent_s: u32,
@@ -108,6 +119,10 @@ pub struct Limits {
     pub invalid_permille: u32,
 }
 
+/// `Limits::visit` (start value).
+const VISIT: Duration = Duration::from_secs(900);
+/// `Limits::piece_first` (start value).
+const PIECE_FIRST: u64 = 2_000;
 /// The most ids of one request by ids (docs/spec/collect.md#class, "Limits from measurement").
 const IDS_PER_FILTER: usize = 500;
 /// An id in a request: its 64 hex digits, their quotes and the comma.
@@ -131,6 +146,8 @@ impl Limits {
             requests_per_minute: REQUESTS_PER_MINUTE_MAX,
             neg_set_max: neg::SET_MAX,
             neg_kept_max: neg::KEPT_MAX,
+            visit: VISIT,
+            piece_first: PIECE_FIRST,
             silent_s: 30,
             silent_tor_s: 90,
             invalid_permille: 10,
@@ -149,12 +166,26 @@ pub struct SessionOpen {
     pub filter: String,
     /// Unix milliseconds: for `live` the start of the covered arrival time.
     pub started_ms: i64,
-    /// The history session whose window this one asks once more after AUTH (`Shared::auth`): the relay refused that
+    /// The history session whose window this one asks once more after AUTH (`Retry::Auth`): the relay refused that
     /// one, and its end came before. `None` for every other session.
     pub retries: Option<SessionId>,
     /// The session has its row from here on. A history session opens before its first request, and has none until its
     /// `Report::Asked`.
     pub asked: bool,
+    /// It goes on with the open piece that the last session of its kind left (`SessionEnd::parked`).
+    pub resumes: bool,
+}
+
+/// Why history asks a window once more that the relay refused for AUTH (docs/spec/collect.md#auth): its row has the key
+/// `retry`, and stops no history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Retry {
+    /// The relay took the `AUTH`: the session with this id asks the window with `access = auth`.
+    Auth(SessionId),
+    /// The clock of the host kept the `AUTH` from going out.
+    Clock,
+    /// The answer to the `AUTH` was not read: `stop` or credit 0 came first.
+    Unread,
 }
 
 /// How a relay answered the range of a history session (docs/spec/collect.md#ranges).
@@ -206,6 +237,8 @@ pub struct SessionEnd {
     /// `neg`: up to 100 ids announced and never served.
     pub unserved: Vec<EventId>,
     pub status: Status,
+    /// Of a history session that ended `refused_auth`, when the refusal is not the last word.
+    pub retry: Option<Retry>,
     /// The session had its `Report::Asked`: without it, it says nothing of the relay (docs/spec/collect.md#sessions).
     pub asked: bool,
     /// The start of the relay's oldest live gap that no recovery answered, as this end leaves it: `Some` for a live
@@ -214,6 +247,10 @@ pub struct SessionEnd {
     pub gap_from_ms: Option<Option<i64>>,
     /// Why a live session ended `interrupted`, a name of ours and never text of the relay; `None` for every other end.
     pub cause: Option<String>,
+    /// `neg`: a refusal, credit 0 or a lost socket ended it, and the actor keeps its place in the window until
+    /// `Handle::forget`. The next NIP-77 session of its kind, history or revisit, goes on from there
+    /// (docs/spec/collect.md#nip77, "An open piece").
+    pub parked: bool,
 }
 
 /// What a session cost: `SessionEnd::{messages, bytes, pages}`. Each message counts in one session only.
@@ -262,11 +299,12 @@ pub enum Report {
         permit: Permit,
     },
     /// NIP-77: the piece `window` of `session` is reconciled. The relay has `ids` and we did not see them there; NIP-77
-    /// sends ids only, so no `created_at`. `remote_ids`: the size of the relay's set in the piece; `local`: that of the local
-    /// set; `shared`: the `created_at` of the oldest id that both hold. Collect takes the piece
-    /// whole or not at all, and says so on `reply`: the session waits for it, and one dropped unanswered ends it
-    /// `interrupted`. `room`: their room in the share of the lists (docs/spec/flow.md#neg-lists), which travels with the
-    /// ids and is free when collect has read them.
+    /// sends ids only, so no `created_at`. `remote_ids`: the size of the relay's set in the piece; `local`: that of the
+    /// local set; `shared`: the `created_at` of the oldest id that both hold. Collect takes the piece whole or not at all,
+    /// at most `most` ids whose body is not known, and says so on `reply`: the session waits for it, and one dropped
+    /// unanswered ends it `interrupted`. `room`: their room in the share of the lists (docs/spec/flow.md#neg-lists), which
+    /// travels with the ids and is free when collect has read them. A second list of the piece whose bodies the session
+    /// asks is the answer to `Next::Again`.
     Need {
         session: SessionId,
         window: Window,
@@ -274,8 +312,19 @@ pub enum Report {
         local: u64,
         shared: Option<u64>,
         ids: Vec<EventId>,
+        most: u64,
         room: ListPermit,
         reply: oneshot::Sender<Took>,
+    },
+    /// NIP-77: `session` asks the bodies of the piece that collect took last, and waits on `reply` for its next step.
+    /// `asked`: what came of the ids that collect gave last; their copies came before. `compared`: the piece was compared
+    /// again (`Next::Again`), so it is not once more. A session that ends in the piece waits for no answer: its `reply`
+    /// is closed.
+    Bodies {
+        session: SessionId,
+        asked: Option<Missed>,
+        compared: bool,
+        reply: oneshot::Sender<Next>,
     },
     /// NIP-77: we saw these ids there, and the relay no longer has them. `room` as in `Need`.
     Have {
@@ -298,7 +347,8 @@ pub enum Report {
     /// collect holds the id as skipped only when it is the SHA-256 of the content (docs/spec/collect.md#dedupe-map, fill
     /// rule 4), so a NIP-77 session does not fetch it again.
     Skipped(Skipped),
-    /// The end of one body fetch of `session` (`Handle::fetch`); its copies came before it. `missed`: the ids of a
+    /// The end of one body fetch of `session` (`Handle::fetch`), which asks stored ids again for a richer body
+    /// (docs/spec/collect.md#refetch); its copies came before it. `missed`: the ids of a
     /// request that went out and that no admitted copy answered (an `EOSE` that is no cut, a `CLOSED` that is no
     /// refusal, silence, a lost socket). `unsent`: the ids of a request that never went out (a host pause, a failed dial
     /// or send, credit 0), that the relay refused (docs/spec/collect.md#backoff), or that did not come in an answer that
@@ -342,8 +392,6 @@ pub enum Report {
     Samples {
         session: SessionId,
         window: Window,
-        /// The window is a part of what the session asked in the end: the session goes on below it.
-        cut: bool,
         reply: oneshot::Sender<Samples>,
     },
     /// What came of each id of a spot check of `session` that collect gave (`Handle::check`, the reply of `Samples`, or
@@ -423,12 +471,33 @@ pub struct Skipped {
 /// What collect did with a piece of a NIP-77 session (`Report::Need`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Took {
-    /// It took every id of the piece; else none, and the piece is not finished.
+    /// It took every id of the piece; else none, and the piece is cut.
     pub taken: bool,
     /// The ids of the piece whose body is not known.
     pub wanted: u64,
-    /// What is left of the room of the session (`Room::ids`).
+    /// The most such ids that a piece may have now (`LocalSet::room`).
     pub room: u64,
+}
+
+/// The ids of a body request that no copy answered (`Report::Bodies`); each other one was served.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Missed {
+    /// The request went out, and its answer has none of them.
+    pub missed: Vec<EventId>,
+    /// They were not asked, or the relay refused, or credit 0 cut the answer: no attempt.
+    pub unsent: Vec<EventId>,
+}
+
+/// What a NIP-77 session does next with its piece (`Report::Bodies`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Next {
+    /// It asks these ids, at most one request of them.
+    Ask(Vec<EventId>),
+    /// The relay did not serve too many of them: the piece is compared again, and an id that the relay lists no more says
+    /// nothing against it (docs/spec/collect.md#nip77, "Unserved ids").
+    Again,
+    /// Each id of the piece has its body or was asked three times: the piece is finished.
+    Done,
 }
 
 /// The verdict of collect on the need sample of a NIP-77 session (docs/spec/collect.md#nip77, "Unserved ids").
@@ -628,38 +697,31 @@ fn delivery(text: &[u8]) -> Option<bool> {
 const SAMPLE_MAX: usize = 20;
 
 /// What a NIP-77 session starts with.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalSet {
     /// The local set: the ids this installation saw on the relay in the window, with their `created_at`
     /// (docs/spec/collect.md#nip77). The actor sorts it by `(created_at, id)`, so the slice of each piece of the window
     /// is found by its bounds. Collect counts its bytes for the session's life (docs/spec/flow.md#history-memory).
     pub ids: Vec<(u64, EventId)>,
-    pub room: Room,
+    /// The kinds of the set, so of the session (`Handle::asks`).
+    pub asks: Option<HistoryAsks>,
+    /// The most ids without a body that a piece may have (docs/spec/collect.md#nip77, "Pieces").
+    pub room: u64,
+}
+
+/// An empty set, and no limit.
+impl Default for LocalSet {
+    fn default() -> LocalSet {
+        LocalSet::from(Vec::new())
+    }
 }
 
 impl From<Vec<(u64, EventId)>> for LocalSet {
     fn from(ids: Vec<(u64, EventId)>) -> LocalSet {
         LocalSet {
             ids,
-            room: Room::default(),
-        }
-    }
-}
-
-/// What sizes the first piece of a NIP-77 session (docs/spec/collect.md#nip77, "Pieces"); the default is no limit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Room {
-    /// The ids without a body that the session may name; the answers to its pieces say what is left (`Took::room`).
-    pub ids: u64,
-    /// The length of the piece in seconds: the stretch of the cut session right above it. `None`: all of the window.
-    pub first: Option<u64>,
-}
-
-impl Default for Room {
-    fn default() -> Room {
-        Room {
-            ids: u64::MAX,
-            first: None,
+            asks: None,
+            room: u64::MAX,
         }
     }
 }
@@ -707,9 +769,9 @@ pub struct Shared<R> {
     /// (docs/spec/collect.md#auth): the identity key with `[collect] auth = "on"`. `None`: no actor ever sends
     /// `AUTH`. With a key, a history window that the relay refused is walked once more as a new session, with the next
     /// id of `ids`, `access = auth` and `SessionOpen::retries`: its checkpoints and its end come as those of the window
-    /// that collect asked. A NIP-77 session, a body fetch and the probe answer no challenge: no `CLOSED` ends one of
-    /// them `refused_auth`.
-    pub auth: Option<Arc<Signer>>,
+    /// that collect asked. A probe asks its steps 1 and 3 once more behind it. A NIP-77 session and a body fetch answer
+    /// no challenge: no `CLOSED` ends one of them `refused_auth`.
+    pub auth: Option<Identity>,
 }
 
 impl<R> Clone for Shared<R> {
@@ -777,7 +839,9 @@ pub struct Handle {
     url: RelayUrl,
     /// `Ctx::limit_zero_ignored`.
     limit_zero_ignored: Arc<AtomicBool>,
+    history: Arc<HistoryFilter>,
     stated: Arc<watch::Sender<Limitation>>,
+    own: Own,
     task: JoinHandle<()>,
 }
 
@@ -791,8 +855,9 @@ impl Handle {
     /// A history window from the scheduler, for session `session`. It waits in the history queue of the actor:
     /// one history subscription per relay, the windows and fetches in turn, at most one request in flight
     /// (docs/spec/collect.md#req-walk, rule 5). Class `nip77`: a NIP-77 session against `local`, which reports
-    /// `Need`, `Have` and `Piece` per piece of the window (docs/spec/collect.md#nip77), then, with
-    /// `Shared::samples`, `Samples` and the copies of its spot checks; no `local` is an empty set.
+    /// `Need`, `Have`, `Piece` and `Bodies` per piece of the window with the copies of the bodies that it asks
+    /// (docs/spec/collect.md#nip77), then, with `Shared::samples`, `Samples` and the copies of its spot checks; no `local`
+    /// is an empty set. It goes on with what the last one left (`SessionEnd::parked`) when the windows meet.
     /// Every other class: a paged REQ walk, which at each spot check step sends `Report::Checkpoint` and waits for
     /// `check`; `local` is not read.
     pub fn history(&self, w: Window, class: Class, session: SessionId, local: Option<LocalSet>) {
@@ -815,7 +880,9 @@ impl Handle {
     }
 
     /// The audit of `w`, which history covered (docs/spec/collect.md#audit), for `session`, by NIP-77 against `local`: as
-    /// a revisit, and the row says that it is an audit too.
+    /// a revisit, and the row says that it is an audit too. It leaves nothing for a next session: what it says of the ids
+    /// that the relay gave before comes from one comparison. One whose visit ends before its window ends `ok` there: the
+    /// `since` of its final row is that point, as nothing asked what is older.
     pub fn audit(&self, w: Window, session: SessionId, local: LocalSet) {
         // As in `window`.
         let _ = self.work.send(Work::Sync {
@@ -849,6 +916,12 @@ impl Handle {
         };
         // A send fails only when the actor ended: then nothing is asked, and no row claims anything.
         let _ = self.work.send(work);
+    }
+
+    /// Collect keeps the ids no more that the last NIP-77 session of history, or the last revisit, left
+    /// (`SessionEnd::parked`): the next one compares its window from the top. In the same queue as the sessions.
+    pub fn forget(&self, revisit: bool) {
+        let _ = self.work.send(Work::Forget { revisit });
     }
 
     /// The relay's `COUNT` (NIP-45) of the events of the history kinds in `w`, in the same queue, on the history socket:
@@ -925,10 +998,28 @@ impl Handle {
             .send_modify(|c| c.closed = sub == LiveSub::Close);
     }
 
+    /// What the next history session of the relay asks. The local set of a NIP-77 session has these kinds only: a local
+    /// id of another kind would read as one that the relay does not have.
+    pub fn asks(&self) -> HistoryAsks {
+        self.history.now()
+    }
+
     /// The newest status snapshot of the relay (`status`): a clone, so the reader holds nothing of the actor. The day
     /// counters of an earlier UTC day read 0.
     pub fn status(&self) -> status::Status {
         self.snapshot()
+    }
+
+    /// The fault of this installation that holds now between it and the relay: what fails meanwhile is no failure of
+    /// the relay (docs/spec/collect.md#own-fault).
+    pub fn own_fault(&self) -> Option<OwnFault> {
+        self.own.fault()
+    }
+
+    /// Whether such a fault keeps new work of history from the relay now. While the proxy is down, a relay can be asked
+    /// from time to time: its connection finds a proxy that works again.
+    pub fn is_held(&self) -> bool {
+        self.own.holds()
     }
 
     /// Ends when the actor ends: after `stop`, or when the sink is closed. Gives the last status snapshot, with the
@@ -956,6 +1047,15 @@ impl Handle {
     }
 }
 
+/// Where the failure ladder of a relay stood when the process before ended (docs/spec/collect.md#backoff): the failures
+/// of its run and the time of its next attempt, `relay_status.attempts` and `next_attempt`. The default is no run.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ladder {
+    pub failures: u32,
+    /// Unix milliseconds: the first dial waits for it.
+    pub next_attempt_ms: Option<i64>,
+}
+
 /// What collect stored of a relay, which its actor starts from.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stored {
@@ -965,6 +1065,12 @@ pub struct Stored {
     /// `relay_status.broad_filters_refused` of the last probe: the actor keeps no live socket until a probe clears it
     /// (docs/spec/collect.md#class).
     pub broad_filters_refused: bool,
+    /// The relay refuses to be read by this installation (`relay_status.auth_required`, with no key to answer with):
+    /// the actor keeps no live socket until step 1 of a probe passes (docs/spec/collect.md#backoff, rule 8).
+    pub shut: bool,
+    /// `relay_status.history_filter`: the filter that the relay took at its last probe.
+    pub history_filter: Option<ReqFilter>,
+    pub ladder: Ladder,
     /// `relay_status.page`: the walks ask no more until a probe forgets it.
     pub page: Option<u32>,
     /// What the relay states in its NIP-11 document (`Handle::stated`).
@@ -1020,13 +1126,19 @@ fn start<R: Resolve + Send + Sync + 'static>(
     let (checks, answers) = mpsc::unbounded_channel();
     let (targets, targeted) = mpsc::unbounded_channel();
     let kinds = Arc::new(Kinds::of(&shared.policy));
-    let history_kinds = Arc::new(Kinds::history(&shared.policy));
+    let history_filter = Arc::new(HistoryFilter::new(
+        stored.history_filter.unwrap_or(ReqFilter::All),
+        Arc::new(Kinds::history(&shared.policy)),
+        shared.live_lists.clone(),
+    ));
     let skips_stored = shared.policy.leaves_out();
     let mut first = status::Status::new(shared.clock.unix_ms());
     let broad = live.is_some() && stored.broad_filters_refused;
     if broad {
         first.broad_filters_refused = Some(true);
     }
+    first.auth_required = stored.shut.then_some(true);
+    first.attempts = stored.ladder.failures;
     first.page = stored.page;
     let status = Arc::new(watch::channel(first).0);
     let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());
@@ -1037,6 +1149,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         .page
         .map_or(PAGE_START, |cut| usize::try_from(cut).unwrap_or(usize::MAX))
         .min(shared.limits.page_max);
+    let own = Own::new(&url, &shared.guard, shared.auth.as_ref());
     let ctx = Ctx {
         relay,
         url: url.clone(),
@@ -1044,14 +1157,16 @@ fn start<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
         broad: Arc::new(watch::channel(broad).0),
+        shut: Arc::new(watch::channel(stored.shut).0),
         limit_zero_ignored: Arc::clone(&limit_zero_ignored),
         probed: Arc::new(AtomicBool::new(false)),
         page: Arc::new(AtomicUsize::new(page)),
         stated: Arc::clone(&stated),
         kinds,
-        history_kinds,
+        history: Arc::clone(&history_filter),
         skips_stored,
         status: Arc::clone(&status),
+        own: own.clone(),
     };
     let history = History::new(
         ctx.clone(),
@@ -1062,7 +1177,10 @@ fn start<R: Resolve + Send + Sync + 'static>(
     );
     let actor = live
         .filter(|_| ctx.kinds.asked().is_none_or(|k| !k.is_empty()))
-        .map(|sink| Actor::new(Ctx { sink, ..ctx }, stopped, controls, stored.gap_from_ms));
+        .map(|sink| {
+            let ctx = Ctx { sink, ..ctx };
+            Actor::new(ctx, stopped, controls, stored.gap_from_ms, stored.ladder)
+        });
     let task = tokio::spawn(async move {
         match actor {
             Some(actor) => {
@@ -1082,7 +1200,9 @@ fn start<R: Resolve + Send + Sync + 'static>(
         table,
         url,
         limit_zero_ignored,
+        history: history_filter,
         stated,
+        own,
         task,
     }
 }
@@ -1098,6 +1218,10 @@ struct Ctx<R> {
     /// The last probe flagged the relay `broad filters refused`: the history part sets it, and the live part keeps
     /// no live subscription while it holds (docs/spec/collect.md#class).
     broad: Arc<watch::Sender<bool>>,
+    /// The relay refused every live `REQ` for AUTH, and the answer of this installation when it has one
+    /// (docs/spec/collect.md#backoff, rule 8): the live part sets it, and keeps no live socket until a probe whose step
+    /// 1 passes clears it.
+    shut: Arc<watch::Sender<bool>>,
     /// The relay answered `{"limit":0}` with a page of its store (`live::Stored`): each live `REQ` to it asks from now
     /// (docs/spec/collect.md#live). The live part sets it from the answer to its `REQ`; a probe sets or clears it.
     limit_zero_ignored: Arc<AtomicBool>,
@@ -1110,14 +1234,14 @@ struct Ctx<R> {
     stated: Arc<watch::Sender<Limitation>>,
     /// The kinds of the live `REQ` and of its recovery, from the kind policy, and the note of each live row.
     kinds: Arc<Kinds>,
-    /// The kinds of the history sessions, and the note of each `req` and `neg` row: no ephemeral kind
-    /// (`Kinds::history`).
-    history_kinds: Arc<Kinds>,
+    /// The kinds of the history sessions, and the note of each `req` and `neg` row. A probe sets it.
+    history: Arc<HistoryFilter>,
     /// The policy leaves out some event of a kind that is not ephemeral (`KindPolicy::leaves_out`): each copy of one goes
     /// to collect (`Report::Skipped`). With none, no copy at `skip` is parsed again but the bodies of a fetch.
     skips_stored: bool,
     /// The status snapshot that both parts change in place (`note`) and `Handle::status` clones.
     status: Arc<watch::Sender<status::Status>>,
+    own: Own,
 }
 
 impl<R> Clone for Ctx<R> {
@@ -1129,20 +1253,22 @@ impl<R> Clone for Ctx<R> {
             pool: self.pool.clone(),
             sink: self.sink.clone(),
             broad: Arc::clone(&self.broad),
+            shut: Arc::clone(&self.shut),
             limit_zero_ignored: Arc::clone(&self.limit_zero_ignored),
             probed: Arc::clone(&self.probed),
             page: Arc::clone(&self.page),
             stated: Arc::clone(&self.stated),
             kinds: Arc::clone(&self.kinds),
-            history_kinds: Arc::clone(&self.history_kinds),
+            history: Arc::clone(&self.history),
             skips_stored: self.skips_stored,
             status: Arc::clone(&self.status),
+            own: self.own.clone(),
         }
     }
 }
 
 /// What the row of a session that asks a window again says of it in its `filter`, so that a reader of the record tells it
-/// from a session of the relay's history.
+/// from a session of the relay's history, which has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Note {
     /// The recent window (`Handle::recent`).
@@ -1165,7 +1291,7 @@ struct Running {
     /// (docs/spec/data.md#presence); and an ephemeral kind kept at `full` or `meta` is skipped in the note of a `req`
     /// or `neg` row, as its history coverage stays unknown (docs/spec/collect.md#levels).
     kinds: Arc<Kinds>,
-    /// The list of the kinds of `filter`, on the live socket: the row names it, as its kinds are too many for a row.
+    /// The list of the kinds of `filter`: the row names it, as its kinds are too many for a row.
     listed: Option<KindList>,
     /// The levels of admission: `Shared::policy`, but in a spot check of the probe, whose copies pass the full
     /// verification whatever their kind (`history::probe`).
@@ -1173,6 +1299,12 @@ struct Running {
     /// How a live session started; `None` for `req`.
     start: Option<&'static str>,
     note: Option<Note>,
+    /// `SessionEnd::retry`: the row has the key `retry`.
+    retry: Option<Retry>,
+    /// `SessionOpen::resumes`.
+    resumes: bool,
+    /// `SessionEnd::parked`.
+    parked: bool,
     /// A message above the message limit came for this session (docs/spec/config.md#event-size): the gap.
     message_limit: bool,
     /// `SessionEnd::cause`.
@@ -1251,6 +1383,9 @@ impl Running {
             Some(Note::Revisit) => members.push(r#""revisit":true"#.to_owned()),
             Some(Note::Audit) => members.push(r#""revisit":true,"audit":true"#.to_owned()),
             None => {}
+        }
+        if self.retry.is_some() {
+            members.push(r#""retry":true"#.to_owned());
         }
         if self.message_limit {
             members.push(r#""gap":"message_limit""#.to_owned());
@@ -1404,8 +1539,8 @@ impl<R> Ctx<R> {
             method = method.as_str()
         );
         let kinds = match method {
-            Method::Live => &self.kinds,
-            _ => &self.history_kinds,
+            Method::Live => Arc::clone(&self.kinds),
+            _ => self.history.own(),
         };
         Running {
             id,
@@ -1413,11 +1548,14 @@ impl<R> Ctx<R> {
             access,
             method,
             filter,
-            kinds: Arc::clone(kinds),
+            kinds,
             listed: None,
             policy: Arc::clone(&self.shared.policy),
             start: None,
             note: None,
+            retry: None,
+            resumes: false,
+            parked: false,
             message_limit: false,
             cause: None,
             saturated: Vec::new(),
@@ -1454,6 +1592,7 @@ impl<R> Ctx<R> {
             started_ms: s.started_ms,
             retries: s.retries,
             asked: s.asked != Some(false),
+            resumes: s.resumes,
         })
     }
 
@@ -1492,7 +1631,7 @@ impl<R> Ctx<R> {
             // for no time, never backwards.
             ended_ms: at.max(s.started_ms),
             found: s.found,
-            // `missing` and `unserved` are counts of the body fetch of the wanted ids, which collect closes.
+            // `missing` and `unserved` are counts of the ids of the pieces, which collect holds.
             missing: 0,
             remote_ids: s.remote_ids,
             bytes: s.cost.bytes,
@@ -1501,9 +1640,11 @@ impl<R> Ctx<R> {
             rejected: s.rejected,
             unserved: Vec::new(),
             status,
+            retry: s.retry,
             asked: s.asked != Some(false),
             gap_from_ms,
             cause: s.cause,
+            parked: s.parked,
         })
     }
 
@@ -1603,8 +1744,11 @@ impl<R> Ctx<R> {
     }
 
     /// The outcome of a new connection of either part that the relay did not refuse: answered (`None`), or failed with
-    /// its reason, one more in the run of failed ones.
-    fn dialled(&self, failed: Option<CheckReason>) {
+    /// its reason, one more in the run of failed ones. One that the proxy did not take is no outcome of the relay.
+    fn dialled(&self, failed: Option<DialError>) {
+        if failed == Some(DialError::ProxyUnreachable) {
+            return self.note(|s| s.last_error = Some(Fault::Proxy));
+        }
         let at = self.shared.clock.unix_ms();
         self.note(|s| {
             s.outcome_at_ms = Some(at);
@@ -1613,9 +1757,10 @@ impl<R> Ctx<R> {
                     s.outcome = Some(Outcome::Answered);
                     s.failed_run = 0;
                 }
-                Some(reason) => {
+                Some(failed) => {
+                    let reason = failed.reason();
                     s.outcome = Some(Outcome::Failed(reason));
-                    s.last_error = Some(reason);
+                    s.last_error = Some(reason.into());
                     s.failed_run = s.failed_run.saturating_add(1);
                 }
             }

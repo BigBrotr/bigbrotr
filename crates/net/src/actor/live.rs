@@ -23,10 +23,10 @@ use futures_util::{FutureExt, StreamExt};
 use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
-use super::status::{Counted, LiveFilter, Rate, Socket as SocketState};
+use super::status::{Counted, Rate, ReqFilter, Socket as SocketState};
 use super::{
-    Control, Cost, Ctx, Deliveries, FirstAnswer, Report, Running, SlotWait, Stop, spread,
-    stop_signal, write,
+    Control, Cost, Ctx, Deliveries, FirstAnswer, Ladder, OwnFault, Report, Running, SlotWait, Stop,
+    spread, stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
 use crate::auth::Nip42;
@@ -55,6 +55,11 @@ const RECOVERY_AHEAD_S: u64 = 900;
 /// start values.
 const LIVE_DROPS: usize = 2;
 const LIVE_DROPS_SPAN: Duration = Duration::from_secs(3_600);
+/// The fixed refusals of a filter that the relay had taken, in `LATE_REFUSALS_SPAN`, after which the next connection
+/// asks it again; the next one counts as a filter that the relay does not take, or a relay that takes a `REQ` only to
+/// close it would get a new connection for each (docs/spec/collect.md#live-filter, start values).
+const LATE_REFUSALS: usize = 2;
+const LATE_REFUSALS_SPAN: Duration = Duration::from_secs(86_400);
 /// The no-thrash rule (docs/spec/collect.md#live, rule 3): a relay whose live subscription passed the pause limit
 /// `THRASH_PASSES` times within `THRASH_SPAN` gets `CLOSE` for `THRASH_CLOSE` (start values).
 const THRASH_PASSES: usize = 3;
@@ -74,9 +79,9 @@ pub(super) struct Actor<R> {
     stopped: watch::Receiver<Option<Stop>>,
     control: watch::Receiver<Control>,
     /// With `Shared::live_lists`: the filter of the next live `REQ`, across sockets (`filter`).
-    step: LiveFilter,
+    step: ReqFilter,
     /// The filter that the relay took last: it sent an `EOSE` or an event of it.
-    taken: Option<LiveFilter>,
+    taken: Option<ReqFilter>,
     /// The live rate of the relay: every `EVENT` read on its live socket takes a token.
     bucket: Bucket,
     /// The clock times at which the live subscription passed the pause limit, in the last `THRASH_SPAN`.
@@ -89,13 +94,21 @@ pub(super) struct Actor<R> {
     /// one. Only the subscription that waited for its answer at a recovery request reads the time from that request
     /// on when its session starts (`Conn::gap_waits`, `Live::reads_gap`).
     live_sub: u64,
-    /// The failures of the current run, and the clock time of its first (docs/spec/collect.md#backoff).
+    /// The failures of the current run, and the clock time of its first (docs/spec/collect.md#backoff). `failing_for`:
+    /// how long a run that an earlier process began had lasted at the start of this one.
     failures: u32,
     first_failure: Option<Duration>,
+    failing_for: Duration,
+    /// The clock of the host kept an `AUTH` from going out since the last try of the known kinds (`filter`).
+    unsigned: bool,
+    /// The Unix milliseconds before which the first dial does not go out (`actor::Ladder`).
+    not_before_ms: Option<i64>,
     /// Violations in a row.
     violations: u32,
     /// The clock times of the live sessions that messages above the limit ended, in the last `LIVE_DROPS_SPAN`.
     live_drops: VecDeque<Duration>,
+    /// The clock times of the fixed refusals of a filter that the relay had taken (`LATE_REFUSALS`).
+    late_refusals: VecDeque<Duration>,
     /// The messages that came while no live session ran and that no other session counts (`count`): the next live
     /// session counts them, also one of a later socket.
     held: Cost,
@@ -127,6 +140,10 @@ enum After {
     Refused,
     /// The probe flagged the relay `broad filters refused`: no live socket until a probe clears it.
     Flagged,
+    /// The relay refuses to be read by this installation: no live socket until step 1 of a probe passes.
+    Shut,
+    /// A fault of this installation kept the relay from being read: no failure of the relay.
+    Own(OwnFault),
 }
 
 /// Why a live session ended `interrupted`: the `cause` of its one log line, so that an operator sees why a relay
@@ -209,7 +226,7 @@ struct Live {
     awaits: bool,
     filter: Filter,
     /// Which filter it is, and its list of kinds (`Actor::filter`).
-    asks: LiveFilter,
+    asks: ReqFilter,
     listed: Option<KindList>,
     /// An `EOSE` or an event of the last `REQ` came: the relay took its filter.
     taken: bool,
@@ -340,6 +357,8 @@ struct Conn {
     access: Access,
     /// While the `AUTH` of the socket waits for its `OK`.
     auth_wait: Option<AuthWait>,
+    /// The clock of the host kept an `AUTH` from going out.
+    unsigned: bool,
 }
 
 /// The `AUTH` of a socket that waits for its `OK` (`nip42::auth_due`).
@@ -373,20 +392,18 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         stopped: watch::Receiver<Option<Stop>>,
         control: watch::Receiver<Control>,
         gap_from_ms: Option<i64>,
+        ladder: Ladder,
     ) -> Self {
         // The status of an actor starts at `probe` (`Status::new`).
         let counted = Counted::new(
             ctx.shared.table.metrics().sockets.clone(),
             SocketState::Probe,
         );
+        let now = ctx.shared.clock.now();
         Self {
-            bucket: Bucket::new(
-                ctx.shared.limits.live_per_s,
-                ctx.shared.limits.burst,
-                ctx.shared.clock.now(),
-            ),
+            bucket: Bucket::new(ctx.shared.limits.live_per_s, ctx.shared.limits.burst, now),
             ctx,
-            step: LiveFilter::Known,
+            step: ReqFilter::Known,
             taken: None,
             counted,
             stopped,
@@ -395,10 +412,14 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             quiet_until: None,
             gap_from_ms,
             live_sub: 0,
-            failures: 0,
-            first_failure: None,
+            failures: ladder.failures,
+            first_failure: (ladder.failures > 0).then_some(now),
+            failing_for: retry::failing_for(ladder.failures),
+            unsigned: false,
+            not_before_ms: ladder.next_attempt_ms,
             violations: 0,
             live_drops: VecDeque::new(),
+            late_refusals: VecDeque::new(),
             held: Cost::default(),
             rate: Rate::new(Duration::ZERO),
             delivered: Deliveries::default(),
@@ -411,16 +432,24 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 return;
             }
             // A relay flagged `broad filters refused` gets no live subscription, so no live socket, until a probe
-            // clears the flag (docs/spec/collect.md#class).
-            let mut broad = self.ctx.broad.subscribe();
+            // clears the flag (docs/spec/collect.md#class); nor does one that refuses to be read.
+            let (mut broad, mut shut) = (self.ctx.broad.subscribe(), self.ctx.shut.subscribe());
             // A probe can set the flag while the live part waits on a ladder: that wait is over now.
-            if *broad.borrow() {
+            if *broad.borrow() || *shut.borrow() {
                 self.socket(SocketState::Probe, None);
             }
             tokio::select! {
-                _ = broad.wait_for(|flagged| !*flagged) => {}
+                () = async {
+                    cleared(&mut broad).await;
+                    cleared(&mut shut).await;
+                } => {}
                 () = stop_signal(&mut self.stopped) => return,
                 () = self.ctx.sink.closed() => return,
+            }
+            if let Some(at_ms) = self.not_before_ms.take()
+                && self.waited_until(at_ms).await.is_none()
+            {
+                return;
             }
             // The socket state while the actor waits. A flagged relay has no live socket until a probe clears the
             // flag: it waits for its probe, at no time of its own.
@@ -431,9 +460,19 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             }
             let (wait, state) = match after {
                 After::Stopped => return,
-                After::Flagged => (Duration::ZERO, SocketState::Probe),
+                After::Flagged | After::Shut => (Duration::ZERO, SocketState::Probe),
                 After::Failure => (self.failure(), SocketState::Backoff),
                 After::Revisit => (self.failure(), SocketState::Revisit),
+                After::Own(fault) => {
+                    // The end of that fault is the time of the next attempt, and nobody knows it.
+                    self.socket(SocketState::Backoff, None);
+                    let failures = self.failures;
+                    self.ctx.note(|s| s.attempts = failures);
+                    tokio::select! {
+                        () = self.ctx.own.over(fault) => continue,
+                        () = stop_signal(&mut self.stopped) => return,
+                    }
+                }
                 After::Violation => {
                     self.violations = self.violations.saturating_add(1);
                     let wait = retry::violation(self.violations, spread());
@@ -448,6 +487,23 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 () = self.ctx.shared.clock.sleep(wait) => {}
                 () = stop_signal(&mut self.stopped) => return,
             }
+        }
+    }
+
+    /// Waits for the end of the wait of an earlier process, at most the longest of the ladder ahead: a clock that was
+    /// set back since makes none longer. `None`: `stop` came first.
+    async fn waited_until(&mut self, at_ms: i64) -> Option<()> {
+        let left = at_ms.saturating_sub(self.ctx.shared.clock.unix_ms());
+        let left = Duration::from_millis(u64::try_from(left).unwrap_or(0));
+        let wait = left.min(Duration::from_secs(retry::LATE_S));
+        if wait.is_zero() {
+            return Some(());
+        }
+        let next_ms = self.ctx.shared.clock.unix_ms().saturating_add(millis(wait));
+        self.socket(SocketState::Backoff, Some(next_ms));
+        tokio::select! {
+            () = self.ctx.shared.clock.sleep(wait) => Some(()),
+            () = stop_signal(&mut self.stopped) => None,
         }
     }
 
@@ -466,13 +522,15 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let now = self.ctx.shared.clock.now();
         let first = *self.first_failure.get_or_insert(now);
         self.failures = self.failures.saturating_add(1);
-        retry::failure(self.failures, now.saturating_sub(first), spread())
+        let since_first = self.failing_for + now.saturating_sub(first);
+        retry::failure(self.failures, since_first, spread())
     }
 
     /// A successful request ends the run of failures; the table hears of it for the run of refusals of the host.
     fn success(&mut self) {
         self.failures = 0;
         self.first_failure = None;
+        self.failing_for = Duration::ZERO;
         self.ctx.note(|s| s.attempts = 0);
         self.ctx.shared.table.on_success(&self.ctx.url);
     }
@@ -509,8 +567,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 if matches!(e.reason, DialError::Revisit) {
                     return After::Revisit;
                 }
-                self.ctx.dialled(Some(e.reason.reason()));
-                After::Failure
+                self.ctx.dialled(Some(e.reason));
+                match e.reason {
+                    DialError::ProxyUnreachable => After::Own(OwnFault::Proxy),
+                    _ => After::Failure,
+                }
             }
         }
     }
@@ -527,7 +588,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 stored: Stored::default(),
                 awaits: false,
                 filter: Filter::default(),
-                asks: LiveFilter::All,
+                asks: ReqFilter::All,
                 listed: None,
                 taken: false,
                 noticed: None,
@@ -570,6 +631,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             nip42: Nip42::default(),
             access: Access::Anon,
             auth_wait: None,
+            unsigned: false,
         };
         self.rate = Rate::new(now);
         let after = self.read_on(&mut c).await;
@@ -833,6 +895,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             .filter(|&t| t > now)
             .fold(c.ping.next, Duration::min)
     }
+}
+
+/// Ends when `flag` is off.
+async fn cleared(flag: &mut watch::Receiver<bool>) {
+    let _ = flag.wait_for(|on| !*on).await;
 }
 
 /// While the socket is read: the clock time at which the live `REQ` that waits for its first answer has had `silent`

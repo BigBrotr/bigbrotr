@@ -24,11 +24,12 @@ mod live {
 
     use bigbrotr_core::policy::{LiveLists, Selector};
     use bigbrotr_core::session::Status;
+    use bigbrotr_core::sign::Signer;
     use bigbrotr_core::{
-        Class, Digest, Event, Kind, KindPolicy, Level, Method, SessionId, Sha256, Window,
+        Access, Class, Digest, Event, Kind, KindPolicy, Level, Method, SessionId, Sha256, Window,
     };
-    use bigbrotr_net::actor::status::LiveFilter;
-    use bigbrotr_net::actor::{FirstAnswer, Report, Stop};
+    use bigbrotr_net::actor::status::{ReqFilter, Socket};
+    use bigbrotr_net::actor::{FirstAnswer, Ladder, Report, SessionOpen, Stop, Stored};
     use bigbrotr_replay::{Filter, Hostile, fixtures};
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -37,7 +38,8 @@ mod live {
     use tokio_tungstenite::tungstenite::Message;
 
     use crate::common::actor::{
-        BASE_MS, Run, config, replay, spawn, spawn_admitting, spawn_at, spawn_listing, turn, unix_s,
+        BASE_MS, Run, config, identity, replay, spawn, spawn_admitting, spawn_at, spawn_listing,
+        spawn_stored, turn, unix_s,
     };
     use crate::common::tap::{Play, Tap, Up};
 
@@ -345,7 +347,7 @@ mod live {
             )
         );
         assert!(open.filter.len() <= 907);
-        assert_eq!(run.actor.status().live_filter, Some(LiveFilter::Known));
+        assert_eq!(run.actor.status().live_filter, Some(ReqFilter::Known));
         tx.send_replace(lists(&[5_050, 48_123, 48_124]));
         tokio::time::advance(Duration::from_secs(20)).await;
         assert!(
@@ -426,9 +428,9 @@ mod live {
             let mut run = spawn_listing(listener.local_addr().unwrap(), None, rx);
             let mut relay = accept(&listener).await;
             let filters = [
-                (Some(known.as_slice()), LiveFilter::Known),
-                (Some(public.as_slice()), LiveFilter::Public),
-                (None, LiveFilter::All),
+                (Some(known.as_slice()), ReqFilter::Known),
+                (Some(public.as_slice()), ReqFilter::Public),
+                (None, ReqFilter::All),
             ];
             let mut subs: Vec<String> = Vec::new();
             let mut first = 0;
@@ -545,7 +547,7 @@ mod live {
                 let live = matches!(&frame, Message::Text(t) if !t.starts_with(r#"["REQ","gap""#));
                 assert!(!live, "{frame:?}");
             }
-            assert_eq!(run.actor.status().live_filter, Some(LiveFilter::Known));
+            assert_eq!(run.actor.status().live_filter, Some(ReqFilter::Known));
         }
         let mut relay = accept(&listener).await;
         assert_eq!(read(&mut relay).await, live_req("live", Some(&known)));
@@ -605,7 +607,7 @@ mod live {
         };
         let named = format!(r#""listed":"{}""#, name(&public));
         assert!(open.filter.contains(&named), "{}", open.filter);
-        assert_eq!(run.actor.status().live_filter, Some(LiveFilter::Public));
+        assert_eq!(run.actor.status().live_filter, Some(ReqFilter::Public));
 
         // The relay keeps its filter on the next connection; after a probe with a result it is tried again.
         relay.close(None).await.unwrap();
@@ -636,6 +638,307 @@ mod live {
         relay.close(None).await.unwrap();
         let mut relay = accept(&listener).await;
         assert_eq!(read(&mut relay).await, live_req("live", Some(&known)));
+        run.stop(Stop::Clean).await;
+    }
+
+    /// What the relay of `scripted` answers to each `REQ`, and those that it got.
+    struct Script {
+        says: Arc<Mutex<Option<&'static str>>>,
+        reqs: Arc<Mutex<Vec<String>>>,
+    }
+
+    /// A relay in front of `net` that closes each `REQ` with the text of `says`, or serves it with none.
+    async fn scripted(net: &bigbrotr_replay::Handle, says: Option<&'static str>) -> (Tap, Script) {
+        let script = Script {
+            says: Arc::new(Mutex::new(says)),
+            reqs: Arc::default(),
+        };
+        let mut play = Play::pass();
+        let (says, reqs) = (script.says.clone(), script.reqs.clone());
+        play.up = Box::new(move |text| {
+            let mut words = text.split('"');
+            let (kind, sub) = (words.nth(1), words.nth(1).unwrap_or("").to_owned());
+            if kind != Some("REQ") {
+                return Up::Pass(text.to_owned());
+            }
+            reqs.lock().unwrap().push(text.to_owned());
+            match *says.lock().unwrap() {
+                Some(why) => Up::Answer(format!(r#"["CLOSED","{sub}","{why}"]"#)),
+                None => Up::Pass(text.to_owned()),
+            }
+        });
+        (Tap::play(net.addr(0), play).await, script)
+    }
+
+    impl Script {
+        /// The live `REQ`s since the last call.
+        fn live(&self) -> Vec<String> {
+            let reqs = std::mem::take(&mut *self.reqs.lock().unwrap());
+            let live = reqs.into_iter();
+            live.filter(|t| t.starts_with(r#"["REQ","live"#)).collect()
+        }
+
+        fn say(&self, says: Option<&'static str>) {
+            *self.says.lock().unwrap() = says;
+        }
+    }
+
+    const DAY: Duration = Duration::from_secs(86_400);
+
+    /// The live session that starts next.
+    async fn next_live(run: &mut Run) -> SessionOpen {
+        loop {
+            if let Report::SessionOpen(o) = run.next().await
+                && o.method == Method::Live
+            {
+                return o;
+            }
+        }
+    }
+
+    /// Property: with no key, a relay that answers `auth-required:` gets one live `REQ`, then no live connection for as
+    /// long as no probe passes: not on the failure ladder, and not after a restart of collect, whose actor starts from
+    /// the stored `auth_required`. A probe that the relay refuses too changes nothing; the probe whose step 1 passes
+    /// brings the live subscription back. With lists of kinds each filter is asked once, on the one connection. Source
+    /// of truth: the connections and the requests that the relay got; docs/spec/collect.md#backoff, rule 8.
+    #[tokio::test(start_paused = true)]
+    async fn auth_required_waits_for_probe() {
+        const NO: &str = "auth-required: members only";
+        let net = replay(config(fixtures::synthetic(3), 1, Vec::new())).await;
+        for listed in [false, true] {
+            let (tap, relay) = scripted(&net, Some(NO)).await;
+            let (_tx, rx) = tokio::sync::watch::channel(lists(&[]));
+            let live = listed.then_some(rx);
+            let run = spawn_stored(Some(tap.addr), Stored::default(), None, live.clone());
+            tokio::time::sleep(10 * DAY).await;
+            assert_eq!(run.metrics.connections_opened.get(), 1);
+            assert_eq!(relay.live().len(), if listed { 3 } else { 1 });
+            let s = run.actor.status();
+            assert_eq!(s.socket, Socket::Probe);
+            assert_eq!(s.next_attempt_ms, None);
+            assert_eq!(s.auth_required, Some(true));
+            assert_eq!(run.table.paused(&run.url), None);
+            run.stop(Stop::Clean).await;
+
+            // The restart: no live request at all, also after a probe that is refused.
+            let stored = Stored {
+                shut: true,
+                ..Stored::default()
+            };
+            let mut run = spawn_stored(Some(tap.addr), stored, None, live);
+            tokio::time::sleep(10 * DAY).await;
+            assert_eq!(run.metrics.connections_opened.get(), 0);
+            let refused = run.actor.probe(Vec::new()).await.unwrap();
+            assert!(refused.probe.auth_required);
+            tokio::time::sleep(DAY).await;
+            assert_eq!(relay.live(), Vec::<String>::new());
+            assert_eq!(run.actor.status().auth_required, Some(true));
+
+            relay.say(None);
+            let passed = run.actor.probe(Vec::new()).await.unwrap();
+            assert!(!passed.probe.auth_required);
+            next_live(&mut run).await;
+            assert_eq!(relay.live().len(), 1);
+            let s = run.actor.status();
+            assert_eq!(
+                (s.socket, s.auth_required),
+                (Socket::Connected, Some(false))
+            );
+            run.stop(Stop::Clean).await;
+        }
+    }
+
+    /// Property: with a key, a relay that takes the `AUTH` and answers `restricted:` to the authenticated live `REQ`
+    /// gets that one and no new live `REQ` until its next probe. Each start asks once again, as the relay can have
+    /// admitted the key meanwhile, so the stored flag does not hold the actor then. Source of truth: the replay relay,
+    /// which checks the `AUTH`, and the frames at the tap; docs/spec/collect.md#backoff, rule 8.
+    #[tokio::test(start_paused = true)]
+    async fn auth_refused_waits_for_probe() {
+        let net = replay(config(fixtures::synthetic(3), 0, vec![Hostile::AuthRead])).await;
+        let authed = Arc::new(AtomicBool::new(false));
+        let member = Arc::new(AtomicBool::new(false));
+        let mut play = Play::pass();
+        let (seen, is_member) = (authed.clone(), member.clone());
+        play.up = Box::new(move |text| {
+            if text.starts_with(r#"["AUTH""#) {
+                seen.store(true, Ordering::SeqCst);
+            }
+            let sub = text.split('"').nth(3).unwrap_or("");
+            let refused = seen.load(Ordering::SeqCst) && !is_member.load(Ordering::SeqCst);
+            if text.starts_with(r#"["REQ""#) && refused {
+                return Up::Answer(format!(r#"["CLOSED","{sub}","restricted: not a member"]"#));
+            }
+            Up::Pass(text.to_owned())
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let sent = |kind: &str| {
+            let log = tap.log().into_iter();
+            log.filter(|f| f.out && f.head() == (kind, "live")).count()
+        };
+        let auths = || {
+            let log = tap.log().into_iter();
+            log.filter(|f| f.out && f.text.starts_with(r#"["AUTH""#))
+                .count()
+        };
+        let key = || Some(identity(Signer::from_secret([3; 32]).unwrap(), None));
+        let mut run = spawn_stored(Some(tap.addr), Stored::default(), key(), None);
+        tokio::time::sleep(10 * DAY).await;
+        assert_eq!(run.metrics.connections_opened.get(), 1);
+        assert_eq!((sent("REQ"), auths()), (2, 1));
+        let s = run.actor.status();
+        assert_eq!((s.socket, s.auth_required), (Socket::Probe, Some(true)));
+
+        // The relay admits the key: the probe passes with it, and live reads with `access = auth`.
+        member.store(true, Ordering::SeqCst);
+        authed.store(false, Ordering::SeqCst);
+        let passed = run.actor.probe(Vec::new()).await.unwrap();
+        assert!(passed.probe.auth_required, "the anonymous reader stays out");
+        // First the anonymous session that the relay refuses.
+        while next_live(&mut run).await.access != Access::Auth {}
+        run.stop(Stop::Clean).await;
+    }
+
+    /// Property: a relay whose name has no address fails for 2 h; the actor of the next start of collect dials it at
+    /// the stored `next_attempt`, not at once, and its next wait is the hourly one: 1 h, ± 20%. A time that is further
+    /// away than the longest wait, as after a step of the clock, counts as that wait. Source of truth: the times of the
+    /// lookups; docs/spec/collect.md#backoff, the failure ladder.
+    #[tokio::test(start_paused = true)]
+    async fn ladder_survives_restart() {
+        let hour = Duration::from_secs(3_600);
+        let run = spawn_stored(None, Stored::default(), None, None);
+        tokio::time::sleep(2 * hour).await;
+        let s = run.actor.status();
+        assert_eq!(s.socket, Socket::Backoff);
+        let left = s.next_attempt_ms.unwrap() - run.clock.unix_ms_at(Instant::now());
+        assert!(left > 0);
+        run.stop(Stop::Clean).await;
+
+        let stored = |next_ms: i64| Stored {
+            ladder: Ladder {
+                failures: s.attempts,
+                next_attempt_ms: Some(BASE_MS + next_ms),
+            },
+            ..Stored::default()
+        };
+        let start = Instant::now();
+        let mut run = spawn_stored(None, stored(left), None, None);
+        turn().await;
+        let waits = run.actor.status();
+        assert_eq!(
+            (waits.socket, waits.next_attempt_ms, waits.attempts),
+            (Socket::Backoff, Some(BASE_MS + left), s.attempts)
+        );
+        let first = run.lookups.recv().await.unwrap();
+        assert_eq!(
+            first - start,
+            Duration::from_millis(u64::try_from(left).unwrap())
+        );
+        let next = run.lookups.recv().await.unwrap() - first;
+        assert!((hour * 4 / 5..=hour * 6 / 5).contains(&next), "{next:?}");
+        run.stop(Stop::Clean).await;
+
+        let start = Instant::now();
+        let mut run = spawn_stored(None, stored(i64::MAX - BASE_MS), None, None);
+        let first = run.lookups.recv().await.unwrap() - start;
+        assert_eq!(first, 6 * hour);
+        // A time that is past: at once.
+        let start = Instant::now();
+        let mut run = spawn_stored(None, stored(-60_000), None, None);
+        assert_eq!(run.lookups.recv().await.unwrap(), start);
+    }
+
+    /// Property: `CLOSED blocked:` to the last filter of a live `REQ` that lists kinds refuses this installation: the
+    /// host pause of 60 s, one refusal with the key `blocked`, a session status `refused`, and no failure of the
+    /// ladder; after the pause the subscription comes back once the relay serves. A relay whose `REQ` lists no kinds
+    /// refused the filter: no pause, no refusal, and no other `REQ` until a probe. Source of truth: the reports, the
+    /// times and the frames; docs/spec/collect.md#backoff, rule 8.
+    #[tokio::test(start_paused = true)]
+    async fn blocked_is_refused() {
+        const NO: &str = "blocked: your address is not welcome";
+        let net = replay(config(fixtures::synthetic(3), 1, Vec::new())).await;
+        let (tap, relay) = scripted(&net, Some(NO)).await;
+        let (_tx, rx) = tokio::sync::watch::channel(lists(&[]));
+        let mut run = spawn_stored(Some(tap.addr), Stored::default(), None, Some(rx));
+        let refusal = loop {
+            if let Report::Refused { refusal, .. } = run.next().await {
+                break refusal;
+            }
+        };
+        assert_eq!((refusal.key(), refusal.is_no()), ("blocked", true));
+        turn().await;
+        assert_eq!(relay.live().len(), 3, "the three filters, once each");
+        let s = run.actor.status();
+        assert_eq!(s.socket, Socket::Refused);
+        assert_eq!(s.auth_required, None);
+        assert!(run.table.paused(&run.url).is_some());
+        let at = Instant::now();
+        relay.say(None);
+        next_live(&mut run).await;
+        let waited = at.elapsed().as_secs();
+        assert!((48..=75).contains(&waited), "{waited}");
+        run.stop(Stop::Clean).await;
+
+        relay.live();
+        relay.say(Some(NO));
+        let mut run = spawn_stored(Some(tap.addr), Stored::default(), None, None);
+        tokio::time::sleep(10 * DAY).await;
+        assert_eq!(relay.live().len(), 1);
+        assert_eq!(run.table.paused(&run.url), None);
+        assert_eq!(run.actor.status().socket, Socket::Probe);
+        while let Ok(report) = run.reports.try_recv() {
+            assert!(!matches!(report, Report::Refused { .. }), "{report:?}");
+        }
+    }
+
+    /// Property: a list that the relay took and closes later ends the session as any other, and the next
+    /// connection asks it again (docs/spec/collect.md#live-filter, the last sentence of "The filter that a relay
+    /// took"): the relay refused none of the other filters.
+    #[tokio::test(start_paused = true)]
+    async fn a_taken_list_closed_later_is_asked_again() {
+        for why in [
+            "auth-required: the time of guests is over",
+            "restricted: too many reads",
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (_tx, rx) = tokio::sync::watch::channel(lists(&[]));
+            let mut run = spawn_listing(listener.local_addr().unwrap(), None, rx);
+            let mut relay = accept(&listener).await;
+            let known = read(&mut relay).await;
+            write(&mut relay, r#"["EOSE","live"]"#).await;
+            next_live(&mut run).await;
+            write(&mut relay, &format!(r#"["CLOSED","live","{why}"]"#)).await;
+            let again = tokio::time::timeout(DAY, accept(&listener)).await;
+            let s = run.actor.status();
+            let mut relay =
+                again.unwrap_or_else(|_| panic!("{why}: no connection in a day: {s:?}"));
+            assert_eq!(read(&mut relay).await, known, "{why}");
+            run.stop(Stop::Clean).await;
+        }
+    }
+
+    /// Property: a relay that takes each live `REQ` only to close it with a fixed refusal gets no connection for each
+    /// of them for ever: the known kinds three times in a day, then each other filter once, then nothing before a
+    /// probe. Source of truth: the `REQ`s that the listener read; docs/spec/collect.md#live-filter.
+    #[tokio::test(start_paused = true)]
+    async fn a_list_taken_only_to_be_closed_ends() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_tx, rx) = tokio::sync::watch::channel(lists(&[]));
+        let run = spawn_listing(listener.local_addr().unwrap(), None, rx);
+        let mut asked = Vec::new();
+        while let Ok(mut relay) = tokio::time::timeout(DAY / 2, accept(&listener)).await {
+            asked.push(read(&mut relay).await);
+            write(&mut relay, r#"["EOSE","live"]"#).await;
+            write(&mut relay, r#"["CLOSED","live","restricted: no"]"#).await;
+        }
+        assert_eq!(asked.len(), 5, "{asked:?}");
+        assert!(asked[..3].iter().all(|f| *f == asked[0]), "{asked:?}");
+        assert!(
+            asked[3] != asked[0] && asked[3].contains("kinds"),
+            "{asked:?}"
+        );
+        assert_eq!(asked[4], r#"["REQ","live",{"limit":0}]"#);
+        let s = run.actor.status();
+        assert_eq!((s.socket, s.auth_required), (Socket::Probe, Some(true)));
         run.stop(Stop::Clean).await;
     }
 

@@ -78,19 +78,11 @@ CREATE SEQUENCE session_id;              -- taken in blocks of 1,000 per process
 CREATE SEQUENCE import_id MAXVALUE 65535; -- imports.id and the src of its sightings; never reused
 CREATE SEQUENCE rank_run;                -- rank_runs.run, one per ranking computation; never reused (v0.10)
 
-CREATE TABLE wanted (                    -- NIP-77 ids announced without a body, and the stored ids that a refetch asks
-  id       bytea,
-  relay    integer REFERENCES relay(id),
-  at       timestamptz NOT NULL,
-  attempts smallint NOT NULL DEFAULT 0,
-  job      bigint,                       -- job.id of the refetch that asks the id; NULL: a NIP-77 id
-  PRIMARY KEY (id, relay)
-);
-CREATE INDEX wanted_job ON wanted (job) WHERE job IS NOT NULL;
-
-CREATE TABLE wanted_count (              -- the NIP-77 rows of wanted, by relay: the sum of n over the rows of the relay
-  relay integer NOT NULL,
-  n     bigint NOT NULL                  -- the rows that one statement added (above 0) or deleted (below 0), or the sum of such rows
+CREATE TABLE refetch (                   -- the stored ids that a refetch asks again for a richer body
+  job    bigint,                         -- job.id of the refetch
+  id     bytea,
+  relays integer[] NOT NULL,             -- relay.id of those that can hold it, the last that gave it first
+  PRIMARY KEY (job, id)
 );
 
 CREATE TABLE marked_day (                -- an insert day whose locator rows were skipped or may be lost
@@ -138,9 +130,10 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   day            date,                   -- the UTC day of the counters below
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
-  refusals_day   jsonb,                  -- refusals by answer: the HTTP status, rate-limited, notice_rate, notice_limit, notice_slow
+  refusals_day   jsonb,                  -- refusals by answer: the HTTP status, rate-limited, blocked, notice_rate, notice_limit, notice_slow
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
   broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
+  history_filter text CHECK (history_filter IN ('kept', 'known', 'public', 'all')),  -- the kinds of the history requests that the relay took at its last probe (collect.md#class); NULL = not probed
   attempts       integer NOT NULL,
   next_attempt   timestamptz,
   last_error     text,
@@ -428,21 +421,3 @@ END
 $$;
 
 CREATE TRIGGER batch_fence BEFORE INSERT ON batch FOR EACH ROW EXECUTE FUNCTION batch_fence();
-
--- The count of wanted beside the table (docs/spec/data.md#wanted-count): a count of the rows themselves reads the whole
--- table. Each statement that adds or deletes rows of wanted writes one row for each relay it touched, in its own
--- transaction, so a rollback takes the count back too. A row per statement and never an UPDATE of one row per relay: the
--- epoch transaction would hold that row until its COMMIT, and every other writer of the relay would wait for it.
-CREATE FUNCTION wanted_count() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN
-  INSERT INTO wanted_count (relay, n)
-    SELECT relay, CASE TG_OP WHEN 'INSERT' THEN count(*) ELSE -count(*) END FROM changed
-    WHERE job IS NULL GROUP BY relay;
-  RETURN NULL;
-END
-$$;
-
-CREATE TRIGGER wanted_added AFTER INSERT ON wanted REFERENCING NEW TABLE AS changed
-  FOR EACH STATEMENT EXECUTE FUNCTION wanted_count();
-CREATE TRIGGER wanted_gone AFTER DELETE ON wanted REFERENCING OLD TABLE AS changed
-  FOR EACH STATEMENT EXECUTE FUNCTION wanted_count();

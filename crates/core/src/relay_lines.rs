@@ -24,11 +24,11 @@ const REFUSES: &str = "refuses this installation";
 
 /// What the relay said last in its run of refusals: `HTTP 403`.
 pub fn said(r: &Refused) -> String {
-    let status = r.answer.as_ref().and_then(|a| a.http_status);
-    status.map_or_else(
-        || "a rate-limited answer".to_owned(),
-        |status| format!("HTTP {status}"),
-    )
+    match r.answer.as_ref().map(|a| (a.http_status, a.blocked)) {
+        Some((Some(status), _)) => format!("HTTP {status}"),
+        Some((None, true)) => "blocked".to_owned(),
+        Some((None, false)) | None => "a rate-limited answer".to_owned(),
+    }
 }
 
 /// The refusal line; `None` with no run of refusals. While no pause runs the line names none: the next connection of
@@ -158,6 +158,7 @@ mod tests {
             login_ms: None,
             words: Some(words),
             answer: Some(RefusedAnswer {
+                blocked: false,
                 http_status: Some(status),
                 retry_after: retry.map(str::to_owned),
                 server: None,
@@ -169,9 +170,8 @@ mod tests {
 
     // Property: each refusal line equals the line of the specification byte for byte; a run whose last answer is HTTP
     // 403 after another refusal does not say "one connection a day", which it does not get; no run has no line, a run
-    // with no pause in force names none, and a header of the relay goes through the inert form of the surface. The
-    // line of a run of `blocked:` answers has no word yet. Source of truth: the `refused` lines of
-    // docs/spec/census.md#reading, read from the file.
+    // with no pause in force names none, and a header of the relay goes through the inert form of the surface. Source
+    // of truth: the `refused` lines of docs/spec/census.md#reading, read from the file.
     #[test]
     fn refused_lines() {
         let spec = lines("refused");
@@ -184,7 +184,10 @@ mod tests {
             line(&run(Words::RefusesDaily, 402, None, None)),
             spec[2].replace("403", "402")
         );
-        assert!(spec[3].contains("(blocked;"));
+        let mut blocked = run(Words::RefusesDaily, 403, None, None);
+        let answer = blocked.answer.as_mut().unwrap();
+        (answer.http_status, answer.blocked) = (None, true);
+        assert_eq!(line(&blocked), spec[3]);
         assert_eq!(
             line(&run(Words::BotProtection, 403, None, Some("challenge"))),
             spec[4]

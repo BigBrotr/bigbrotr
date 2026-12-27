@@ -139,6 +139,47 @@ fn closed_text_table() {
     }
 }
 
+/// Property: in the answer to a request that any reader may send (the live `REQ`, the `read` of the census) `blocked:`
+/// is a refusal of this reader, a flat no with the key `blocked` and no value of its own; every other prefix keeps the
+/// class that it has in any answer, `rate-limited:` a refusal and the rest none. Three answers never change by waiting:
+/// `auth-required:`, `restricted:` and `blocked:`. Source of truth: docs/spec/collect.md#backoff, the refused row and
+/// rule 8, copied here by hand, one line per prefix.
+#[test]
+fn closed_prefixes() {
+    use Refusal::{ClosedBlocked, ClosedRateLimited};
+    let table = [
+        ("auth-required", None, None, true),
+        ("payment-required", None, None, false),
+        ("pow", None, None, false),
+        ("restricted", None, None, true),
+        ("blocked", Some(ClosedBlocked), None, true),
+        (
+            "rate-limited",
+            Some(ClosedRateLimited),
+            Some(ClosedRateLimited),
+            false,
+        ),
+        ("invalid", None, None, false),
+        ("unsupported", None, None, false),
+        ("duplicate", None, None, false),
+        ("mute", None, None, false),
+        ("error", None, None, false),
+        ("unknown-word", None, None, false),
+    ];
+    for (prefix, read, any, fixed) in table {
+        let text = format!("{prefix}: words of the relay");
+        assert_eq!(Refusal::from_read(&text), read, "{prefix}");
+        assert_eq!(Refusal::from_closed(&text), any, "{prefix}");
+        assert_eq!(Closed::parse(&text).is_fixed(), fixed, "{prefix}");
+    }
+    assert_eq!(Refusal::from_read("blocked by the operator"), None);
+    assert!(ClosedBlocked.is_no());
+    assert_eq!(ClosedBlocked.key(), "blocked");
+    // It carries no value of its own: 60 s first, as the 403 with none.
+    assert_eq!(ClosedBlocked.obeyed_s(Some(86_400)), 0);
+    check(ClosedBlocked, None, 0, 60);
+}
+
 /// `wait_s` without spread, and `until_ms` inside ±20% of it, for the lowest, middle and highest spread. The spread
 /// is in thousandths of the wait: its ends move the pause end by exactly -20% and +20%, half of it by ±10%, and a
 /// value outside is clamped to the nearer end. The pause never ends before the relay's own value (up to 24 h; a

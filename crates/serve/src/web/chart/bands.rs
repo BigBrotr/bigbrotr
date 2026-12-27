@@ -304,7 +304,7 @@ fn drawn(
     }
 }
 
-/// The look of a result. A `neg` session covers its window when it ends `ok` or when the room of `wanted` cut it: its
+/// The look of a result. A `neg` session covers its window when it ends `ok` or when its visit ended before it: its
 /// row then holds the stretch that it covers (docs/spec/data.md#sessions).
 fn look(method: Option<Method>, status: Status) -> usize {
     match status {

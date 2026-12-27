@@ -73,7 +73,7 @@ async fn level_raise_waits() {
     assert!(trigger(&rig, D).await.is_none(), "it runs");
     assert_eq!(state(&rig).await, "waiting 0");
     rig.write(&[request.tag(&["e", &hex32(3, 3)])]).await;
-    rig.pg("DELETE FROM wanted").await;
+    rig.pg("DELETE FROM refetch").await;
     let Step::Ended { end, .. } = step(&rig).await else {
         panic!("the refetch goes on");
     };

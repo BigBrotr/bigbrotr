@@ -25,7 +25,6 @@ mod chain {
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
     use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
-    use bigbrotr_store::pg::rows::wanted;
     use bigbrotr_store::testkit::Manual;
     use bigbrotr_store::writer::{Cold, Lane, Writer};
     use proptest::prelude::*;
@@ -1207,7 +1206,6 @@ mod chain {
         /// The keys `(id, relay)` of `sightings`, the id as upper hex, each with whether `events` holds its body.
         present: BTreeMap<(String, u32), bool>,
         finals: Vec<Final>,
-        wanted: BTreeSet<(String, u32)>,
         cursors: Vec<CursorRow>,
         /// The `w` of the newest `batch` row, 0 before the first.
         w: i64,
@@ -1247,15 +1245,13 @@ mod chain {
                 "SELECT coalesce((SELECT (extract(epoch FROM w) * 1000)::bigint FROM batch \
                  ORDER BY epoch DESC LIMIT 1), 0)",
             );
-            let (present, finals, wanted, cursors, w) =
-                tokio::join!(present, finals, wanted_keys(db), cursors, w);
+            let (present, finals, cursors, w) = tokio::join!(present, finals, cursors, w);
             let present = present.unwrap().into_iter();
             Facts {
                 present: present
                     .map(|(id, relay, body)| ((id, relay), body))
                     .collect(),
                 finals: finals.unwrap(),
-                wanted,
                 cursors,
                 w,
             }
@@ -1342,24 +1338,9 @@ mod chain {
     }
 
     /// The checks of a random epoch, after a refused commit and after an acknowledged one: no final row before a row
-    /// of its relay received in its window; each `neg` announcement `(id, relay)` keeps its `wanted` row or has its
-    /// sighting; after an acknowledgement, each `pinned` is the oldest row of its relay that is neither in the record
+    /// of its relay received in its window; after an acknowledgement, each `pinned` is the oldest row of its relay that is neither in the record
     /// nor lost; and the invariants of `Facts`.
-    fn random_checks(
-        facts: &Facts,
-        relays: &[RelayId],
-        sent: &[Sent],
-        announced: &[(String, usize)],
-        acked: bool,
-        at: &str,
-    ) {
-        for (id, k) in announced {
-            let key = (id.clone(), relays[*k].0);
-            assert!(
-                facts.wanted.contains(&key) || facts.present.contains_key(&key),
-                "{at}: the announcement {key:?} has neither its wanted row nor its sighting"
-            );
-        }
+    fn random_checks(facts: &Facts, relays: &[RelayId], sent: &[Sent], acked: bool, at: &str) {
         // The receive times of the rows of each relay that are not in the record, each with whether a crash lost it.
         let mut absent: Vec<Vec<(i64, bool)>> = vec![Vec::new(); relays.len()];
         for s in sent {
@@ -1406,8 +1387,8 @@ mod chain {
         // Per relay: whether its open session ends, or one opens.
         let strategy = random(prop::collection::vec(any::<bool>(), RELAYS));
         let mut sent: Vec<Sent> = Vec::new();
-        // Each `neg` announcement `(id, relay)`: its `wanted` row, written first, is deleted by a move after it.
-        let mut announced: Vec<(String, usize)> = Vec::new();
+        // The `neg` announcements.
+        let mut announced = 0;
         // Each event sent new, and the relay that brought it.
         let mut bodies: Vec<(Event, usize)> = Vec::new();
         let mut map = Recent::default();
@@ -1427,8 +1408,6 @@ mod chain {
             now += c.advance_ms;
             let mut clock = now;
             let mut epoch = testkit::epoch(number);
-            // Per relay: the ids that it announces in this epoch.
-            let mut wants: [Vec<[u8; 32]>; RELAYS] = Default::default();
             for (ops, sessions) in &c.bursts {
                 for op in ops {
                     let (e, k, neg) = match op {
@@ -1459,10 +1438,8 @@ mod chain {
                         let Some(known) = map.known_id(&e.id) else {
                             continue;
                         };
-                        wants[k].push(e.id.0);
                         cold.announced(&mut epoch, known, relay, Access::Anon, recv, clock);
-                        cold.arrived(&mut epoch, relay, vec![e.id]);
-                        announced.push((id.clone(), k));
+                        announced += 1;
                     } else {
                         let a = known_copy(&e, relay, recv);
                         let seen = map.enter(&a, number);
@@ -1496,25 +1473,10 @@ mod chain {
                     cold.session(&mut epoch, row, Change::Keep);
                 }
             }
-            for (relay, want) in relays
-                .iter()
-                .zip(&wants)
-                .filter(|(_, want)| !want.is_empty())
-            {
-                let relay = i32::try_from(relay.0).unwrap();
-                wanted::insert(
-                    db.postgres(),
-                    relay,
-                    std::time::SystemTime::UNIX_EPOCH,
-                    want,
-                )
-                .await
-                .unwrap();
-            }
             cold.fill(&mut epoch, now, false);
             testkit::seal(&mut epoch, now, recv);
             failed += refused(&db, &mut w, &epoch, &c.faults, |facts, acked| {
-                random_checks(facts, &relays, &sent, &announced, acked, &at);
+                random_checks(facts, &relays, &sent, acked, &at);
             })
             .await;
             // A run can draw no crash, and a crash can lose no row: until one did, the first epoch of the second half
@@ -1533,21 +1495,21 @@ mod chain {
                 w.close_open_sessions().await.unwrap();
                 open = [None; RELAYS];
                 let facts = Facts::read(&db).await;
-                random_checks(&facts, &relays, &sent, &announced, false, &at);
+                random_checks(&facts, &relays, &sent, false, &at);
                 number = last_number(&db).await;
                 continue;
             }
             w.commit(&epoch).await.unwrap();
             let facts = Facts::read(&db).await;
-            random_checks(&facts, &relays, &sent, &announced, true, &at);
+            random_checks(&facts, &relays, &sent, true, &at);
         }
         drain(&mut w, &mut cold, number + 1, now, recv).await;
         let facts = Facts::read(&db).await;
-        random_checks(&facts, &relays, &sent, &announced, true, "drained");
+        random_checks(&facts, &relays, &sent, true, "drained");
         assert_eq!(broken(&db).await, []);
         assert!(sent.iter().any(|s| s.lost), "no crash lost a row");
         assert!(sent.len() > bodies.len(), "no event came again");
-        assert!(!announced.is_empty(), "no neg announcement");
+        assert!(announced > 0, "no neg announcement");
         assert!(failed > 0, "no refused step");
     }
 

@@ -19,11 +19,16 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
     /// After a refusal for AUTH, of the live `REQ` with its prefix `live`, or of the recovery (`None`): the one `AUTH`
     /// of the socket goes out now, with `Shared::auth` and a challenge of the relay on the socket, and its `OK` is
     /// waited for (`auth_due`); a refusal while it waits joins it. Whether the refused request goes out once more
-    /// after `OK true`. No key, no challenge, or the `AUTH` of the socket already got its answer: no. A send that
-    /// fails marks the socket broken.
+    /// after `OK true`. No key, a clock that stops it (`Conn::unsigned`), no challenge, or the `AUTH` of the socket
+    /// already got its answer: no. A send that fails marks the socket broken.
     pub(super) async fn answer_auth(&mut self, c: &mut Conn, live: Option<Closed>) -> bool {
         if c.auth_wait.is_none() {
-            let Some(signer) = self.ctx.shared.auth.as_ref() else {
+            let Some(identity) = self.ctx.shared.auth.as_ref() else {
+                return false;
+            };
+            let Some(signer) = identity.signer() else {
+                c.unsigned = c.nip42.can_answer();
+                self.unsigned |= c.unsigned;
                 return false;
             };
             let now_ms = self.ctx.shared.clock.unix_ms();

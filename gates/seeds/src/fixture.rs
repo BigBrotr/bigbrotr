@@ -37,7 +37,7 @@ const RELAYS: [(u32, &str, u32, u8); 22] = [
     (1, "wss://a.example", 1, 0),
     (2, "wss://b.example", 2, 0),
     (3, "wss://a.example/path", 1, 0), // a second URL of host 1
-    (4, "wss://c.example", 3, 0),      // answered 8 of 10 rounds
+    (4, "wss://c.example", 3, 0),      // answered 8 of 9 attempts
     (5, "wss://d.example", 4, 0),      // an inconsistent history session
     (6, "wss://e.example", 5, 0),      // an alias
     (7, "wss://f.example", 6, 0),
@@ -184,7 +184,7 @@ async fn record(ch: &Client) -> Result<Record, String> {
     for &(relay, ..) in &RELAYS {
         for round in 1..=10u64 {
             match (relay, round) {
-                (4, 1 | 2) => check(
+                (4, 1) => check(
                     &mut checks,
                     "open",
                     relay,
@@ -233,7 +233,8 @@ async fn record(ch: &Client) -> Result<Record, String> {
                         "NULL",
                     );
                 }
-                (14, 6) => {
+                // c: so is one that `blocked:` closed: 8 of 9, not 9 of 10.
+                (14, 6) | (4, 2) => {
                     check(&mut checks, "open", relay, round, 1, "ok", "", "NULL");
                     check(
                         &mut checks,
@@ -242,7 +243,11 @@ async fn record(ch: &Client) -> Result<Record, String> {
                         round,
                         1,
                         "fail",
-                        "rate-limited",
+                        if relay == 4 {
+                            "blocked"
+                        } else {
+                            "rate-limited"
+                        },
                         "NULL",
                     );
                 }

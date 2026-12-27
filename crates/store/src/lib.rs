@@ -411,7 +411,7 @@ pub struct Store {
     pg: pg::Shared,
     /// The PostgreSQL URL: the writer opens its own connection with it, for its transactions.
     pg_config: tokio_postgres::Config,
-    /// The connection of the transactions of the store itself (`Store::fetch_failed`): a transaction on `pg` would
+    /// The connection of the transactions of the store itself (`Store::relay_host`): a transaction on `pg` would
     /// take in every request that another task sends on it meanwhile. Opened at its first use.
     pg_tx: pg::Slot,
     /// The password of the ClickHouse URL. The SQL users that a migration creates take it until `init` writes the

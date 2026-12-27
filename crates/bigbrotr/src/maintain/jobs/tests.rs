@@ -1531,7 +1531,7 @@ async fn daily_jobs() {
 
 // Property: a refetch that waits runs in steps, one at a tick and beside the other jobs: it goes on while the bulk work
 // pauses, no job after it is held back, and with no refetch it is no job of the status row. The record is empty, so its
-// job ends at its first step; one with a row in `wanted` goes on until the row is gone. Source of truth:
+// job ends at its first step; one with a row in `refetch` goes on until the row is gone. Source of truth:
 // docs/spec/code.md#maintain-jobs, and the `job` rows by SQL.
 #[tokio::test]
 async fn a_refetch_goes_in_steps() {
@@ -1547,7 +1547,7 @@ async fn a_refetch_goes_in_steps() {
             r#"INSERT INTO job (name, args, state) VALUES ('refetch:7', '{"level":"full","since":0}', 'queued');
                INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source)
                  VALUES ('wss://r1', 1, 'clearnet', 'active', now(), now(), 'operator');
-               INSERT INTO wanted (id, relay, at, job) SELECT decode(repeat('ab', 32), 'hex'), r.id, now(), j.id FROM relay r, job j WHERE j.name = 'refetch:7'"#,
+               INSERT INTO refetch (job, id, relays) SELECT j.id, decode(repeat('ab', 32), 'hex'), ARRAY[r.id] FROM relay r, job j WHERE j.name = 'refetch:7'"#,
         )
         .await
         .unwrap();
@@ -1560,7 +1560,7 @@ async fn a_refetch_goes_in_steps() {
         assert_eq!(state().await, "running");
     }
     db.postgres()
-        .batch_execute("DELETE FROM wanted")
+        .batch_execute("DELETE FROM refetch")
         .await
         .unwrap();
     assert_eq!(step(&mut m, now + 3 * TICK_MS).await, Some("refetch"));
@@ -1630,8 +1630,31 @@ async fn starts_count_the_kills() {
         assert_eq!(row["starts"], json!(starts));
         assert_eq!(Last::of_row(&row), Last::of_row(&end));
     }
-    with.stopped(&[job.row()]).await;
+    with.uncount(&[job.row()]).await;
     assert_eq!(row().await, end);
+}
+
+// Property: the starts of runs that were killed count no more once nothing is left of their work, as after a
+// `bigbrotr rebuild` of a person, so `DerivedLag` ends though no run of the job does. Source of truth: the starts written
+// here, docs/spec/code.md#maintain-jobs.
+#[tokio::test]
+async fn starts_end_with_their_work() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let mut m = working(&db, no_target()).await;
+    let (_, after) = until_idle(&mut m, NOW).await;
+    let session = m.jobs.with.session().await.unwrap();
+    let jobs = ["statistics", "rebuilds"].map(|name| TABLE.iter().find(|job| job.name == name));
+    for job in jobs.iter().flatten() {
+        begin(&session, job).await.unwrap();
+        begin(&session, job).await.unwrap();
+    }
+    let (started, _) = until_idle(&mut m, after + 5 * MINUTE_MS).await;
+    for job in jobs.iter().flatten() {
+        assert!(!started.contains(&job.name), "{started:?}");
+        let row = session.position(&job.row()).await.unwrap().unwrap();
+        assert_eq!(row[STARTS], Value::Null, "{row}");
+    }
 }
 
 // Property: a wrong row in the weekly scrub raises `ScrubFailed` at the tick after it, and a maintain that starts again
@@ -1904,9 +1927,10 @@ async fn months_of(db: &TempDb, table: &str) -> Vec<String> {
 // it. On the next day the day job runs once, at 00:15, and brings the tables to 2027-06-01; at the checks after it
 // nothing is due and no job of the tables runs. A day that an import holds open runs at the first
 // check after its end, and on a day with no closed one the job does not run. The monthly runner computes May on
-// 2027-06-02, the day on which 2027-06-01 is closed, and not on the day before; it and `keep` run once a day, at the hour
-// for heavy jobs. The status row lists each job. Source of truth: docs/spec/statistics.md#day-job and #monthly (the
-// times), docs/spec/code.md#maintain-jobs, `derived` and the `job` rows read here.
+// 2027-06-02, the day on which 2027-06-01 is closed, and not on the day before, and the day job then writes the headlines
+// of its tables; it and `keep` run once a day, at the hour for heavy jobs. The status row lists each job. Source of
+// truth: docs/spec/statistics.md#day-job, #monthly (the times) and #headline-log, docs/spec/code.md#maintain-jobs,
+// `derived` and the `job` rows read here.
 #[tokio::test]
 async fn statistics_jobs() {
     let db = TempDb::new().await;
@@ -1947,7 +1971,11 @@ async fn statistics_jobs() {
 
     bring(100, day(0) + 12 * HOUR_MS).await;
     let second = watch(&mut m, day(1), &minutes).await;
-    assert_eq!(second, [&[(15, "statistics")][..], &hour].concat());
+    let of_months = (185, "statistics");
+    assert_eq!(
+        second,
+        [&[(15, "statistics")][..], &hour, &[of_months]].concat()
+    );
     assert_eq!(done(&db, &tables).await, [JUNE / DAY_MS; 3]);
     for table in ["overlap", "replication_month", "author_volume_month"] {
         assert_eq!(months_of(&db, table).await, ["202705"], "{table}");

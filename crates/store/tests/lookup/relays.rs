@@ -1801,8 +1801,8 @@ async fn checks_page() {
 // Property: the sessions page of an address lists its sessions, open ones with `ended_ms` null, by `started` newest
 // first; `method`, `status`, `since` and `until` filter (a bound whose milliseconds pass `i64::MAX` is the end of
 // time), the walk by cursor gives each once. `live` of the relay document counts its open live and history sessions
-// and names the open live one; `received` sums the `found` of its closed `live` and `req` sessions (`last_24h`: ended in
-// 24 h), the `neg` ones apart, and `rejected` over all closed sessions. Source of truth: docs/spec/api.md#res-relay
+// and names the open live one; `received` sums the `found` of its closed sessions (`last_24h`: ended in 24 h) and
+// their `rejected`, and `announced` the ids that its lists held. Source of truth: docs/spec/api.md#res-relay
 // (`live`, `received`, `-/sessions`), against the rows below.
 #[tokio::test]
 async fn sessions_page() {
@@ -1828,7 +1828,7 @@ async fn sessions_page() {
     let mut req = Ses::closed(11, 1, "req", NOW - 2 * DAY, NOW - 2 * DAY + HOUR, 20);
     req.rejected = 2;
     let mut neg = Ses::closed(12, 1, "neg", NOW - DAY, NOW - 23 * HOUR, 30);
-    neg.missing = 4;
+    (neg.missing, neg.remote_ids) = (4, 300);
     let all = [
         Ses::closed(10, 1, "live", NOW - 3 * DAY, NOW - 2 * DAY, 10),
         req,
@@ -1958,7 +1958,7 @@ async fn sessions_page() {
             c.announced.last_24h,
             c.announced.total
         ),
-        (5, 35, 2, 30, 30)
+        (35, 65, 2, 300, 300)
     );
     // a collected relay with no status row and no open session: the socket of a new row, no session
     let t = lookup::relay(&store, &url("wss://t.example"), &discovered(), NOW)
