@@ -134,7 +134,8 @@ pub async fn summary(
         let missing = missing.filter(|(name, _)| is_named(name));
         let missing = missing.map(|(name, word)| (name.as_str().to_owned(), word));
         let missing = Missing(missing.collect());
-        let cut = cut(r, day, &states).await?;
+        // The log keeps the number of its day, whatever map came later.
+        let cut = cut(r, day, &states, |_| false).await?;
         let link = filter.link(Question::Summary);
         let link = link.with("as_of", &date(day.into()));
         let link = link.page(page.limit.into(), page.after);

@@ -1,7 +1,8 @@
 -- How long after its first live arrival anywhere an event arrived live on a relay that its author declared as a write
 -- relay at created_at, for the pairs that are new on {d1} to {d2}, one slice {a} to {b} of created_at with the ids {i}
--- to {j} (docs/spec/statistics.md#relay-lag), from day_pairs and day_events, into relay_lag_part. The version of a list
--- that held at created_at is the last one before it, and it counts once also when it names two addresses of the relay.
+-- to {j} (docs/spec/statistics.md#relay-lag), from day_pairs and day_events, into relay_lag_part. The list of a pair is
+-- the last one before created_at among those stored up to the insert day of the pair, so a pair counts by the same list
+-- in a rebuild and after another relay map. {canon}: as in day_pairs.sql.
 INSERT INTO relay_lag_slice
 SELECT p.relay AS relay, toYYYYMM(toDateTime(least(p.created_at, 4294967295))) AS month,
        if(p.lag = 0, toInt8(0), toInt8(floor(log2(p.lag)) + 1)) AS b, p.mi AS ins, count()
@@ -19,13 +20,26 @@ FROM (
   ) AS e ON e.created_at = p.created_at AND e.id = p.id AND e.x = p.mi
 ) AS p
 ASOF INNER JOIN (
-  SELECT w.pubkey AS pubkey, dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay,
-         w.t_from AS t_from, w.t_to AS t_to
-  FROM write_relay_span AS w FINAL INNER JOIN relays AS r ON r.url = w.url
-  WHERE w.t_from < w.t_to AND w.marker IN ('', 'write') AND w.pubkey IN (
-    SELECT pubkey FROM day_pairs
+  SELECT l.pubkey AS pubkey, d.day AS day, l.t_from AS t_from, min(l.list) AS list
+  FROM write_relay_span AS l
+  INNER JOIN (
+    SELECT DISTINCT pubkey, mi AS day FROM day_pairs
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-      AND mi BETWEEN {d1:UInt16} AND {d2:UInt16} AND ll = mi)
-) AS w ON w.pubkey = p.pubkey AND w.relay = p.relay AND w.t_from <= p.created_at
-WHERE p.created_at < w.t_to
+      AND mi BETWEEN {d1:UInt16} AND {d2:UInt16} AND ll = mi
+  ) AS d ON d.pubkey = l.pubkey
+  WHERE l.url = '' AND l.ins <= d.day AND l.t_from <= {b:UInt64}
+    AND l.pubkey IN (  -- by the key of the table: the join alone reads every author
+      SELECT pubkey FROM day_pairs
+      WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+        AND mi BETWEEN {d1:UInt16} AND {d2:UInt16} AND ll = mi)
+  GROUP BY pubkey, day, t_from
+) AS l ON l.pubkey = p.pubkey AND l.day = p.mi AND l.t_from <= p.created_at
+WHERE p.created_at < 18446744073709551615  -- the end of the newest list
+  AND (l.list, p.relay) IN (
+    SELECT w.list, dictGetOrDefault({canon:String}, 'canonical', toUInt64(r.id), r.id)
+    FROM write_relay_span AS w INNER JOIN relays AS r ON r.url = w.url
+    WHERE w.marker IN ('', 'write') AND w.pubkey IN (
+      SELECT pubkey FROM day_pairs
+      WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+        AND mi BETWEEN {d1:UInt16} AND {d2:UInt16} AND ll = mi))
 GROUP BY relay, month, b, ins
