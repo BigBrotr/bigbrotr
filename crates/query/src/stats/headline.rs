@@ -289,20 +289,27 @@ impl Log {
         Log { entries, unknown }
     }
 
-    /// The headlines that the log, read up to its newest day, does not have and that a job can still bring, each with
-    /// the word for it. One that had its turn and has no row has no event in its periods.
+    /// The headlines that a job can still bring at the newest day of the log, which was read up to it, each with the word
+    /// for it: the log has no row of one, or its newest row is of a day before. One that had its turn at that day and has
+    /// no row has no event in its periods.
     pub(super) async fn not_yet(
         &self,
         r: Reads<'_>,
     ) -> Result<Vec<(Headline, MissingWord)>, ReadError> {
-        let lacks = |name: &Headline| self.newest(*name).is_none();
+        let day = self.entries.iter().map(|entry| entry.last.1).max();
+        let last = |name: &Headline| self.newest(*name).map(|entry| entry.last.1);
+        let lacks = |name: &Headline| last(name).is_none() || last(name) < day;
         let mut lacking: Vec<Headline> = Headline::ALL.iter().copied().filter(lacks).collect();
         if lacking.is_empty() {
             return Ok(Vec::new());
         }
         let turns = r.within(async { Ok(r.q.coordination.lock().await.headlines().await?) });
         let turns = turns.await?;
-        lacking.retain(|name| !turns.written.contains(name.as_str()));
+        // Once the job of a later day began, no name gets a row of this day any more.
+        let is_open = day.is_some_and(|day| turns.day == i32::from(day));
+        lacking.retain(|name| {
+            !turns.written.contains(name.as_str()) && (is_open || last(name).is_none())
+        });
         let has_census = !Origin::Census.is_off(r).await?;
         let word = |name| match name {
             Headline::RelaysAnswered if !has_census => MissingWord::NotMeasured,
