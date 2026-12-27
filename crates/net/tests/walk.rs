@@ -442,6 +442,82 @@ fn last_second_in_doubt() {
     }
 }
 
+/// A relay that ignores `kinds` answers each kind of a split with the whole second: that says nothing of the second and
+/// is no forged data, so the walk names the second, reads on below it and ends `saturated` with every event, where its
+/// first pages hold no event out of the filter. An event of another second in the answer to a split is out of the filter
+/// as in any page. Source of truth: docs/spec/collect.md#req-walk, rule 9; the events by hand.
+#[test]
+fn ignored_kinds_name_the_second() {
+    let s = 1_000;
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
+    let of = |n: u64| (0..n).map(|n| ev(n, s, if n % 2 == 0 { 1 } else { 7 }));
+    let below = (0..3).map(|n| ev(1_000 + n, 500 + n, 1));
+    let named = vec![Gap {
+        second: s,
+        kinds: Vec::new(),
+    }];
+    // In doubt: 30 events of two kinds, nothing below. Then a full second in the middle of the walk.
+    let doubt: Vec<Ev> = of(30).collect();
+    let full: Vec<Ev> = of(500).chain(below).collect();
+    for (events, walk) in [
+        (&doubt, Walk::new(w, None, PAGE_START).up_to(5_000)),
+        (&full, Walk::new(w, None, 500)),
+    ] {
+        let relay = FakeRelay::new(events, 500).any_kind();
+        let run = drive(walk, &relay, None, events, None);
+        let out = &run.outcome;
+        assert_eq!((out.status, out.window), (Status::Saturated, w));
+        assert_eq!(out.saturated, named);
+        assert_eq!(run.ids.len(), events.len());
+        let splits = run.requests.iter().filter(|f| f.kinds.is_some()).count();
+        assert_eq!(splits, 1, "one answer shows it: {:?}", run.requests);
+    }
+
+    let mut walk = Walk::new(w, None, 500);
+    walk.on_page(&page_of(&full[..500]), true);
+    assert_eq!(request(&walk).kinds, Some(vec![Kind(1)]));
+    walk.on_page(&page_of(&[full[0], full[500]]), true);
+    let Step::Done(out) = walk.next() else {
+        panic!("{:?}", walk.next())
+    };
+    assert_eq!(out.status, Status::Violation);
+}
+
+/// The daily walk has the pages of its `COUNT` and no more: 30 events are 3 pages, and a last second in doubt asks
+/// more. Nothing lies below that second, so the walk names it and covers its whole window; without the doubt it covers
+/// what it read above the page that it could not ask. Source of truth: docs/spec/collect.md#recent-walk; the events by
+/// hand.
+#[test]
+fn last_second_in_doubt_with_no_page_left() {
+    let s = 1_000;
+    let w = Window {
+        t_from: 0,
+        t_to: 2_000,
+    };
+    let doubt: Vec<Ev> = (0..30).map(|n| ev(n, s, 1)).collect();
+    let spread: Vec<Ev> = (0..30).map(|n| ev(n, s + n, 1)).collect();
+    let walk = || Walk::new(w, None, PAGE_START).up_to(5_000);
+    let after = |events: &[Ev], pages| {
+        let relay = FakeRelay::new(events, 500);
+        let run = drive(walk(), &relay, None, events, Some((pages, Stop::LastPage)));
+        (run.outcome, run.requests.len())
+    };
+    let (out, requests) = after(&doubt, 3);
+    assert_eq!(
+        (out.status, out.window, requests),
+        (Status::Saturated, w, 3)
+    );
+    let named: Vec<u64> = out.saturated.iter().map(|g| g.second).collect();
+    assert_eq!(named, [s]);
+    let (out, _) = after(&spread, 1);
+    let read = Window { t_from: s + 1, ..w };
+    assert_eq!((out.status, out.window), (Status::NoCredit, read));
+    assert_eq!(out.saturated, []);
+}
+
 /// Relays that cut at 300, 500, 1,000 and 5,000: a walk of 20,000 seconds finds the page of each from the answers alone,
 /// with at most two requests above it, and returns every event. The next walk asks that page at once and no more; one
 /// that knows no cut goes on from the last page. Source of truth: docs/spec/collect.md#req-walk, rule 4, the pages by

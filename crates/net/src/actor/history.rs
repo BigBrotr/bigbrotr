@@ -528,9 +528,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         continue;
                     }
                     let cut = revisit.is_some_and(|pages| s.cost.pages >= pages);
-                    if cut || self.ctx.pool.credit().get() == 0 {
+                    if cut {
+                        walk.on_last_page();
+                        cuts = true;
+                        continue;
+                    }
+                    if self.ctx.pool.credit().get() == 0 {
                         walk.on_no_credit();
-                        cuts |= cut;
                         continue;
                     }
                     drop(reserve.take());

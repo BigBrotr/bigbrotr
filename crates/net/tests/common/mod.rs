@@ -115,6 +115,8 @@ impl FakeRelay {
 pub(crate) enum Stop {
     Silence,
     NoCredit,
+    /// The walk has no page left.
+    LastPage,
     /// `CLOSED` with this text.
     Closed(&'static str),
     /// The host is paused.
@@ -156,6 +158,7 @@ pub(crate) fn drive(
             match stop {
                 Stop::Silence => walk.on_silence(),
                 Stop::NoCredit => walk.on_no_credit(),
+                Stop::LastPage => walk.on_last_page(),
                 Stop::Closed(text) => walk.on_closed(Closed::parse(text)),
                 Stop::Refused => walk.on_refused(),
                 Stop::Violation => walk.on_violation(),
@@ -189,6 +192,11 @@ pub(crate) fn drive(
                     .collect();
                 walk.on_page(&[], true);
                 for (e, fate) in page.iter().zip(&keep) {
+                    let of_another_kind =
+                        relay.any_kind && f.kinds.as_ref().is_some_and(|k| !k.contains(&e.2));
+                    if *fate == Fate::Out && of_another_kind {
+                        continue;
+                    }
                     assert_ne!(
                         *fate,
                         Fate::Out,
