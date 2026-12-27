@@ -315,11 +315,23 @@ impl Query {
         };
         costed(self, budget, async {
             let (fixed, page, f) = &self.admit(f, after)?;
-            let question = self.question(f).await?;
+            let question = f.search.as_deref().map(Question::parse).transpose()?;
+            let part = match question {
+                Some(_) => self.built_part(f).await?,
+                None => None,
+            };
+            let searched_from = part.map(|part| part.from);
+            // The filter of the document and of its cursor stays the one of the request: a later page can read the months
+            // that are built by then.
+            let read = &Filter {
+                since: searched_from.or(f.since),
+                ..f.clone()
+            };
             let mut doc = EventsDoc {
                 format: EventsFormat::V1,
                 items: None,
                 matching_at_most: None,
+                searched_from,
                 skipped_kinds: self.skipped(f),
                 restricted_kinds: self.left_out(&f.kinds),
                 not_found: None,
@@ -343,8 +355,8 @@ impl Query {
             }
             let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
             let page = match fixed {
-                Some(Plan::Arrival) => reads.by_arrival(f, *page).await?,
-                _ => reads.by_created_at(f, *page, path).await?,
+                Some(Plan::Arrival) => reads.by_arrival(read, *page).await?,
+                _ => reads.by_created_at(read, *page, path).await?,
             };
             // a page by arrival has no `created_at` down to which it is whole
             if page.plan != Plan::Arrival {

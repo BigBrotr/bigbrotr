@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{IndexStep, SearchSurface};
 use bigbrotr_core::{Kind, KindRuns};
 use bigbrotr_store::migrations::{Mode, migrate};
-use bigbrotr_store::ops::text_index::{MemoryErrors, TextIndex};
+use bigbrotr_store::ops::text_index::{MemoryErrors, TextIndex, start_of};
 use bigbrotr_store::testkit::TempDb;
 
 async fn run(db: &TempDb, sql: &str) {
@@ -107,9 +107,10 @@ async fn search_index_states() {
     );
     let (partitions, rows) = index.left(None).await.unwrap();
     assert_eq!((partitions.len(), rows), (3, 6_000));
-    let after: Vec<_> = partitions[1..].to_vec();
-    let left = index.left(Some(&partitions[0].0)).await.unwrap();
-    assert_eq!(left, (after, 6_000));
+    let newest_first = partitions.windows(2).all(|two| two[0].0 > two[1].0);
+    assert!(newest_first, "{partitions:?}");
+    let left = index.left(Some(start_of(&partitions[0].0))).await.unwrap();
+    assert_eq!(left, (partitions[1..].to_vec(), 6_000));
     for (id, _) in &partitions {
         assert_eq!(state().await, SearchSurface::Building);
         index.build(id).await.unwrap();
@@ -122,6 +123,35 @@ async fn search_index_states() {
     assert_eq!(state().await, SearchSurface::Building);
     index.end().await.unwrap();
     assert_eq!(state().await, SearchSurface::Ready);
+}
+
+// Property: the build goes from the newest partition to the oldest one in the order of their times, that of 2040 and later
+// first and that of before 2020 last, and from a second down to which it came it goes on with the older ones. Source of
+// truth: the partitions of docs/spec/data.md#events, by hand.
+#[tokio::test]
+async fn a_build_goes_back_in_time() {
+    let db = TempDb::new().await;
+    let sql = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+         SELECT 1, SHA256('a'), at, SHA256(toString(at)), toFixedString('', 64), [], 'gm', 2, 'full', 20785 \
+         FROM (SELECT arrayJoin([1500000000, 1577836800, 1812000000, 2208988799, 2208988800]) AS at)";
+    run(&db, sql).await;
+    let index = TextIndex::of(db.store()).await.unwrap();
+    let of = [
+        ("1", 2_208_988_800),
+        ("203912", 2_206_310_400),
+        ("202706", 1_811_808_000),
+        ("202001", 1_577_836_800),
+        ("0", 0),
+    ];
+    let mut from = None;
+    for n in 0..=of.len() {
+        let (left, rows) = index.left(from).await.unwrap();
+        let left: Vec<&str> = left.iter().map(|(id, _)| id.as_str()).collect();
+        let older: Vec<&str> = of[n..].iter().map(|(id, _)| *id).collect();
+        assert_eq!((left, rows), (older, 5));
+        from = of.get(n).map(|(id, _)| start_of(id));
+        assert_eq!(from, of.get(n).map(|(_, first)| *first));
+    }
 }
 
 // Property: in an installation the index goes by the setting of `collect`, also beside a user of the operator whose name
