@@ -247,6 +247,16 @@ pub struct Page {
     cursor: Option<String>,
 }
 
+impl Default for Page {
+    /// The first page of a request that names none.
+    fn default() -> Page {
+        Page {
+            limit: DEFAULT_LIMIT,
+            cursor: None,
+        }
+    }
+}
+
 impl Page {
     /// The `next` of the page before.
     pub fn after(&self) -> Option<&str> {
