@@ -551,6 +551,7 @@ async fn stored(db: &TempDb) -> Vec<Row> {
             started_ms: r.started_ms,
             ended_ms: r.ended_ms,
             found: 0,
+            missing: 0,
             bytes: r.bytes,
             pages: 0,
             status: of(&r.status_word),
@@ -855,6 +856,7 @@ fn rec(id: u64, relay: u32, since: u64, until: u64, status: &'static str) -> Row
         started_ms,
         ended_ms: started_ms + 1_000,
         found: 0,
+        missing: 0,
         bytes: 0,
         pages: 0,
         status,
@@ -2639,7 +2641,7 @@ async fn lacking_window_is_asked_after_the_next_probe() {
         neg(6, 600, 700, AT, 9),
     ];
     for r in &rows {
-        insert(&db.clickhouse(), r).await;
+        insert(db.clickhouse(), r).await;
     }
     let history = coverage(&db.store_as("collect").await).await;
     let history = history.of(RelayId(7), []);
