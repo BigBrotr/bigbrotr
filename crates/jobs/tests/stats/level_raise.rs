@@ -531,15 +531,17 @@ async fn counts_follow_a_refetch() {
     rig.run(D).await;
     let trigger = async || rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
     let counts = async || {
-        rig.read(
+        let rows = rig.read(
             "SELECT concat('counts:', lower(hex(pubkey)), ':', toString(reactions_recd)) AS row FROM author_counts FINAL \
              WHERE reactions_recd > 0 UNION ALL \
              SELECT concat('cited:', lower(hex(target)), ':', toString(reactions)) AS row FROM cited_day FINAL \
              WHERE ref = 'any' UNION ALL \
              SELECT concat('zaps:', toString(sum(unknown)), ' unknown, ', toString(sum(invalid)), ' invalid') AS row \
-             FROM zap_signer_month FINAL ORDER BY row",
-        )
-        .await
+             FROM zap_signer_month FINAL",
+        );
+        let mut rows = rows.await;
+        rows.sort_unstable();
+        rows
     };
     assert_eq!(counts().await, ["zaps:1 unknown, 0 invalid"]);
     let full = reaction.tag(&["e", &event]).tag(&["p", &author]).text("+");

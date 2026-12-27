@@ -16,7 +16,7 @@ use crate::rebuild::months;
 use crate::rig::{A, D, DAY, Ev, Rig, T, hex32};
 
 const WHOLE: Paging<'_> = Paging {
-    limit: 1_000,
+    limit: 500,
     after: None,
 };
 
