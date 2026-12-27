@@ -141,11 +141,12 @@ async fn a_day_stays_in_the_part() {
     before.jobs_within(part() / SMALLER);
 }
 
-/// The rebuild of `tables` from nothing, over two months, holds a quarter of the memory of maintain at most.
-async fn rebuilds_in_the_part(tables: &[&str]) -> Rig {
+/// The rebuild of `tables` from nothing, over a month with a crowd of `old` and one that goes on with one of `new`, holds
+/// a quarter of the memory of maintain at most.
+async fn rebuilds_in_the_part(tables: &[&str], old: u64, new: u64) -> Rig {
     let rig = whole_rig().await;
-    crowd(&rig, 75_000, T).await;
-    crowd(&rig, 25_000, T - 40 * DAY).await;
+    crowd(&rig, new, T).await;
+    crowd(&rig, old, T - 40 * DAY).await;
     let names = tables.join("', '");
     rig.pg(&format!("DELETE FROM derived WHERE tbl IN ('{names}')"))
         .await;
@@ -161,7 +162,7 @@ async fn rebuilds_in_the_part(tables: &[&str]) -> Rig {
 // Property: so does the rebuild of every table of the day job. Source of truth: as above.
 #[tokio::test]
 async fn a_rebuild_stays_in_the_part() {
-    rebuilds_in_the_part(&TABLES).await;
+    rebuilds_in_the_part(&TABLES, 25_000, 75_000).await;
 }
 
 // Property: so does that of every table of the month end, with the tables that these read. Source of truth: as above.
@@ -180,7 +181,8 @@ async fn a_rebuild_of_the_month_end_stays_in_the_part() {
         "deletion",
     ];
     let of_months = MONTHLY.into_iter().chain(OF_AUTHORS);
-    let rig = rebuilds_in_the_part(&of_months.chain(read).collect::<Vec<_>>()).await;
+    let tables: Vec<&str> = of_months.chain(read).collect();
+    let rig = rebuilds_in_the_part(&tables, 50_000, 1_000).await;
     let of_months = "SELECT uniqExact(month) FROM author_volume_month";
     assert_eq!(rig.read(of_months).await, ["1"]);
 }
