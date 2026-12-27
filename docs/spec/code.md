@@ -159,12 +159,12 @@ crates/<crate>/schemas/                           committed JSON Schemas of the 
 crates/jobs/sql/                                  job SQL, one file per table and step
 crates/store/sql/, crates/query/sql/              the SQL of the denominators, of the outbox check and of the months of the coverage: reads for a document
 migrations/clickhouse/, migrations/postgres/      lane store-schema; SCHEMA.md generated and committed
-deploy/                                           Compose pieces per role; optional observe and proxy profiles
+deploy/                                           Compose pieces per role; optional observe and proxy profiles; build-image (the image of a release from this source)
 config/                                           example bigbrotr.toml, kinds.tsv, seeds.txt, cdn-ranges.txt, tracer-relays.txt
 tests/load/, tests/acceptance/                    load test (run), crash drill (crash-drill); held-out release checks, the oracles, run vX.Y
 gates/                                            studies that inform the layout before the v1.0 freeze (gates/density/run); the seed and CDN range builder (gates/seeds/); the project tool of the test corpus (gates/corpus/)
 compose.yaml                                      the development engines of the tests and the gate
-docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md; guide/ (the user pages of the documentation site)
+docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md; guide/ (the user pages of the project site), blog/ (its posts)
 tools/                                            gate, hooks/pre-push, longrun, status, merge-train, promote, next, tick, profile, signs, publish-issues
 ```
 
