@@ -329,7 +329,7 @@ impl Asked {
             ("as_of", "As counted on", "2026-12-08"),
         ];
         if is_long(&self.own) {
-            fields.push(("period", "One column", "day, month"));
+            fields.push(("period", "One column for each", "day, month"));
         }
         let field = |(name, label, hint): (&'static str, _, _)| Field {
             id: format!("f-{name}"),
@@ -468,7 +468,7 @@ impl Asked {
         let value = |point: &Point| {
             let events = fmt::float(point.events);
             match (point.is_closed, point.is_low) {
-                (false, _) => Value::Part(events, "so far".to_owned()),
+                (false, _) => Value::so_far(events),
                 (true, true) => Value::Low(events),
                 (true, false) => Value::Whole(events),
             }

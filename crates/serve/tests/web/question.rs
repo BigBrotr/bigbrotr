@@ -566,8 +566,9 @@ async fn a_question_with_absurd_dates_is_one_page() {
         let text = words(within(&of, "over-time"));
         assert!(text.contains(early), "{query}: {text}");
         assert_eq!(text.contains("Earlier ones"), !early.is_empty());
-        // room for what an installation of its own adds around the chart
-        assert!(bytes < 90_000, "{query}: {bytes}");
+        // room for what an installation of its own adds around the chart; the longest filter has the kinds of 7 KB eight times
+        let most = if query == longest { 97_000 } else { 90_000 };
+        assert!(bytes < most, "{query}: {bytes}");
     }
     // back to the first event, one page after the other
     let mut at = "/stats/events?since=1970-01&until=2106-02-07&kinds=9999".to_owned();

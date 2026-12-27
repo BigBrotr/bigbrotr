@@ -3,13 +3,12 @@
 use bigbrotr_core::doc::{Last, MissingWord, StatusHour, StatusHoursDoc};
 
 use super::blocks::{Choice, Choices, Info};
-use super::chart::{self, Axis, Chart, Frame, Plot, Series, Value};
+use super::chart::{self, Axis, Chart, Frame, PartOf, Plot, Series, Value};
 use super::fmt::{self, DAY_MS};
 use super::html::Html;
 
 /// A period with a row, and no live event in it to measure.
 const NO_EVENT: &str = "no live event";
-const SO_FAR: &str = "so far";
 const HOUR_MS: i64 = 3_600_000;
 /// The only period there is, before its second row: with no mark at all the chart would say nothing of it.
 const NOT_COUNTED: &str = "not counted yet";
@@ -78,11 +77,11 @@ fn events(doc: &StatusHoursDoc) -> Moved {
         let is_now = k + 1 == periods;
         let hours = item.events_hours.unwrap_or_default();
         match item.events.map(fmt::float) {
-            Some(events) if is_now => Some(Value::Part(events, SO_FAR.to_owned())),
+            Some(events) if is_now => Some(Value::so_far(events)),
             // the installation began in it, or no row was written at its end
             Some(events) if hours < of_period => {
                 let words = format!("{hours} of {of_period} hours counted");
-                Some(Value::Part(events, words))
+                Some(Value::Part(events, PartOf::Ended(words)))
             }
             Some(events) => Some(Value::Whole(events)),
             None if periods == 1 => Some(Value::None(NOT_COUNTED)),

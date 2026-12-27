@@ -19,8 +19,8 @@ const TWO_FORMS: usize = 60;
 const LONG: usize = 600;
 /// How often the page of a long request writes its parameters at most, and the bytes that it has for them beside
 /// `MOST_DAYS`: the rest is taken from the days.
-const COPIES: usize = 9;
-const FREE: usize = 13_000;
+const COPIES: usize = 11;
+const FREE: usize = 11_000;
 
 pub(super) fn is_long(own: &Address) -> bool {
     own.bytes() > LONG

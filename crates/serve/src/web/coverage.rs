@@ -41,8 +41,7 @@ const STOPPED: usize = 3;
 /// The oldest start of the axis that no filter asks for, 2020-01-01: no event was signed before that year, but an author
 /// can write any date.
 const OLDEST: u64 = 1_577_836_800;
-/// The relays of a page that names no `limit`: each has a drawing, and the page keeps its bytes
-/// (docs/spec/web.md#speed).
+/// The relays of a page at most: each has a drawing, and the page keeps its bytes (docs/spec/web.md#speed).
 const RELAYS: u16 = 20;
 const DAY: u64 = 86_400;
 /// The shortest month, in seconds.
@@ -73,7 +72,7 @@ pub(super) async fn coverage(
     p.done()?;
     let address = Address(params::pairs(query.as_deref().unwrap_or_default())?);
     let of_page = if address.has("limit") {
-        asked.limit
+        asked.limit.min(RELAYS)
     } else {
         RELAYS
     };
@@ -123,6 +122,7 @@ pub(super) async fn coverage(
     };
     let base = visit.page("Coverage");
     let lists = Lists {
+        of_page,
         months,
         relays,
         failed,
@@ -142,6 +142,8 @@ fn is_of_read(e: &ReadError) -> bool {
 
 /// The two lists of the page, each `None` on a page of the other one.
 struct Lists {
+    /// The relays of the page at most.
+    of_page: u16,
     months: Option<CoverageDoc>,
     relays: Option<CoverageDoc>,
     /// In the place of one of the two, when its read failed.
@@ -270,7 +272,7 @@ fn of_months(items: &[MonthRelays], address: &Address, complete_to: &str) -> Opt
             let value = |(runs, parts): &(bool, [Part; 5])| {
                 let count = fmt::float(parts.get(i)?.count);
                 Some(if *runs {
-                    Drawn::Part(count, "so far".to_owned())
+                    Drawn::so_far(count)
                 } else {
                     Drawn::Whole(count)
                 })
@@ -566,9 +568,8 @@ impl CoveragePage {
                 address.to(JSON, own_months, &[("by", "month"), ("limit", &limit)])
             }
         });
-        let limit = RELAYS.to_string();
-        let limit = (!address.has("limit")).then_some(("limit", limit.as_str()));
-        let relays_json = address.to(JSON, &["by"], limit.as_slice());
+        let limit = lists.of_page.to_string();
+        let relays_json = address.to(JSON, &["by"], &[("limit", &limit)]);
         let relays_json = base.context.json(relays_json);
         let months: Option<&[MonthRelays]> = lists.months.as_ref().map(|doc| match &doc.items {
             CoverageItems::Months(items) => items.as_slice(),
