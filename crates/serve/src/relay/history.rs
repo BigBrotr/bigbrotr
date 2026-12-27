@@ -6,10 +6,11 @@ use std::collections::VecDeque;
 
 use bigbrotr_core::EventId;
 use bigbrotr_query::filter::MAX_LIMIT;
-use bigbrotr_query::{Cursor, Filter, FloorSet, ServedEvent};
-use tokio::sync::OwnedSemaphorePermit;
+use bigbrotr_query::{Cursor, Filter, ServedEvent};
+use tokio::time::Instant;
 
 use super::Reader;
+use super::floor_sets::Place;
 use super::frame::{Hint, Reason, reason};
 use crate::http::Open;
 
@@ -22,7 +23,7 @@ pub(super) struct History {
     asks_none: bool,
     is_admitted: bool,
     /// While a filter gets a whole floor set.
-    floor_set: Option<OwnedSemaphorePermit>,
+    floor_set: Option<Place>,
 }
 
 /// One filter on its way down.
@@ -32,6 +33,10 @@ struct Source {
     left: usize,
     page: VecDeque<ServedEvent>,
     after: Option<Cursor>,
+    /// It gets a whole floor set.
+    is_whole: bool,
+    /// The date of its first event, which is its newest.
+    newest: Option<u64>,
     /// It has events behind its `limit`.
     has_more: bool,
     is_read: bool,
@@ -40,6 +45,8 @@ struct Source {
 /// What one step gives.
 pub(super) struct Events {
     pub(super) events: Vec<ServedEvent>,
+    /// Those of them that `History::whole` does not know.
+    pub(super) ids: Vec<EventId>,
     /// The place of the read among those of its address, which the answer keeps.
     pub(super) open: Option<Open>,
     /// The answer is whole.
@@ -59,6 +66,8 @@ impl Source {
             filter,
             page: VecDeque::new(),
             after: None,
+            is_whole: false,
+            newest: None,
             has_more: false,
         }
     }
@@ -81,6 +90,7 @@ impl Source {
             let (page, open) = read.await.map_err(|e| reason(&e))?;
             place = open;
             self.page = page.events.into();
+            self.newest = self.newest.or(self.page.front().map(|e| e.created_at));
             self.left = self.left.saturating_sub(self.page.len());
             self.is_read = page.next.is_none() || self.left == 0;
             self.has_more = page.next.is_some() && self.left == 0;
@@ -118,12 +128,14 @@ impl History {
             }
         }
         let mut events: Vec<ServedEvent> = Vec::new();
+        let mut ids = Vec::new();
         while self.sources.iter().all(|s| s.is_read || !s.page.is_empty()) {
             let heads = self.sources.iter().enumerate();
             let heads = heads.filter_map(|(i, s)| Some((order(s.page.front()?), i)));
             let Some(first) = heads.min().map(|(_, i)| i) else {
                 return Ok(Events {
                     events,
+                    ids,
                     open,
                     end: Some(self.hint()),
                 });
@@ -136,10 +148,14 @@ impl History {
                     source.page.pop_front();
                 }
             }
+            if !self.sources[first].is_whole {
+                ids.push(event.id);
+            }
             events.push(event);
         }
         Ok(Events {
             events,
+            ids,
             open,
             end: None,
         })
@@ -147,28 +163,32 @@ impl History {
 
     /// A filter of service keys alone gets their whole floor set when it has no `limit`: many of its events have one time,
     /// so no client can page them with `until` (docs/spec/nip85.md#serve).
-    async fn whole_sets(
-        &mut self,
-        reader: &Reader,
-    ) -> Result<Option<OwnedSemaphorePermit>, Reason> {
-        let mut is_whole = false;
+    async fn whole_sets(&mut self, reader: &Reader) -> Result<Option<Place>, Reason> {
         for source in &mut self.sources {
             if source.filter.is_unlimited {
-                let reads = reader.app.floor_set(&source.filter).await;
-                if reads.map_err(|e| reason(&e))? == Some(FloorSet::Alone) {
-                    (source.left, is_whole) = (usize::MAX, true);
+                let is_whole = reader.app.is_of_floor_set(&source.filter).await;
+                source.is_whole = is_whole.map_err(|e| reason(&e))?;
+                if source.is_whole {
+                    source.left = usize::MAX;
                 }
             }
         }
-        match is_whole {
+        match self.sources.iter().any(|source| source.is_whole) {
             true => reader.floor_set().await.map(Some),
             false => Ok(None),
         }
     }
 
-    /// Whether the answer holds one of the places of the floor sets.
-    pub(super) fn is_of_floor_set(&self) -> bool {
-        self.floor_set.is_some()
+    /// The end of the time of an answer that holds one of the places of the floor sets.
+    pub(super) fn ends_by(&self) -> Option<Instant> {
+        self.floor_set.as_ref().map(|place| place.by)
+    }
+
+    /// The filters that got a whole floor set, by their place in the `REQ`, each with the date of its newest event: an event
+    /// of the filter up to that date is in the answer, or is a version that a newer one has replaced.
+    pub(super) fn whole(&self) -> Vec<(usize, u64)> {
+        let whole = self.sources.iter().enumerate().filter(|(_, s)| s.is_whole);
+        whole.filter_map(|(i, s)| Some((i, s.newest?))).collect()
     }
 
     fn hint(&self) -> Hint {

@@ -1031,6 +1031,7 @@ mod tests {
                 table: "samples",
                 rows: 1,
             },
+            Error::SecretNamed { kind: 62 },
             Error::SqlFailed {
                 detail: text(),
                 fix: text(),

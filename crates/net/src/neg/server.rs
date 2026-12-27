@@ -119,7 +119,7 @@ pub struct ServerSet {
 struct Places {
     /// The connection of each open session.
     conns: Vec<u64>,
-    /// The records that they hold in memory.
+    /// The records that they hold in memory, and what `room` gave.
     held: usize,
 }
 
@@ -149,6 +149,17 @@ impl ServerSet {
         })
     }
 
+    /// Room for `records` that are no session, in the memory of the sessions; free again when it drops.
+    pub fn room(&self, records: usize) -> Result<Room, Refused> {
+        let mut slot = Slot {
+            conn: None,
+            held: 0,
+            open: Arc::clone(&self.open),
+        };
+        slot.hold(records, self.caps.in_memory)?;
+        Ok(Room { _slot: slot })
+    }
+
     fn slot(&self, conn: u64) -> Result<Slot, Refused> {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let Caps {
@@ -172,7 +183,7 @@ impl ServerSet {
         }
         open.conns.push(conn);
         Ok(Slot {
-            conn,
+            conn: Some(conn),
             held: 0,
             open: Arc::clone(&self.open),
         })
@@ -227,9 +238,15 @@ impl Seat {
     }
 }
 
+/// What `ServerSet::room` gave, until it drops.
+pub struct Room {
+    _slot: Slot,
+}
+
 /// The place, until it drops.
 struct Slot {
-    conn: u64,
+    /// `None`: of no session.
+    conn: Option<u64>,
     /// Its part of `Places::held`.
     held: usize,
     open: Arc<Mutex<Places>>,
@@ -253,7 +270,7 @@ impl Drop for Slot {
     fn drop(&mut self) {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         open.held -= self.held;
-        if let Some(i) = open.conns.iter().position(|c| *c == self.conn) {
+        if let Some(i) = open.conns.iter().position(|c| Some(*c) == self.conn) {
             open.conns.swap_remove(i);
         }
     }

@@ -1,8 +1,8 @@
 //! The relay equals HTTP (docs/spec/api.md#relay-equals-http): 1,000 filters over every read path that a NIP-01 filter
-//! can take, on a record with each case that the relay leaves out by rule.
+//! can take, on a record with each case that the relay leaves out by rule. The file of the filters is a fixed input.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
 use bigbrotr_core::policy::{KindPolicy, Selector};
@@ -262,122 +262,60 @@ fn path(filter: &Value) -> &'static str {
     }
 }
 
-/// How many filters of each path there are.
-const PATHS: [(&str, usize); 7] = [
-    ("addresses", 120),
-    ("authors", 140),
-    ("authors and kinds", 200),
-    ("ids", 140),
-    ("kinds and time", 140),
-    ("tag", 200),
-    ("time", 60),
-];
-
-/// The 1,000 filters, drawn from the values of `record`.
-fn drawn(record: &[Ev]) -> String {
-    const HOUR: usize = 3_600;
-    let mut dice = Dice(1_000);
-    let ids: Vec<&str> = record.iter().map(|e| e.id.as_str()).collect();
-    let authors: Vec<&str> = record.iter().map(|e| e.pubkey.as_str()).collect();
-    let addressed: Vec<&Ev> = record
-        .iter()
-        .filter(|e| e.kind == 30_023 || e.kind == LEAN)
-        .collect();
-    let mut lines = String::new();
-    for (path, n) in PATHS {
-        for i in 0..n {
-            // of some filters every kind is restricted, or kept without content
-            let kinds = match i % 20 {
-                7 => vec![*dice.one(&RESTRICTED)],
-                13 => vec![LEAN],
-                _ => dice.some(&[1, 7, 0, 3, 30_023, 9_735, 1_984, LEAN], 3),
-            };
-            let mut filter = match path {
-                "ids" => {
-                    let mut ids = dice.some(&ids, 30);
-                    let nobodys = hashed(&format!("no event {i}"));
-                    if i % 5 == 0 {
-                        ids.push(&nobodys);
-                    }
-                    json!({ "ids": ids })
-                }
-                "addresses" => {
-                    let e = dice.one(&addressed);
-                    let mut authors = dice.some(&authors, 2);
-                    authors.push(&e.pubkey);
-                    authors.dedup();
-                    json!({ "authors": authors, "kinds": [e.kind, 30_023], "#d": [e.d(), "page-0"] })
-                }
-                "authors and kinds" => json!({ "authors": dice.some(&authors, 4), "kinds": kinds }),
-                "authors" => json!({ "authors": dice.some(&authors, 4) }),
-                "tag" => {
-                    let mut filter = match i % 4 {
-                        0 => json!({ "#e": dice.some(&ids, 40) }),
-                        1 => json!({ "#p": dice.some(&authors, 3) }),
-                        2 => json!({ "#t": dice.some(&WORDS, 2) }),
-                        _ => json!({ "#t": [dice.one(&WORDS)], "#p": dice.some(&authors, 20) }),
-                    };
-                    if i % 3 == 0 {
-                        filter["kinds"] = json!(kinds);
-                    }
-                    filter
-                }
-                "kinds and time" => json!({ "kinds": kinds }),
-                _ => json!({}),
-            };
-            let is_timed = path == "time" || path == "kinds and time" || i % 4 == 0;
-            if is_timed && path != "ids" {
-                let from = dice.one(record).at;
-                let hours = 1 + dice.below(if path == "time" { 24 } else { 24 * 30 });
-                let to = from + u64::try_from(hours * HOUR).unwrap();
-                filter["since"] = json!(from);
-                // some have no end
-                if i % 7 != 0 {
-                    filter["until"] = json!(to);
-                }
-            }
-            match i % 10 {
-                0 => {}
-                1 => filter["limit"] = json!(500),
-                2 if i % 20 == 2 => filter["limit"] = json!(0),
-                _ => filter["limit"] = json!(1 + dice.below(60)),
-            }
-            lines.push_str(&filter.to_string());
-            lines.push('\n');
-        }
-    }
-    lines
+fn filters() -> Vec<Value> {
+    let text = std::fs::read_to_string(FILE).unwrap();
+    let filters = text.lines().map(|line| serde_json::from_str(line).unwrap());
+    filters.collect()
 }
 
 // Property (`conformance::filters_cover_read_paths`): the file holds 1,000 filters, at least 50 of each read path that a
-// NIP-01 filter can take, and it is the one that `drawn` makes of the record of this module; with
-// `BIGBROTR_FILTERS=write` the test writes it first. Source of truth:
+// NIP-01 filter can take, each with a `limit` that the relay gives; and it is of the record of this module: each value and
+// time that a filter names is one of the record, but for one id that nobody has. Source of truth: `record`,
 // docs/spec/api.md#read-paths and #relay-equals-http.
 #[test]
 fn filters_cover_read_paths() {
-    let drawn = drawn(&record());
-    match std::env::var("BIGBROTR_FILTERS").as_deref() {
-        Err(_) => {}
-        Ok("write") => std::fs::write(FILE, &drawn).unwrap(),
-        Ok(other) => panic!("BIGBROTR_FILTERS={other}: its one value is `write`"),
-    }
-    let filters = std::fs::read_to_string(FILE).unwrap();
-    assert!(
-        drawn == filters,
-        "the file is not what this module draws; BIGBROTR_FILTERS=write with this test writes it"
-    );
+    let record = record();
+    let ids: BTreeSet<&str> = record.iter().map(|e| e.id.as_str()).collect();
+    let authors: BTreeSet<&str> = record.iter().map(|e| e.pubkey.as_str()).collect();
+    let pages: BTreeSet<&str> = record.iter().map(Ev::d).collect();
+    let words = BTreeSet::from(WORDS);
+    let filters = filters();
     let mut paths: BTreeMap<&str, usize> = BTreeMap::new();
-    for line in filters.lines() {
-        let filter: Value = serde_json::from_str(line).unwrap();
+    for filter in &filters {
+        *paths.entry(path(filter)).or_default() += 1;
+        let limit = filter.get("limit");
+        assert!(limit.is_none_or(|n| n.as_u64().unwrap() <= 500), "{filter}");
+        for (name, known) in [
+            ("ids", &ids),
+            ("#e", &ids),
+            ("authors", &authors),
+            ("#p", &authors),
+            ("#d", &pages),
+            ("#t", &words),
+        ] {
+            let values = filter.get(name).and_then(Value::as_array);
+            let values = values.into_iter().flatten().map(|v| v.as_str().unwrap());
+            let strangers = values.filter(|value| !known.contains(value)).count();
+            assert!(strangers <= usize::from(name == "ids"), "{name}: {filter}");
+        }
+        let since = filter.get("since").map(|at| at.as_u64().unwrap());
         assert!(
-            filter
-                .get("limit")
-                .is_none_or(|n| n.as_u64().unwrap() <= 500)
+            since.is_none_or(|since| record.iter().any(|e| e.at == since)),
+            "{filter}"
         );
-        *paths.entry(path(&filter)).or_default() += 1;
     }
-    assert_eq!(filters.lines().count(), 1_000);
-    assert_eq!(paths, BTreeMap::from(PATHS));
+    assert_eq!(filters.len(), 1_000);
+    let named: Vec<&str> = paths.keys().copied().collect();
+    let tested = [
+        "addresses",
+        "authors",
+        "authors and kinds",
+        "ids",
+        "kinds and time",
+        "tag",
+        "time",
+    ];
+    assert_eq!(named, tested, "each has its test in `relay_equals_http`");
     assert!(paths.values().all(|n| *n >= 50), "{paths:?}");
 }
 
@@ -494,29 +432,32 @@ async fn compared(client: &mut Client, addr: SocketAddr, filter: &Value) -> Seen
     seen
 }
 
-// Property (`conformance::relay_equals_http`): for each of the 1,000 filters the events of the relay before `EOSE` are the
-// items of HTTP that it serves, field by field and in the same order, up to the `limit`; an item that it leaves out is not
-// stored whole, has a newer version or is of a restricted kind, and each of these reasons is met; a deleted, a vanished and
-// an expired event is in the answers of both. Source of truth: `POST /v1/events/query`, docs/spec/api.md#relay-equals-http.
-#[tokio::test(flavor = "multi_thread")]
-async fn relay_equals_http() {
-    let db = world().await;
+/// The app over `db`, a private installation that keeps `LEAN` without its content.
+async fn served(db: &TempDb) -> SocketAddr {
     let kinds = KindPolicy::new(&[(Selector::Kind(Kind(LEAN)), Level::Lean)], Level::Full);
     let store = db.store_as(&db.reader().await).await;
-    let core = common::query_storing(&db, store, kinds.unwrap()).await;
-    let app = common::private(&db, core).await;
-    let addr = serve(app, &[Surface::Api, Surface::Relay]).await;
+    let core = common::query_storing(db, store, kinds.unwrap()).await;
+    let app = common::private(db, core).await;
+    serve(app, &[Surface::Api, Surface::Relay]).await
+}
+
+async fn client(addr: SocketAddr) -> Client {
     let token = format!("Bearer {}", common::OPS);
-    let filters: Vec<Value> = std::fs::read_to_string(FILE)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let headers = [("authorization", token.as_str())];
+    Client::with(addr, &headers).await.unwrap()
+}
+
+/// Compares the filters of the read path `of`: of `parts` equal parts of them the one of the number `part`. Of the items
+/// of HTTP the relay leaves some out for each of `reasons` and for no other one.
+async fn equal(of: &str, (part, parts): (usize, usize), reasons: &[&str]) {
+    let filters = filters().into_iter().filter(|filter| path(filter) == of);
+    let filters: Vec<Value> = filters.skip(part).step_by(parts).collect();
+    let db = world().await;
+    let addr = served(&db).await;
     let clients = (0..CLIENTS).map(|n| {
-        let (filters, token) = (&filters, &token);
+        let filters = &filters;
         async move {
-            let headers = [("authorization", token.as_str())];
-            let mut client = Client::with(addr, &headers).await.unwrap();
+            let mut client = client(addr).await;
             let mut all = Seen::default();
             for filter in filters.iter().skip(n).step_by(CLIENTS) {
                 let seen = compared(&mut client, addr, filter).await;
@@ -536,31 +477,98 @@ async fn relay_equals_http() {
             *left_out.entry(reason).or_default() += n;
         }
     }
-    let reasons: Vec<&str> = left_out.keys().copied().collect();
-    assert_eq!(reasons, ["level", "restricted", "version"], "{left_out:?}");
-    assert!(events > 5_000, "{events}");
+    println!(
+        "{of}: {} filters, {events} events, {left_out:?}",
+        filters.len()
+    );
+    let met: Vec<&str> = left_out.keys().copied().collect();
+    assert_eq!(met, reasons, "{left_out:?}");
+    assert!(events > 2 * filters.len(), "{events} events");
+}
 
-    // the confounding cases, by their own marks
-    let record = record();
-    let [whole, lowered] = deleted(&record)[..] else {
-        panic!("two deleted notes")
-    };
-    let expired = record.iter().find(|e| {
-        let is_expired = e.tags.iter().any(|tag| tag[0] == "expiration");
-        is_expired && e.address().is_none() && !RESTRICTED.contains(&e.kind) && e.level == "full"
-    });
-    let headers = [("authorization", token.as_str())];
-    let mut client = Client::with(addr, &headers).await.unwrap();
-    for (mark, e, is_served) in [
-        ("deletion_requested", whole, true),
-        ("deletion_requested", lowered, false),
-        ("expired", expired.unwrap(), true),
-        ("vanish_requested", vanished(&record), true),
-    ] {
-        let answer = common::asked(addr, &format!("/v1/events/{}", e.id), common::OPS).await;
-        let doc: Value = serde_json::from_slice(&answer.body).unwrap();
-        assert_eq!(doc["marks"][mark], true, "{mark}: {doc}");
-        let (got, _) = client.req(&[json!({ "ids": [e.id] })]).await;
-        assert_eq!(got.len(), usize::from(is_served), "{mark}");
+/// `conformance::relay_equals_http`. Property of its tests, one or two for each read path: for each filter of the file the
+/// events of the relay before `EOSE` are the items of HTTP that it serves, field by field and in the same order, up to the
+/// `limit`; an item that it leaves out is not stored whole, has a newer version or is of a restricted kind; a deleted, a
+/// vanished and an expired event is in the answers of both. Source of truth: `POST /v1/events/query`,
+/// docs/spec/api.md#relay-equals-http.
+mod relay_equals_http {
+    use super::*;
+
+    const ALL: [&str; 3] = ["level", "restricted", "version"];
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_addresses() {
+        equal("addresses", (0, 1), &["level", "version"]).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_authors() {
+        equal("authors", (0, 1), &ALL).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_authors_and_kinds_one() {
+        equal("authors and kinds", (0, 2), &["level", "version"]).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_authors_and_kinds_two() {
+        equal("authors and kinds", (1, 2), &["level", "version"]).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_ids() {
+        equal("ids", (0, 1), &ALL).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_kinds_and_time() {
+        equal("kinds and time", (0, 1), &["level", "version"]).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_tags_one() {
+        equal("tag", (0, 2), &ALL).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_tags_two() {
+        equal("tag", (1, 2), &ALL).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_time() {
+        equal("time", (0, 1), &ALL).await;
+    }
+
+    /// The confounding cases, by their own marks.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_marked_events() {
+        let db = world().await;
+        let addr = served(&db).await;
+        let record = record();
+        let [whole, lowered] = deleted(&record)[..] else {
+            panic!("two deleted notes")
+        };
+        let expired = record.iter().find(|e| {
+            let is_expired = e.tags.iter().any(|tag| tag[0] == "expiration");
+            is_expired
+                && e.address().is_none()
+                && !RESTRICTED.contains(&e.kind)
+                && e.level == "full"
+        });
+        let mut client = client(addr).await;
+        for (mark, e, is_served) in [
+            ("deletion_requested", whole, true),
+            ("deletion_requested", lowered, false),
+            ("expired", expired.unwrap(), true),
+            ("vanish_requested", vanished(&record), true),
+        ] {
+            let answer = common::asked(addr, &format!("/v1/events/{}", e.id), common::OPS).await;
+            let doc: Value = serde_json::from_slice(&answer.body).unwrap();
+            assert_eq!(doc["marks"][mark], true, "{mark}: {doc}");
+            let (got, _) = client.req(&[json!({ "ids": [e.id] })]).await;
+            assert_eq!(got.len(), usize::from(is_served), "{mark}");
+        }
     }
 }

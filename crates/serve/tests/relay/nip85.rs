@@ -195,19 +195,21 @@ async fn floor_set_complete() {
 
 // Property (`nip85::no_event_below_floor`): a subject with no assertion gets no event and no refusal: one below the floor,
 // one of no graph, a value that is no key, and one that has left the floor set, whose old assertion a relay gave back to
-// the record. The copies that came back are no second event, neither in an answer nor in a set. A newer version in the
-// record, signed before a restore, takes the place of the own one. Source of truth: docs/spec/nip85.md#serve,
-// docs/spec/api.md#archive-relay ("Own events") and the events of this test.
+// the record. What the record has of the key, copies and another version, is in no answer to a filter that names the key,
+// alone or beside another author, whose events are there: neither an event more nor one less. Source of truth:
+// docs/spec/nip85.md#serve, docs/spec/api.md#archive-relay ("Own events") and the events of this test.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_event_below_floor() {
     let w = world().await;
     let gone = assertion(KEYS, T0 + 86_400, "9", "");
     let newer = assertion(60, T0 + 5 * 86_400, "9", "");
+    let of_another = signed(0x44, 1, T0 + 2 * 86_400, None, "x");
     store(
         &w.db,
         &[
             &gone,
             &newer,
+            &of_another,
             &w.floor[60],
             &w.floor[70],
             &w.deletions[0],
@@ -246,122 +248,146 @@ async fn no_event_below_floor() {
     }
     let asked = [&subject(3), &subject(70), &subject(KEYS + 9), &subject(60)];
     let (got, _) = client.req(&[of(&asked.map(String::as_str))]).await;
-    assert_eq!(got, answer(vec![&w.floor[3], &w.floor[70], &newer]));
+    let [three, sixty, seventy] = [3, 60, 70].map(|n| &w.floor[n]);
+    assert_eq!(got, answer(vec![three, sixty, seventy]));
 
     let whole = json!({ "authors": [key(SERVICE)] });
-    let mut want: Vec<&Event> = w.all();
-    want.retain(|e| e.id != w.floor[60].id);
-    want.push(&newer);
-    let mut want = answer(want);
-    let (got, _) = client.req(std::slice::from_ref(&whole)).await;
-    assert!(got == want, "{} events", got.len());
-    let n = json!(["COUNT", "s", { "count": want.len() }]);
-    assert_eq!(client.count(std::slice::from_ref(&whole)).await, n);
-    want.sort_unstable();
-    assert!(set_of(&mut client, &whole).await == want);
+    let beside = json!({ "authors": [key(SERVICE), hex::encode(of_another.pubkey.0)] });
+    for (filter, more, most) in [
+        (whole, vec![], usize::MAX),
+        (beside, vec![&of_another], 100),
+    ] {
+        let mut want = answer([w.all(), more].concat());
+        let n = json!(["COUNT", "s", { "count": want.len() }]);
+        assert_eq!(client.count(std::slice::from_ref(&filter)).await, n);
+        let all = [filter.clone(), json!({ "kinds": [30_383] })];
+        assert_eq!(client.count(&all).await, n, "with a filter beside it");
+        let (got, _) = client.req(std::slice::from_ref(&filter)).await;
+        let first = &want[..want.len().min(most)];
+        assert!(got == first, "{filter}: {} events", got.len());
+        want.sort_unstable();
+        assert!(set_of(&mut client, &filter).await == want, "{filter}");
+    }
 }
 
-// Property (`relay::floor_set_slots`): of three clients that ask for the floor set at once two get it, and one the reason
-// with the wait. What reads the whole set holds a place, a `COUNT` and a NIP-77 set too; the named subjects, a `limit`,
-// the kind 0 and another author beside the key need none. Source of truth: docs/spec/nip85.md#serve (2 places, 10 s). The
-// reads stand still at a table lock of PostgreSQL until the third client has its answer.
+/// A floor set of 8 MB, more than the sockets hold: an answer waits for a client that does not read.
+async fn long_world() -> (TempDb, Value, usize) {
+    const LONG: usize = 2_000;
+    let db = database().await;
+    let long = "x".repeat(4_000);
+    let events: Vec<Event> = (0..LONG).map(|n| assertion(n, T0, "7", &long)).collect();
+    let rows: Vec<(String, &Event)> = (0..).map(at).zip(&events).collect();
+    sign(&db, &rows).await;
+    let floor = json!({ "authors": [key(SERVICE)], "kinds": [30382] });
+    (db, floor, LONG)
+}
+
+/// A client with the address 10.0.0.`host` whose system takes few bytes that it does not read.
+async fn slow_from(host: u8, addr: SocketAddr) -> Client {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_recv_buffer_size(8 * 1024).unwrap();
+    let stream = socket.connect(addr).await.unwrap();
+    let from = format!("10.0.0.{host}");
+    let headers = [("x-forwarded-for", from.as_str())];
+    Client::over(stream, addr, &headers).await.unwrap()
+}
+
+// Property (`relay::floor_set_slots`): of three clients of three addresses that ask for the floor set at once two get it,
+// whole, and one the reason with the wait; an address with one of the places gets no second one, while a client of
+// another address has the free place. The count, the set of NIP-77, the named subjects, a `limit`, the kind 0 and another
+// author beside the key need no place. Source of truth: docs/spec/nip85.md#serve ("The places"). A place is held by a
+// client that has the first event and does not read on.
 #[tokio::test(flavor = "multi_thread")]
 async fn floor_set_slots() {
+    let start = Limits::START;
+    let times = [
+        start.floor_set_wait,
+        start.floor_set_page,
+        start.floor_set_time,
+    ];
     assert_eq!(
-        (Limits::START.floor_sets, Limits::START.floor_set_wait),
-        (2, Duration::from_secs(10))
+        (start.floor_sets, times.map(|time| time.as_secs())),
+        (2, [10, 30, 300])
     );
-    let w = world().await;
+    let (db, floor, n) = long_world().await;
     let limits = |floor_sets| Limits {
         floor_sets,
         floor_set_wait: Duration::from_secs(1),
         ..Limits::START
     };
-    let floor = json!({ "authors": [key(SERVICE)], "kinds": [30382] });
-    let addr = relay_with(&w.db, full(), true, limits(2)).await;
-    let mut clients = Vec::new();
-    for _ in 0..3 {
-        clients.push(Client::open(addr).await);
-    }
-    // the first read, so that nothing but the lock holds the next ones
-    clients[0].req(&[json!({ "kinds": [1] })]).await;
-    let lock = "BEGIN; LOCK TABLE marked_day IN ACCESS EXCLUSIVE MODE";
-    w.db.postgres().batch_execute(lock).await.unwrap();
-    for client in &mut clients {
+    let addr = relay_with(&db, full(), true, limits(2)).await;
+    let ask = async |host: u8| {
+        let mut client = slow_from(host, addr).await;
         client.ask("REQ", std::slice::from_ref(&floor)).await;
-    }
-    let mut running = Vec::new();
-    for client in &mut clients {
-        running.push(Box::pin(client.events("s")));
-    }
-    let ((none, refused), _, running) = futures_util::future::select_all(running).await;
-    assert_eq!(
-        (none.len(), refused),
-        (0, json!(["CLOSED", "s", BUSY, "1000"]))
-    );
-    w.db.postgres().batch_execute("COMMIT").await.unwrap();
-    for (got, end) in futures_util::future::join_all(running).await {
-        assert_eq!((got.len(), &end[0]), (KEYS, &json!("EOSE")));
+        let first = client.next().await;
+        (client, first)
+    };
+    let busy = json!(["CLOSED", "s", BUSY, "1000"]);
+    let (mut one, first) = ask(1).await;
+    assert_eq!(first[0], "EVENT");
+    assert_eq!(ask(1).await.1, busy, "a second place for one address");
+    let (mut two, first) = ask(2).await;
+    assert_eq!(first[0], "EVENT");
+    assert_eq!(ask(3).await.1, busy, "a third place");
+    for client in [&mut one, &mut two] {
+        let (rest, end) = client.events("s").await;
+        assert_eq!((rest.len(), &end[0]), (n - 1, &json!("EOSE")));
     }
     // the places are free again
-    assert_eq!(
-        clients[0].count(std::slice::from_ref(&floor)).await[2]["count"],
-        KEYS
-    );
+    assert_eq!(ask(3).await.1[0], "EVENT");
 
-    let mut client = Client::open(relay_with(&w.db, full(), true, limits(0)).await).await;
+    let mut client = Client::open(relay_with(&db, full(), true, limits(0)).await).await;
     let (_, refused) = client.req(std::slice::from_ref(&floor)).await;
     assert_eq!(refused[2], BUSY);
-    assert_eq!(client.count(std::slice::from_ref(&floor)).await[2], BUSY);
-    client
-        .send(&json!(["NEG-OPEN", "n", floor, "6100000200"]))
-        .await;
-    assert_eq!(client.next().await, json!(["NEG-ERR", "n", BUSY]));
+    let count = client.count(std::slice::from_ref(&floor)).await;
+    assert_eq!(count[2]["count"], n);
+    assert_eq!(set_of(&mut client, &floor).await.len(), n);
     for (name, value, n) in [
         ("#d", json!([subject(1), subject(2)]), 2),
         ("limit", json!(20), 20),
-        ("kinds", json!([0]), 1),
+        ("kinds", json!([0]), 0),
         ("authors", json!([key(SERVICE), "44".repeat(32)]), 100),
     ] {
         let mut filter = floor.clone();
         filter[name] = value;
-        assert_eq!(client.req(&[filter]).await.0.len(), n, "{name}");
+        let (got, end) = client.req(&[filter]).await;
+        assert_eq!((got.len(), &end[0]), (n, &json!("EOSE")), "{name}");
     }
 }
 
-// Property: a client that does not read the floor set that it asked for loses its place after the time of a page, and its
-// subscription with the reason; the connection stays. Source of truth: docs/spec/nip85.md#serve and the 8 MB of events of
-// this test, more than the sockets hold.
+// Property: a client that does not read the floor set that it asked for loses its place, and its subscription with the
+// reason, after the time of a page, and after the time of the whole answer where its pages have more; the connection
+// stays, and the next in line gets the set. Source of truth: docs/spec/nip85.md#serve ("The places").
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_client_loses_its_place() {
-    let db = database().await;
-    let long = "x".repeat(4_000);
-    let events: Vec<Event> = (0..2_000).map(|n| assertion(n, T0, "7", &long)).collect();
-    let rows: Vec<(String, &Event)> = (0..).map(at).zip(&events).collect();
-    sign(&db, &rows).await;
-    let limits = Limits {
-        floor_sets: 1,
-        floor_set_wait: Duration::from_secs(60),
-        floor_set_page: Duration::from_secs(5),
-        ..Limits::START
-    };
-    let addr = relay_with(&db, full(), true, limits).await;
-    let floor = json!({ "authors": [key(SERVICE)], "kinds": [30382] });
-    let socket = TcpSocket::new_v4().unwrap();
-    socket.set_recv_buffer_size(8 * 1024).unwrap();
-    let mut slow = Client::over(socket.connect(addr).await.unwrap(), addr, &[])
-        .await
-        .unwrap();
-    slow.ask("REQ", std::slice::from_ref(&floor)).await;
-    // the first event is there, so it has the place
-    assert_eq!(slow.next().await[0], "EVENT");
-    let mut other = Client::open(addr).await;
-    assert_eq!(other.req(std::slice::from_ref(&floor)).await.0.len(), 2_000);
-    let (got, end) = slow.events("s").await;
-    assert!(got.len() < 1_999, "{}", got.len());
-    assert_eq!(end, json!(["CLOSED", "s", "error: slow consumer"]));
-    let one = json!({ "authors": [key(SERVICE)], "#d": [subject(1)] });
-    assert_eq!(slow.req(&[one]).await.0, [hex_id(&events[1])]);
+    let (db, floor, n) = long_world().await;
+    let hour = Duration::from_secs(3_600);
+    for (page, whole) in [
+        (Duration::from_secs(5), hour),
+        (hour, Duration::from_secs(5)),
+    ] {
+        let limits = Limits {
+            floor_sets: 1,
+            floor_set_wait: Duration::from_secs(60),
+            floor_set_page: page,
+            floor_set_time: whole,
+            ..Limits::START
+        };
+        let addr = relay_with(&db, full(), true, limits).await;
+        let mut slow = slow_from(1, addr).await;
+        slow.ask("REQ", std::slice::from_ref(&floor)).await;
+        // the first event is there, so it has the place
+        assert_eq!(slow.next().await[0], "EVENT");
+        let mut other = slow_from(2, addr).await;
+        other.ask("REQ", std::slice::from_ref(&floor)).await;
+        // the other one has the place now, and holds it until it reads
+        assert_eq!(other.next().await[0], "EVENT");
+        let (got, end) = slow.events("s").await;
+        assert!(got.len() < n - 1, "{}", got.len());
+        assert_eq!(end, json!(["CLOSED", "s", "error: slow consumer"]));
+        let one = json!({ "authors": [key(SERVICE)], "#d": [subject(1)] });
+        assert_eq!(slow.req(&[one]).await.0.len(), 1);
+    }
 }
 
 // Property (`relay::nip11_lists_85`): the document lists NIP-85 while events of a service key are stored, and with the
@@ -380,10 +406,9 @@ async fn nip11_lists_85() {
     };
     assert_eq!(lists(relay(&db, full(), true).await).await, (false, false));
 
-    let to = "wss://push.example.com";
-    let vanish = event(ENDED, 62, T0, &[&["relay", to]], "");
+    let vanish = event(ENDED, 62, T0, &[&["relay", "ALL_RELAYS"]], "");
     let last = event(ENDED, 0, T0 + 1, &[], "{}");
-    let rows = [(format!("62:{to}"), &vanish), ("0:".to_owned(), &last)];
+    let rows = [("62:".to_owned(), &vanish), ("0:".to_owned(), &last)];
     let until = Some(std::time::SystemTime::now() + Duration::from_secs(3_600));
     let rows = rows.map(|(addr, event)| OwnEvent::of(Publication::Nip85, event, addr, until));
     own_events::put_all(db.postgres(), &rows, &[])

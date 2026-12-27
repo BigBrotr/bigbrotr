@@ -15,7 +15,7 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
 use super::auth::URL;
-use super::{Client, common, start};
+use super::{Client, common, start, trust};
 use crate::record::fixture::quote;
 use crate::record::{ALL, INS, T0, database, rebuild, run};
 
@@ -109,7 +109,7 @@ pub(crate) async fn relay_with(
     let app = App::public(common::access(), operator, visitor, installation);
     let url = Some(canonical(URL).unwrap());
     let app = app.relaying(Settings { url }, limits);
-    start(Arc::new(app.limited(common::HOUR))).await
+    start(Arc::new(app.limited(common::HOUR).trusting(trust()))).await
 }
 
 pub(crate) fn full() -> KindPolicy {

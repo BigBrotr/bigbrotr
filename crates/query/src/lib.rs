@@ -135,16 +135,6 @@ pub struct ServedCount {
     pub is_about: bool,
 }
 
-/// What a filter reads of a floor set: the assertions of a service key and its deletions, which are as many as the ranking
-/// says (docs/spec/nip85.md#serve).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FloorSet {
-    /// All of the filter is of service keys.
-    Alone,
-    /// It names other authors too.
-    WithOthers,
-}
-
 /// The reads of one installation as one ClickHouse user, `reader` for the operator.
 pub struct Query {
     store: Arc<Store>,
@@ -397,10 +387,11 @@ impl Query {
         budget: Budget,
     ) -> Result<Served, ReadError> {
         let (_, page, f) = &self.admit(f, after)?;
-        let parts = self.parts(f, party).await?;
+        let (parts, ranks) = self.parts(f, party).await?;
         let reads = self.reads_served(f, budget).await?;
         // the future of a whole read is large, as in `costed`
-        let (events, next) = Box::pin(reads.served(&parts, f.limit, *page, bytes)).await?;
+        let read = reads.served(&parts, ranks.as_ref(), f.limit, *page, bytes);
+        let (events, next) = Box::pin(read).await?;
         Ok(Served {
             events,
             next: next.map(|key| Cursor::after(f, key)),
@@ -418,7 +409,7 @@ impl Query {
     ) -> Result<ServedCount, ReadError> {
         let rest = doors::Rest::of(budget);
         let (_, _, f) = &self.admit(f, None)?;
-        let mut parts = self.parts(f, party).await?;
+        let (mut parts, ranks) = self.parts(f, party).await?;
         let (open, budget) = match f.is_of_all() {
             true => (self.stored(true, rest).await?, rest.left()),
             false => (None, budget),
@@ -427,7 +418,7 @@ impl Query {
             parts.retain(|part| part.share != Share::Open);
         }
         let reads = self.reads_served(f, budget).await?;
-        let exact = Box::pin(reads.served_count(&parts)).await?;
+        let exact = Box::pin(reads.served_count(&parts, ranks.as_ref())).await?;
         Ok(ServedCount {
             count: open.unwrap_or(0).saturating_add(exact),
             is_about: open.is_some(),
@@ -443,14 +434,35 @@ impl Query {
         budget: Budget,
     ) -> Result<Vec<(u64, EventId)>, ReadError> {
         let (_, _, f) = &self.admit(f, None)?;
-        let parts = self.parts(f, party).await?;
+        let (parts, ranks) = self.parts(f, party).await?;
         let reads = self.reads_served(f, budget).await?;
-        Box::pin(reads.served_ids(&parts, most)).await
+        Box::pin(reads.served_ids(&parts, ranks.as_ref(), most)).await
     }
 
-    /// The parts of `f` for `party`. A search finds the kinds of the text index, also where it is read by another field.
-    async fn parts(&self, f: &Filter, party: &Party) -> Result<Vec<Part>, ReadError> {
-        let mut parts = party.parts(f);
+    /// The parts of `f` for `party`, and the filter of its service keys, whose events the table of own events alone has. A
+    /// search finds the kinds of the text index, also where it is read by another field.
+    async fn parts(
+        &self,
+        f: &Filter,
+        party: &Party,
+    ) -> Result<(Vec<Part>, Option<Filter>), ReadError> {
+        let keys = self.service_keys(f).await?;
+        let of = |is_one: bool| Filter {
+            authors: Vec::from_iter(
+                f.authors
+                    .iter()
+                    .copied()
+                    .filter(|a| keys.contains(a) == is_one),
+            ),
+            ..f.clone()
+        };
+        let ranks = (!keys.is_empty()).then(|| of(true));
+        let rest = of(false);
+        // with no author left the filter would be of everybody
+        if ranks.is_some() && rest.authors.is_empty() {
+            return Ok((Vec::new(), ranks));
+        }
+        let mut parts = party.parts(&rest);
         if f.search.is_some() && parts.iter().any(|part| part.share != Share::Open) {
             let index = self.text_index().await?;
             let is_held = |kind: &u16| {
@@ -463,7 +475,7 @@ impl Query {
             }
             parts.retain(|part| part.share == Share::Open || !part.filter.kinds.is_empty());
         }
-        Ok(parts)
+        Ok((parts, ranks))
     }
 
     async fn reads_served(&self, f: &Filter, budget: Budget) -> Result<walk::Reads<'_>, ReadError> {

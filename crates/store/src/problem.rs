@@ -52,6 +52,7 @@ impl Error {
             | Error::SchemaHeld { .. }
             | Error::NoOkFinalRow { .. }
             | Error::ProvenanceOffRow { .. }
+            | Error::SecretNamed { .. }
             | Error::SqlFailed { .. }
             | Error::SqlOutFailed { .. } => 1,
             Error::Behind { .. } => 3,
@@ -133,6 +134,11 @@ impl Error {
                 ProblemType::Internal,
                 "an epoch with provenance off holds sightings or samples",
                 "docker compose logs collect --tail 50",
+            ),
+            Error::SecretNamed { .. } => (
+                ProblemType::Internal,
+                "an event of this installation names a relay by a secret path",
+                "docker compose logs census maintain --tail 50",
             ),
             Error::Behind { .. } => (
                 ProblemType::SchemaMismatch,
@@ -743,6 +749,13 @@ mod errors {
                 "an epoch with provenance off holds sightings or samples",
                 own,
                 &["docker compose logs collect --tail 50"],
+            ),
+            (
+                Error::SecretNamed { kind: 62 },
+                ("internal", 500, 1),
+                "an event of this installation names a relay by a secret path",
+                own,
+                &["docker compose logs census maintain --tail 50"],
             ),
             (
                 Error::Behind {

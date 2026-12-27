@@ -15,7 +15,7 @@ use axum::response::{IntoResponse, Response};
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{CallerLimits, SearchSurface, StatusDoc};
 use bigbrotr_query::live::{Arrivals, Lane, Position};
-use bigbrotr_query::{Budget, Filter, FloorSet, Installation, Query, ReadError, RowCount, meta};
+use bigbrotr_query::{Budget, Filter, Installation, Query, ReadError, RowCount, meta};
 
 use super::client::{Client, Trust};
 use super::origins::Operator;
@@ -206,9 +206,9 @@ impl App {
         Ok(self.read.serves_ranks().await?)
     }
 
-    /// `Query::floor_set`: of the filter alone, so for every reader the same.
-    pub(crate) async fn floor_set(&self, filter: &Filter) -> Result<Option<FloorSet>, Problem> {
-        Ok(self.read.floor_set(filter).await?)
+    /// `Query::is_of_floor_set`: by the filter alone, so for every reader the same.
+    pub(crate) async fn is_of_floor_set(&self, filter: &Filter) -> Result<bool, Problem> {
+        Ok(self.read.is_of_floor_set(filter).await?)
     }
 
     pub(crate) async fn has_search(&self) -> Result<bool, Problem> {

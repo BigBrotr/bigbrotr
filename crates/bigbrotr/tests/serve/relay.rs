@@ -476,19 +476,31 @@ fn printed(out: &Output) -> Vec<String> {
     ids.collect()
 }
 
-// Property (`relay::nak_reads_it`): nak reads the relay as any other one: `req` with a `limit` gives the newest events,
-// each with a good signature, `count` their number, and its NIP-77 the ids; on a private installation it gets nothing
-// before it has proved the key that the tokens file lists, and then the same events. Source of truth: the events signed
-// here, by hand and by the SQL of this test.
+// Property (`relay::nak_reads_it`): nak reads the relay as any other one: `req` with a `limit` gives the newest events, in
+// an order of nak and each with a good signature; the relay sends the same ones newest first, of one second the lower id
+// first; `count` gives their number, and its NIP-77 the ids; on a private installation it gets nothing before it has
+// proved the key that the tokens file lists, and then the same events. Source of truth: the events signed here, by hand
+// and by the SQL of this test, and NIP-01, which gives the order of a relay and none of a client.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nak_reads_it() {
     let archive = Archive::public().await;
     let url = format!("ws://{}/relay", archive.addr);
     let mut notes: Vec<&Event> = archive.served.iter().filter(|e| e.kind.0 == 1).collect();
     notes.sort_by_key(|e| (std::cmp::Reverse(e.created_at), e.id));
-    let newest: Vec<String> = notes.iter().take(20).map(|e| hex(e)).collect();
+    let newest = &notes[..20];
     let out = nak(&["req", "-k", "1", "-l", "20", &url]);
-    assert_eq!(printed(&out), newest, "{out:?}");
+    let got = printed(&out);
+    assert_eq!(got.len(), 20, "{out:?}");
+    let got: BTreeSet<String> = got.into_iter().collect();
+    assert_eq!(got, ids(newest.iter().copied()), "{out:?}");
+    let filter = json!({ "kinds": [1], "limit": 20 });
+    let (sent, _) = Ws::open(archive.addr).await.req(&filter).await;
+    let sent = sent.iter().map(|event| {
+        let event: Value = serde_json::from_str(event).unwrap();
+        event["id"].as_str().unwrap().to_owned()
+    });
+    let newest: Vec<String> = newest.iter().map(|e| hex(e)).collect();
+    assert_eq!(sent.collect::<Vec<_>>(), newest);
     let stored = "SELECT count() FROM events FINAL WHERE kind = 1 AND level = 'full'";
     assert_eq!(
         count(&archive.db, stored).await,

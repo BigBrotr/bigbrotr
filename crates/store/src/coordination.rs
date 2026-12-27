@@ -332,11 +332,11 @@ impl Coordination {
     /// `own_events::signers_of`.
     pub async fn own_signers(
         &self,
-        publications: &[Publication],
+        publication: Publication,
         pubkeys: &[[u8; 32]],
-    ) -> Result<Vec<([u8; 32], Publication)>, Error> {
+    ) -> Result<Vec<[u8; 32]>, Error> {
         self.run(Again::Always, |c| async move {
-            let signers = own_events::signers_of(&c, publications, pubkeys).await;
+            let signers = own_events::signers_of(&c, publication, pubkeys).await;
             (c, signers)
         })
         .await
@@ -350,6 +350,27 @@ impl Coordination {
         self.run(Again::Always, |c| async move {
             let events = own_events::wanted(&c, wanted).await;
             (c, events)
+        })
+        .await
+    }
+
+    /// `own_events::wanted_keys`.
+    pub async fn own_keys(
+        &self,
+        wanted: &own_events::Wanted,
+    ) -> Result<Vec<(i64, [u8; 32])>, Error> {
+        self.run(Again::Always, |c| async move {
+            let keys = own_events::wanted_keys(&c, wanted).await;
+            (c, keys)
+        })
+        .await
+    }
+
+    /// `own_events::wanted_count`.
+    pub async fn own_count(&self, wanted: &own_events::Wanted) -> Result<u64, Error> {
+        self.run(Again::Always, |c| async move {
+            let count = own_events::wanted_count(&c, wanted).await;
+            (c, count)
         })
         .await
     }

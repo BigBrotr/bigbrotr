@@ -6,6 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::asks::{Asked, Asks};
 use bigbrotr_core::refusal::{RateWord, Refusal};
+use bigbrotr_store::Error;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Held, Journal, PART, Sample};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::level_raise::{State, Table};
@@ -831,6 +832,37 @@ async fn sends(pg: &tokio_postgres::Client) -> Vec<String> {
     .iter()
     .map(|r| r.get(0))
     .collect()
+}
+
+// Property: an event that names a relay by a secret path, with any of the tags in which an own event names a relay, goes
+// not into the table, alone or beside others, and the refusal does not say the path; the same events of a relay with no
+// secret go in. Source of truth: docs/spec/nip66.md#own-events and rule R11 of docs/spec/census.md#url-rules.
+#[tokio::test]
+async fn no_own_event_names_a_secret_path() {
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    let secret = "3f9a7c1e5b2d4860a1c3e5f7092b4d6e";
+    let named = |b: u8, url: &str| {
+        let tags = match b {
+            1 => format!(r#"["d","{url}"],["n","clearnet"]"#),
+            2 => format!(r#"["r","wss://other.example/","write"],["r","{url}","write"]"#),
+            _ => format!(r#"["relay","{url}"]"#),
+        };
+        OwnEvent {
+            event: format!(r#"{{"tags":[{tags}]}}"#).into_bytes(),
+            ..own(b, &format!("{b}:"), 100)
+        }
+    };
+    for b in 1..=3 {
+        let event = named(b, &format!("wss://relay.example/{secret}"));
+        let refused = own_events::put_all(pg, &[own(9, "9:", 100), event], &[]).await;
+        let refused = refused.unwrap_err();
+        assert!(matches!(refused, Error::SecretNamed { .. }), "{refused:?}");
+        assert!(!format!("{refused} {refused:?}").contains(secret));
+    }
+    assert_eq!(own_events::of_key(pg, &id(0xaa)).await.unwrap(), []);
+    let events = [1, 2, 3].map(|b| named(b, "wss://relay.example/"));
+    assert_eq!(own_events::put_all(pg, &events, &[]).await.unwrap(), 3);
 }
 
 // Property: the sends of an event go with it: a DELETE of the own_events row deletes its own_event_send rows and no
