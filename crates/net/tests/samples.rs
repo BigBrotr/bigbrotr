@@ -93,6 +93,7 @@ async fn next_of(run: &mut Run, id: SessionId) -> Report {
             Report::Need { session, .. }
             | Report::Have { session, .. }
             | Report::Piece { session, .. }
+            | Report::Bodies { session, .. }
             | Report::Asked { session }
             | Report::Fetched { session, .. }
             | Report::Checkpoint { session, .. }
@@ -608,8 +609,8 @@ async fn no_ids_pass() {
 /// pool holds that reservation alone, the local set nothing of it (docs/spec/flow.md#neg-lists), and at its end
 /// nothing. At credit 0 the samples still go out and are
 /// read from it: a served need id passes and a served have id ends the session `inconsistent`. A relay whose first
-/// message is larger than the reservation (`Huge`) ends a session at credit 0 `no_credit`; with credit the same answer
-/// takes a top-up and the session passes.
+/// message is larger than the reservation (`Huge`) ends a session at credit 0 `no_credit`; the next one, with credit,
+/// asks the same samples and nothing else, the same answer takes a top-up, and it passes.
 #[tokio::test(start_paused = true)]
 async fn samples_read_the_reservation_at_credit_0() {
     let corpus = synthetic(40);
@@ -657,12 +658,11 @@ async fn samples_read_the_reservation_at_credit_0() {
     assert!(copies.is_empty());
 
     run.pool.credit().set(POOL_BYTES);
-    let given = Samples {
-        need: vec![need],
-        ..Samples::default()
-    };
-    let (copies, end) = sampled(&mut run, SessionId(102), local(&seen), given).await;
+    run.actor
+        .history(W, Class::Nip77, SessionId(102), Some(local(&seen)));
+    let (copies, end) = after_samples(&mut run, SessionId(102)).await;
     assert_eq!((end.status, end.window), (Status::Ok, W));
+    assert_eq!(end.pages, 1);
     assert_eq!(copies, set(&[need]));
 }
 
@@ -671,7 +671,8 @@ async fn samples_read_the_reservation_at_credit_0() {
 /// credit while the session waited for collect. The dial gives the reservation of the answers back,
 /// and at credit 0 it does not come back: the second request does not go out, and the session ends
 /// `no_credit` with no wait for credit (docs/spec/collect.md#spot-checks), holding no permit. Before the fix the
-/// session waited for credit with no end. The need id is one that the relay lacks, so it is asked again.
+/// session waited for credit with no end. The need id is one that the relay lacks, so it is asked again: by the next
+/// session, with credit, which has two attempts left.
 #[tokio::test(start_paused = true)]
 async fn samples_that_must_dial_at_credit_0() {
     let corpus = synthetic(10);
@@ -711,15 +712,23 @@ async fn samples_that_must_dial_at_credit_0() {
         .unwrap();
     let (outcomes, end) = outcomes(&mut run, SessionId(101)).await;
     assert_eq!(end.status, Status::NoCredit);
-    // One attempt of 3: neither served nor not served.
-    let none = BTreeSet::new();
-    assert_eq!(outcomes, Some([none.clone(), none, set(&[need])]));
+    assert!(end.parked);
+    assert_eq!(outcomes, None);
     assert_eq!(
         asked(&net),
         vec![set(&[need])],
         "one request of the samples"
     );
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
+
+    run.pool.credit().set(POOL_BYTES);
+    run.actor
+        .history(W, Class::Nip77, SessionId(102), Some(local(&seen)));
+    let (outcomes, end) = self::outcomes(&mut run, SessionId(102)).await;
+    assert_eq!((end.status, end.window), (Status::Ok, W));
+    let none = BTreeSet::new();
+    assert_eq!(outcomes, Some([none.clone(), set(&[need]), none]));
+    assert_eq!(asked(&net).len(), 3);
 }
 
 /// A host pause that begins while the session waits for collect: no sample goes out, and the session ends

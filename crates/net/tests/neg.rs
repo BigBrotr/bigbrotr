@@ -2758,7 +2758,11 @@ async fn stop_mid_halving() {
         ),
         other => panic!("want the piece of the newest quarter, got {other:?}"),
     }
-    // With the clock held, the `COUNT` of the next quarter goes out and gets no answer.
+    // No body of it is asked. With the clock held, the `COUNT` of the next quarter goes out and gets no answer.
+    match run.reports.recv().await.unwrap() {
+        Report::Bodies { reply, .. } => reply.send(actor::Next::Done).unwrap(),
+        other => panic!("want the question for the bodies, got {other:?}"),
+    }
     for _ in 0..1_000 {
         if frames(&tap, "COUNT", true).len() == 4 {
             break;

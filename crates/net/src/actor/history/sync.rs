@@ -601,11 +601,16 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let started = self.ctx.shared.clock.now();
         let ended = loop {
             s.filter.since = Some(c.todo.w.t_from);
+            if c.open.is_none() && (c.todo.pieces.is_empty() || c.todo.w.is_empty()) {
+                s.fit = c.todo.fit;
+                break Ok(());
+            }
             // Until it finished every piece.
             s.fit = match c.todo.fit {
                 Fit::Whole => Fit::Cut,
                 fit => fit,
             };
+            let before = c.stretch;
             if c.open.is_some() {
                 b.r.asked = s.asked;
                 let done = self.piece_bodies(c, set, s, &mut b).await;
@@ -616,18 +621,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     break Err(status);
                 }
                 c.finished();
-                let turn = self.ctx.shared.clock.now().saturating_sub(started);
-                if turn >= self.ctx.shared.limits.visit && !c.todo.pieces.is_empty() {
-                    break Ok(());
-                }
-                continue;
-            }
-            if c.todo.pieces.is_empty() || c.todo.w.is_empty() {
-                s.fit = c.todo.fit;
-                break Ok(());
-            }
-            if let Err(status) = self.piece(c, set, s).await {
+            } else if let Err(status) = self.piece(c, set, s).await {
                 break Err(status);
+            }
+            let turn = self.ctx.shared.clock.now().saturating_sub(started);
+            if c.stretch != before
+                && turn >= self.ctx.shared.limits.visit
+                && !c.todo.pieces.is_empty()
+            {
+                break Ok(());
             }
         };
         s.found = s.found.saturating_add(b.r.found);
