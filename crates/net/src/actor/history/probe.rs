@@ -171,7 +171,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 self.history(&mut tries, Access::Auth, now, steps).await?;
             }
             // What the relay lets the key read is not known.
-            Authenticated::Unsigned => return Err(NoResult),
+            Authenticated::Unsigned | Authenticated::Unread => return Err(NoResult),
             Authenticated::No => {}
         }
         self.leave_auth().await;

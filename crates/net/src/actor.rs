@@ -171,8 +171,8 @@ pub enum Retry {
     Auth(SessionId),
     /// The clock of the host kept the `AUTH` from going out.
     Clock,
-    /// `stop` came before the answer to the `AUTH`.
-    Stopped,
+    /// The answer to the `AUTH` was not read: `stop` or credit 0 came first.
+    Unread,
 }
 
 /// How a relay answered the range of a history session (docs/spec/collect.md#ranges).

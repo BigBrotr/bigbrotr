@@ -273,6 +273,8 @@ enum Authenticated {
     Yes,
     /// It did not go out: the clock of the host is wrong (`auth::Identity`).
     Unsigned,
+    /// `stop` or credit 0 came before its `OK` was read.
+    Unread,
     No,
 }
 
@@ -465,13 +467,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// Whether the window that the relay refused for AUTH is asked again: after the `AUTH` of the socket, or by a later
     /// session.
     async fn retry(&mut self) -> Option<Retry> {
-        let answered = self.authenticate().await;
-        if self.stopping() {
-            return Some(Retry::Stopped);
-        }
-        match answered {
+        match self.authenticate().await {
+            _ if self.stopping() => Some(Retry::Unread),
             Authenticated::Yes => Some(Retry::Auth(self.ctx.shared.ids.next().await)),
             Authenticated::Unsigned => Some(Retry::Clock),
+            Authenticated::Unread => Some(Retry::Unread),
             Authenticated::No => None,
         }
     }
@@ -486,8 +486,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// The one `AUTH` of the history socket, which the walk that the relay refused for AUTH left open: with
     /// `Shared::auth` and a challenge of the relay on the socket. Whether the relay accepted it with `OK true` within
-    /// `auth::OK_WAIT`; every other frame is read past, and does not move that time. `OK false`, silence, the end of
-    /// the socket or `stop`: no.
+    /// `auth::OK_WAIT`; every other frame is read past, and does not move that time. `OK false`, silence or the
+    /// end of the socket: no.
     async fn authenticate(&mut self) -> Authenticated {
         let Some(identity) = self.ctx.shared.auth.as_ref() else {
             return Authenticated::No;
@@ -512,14 +512,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return Authenticated::No;
         }
         let mut deadline = self.ctx.shared.clock.now() + auth::OK_WAIT;
-        // At credit 0 the `OK` is not read, so the relay accepted nothing.
         while self.nip42.waits() {
             match self.read(&mut socket, None, &mut None, &mut deadline).await {
                 Read::Text(..) => {}
                 Read::Silent => break,
-                Read::Closed | Read::Limit | Read::NoCredit | Read::Stopped | Read::Unsent(_) => {
-                    return Authenticated::No;
-                }
+                Read::NoCredit | Read::Stopped => return Authenticated::Unread,
+                Read::Closed | Read::Limit | Read::Unsent(_) => return Authenticated::No,
             }
         }
         self.keep(socket);

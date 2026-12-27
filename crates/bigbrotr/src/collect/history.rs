@@ -1587,11 +1587,10 @@ impl Runner {
                 continue;
             };
             let can = ways.can(relay);
-            let held = self
-                .parts
-                .board
-                .url(relay)
-                .filter(|u| self.parts.table.paused(u).is_some() || !(can || self.down(relay)));
+            let held = self.parts.board.url(relay).filter(|u| {
+                let waits = !(can || self.down(relay) || self.own_fault(relay));
+                waits || self.parts.table.paused(u).is_some()
+            });
             if let Some(u) = &held {
                 held_hosts.insert(relay, u.host().to_owned());
             } else if can
@@ -2390,15 +2389,16 @@ impl Runner {
             "history session ends"
         );
         let retry = e.retry;
-        // The clock of the host kept the `AUTH` from going out: no answer of the relay.
-        let status = match retry {
-            Some(Retry::Clock) => Status::Interrupted,
-            _ => e.status,
+        // The `AUTH` did not go out, or nobody read its answer: the relay said nothing of the window.
+        let unread = matches!(retry, Some(Retry::Clock | Retry::Unread));
+        let status = if unread {
+            Status::Interrupted
+        } else {
+            e.status
         };
         // A fault of this installation left the window with no answer: it is asked again as soon as that is over.
-        let unanswered = !covered
-            && status == Status::Interrupted
-            && (retry == Some(Retry::Clock) || self.own_fault(run.relay));
+        let unanswered =
+            !covered && status == Status::Interrupted && (unread || self.own_fault(run.relay));
         if let Some(mut revisit) = run.revisit.clone() {
             if let Some(host) = &revisit.walks {
                 self.walks.takes(host, revisit.at, e.pages);

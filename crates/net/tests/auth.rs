@@ -524,6 +524,39 @@ mod auth {
         assert!(!end.filter.contains("retry"), "{}", end.filter);
     }
 
+    /// Property: an `OK` that nobody reads, as the credit fell to 0, is no refusal of the key: the probe gives no result,
+    /// and the row of the window says that it is asked again. Source of truth: the frames of a relay that takes the key;
+    /// docs/spec/collect.md#own-fault.
+    #[tokio::test(start_paused = true)]
+    async fn an_ok_left_unread_is_no_refusal() {
+        for probes in [true, false] {
+            let relay = Raw::bind().await;
+            let mut run = spawn_history_identity(relay.addr, Some(identity(signer(), None)));
+            let probed = probes.then(|| run.actor.probe(Vec::new()));
+            if !probes {
+                run.actor
+                    .history(WINDOW, Class::Paged, SessionId(100), None);
+            }
+            let mut conn = challenged(&relay, "c").await;
+            let req = hear(&mut conn).await;
+            let sub = req.split('"').nth(3).unwrap();
+            let closed = format!(r#"["CLOSED","{sub}","auth-required: members"]"#);
+            say(&mut conn, &closed).await;
+            let auth = hear(&mut conn).await;
+            run.pool.credit().set(0);
+            say(&mut conn, &ok(&auth, true, "")).await;
+            if let Some(probed) = probed {
+                assert!(probed.await.is_err());
+                continue;
+            }
+            let window = run.open().await;
+            let (_, end) = walked(&mut run, &window).await;
+            let said = (end.status, end.retry);
+            assert_eq!(said, (Status::RefusedAuth, Some(Retry::Unread)));
+            assert!(end.filter.contains(r#""retry":true"#), "{}", end.filter);
+        }
+    }
+
     /// With `auth = "on"` a list of kinds that the relay closes with `auth-required:` goes out once more after an
     /// accepted `AUTH`, and gives way to the next filter on the same socket when the relay does not accept it: by an
     /// `OK false` at once, by silence after `OK_WAIT`. Then the live session is anonymous. Source of truth: the frames;
