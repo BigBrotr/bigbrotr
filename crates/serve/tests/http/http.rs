@@ -1321,12 +1321,15 @@ async fn csv_file_names_differ() {
     assert_eq!(texts.iter().collect::<Vec<_>>(), known);
     let kinds = |last: u16| {
         let kinds: Vec<String> = (1000..1030).chain([last]).map(|k| k.to_string()).collect();
-        format!("/v1/stats/events?kinds={}", kinds.join(","))
+        format!("/v1/stats/events?month=2026-11&kinds={}", kinds.join(","))
     };
     let [one, other] = [named(&kinds(1)).await, named(&kinds(7)).await];
     assert_ne!(one, other);
     for name in [one, other] {
-        assert!(name.starts_with("events-kinds-1000-1001-"), "{name}");
+        assert!(
+            name.starts_with("events-2026-11-kinds-1000-1001-"),
+            "{name}"
+        );
         assert!(name.len() <= "events-".len() + 64, "{name}");
     }
 }

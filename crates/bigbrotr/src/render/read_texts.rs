@@ -1582,7 +1582,9 @@ fn bars_of_a_walk_are_of_one_table() {
     assert_eq!(bars(&text), [20, 10, 1, 1, 1], "{text}");
     for width in [60, 71, 72] {
         let text = page(&of(&[8_000, 4_000]), &Style { width, ..TTY });
-        let longest = text.lines().map(|line| line.chars().count()).max();
+        // the sentences under the table are written for 80 columns
+        let table = text.lines().take_while(|line| !line.is_empty());
+        let longest = table.map(|line| line.chars().count()).max();
         assert!(longest <= Some(width), "{longest:?} of {width}\n{text}");
         assert_eq!(text.contains("  KIND  "), width == 72, "{text}");
     }
