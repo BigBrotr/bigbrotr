@@ -1,6 +1,6 @@
 -- The rows of a table that is a sum over events, by the loaded relay map (docs/spec/statistics.md#moved): those that it
 -- has, less those of <table>_was and with those of <table>_now, and none that comes to nothing. The job writes the table
--- and its columns here, by the schema: one text for nine tables. The three have one key, so the engine reads them side by
+-- and its columns here, by the schema: one text for them all. The three have one key, so the engine reads them side by
 -- side in its order, and its memory does not follow the table (measured, 26.8.73, 24 M rows: 163 MiB, 3.4 s).
 INSERT INTO {{table}}_next ({{keys}}, {{numbers}})
 SELECT {{keys}}, {{casts}}
