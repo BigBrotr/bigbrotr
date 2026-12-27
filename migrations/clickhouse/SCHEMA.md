@@ -284,7 +284,7 @@ SELECT month, method, covered_s / nullIf(window_s, 0) AS covered, statuses FROM 
 | method | String | req (REQ walk) or neg (NIP-77). |
 | covered_s | UInt32 | Seconds of the month that the sessions covered, those of a month that was removed since too. |
 | window_s | UInt32 | Denominator of covered_s: seconds of the month that history asks for, up to the end of as_of; 0 for a month that it does not ask for. |
-| kinds_skipped | Array(Tuple(UInt16, UInt16)) | Kinds that a covering session did not ask for, as runs (first, last), both included. |
+| kinds_skipped | Array(Tuple(first UInt16, last UInt16)) | Kinds that a covering session did not ask for, as runs (first, last), both included. |
 | statuses | Map(String, UInt32) | Sessions that asked the month, by how they ended. |
 | as_of | Nullable(Date) | The insert day of the row: the last on which a session that asked the month ended. |
 
@@ -1660,8 +1660,9 @@ SELECT relay, observed_at, t_min, gone_events FROM bb.retention ORDER BY observe
 | observed_at | DateTime64(3) | End of the audit session that found the horizon, UTC milliseconds. |
 | session | UInt64 | That session (bb.session). |
 | t_from | UInt64 | Start of the audited window of created_at, Unix seconds. |
-| t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min). |
+| t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for. |
 | gone_events | UInt64 | Known events of the relay in [t_from, t_min): gone since the horizon before. |
+| kinds_skipped | Array(Tuple(first UInt16, last UInt16)) | Kinds that the audit did not ask for, as runs (first, last), both included: the horizon says nothing of them. |
 
 ## bb.retention_horizon
 
@@ -1683,7 +1684,7 @@ SELECT relay, horizon_s / 86400 AS days, declared FROM bb.retention_horizon WHER
 | access | String | anon, or auth for a session after NIP-42 AUTH. |
 | observed_at | DateTime64(3) | End of the audit session that found the horizon, UTC milliseconds. |
 | t_from | UInt64 | Start of the audited window of created_at, Unix seconds. |
-| t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min). |
+| t_min | UInt64 | The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for (bb.retention). |
 | horizon_s | Int64 | observed_at less t_min in whole seconds: how far back the relay reached. |
 | declared | Nullable(String) | The retention entries of the latest NIP-11 document of the relay, as JSON: a policy that it states; NULL when it states none. |
 

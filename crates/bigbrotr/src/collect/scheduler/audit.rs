@@ -134,8 +134,19 @@ impl Audits {
         let Some(m) = self.months.get_mut(&month) else {
             return u64::MAX;
         };
-        m.pass = (m.pass).filter(|(at, _)| at.saturating_add(period(month, now)) > now);
-        m.pass.map_or(u64::MAX, |(_, below)| below)
+        let Some((at, below)) = m.pass else {
+            return u64::MAX;
+        };
+        let end = at.saturating_add(period(month, now));
+        if end > now {
+            return below;
+        }
+        // Its next pass is due from then on, so a month that takes longer than its period holds up no other one.
+        *m = Month {
+            due: end.max(m.due),
+            pass: None,
+        };
+        u64::MAX
     }
 
     /// A session of the pass over `month` wrote nothing: the whole pass begins again in an hour.
@@ -241,6 +252,33 @@ mod tests {
         for w in &asked[&MONTHS[2]] {
             assert_eq!(w.t_from, MONTHS[2]);
         }
+    }
+
+    // Property: a month whose pass takes longer than its period does not hold up the others: with 10 days of sessions for
+    // the month that the clock is in, each older month still gets one pass a week, so two in 15 days.
+    // Source of truth: docs/spec/collect.md#audit-schedule ("The month that is due for longest goes first"), by hand.
+    #[test]
+    fn a_long_pass_stops_no_month() {
+        let relay = relay(vec![window(MONTHS[0], NOW)]);
+        let mut audits = Audits::default();
+        let mut whole = BTreeMap::<u64, u32>::new();
+        for now in (NOW..NOW + 15 * DAY_S).step_by(600) {
+            let Some(w) = audits.due(&relay, 0, |_| false, false, now) else {
+                continue;
+            };
+            let least = if w.t_from == MONTHS[2] {
+                850
+            } else {
+                month(w.t_from).t_to
+            };
+            let part = window(w.t_from.max(w.t_to.saturating_sub(least)), w.t_to);
+            audits.ended(w, (now, now + 600), End::Covered(part));
+            *whole.entry(w.t_from).or_default() += u32::from(part.t_from == w.t_from);
+        }
+        assert_eq!(
+            whole,
+            BTreeMap::from([(MONTHS[0], 2), (MONTHS[1], 2), (MONTHS[2], 0)])
+        );
     }
 
     // Property: a session of history that covered a month down to its start counts as a pass of it, so the month waits a

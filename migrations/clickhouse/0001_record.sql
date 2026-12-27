@@ -1413,7 +1413,8 @@ CREATE TABLE IF NOT EXISTS rank_runs (
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY run
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- The keys of the two newest converged runs, one partition each. The keys above 1 / nodes come first: they are the ranking
+-- The keys of the two newest converged runs, one partition each. No backup holds them, as a run makes them again; they are
+-- synced, because the row in rank_runs says that they are whole. The keys above 1 / nodes come first: they are the ranking
 -- that people read and that NIP-85 publishes, a hundredth of the graph, so a page of them reads no other key. Behind them
 -- a key is found by its bytes in two ranges, and a node by the index, as the nodes follow the keys
 CREATE TABLE IF NOT EXISTS rank (
@@ -1433,7 +1434,7 @@ CREATE TABLE IF NOT EXISTS rank (
   reports_sent   UInt64 COMMENT 'Reports of the key.' CODEC(ZSTD(3)),
   INDEX node node TYPE minmax GRANULARITY 1
 ) ENGINE = MergeTree PARTITION BY run ORDER BY (below, pubkey)
-SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- The graph of the two newest converged runs: serve walks the one of the newest from any key
 CREATE TABLE IF NOT EXISTS rank_edges (
@@ -1441,7 +1442,7 @@ CREATE TABLE IF NOT EXISTS rank_edges (
   source UInt32 COMMENT 'The follower: its node in rank.' CODEC(Delta, ZSTD(3)),
   target UInt32 COMMENT 'The followed key: its node in rank.' CODEC(Delta, ZSTD(3))
 ) ENGINE = MergeTree PARTITION BY run ORDER BY (source, target)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- The working tables of a run of the ranking, which each run makes new (docs/spec/statistics.md#rank-steps).
 
@@ -2336,13 +2337,14 @@ CREATE OR REPLACE VIEW bb.coverage_month (
   method        String                       COMMENT 'req (REQ walk) or neg (NIP-77).',
   covered_s     UInt32                       COMMENT 'Seconds of the month that the sessions covered, those of a month that was removed since too.',
   window_s      UInt32                       COMMENT 'Denominator of covered_s: seconds of the month that history asks for, up to the end of as_of; 0 for a month that it does not ask for.',
-  kinds_skipped Array(Tuple(UInt16, UInt16)) COMMENT 'Kinds that a covering session did not ask for, as runs (first, last), both included.',
+  kinds_skipped Array(Tuple(first UInt16, last UInt16)) COMMENT 'Kinds that a covering session did not ask for, as runs (first, last), both included.',
   statuses      Map(String, UInt32)          COMMENT 'Sessions that asked the month, by how they ended.',
   as_of         Nullable(Date)               COMMENT 'The insert day of the row: the last on which a session that asked the month ended.'
 ) AS
 SELECT r.url AS relay, toDateOrZero(toString(t.month * 100 + 1)) AS month, toString(t.access) AS access,
        toString(t.method) AS method, t.covered_s AS covered_s, t.window_s AS window_s,
-       t.kinds_skipped AS kinds_skipped, t.statuses AS statuses, toDate(t.as_of) AS as_of
+       CAST(t.kinds_skipped, 'Array(Tuple(first UInt16, last UInt16))') AS kinds_skipped,
+       t.statuses AS statuses, toDate(t.as_of) AS as_of
 FROM bigbrotr.coverage_month AS t FINAL
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 COMMENT 'How much of each month of created_at the sessions covered on each canonical relay, per access and method. A month that no session asked has no row. The windows themselves: bb.coverage.';
@@ -2954,11 +2956,13 @@ CREATE OR REPLACE VIEW bb.retention (
   observed_at DateTime64(3) COMMENT 'End of the audit session that found the horizon, UTC milliseconds.',
   session     UInt64        COMMENT 'That session (bb.session).',
   t_from      UInt64        COMMENT 'Start of the audited window of created_at, Unix seconds.',
-  t_min       UInt64        COMMENT 'The horizon: the relay held no event with created_at in [t_from, t_min).',
-  gone_events UInt64        COMMENT 'Known events of the relay in [t_from, t_min): gone since the horizon before.'
+  t_min       UInt64        COMMENT 'The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for.',
+  gone_events UInt64        COMMENT 'Known events of the relay in [t_from, t_min): gone since the horizon before.',
+  kinds_skipped Array(Tuple(first UInt16, last UInt16)) COMMENT 'Kinds that the audit did not ask for, as runs (first, last), both included: the horizon says nothing of them.'
 ) AS
 SELECT r.url AS relay, toString(h.access) AS access, h.at AS observed_at, h.session AS session, h.t_from AS t_from,
-       h.t_min AS t_min, h.n AS gone_events
+       h.t_min AS t_min, h.n AS gone_events,
+       CAST(h.skipped, 'Array(Tuple(first UInt16, last UInt16))') AS kinds_skipped
 FROM bigbrotr.retention AS h
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(h.relay), h.relay)
@@ -3085,7 +3089,7 @@ CREATE OR REPLACE VIEW bb.retention_horizon (
   access      String           COMMENT 'anon, or auth for a session after NIP-42 AUTH.',
   observed_at DateTime64(3)    COMMENT 'End of the audit session that found the horizon, UTC milliseconds.',
   t_from      UInt64           COMMENT 'Start of the audited window of created_at, Unix seconds.',
-  t_min       UInt64           COMMENT 'The horizon: the relay held no event with created_at in [t_from, t_min).',
+  t_min       UInt64           COMMENT 'The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for (bb.retention).',
   horizon_s   Int64            COMMENT 'observed_at less t_min in whole seconds: how far back the relay reached.',
   declared    Nullable(String) COMMENT 'The retention entries of the latest NIP-11 document of the relay, as JSON: a policy that it states; NULL when it states none.'
 ) AS
@@ -3355,8 +3359,9 @@ SELECT lower(hex(k.pubkey)) AS pubkey, k.position AS position, k.rank AS rank, k
        r.converged AS converged, r.floor AS floor, r.max_score AS max_score, r.service_key AS service_key
 FROM bigbrotr.rank AS k
 INNER JOIN bb.rank_runs AS r ON r.run = k.run
--- the number alone, so that the read opens the one partition of the run
-WHERE k.run = (SELECT max(run) FROM bigbrotr.rank_runs FINAL WHERE converged = 1)
+-- the number alone, so that the read opens the one partition of the run; of a run whose keys are here
+WHERE k.run = (SELECT max(run) FROM bigbrotr.rank
+               WHERE run IN (SELECT run FROM bigbrotr.rank_runs FINAL WHERE converged = 1))
 COMMENT 'The keys of the newest run of the ranking that converged, from the point of view of its seeds. Every run: bb.rank_runs.';
 
 -- v0.10: the zap receipts.

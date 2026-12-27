@@ -596,12 +596,19 @@ pub const TABLES: [Table; 9] = [
             col(
                 "t_min",
                 "UBIGINT",
-                "The horizon: the relay held no event with created_at in [t_from, t_min).",
+                "The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked \
+                 for.",
             ),
             col(
                 "gone_events",
                 "UBIGINT",
                 "Known events of the relay in [t_from, t_min): gone since the horizon before.",
+            ),
+            col(
+                "kinds_skipped",
+                "STRUCT(first USMALLINT, last USMALLINT)[]",
+                "Kinds that the audit did not ask for, as runs (first, last), both included: the horizon says nothing of \
+                 them.",
             ),
         ],
         jsonl: None,

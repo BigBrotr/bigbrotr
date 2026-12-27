@@ -19,6 +19,7 @@ use bigbrotr_store::lookup::{
 
 use crate::cost::costed;
 use crate::filter::{MAX_LIMIT, invalid};
+use crate::kept::Rests;
 use crate::stats::{collections, reach};
 use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
 
@@ -138,10 +139,15 @@ impl Query {
         budget: Budget,
     ) -> Result<RelayCountsDoc, ReadError> {
         answerable(filter)?;
-        let door = self.door(Rest::of(budget));
-        lookup::relay_counts(door, &self.collect, filter, by, Wall.now_ms())
+        // it reads the whole registry, for every home
+        let read = async {
+            let door = self.door(Rest::of(budget));
+            lookup::relay_counts(door, &self.collect, filter, by, Wall.now_ms())
+                .await
+                .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
+        };
+        self.kept((filter, by), Rests::OnNow, budget, Box::pin(read))
             .await
-            .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
     }
 
     /// The page of the versions of the NIP-11 document of the relay of `url`, the one it gave last first (`-/nip11`,

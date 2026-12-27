@@ -122,6 +122,9 @@ fn reference() -> BTreeMap<String, Vec<String>> {
             "Array(String)" => "VARCHAR[]",
             "Array(Array(String))" => "VARCHAR[][]",
             "Map(String, UInt32)" => "MAP(VARCHAR, UINTEGER)",
+            "Array(Tuple(first UInt16, last UInt16))" => {
+                "STRUCT(first USMALLINT, last USMALLINT)[]"
+            }
             text if text == "String" || text.starts_with("Enum8(") => "VARCHAR",
             other => other,
         };
@@ -214,7 +217,7 @@ fn folder_has_the_views_of_the_schema() {
 
 /// The columns of a record table that its file has under another name, `(table, column, its name in the file)`, or not at
 /// all, with an empty name.
-const ELSEWHERE: [(&str, &str, &str); 24] = [
+const ELSEWHERE: [(&str, &str, &str); 25] = [
     ("relays", "id", "relay_id"),
     // a number of the instance: the URL holds the host
     ("relays", "host", ""),
@@ -231,6 +234,7 @@ const ELSEWHERE: [(&str, &str, &str); 24] = [
     ("retention", "ins", ""),
     ("retention", "at", "observed_at"),
     ("retention", "n", "gone_events"),
+    ("retention", "skipped", "kinds_skipped"),
     ("samples", "ins", "insert_day"),
     ("checks", "at", "checked_at"),
     ("events", "content_len", "received_bytes"),

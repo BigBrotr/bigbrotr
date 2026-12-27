@@ -2121,10 +2121,11 @@ impl Stage {
             if verdict == Verdict::Failed {
                 hub.void(e.relay, e.session);
             }
-            // An id that the relay names and does not serve has not come back.
-            hub.proves(e.session, |p| {
+            // An id that the relay names and does not serve has not come back. No entry is made here: a session that asked
+            // nothing has no final row to take it.
+            if let Some(p) = hub.state().proved.get_mut(&e.session) {
                 p.back.retain(|(_, id)| !ended.unserved.contains(id));
-            });
+            }
             if let Some(audited) = ended.audited {
                 hub.state().audited.insert(e.session, audited);
             }
