@@ -16,7 +16,7 @@ host        requests today 8,204 (at most 20 a minute) · refusals today 0
             no pause
             new connections left 9 of 12 (host 53 of 60)
 spot checks today 6 passed · 0 failed · 0 not checkable
-serves      broad filters served · no depth limit
+serves      broad filters served · no depth limit found
 invalid     none today
 silence     0 requests closed after 30 s today
 reading     bucket 1,840 · read pauses today 41 s · 2.1 MB of credit in flight

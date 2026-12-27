@@ -2,11 +2,11 @@ $ bigbrotr relay check wss://nos.lol/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 wss://nos.lol/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
            relay 4294967295 · clearnet
   open     ✓ 187 ms · 203.0.113.45 v4 · dns 18 · tcp 61 · tls 72 · upgrade 54
-  read     ✓ 243 ms · 1 event before EOSE
+  read     ✓ 243 ms · 1 event
   write    not run: write_probe = false
   nip11    ✓ 211 ms · strfry 1.0.4 · declares NIPs 1 2 4 9 11 22 28 40 70 77
            at most 500 events an answer · messages up to 131,072 B
-           retention not stated · the same document since 2026-11-02
+           retention not stated · the same in each check since 2026-11-02
   http     ✓ http 101 · server nginx/1.26.2
   dns      ✓ 18 ms · A 203.0.113.45 · no AAAA
   ssl      ✓ verify ok · Let's Encrypt · expires 2027-01-28
@@ -17,4 +17,4 @@ wss://nos.lol/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
   history  ✗ REQ until now−1h limit 1 → 4,294,967,295 events (after year 9999),
            newer than asked
   class    live · auth required · broad filters served
-           not written: a collect runs and uses this relay
+           not written: a collect runs, and it probes this relay itself

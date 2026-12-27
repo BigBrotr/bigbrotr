@@ -332,6 +332,9 @@ async fn relay_page_of_an_alias() {
 #[tokio::test]
 async fn relay_page_of_each_state() {
     let db = watched().await;
+    let asleep = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+                  VALUES (19, now() - interval '3 days', 'active', 'dormant', 'unknown', 'failed', 'down-7d', 1)";
+    crate::world::pg(&db, asleep).await;
     let addr = serve(&db).await;
     let of = async |target: &str| words(within(&shown(addr, target).await, "main"));
     let down = of("/relays/wss/r7.example").await;

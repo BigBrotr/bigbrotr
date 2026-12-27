@@ -33,7 +33,7 @@ declared    by 41,200 authors in their relay lists
 reach       reachable 99.2 % of the time measured · 29 days measured
             place 214 of 19,804 on clearnet
 nip11       strfry 1.0.4 · fetched 2026-12-09 14:00 UTC
-            declares no NIP · tested 11 77
+            declared NIPs not readable · tested 11 77
             at most 500 events an answer · messages up to 131,072 B
             errors of NIP-11: cors, type:supported_nips
 ssl         failed: tls · verify expired · Let's Encrypt · expired 2026-11-30

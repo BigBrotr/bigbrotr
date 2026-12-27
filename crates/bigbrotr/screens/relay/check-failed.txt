@@ -6,7 +6,8 @@ wss://nos.lol · relay 17 · clearnet
   write    ✗ failed: auth required: auth-required: log in · 90 ms
   nip11    ✓ 211 ms · strfry 1.0.4 · declared NIPs over 4,096 bytes: not kept
            states that it keeps kinds 0 30000-39999: without end, 90 d or 1,000
-           events · errors of NIP-11: cors · the same document since 2026-11-02
+           events · errors of NIP-11: cors
+           the same in each check since 2026-11-02
   http     ✓ http 426 · server cloudflare
   dns      ✓ 18 ms · A 203.0.113.45 · AAAA 2001:db8::45
   ssl      ✗ failed: tls · verify expired · Let's Encrypt · expired 2026-11-30
@@ -19,4 +20,4 @@ wss://nos.lol · relay 17 · clearnet
   history  ✗ REQ until now−1h limit 1 → EOSE, no event in 40 ms
   by id    ! REQ 20 ids → EOSE, 7 served in 41 ms
   class    live · auth required · broad filters refused
-           not written: a collect runs and uses this relay
+           not written: a collect runs, and it probes this relay itself

@@ -1190,16 +1190,12 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
                     again,
                 ),
                 n => {
-                    let others = if *n == 1 {
-                        "the one other Tor relay asked".to_owned()
-                    } else {
-                        format!("the {n} other Tor relays asked")
+                    let others = match n {
+                        1 => "the one other Tor relay asked is silent".to_owned(),
+                        n => format!("each of the {n} other Tor relays asked is silent"),
                     };
-                    let why = "is silent, so the silence of this one says nothing of it";
-                    (
-                        format!("each of {others} {why}"),
-                        TOR_LOG.to_owned(),
-                    )
+                    let why = "so the silence of this one says nothing of it";
+                    (format!("{others}, {why}"), TOR_LOG.to_owned())
                 }
             };
             Failure::new(

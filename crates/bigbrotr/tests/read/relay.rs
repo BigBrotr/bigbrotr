@@ -329,6 +329,9 @@ async fn header_names_url_and_number() {
 #[tokio::test]
 async fn show_says_why_a_relay_is_not_read() {
     let (db, env) = installed().await;
+    let asleep = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, round_outcome, reason, round) \
+                  VALUES (20, now() - interval '3 days', 'active', 'dormant', 'unknown', 'failed', 'down-7d', 1)";
+    db.postgres().batch_execute(asleep).await.unwrap();
     for (id, change, says) in [
         (18, "state = 'blocked'", "blocked"),
         (19, "state = 'alias', alias_of = 17", "another address"),

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::common::role::{RELAYS_AT, hosts, urls};
 use super::common::terminal;
 use super::record::{self, Ev, HOUR, R};
-use super::{bigbrotr, config, env, text};
+use super::{bigbrotr, config, env, socks, text};
 
 /// The relay in the file of a check whose file does not matter: `relays` takes no empty list.
 const OTHER: &str = "wss://listed.example.net";
@@ -893,7 +893,7 @@ async fn a_tor_relay_goes_through_the_proxy() {
     };
     assert_eq!(tor(&doc), (json!(false), Value::Null), "{doc}");
 
-    let proxy = super::socks::Proxy::to(net.addr(0)).await;
+    let proxy = socks::Proxy::to(net.addr(0)).await;
     env.push(("BIGBROTR_TOR_PROXY", proxy.url()));
     let doc = check(&onion, &env, 0).await;
     assert_eq!(doc["class"], "paged", "{doc}");
@@ -905,8 +905,14 @@ async fn a_tor_relay_goes_through_the_proxy() {
             .all(|r| format!("ws://{}", r.name) == onion)
     );
 
-    // the relay is gone, and there is no other one on Tor to ask
-    drop(net);
+    // Tor finds no way to the relay, and there is no other one on Tor to ask
+    let mut unreachable = socks::CONNECTED.to_vec();
+    unreachable[1] = 4;
+    proxy.switch(socks::Play {
+        greeting: socks::NO_AUTH.to_vec(),
+        reply: Some(unreachable),
+        then: socks::Then::Close,
+    });
     let doc = check(&onion, &env, 1).await;
     assert_eq!(tor(&doc), (Value::Null, json!(0)), "{doc}");
     let why = &doc["no_class"];
