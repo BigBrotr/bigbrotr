@@ -40,7 +40,7 @@ pub(super) fn list(format: &str) -> Response {
     let rows = ObjectBuilder::new().schema_type(Type::String);
     let rows = rows.description(Some("With `format=csv`: the items of this page, one row each under the names of their         fields. The header `link` leads to the next page."));
     let file = ContentBuilder::new().schema(Some(Schema::from(rows)));
-    answer.content.insert(CSV.to_owned(), file.build());
+    answer.content.insert(CSV.to_owned(), file.build().into());
     answer
 }
 

@@ -6,9 +6,10 @@ use std::time::{Duration, SystemTime};
 
 use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
+use bigbrotr_core::Level;
 use bigbrotr_core::doc::{CountDoc, Instead, Sought, Source};
 use bigbrotr_core::nip19::decode;
-use bigbrotr_core::policy::{KindPolicy, Level};
+use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::time::created_day;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::{Budget, Newest, ReadError};

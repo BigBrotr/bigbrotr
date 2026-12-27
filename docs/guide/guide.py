@@ -408,6 +408,36 @@ def fields(schema, defs, at=""):
         yield from fields(schema["additionalProperties"], defs, at + ".*")
 
 
+def api(binary):
+    """What the version of the binary answers with: its OpenAPI document, and beside the documents of the API each one
+    that only a command prints."""
+    document = json.loads(run(binary, "schema", "openapi"))
+    schemas = document["components"]["schemas"]
+    for name in documents(binary):
+        if name not in schemas:
+            schemas[name] = json.loads(run(binary, "schema", "json", name))
+    return document
+
+
+def reference_changes(binary, before, work):
+    """What the API and the documents have, changed or lost since the tag before, whose binary is `before`: None for the
+    first tag."""
+    head = "# API changes\n\n"
+    if before is None:
+        return head + "No earlier tag exists: this is the first version with an API.\n"
+    files = [work / "api-before.json", work / "api.json"]
+    older = api(before)
+    for file, document in zip(files, (older, api(binary))):
+        file.write_text(json.dumps(document), encoding="utf-8")
+    text = run(binary, "schema", "changes", *map(str, files))
+    head += ("What the HTTP API and the documents of `--json` have, changed or lost since version %s. A client that "
+             "ignores a field and accepts a word that it does not know needs only the lines that do not say \"added\"."
+             "\n\n" % html.escape(older["info"]["version"]))
+    if "\n|" not in text:
+        return head + html.escape(text)
+    return head + tables_html(tables("changes", text), {"Meaning"}, lambda of, r: slug("%s %s" % (of, r[0])))
+
+
 def reference_dictionary(binary, root):
     """Every field of every document and every column of every view, each with its meaning."""
     parts = ["# Data dictionary", "",
@@ -566,9 +596,10 @@ def mdbook(src, out, title, mdbook_bin):
             shutil.rmtree(p) if p.is_dir() else p.unlink()
 
 
-def build_book(root, binary, out, label, commit, work, mdbook_bin):
-    """One version of the documents: the pages of docs/guide/ of the tree, the references from its binary. A tag keeps
-    this function for good and every later build calls it (tag_book): its name and these arguments never change."""
+def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
+    """One version of the documents: the pages of docs/guide/ of the tree, the references from its binary. `before`: the
+    binary of the tag before, None for the first one. A tag keeps this function for good and every later build calls it
+    (tag_book): its name and these arguments never change."""
     same_build(binary, root, commit)
     guide = root / "docs/guide"
     errors = check(guide, root, binary)
@@ -586,6 +617,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin):
     (ref / "configuration.md").write_text(reference_configuration(binary), encoding="utf-8")
     (ref / "metrics.md").write_text(reference_metrics(binary), encoding="utf-8")
     (ref / "schemas.md").write_text(reference_schemas(binary, ref), encoding="utf-8")
+    (ref / "changes.md").write_text(reference_changes(binary, before, work), encoding="utf-8")
     (ref / "dictionary.md").write_text(reference_dictionary(binary, root), encoding="utf-8")
     (ref / "screens.md").write_text(reference_screens(root), encoding="utf-8")
     (src / "alerts.md").write_text(reference_alerts(binary), encoding="utf-8")
@@ -626,20 +658,20 @@ TAG_BOOK = """
 import sys
 from pathlib import Path
 root, binary, out, work = map(Path, sys.argv[1:5])
-label, commit, mdbook_bin = sys.argv[5:]
+label, commit, mdbook_bin, before = sys.argv[5:]
 sys.path.insert(0, str(root / "docs/guide"))
 import guide
-guide.build_book(root, binary, out, label, commit, work, mdbook_bin)
+guide.build_book(root, binary, out, label, commit, work, mdbook_bin, Path(before) if before else None)
 """
 
 
-def tag_book(tree, binary, out, label, commit, work, mdbook_bin):
+def tag_book(tree, binary, out, label, commit, work, mdbook_bin, before):
     """The documents of a tag, built by the guide.py of its own tree: the commands of the binary and what they print
     change between versions, and that file is the one that fits the binary of the tag. A process of its own, so no
     module of this tree takes the place of one of the tag, and without the environment of the caller: in the site
     workflow it holds a token."""
     r = subprocess.run([sys.executable, "-I", "-B", "-c", TAG_BOOK, *map(str, (tree, binary, out, work)), label, commit,
-                        mdbook_bin], stderr=subprocess.PIPE, text=True, env=clean_env())
+                        mdbook_bin, str(before or "")], stderr=subprocess.PIPE, text=True, env=clean_env())
     if r.returncode != 0:
         raise SystemExit("build: the guide.py of the tag failed for /docs/%s/:\n%s" % (label, r.stderr.strip()))
 
@@ -670,16 +702,20 @@ def build(out, binary, tags, mdbook_bin, root=ROOT):
         # Built beside OUT and moved at the end: a failed build leaves the earlier site whole.
         site = tmp / "out"
         build_site(root, site, commit, tmp / "site", mdbook_bin)
-        build_book(root, binary, site / "docs/dev", "dev", commit, tmp / "dev", mdbook_bin)
+        # The binary of the tag before each version: of all of them for the head.
+        released = sorted((tuple(map(int, tag_version(tag).split("."))), tag_binary) for tag, tag_binary in tags)
+        before = released[-1][1] if released else None
+        build_book(root, binary, site / "docs/dev", "dev", commit, tmp / "dev", mdbook_bin, before)
         for tag, tag_binary in tags:
             version = tag_version(tag)
+            earlier = [b for v, b in released if v < tuple(map(int, version.split(".")))]
             if not has_guide(root, tag):
                 print("build: %s has no docs/guide/: no /docs/%s/" % (tag, version))
                 continue
             tree = tree_of(root, tag, tmp / ("tree-" + version))
             tag_commit = git(root, "rev-parse", "--short=12", tag + "^{commit}").strip()
             tag_book(tree, tag_binary, site / "docs" / version, version, tag_commit, tmp / ("book-" + version),
-                     mdbook_bin)
+                     mdbook_bin, earlier[-1] if earlier else None)
         shutil.copytree(root / "design", site / "design", ignore=shutil.ignore_patterns(".gitignore", "__pycache__"))
         if out.exists():
             shutil.rmtree(out)

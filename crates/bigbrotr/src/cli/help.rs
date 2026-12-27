@@ -471,6 +471,10 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ("schema alerts", &[("schema alerts", "")]),
     ("schema docs", &[("schema docs", "")]),
     ("schema openapi", &[("schema openapi", "")]),
+    (
+        "schema changes",
+        &[("schema changes openapi-0.1.json openapi-0.2.json", "")],
+    ),
     ("collect", &[("collect --config bigbrotr.toml", "")]),
     ("census", &[("census --config bigbrotr.toml", "")]),
     ("serve", &[("serve --config bigbrotr.toml", "")]),
