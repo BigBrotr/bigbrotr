@@ -1,7 +1,7 @@
 //! The events (docs/spec/api.md#res-event, #res-event-relays, #res-events, #counts).
 
 use axum::extract::Path;
-use bigbrotr_core::doc::{CountDoc, EventDoc, EventRelaysDoc, EventsDoc};
+use bigbrotr_core::doc::{CountDoc, EventDoc, EventRelaysDoc, EventsDoc, Links};
 use bigbrotr_core::nip19::{EVENT_FORMS, Input, decode};
 use bigbrotr_core::time::Axis;
 use bigbrotr_query::{EventRelayFilter, Newest};
@@ -79,7 +79,10 @@ async fn events(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
 #[utoipa::path(post, path = "/v1/events/query", params(Cursor),
     request_body(content = inline(FilterBody), description = "The filter: one JSON object of at most 64 KiB. The values of a tag stand at its name, `\"#t\": [\"nostr\"]`."))]
 async fn query(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
-    events(caller, asked).await
+    let Document(mut doc) = events(caller, asked).await?;
+    // no path asks what a body asked
+    doc.page.links = Links::default();
+    Ok(Document(doc))
 }
 
 /// The number of the events of any filter that are stored now, and of each day, month or kind; `/v1/stats/events` has the

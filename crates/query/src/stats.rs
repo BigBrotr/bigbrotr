@@ -40,7 +40,7 @@ pub use deletions::{DeletionsAsk, deletions};
 pub use events::{EventsAsk, events};
 pub use groups::{GroupsAsk, Sort};
 pub use headline::{SummaryAsk, summary};
-pub use index::index;
+pub use index::{index, questions};
 pub use no_holder_left::{NoHolderLeftAsk, no_holder_left};
 pub use overlap::{OverlapAsk, overlap};
 pub use relay::{RelayAsk, relay};

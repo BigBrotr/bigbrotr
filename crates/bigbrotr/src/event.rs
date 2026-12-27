@@ -244,18 +244,20 @@ fn refused(e: &ReadError, input: Option<&Input>) -> Failure {
                 Vec::new(),
             )
         }
-        ReadError::IndexIncomplete { .. } => {
+        ReadError::IndexIncomplete(_) => {
             let scan = match input {
                 Some(Input::Event(id) | Input::Hex(id)) => {
                     format!("bigbrotr event {} --scan --since 30d", hex(id))
                 }
                 _ => "bigbrotr event <id> --scan --since 30d".to_owned(),
             };
-            Failure::index_incomplete(
+            let mut failure = Failure::read(e);
+            failure.problem.title = "cannot answer now: the id index is being rebuilt".into();
+            failure.problem.detail =
                 "the record may hold this event; retry later, or search the record directly (slow)"
-                    .into(),
-                vec![scan],
-            )
+                    .into();
+            failure.problem.fix = vec![scan];
+            failure
         }
         e => Failure::read(e),
     }

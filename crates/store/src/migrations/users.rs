@@ -6,15 +6,16 @@
 //! this step makes again what those files made for the users, then sets the password of each one. ClickHouse 26.8
 //! writes the file of a user, a settings profile or a workload with no fsync, so a power loss can empty such a file or
 //! take it back to an older state, while the ledger names its migration as applied (docs/spec/deploy.md#power-loss,
-//! #1969); the next start repairs it. Last, it sets the reader limits of the machine (docs/spec/flow.md#reader-limits):
-//! the statements made again set the profiles of the file, so the limits come after them.
+//! #1969); the next start repairs it. The workloads get the CPU slots of the machine; last, the profiles get its other
+//! limits (docs/spec/flow.md#reader-limits): the statements made again set the profiles of the file, so the limits come
+//! after them.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use super::limits::{self, Limits, Machine};
 use super::secret::read_secret;
-use super::{CLICKHOUSE, Target, clickhouse_ledger, statements};
+use super::{CLICKHOUSE, Target, clickhouse_ledger, code, run_statement, statements};
 use crate::{Error, Store, ch_error};
 
 /// The SQL users that `migrate` keeps, each with its secret file `ch_<user>`.
@@ -109,7 +110,10 @@ pub async fn set_users(
                 .map_err(UserError::Engine)?;
         }
     }
-    access(store).await.map_err(UserError::Engine)?;
+    let limits = machine.map(Limits::of);
+    access(store, limits.as_ref().map(|l| l.threads))
+        .await
+        .map_err(UserError::Engine)?;
     for (user, password) in passwords {
         // The password goes as a parameter, never into the text.
         for sql in [
@@ -126,10 +130,8 @@ pub async fn set_users(
                 .map_err(UserError::Engine)?;
         }
     }
-    if let Some(m) = machine {
-        limits::set(ch, &Limits::of(m))
-            .await
-            .map_err(UserError::Engine)?;
+    if let Some(limits) = limits {
+        limits::set(ch, &limits).await.map_err(UserError::Engine)?;
     }
     Ok(())
 }
@@ -139,15 +141,18 @@ pub async fn set_users(
 /// user, a grant, a profile or a workload that a power loss took away comes back, with nothing to type. Each statement
 /// gives its object the definition of the file again (`CREATE ... IF NOT EXISTS`, `CREATE OR REPLACE`, `GRANT`,
 /// `REVOKE`, `ALTER` to the same values; docs/spec/data.md#global-objects), so a server that held another one, of an
-/// earlier content of the file, holds this one after a start.
-async fn access(store: &Store) -> Result<(), Error> {
+/// earlier content of the file, holds this one after a start. The workloads get `threads`, the CPU slots of the reads on
+/// this machine; with none, half the cores of the server.
+async fn access(store: &Store, threads: Option<u64>) -> Result<(), Error> {
     let applied: Vec<u32> = clickhouse_ledger(store.clickhouse())
         .await?
         .iter()
         .map(|r| r.version)
         .collect();
-    let ch = store.clickhouse();
-    let target = Target::of(ch).await?;
+    let mut target = Target::of(store.clickhouse()).await?;
+    if let Some(threads) = threads {
+        target.reads_threads = threads;
+    }
     for m in CLICKHOUSE.iter().filter(|m| applied.contains(&m.version)) {
         for (i, statement) in statements(m.parts().0).into_iter().enumerate() {
             let code = code(statement);
@@ -155,9 +160,7 @@ async fn access(store: &Store) -> Result<(), Error> {
             if password || !ACCESS.iter().any(|k| code.starts_with(k)) {
                 continue;
             }
-            ch.query_raw(&target.statement(statement))
-                .param("password", &store.ch_password)
-                .execute()
+            run_statement(store, &target.statement(statement))
                 .await
                 .map_err(ch_error(format!(
                     "make the users again: migrations/clickhouse/{} statement {}",
@@ -167,13 +170,4 @@ async fn access(store: &Store) -> Result<(), Error> {
         }
     }
     Ok(())
-}
-
-/// A statement without its comment lines, trimmed.
-fn code(statement: &str) -> String {
-    let lines: Vec<&str> = statement
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("--"))
-        .collect();
-    lines.join(" ").trim().to_owned()
 }

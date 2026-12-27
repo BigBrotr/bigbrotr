@@ -5,10 +5,11 @@
 use std::net::Ipv6Addr;
 
 use bigbrotr_core::doc::{
-    CheckItem, CheckType, ChecksDoc, ChecksFormat, Cost, SessionItem, SessionsDoc, SessionsFormat,
+    CheckItem, CheckType, ChecksDoc, ChecksFormat, Cost, Link, SessionItem, SessionsDoc,
+    SessionsFormat,
 };
 use bigbrotr_core::session::Status;
-use bigbrotr_core::time::Time;
+use bigbrotr_core::time::{End, Time};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, Method};
 use serde::{Deserialize, Serialize};
@@ -16,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::check::{self, ADDRESS, Check};
 use super::cursor::{self, Place};
 use super::registry::{self, Found};
+use super::relay::relay_path;
 use super::{Door, LookupError, Reads};
 use crate::census_reads::word;
 use crate::ch_error;
@@ -51,6 +53,23 @@ async fn subject(
     Ok(r)
 }
 
+/// The path of the list `sub` of the relay of `url`, with `fields` and the ends of `times`.
+fn link(
+    (url, sub): (&str, &str),
+    fields: &cursor::Fields,
+    [since, until]: [(&str, Option<Time>); 2],
+) -> Link {
+    let mut fields = fields.clone();
+    // the path names it
+    fields.remove("relay");
+    let link = Link::to(format!("{}/-/{sub}", relay_path(url))).fields(&fields);
+    let ends = [(since, End::First), (until, End::Last)];
+    ends.into_iter().fold(link, |link, ((name, at), end)| {
+        at.into_iter()
+            .fold(link, |link, at| link.with(name, &at.written(end)))
+    })
+}
+
 /// The window from `since_ms` to `until_ms` as a condition on a column of milliseconds. A bound past `i64::MAX` is
 /// held to it: ClickHouse reads a larger literal as a negative time, and up to it holds the time at 9999-12-31.
 fn window(column: &str, [since_ms, until_ms]: [Option<u64>; 2]) -> String {
@@ -84,6 +103,7 @@ pub(super) async fn checks(
     }
     let r = subject(door, url, &mut fields).await?;
     let times = [("since", filter.since), ("until", filter.until)];
+    let link = link((&r.url, "checks"), &fields, times).page(limit, after);
     let place = Place::<CheckKey, 2>::of(fields, times, after, now_ms)?;
     // the type of a cursor is a word of the enum, never text of the client in the statement
     if let Some((_, t, ..)) = &place.after {
@@ -145,6 +165,7 @@ pub(super) async fn checks(
         plan: "checks".to_owned(),
         cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
+        links: link.into(),
     })
 }
 
@@ -190,6 +211,7 @@ pub(super) async fn sessions(
     }
     let r = subject(door, url, &mut fields).await?;
     let times = [("since", filter.since), ("until", filter.until)];
+    let link = link((&r.url, "sessions"), &fields, times).page(limit, after);
     let place = Place::<(i64, u64), 2>::of(fields, times, after, now_ms)?;
     let reads = Reads::of(door).await?;
     let mut cond = window("started", place.at);
@@ -250,5 +272,6 @@ pub(super) async fn sessions(
         plan: "sessions".to_owned(),
         cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
+        links: link.into(),
     })
 }
