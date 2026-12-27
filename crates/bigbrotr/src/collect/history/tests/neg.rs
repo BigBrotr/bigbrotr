@@ -1833,7 +1833,8 @@ async fn sweep_waits_for_credit() {
 // id went out is followed by the next one `SWEEP_REST` of plan time or more after its end. Hostile: every row of the
 // table is one whose request comes back unsent: 20,000 `wanted` rows (3 pages) of a relay with an actor whose name does
 // not resolve, so each request of it ends at the dial. With 2 history sockets the sweep has one turn, so its first page
-// is the last one while that relay has its turn. Restricted: the relay takes no
+// is the last one while that relay has its turn. The relay has its class: a probe would hold the one place of the turn
+// till its dial ends, and the sweep would read all 3 pages with no relay to give them to. Restricted: the relay takes no
 // request. Race: the end of an unsent request comes between two plan steps: the tap holds the first one, so the pass
 // stands at 1 page, and the test reads the plan step before it releases that end: the second page must come at a later
 // step. The credit is above 0, so only the end of the request can stop the reads. The plan moves 300 s a step, so the
@@ -1857,6 +1858,7 @@ async fn sweep_rests_after_unsent() {
     .unwrap();
     let relays = relays(&db, &net).await;
     let down = relays[0].0;
+    asks::write_class(&db, down, Class::Live).await;
     want_made_up(&db, down, ROWS).await;
     let wiring = Wiring {
         step_s: STEP,
