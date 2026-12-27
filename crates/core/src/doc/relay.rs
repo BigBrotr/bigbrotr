@@ -10,8 +10,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ArrivedFirst, CheckStatus, Cost, DeclaredBy, DmWithoutAuth, GoneByCause, Health, Missing,
-    Network, RelayAccess, RelayKeeps, RelayState, RelayWrites, every_key_required, present,
+    ArrivedFirst, CheckStatus, Cost, DeclaredBy, DmWithoutAuth, GoneByCause, Health, Links,
+    Missing, Network, RelayAccess, RelayKeeps, RelayState, RelayWrites, SelfLink,
+    every_key_required, present,
 };
 use crate::num::float;
 use crate::relay_state::{CheckReason, Failing, Words};
@@ -40,6 +41,7 @@ pub struct RelaysDoc {
     pub plan: String,
     pub cost: Cost,
     pub as_of_ms: i64,
+    pub links: Links,
 }
 
 /// The registry totals; a relay is a URL, so the distinct addresses stand beside every relay count.
@@ -115,6 +117,7 @@ pub struct RelayCountsDoc {
     /// The relays of each scope, whatever the filter.
     pub scopes: ScopeCounts,
     pub as_of_ms: i64,
+    pub links: Links,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -369,15 +372,6 @@ pub struct Reach {
     pub places: u64,
 }
 
-/// The path of the document.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct SelfLink {
-    /// The path of the document.
-    #[schemars(title = "This document")]
-    #[serde(rename = "self")]
-    pub self_: String,
-}
-
 /// One relay: what the census measured and what collect does with it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayDoc {
@@ -453,8 +447,8 @@ pub struct RelayDoc {
     /// What collect asked the relay for; null for a relay that is not collected.
     pub collection: Option<Collection>,
     pub missing: Missing,
-    pub links: RelayLinks,
     pub as_of_ms: i64,
+    pub links: RelayLinks,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1191,6 +1185,10 @@ pub struct DayEvents {
 /// The paths of the documents beside this one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayLinks {
+    /// The path of this document.
+    #[schemars(title = "This document")]
+    #[serde(rename = "self")]
+    pub self_: String,
     /// The path of the checks of the relay.
     pub checks: String,
     /// The path of the versions of its information document.
@@ -1209,6 +1207,7 @@ pub struct SessionsDoc {
     pub plan: String,
     pub cost: Cost,
     pub as_of_ms: i64,
+    pub links: Links,
 }
 
 // docs/spec/data.md#sessions.
@@ -1242,6 +1241,7 @@ pub struct ChecksDoc {
     pub plan: String,
     pub cost: Cost,
     pub as_of_ms: i64,
+    pub links: Links,
 }
 
 /// A page of the versions of the NIP-11 document of one relay, over all its addresses, the one it gave last first.
@@ -1254,6 +1254,7 @@ pub struct Nip11VersionsDoc {
     pub plan: String,
     pub cost: Cost,
     pub as_of_ms: i64,
+    pub links: Links,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1279,6 +1280,7 @@ pub struct Nip11VersionDoc {
     pub document: Option<serde_json::Value>,
     /// The body when it is not valid JSON, each byte that is no UTF-8 as U+FFFD; else null.
     pub raw: Option<String>,
+    pub links: Links,
 }
 
 /// One check. The fields of one check type have the names of its entry in `latest` and are null on a row of another

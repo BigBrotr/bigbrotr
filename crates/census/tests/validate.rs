@@ -1321,7 +1321,9 @@ impl Held {
         }
         let candidates = [ONE, TWO].map(|i| canonical(&url(i, "/c")).unwrap());
         let mut census = Census::new(&db, hosts.clone()).await;
-        census.net = strict(&db, hosts, &census.clock).await.0;
+        // A comparison of step 1 sends two requests at one time of this clock, the most of a host in a minute, so the next
+        // one waits for the whole minute. No host here is near its 60 connections: that wait is for none of them.
+        census.net = strict(&db, hosts, &census.clock, MINUTE).await.0;
         Held {
             db,
             net,
@@ -1537,13 +1539,18 @@ async fn an_ended_round_waits_for_no_turn() {
     held.paused.end().await;
 }
 
-/// The clock of a table on which no dial may wait for a new connection: a sleep of 1 min or more is a `LongWait`. Each
+/// The longest wait for the requests of a host: it gets two in a minute.
+const MINUTE: Duration = Duration::from_secs(60);
+const UNDER_A_MINUTE: Duration = Duration::from_millis(59_999);
+
+/// The clock of a table on which no dial may wait for a new connection: a sleep over `longest` is a `LongWait`. Each
 /// shorter one (the pace, the gap between two starts on a host) ends at once and moves the monotonic time only. The wall
 /// clock is the census clock, so a connection comes back only when the test says: a host whose last one went at the time
 /// of the clock has its next in 1 min, a relay in 5.
 struct Strict {
     census: Manual,
     waited_ms: AtomicU64,
+    longest: Duration,
 }
 
 impl Clock for Strict {
@@ -1558,7 +1565,7 @@ impl Clock for Strict {
     }
 
     fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        if wait >= Duration::from_secs(60) {
+        if wait > self.longest {
             return Box::pin(LongWait::default());
         }
         let ms = u64::try_from(wait.as_millis()).unwrap().max(1);
@@ -1568,10 +1575,16 @@ impl Clock for Strict {
 }
 
 /// The dialer of a census on `db`, paced as that of `Census::new`, and the clock of its table: `Strict` of `census`.
-async fn strict<R>(db: &TempDb, resolver: R, census: &Manual) -> (Net<R>, Arc<dyn Clock>) {
+async fn strict<R>(
+    db: &TempDb,
+    resolver: R,
+    census: &Manual,
+    longest: Duration,
+) -> (Net<R>, Arc<dyn Clock>) {
     let clock: Arc<dyn Clock> = Arc::new(Strict {
         census: census.clone(),
         waited_ms: AtomicU64::new(0),
+        longest,
     });
     let net = Net::new(
         Guard::default(),
@@ -1621,7 +1634,7 @@ async fn an_attempt_leaves_a_live_socket_its_part() {
             let counts = coordination.count_connection(known, at(T0)).await;
             counts.unwrap();
         }
-        let (dialer, _) = strict(&db, hosts.clone(), &Manual::new(T0)).await;
+        let (dialer, _) = strict(&db, hosts.clone(), &Manual::new(T0), UNDER_A_MINUTE).await;
         let outcome = validate::attempt(&dialer.in_role(collects), &url, T0).await;
         let want = [validate::Outcome::Late, NOT_FOUND][dials];
         assert_eq!((outcome, net.counters(i).upgrades.len()), (want, dials));
@@ -1659,7 +1672,7 @@ async fn a_full_host_stops_no_pass() {
         .map(|i| canonical(&format!("ws://one.test:{port}/{i}")).unwrap())
         .collect();
     let clock = Manual::new(T0);
-    let (dialer, _) = strict(&db, hosts, &clock).await;
+    let (dialer, _) = strict(&db, hosts, &clock, UNDER_A_MINUTE).await;
     let store = db.store_as("census").await;
     let lock = store.census_lock().await.unwrap();
     lock.seed(&validate::seeds(&urls, T0), "0.3.0", at(T0))
@@ -1766,7 +1779,7 @@ async fn no_dial_waits_for_a_connection() {
         clock: clock.clone(),
         to_ms: Arc::clone(&to_ms),
     };
-    let (dialer, table_clock) = strict(&db, resolver, &clock).await;
+    let (dialer, table_clock) = strict(&db, resolver, &clock, UNDER_A_MINUTE).await;
     let store = db.store_as("census").await;
     // On the heap: the future of an attempt is large.
     let attempt = async |host: &str, path: &str, at_ms: i64| {

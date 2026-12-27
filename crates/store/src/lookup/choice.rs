@@ -36,7 +36,7 @@ impl Choice {
     ) -> Result<Choice, LookupError> {
         if r.state == RelayState::Alias {
             return Ok(Choice {
-                no_reach: Some(MissingWord::NotMeasured),
+                no_reach: collections.map(|_| MissingWord::NotMeasured),
                 ..Choice::default()
             });
         }

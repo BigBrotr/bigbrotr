@@ -3,9 +3,12 @@
 //! relay list, read as `reader`. Each expected value is stated from the rows that the test writes and the text of the
 //! specification.
 
-use bigbrotr_core::doc::{Asks, MissingWord, RelayDoc, RelayItem, Written};
+use bigbrotr_core::doc::{
+    Asks, Health, MissingWord, Network, RelayDoc, RelayItem, RelayState, RelaysBy, Written,
+};
 use bigbrotr_store::Store;
 use bigbrotr_store::lookup::{self, CheckFilter, LookupError, RelayFilter, Scope};
+use bigbrotr_store::pg::rows::relay_status::Socket;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -294,7 +297,7 @@ async fn write_probe_words() {
     const MISSING: (&str, &str) = ("fail", "missing");
     const SKIPPED: (&str, &str) = ("skip", "dependency");
     let db = fixture::database().await;
-    registry(&db, &(1..=13).map(relay).collect::<Vec<_>>()).await;
+    registry(&db, &(1..=14).map(relay).collect::<Vec<_>>()).await;
     let (first, second) = (NOW - DAY - HOUR, NOW - HOUR);
     // The two probes of a relay: the event 1 a day ago, and the event 2, whose write reads the event 1 again.
     let two = |stored: [(&'static str, &'static str); 2],
@@ -307,7 +310,7 @@ async fn write_probe_words() {
             ("stored", second + MIN, 2, stored[1]),
         ]
     };
-    let cases: [(u32, Vec<_>); 11] = [
+    let cases: [(u32, Vec<_>); 12] = [
         (1, two([OK, OK], OK).to_vec()),
         (2, two([OK, OK], MISSING).to_vec()),
         // not found at once, then found a day later: it does store events
@@ -337,6 +340,12 @@ async fn write_probe_words() {
         // the probe did not run, and one that ran 31 days ago
         (10, vec![("write", second, 2, ("skip", "disabled"))]),
         (11, vec![("write", NOW - 31 * DAY, 2, OK)]),
+        // the event before was found at once; the newest was taken, and no read of either ran after it
+        (14, {
+            let mut rows = two([OK, OK], SKIPPED).to_vec();
+            rows[4].3 = SKIPPED;
+            rows
+        }),
     ];
     for (id, rows) in &cases {
         for (kind, at, event, says) in rows {
@@ -426,6 +435,10 @@ async fn write_probe_words() {
             Some((Written::Stored, "stored", None, None, second + MIN)),
         ),
         (13, None),
+        (
+            14,
+            Some((Written::Accepted, "accepted", None, None, second)),
+        ),
     ] {
         let doc = document_of(&store, id).await.unwrap();
         let item = &list[usize::try_from(id).unwrap() - 1];
@@ -469,12 +482,18 @@ async fn access_states_and_asks() {
     const AUTH: &str = r#"{"limitation":{"auth_required":true}}"#;
     const OPEN: &str = r#"{"limitation":{"auth_required":false,"payment_required":false}}"#;
     let db = fixture::database().await;
-    registry(&db, &(1..=8).map(relay).collect::<Vec<_>>()).await;
+    registry(&db, &(1..=12).map(relay).collect::<Vec<_>>()).await;
     document(&db, 1, AUTH, 1).await;
     document(&db, 2, OPEN, 1).await;
+    document(&db, 3, ONE_KEY, 1).await;
+    document(&db, 4, "", 0).await;
     fetch(&db, 1, NOW - HOUR, "ok", Some(1)).await;
     fetch(&db, 2, NOW - HOUR, "ok", Some(2)).await;
     fetch(&db, 5, NOW - HOUR, "ok", Some(1)).await;
+    fetch(&db, 9, NOW - HOUR, "ok", Some(3)).await;
+    fetch(&db, 10, NOW - HOUR, "ok", Some(2)).await;
+    fetch(&db, 11, NOW - HOUR, "ok", Some(4)).await;
+    fetch(&db, 12, NOW - 40 * DAY, "ok", Some(1)).await;
     let census =
         |kind, id, status, reason| Chk::census(kind, id, id, NOW - HOUR, status).reason(reason);
     checks(
@@ -486,6 +505,8 @@ async fn access_states_and_asks() {
             census("read", 5, "ok", ""),
             census("read", 6, "ok", ""),
             census("read", 8, "fail", "timeout"),
+            census("read", 9, "fail", "restricted"),
+            census("read", 10, "fail", "timeout"),
         ],
     )
     .await;
@@ -523,11 +544,148 @@ async fn access_states_and_asks() {
             "{id}"
         );
     }
-    // 7 was never checked, and 8 gave no answer: neither is open
-    for id in [7, 8] {
+    // 7 was never checked, 8 gave no answer, 9 refuses a stranger and states nothing of it, 10 states that it is open and
+    // gave no answer, 11 has a document that no rule was read on, and the last answer of 12 is 40 days old: none is open
+    for id in 7..=12 {
         let doc = document_of(&store, id).await.unwrap();
         assert_eq!(doc.access, None, "{id}");
+        let item = &list[usize::try_from(id).unwrap() - 1].1;
+        assert_eq!(
+            (&item.access, &item.tested_nips),
+            (&doc.access, &doc.tested_nips),
+            "{id}"
+        );
         let word = ("access".to_owned(), MissingWord::NotMeasured);
         assert!(doc.missing.0.contains(&word), "{id}: {:?}", doc.missing);
+    }
+}
+
+// Property: for each filter the count of the relays, the `matching` of the list and the length of the whole list are one
+// number, which is neither 0 nor every relay: the count reads what each filter reads. Source of truth: the registry and
+// the checks written here, of which relay 1 has each value and relay 2 has none.
+#[tokio::test]
+async fn the_count_of_each_filter_is_its_list() {
+    const OK: (&str, &str) = ("ok", "");
+    let db = fixture::database().await;
+    let down = R::active(2, "wss://r2.example.com", 2, "down");
+    let tor = "ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion";
+    let dormant = R::active(3, tor, 3, "up").state("dormant");
+    registry(&db, &[relay(1), down, dormant]).await;
+    status(
+        &db,
+        2,
+        &Status {
+            socket: "backoff",
+            at: NOW - MIN,
+            ..Status::default()
+        },
+    )
+    .await;
+    document(&db, 1, EVERY, 1).await;
+    fetch(&db, 1, NOW - HOUR, "ok", Some(1)).await;
+    probe(&db, 1, "write", NOW - HOUR, 1, OK).await;
+    probe(&db, 1, "stored", NOW - HOUR + MIN, 1, OK).await;
+    let mut open = Chk::census("open", 1, 1, NOW - HOUR, "ok");
+    open.ip = Some("::ffff:192.0.2.1");
+    checks(&db, &[open]).await;
+    for sql in [
+        format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ip, ip_edition) VALUES \
+             ('geo', 1, 0, fromUnixTimestamp64Milli({}), 1, 1, 1, 'ok', toIPv6('::ffff:192.0.2.1'), 'e')",
+            NOW - HOUR
+        ),
+        "INSERT INTO ip_info (ip, edition, country) VALUES (toIPv6('::ffff:192.0.2.1'), 'e', 'FI')"
+            .to_owned(),
+    ] {
+        ch(&db, &sql).await;
+    }
+    let store = db.store_as(&db.reader().await).await;
+
+    // each field of the filter once: a new one does not compile here before it has its case
+    let RelayFilter {
+        scope: _,
+        state: _,
+        health: _,
+        socket: _,
+        network: _,
+        nip: _,
+        software: _,
+        requires: _,
+        writes: _,
+        country: _,
+        url: _,
+        q: _,
+        sort: _,
+    } = known();
+    let cases = [
+        RelayFilter {
+            scope: Scope::Collected,
+            ..known()
+        },
+        RelayFilter {
+            state: vec![RelayState::Dormant],
+            ..known()
+        },
+        RelayFilter {
+            health: vec![Health::Down],
+            ..known()
+        },
+        RelayFilter {
+            socket: vec![Socket::Backoff],
+            ..known()
+        },
+        RelayFilter {
+            network: vec![Network::Tor],
+            ..known()
+        },
+        RelayFilter {
+            nip: Some(11),
+            ..known()
+        },
+        RelayFilter {
+            nip: Some(40),
+            ..known()
+        },
+        RelayFilter {
+            software: Some("https://example.com/\u{1}relay".to_owned()),
+            ..known()
+        },
+        RelayFilter {
+            requires: Some(Asks::Payment),
+            ..known()
+        },
+        RelayFilter {
+            writes: vec![Written::Stored],
+            ..known()
+        },
+        RelayFilter {
+            country: vec!["FI".to_owned()],
+            ..known()
+        },
+        RelayFilter {
+            url: Some(url("wss://r1.example.com")),
+            ..known()
+        },
+        RelayFilter {
+            q: Some("r2".to_owned()),
+            ..known()
+        },
+    ];
+    for filter in cases {
+        let list = lookup::relays(&store, &discovered(), &filter, 100, None, NOW).await;
+        let list = list.unwrap();
+        let shown = u64::try_from(list.items.len()).unwrap();
+        assert!(shown == 1 || shown == 2, "{filter:?}: {shown}");
+        assert_eq!(list.matching, shown, "{filter:?}");
+        for by in [RelaysBy::State, RelaysBy::Country] {
+            let count = lookup::relay_counts(&store, &discovered(), &filter, by, NOW).await;
+            let count = count.unwrap();
+            let of_each: u64 = count.items.iter().map(|i| i.relays).sum();
+            assert_eq!(
+                (count.total, of_each),
+                (shown, shown),
+                "{filter:?} by {by:?}"
+            );
+        }
     }
 }

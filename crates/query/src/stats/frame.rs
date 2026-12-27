@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    AvailableDays, Citation, Cited, Complete, Cut, Denominator, KeptMonth, Missing, MissingWord,
-    MonthCoverage, MonthKindCoverage, ProblemField, Question, Rebuilding, Sought,
+    AvailableDays, Citation, Cited, Complete, Cost, Cut, Denominator, KeptMonth, Link, Missing,
+    MissingWord, MonthCoverage, MonthKindCoverage, ProblemField, Question, Rebuilding, Sought,
+    StatsLinks, StatsPage,
 };
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
@@ -199,6 +200,8 @@ pub(super) enum Start<'a> {
 pub(super) struct Frame<const N: usize> {
     question: Question,
     filter: Filter,
+    /// The request for the same answer: it names the insert day where an answer at an earlier one is exact.
+    link: Link,
     /// The last insert day of the answer.
     pub(super) day: u16,
     /// The first and the last month of the filter, YYYYMM.
@@ -233,9 +236,9 @@ impl<const N: usize> Frame<N> {
         tables: &Tables,
         start: Start<'_>,
     ) -> Result<Frame<N>, ReadError> {
-        let (as_of, limit, after) = match start {
-            Start::Object(as_of) => (as_of, 1, None),
-            Start::Page(as_of, page) => (as_of, rows(page.limit)?, page.after),
+        let (as_of, limit, after) = match &start {
+            Start::Object(as_of) => (*as_of, 1, None),
+            Start::Page(as_of, page) => (*as_of, rows(page.limit)?, page.after),
         };
         let cursor = after.map(Cursor::read).transpose()?;
         if let Some(day) = as_of
@@ -308,9 +311,17 @@ impl<const N: usize> Frame<N> {
             not_recorded.extend(first_off.into_keys().filter(|month| months.has(*month)));
         }
         let cut = cut(r, day, &states).await?;
+        let mut link = filter.link(question);
+        if question.per_insert_day() {
+            link = link.with("as_of", &date(day.into()));
+        }
+        if let Start::Page(_, page) = &start {
+            link = link.page(page.limit.into(), page.after);
+        }
         Ok(Frame {
             question,
             filter,
+            link,
             day,
             months,
             runs,
@@ -423,6 +434,20 @@ impl<const N: usize> Frame<N> {
         )
     }
 
+    /// What the document ends with; `next` is the cursor of the next page.
+    pub(super) fn page(&self, next: Option<String>) -> StatsPage {
+        StatsPage {
+            next,
+            plan: format!("stats.{}", self.question.word().replace('-', "_")),
+            cost: Cost::default(),
+            links: self.links(),
+        }
+    }
+
+    pub(super) fn links(&self) -> StatsLinks {
+        links(self.question, self.link.clone())
+    }
+
     /// Adds to the words of the filter what only the day of the answer says.
     pub(super) fn word(&mut self, word: String) {
         self.filter.word(word);
@@ -442,6 +467,14 @@ impl<const N: usize> Frame<N> {
     /// `cite` line names, so every page of a walk has one line.
     pub(super) fn is_part(&self, has_next: bool) -> bool {
         has_next || self.key.is_some()
+    }
+}
+
+/// The links of an answer to `question`, which `link` asks for.
+pub(super) fn links(question: Question, link: Link) -> StatsLinks {
+    StatsLinks {
+        self_: link.path(),
+        methods: question.methods(),
     }
 }
 

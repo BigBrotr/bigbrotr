@@ -732,7 +732,8 @@ fn relay_page(v04: bool) -> RelaysDoc {
     ];
     serde_json::from_value(json!({
         "format": "bigbrotr.relays/1", "matching": 1482, "counts": excerpt["counts"], "items": items,
-        "next": excerpt["next"], "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64
+        "next": excerpt["next"], "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_796_812_937_104_i64,
+        "links": { "self": null }
     }))
     .unwrap()
 }
@@ -844,7 +845,8 @@ fn socket_page(matching: u64, rows: &[(&str, &str, Option<i64>, Value)]) -> Rela
         "format": "bigbrotr.relays/1", "matching": matching,
         "counts": { "collected": 1812, "known": 21604, "paused": 5, "refusing": 3, "candidates": 1184, "aliases": 27,
                     "addresses": { "collected": 1186, "collected_cdn": 64, "known": 11870, "known_cdn": 476 } },
-        "items": items, "next": null, "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 0
+        "items": items, "next": null, "plan": "relays", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 0,
+        "links": { "self": null }
     }))
     .unwrap()
 }
@@ -1322,7 +1324,8 @@ fn attic_event() -> (EventDoc, EventRelaysDoc) {
         "write_relays": { "relay_list": "5c1e88a0…a0b2", "list_created_at": 1_809_252_900_u64, "declared": 4,
                           "served": 3, "announced": 0, "absent": 1, "unknown": 0 },
         "marks": { "deletion_requested": null, "expired": null, "vanish_requested": null, "replaced": false },
-        "references": null, "missing": {}, "links": { "relays": "/v1/events/a095f20f…5f18/relays" }
+        "references": null, "missing": {},
+        "links": { "self": "/v1/events/a095f20f…5f18", "relays": "/v1/events/a095f20f…5f18/relays" }
     });
     let seen = |relay: &str, presence: &str, method: &str, first: i64, delay: Option<i64>| {
         let sighting = json!({ "method": method, "access": "anon", "import_id": null, "first_seen_ms": first,
@@ -1341,7 +1344,7 @@ fn attic_event() -> (EventDoc, EventRelaysDoc) {
         ],
         "provenance": "all", "presence": presence, "missing": {}, "next": null, "plan": "id_index",
         "cost": { "rows": 1_204, "ms": 18 },
-        "as_of_ms": at_ms
+        "as_of_ms": at_ms, "links": { "self": null }
     });
     (
         serde_json::from_value(event).unwrap(),

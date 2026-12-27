@@ -1117,6 +1117,47 @@ fn fifty_rows(relays: &[R]) -> Vec<Chk> {
     rows
 }
 
+// Property: the list and the document of a relay say the same when the rows of `checks` come one by one, the newest
+// first, and each a second time, as after a lost answer of the engine. Source of truth: docs/spec/data.md#check-day, and
+// the answers on the same rows inserted once.
+#[tokio::test]
+async fn checks_in_any_order_and_twice() {
+    let relays = fifty();
+    let mut rows = fifty_rows(&relays);
+    // a relay that is up, with one failed check among its answers
+    rows.push(Chk::census("open", 3, 3, NOW - 90 * MIN, "fail").reason("timeout"));
+    rows.push(Chk::census("read", 3, 3, NOW - 90 * MIN, "skip").reason("dependency"));
+    let filter = RelayFilter {
+        scope: Scope::Known,
+        ..RelayFilter::default()
+    };
+    let mut said = Vec::new();
+    for is_mixed in [false, true] {
+        let db = fixture::database().await;
+        registry(&db, &relays).await;
+        if is_mixed {
+            let mut late = rows.clone();
+            late.sort_by_key(|c| std::cmp::Reverse(c.at));
+            for some in late.chunks(rows.len().div_ceil(8)) {
+                world::checks(&db, some).await;
+            }
+            ch(&db, "INSERT INTO checks SELECT * FROM checks").await;
+        } else {
+            world::checks(&db, &rows).await;
+        }
+        let store = reader(&db).await;
+        let list = lookup::relays(&store, &discovered(), &filter, 100, None, NOW).await;
+        let items = list.unwrap().items;
+        assert_eq!(items.len(), 50);
+        assert!(items.iter().any(|i| i.open_p50_ms.is_some()));
+        assert!(items.iter().any(|i| i.failing.is_some()));
+        let one = lookup::relay(&store, &url("wss://r06.example"), &discovered(), NOW).await;
+        let one = one.unwrap();
+        said.push((items, one.access, one.tested_nips, one.latency));
+    }
+    assert_eq!(said[0], said[1]);
+}
+
 /// Every URL of `filter`, page by page with `limit`, and `matching` of each page.
 async fn walk(
     store: &Store,

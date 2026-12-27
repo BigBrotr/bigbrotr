@@ -508,6 +508,62 @@ SELECT ins AS day, relay, access, method,
 FROM sessions WHERE method IN ('req', 'neg') AND status != 'open' AND (t_from < t_to OR found > 0)
 GROUP BY day, relay, access, method;
 
+-- The UTC days on which collect tried a connection to each address, for the relays that it read in a month
+-- (docs/spec/data.md#tried-day). In checks its rows lie between those of the census. Written and computed again as
+-- collect_span.
+CREATE TABLE IF NOT EXISTS tried_day (
+  day   Date   CODEC(LZ4),
+  relay UInt32 CODEC(LZ4)                                                   -- the address, as checks.relay
+) ENGINE = ReplacingMergeTree ORDER BY (day, relay)
+SETTINGS storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS tried_day_of_checks TO tried_day SQL SECURITY NONE AS
+SELECT toDate(at, 'UTC') AS day, relay FROM checks
+WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 GROUP BY day, relay;
+
+-- What the checks of one UTC day say of a relay: the newest one of each kind, and the runs of the day, each once. The
+-- relay list and the document of a relay read their last 30 days here and no row of checks, which has a hundred for each
+-- of these (docs/spec/data.md#check-day). Written and computed again as collect_span; maintain drops the old months.
+CREATE TABLE IF NOT EXISTS check_day (
+  day   Date   CODEC(LZ4),
+  relay UInt32 CODEC(LZ4),                                                  -- the address, as checks.relay
+  -- the newest open or read of the census that ran, of two at one time the read; http_status 0: none
+  last  SimpleAggregateFunction(max, Tuple(at DateTime64(3), type Int8, status String, reason String,
+          http_status UInt16)) CODEC(ZSTD(3)),
+  -- the newest open of the census that is ok or fail; ip ::: it reached no address
+  address    SimpleAggregateFunction(max, Tuple(at DateTime64(3), ip IPv6, cdn String)) CODEC(ZSTD(3)),
+  challenged SimpleAggregateFunction(max, DateTime64(3)) CODEC(LZ4),        -- the newest read with an AUTH challenge, also of collect
+  -- the newest nip11 that ran; doc of zeros: it gave no document
+  nip11 SimpleAggregateFunction(max, Tuple(at DateTime64(3), status String, doc FixedString(32))) CODEC(ZSTD(3)),
+  write SimpleAggregateFunction(max, Tuple(at DateTime64(3), status String, reason String)) CODEC(ZSTD(3)), -- the newest that is ok or fail
+  -- the stored and retained checks that say whether the relay gave the event of the write probe
+  read_backs SimpleAggregateFunction(groupUniqArrayArray,
+               Array(Tuple(at DateTime64(3), type String, event FixedString(32), found Bool))) CODEC(ZSTD(3)),
+  -- the open and read checks of the census that ran; waits: the answer had a retry-after
+  runs  SimpleAggregateFunction(groupUniqArrayArray,
+          Array(Tuple(at DateTime64(3), type String, status String, reason String, http_status Nullable(UInt16),
+                      waits Bool, challenged Bool, ms Nullable(UInt32)))) CODEC(ZSTD(3))
+) ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, relay)
+SETTINGS index_granularity = 256, storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS check_day_of_checks TO check_day SQL SECURITY NONE AS
+SELECT toDate(at, 'UTC') AS day, relay,
+       maxIf((at, toInt8(type), toString(status), toString(reason), ifNull(http_status, 0)), census) AS last,
+       maxIf((at, ifNull(ip, toIPv6('::')), toString(cdn)), type = 'open' AND ended) AS address,
+       maxIf(at, type = 'read' AND auth_challenge = 1) AS challenged,
+       maxIf((at, toString(status), ifNull(doc, toFixedString('', 32))), type = 'nip11' AND method < 128 AND status != 'skip') AS nip11,
+       maxIf((at, toString(status), toString(reason)), type = 'write' AND ended) AS write,
+       groupUniqArrayIf((at, toString(type), assumeNotNull(probe_event), status = 'ok'),
+                        type IN ('stored', 'retained') AND method < 128 AND probe_event IS NOT NULL
+                          AND (status = 'ok' OR reason = 'missing')) AS read_backs,
+       groupUniqArrayIf((at, toString(type), toString(status), toString(reason), http_status, retry_after IS NOT NULL,
+                         auth_challenge = 1, ms), census) AS runs
+FROM (SELECT *, method < 128 AND type IN ('open', 'read') AND status != 'skip' AS census,
+             method < 128 AND status IN ('ok', 'fail') AS ended
+      FROM checks WHERE relay != 0 AND type IN ('open', 'read', 'write', 'nip11', 'stored', 'retained')
+                    AND (method < 128 OR auth_challenge = 1))
+GROUP BY day, relay;
+
 -- NIP-11 documents, once per content: checks.doc and relay_health_day.doc name a row. The row with the highest
 -- rule_version wins, so the facts of newer rules replace those of older ones
 CREATE TABLE IF NOT EXISTS docs (
@@ -1537,9 +1593,11 @@ GRANT SELECT, INSERT ON * TO collect;
 -- included, but never inserts a relay_state_log row (docs/spec/code.md#roles).
 REVOKE INSERT ON relay_state_log FROM collect;
 
--- Their views alone write these two.
+-- Their views alone write these four.
 REVOKE INSERT ON collect_span FROM collect;
 REVOKE INSERT ON session_span FROM collect;
+REVOKE INSERT ON tried_day FROM collect;
+REVOKE INSERT ON check_day FROM collect;
 
 -- collect inserts into no table of the questions either: maintain fills them, and migrate fills kinds.
 REVOKE INSERT ON kinds FROM collect;
@@ -1630,8 +1688,9 @@ CREATE DATABASE IF NOT EXISTS bb;
 -- both wait for a slot, the operator takes two turns and the anonymous reads one. Never a lower priority for them: a
 -- priority is strict, and one long scan of the operator would end each anonymous read by its time.
 -- The writers have no workload: a query with none is not scheduled, so a writer never waits for a CPU slot.
--- Replaced at each run, so a server with other values takes these: the engine has no ALTER WORKLOAD, a replaced
--- workload keeps its children, and no read sees the replace (docs/spec/data.md#global-objects).
+-- Replaced, so a server with other values takes these: the engine has no ALTER WORKLOAD, and a replaced workload keeps
+-- its children. migrate skips each one that the server holds like this: a replace and the reads in flight wait for each
+-- other (docs/spec/data.md#global-objects).
 CREATE OR REPLACE RESOURCE cpu (MASTER THREAD, WORKER THREAD);
 CREATE OR REPLACE WORKLOAD all;
 CREATE OR REPLACE WORKLOAD reads IN all SETTINGS priority = 1, max_concurrent_threads = {reads_threads:UInt64};
@@ -1761,7 +1820,9 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrot
     SELECT ON bigbrotr.author_counts, SELECT ON bigbrotr.rank_runs, SELECT ON bigbrotr.rank,
     SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
     SELECT ON bigbrotr.nip11_facts, SELECT ON bb.session, SELECT ON bigbrotr.stored_facts,
-    SELECT ON bigbrotr.session_span
+    SELECT ON bigbrotr.session_span, SELECT ON bigbrotr.relay_list_stats, SELECT ON bigbrotr.relay_removal_month,
+    SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day,
+    SELECT ON bigbrotr.tried_day
   TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
 
@@ -2110,8 +2171,8 @@ WITH
      SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(address), address) AS r, max(at) AS last
      FROM (SELECT relay AS address, max(started) AS at FROM bigbrotr.sessions WHERE started < cut GROUP BY relay
            UNION ALL
-           SELECT relay, max(at) FROM bigbrotr.checks
-           WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at < cut GROUP BY relay)
+           SELECT relay, toDateTime64(max(day), 3, 'UTC') FROM bigbrotr.tried_day WHERE day < toDate(cut, 'UTC')
+           GROUP BY relay)
      GROUP BY r)) AS collected,
   -- the months that have an event on a relay, with the part of each that history asks for up to the cut
   months AS (SELECT month, toUInt64(toUInt16(month)) * 86400 AS m_from,

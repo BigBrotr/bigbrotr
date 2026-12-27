@@ -33,5 +33,8 @@
     "rows": 33819,
     "ms": 99
   },
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": {
+    "self": "/v1/relays/wss/relay.primal.net/-/sessions?limit=2"
+  }
 }

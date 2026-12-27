@@ -38,6 +38,7 @@ use self::statistics::Seen;
 use super::backup::manifest;
 use super::{APPLY, Hooks, LOCATORS, bulk};
 use crate::calendar::{BEFORE_2020, FROM_2040, date, partition_name};
+use crate::locator::Incomplete;
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::job;
@@ -820,7 +821,9 @@ async fn carry_out(
                     why,
                 })));
             }
-            Err(Stop::IndexIncomplete) => return Ok(Some(Stopped::IndexIncomplete(run))),
+            Err(Stop::IndexIncomplete(lacks)) => {
+                return Ok(Some(Stopped::IndexIncomplete(run, lacks)));
+            }
             Err(Stop::Failed(e)) => return Err(e),
         }
     }
@@ -831,7 +834,7 @@ async fn carry_out(
 enum Stopped {
     NoRoom(NoRoom),
     /// `Stop::IndexIncomplete`, with its row.
-    IndexIncomplete(Run),
+    IndexIncomplete(Run, Incomplete),
 }
 
 impl Stopped {
@@ -839,7 +842,7 @@ impl Stopped {
     fn error(&self, action: &Action) -> Error {
         match self {
             Stopped::NoRoom(stopped) => stopped.error(action),
-            Stopped::IndexIncomplete(run) => Error::PruneIndexIncomplete {
+            Stopped::IndexIncomplete(run, lacks) => Error::PruneIndexIncomplete {
                 detail: format!(
                     "prune {} waits for id_index: the index is being rebuilt and hides the event. Nothing is removed, \
                      and the event is still stored; its prune_log row {} stays running at step {} of 3",
@@ -852,6 +855,8 @@ impl Stopped {
                      stopped: bigbrotr prune {}",
                     action.flags()
                 ),
+                days: lacks.days.clone(),
+                progress: lacks.progress,
             },
         }
     }
@@ -908,7 +913,7 @@ pub(super) enum Stop {
     // docs/spec/data.md#prune-restart.
     /// Step 1 of `--id` found no event while `id_index` can hide it: the row stays `running` at step 0. No error, which
     /// would end the start of maintain, the role that rebuilds the index.
-    IndexIncomplete,
+    IndexIncomplete(Incomplete),
 }
 
 impl From<Error> for Stop {
@@ -1535,7 +1540,7 @@ async fn finish_locked(
             Err(Stop::NoRoom(reason)) => {
                 tracing::warn!(id = run.id, step = run.step, %reason, "a prune waits for room: its row stays running");
             }
-            Err(Stop::IndexIncomplete) => {
+            Err(Stop::IndexIncomplete(_)) => {
                 tracing::warn!(
                     id = run.id,
                     step = run.step,

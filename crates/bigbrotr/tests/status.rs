@@ -82,7 +82,7 @@ fn part(at_ms: i64) -> Value {
                     "repeated_bodies_share": 0.0125 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
         "memory": { "used_bytes": 402_653_184u64, "limit_bytes": 1_638_924_288u64 },
-        "history": { "since": "all", "open_from": "2026-11", "open_to": "2027-01" },
+        "history": { "since": "all", "months": 85, "months_done": 7 },
         "stages": {
             "sockets": { "live": 18, "live_bytes_per_s": 1.0e5, "read_pause_s": 0.0, "out_of_live": 0,
                          "history_requests": 19, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
@@ -91,7 +91,7 @@ fn part(at_ms: i64) -> Value {
             "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "received_per_s": 43.1, "new_share": 0.15,
                            "verify_busy_share": 0.01 },
             "dedupe": { "waiting": 0, "oldest_ms": 0 },
-            "writer": { "hot_months": 1, "oldest_ms": 900, "cold_bytes": 0u64, "cold_holds": false },
+            "writer": { "oldest_ms": 900, "cold_bytes": 0u64, "cold_holds": false },
             "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
             "derived": { "tables": [], "oldest_ms": 0 }
         }
@@ -505,6 +505,7 @@ async fn spent_budget_is_named() {
 #[tokio::test]
 async fn an_installation_with_no_collect() {
     let db = TempDb::postgres_only().await;
+    a_day_old(&db).await;
     let now = SystemTime::now();
     let (pg, url) = (db.postgres(), db.postgres_url());
     let env = [("BIGBROTR_POSTGRES_URL", url.as_str())];
@@ -566,13 +567,17 @@ async fn an_installation_with_no_collect() {
         assert!(errors.is_empty(), "{name}: {errors:#?}\n{doc:#}");
         doc
     };
-    let doc = document(&["status"], "status");
-    assert_eq!(
-        (&doc["verdict"]["state"], &doc["collects"]),
-        (&json!("ok"), &json!(false)),
-        "{doc:#}"
-    );
-    assert_eq!(doc["roles"]["collect"], Value::Null);
+    // Nothing of an installation waits for a collect that its file does not run, also not in its first moments.
+    for ago in ["0 seconds", "1 day"] {
+        made(&db, ago).await;
+        let doc = document(&["status"], "status");
+        assert_eq!(
+            (&doc["verdict"]["state"], &doc["collects"]),
+            (&json!("ok"), &json!(false)),
+            "{ago}: {doc:#}"
+        );
+        assert_eq!(doc["roles"]["collect"], Value::Null);
+    }
     assert_eq!(
         document(&["status", "backup"], "status.backup")["target"],
         "s3"
@@ -592,9 +597,10 @@ async fn an_installation_with_no_collect() {
 }
 
 // Property: with `relays = []` an installation that only imports has the verdict `ok` before and after its first import,
-// and `status` shows the last one with what it stored; the same rows under a file that names a relay are a collect that
-// is down. Source of truth: docs/spec/cli.md#status, docs/spec/config.md#which-relays, and the 500 events and 1 line that
-// is no event in the file made here.
+// in the first moments of the installation as a day later, and `status` shows the last one with what it stored; the same
+// rows under a file that names a relay are a collect that comes, and a day later one that is down. Source of truth:
+// docs/spec/cli.md#status, docs/spec/flow.md#who-watches, docs/spec/config.md#which-relays, and the 500 events and 1
+// line that is no event in the file made here.
 #[tokio::test]
 async fn installation_that_only_imports() {
     let db = TempDb::new().await;
@@ -678,6 +684,11 @@ async fn installation_that_only_imports() {
     for word in ["\ncollect\t", "nothing yet", "first start"] {
         assert!(!text.contains(word), "{word}: {text}");
     }
+    made(&db, "0 seconds").await;
+    assert_eq!(document(&none)["verdict"]["state"], "ok");
+    assert_eq!(document(&one)["verdict"]["state"], "starting");
+    a_day_old(&db).await;
+    assert_eq!(document(&none)["verdict"]["state"], "ok");
     let doc = document(&one);
     assert_eq!(
         (&doc["verdict"]["state"], &doc["verdict"]["reason"]),
@@ -822,6 +833,17 @@ async fn works_without_clickhouse() {
     );
 }
 
+/// The tables of `db` are a day old: a role that has written nothing does not start for the first time.
+async fn a_day_old(db: &TempDb) {
+    made(db, "1 day").await;
+}
+
+/// The tables of `db` were made `ago`.
+async fn made(db: &TempDb, ago: &str) {
+    let sql = format!("UPDATE schema_migrations SET applied = now() - interval '{ago}'");
+    db.postgres().batch_execute(&sql).await.unwrap();
+}
+
 /// The exit code, the problem type and the document of `args` with `--json`.
 fn problem(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, Value) {
     let mut all = args.to_vec();
@@ -843,6 +865,7 @@ fn problem(args: &[&str], env: &[(&str, &str)]) -> (Option<i32>, String, Value) 
 #[tokio::test]
 async fn problems_when_rows_cannot_answer() {
     let db = TempDb::postgres_only().await;
+    a_day_old(&db).await;
     let pg = db.postgres_url();
     let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
     let (code, kind, _) = problem(&["status"], &env);
@@ -1059,6 +1082,7 @@ async fn a_collect_that_does_not_come_back() {
 #[tokio::test]
 async fn watch_goes_on() {
     let db = TempDb::postgres_only().await;
+    a_day_old(&db).await;
     let pg = db.postgres_url();
     let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
     let (code, kind, _) = problem(&["status", "--watch"], &env);

@@ -11,8 +11,8 @@ WITH
       SELECT relay AS address, max(started) AS last FROM bigbrotr.sessions
       WHERE started >= first AND started < cut GROUP BY relay
       UNION ALL
-      SELECT relay AS address, max(at) AS last FROM bigbrotr.checks
-      WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at >= first AND at < cut GROUP BY relay)
+      SELECT relay AS address, toDateTime64(max(day), 3, 'UTC') AS last FROM bigbrotr.tried_day
+      WHERE day >= toDate(first, 'UTC') AND day < toDate(cut, 'UTC') GROUP BY relay)
     GROUP BY relay),
   asked AS (
     SELECT relay, month, max(covered_s) AS covered, groupUniqArrayArray(mapKeys(statuses)) AS ends

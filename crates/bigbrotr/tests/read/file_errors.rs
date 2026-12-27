@@ -72,8 +72,11 @@ async fn no_read_stops_at_the_file() {
     std::fs::write(copied.0.join("deploy/config/bigbrotr.toml"), &file).unwrap();
     let alone = made("alone", &broken);
 
+    // With no `until` the answer names the end of the minute of its read.
+    let notes = format!(r#"{{"kinds":[1],"until":{}}}"#, now / 1_000);
+
     for args in [
-        &["query", "{\"kinds\":[1]}"][..],
+        &["query", &notes][..],
         &["stats", "events"],
         &["stats"],
         &["author", &e.pubkey],

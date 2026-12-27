@@ -144,6 +144,11 @@
       "description": "Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A stage with no sample is null.",
       "$ref": "#/$defs/Lag"
     },
+    "links": {
+      "title": "Links",
+      "description": "The paths of a document.",
+      "$ref": "#/$defs/Links"
+    },
     "memory": {
       "title": "Memory",
       "description": "The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.",
@@ -301,7 +306,8 @@
     "alerts_ended",
     "warnings",
     "pending",
-    "wrong_values"
+    "wrong_values",
+    "links"
   ],
   "$defs": {
     "AccessMode": {
@@ -1230,6 +1236,23 @@
         "chain_s",
         "derived_s",
         "live_p95_s"
+      ]
+    },
+    "Links": {
+      "description": "The paths of a document.",
+      "type": "object",
+      "properties": {
+        "self": {
+          "title": "This document",
+          "description": "The path that asks for this document again. Null where no path does: the filter came in a body or makes a path over 8 KiB, or the document names a relay whose path you may not see.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "self"
       ]
     },
     "MaintainStatus": {
@@ -2197,7 +2220,7 @@
         },
         "state": {
           "title": "State",
-          "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet, or collect started in the last 2 min and has written no row yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
+          "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet, or the first row of collect comes, for which it has 2 min; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
           "$ref": "#/$defs/VerdictState"
         },
         "value": {
@@ -2217,7 +2240,7 @@
       ]
     },
     "VerdictState": {
-      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet, or collect started in the last 2 min and has written no row yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
+      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet, or the first row of collect comes, for which it has 2 min; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
       "type": "string",
       "enum": [
         "ok",

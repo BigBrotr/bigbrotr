@@ -24,7 +24,8 @@ const GO_AHEAD_POLL: Duration = Duration::from_secs(1);
 /// How often `bodies_landed` reads the open epoch numbers: an epoch of collect is acknowledged about 2 s after its seal.
 const OPEN_POLL: Duration = Duration::from_millis(200);
 /// Every `TRUNCATE` of a rebuild passes the engine's drop limits (docs/spec/data.md#drop-limits).
-const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
+pub(super) const NO_DROP_LIMIT: &str =
+    "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 
 /// The rows of a locator that `events` gives (docs/spec/data.md#locators).
 pub(super) struct Rows {
@@ -247,6 +248,8 @@ async fn steps(
     // Each queued row (maintain's, prune's, the repair's) and each running one, whose process is dead as this session
     // holds the lock. A row queued later stays queued: it asks for a rebuild that reads the record after its cause.
     let jobs = job::take(&lock.0, &name, SystemTime::now()).await?;
+    // The row of a run that stopped has the progress of that one.
+    lock.built(&jobs, 0).await?;
     let mut doc = RebuildDoc {
         table: tbl.as_str().to_owned(),
         months: Vec::new(),
@@ -315,6 +318,7 @@ async fn steps(
         };
         progress(&done);
         doc.months.push(done);
+        lock.built(&jobs, share(i + 1, months.len())).await?;
     }
     // Step 7.
     lock.state(store, tbl, State::Ok).await?;
@@ -376,6 +380,18 @@ pub async fn trim_arrivals(store: &Store, days: u32, now: SystemTime) -> Result<
     }
     lock.release(&name).await?;
     Ok(crate::count(weeks.len()))
+}
+
+/// `done` of `all` in percent: 100 with all of them only.
+fn share(done: usize, all: usize) -> u8 {
+    u8::try_from(done * 100 / all.max(1)).unwrap_or(100)
+}
+
+/// How much of `tbl` the rebuild that runs has written, in percent: the months done of those of the record.
+pub(crate) async fn progress(pg: &impl GenericClient, tbl: Locator) -> Result<u8, Error> {
+    let at = job::running_position(pg, &job_name(tbl)).await?;
+    let built = at.as_ref().and_then(|at| at["progress"].as_u64());
+    Ok(built.and_then(|p| u8::try_from(p).ok()).unwrap_or(0))
 }
 
 /// The job lock and the `job` rows of the rebuild of `tbl`.
@@ -618,6 +634,15 @@ impl Lock {
             .map_err(pg_error(
                 "prove the rebuild lock: its session ended, so another rebuild can run; this one stopped",
             ))?;
+        Ok(())
+    }
+
+    /// `progress` percent of the table is written, in the rows `jobs` of the run, for a reader that waits (`progress`).
+    async fn built(&self, jobs: &[i64], progress: u8) -> Result<(), Error> {
+        let checkpoint = serde_json::json!({ "progress": progress });
+        for id in jobs {
+            job::save(&self.0, *id, &checkpoint).await?;
+        }
         Ok(())
     }
 

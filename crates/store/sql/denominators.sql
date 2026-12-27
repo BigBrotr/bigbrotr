@@ -2,7 +2,7 @@
 -- the end of the insert day {T} (docs/spec/statistics.md#coverage): one row for each. {since}: the oldest created_at
 -- that history asks for at the cut, before the end of each of the months; each of them has begun at the cut.
 -- {cfg_skipped}: the kinds that history does not ask for, as runs (first, last). {read}: the rows of collected.sql from
--- the first month on, a statement of its own, so that the rows of `checks` and those of `relay_day` do not add up to
+-- the first month on, a statement of its own, so that the rows of `sessions` and those of `relay_day` do not add up to
 -- one limit. {weighed}: those of the months whose weighted_share is asked for; it is NULL for the others.
 WITH
   toDateTime64(toDate({T:UInt16}) + 1, 3, 'UTC') AS cut,
