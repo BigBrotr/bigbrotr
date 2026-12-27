@@ -41,7 +41,8 @@ pub struct CountDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Cut")]
     pub cut: Option<Cut>,
-    /// The line to cite the number with; null when `count` is null.
+    /// The line to cite the number with; null when `count` is null, and when the number left no time to read what it rests
+    /// on (`over_budget`).
     pub cite: Option<String>,
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none.
     pub skipped_kinds: Vec<u16>,
@@ -61,7 +62,7 @@ pub struct CountDoc {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CountCoverage {
     /// The instant up to which it is true, Unix ms: that of its read, which `serve` gives again for a minute at most. What
-    /// a relay gave since then is not in it.
+    /// a relay gave since then, and a relay that is read for the first time since then, is in none of its numbers.
     pub as_of_ms: i64,
     /// The first second of `created_at` of the filter that history asks for.
     pub since: u64,

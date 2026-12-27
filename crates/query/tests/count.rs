@@ -721,9 +721,9 @@ async fn beside_a_read(
 
 // Property: a core that keeps the windows of the history says what a read of this second says at once after each change
 // that takes something from them: another name of a relay, a horizon that an audit found, a day that closed, a month that a
-// prune took, statistics that start anew as after a restore, another level. What only adds to them is not in them: until
-// they are read again they say less, and name the instant up to which they are true. It is so for the operator and for a
-// visitor, whose core has windows of its own. Source of truth: a core that keeps nothing beside each answer
+// prune took, statistics that start anew as after a restore, another level. What only adds to them is not in them, neither
+// what a relay gave nor a new relay: until they are read again they are those of the instant that they name. It is so for
+// the operator and for a visitor, whose core has windows of its own. Source of truth: a core that keeps nothing beside each answer
 // (`says_how_complete` has it by hand), and docs/spec/api.md#count-windows.
 #[tokio::test]
 async fn kept_windows_never_say_more() {
@@ -765,6 +765,20 @@ async fn kept_windows_never_say_more() {
         assert_eq!(both(said), [Some((4, 4)), Some((5, 5))]);
         assert_eq!(at, Some(*before));
     }
+    // and a sixth one is tried, which gives nothing
+    let tried =
+        "INSERT INTO collect_span (relay, first_at, last_at) VALUES (6, now64(3), now64(3))";
+    run(&db, tried).await;
+    for ((q, fresh), before) in cores.iter().zip(&before) {
+        let (said, at) = beside_a_read(q, fresh, &month).await;
+        assert_eq!(both(said), [Some((4, 4)), Some((5, 6))]);
+        assert_eq!(at, Some(*before));
+    }
+    run(
+        &db,
+        "ALTER TABLE collect_span DELETE WHERE relay = 6 SETTINGS mutations_sync = 2",
+    )
+    .await;
 
     let day = NOV / DAY + 40;
     let closed = u16::try_from(day).unwrap();
@@ -1026,6 +1040,26 @@ async fn no_number_no_coverage() {
     let (number, beside) = q.count_parts(&hidden, None, ANSWER);
     assert!(number.await.is_ok());
     assert_ne!(beside.await.unwrap().behind, Behind(Err(None)));
+}
+
+// Property: a number whose budget leaves no room for what its line rests on is given alone: no coverage and no line, each
+// with its word. Source of truth: docs/spec/api.md#counts, and a relay map of 20,000 rows over a budget of 15,000.
+#[tokio::test]
+async fn a_number_alone() {
+    let db = fixture().await;
+    let map = "INSERT INTO relay_canon SELECT number, number, 1, now64(3), 'alias-test' FROM numbers(20000)";
+    run(&db, map).await;
+    let f = filter(r#"{"kinds": [1], "since": 1}"#);
+    let q = query(&db).await;
+    let whole = q.count(&f, None, ANSWER).await.unwrap();
+    assert!(whole.count.is_some() && whole.cite.is_some());
+    let alone = q.count(&f, None, budget(15_000)).await.unwrap();
+    let words = ["coverage", "cite"].map(|part| (part.to_owned(), MissingWord::OverBudget));
+    assert_eq!((alone.coverage, alone.cite), (None, None));
+    assert_eq!(
+        (alone.count, alone.missing.0),
+        (whole.count, words.to_vec())
+    );
 }
 
 // Property: a relay whose session began before the time of a count and went on into it was read in that time, also

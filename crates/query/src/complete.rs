@@ -3,7 +3,6 @@
 //! history come from the memory of the core while that says the same, and else from a read of them.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{Behind, CountCoverage, Cut, MissingWord, Sought};
@@ -42,8 +41,9 @@ impl Ground {
 
 /// The `Ground` of now, and what can take from the coverage of a time: another configuration, another relay map, as the
 /// reads apply it now, a horizon that an audit found, and the statistics of the closed days, which leave out the months
-/// that a prune removed. All the rest only adds to it. Rows of a part, a number, a hash and a text: each count waits for
-/// this statement, and with the tables as scalar subqueries it takes twice the time.
+/// that a prune removed. All the rest only adds relays to its two numbers, which are those of its instant. Rows of a part, a
+/// number, a hash and a text: each count waits for this statement, and with the tables as scalar subqueries it takes twice
+/// the time.
 const NOW: &str = "\
     SELECT 'import' AS part, toUInt64(id) AS n, toUInt64(0) AS hash, '' AS config \
     FROM bigbrotr.imports FINAL WHERE started < now64(3) \
@@ -191,10 +191,7 @@ impl Query {
             None => None,
         };
         // those of a minute ago say nothing of what came after them
-        let is_in = |at: &&Arc<CoverageAt>| {
-            i64::try_from(asked.0.saturating_mul(1000)).is_ok_and(|since| since < at.as_of_ms())
-        };
-        let found = match kept.as_ref().filter(is_in) {
+        let found = match kept.as_ref().filter(|at| at.is_after(asked.0)) {
             Some(at) => of(at),
             None => read(asked, relay, usize::MAX).await?.as_ref().and_then(of),
         };

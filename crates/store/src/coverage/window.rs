@@ -198,6 +198,11 @@ impl CoverageAt {
         self.at_ms
     }
 
+    /// Whether a second from `since` on came before it, so that it can say something of that time.
+    pub fn is_after(&self, since: u64) -> bool {
+        since < self.now()
+    }
+
     /// About what it takes in memory.
     pub fn bytes(&self) -> usize {
         self.bytes
@@ -246,5 +251,33 @@ impl CoverageAt {
             relays_covered,
             low_coverage: relays_collected == 0 || relays_covered * 10 < relays_collected * 8,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property (`coverage::windows_say_nothing_of_a_later_second`): what was read in the middle of a second answers a time
+    // that began before that second, and none that begins with it or after it, of which it has no whole second. Source of
+    // truth: docs/spec/api.md#count-windows.
+    #[test]
+    fn windows_say_nothing_of_a_later_second() {
+        let at = CoverageAt {
+            at_ms: 1_000_500,
+            asked: Some(Asked {
+                since: 0,
+                skipped: Vec::new(),
+            }),
+            ..CoverageAt::default()
+        };
+        for (since, says) in [(999, true), (1000, false), (1001, false), (u64::MAX, false)] {
+            assert_eq!(at.is_after(since), says, "{since}");
+            assert_eq!(
+                at.covered((since, u64::MAX), &[], None).is_some(),
+                says,
+                "{since}"
+            );
+        }
     }
 }
