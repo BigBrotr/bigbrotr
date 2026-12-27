@@ -26,8 +26,8 @@ use bigbrotr_net::walk::{
 use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
 use common::actor::{
-    Counter, POOL_BYTES, Run, limits, most_in_a_minute, replay, roomy, spawn, spawn_at, spawn_in,
-    spawn_kept, spawn_with, turn,
+    Counter, POOL_BYTES, Run, hold_clock, limits, most_in_a_minute, replay, roomy, spawn, spawn_at,
+    spawn_in, spawn_kept, spawn_with, turn,
 };
 use common::tap::{Frame, Play, Tap, Up, lower_limit};
 use common::{Ev, FakeRelay, Stop, asked, config, drive, kinds, page, relay_content, window};
@@ -3528,7 +3528,7 @@ async fn page_that_did_not_go_out() {
     run.actor.history(w, Class::Paged, SessionId(101), None);
     let mut copies = 0;
     while copies < 500 {
-        copies += usize::from(matches!(run.next().await, Report::Copy { .. }));
+        copies += usize::from(matches!(run.held().await, Report::Copy { .. }));
     }
     *run.address.lock().unwrap() = None;
     tap.reset.notify_waiters();
@@ -3541,8 +3541,9 @@ async fn page_that_did_not_go_out() {
 }
 
 /// Under a credit with room for 1,250 events, where the page of the relay would be 5,000, a walk goes to its end with
-/// smaller pages: no request asks more than the room, and none waits. Source of truth: docs/spec/collect.md#req-walk, rule 4;
-/// the requests on the wire; the corpus.
+/// smaller pages: no request asks more than the room, and none waits. The clock is held, so a walk that waits for room ends
+/// at the time limit of the gate. Source of truth: docs/spec/collect.md#req-walk, rule 4; the requests on the wire; the
+/// corpus.
 #[tokio::test(start_paused = true)]
 async fn grown_page_waits_for_no_room() {
     let net = replay(config_replay(fixtures::synthetic(6_000), Vec::new())).await;
@@ -3555,15 +3556,13 @@ async fn grown_page_waits_for_no_room() {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 6_000,
     };
+    // A page above the buffers of its sockets comes in real time: a free clock passes the silence limit in the middle of it.
+    let _clock = hold_clock();
     run.actor.history(w, Class::Paged, SessionId(101), None);
     let mut copies = 0;
     let end = loop {
-        // Each copy gives its bytes back at once, as an acknowledged epoch does.
-        let next = tokio::time::timeout(Duration::from_secs(3_600), run.next());
-        match next
-            .await
-            .expect("the walk waits for room that never comes")
-        {
+        match run.next().await {
+            // Each copy gives its bytes back at once, as an acknowledged epoch does.
             Report::Copy { .. } => copies += 1,
             Report::Checkpoint { session, .. } => run.actor.check(session, Vec::new()),
             Report::SessionEnd(e) => break e,
@@ -3628,6 +3627,7 @@ async fn kept_page_holds_page_max() {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 3_000,
     };
+    let _clock = hold_clock();
     run.actor.history(w, Class::Paged, SessionId(101), None);
     let (_, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
     assert_eq!((end.status, end.window), (Status::Ok, w));
