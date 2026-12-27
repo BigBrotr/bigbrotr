@@ -971,11 +971,6 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.status/1",
-        "the line `rank` says it by the run in force and by the graph over the bound",
-        "/roles/maintain/rank/state",
-    ),
-    (
-        "bigbrotr.status/1",
         "the line `setup` names one page with every step, and an alert has its fix",
         "/setup/*/fix /alerts/*/doc /warnings/*/doc",
     ),
