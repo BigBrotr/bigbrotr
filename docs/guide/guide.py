@@ -575,11 +575,13 @@ def nav(summary):
 
 def theme(guide, dst, up, label, commit, summary=None):
     """The theme of one book, with the path from the book to the site root, the version label, the commit and the
-    list of pages. A book with no summary holds single pages: no list, no page before or after."""
+    list of pages. A book with no summary holds single pages: no list, no page before or after. The menu names the blog
+    when docs/blog/ of the same tree has a post."""
     dst.mkdir(parents=True)
     text = (guide / "theme/index.hbs").read_text(encoding="utf-8")
-    if summary is None:
-        text = re.sub(r"\{\{!-- book --\}\}.*?\{\{!-- end --\}\}\n", "", text, flags=re.S)
+    for part, there in (("book", summary is not None), ("blog", any((guide.parent / "blog").glob("*.md")))):
+        if not there:
+            text = re.sub(r"\{\{!-- %s --\}\}.*?\{\{!-- end --\}\}\n?" % part, "", text, flags=re.S)
     for key, value in (("@UP@", up), ("@LABEL@", text_hbs(label)), ("@COMMIT@", text_hbs(commit)),
                        ("@SHAPE@", "front" if summary is None else "dsite"), ("@NAV@", nav(summary or ""))):
         text = text.replace(key, value)

@@ -161,6 +161,7 @@ What BigBrotr asks of your relay, and how to slow it down or block it.
 
 </div>
 
+<!-- with a post -->
 <div class="land">
 
 ## Blog { #blog }
@@ -171,6 +172,7 @@ What we find in the network, and how BigBrotr is made. [All posts](blog/index.ht
 
 </div>
 
+<!-- end of the blog -->
 <div class="land">
 
 ## Source { #source }
