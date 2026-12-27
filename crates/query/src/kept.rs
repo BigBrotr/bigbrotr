@@ -280,8 +280,8 @@ impl Query {
                    FROM bigbrotr.derived_state FINAL";
         let at = Instant::now();
         let read = self.read::<u64>(sql, "state of every table", Rest::of(budget));
-        let read = RowCount::new(budget.max_rows_to_read).over(read);
-        let state = read.await.ok()?.pop()?;
+        let own = RowCount::new(budget.max_rows_to_read);
+        let state = own.over(read).await.ok()?.pop()?;
         *look = Some((at, state));
         Some(state)
     }
