@@ -7,13 +7,13 @@
 {%- let filters = loaded.filters %}
 {{ title }}
 <section class="block" id="keys" aria-labelledby="h-keys">
-  <div class="head"><h2 id="h-keys">The file</h2><span class="aside">the file of <code>serve</code>&nbsp;· hash <span class="d">{{ hash }}</span></span></div>
+  <div class="head"><h2 id="h-keys">The file</h2><span class="aside">as the last <code>bigbrotr config env</code> read it</span></div>
   <table class="tbl own rows mid dense"><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody>
   {%- for (key, value) in values -%}
   <tr><td class="lead"><code>{{ key }}</code></td><td class="w br" data-k="value"><span class="say">{% if let Some(value) = value %}<code>{{ value }}</code>{% else %}not set{% endif %}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
-  <p class="cap">Secrets come from secret files under <code>secrets/</code>: a key that names one has its path here, and no page shows what is in it.</p>
+  <p class="cap">A role has a change once <code class="nowrap">docker compose up -d</code> has made it again. Secrets come from secret files under <code>secrets/</code>: a key that names one has its path here, and no page shows what is in it.</p>
 </section>
 <section class="block" id="derived" aria-labelledby="h-derived">
   <div class="head"><h2 id="h-derived">What follows from it on this machine</h2><span class="aside">the same lines as <code class="nowrap">bigbrotr config check</code></span></div>

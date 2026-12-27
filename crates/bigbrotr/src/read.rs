@@ -638,10 +638,17 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
     let url = |url: &Option<String>| url.as_deref().map(relay_named).transpose();
     Ok(match cmd {
         StatsCmd::Cited {
-            reference, page, ..
+            reference,
+            only,
+            page,
+            ..
         } => {
-            let reference = (*reference).into();
-            Ask::Cited(CitedAsk { reference, as_of }, page)
+            let ask = CitedAsk {
+                reference: (*reference).into(),
+                only: only.map(Into::into),
+                as_of,
+            };
+            Ask::Cited(ask, page)
         }
         StatsCmd::Events {
             kinds,

@@ -275,7 +275,7 @@
 <tr><td><span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>refused_size</code></span></td><td data-label="What happened">NIP-77 refused: too many results even at the smallest window</td><td data-label="Covers the window">no</td></tr>
 <tr><td><span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>refused_age</code></span></td><td data-label="What happened">NIP-77 refused for the age of the window</td><td data-label="Covers the window">no</td></tr>
 <tr><td><span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>violation</code></span></td><td data-label="What happened">events outside the filter, more than 1&nbsp;% bad ids or signatures, or announced ids not served</td><td data-label="Covers the window">no</td></tr>
-<tr><td><span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>inconsistent</code></span></td><td data-label="What happened">a spot check found a claimed absence false</td><td data-label="Covers the window">no</td></tr>
+<tr><td><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg><code>inconsistent</code></span></td><td data-label="What happened">two answers do not agree: this window is not proven</td><td data-label="Covers the window">no</td></tr>
 </tbody>
 </table>
 
@@ -481,7 +481,7 @@ on your own machine.
   -c, --config &lt;FILE&gt;  The configuration file [env: BIGBROTR_CONFIG]
       --json           Print one JSON document on stdout
   -q, --quiet          Print only the result; on stderr only errors
-  -v, --verbose...     More detail on stderr; -vv adds the engine queries
+  -v, --verbose...     More detail on stderr; -vv adds each read of ClickHouse
       --color &lt;WHEN&gt;   auto, always or never; NO_COLOR is respected
   -h, --help           Print help
   -V, --version        Print version

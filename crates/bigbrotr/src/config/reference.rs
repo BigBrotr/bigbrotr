@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::keys::{KEYS, Key, LEVEL, REQUIRED};
-use super::{Config, Service, kinds};
+use super::{Config, kinds};
 
 /// `bigbrotr.config_keys/1`: every key of `bigbrotr.toml` that this binary reads, in the order of the file.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -75,7 +75,7 @@ fn rows(key: &Key, config: &Config) -> Vec<ConfigKey> {
         default,
         required: key.path() == REQUIRED,
         release: key.release,
-        restarts: key.services().map(Service::name).collect(),
+        restarts: key.readers.iter().map(|s| s.name()).collect(),
     };
     if key.path() != "collect.kinds" {
         return vec![row(

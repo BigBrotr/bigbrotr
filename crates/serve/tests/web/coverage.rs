@@ -5,6 +5,7 @@ use bigbrotr_serve::{http, web};
 use crate::common::{OPS, app, asked, start};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::world;
+use crate::world::ch;
 
 /// The words of the cells of each row of the table in `block`.
 fn rows(page: &[Tag], block: &str) -> Vec<Vec<String>> {
@@ -29,8 +30,8 @@ fn rows(page: &[Tag], block: &str) -> Vec<Vec<String>> {
 }
 
 // Property (`web::coverage_parts_add_up`): each month of the page has the five parts of the document, which add up to
-// its collected relays, in the numbers and under a pointer on the chart; each relay and method of the document has its row in the same
-// order, with its share. Source of truth: the two documents of `/v1/coverage`.
+// its collected relays, in the numbers and under a pointer on the chart; each relay of the document has one row in the same
+// order. Source of truth: the two documents of `/v1/coverage`.
 #[tokio::test]
 async fn coverage_parts_add_up() {
     let db = world().await;
@@ -62,7 +63,7 @@ async fn coverage_parts_add_up() {
         .map(number);
         assert_eq!(parts.iter().sum::<u64>(), number("relays_collected"));
         assert_eq!(
-            cells[0].replace(" low coverage", ""),
+            cells[0].replace(" so far", "").replace(" low coverage", ""),
             item["month"].as_str().unwrap()
         );
         let wanted: Vec<String> = [number("relays_collected")]
@@ -86,7 +87,6 @@ async fn coverage_parts_add_up() {
     assert_eq!(shown.len(), items.len());
     for (item, cells) in items.iter().zip(&shown) {
         assert_eq!(cells[0], item["relay"].as_str().unwrap());
-        assert_eq!(cells[1], item["method"].as_str().unwrap());
     }
 
     // one filter is one link away, and the parameters are those of the document
@@ -105,4 +105,76 @@ async fn coverage_parts_add_up() {
         asked(addr, "/coverage?method=live&x=1", OPS).await.status,
         400
     );
+}
+
+// Property (`coverage::one_row_per_relay`): a relay that one method read whole has one row, 100 % and no word of what the
+// other one failed; its own page has a row for each of the two. Source of truth: the rows written here.
+#[tokio::test]
+async fn one_row_per_relay() {
+    let db = world().await;
+    let refused = "INSERT INTO coverage_span SELECT relay, access, 'neg', [], [], [(spans[1].1, spans[1].2, 'refused')], as_of \
+        FROM coverage_span FINAL WHERE relay = 1";
+    ch(&db, refused).await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let page = asked(addr, "/coverage?since=2026-11-05&until=2026-11-20", OPS).await;
+    let shown = rows(&tags(page.text()), "relays");
+    let of: Vec<_> = shown
+        .iter()
+        .filter(|r| r[0].contains("r1.example"))
+        .collect();
+    let [row] = of[..] else {
+        panic!("one row: {shown:?}");
+    };
+    assert!(row.contains(&"100.0\u{a0}%".to_owned()), "{row:?}");
+    assert_eq!(row.last().unwrap(), "none");
+    // the statement is of the method that covered it
+    let page = tags(page.text());
+    let sql = page.iter().find(|tag| tag.name == "pre").unwrap();
+    assert!(sql.text.contains("method = 'req'"), "{}", sql.text);
+
+    // a time that the other method covered is no "refused", and nobody reads that the relay was not asked
+    let refused = asked(addr, "/coverage?status=refused", OPS).await;
+    let text = said(&tags(refused.text()));
+    assert!(text.contains("choose a method to see"), "{text}");
+    assert!(!text.contains("not asked, not empty"), "{text}");
+
+    let neg = asked(addr, "/coverage?method=neg", OPS).await;
+    let shown = rows(&tags(neg.text()), "relays");
+    assert!(shown[0].last().unwrap().contains("refused"), "{shown:?}");
+
+    let own = asked(addr, "/relays/wss/r1.example?view=collection", OPS).await;
+    let methods = rows(&tags(own.text()), "history");
+    let methods: Vec<&str> = methods.iter().map(|row| row[0].as_str()).collect();
+    assert_eq!(methods, ["neg", "req"]);
+}
+
+// Property: where the read of one of the two lists fails, its notice stands in its place and the other list is there;
+// a request that is wrong, and a failure of both, is the answer of the page. Source of truth: docs/spec/web.md#speed, "A
+// block whose read fails"; a table of this test's own database that is not there.
+#[tokio::test]
+async fn one_list_fails_alone() {
+    for (table, lost, kept) in [
+        ("coverage_month", "By month: not read this time", "relays"),
+        (
+            "coverage_span",
+            "By relay: not read this time",
+            "nums-months",
+        ),
+    ] {
+        let db = world().await;
+        let addr = start(app(&db).await, http::api(), web::pages()).await;
+        ch(&db, &format!("DROP TABLE {table}")).await;
+        let page = asked(addr, "/coverage", OPS).await;
+        assert_eq!(page.status, 200, "{table}: {}", page.text());
+        let page = tags(page.text());
+        assert!(said(&page).contains(lost), "{table}: {}", said(&page));
+        assert!(!rows(&page, kept).is_empty(), "{table}: {kept}");
+        let wrong = asked(addr, "/coverage?limit=x", OPS).await;
+        assert_eq!(wrong.status, 400, "{table}: {}", wrong.text());
+        // on the page of the list alone it is the answer
+        if table == "coverage_month" {
+            let alone = asked(addr, "/coverage?by=month", OPS).await;
+            assert!(alone.status >= 500, "{}", alone.status);
+        }
+    }
 }

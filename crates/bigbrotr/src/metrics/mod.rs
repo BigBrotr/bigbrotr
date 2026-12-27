@@ -132,7 +132,7 @@ pub(crate) fn reference_registry() -> Registry {
     registry
 }
 
-/// The `kind` of a spot check; `deleted_target` comes with v0.8 (docs/spec/flow.md#metrics, "spot checks").
+/// The `kind` of a spot check (docs/spec/flow.md#metrics, "spot checks").
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 pub(crate) enum SpotKind {
     Need,
@@ -140,15 +140,18 @@ pub(crate) enum SpotKind {
     Walk,
     Elsewhere,
     Probe,
+    /// It tests no claim: passed, when the relay no longer serves the target.
+    DeletedTarget,
 }
 
 impl SpotKind {
-    const EVERY: [SpotKind; 5] = [
+    const EVERY: [SpotKind; 6] = [
         SpotKind::Need,
         SpotKind::Have,
         SpotKind::Walk,
         SpotKind::Elsewhere,
         SpotKind::Probe,
+        SpotKind::DeletedTarget,
     ];
 
     pub(crate) fn word(self) -> &'static str {
@@ -158,6 +161,7 @@ impl SpotKind {
             SpotKind::Walk => "walk",
             SpotKind::Elsewhere => "elsewhere",
             SpotKind::Probe => "probe",
+            SpotKind::DeletedTarget => "deleted_target",
         }
     }
 }
@@ -815,7 +819,7 @@ mod tests {
                 labels += 1;
             }
         }
-        // 5 x 3 spot checks with two labels each; the 12 verdicts of admission; one answer; one table in each of the two
+        // 6 x 3 spot checks with two labels each; the 12 verdicts of admission; one answer; one table in each of the two
         // table families; the lane and the step on each of the 13 bucket samples, the sum and the count of the chain
         // histogram; one lane of the commit limit;
         // one pool in each of the two permit families; one method of the received bytes; one socket state; one state
@@ -824,7 +828,7 @@ mod tests {
         let rules = crate::alerts::RULES.len();
         assert_eq!(
             labels,
-            15 * 2 + 12 + 1 + 2 + (13 + 2) * 2 + 1 + 2 + 1 + 1 + 2 + 1 + rules + 2 + 5 + 2
+            18 * 2 + 12 + 1 + 2 + (13 + 2) * 2 + 1 + 2 + 1 + 1 + 2 + 1 + rules + 2 + 5 + 2
         );
     }
 
