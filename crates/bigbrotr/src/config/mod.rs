@@ -2009,13 +2009,15 @@ fn quoted(name: &str) -> String {
     }
 }
 
-/// `"7"` or `"30000-30099"`: whole numbers from 0 to 65535, no leading zero, a range low to high.
+/// `"7"` or `"30000-30099"`: whole numbers from 0 to 65535, no leading zero, a range low to high. An error repeats a
+/// text only when it is a number: a wrong one can be a URL with a token, and the caller knows how to show it.
 pub(crate) fn kind_left(name: &str) -> Result<Left, String> {
     let number = |s: &str| -> Result<u16, String> {
         if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(format!(
-                "\"{s}\" is not a kind; write a number such as \"7\" or a range such as \"30000-30099\""
-            ));
+            return Err(
+                "not a kind; write a number such as \"7\" or a range such as \"30000-30099\""
+                    .into(),
+            );
         }
         if s.len() > 1 && s.starts_with('0') {
             return Err(format!(

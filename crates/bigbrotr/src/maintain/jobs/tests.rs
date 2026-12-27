@@ -140,13 +140,28 @@ async fn collect(db: &TempDb, age_ms: i64, bulk: Bulk, part_ms: i64) {
     row::upsert(db.postgres(), &g).await.unwrap();
 }
 
+/// Writes the row of a collect that ticks now, on a calm engine, with a live that is `late` or in time.
+async fn live_is_late(db: &TempDb, late: bool) {
+    let mut g = governor(unix_ms(SystemTime::now()), Some(part(NOW)));
+    if late {
+        g.bulk = Bulk::Pause;
+        g.stages["store"]["gives_way"] = Bulk::MayStart.as_str().into();
+    }
+    row::upsert(db.postgres(), &g).await.unwrap();
+}
+
 /// `work` with the go-ahead of a collect that ticks: a row written once is none 30 s later.
 async fn with_go_ahead<T>(db: &TempDb, work: impl Future<Output = T>) -> T {
-    collect(db, 0, Bulk::MayStart, NOW).await;
+    beside_live(db, false, work).await
+}
+
+/// `work` beside a collect that ticks, with a live that is `late` or in time.
+async fn beside_live<T>(db: &TempDb, late: bool, work: impl Future<Output = T>) -> T {
+    live_is_late(db, late).await;
     let ticks = async {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            collect(db, 0, Bulk::MayStart, NOW).await;
+            live_is_late(db, late).await;
         }
     };
     tokio::select! {
@@ -1017,35 +1032,29 @@ async fn a_due_backup_waits_for_the_day() {
     m.jobs.last.insert("backup", done);
     // The statistics wait for their first block.
     let turn = with.turns.take().await;
-    let live_is_late = async |late: bool| {
-        let mut g = governor(unix_ms(SystemTime::now()), Some(part(NOW)));
-        g.bulk = if late { Bulk::Pause } else { Bulk::MayStart };
-        g.stages["store"]["gives_way"] = late.into();
-        row::upsert(db.postgres(), &g).await.unwrap();
-    };
-    live_is_late(true).await;
+    live_is_late(&db, true).await;
     m.tick(at(NOW)).await;
     assert_eq!(running(&m), Vec::<&str>::new());
     assert_eq!(
         waiting().await,
         json!([{ "job": "statistics", "for": "live" }])
     );
-    live_is_late(false).await;
+    live_is_late(&db, false).await;
     m.tick(at(NOW)).await;
     assert_eq!(running(&m), ["statistics"]);
     let for_day = json!([{ "job": "backup", "for": "statistics" }]);
     for now in [NOW + TICK_MS, NOW + HOUR_MS - 1] {
-        live_is_late(false).await;
+        live_is_late(&db, false).await;
         m.tick(at(now)).await;
         assert_eq!(running(&m), ["statistics"], "{now}");
         assert_eq!(waiting().await, for_day, "{now}");
     }
-    live_is_late(true).await;
+    live_is_late(&db, true).await;
     m.tick(at(NOW + HOUR_MS - 1)).await;
     let both =
         json!([{ "job": "statistics", "for": "live" }, { "job": "backup", "for": "statistics" }]);
     assert_eq!(waiting().await, both);
-    live_is_late(false).await;
+    live_is_late(&db, false).await;
     m.tick(at(NOW + HOUR_MS)).await;
     assert_eq!(running(&m), ["statistics", "backup"]);
     assert_eq!(waiting().await, json!([]));
@@ -1463,8 +1472,9 @@ async fn a_failing_locator_stops_no_other() {
 
 // maintain::marked_days_close. Property: the mark of an insert day stays while bulk work has no go-ahead; then one run
 // gives the locator the rows of the day and removes the mark, before the whole rebuild of another locator starts. When
-// the chain marks the day again and again, the compaction and the scrub of a week later still run. Source of truth:
-// docs/spec/code.md#maintain-jobs, docs/spec/data.md#locators, the rows of `marked_day`, and a count of `events` against
+// the chain marks the day again and again, the compaction and the scrub of a week later still run. A live that is late
+// holds the whole rebuild, not that of the day. Source of truth: docs/spec/code.md#maintain-jobs,
+// docs/spec/flow.md#jobs-wait, docs/spec/data.md#locators, the rows of `marked_day`, and a count of `events` against
 // `id_index`.
 #[tokio::test]
 async fn marked_days_close() {
@@ -1485,10 +1495,20 @@ async fn marked_days_close() {
     assert!(started.is_empty(), "{started:?}");
     assert_eq!(marked(&db).await, both);
     queue(&db, Locator::ByTime).await;
-    let (started, _) = with_go_ahead(&db, until_idle(&mut m, now)).await;
+    let (started, now) = with_go_ahead(&db, until_idle(&mut m, now)).await;
     assert_eq!(started, ["marked_days", "locators"]);
     assert_eq!(marked(&db).await, []);
     assert_eq!(unfound(&db).await, 0);
+
+    lose_id_index(&db).await;
+    mark(&db, Locator::IdIndex).await;
+    queue(&db, Locator::ByTime).await;
+    let now = now + MINUTE_MS;
+    let (started, now) = beside_live(&db, true, until_idle(&mut m, now)).await;
+    assert_eq!(started, ["marked_days"]);
+    assert_eq!(unfound(&db).await, 0);
+    let (started, _) = with_go_ahead(&db, until_idle(&mut m, now)).await;
+    assert_eq!(started, ["locators"]);
 
     let mut now = (TODAY + 7) * DAY_MS + QUIET_MS;
     let started = with_go_ahead(&db, async {

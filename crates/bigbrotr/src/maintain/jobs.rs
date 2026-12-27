@@ -772,11 +772,14 @@ impl Jobs {
                 continue;
             }
             if job.go_ahead {
+                let free_min = self.with.config.disk_free_min;
+                // Seconds each, and until they are rebuilt no search has a whole answer.
+                let beside_live = job.work == Work::MarkedDays;
                 let may = match bulk {
+                    _ if beside_live => governor::go_ahead_beside_live(store, free_min).await,
                     Some(b) => b,
-                    None => governor::go_ahead(store, self.with.config.disk_free_min).await,
+                    None => *bulk.insert(governor::go_ahead(store, free_min).await),
                 };
-                bulk = Some(may);
                 let starts = match (may, job.work) {
                     (Bulk::MayStart, _) | (Bulk::Days, Work::Statistics) => true,
                     (_, Work::Backup) => self.disk_guarded(store).await,
@@ -784,7 +787,8 @@ impl Jobs {
                 };
                 if !starts {
                     // The first one is that which starts when live is in time again.
-                    if for_live && self.waiting.is_empty() && self.wanted(job, store, now).await {
+                    let for_live = for_live && !beside_live && self.waiting.is_empty();
+                    if for_live && self.wanted(job, store, now).await {
                         self.waiting.push(wait(job, LIVE));
                     }
                     continue;

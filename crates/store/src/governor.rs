@@ -46,7 +46,7 @@ const GIVE_WAY: Duration = Duration::from_mins(10);
 const GO_ON: u32 = 2;
 /// Short beside the 10 s between two rows, so a job that waits starts soon after the row that lets it go.
 const POLL: Duration = Duration::from_secs(1);
-/// The key of the part `store` of the row that says so while the jobs give way to live.
+/// The key of the part `store` of the row while the jobs give way to live: the word that `bulk` has without the wait.
 const GIVES_WAY: &str = "gives_way";
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
 pub(crate) const ROW_FRESH: Duration = Duration::from_secs(30);
@@ -524,8 +524,31 @@ pub async fn run(store: &Store, governor: &mut Governor, mut clock: impl Clock) 
 /// job's own row, until the next tick of collect (10 s). A lock, a row or engines that cannot be read, and a row that
 /// cannot be written, are no go-ahead: `pause`.
 pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
+    asked(store, disk_free_min, go_ahead_at).await
+}
+
+/// The go-ahead of a job that gives no way to a late live, because it is short and an answer waits for it
+/// (docs/spec/flow.md#jobs-wait).
+pub async fn go_ahead_beside_live(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
+    let of = |row: Option<&row::Governor>, now| {
+        let word = row.and_then(|row| row.stages["store"][GIVES_WAY].as_str());
+        match (go_ahead_at(row, now), word.and_then(Bulk::of_word)) {
+            (Bulk::Pause, Some(word)) if row.is_some_and(|row| fresh(row, now)) => word,
+            (told, _) => told,
+        }
+    };
+    asked(store, disk_free_min, of).await
+}
+
+async fn asked(
+    store: &Store,
+    disk_free_min: DiskFreeMin,
+    of: impl Fn(Option<&row::Governor>, SystemTime) -> Bulk,
+) -> Bulk {
     let decided = match store.collect_locked().await {
-        Ok(true) => told(store).await,
+        Ok(true) => told_row(store)
+            .await
+            .map(|row| of(row.as_ref(), SystemTime::now())),
         Ok(false) => tick_alone(store, disk_free_min, SystemTime::now())
             .await
             .map(|state| state.bulk),
@@ -547,7 +570,7 @@ pub async fn gives_way(store: &Store) -> bool {
         }
         let row = store.postgres_run(Again::Always, row::read).await?;
         Ok(row.is_some_and(|row| {
-            fresh(&row, SystemTime::now()) && row.stages["store"][GIVES_WAY] == true
+            fresh(&row, SystemTime::now()) && row.stages["store"][GIVES_WAY].is_string()
         }))
     };
     read.await.unwrap_or_else(|e: Error| {
@@ -566,9 +589,13 @@ pub async fn after_live(store: &Store) {
 /// The go-ahead of the last tick, with no tick here: of collect, or of the job that asks for its own go-ahead now. The
 /// tick of a prune tells nothing: the engine refusal can be above the value that the others go by.
 pub(crate) async fn told(store: &Store) -> Result<Bulk, Error> {
-    let row = store.postgres_run(Again::Always, row::read).await?;
-    let row = row.filter(|row| row.stages["store"]["of_refusal"] != true);
+    let row = told_row(store).await?;
     Ok(go_ahead_at(row.as_ref(), SystemTime::now()))
+}
+
+async fn told_row(store: &Store) -> Result<Option<row::Governor>, Error> {
+    let row = store.postgres_run(Again::Always, row::read).await?;
+    Ok(row.filter(|row| row.stages["store"]["of_refusal"] != true))
 }
 
 /// Whether a disk guard holds now: then no go-ahead comes until space is free. A job that needs no space, or that frees
@@ -949,7 +976,7 @@ impl Governor {
         // `status` judges `wanted` against the bound of this tick (docs/spec/flow.md#status).
         stages["store"]["wanted_max"] = self.wanted_max.into();
         if gives_way {
-            stages["store"][GIVES_WAY] = true.into();
+            stages["store"][GIVES_WAY] = next.bulk.as_str().into();
         }
         if let Some((delayed_tick, rejected_tick)) = tick_counts {
             stages["store"]["delayed_inserts"] = delayed_tick.into();

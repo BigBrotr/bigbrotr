@@ -80,6 +80,10 @@ fn no_message_shows_the_token_of_a_url() {
             let of_key = |e: &&&Value| e["key"].as_str().is_some_and(|k| k.starts_with(&key));
             let errors = findings(&doc, "errors");
             let of_key: Vec<_> = errors.iter().filter(of_key).collect();
+            // What `contact` takes, relays read too.
+            if of_key.is_empty() {
+                continue;
+            }
             refused += of_key.len();
             let all = format!("{of_key:?}{}", shown(&path, &[]).1);
             assert!(!all.contains("t0ken"), "{key}, {form}: {all}");

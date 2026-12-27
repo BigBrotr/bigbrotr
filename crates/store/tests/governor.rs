@@ -1438,8 +1438,9 @@ fn the_wait_for_live_has_a_bound() {
 }
 
 // Property: a live lag past its target takes the go-ahead from every job, in the row that they ask, and says so; at the
-// target, and once live is in time again, the jobs have it, for the rule of the engine went on beside the wait. With no
-// collect there is no live to wait for, whatever its last row says. Source of truth: docs/spec/flow.md#jobs-wait, the
+// target, and once live is in time again, the jobs have it, for the rule of the engine went on beside the wait: its word
+// is what a job gets that gives live no way. With no collect there is no live to wait for, whatever its last row says.
+// Source of truth: docs/spec/flow.md#jobs-wait, the
 // target of the live lag of docs/spec/flow.md#alerts (`LiveLagHigh`: 5 s), the `collect` part sent here.
 #[tokio::test]
 async fn a_late_live_takes_the_go_ahead() {
@@ -1459,6 +1460,8 @@ async fn a_late_live_takes_the_go_ahead() {
         let want = if waits { Bulk::Pause } else { Bulk::MayStart };
         assert_eq!(row.bulk, want, "{lag_s}");
         assert_eq!(gov::go_ahead(db.store(), FREE).await, want, "{lag_s}");
+        let beside = gov::go_ahead_beside_live(db.store(), FREE).await;
+        assert_eq!(beside, Bulk::MayStart, "{lag_s}");
         assert_eq!(gov::gives_way(db.store()).await, waits, "{lag_s}");
     }
     let late = serde_json::json!({ "at_ms": 7, "lag": { "live_p95_s": 9.0 } });

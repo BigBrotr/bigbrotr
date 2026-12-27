@@ -940,7 +940,7 @@ async fn a_backup_waits_for_live_between_two_pieces() {
     insert(&db, DEC, 5, 0).await;
     let _collect = db.store().collect_lock().await.unwrap();
     let live_is_late = async |late: bool| {
-        let stages = serde_json::json!({ "store": { "gives_way": late } });
+        let stages = serde_json::json!({ "store": { "gives_way": late.then_some("may_start") } });
         let row = governor::Governor {
             at: SystemTime::now(),
             credit: 0,
