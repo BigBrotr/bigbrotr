@@ -1641,6 +1641,8 @@ fn split_never_asks_an_ephemeral_kind() {
                 Some(listed.clone()),
                 Some(vec![Kind(1)]),
                 Some(vec![Kind(7)]),
+                // below the second, which the answer to kind 7 named
+                Some(listed.clone()),
             ],
         ),
         (None, vec![None, Some(vec![Kind(1)]), None]),
