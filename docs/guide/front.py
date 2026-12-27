@@ -37,7 +37,8 @@ def head_of(name, text):
     title, summary = TITLE.search(guide.prose(text)), SUMMARY.search(text)
     if not title or not summary:
         fail("%s has no line `# title` or no `<!-- summary: … -->`" % name)
-    return guide.squash(re.sub(r"\s*\{ #.*\}$", "", title.group(1))), guide.squash(summary.group(1))
+    # A list and a feed show plain text: no place of the heading, and no mark of code.
+    return guide.squash(re.sub(r"\s*\{ #.*\}$|`", "", title.group(1))), guide.squash(summary.group(1))
 
 
 class Post:
