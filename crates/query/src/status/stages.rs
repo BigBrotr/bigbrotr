@@ -147,7 +147,7 @@ pub struct Sockets {
 pub struct Hosts {
     /// The hosts that are paused after a refusal.
     pub paused: u32,
-    /// Hosts with a refusal in the last 24 h, of `hosts`.
+    /// Hosts with a refusal in the last 24 h, or a pause that runs, of `hosts`.
     pub refusing_24h: u32,
     /// The hosts of the relays that collect reads.
     pub hosts: u32,

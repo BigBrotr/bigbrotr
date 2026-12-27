@@ -19,7 +19,7 @@
 //! before, the share of known ids that the map answered since the start, and that of repeated bodies since the chain
 //! started.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -642,6 +642,12 @@ impl Tally {
             .zip(before)
             .and_then(|(now, before)| now.share_since(before));
         let age = |ms: Option<i64>| ms.map_or(0, |m| lag(m, at_ms));
+        // The table knows a pause at once; the tally gets its host once the pause is in the rows, and not after a
+        // restart.
+        let refused = t.refused.iter().filter(|(_, at)| at_ms - **at < DAY_MS);
+        let refusing: HashSet<&String> = (refused.map(|(host, _)| host))
+            .chain(&reading.seen.paused)
+            .collect();
         Collect {
             at_ms,
             since_ms: t.since_ms,
@@ -704,12 +710,7 @@ impl Tally {
                 },
                 hosts: Hosts {
                     paused: count(reading.seen.paused.len()),
-                    refusing_24h: count(
-                        t.refused
-                            .values()
-                            .filter(|at| at_ms - **at < DAY_MS)
-                            .count(),
-                    ),
+                    refusing_24h: count(refusing.len()),
                     hosts: count(reading.seen.hosts.len()),
                     holding: count(holding.len()),
                 },
@@ -949,6 +950,27 @@ mod tests {
             (RelayId(4), host("done.example")),
         ]);
         assert_eq!(t.collect(2, &reading).stages.hosts.holding, 2);
+    }
+
+    // Property: a host that refused counts for 24 h, once, and from the tick that sees its pause: the count is never under
+    // that of the paused hosts, also while the pause goes into the rows, which tells the tally of the host, and after a
+    // restart. Source of truth: `Hosts::refusing_24h`; the hosts by hand.
+    #[test]
+    fn a_paused_host_refused() {
+        let t = tally();
+        let host = |h: &str| h.to_owned();
+        let mut reading = Reading::default();
+        reading.seen.paused = BTreeSet::from([host("a.example")]);
+        let hosts = |at_ms, reading: &Reading| {
+            let c = t.collect(at_ms, reading);
+            (c.stages.hosts.paused, c.stages.hosts.refusing_24h)
+        };
+        assert_eq!(hosts(10_000, &reading), (1, 1));
+        t.refused(11_000, [host("a.example"), host("b.example")]);
+        assert_eq!(hosts(20_000, &reading), (1, 2));
+        reading.seen.paused.clear();
+        assert_eq!(hosts(11_000 + DAY_MS - 1, &reading), (0, 2));
+        assert_eq!(hosts(11_000 + DAY_MS, &reading), (0, 0));
     }
 
     // Property: the time that the first connections take is one gap for each relay before one of them went, then the rate
