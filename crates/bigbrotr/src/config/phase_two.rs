@@ -23,14 +23,19 @@ impl File {
     pub(super) fn phase_two(&mut self, config: &Config, derived: &Derived) {
         let collects = config.collects();
         if !collects {
-            let why = if config.names_relays() {
-                "every kind is skip; census measures the relays of [collect] relays"
-            } else {
-                "relays = [] names no relay; the record holds what you import"
+            let none = "relays = [] names no relay; the record holds what you import";
+            let (who, why) = match (config.names_relays(), config.runs_census()) {
+                (true, _) => (
+                    "collect does",
+                    "every kind is skip; census measures the relays of [collect] relays",
+                ),
+                (false, true) => ("collect does", none),
+                (false, false) => ("collect and census do", none),
             };
-            self.notes.push(format!("collect does not run: {why}"));
+            self.notes.push(format!("{who} not run: {why}"));
         }
-        if derived.seeds_date.is_none() && config.census.canary.is_empty() {
+        if derived.seeds_date.is_none() && config.names_relays() && config.census.canary.is_empty()
+        {
             self.notes.push(
                 "this build has no seed list: the census proves its own network with your relays; [census] canary names \
                  others"

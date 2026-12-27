@@ -58,7 +58,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         };
     if !config.runs_census() {
         tracing::info!(
-            "census does not run: [collect] relays names none, and nothing is published to a relay"
+            "census does not run: [collect] relays names none, and no publication needs it"
         );
         return 0;
     }

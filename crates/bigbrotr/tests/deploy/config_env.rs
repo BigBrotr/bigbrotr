@@ -697,6 +697,33 @@ fn scale_and_keys_of_each_service() {
     }
 }
 
+// Property: with `relays = []` no container of collect is made, and one of the census only where a publication has it send
+// events: of the monitor, or of the ranking to a relay, and not of a ranking that serve alone gives. A file that names a
+// relay has one. Sources of truth: docs/spec/deploy.md#services, and Compose's own reading of the folder.
+#[test]
+fn census_only_where_it_has_work() {
+    const NONE: &str = "[collect]\nrelays = []\n[resources]\nmemory = \"11GB\"\ncores = 2\n";
+    let ranks = "[rank]\nseeds = [\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"]\n\
+                 [rank.publish]\nenabled = true\n";
+    let to_a_relay = "relays = [\"wss://own.example.com\"]\n";
+    let monitor = format!("[census.publish]\nenabled = true\nvantage = \"\"\n{to_a_relay}");
+    let install = Install::new();
+    install.secret("identity_key", &"5".repeat(64));
+    install.secret("nip85_key", &"8".repeat(64));
+    for (case, more, census) in [
+        ("imports alone", String::new(), 0),
+        ("a ranking served only", ranks.to_owned(), 0),
+        ("a ranking to a relay", format!("{ranks}{to_a_relay}"), 1),
+        ("a monitor", monitor, 1),
+    ] {
+        install.write("bigbrotr.toml", &format!("{NONE}{more}"));
+        install.config_env();
+        let services = &install.compose()["services"];
+        let scale = |service: &str| services[service]["scale"].as_u64().unwrap_or(1);
+        assert_eq!([scale("collect"), scale("census")], [0, census], "{case}");
+    }
+}
+
 // Property: only the block of `.env`, `deploy/` and the folders change. The lines of the operator keep every byte
 // (a comment, a value with a space, `$`, `#` and quotes, no line end at the end, the line ends of Windows), and so do
 // `compose.override.yaml` and `local/`; the override is in COMPOSE_FILE while it exists. `.env` keeps its mode, and a

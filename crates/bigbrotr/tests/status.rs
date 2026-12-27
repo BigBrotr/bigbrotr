@@ -692,7 +692,8 @@ async fn installation_that_only_imports() {
         (&json!(false), &Value::Null, &json!(500))
     );
     let text = stdout(&run(&none, &["status", "census"]));
-    let says = "answer\tThe census has nothing to do here: the file names no relay. Nothing to do.\n";
+    let says =
+        "answer\tThe census has nothing to do here: the file names no relay. Nothing to do.\n";
     assert!(text.starts_with(says), "{text}");
     assert!(!text.contains(" yet"), "{text}");
     made(&db, "0 seconds").await;

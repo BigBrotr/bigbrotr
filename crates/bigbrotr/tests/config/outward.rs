@@ -659,14 +659,14 @@ fn tor_fixed_part() {
     assert!(plain["collect"]["need_bytes"].as_u64() < doc["collect"]["need_bytes"].as_u64());
 }
 
-/// Property: `relays = []` passes, also with `--strict`: collect does not run, one note says why, and no number speaks
+/// Property: `relays = []` passes, also with `--strict`: collect and census do not run, one note says why, and no number speaks
 /// of a relay, an event of a day or a live socket. Source of truth: docs/spec/config.md#which-relays.
 #[test]
 fn only_imports_check() {
     let path = named("only-imports", &format!("[collect]\nrelays = []\n{MEMORY}"));
     let (code, doc) = check(&path, &["--strict"]);
     assert_eq!(code, 0, "{doc}");
-    let line = "collect does not run: relays = [] names no relay; the record holds what you import";
+    let line = "collect and census do not run: relays = [] names no relay; the record holds what you import";
     assert_eq!(doc["notes"], serde_json::json!([line]));
     assert_eq!(doc["estimate"]["collects"], false);
     for (part, key) in [

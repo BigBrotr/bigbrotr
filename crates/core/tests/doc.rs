@@ -4435,14 +4435,22 @@ fn v08_unknown_is_never_zero() {
     for (refused, share, word) in [(640, json!(0.8), &removed), (0, Value::Null, &both)] {
         let (doc, back) = item(refused, share, Value::Null, word.clone());
         assert_eq!(back.unwrap(), doc);
-        assert_eq!(schema_errors("stats.selective_absence", &doc), Vec::<String>::new());
+        assert_eq!(
+            schema_errors("stats.selective_absence", &doc),
+            Vec::<String>::new()
+        );
     }
     for (refused, share, removed, missing) in [
         (640, json!(0.8), json!(0), json!({})),
         (640, json!(0.8), Value::Null, json!({})),
         (640, Value::Null, Value::Null, both.clone()),
         (0, json!(0), Value::Null, removed),
-        (0, Value::Null, Value::Null, json!({ "removed": "not_audited" })),
+        (
+            0,
+            Value::Null,
+            Value::Null,
+            json!({ "removed": "not_audited" }),
+        ),
     ] {
         let (doc, back) = item(refused, share, removed, missing);
         assert!(back.is_err(), "{doc}");

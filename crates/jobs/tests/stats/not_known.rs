@@ -145,15 +145,15 @@ async fn no_zero_with_kind_7_at_meta() {
         let rig = reactions(level).await;
         let q = query(&rig, level).await;
         let is_known = level == Level::Full;
-        let mut docs = questions(&q).await;
+        let asked = questions(&q).await;
 
         let index = json_of(stats::index(&q, ANSWER).await);
-        let words: BTreeSet<&str> = docs.iter().map(|(word, _)| *word).collect();
+        let words: BTreeSet<&str> = asked.iter().map(|(word, _)| *word).collect();
         for item in index["items"].as_array().unwrap() {
             let word = item["question"].as_str().unwrap();
             assert!(words.contains(word), "{word} is asked nowhere here");
         }
-        let of = |word: &str| docs.iter().find(|(of, _)| *of == word).unwrap().1.clone();
+        let of = |word: &str| asked.iter().find(|(of, _)| *of == word).unwrap().1.clone();
         let events = of("events");
         let days = events["items"].as_array().unwrap();
         let sum: u64 = days.iter().map(|day| day["events"].as_u64().unwrap()).sum();
@@ -177,6 +177,7 @@ async fn no_zero_with_kind_7_at_meta() {
             json!("not_collected")
         );
 
+        let mut docs = asked.clone();
         let (event, author) = target();
         let bytes = |hex: &str| hex::decode(hex).unwrap().try_into().unwrap();
         for key in [&author, &hex32(0xb0, 1)] {
