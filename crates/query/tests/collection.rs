@@ -367,8 +367,12 @@ async fn relay_list_v04_fields() {
             assert_eq!(value(&doc.missing)["collection"], "not_collected");
             continue;
         };
-        assert_eq!(value(&item.missing), missing(&UNMEASURED), "{}", item.url);
-        assert_eq!(value(&doc.missing), missing(&UNMEASURED), "{}", item.url);
+        // no audit compared any of them
+        let with =
+            |field| missing(&[&UNMEASURED[..], &[(field, MissingWord::NotAudited)]].concat());
+        assert_eq!(value(&item.missing), with("removals"), "{}", item.url);
+        let in_doc = with("collection.removals");
+        assert_eq!(value(&doc.missing), in_doc, "{}", item.url);
         assert_eq!(item.events_30d, of.events_30d, "{}", item.url);
         assert_eq!(item.seen_on_no_other, of.seen_on_no_other, "{}", item.url);
         let [in_list, in_doc] = [&item.history, &of.history].map(|h| {

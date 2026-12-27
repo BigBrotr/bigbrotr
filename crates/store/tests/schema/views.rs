@@ -1600,7 +1600,7 @@ async fn presence_reads_removals() {
     };
     let below = |hour: i64, session: u64, access: &str, t_min: u64, before: &str| {
         format!(
-            r#"{{"retention":{{"at_ms":{},"session":{session},"access":"{access}","t_from":1700000000,"t_min":{t_min},"cause":"retention"}},"served_before":{before}}}"#,
+            r#"{{"retention":{{"at_ms":{},"session":{session},"access":"{access}","t_from":1700000000,"t_min":{t_min},"kind":null,"cause":"retention"}},"served_before":{before}}}"#,
             S0 + hour * HOUR
         )
     };
