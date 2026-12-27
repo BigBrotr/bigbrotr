@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
     AccessMode, BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf,
-    CollectionRole, CollectionScope, EngineSchemas, IdentityWords, ImportRun, MetaDoc, MetaFormat,
-    Network, Nip85Surface, PageLimits, Provenance, QuotaLimits, QuotaUnit, RankStatus, RankSurface,
-    RecordSpan, SearchAnalyzer, SearchSurface, Software, Sought, StatisticsState, Surfaces,
+    CollectionRole, CollectionScope, EngineSchemas, IdentityWords, ImportRun, Link, MetaDoc,
+    MetaFormat, Network, Nip85Surface, PageLimits, Provenance, QuotaLimits, QuotaUnit, RankStatus,
+    RankSurface, RecordSpan, SearchAnalyzer, SearchSurface, Software, Sought, StatisticsState,
+    Surfaces,
 };
 use bigbrotr_store::Engine;
 use bigbrotr_store::chain::{Clock, Wall};
@@ -172,6 +173,7 @@ impl Query {
                 .map(|i| i.progress),
             search_kinds: index.map(|i| i.kinds),
             as_of_ms: Wall.now_ms(),
+            links: Link::to("/v1/meta").into(),
         })
     }
 

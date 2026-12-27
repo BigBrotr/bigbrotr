@@ -151,5 +151,8 @@
   },
   "complete_to": "2026-12-09",
   "missing": {},
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": {
+    "self": "/v1/authors/74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742"
+  }
 }

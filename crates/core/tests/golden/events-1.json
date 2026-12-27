@@ -59,5 +59,8 @@
     "rows": 41145,
     "ms": 97
   },
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": {
+    "self": "/v1/events?authors=74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742&kinds=1,30023&since=1793491200&until=1796813837&limit=2"
+  }
 }

@@ -455,6 +455,7 @@ async fn every_printed_line_runs() {
         "/config".to_owned(),
         "/docs".to_owned(),
         "/docs/problems".to_owned(),
+        "/docs/methods".to_owned(),
     ] {
         let (mut status, head, mut body) = page(addr, &path, &[&bearer, "Accept: text/html"]);
         if status == 308 {

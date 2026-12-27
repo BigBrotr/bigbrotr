@@ -120,5 +120,9 @@
   "cost": {
     "rows": 43402,
     "ms": 158
+  },
+  "links": {
+    "self": "/v1/stats/relays/wss/relay.example.com?since=2026-10&until=2026-11&as_of=2026-12-09",
+    "methods": "/docs/methods#relay"
   }
 }

@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    Compare, Cost, Cut, EventsMeaning, EventsNumbers, EventsParams, EventsPerPeriod, EventsThen,
-    GroupBy, Missing, MissingWord, Period, Question, StatsEventsDoc, StatsEventsFormat, StatsPage,
+    Compare, Cut, EventsMeaning, EventsNumbers, EventsParams, EventsPerPeriod, EventsThen, GroupBy,
+    Missing, MissingWord, Period, Question, StatsEventsDoc, StatsEventsFormat,
 };
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::num::float;
@@ -52,11 +52,11 @@ pub async fn events(
         let mut filter = Filter::default();
         let start = match period {
             Period::Day => {
-                filter.arg("--period", "day");
+                filter.arg("period", "day");
                 "day"
             }
             Period::Month => {
-                filter.arg("--period", "month");
+                filter.arg("period", "month");
                 "toStartOfMonth(day)"
             }
             Period::Week => return Err(bad("period", "not day or month")),
@@ -149,6 +149,7 @@ pub async fn events(
             }),
         });
         missing.0.extend(coverage.missing("coverage"));
+        let page = frame.page(next);
         Ok(StatsEventsDoc {
             format: StatsEventsFormat::V1,
             meaning: EventsMeaning::Sentence,
@@ -162,11 +163,7 @@ pub async fn events(
             missing,
             complete: frame.complete(),
             citation: frame.citation(coverage.slot),
-            page: StatsPage {
-                next,
-                plan: "stats.events".to_owned(),
-                cost: Cost::default(),
-            },
+            page,
         })
     })
     .await
