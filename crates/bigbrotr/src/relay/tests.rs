@@ -491,7 +491,7 @@ async fn text_renders_from_document() {
         ),
         format!(
             "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, compared) \
-             VALUES (83, 2, 'anon', 'neg', '{{\"kinds\":\"all\"}}', {0}, {1}, {2}, {2}, 'ok', 100)",
+             VALUES (83, 2, 'anon', 'neg', '{{\"since\":{0},\"until\":{1}}}', {0}, {1}, {2}, {2}, 'ok', 100)",
             covered.0,
             covered.1,
             (now - HOUR) / 1000

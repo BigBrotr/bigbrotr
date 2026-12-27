@@ -2981,7 +2981,7 @@ async fn refetch_reads_the_file() {
     let plan = ["--kinds", "30023", "--dry-run"];
     let text = refetch(&plan, 0);
     assert!(
-        text.contains("kind 30023 lean · 0 events below it"),
+        text.contains("kind 30023 lean\t0 events below it"),
         "{text}"
     );
     let doc: Value = serde_json::from_str(&refetch(&[&plan[..], &["--json"]].concat(), 0)).unwrap();

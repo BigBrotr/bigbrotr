@@ -235,11 +235,7 @@ async fn check_prints_not_stores() {
     };
     let (code, text) = shown().await;
     assert_eq!(code, Some(0), "{text}");
-    let lines = [
-        &types[..],
-        &["canary", "live", "nip-77", "history", "class"],
-    ]
-    .concat();
+    let lines = [&types[..], &["host", "live", "nip-77", "history", "class"]].concat();
     assert_eq!(printed(&text), lines, "{text}");
     assert!(
         text.contains("one-off check: printed, not stored"),
@@ -250,7 +246,7 @@ async fn check_prints_not_stores() {
     drop(net);
     let (code, text) = shown().await;
     assert_eq!(code, Some(1), "{text}");
-    let lines = [&types[..], &["canary", "class"]].concat();
+    let lines = [&types[..], &["host", "class"]].concat();
     assert_eq!(printed(&text), lines, "{text}");
     assert!(text.contains("gave no answer to measure"), "{text}");
     assert_eq!(stored().await, before);
