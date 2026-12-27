@@ -1122,7 +1122,7 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             Exit::Runtime,
             ProblemType::RelayUnreachable,
             format!("{url} is not reached"),
-            format!("{}; {nothing}", DialError::ProxyUnreachable),
+            format!("{}; {after}", DialError::ProxyUnreachable),
             vec!["docker compose ps -a tor".into()],
         ),
         NoClass::Tor => Failure::new(
@@ -2504,6 +2504,8 @@ pub(crate) mod tests {
         };
         for no in [
             refused,
+            NoClass::Proxy,
+            NoClass::Tor,
             NoClass::Clock,
             NoClass::Nothing,
             NoClass::Deadline,
