@@ -5,7 +5,6 @@
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
