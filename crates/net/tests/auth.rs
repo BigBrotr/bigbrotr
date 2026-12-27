@@ -746,7 +746,10 @@ mod auth {
         assert_eq!(sent(&tap, 1, "AUTH").len(), 1, "a login of its own");
         let second = run.open().await;
         assert_eq!(end.retry, Some(Retry::Auth(second.session)));
-        is(&second, Method::Req, Access::Auth);
+        assert_eq!(
+            (second.access, second.method, second.retries),
+            (Access::Auth, Method::Req, Some(first.session))
+        );
         let (mut ids, end) = walked(&mut run, &second).await;
         ids.sort_unstable();
         assert_eq!(ids, want);
