@@ -13,8 +13,15 @@ version=$(sed -n '/^\[workspace.package\]/,/^\[[^w]/s/^version = "\(.*\)"$/\1/p'
 name=${2:-ghcr.io/bigbrotr/bigbrotr:$version}
 work=$(mktemp -d) registry=""
 trap 'rm -r "$work"; [ -z "$registry" ] || docker rm --force "$registry" > /dev/null' EXIT
+trap 'exit 130' INT TERM HUP  # dash runs the line above for an exit, and for no signal
 registry=$(docker run -d --rm -p 127.0.0.1::5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04)
 own=$(docker port "$registry" 5000/tcp | head -n 1)/bigbrotr
+tries=0  # it answers a moment after its start
+until docker exec "$registry" wget -q -O /dev/null http://127.0.0.1:5000/v2/ 2> /dev/null; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 150 ] || { echo "build-image: the registry on 127.0.0.1 does not answer" >&2; exit 1; }
+  sleep 0.2
+done
 if [ $# -gt 0 ]; then
   docker tag "$1" "$own:$version-runtime"
 else

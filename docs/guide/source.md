@@ -26,3 +26,7 @@ It prints the version, `0.1.0+`, with the first digits of the commit that you bu
 
 **A newer build:** `git -C source pull`, then `source/deploy/build-image` again. Until `1.0.0` a newer build can need new
 databases, so an installation is for trying it.
+
+**After a removal:** the removal of an installation [with its images](remove.md) takes the image of this build too, and no
+registry has another one. Run `source/deploy/build-image` again before the next installation: this is quick while Docker
+still has the parts of the build.

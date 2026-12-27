@@ -29,7 +29,7 @@ apart, for each relay and each month, so you can tell what a number proves.
 
 <!-- picture: coverage | The page Coverage of an installation: for each month of 2026, how many of its relays were read whole, in part, refused, or were not asked yet. -->
 
-<p class="cap">Our own test installation on 27 December 2026, two days after its start. It reads the past from the newest day backwards; blue is what it has not asked for yet.</p>
+<p class="cap">Our own test installation on 27 December 2026, two days after its start. It reads the past from the newest day backwards; the top part of each bar is what it has not asked for yet.</p>
 
 <div class="cells"><div>
 
