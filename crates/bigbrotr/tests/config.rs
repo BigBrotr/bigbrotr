@@ -402,6 +402,69 @@ struct Done {
     month_bytes: Option<i64>,
 }
 
+/// Property: with `"tor"` in `networks` and an active Tor relay, a proxy that does not answer is one warning of the key
+/// `collect.networks` that counts the relays; there is none once something listens there, with no Tor relay, or with a
+/// file that names clearnet alone. Source of truth: the registry written here, a port where nothing listens, then a
+/// listener; docs/spec/config.md#config-check.
+#[test]
+fn a_tor_proxy_that_is_down_is_a_warning() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(TempDb::postgres_only());
+    let listed = |url: String| {
+        let relay = bigbrotr_core::url::canonical(&url).unwrap();
+        runtime.block_on(async { db.store().relay_id(&relay, "operator").await.unwrap() });
+    };
+    listed("wss://a.example.com".to_owned());
+    let with = |networks: &str, proxy: &str| -> Vec<(String, String)> {
+        let text = format!(
+            "[collect]\nrelays = \"discovered\"\n{networks}\n[resources]\nmemory = \"20GB\"\n"
+        );
+        let out = bin()
+            .args(["config", "check", "--json"])
+            .arg(named("tor-proxy", &text))
+            .env("BIGBROTR_POSTGRES_URL", db.postgres_url())
+            .env("BIGBROTR_TOR_PROXY", proxy)
+            .output()
+            .unwrap();
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let of = doc["warnings"].as_array().unwrap().iter();
+        of.filter(|w| w["rule"] == "tor-proxy")
+            .map(|w| {
+                (
+                    w["key"].as_str().unwrap().to_owned(),
+                    w["message"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let both = "networks = [\"clearnet\", \"tor\"]";
+    let down = format!("socks5h://127.0.0.1:{}", common::closed_port());
+    assert_eq!(with(both, &down), []);
+    for n in ["a", "b"] {
+        listed(format!("ws://{}d.onion", n.repeat(55)));
+    }
+    assert_eq!(
+        with(both, &down),
+        [(
+            "collect.networks".to_owned(),
+            "tor: proxy not reachable, 2 relays waiting".to_owned()
+        )]
+    );
+    assert_eq!(with("", &down), []);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let up = format!("socks5h://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        while let Ok((mut client, _)) = listener.accept() {
+            use std::io::{Read, Write};
+            let mut greeting = [0; 3];
+            if client.read_exact(&mut greeting).is_ok() {
+                let _ = client.write_all(&[5, 0]);
+            }
+        }
+    });
+    assert_eq!(with(both, &up), []);
+}
+
 /// The row `key` of a `config check` document.
 fn row<'a>(doc: &'a Value, key: &str) -> &'a Value {
     doc["values"]

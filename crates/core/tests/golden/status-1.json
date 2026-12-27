@@ -69,7 +69,8 @@
         "days_left": null,
         "end": null
       },
-      "bottleneck": "permits"
+      "bottleneck": "permits",
+      "auth_clock_off_s": null
     },
     "census": {
       "state": "running",

@@ -251,6 +251,10 @@ pub struct CollectStatus {
     /// The stage that limits now: a name of the `STAGE` column of `status collect`, `bandwidth` for the history
     /// bandwidth, or `none`.
     pub bottleneck: String,
+    // docs/spec/collect.md#auth.
+    /// The offset of the clock of the host in seconds while it keeps collect from answering a relay that asks for AUTH;
+    /// null: nothing does, or `[collect] auth` is off.
+    pub auth_clock_off_s: Option<i64>,
 }
 
 // docs/spec/deploy.md#history-days.

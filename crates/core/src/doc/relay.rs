@@ -523,7 +523,9 @@ pub struct RefusedBy {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RefusedAnswer {
-    /// Null for a refusal that is no HTTP answer (`CLOSED rate-limited:`, a rate `NOTICE`).
+    /// Whether the relay closed the read with `blocked:`.
+    pub blocked: bool,
+    /// Null for a refusal that is no HTTP answer (`CLOSED` with `rate-limited:` or `blocked:`, a rate `NOTICE`).
     pub http_status: Option<u16>,
     /// The `Retry-After` header of the answer; null with none.
     pub retry_after: Option<String>,

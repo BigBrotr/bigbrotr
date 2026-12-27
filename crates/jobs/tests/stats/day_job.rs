@@ -1071,6 +1071,7 @@ fn epoch(number: u64, events: &[Event], relay: RelayId, ins: i32) -> Epoch {
             relay,
             session: SessionId(1),
             method: Method::Req,
+            access: bigbrotr_core::Access::Anon,
             raw: raw.into(),
             recv_ms: at - 500,
             permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),

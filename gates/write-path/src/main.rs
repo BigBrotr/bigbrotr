@@ -943,6 +943,7 @@ fn gen_tick(plan: &Plan, j: u64) -> GenTick {
             relay: relay(0),
             session: SessionId(0),
             method,
+            access: Access::Anon,
             raw: raw.into(),
             recv_ms,
             permit: Pool::new(len, 0, 0)
@@ -959,6 +960,7 @@ fn gen_tick(plan: &Plan, j: u64) -> GenTick {
                 relay: relay(k),
                 session: first.session,
                 method: first.method,
+                access: first.access,
                 raw: first.raw.clone(),
                 recv_ms,
                 permit: Pool::new(len, 0, 0)

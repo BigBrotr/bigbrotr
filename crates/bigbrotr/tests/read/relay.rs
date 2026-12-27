@@ -111,6 +111,53 @@ async fn login_wall_is_named() {
     assert_eq!(received, "received\t1 session is open, not counted yet");
 }
 
+// Property: with `auth = "on"` a relay lets the identity key read: its live session behind the login is open, and
+// the census, which has no key, is asked for a login at each round. The page does not say that nothing can be read, nor
+// that the relay does not let the key read. Source of truth: the rows written here; docs/spec/api.md#res-relay
+// (`login_ms`).
+#[tokio::test]
+async fn a_key_that_reads_is_no_wall() {
+    let (db, mut env) = installed().await;
+    let now = record::now_ms();
+    for (id, access, method, started, ended, status) in [
+        (
+            1,
+            "anon",
+            "live",
+            now - 5 * HOUR - 1_000,
+            Some(now - 5 * HOUR),
+            "refused_auth",
+        ),
+        (2, "auth", "live", now - 5 * HOUR, None, "open"),
+    ] {
+        let at = |ms: i64| format!("fromUnixTimestamp64Milli({ms})");
+        let end = ended.map_or("NULL".to_owned(), at);
+        let row = format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, status) \
+             VALUES ({id}, 17, '{access}', '{method}', '{{}}', 1, 2, {}, {end}, 0, 0, '{status}')",
+            at(started)
+        );
+        record::ch(&db, &row).await;
+    }
+    let read = record::Chk::census("read", 17, 1, now - 10 * MIN, "fail").reason("auth-required");
+    record::checks(&db, &[read]).await;
+    let file = &mut env
+        .iter_mut()
+        .find(|(k, _)| *k == "BIGBROTR_CONFIG")
+        .unwrap()
+        .1;
+    let text = std::fs::read_to_string(&*file).unwrap();
+    let on = text.replacen("[collect]\n", "[collect]\nauth = \"on\"\n", 1);
+    assert_ne!(on, text);
+    *file = file.replace(".toml", "-auth.toml");
+    std::fs::write(&*file, on).unwrap();
+    let doc = document(&["relay", "show", "17"], &env);
+    let shown = pages::printed(&["relay", "show", "17"], &env);
+    assert_eq!(doc["refused"]["login_ms"], Value::Null, "{shown}");
+    assert!(!shown.contains("nothing can be read without it"), "{shown}");
+    assert!(!shown.contains("does not let read"), "{shown}");
+}
+
 // Property: a relay is named by its URL, its host (`host[:port][/path]`, read as `wss://`, the host in any case) or
 // its number, and each form gives the document of the same relay, and names the same relay to `query`: another port or
 // path is another relay, never a guess among the relays of a host. A number of no relay, one with more digits than a
