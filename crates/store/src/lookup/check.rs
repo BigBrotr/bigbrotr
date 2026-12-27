@@ -213,7 +213,7 @@ impl Check {
             software: stated.and_then(|s| s.software.clone()),
             version: stated.and_then(|s| s.version.clone()),
             declared_nips: stated.and_then(|s| s.declared_nips.clone()),
-            limitation: stated.and_then(|s| s.limitation.clone()),
+            limitation: stated.and_then(|s| s.limitation),
             retention: stated.and_then(|s| s.retention.clone()),
             conformance_errors: nip11.then(|| self.conformance.clone()),
             rule_version: nip11.then_some(u32::from(self.rule_version)),
