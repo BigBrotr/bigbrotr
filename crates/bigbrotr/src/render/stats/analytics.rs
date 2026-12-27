@@ -294,7 +294,9 @@ impl Answer for NoHolderLeftDoc {
             NoHolderLeftItem::NotRecorded(i) => Some(&i.month),
             NoHolderLeftItem::Counted(_) => None,
         }));
-        months.into_iter().collect()
+        let holders = "the relays seen with it here: others may still have it";
+        let holders = ("holders".to_owned(), vec![holders.to_owned()]);
+        [holders].into_iter().chain(months).collect()
     }
 }
 
@@ -461,7 +463,7 @@ impl Paged for SelectiveAbsenceDoc {
 
 impl Answer for RelayReachDoc {
     fn frame(&self) -> Frame<'_> {
-        frame!(self, &[])
+        frame!(self, &[], None)
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {

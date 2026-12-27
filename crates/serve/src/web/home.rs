@@ -7,12 +7,15 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::State;
 use bigbrotr_core::doc::{
-    By, Change, CollectionRole, Headline, Health, MissingWord, Moved, Period, RelayCountsDoc,
-    RelaysBy, RoleState, Seen, Sightings, StatsEventsDoc, StatsSummaryDoc, StatusDoc, SummaryItem,
+    By, Change, CollectionRole, FirstCount, Headline, Health, MissingWord, Moved, Period,
+    RelayCountsDoc, RelaysBy, RoleState, Seen, Sightings, StatsEventsDoc, StatsSummaryDoc,
+    StatusDoc, SummaryItem,
 };
 use bigbrotr_core::time::{Axis as Along, Date, End, Time, created_day, parse};
 use bigbrotr_core::unix_ms;
-use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Paging, Range, Sort, SummaryAsk, When};
+use bigbrotr_query::stats::{
+    self, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, SummaryAsk, When,
+};
 use bigbrotr_query::{KindsSoFar, ReadError, RelayFilter};
 
 use super::blocks::{Notice, Source, failed};
@@ -29,7 +32,6 @@ use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/";
 const TITLE: &str = "The Nostr network as this installation sees it";
-const DAY_MS: i64 = 86_400_000;
 /// The largest kinds that the page names.
 const KINDS: usize = 5;
 /// The months of a small chart at most, and the days of the charts of days, the last closed one with them.
@@ -37,8 +39,6 @@ const MONTHS: i64 = 13;
 const DAYS: i64 = 30;
 /// The changes that the page tells; the summary has them all.
 const CHANGES: usize = 6;
-/// The statistics of a day are there half an hour after it.
-const JOB_MS: i64 = 30 * 60 * 1000;
 
 pub(super) async fn home(
     visit: Visit,
@@ -57,15 +57,20 @@ pub(super) async fn home(
     let months = async {
         let names = [Headline::EventsMonth, Headline::AuthorsMonth];
         match collects {
-            true => there(headlines(&visit, &names, None).await),
-            false => Ok(None),
+            true => match headlines(&visit, &names, None).await {
+                Err(ReadError::NoStatistics(first)) => Ok((None, Some(first))),
+                months => Ok::<_, Problem>((there(months)?, None)),
+            },
+            false => Ok((None, None)),
         }
     };
     let (up, months) = visit.both(up, months).await;
+    let (months, first_count) = months?;
     let mut known = Known {
         collects,
         only_imports: roles.is_empty(),
-        months: months?,
+        months,
+        first_count,
         ..Known::default()
     };
     known.up = known.unless_failed("Relays up", up);
@@ -109,10 +114,7 @@ fn there<T>(read: Result<T, ReadError>) -> Result<Option<T>, Problem> {
 }
 
 fn is_absent(e: &ReadError) -> bool {
-    matches!(
-        e,
-        ReadError::NotFound { .. } | ReadError::NoStatistics { .. }
-    )
+    matches!(e, ReadError::NotFound { .. } | ReadError::NoStatistics(_))
 }
 
 /// The headline numbers `names` as they were shown, of the periods that start from the day `since` on.
@@ -124,7 +126,9 @@ async fn headlines(
     let ask = SummaryAsk {
         names: names.to_vec(),
         range: Range {
-            since: since.and_then(|day| u16::try_from(day).ok()).map(When::Day),
+            since: since
+                .and_then(|day| u16::try_from(day).ok())
+                .map_or(Since::All, |day| Since::At(When::Day(day))),
             until: None,
         },
         as_of: None,
@@ -137,7 +141,7 @@ async fn families(visit: &Visit, month: &str) -> Result<StatsEventsDoc, ReadErro
     let when = When::parse(month).ok();
     let ask = EventsAsk {
         range: Range {
-            since: when,
+            since: when.map_or(Since::Recent, Since::At),
             until: when,
         },
         groups: GroupsAsk {
@@ -194,6 +198,8 @@ struct Known {
     up: Option<RelayCountsDoc>,
     /// The headline numbers of the last months, and of the last days; none before the first closed day.
     months: Option<StatsSummaryDoc>,
+    /// When the first day is counted; none once the statistics have one.
+    first_count: Option<FirstCount>,
     days: Option<StatsSummaryDoc>,
     /// The events of the last complete month.
     families: Option<StatsEventsDoc>,
@@ -480,9 +486,8 @@ fn summary_path(doc: &StatsSummaryDoc) -> String {
         .flatten()
         .map(|name| name.as_str())
         .collect();
-    let since = doc.params.since.as_deref();
-    let since = since.map_or(String::new(), |since| format!("&since={since}"));
-    format!("/v1/stats/summary?name={}{since}", names.join(","))
+    let since = doc.range.since.as_deref().unwrap_or("all");
+    format!("/v1/stats/summary?name={}&since={since}", names.join(","))
 }
 
 /// `November 2026`, from `2026-11`.
@@ -807,7 +812,6 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
     if let Some(day) = known.day() {
         return question::behind(day, now_ms);
     }
-    let (_, at) = first_day(now_ms);
     if known.is_empty() {
         return Some(note(
             "No event is stored yet",
@@ -817,23 +821,23 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
             )],
         ));
     }
+    let at = known.first_count.as_ref().and_then(|first| first.at_ms);
+    let next = match at {
+        Some(at) => format!(
+            "A day is counted after midnight UTC: come back at {} UTC.",
+            fmt::moment(at, To::Minute)
+        ),
+        None => {
+            "The days that ended are being counted now: the numbers come here one after the other."
+                .to_owned()
+        }
+    };
     Some(note(
         "No day is counted here yet",
         vec![fmt::said(&format!(
-            "The numbers on this page are what this installation has so far, not yet numbers of the network. A day is \
-             counted after midnight UTC: come back at {at} UTC."
+            "The numbers on this page are what this installation has so far, not yet numbers of the network. {next}"
         ))],
     ))
-}
-
-/// The day that ends next, and the time at which its statistics are there.
-fn first_day(now_ms: i64) -> (String, String) {
-    let day = now_ms.saturating_sub(JOB_MS).div_euclid(DAY_MS);
-    let ready = day
-        .saturating_add(1)
-        .saturating_mul(DAY_MS)
-        .saturating_add(JOB_MS);
-    (fmt::day(day), fmt::moment(ready, To::Minute))
 }
 
 #[cfg(test)]
@@ -959,21 +963,5 @@ mod tests {
         assert!(told[3].starts_with("The events of April 2027"));
         let many = std::iter::repeat_n(&changes[0], 9);
         assert_eq!(sentences(many).len(), 6);
-    }
-
-    // Property: the overview is expected at the first half hour after a midnight that is still to come. Source of truth:
-    // by hand (2027-01-02 is day 20,820 since 1970).
-    #[test]
-    fn the_first_day_ends_at_midnight() {
-        let midnight = 20_820 * DAY_MS;
-        let of = |ms: i64| {
-            let (day, at) = first_day(midnight + ms);
-            (day, at)
-        };
-        let next = ("2027-01-02".to_owned(), "2027-01-03 00:30".to_owned());
-        assert_eq!(of(JOB_MS), next);
-        assert_eq!(of(DAY_MS - 1), next);
-        let same = ("2027-01-01".to_owned(), "2027-01-02 00:30".to_owned());
-        assert_eq!(of(JOB_MS - 1), same);
     }
 }

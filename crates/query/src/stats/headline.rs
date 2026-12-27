@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
 use clickhouse::Row;
 use serde::Deserialize;
 
-use super::ask::{Filter, Paging, Range, When};
+use super::ask::{Filter, Paging, Range};
 use super::compare::other;
 use super::cursor::Cursor;
 use super::frame::{Origin, Reads, cite, cut, links, states};
@@ -56,7 +56,7 @@ pub async fn summary(
         let mut names = ask.names.clone();
         names.sort_unstable();
         names.dedup();
-        let mut filter = Filter::default();
+        let mut filter = Filter::new(Period::Month);
         if !names.is_empty() {
             let words: Vec<&str> = names.iter().map(|name| name.as_str()).collect();
             filter.word(words.join(", "));
@@ -71,7 +71,7 @@ pub async fn summary(
         let (states, _) = states(r, &[&TABLES], !q.collect.runs).await?;
         let done = states.get("kind_day").map_or(0, |state| state.done_ins);
         if done == 0 {
-            return Err(ReadError::NoStatistics { table: "kind_day" });
+            return Err(r.no_statistics().await);
         }
         let (first, newest) = days(r).await?.unwrap_or((done, done));
         let day = match (page_day, ask.as_of) {
@@ -95,8 +95,9 @@ pub async fn summary(
         };
         let log = Log::read(r, day).await?;
 
-        let (from, to) = ask.range.days(day);
-        let is_whole = ask.range.since.is_none() && ask.range.until.is_none();
+        let range = ask.range.with_its_start(Period::Month, day);
+        let (from, to) = range.days(day);
+        let is_whole = !ask.range.since.is_named() && ask.range.until.is_none();
         let after = after.map(|[name, start]| (name, start));
         let is_asked = |row: &&Entry| {
             let of_period = match row.start {
@@ -137,20 +138,15 @@ pub async fn summary(
         let link = filter.link(Question::Summary);
         let link = link.with("as_of", &date(day.into()));
         let link = link.page(page.limit.into(), page.after);
-        let text = |end: When| match end {
-            When::Day(day) => date(day.into()),
-            When::Month(month) => month_name(month),
-        };
         Ok(StatsSummaryDoc {
             format: StatsSummaryFormat::V1,
             meaning: SummaryMeaning::Sentence,
             params: SummaryParams {
                 name: (!names.is_empty()).then_some(names),
-                since: ask.range.since.map(text),
-                until: ask.range.until.map(text),
                 revised_share: REVISED / 100.0,
                 coverage_fell_share: f64::from(COVERAGE) / 100.0,
             },
+            range: filter.answer_range(Question::Summary, range, day),
             changes: log.changes(),
             unknown_names: log.unknown,
             items,
@@ -159,7 +155,14 @@ pub async fn summary(
                 complete_to: date(newest.into()),
                 rebuilding: None,
             },
-            citation: cite(cut, Question::Summary, &filter, None, Denominator::None),
+            citation: cite(
+                cut,
+                Question::Summary,
+                // the insert day gives it again, and a start leaves out the totals
+                &filter,
+                None,
+                Denominator::None,
+            ),
             page: StatsPage {
                 next,
                 plan: "stats.summary".to_owned(),

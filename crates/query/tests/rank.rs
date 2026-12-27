@@ -302,7 +302,8 @@ async fn a_walk_stays_in_its_run() {
 
 // Property (`rank::states`): with no seeds, also where an earlier file had some and left its run, the answer is
 // `404 not-found` with the text and the steps that set them; with seeds and no converged run it is
-// `503 rank-unavailable` with the state, the last run and the seconds to wait; with a graph over the bound it names its
+// `503 rank-unavailable` with the state, the last run and the seconds to wait: before the first counted day the whole
+// time to it, 300 s while it is being counted and once a day is counted; with a graph over the bound it names its
 // nodes, its edges, the need and the bound; after a run whose keys are gone it says that the ranking is computed anew and
 // after what. Source of truth: docs/spec/api.md#res-rank and the rows written here.
 #[tokio::test]
@@ -310,25 +311,52 @@ async fn states() {
     let db = database().await;
     let q = query(&db).await.ranking(true);
     let all = RankAsk::default();
-    let (status, exit, problem) = refusal(&q, &all, None).await;
-    assert_eq!((status, exit), (503, 1));
-    assert_eq!(
-        (
-            &problem["type"],
-            &problem["state"],
-            &problem["last"],
-            &problem["retry_after_s"]
-        ),
-        (
-            &json!("/docs/problems#rank-unavailable"),
-            &json!("no_converged_run"),
-            &Value::Null,
-            &json!(300)
-        ),
-        "{problem}"
-    );
-    assert!(problem.get("over").is_none(), "{problem}");
+    // A record of a day to come, one of a day that has ended, then a counted day. `date -u -d "2099-03-01 00:30" +%s`
+    // gives 4,076,008,200.
+    let began = async |at: &str| {
+        run(&db, "TRUNCATE TABLE config_log").await;
+        let values = format!("('{at}', unhex(repeat('00', 32)), 'all', '{{}}')");
+        run(
+            &db,
+            &format!(
+                "INSERT INTO config_log (at, config_hash, provenance, levels) VALUES {values}"
+            ),
+        )
+        .await;
+    };
+    for (record, at_ms) in [
+        ("2099-02-28 13:00:00", json!(4_076_008_200_000_i64)),
+        ("2026-12-01 13:00:00", Value::Null),
+    ] {
+        began(record).await;
+        let (status, exit, problem) = refusal(&q, &all, None).await;
+        assert_eq!((status, exit), (503, 1));
+        assert_eq!(
+            (&problem["type"], &problem["state"], &problem["last"]),
+            (
+                &json!("/docs/problems#rank-unavailable"),
+                &json!("no_converged_run"),
+                &Value::Null
+            ),
+            "{problem}"
+        );
+        assert!(problem.get("over").is_none(), "{problem}");
+        let first = &problem["first_count"];
+        assert_eq!(first["at_ms"], at_ms, "{problem}");
+        assert_eq!(problem["retry_after_s"], first["in_s"], "{problem}");
+        if at_ms.is_null() {
+            assert_eq!(first["in_s"], 300, "{problem}");
+        }
+    }
+    let counted = "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+                   VALUES ('kind_day', 20788, 1, 0, NULL, [], 'ok', now64(3))";
+    run(&db, counted).await;
+    let (_, _, problem) = refusal(&q, &all, None).await;
+    assert!(problem.get("first_count").is_none(), "{problem}");
+    assert_eq!(problem["retry_after_s"], 300, "{problem}");
 
+    // a run says that days were counted: with none now, as after a restore, it is no first day
+    run(&db, "TRUNCATE TABLE derived_state").await;
     let last = json!({"run": 3, "as_of": "2026-12-09", "started_ms": 1, "ended_ms": 2, "converged": false,
                       "passes": 500, "l1": 0.25, "nodes": 6, "edges": 9});
     maintain_says(
@@ -344,6 +372,7 @@ async fn states() {
         "{problem}"
     );
     assert_eq!(problem["retry_after_s"], 3600);
+    assert!(problem.get("first_count").is_none(), "{problem}");
 
     let over = json!({"as_of": "2026-12-10", "nodes": 600, "edges": 900, "need_bytes": 18000, "bound_bytes": 17999});
     maintain_says(
