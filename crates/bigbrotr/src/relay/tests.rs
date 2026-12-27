@@ -521,8 +521,9 @@ async fn text_renders_from_document() {
             );
             if style.detail {
                 let [audited, never] = [b, a].map(|url| {
-                    let row = text.split_once(url).unwrap().1;
-                    row.lines().nth(1).unwrap().to_owned()
+                    let row = text.split_once(url).unwrap().1.lines().skip(1);
+                    let facts: Vec<&str> = row.take_while(|l| l.starts_with("  ")).collect();
+                    facts.join(" ")
                 });
                 assert!(audited.contains("keeps no limit seen"), "{text}");
                 assert!(never.contains("keeps not audited"), "{text}");

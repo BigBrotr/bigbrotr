@@ -41,9 +41,9 @@ use bigbrotr_net::dial::{DialError, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
 use bigbrotr_net::probe::{End, Probed, Step};
+use bigbrotr_query::{Budget, ReadError, checks_by_hand};
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, UrlRow};
-use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::pg::Probe;
 use bigbrotr_store::writer::{CheckKind, CheckRow};
 use bigbrotr_store::{Error, Store, engine_hosts};
@@ -55,7 +55,7 @@ use crate::census;
 use crate::cli::{Class as Exit, Failure, Global, Out, Style};
 use crate::collect::samples;
 use crate::config::{self, MESSAGE_POOL, Relays};
-use crate::date::{now_ms, unix_ms, unix_s};
+use crate::date::{unix_ms, unix_s};
 use crate::host::{Resolver, engine_addresses, no_address};
 use crate::login::User;
 use crate::render::checked;
@@ -372,7 +372,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let beside_live = counts.as_ref().is_some_and(|row| here.keeps_for_live(row));
         let engines = guard.clone();
         let checked = tokio::select! {
-            checked = checks(&config, &store, &pg, engines, &named, beside_live) => checked?,
+            checked = checks(&config, &store, (&ch, &pg), engines, &named, beside_live) => checked?,
             () = interrupted() => return Ok(Err((NoClass::Interrupted, counts.is_some()))),
         };
         let seed = RandomState::new().hash_one(url.as_str());
@@ -438,10 +438,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         }
         Err(Fail::Store(e)) => Failure::store(&e).print(out),
         Err(Fail::Census(e)) => Failure::exit(e.problem(), e.exit_code()).print(out),
-        Err(Fail::Lookup(LookupError::Store(e))) => Failure::store(&e).print(out),
-        Err(Fail::Lookup(e)) => {
-            Failure::internal("the checks cannot be read".into(), format!("{e:?}")).print(out)
-        }
+        Err(Fail::Read(e)) => Failure::read(&e).print(out),
     }
 }
 
@@ -452,7 +449,7 @@ enum Fail {
     /// The budget was not read or the dial not counted: no dial without its count.
     Store(Error),
     Census(bigbrotr_census::Error),
-    Lookup(LookupError),
+    Read(ReadError),
 }
 
 /// A first lookup of `url` through `guard`, before the budget and the dial: it names a refused address or a failed
@@ -553,7 +550,7 @@ struct Checked {
 async fn checks(
     config: &config::Config,
     store: &Store,
-    pg: &str,
+    (ch, pg): (&str, &str),
     guard: Guard,
     named: &Named,
     beside_live: bool,
@@ -575,16 +572,19 @@ async fn checks(
     net.write_asks().await;
     let found = found.map_err(Fail::Census)?;
     let stored = (&found.docs[..], &found.certs[..], &found.infos[..]);
-    let items = lookup::checks_by_hand(&found.rows, stored).map_err(Fail::Lookup)?;
+    let items = checks_by_hand(&found.rows, stored).map_err(Fail::Read)?;
     // Only a relay of the registry has versions, and only the newest one can be the one that it gives now.
-    let since = async || match lookup::nip11(store, &named.url, 1, None, now_ms()).await {
-        Ok(versions) => Ok(versions.items.into_iter().next()),
-        Err(LookupError::NoRelay) => Ok(None),
-        Err(e) => Err(Fail::Lookup(e)),
+    let since = async || {
+        let core = crate::read::open(ch, pg, config).await?;
+        match core.nip11(&named.url, 1, None, Budget::OPERATOR).await {
+            Ok(versions) => Ok(versions.items.into_iter().next()),
+            Err(ReadError::NoRelay { .. } | ReadError::RelayWaits { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
     };
     let gave = found.rows.iter().find_map(|r| r.doc).map(hex::encode);
     let last = match &gave {
-        Some(_) => since().await?,
+        Some(_) => since().await.map_err(Fail::Read)?,
         None => None,
     };
     let failed = |r: &&CheckRow| r.kind == CheckKind::Open && r.status != CheckStatus::Ok;

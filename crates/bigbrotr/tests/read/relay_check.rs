@@ -64,7 +64,8 @@ async fn check(relay: &str, env: &[(&'static str, String)], exit: i32) -> Value 
     })
     .await
     .unwrap();
-    assert_eq!(out.status.code(), Some(exit), "{}", text(&out.stderr));
+    let said = [&out.stderr, &out.stdout].map(|s| text(s));
+    assert_eq!(out.status.code(), Some(exit), "{said:?}");
     serde_json::from_slice(&out.stdout).unwrap()
 }
 

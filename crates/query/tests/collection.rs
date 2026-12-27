@@ -16,6 +16,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::session::Status;
 use bigbrotr_query::stats::{self, Paging, RelayReachAsk};
 use bigbrotr_query::{Collect, Query, ReadError, RelayFilter, Relays, Scope, Sort};
+use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -1037,7 +1038,12 @@ async fn facts_of_a_choice() {
     }
     // the core reads by number what the view of the SQL readers has by URL: one rule
     let view = "SELECT relay, horizon_s FROM bb.retention_horizon ORDER BY access LIMIT 1 BY relay";
-    let mut view: Vec<(String, i64)> = db.clickhouse().query(view).fetch_all().await.unwrap();
+    let target = Target {
+        database: db.name().to_owned(),
+        reads_threads: 1,
+    };
+    let view = db.clickhouse().query(&target.statement(view));
+    let mut view: Vec<(String, i64)> = view.fetch_all().await.unwrap();
     view.sort();
     let horizon = |i: &RelayItem| Some((i.url.clone(), i.keeps.as_ref()?.horizon_s?));
     let mut listed_here: Vec<(String, i64)> = items

@@ -68,7 +68,7 @@ pub use bigbrotr_store::reading::{RowCount, in_a_slot};
 pub use count::Number;
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
-pub use doors::{Rest, country_code};
+pub use doors::{Rest, checks_by_hand, country_code};
 pub use error::{Estimate, NOT_SHOWN, NoSearch, ReadError, TooBroad};
 pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS, Newest};
 pub use installation::{Frame, Installation, Shown};

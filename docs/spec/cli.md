@@ -81,7 +81,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `relay show <relay> [--sessions] [--checks [--type T] [--since D] [--until D]] [--nip11]` | one relay: the fields of `bigbrotr.relay/1`; `--sessions` lists its sessions, `--checks` its checks, `--nip11` the versions of its NIP-11 document | v0.3; `--nip11` v0.6 |
 | `relay alias <url> --of <url>` · `relay alias <url> --none` | make an address an alias of a relay, or a relay of its own again (a new relay map version) | v0.4 |
 | `relay add <url>… [--file F\|-]` | add URLs as candidates and run their first validation attempt now | v0.3 |
-| `relay block <relay> [--dry-run]` · `relay unblock <relay>` | stop collecting and checking a relay (past rows stay); unblock gives it the state back that it had, and checks it at once | v0.3 |
+| `relay block <relay> [--dry-run]` · `relay unblock <relay>` | stop collecting and checking a relay (past rows stay); unblock gives it the state back that it had, and the next round of the census checks it | v0.3 |
 | `relay normalize <url>…` | print the canonical form of URLs under URL rules v1; writes nothing | v0.3 |
 | `relay sync <relay> --month <YYYY-MM> \| --since D --until D [--dry-run]` | queue one history window of one relay as a `job` row that collect runs; `--dry-run` prints the plan and writes nothing ([collect.md#nip77](collect.md#nip77)) | v0.3 |
 | `relay check <relay>` | test one relay now: every check of the census ([census.md#checks](census.md#checks)), then its class (`nip77`, `paged`, `live`, [collect.md#class](collect.md#class)) | v0.2 (the class); v0.5 (the checks) |

@@ -679,5 +679,5 @@ async fn hostile_and_restricted() {
     .await;
     assert!(done.unwrap());
     assert_eq!(rows_of(&pg, "wss://kill.example.com/add").await, (1, 0));
-    assert_eq!(state_of(&pg, r).await.0, "dormant");
+    assert_eq!(state_of(&pg, r).await.0, "active");
 }
