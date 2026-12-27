@@ -567,13 +567,17 @@ async fn an_installation_with_no_collect() {
         assert!(errors.is_empty(), "{name}: {errors:#?}\n{doc:#}");
         doc
     };
-    let doc = document(&["status"], "status");
-    assert_eq!(
-        (&doc["verdict"]["state"], &doc["collects"]),
-        (&json!("ok"), &json!(false)),
-        "{doc:#}"
-    );
-    assert_eq!(doc["roles"]["collect"], Value::Null);
+    // Nothing of an installation waits for a collect that its file does not run, also not in its first moments.
+    for ago in ["0 seconds", "1 day"] {
+        made(&db, ago).await;
+        let doc = document(&["status"], "status");
+        assert_eq!(
+            (&doc["verdict"]["state"], &doc["collects"]),
+            (&json!("ok"), &json!(false)),
+            "{ago}: {doc:#}"
+        );
+        assert_eq!(doc["roles"]["collect"], Value::Null);
+    }
     assert_eq!(
         document(&["status", "backup"], "status.backup")["target"],
         "s3"
@@ -593,9 +597,10 @@ async fn an_installation_with_no_collect() {
 }
 
 // Property: with `relays = []` an installation that only imports has the verdict `ok` before and after its first import,
-// and `status` shows the last one with what it stored; the same rows under a file that names a relay are a collect that
-// is down. Source of truth: docs/spec/cli.md#status, docs/spec/config.md#which-relays, and the 500 events and 1 line that
-// is no event in the file made here.
+// in the first moments of the installation as a day later, and `status` shows the last one with what it stored; the same
+// rows under a file that names a relay are a collect that comes, and a day later one that is down. Source of truth:
+// docs/spec/cli.md#status, docs/spec/flow.md#who-watches, docs/spec/config.md#which-relays, and the 500 events and 1
+// line that is no event in the file made here.
 #[tokio::test]
 async fn installation_that_only_imports() {
     let db = TempDb::new().await;
@@ -679,7 +684,11 @@ async fn installation_that_only_imports() {
     for word in ["\ncollect\t", "nothing yet", "first start"] {
         assert!(!text.contains(word), "{word}: {text}");
     }
+    made(&db, "0 seconds").await;
+    assert_eq!(document(&none)["verdict"]["state"], "ok");
+    assert_eq!(document(&one)["verdict"]["state"], "starting");
     a_day_old(&db).await;
+    assert_eq!(document(&none)["verdict"]["state"], "ok");
     let doc = document(&one);
     assert_eq!(
         (&doc["verdict"]["state"], &doc["verdict"]["reason"]),
@@ -826,8 +835,13 @@ async fn works_without_clickhouse() {
 
 /// The tables of `db` are a day old: a role that has written nothing does not start for the first time.
 async fn a_day_old(db: &TempDb) {
-    let sql = "UPDATE schema_migrations SET applied = now() - interval '1 day'";
-    db.postgres().batch_execute(sql).await.unwrap();
+    made(db, "1 day").await;
+}
+
+/// The tables of `db` were made `ago`.
+async fn made(db: &TempDb, ago: &str) {
+    let sql = format!("UPDATE schema_migrations SET applied = now() - interval '{ago}'");
+    db.postgres().batch_execute(&sql).await.unwrap();
 }
 
 /// The exit code, the problem type and the document of `args` with `--json`.

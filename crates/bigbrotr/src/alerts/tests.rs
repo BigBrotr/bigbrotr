@@ -932,9 +932,9 @@ async fn inputs_hostile_and_race() {
 // alerts::monitor_only_no_collect. Property: on a database with the rows of census and of maintain and no part of
 // collect, a file in which every kind is `skip` fires nothing and its verdict is `ok`, before the first `governor` row,
 // on the row that maintain writes, and on a row with the part of a collect that an earlier file ran and that stopped an
-// hour ago; its document lists no collect. On the same rows the default file fires `RoleDown` for collect. A census
-// that is 31 s old fires in both. Source of truth: docs/spec/flow.md#alerts (`RoleDown`), docs/spec/config.md#questions
-// (when every kind is `skip`, collect does not run).
+// hour ago; its document lists no collect. On the same rows the default file fires `RoleDown` for collect, but for one
+// that never came not in the first 2 min of the installation. A census that is 31 s old fires in both. Source of truth:
+// docs/spec/flow.md#alerts (`RoleDown`), docs/spec/config.md#questions (when every kind is `skip`, collect does not run).
 #[tokio::test]
 async fn monitor_only_no_collect() {
     let db = TempDb::new().await;
@@ -975,7 +975,17 @@ async fn monitor_only_no_collect() {
         if let Some(row) = &governor_row {
             row::upsert(db.postgres(), row).await.unwrap();
         }
-        let rows = read(&mut c, at(NOW)).await.unwrap();
+        let mut rows = read(&mut c, at(NOW)).await.unwrap();
+        for (made_ms, comes) in [
+            (NOW - 120_001, false),
+            (NOW - 120_000, with_collect == never),
+        ] {
+            rows.ledger.made = Some(at(made_ms));
+            assert_eq!(judged(&rows, &monitor_only()), (VerdictState::Ok, None));
+            let down = (!comes).then(|| with_collect.to_owned());
+            assert_eq!(judged(&rows, &derived()).1, down, "{made_ms}");
+        }
+        rows.ledger.made = None;
         assert_eq!(judged(&rows, &monitor_only()), (VerdictState::Ok, None));
         assert_eq!(
             judged(&rows, &derived()),

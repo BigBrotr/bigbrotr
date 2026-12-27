@@ -3174,6 +3174,46 @@ fn the_first_row_comes() {
     assert_eq!(prunes.err(), Some(Unread::NoRow));
 }
 
+// status::the_file_says_who_comes. Property: a file that runs no collect, because it names no relay or stores no kind,
+// never waits for one: on the rows of census, serve and maintain the verdict is `ok` in the first 2 min of the
+// installation and after them, and before the first row the role that comes is maintain. The same rows under a file that
+// runs a collect are `starting`, and after the 2 min `RoleDown`. Source of truth: docs/spec/flow.md#who-watches and
+// #alerts ("Which roles `RoleDown` judges"); the times written here.
+#[test]
+fn the_file_says_who_comes() {
+    let comes = |role: &str| format!("the first numbers of {role} come in the first 2 min");
+    for (file, writer) in [
+        (only_imports(), "maintain"),
+        (monitor_only(), "maintain"),
+        (derived(), "collect"),
+    ] {
+        for (age_ms, new) in [(0, true), (120_000, true), (120_001, false)] {
+            let mut rows = rows(governor(NOW, None));
+            rows.ledger.made = Some(at(NOW - age_ms));
+            let v = build(&rows, &file.limits(), NOW).unwrap().doc.verdict;
+            let want = match (writer, new) {
+                ("maintain", _) => (VerdictState::Ok, None),
+                (_, true) => (VerdictState::Starting, Some(comes("collect"))),
+                (_, false) => {
+                    let down = "collect has no status row".to_owned();
+                    (VerdictState::Fail, Some(down))
+                }
+            };
+            assert_eq!((v.state, v.value), want, "{writer} {age_ms}");
+
+            rows.governor = None;
+            rows.roles.clear();
+            let v = build(&rows, &file.limits(), NOW).map(|view| view.doc.verdict.value);
+            let want = if new {
+                Ok(Some(comes(writer)))
+            } else {
+                Err(Unread::NoRow)
+            };
+            assert_eq!(v, want, "{writer} {age_ms}");
+        }
+    }
+}
+
 // status::a_value_says_when_it_is_an_alert. Property: a value whose rule holds and has not fired says for how long and
 // when it fires; after it fired, the mark alone. Source of truth: docs/spec/cli.md#status (the relays, the lag and their
 // texts); the row of maintain written here.
