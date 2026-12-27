@@ -1318,7 +1318,7 @@
         },
         "rank": {
           "title": "Rank",
-          "description": "Where the ranking stands; null with no `[rank] seeds`, and before maintain has read its runs.",
+          "description": "Where the ranking stands; null with no `[rank] seeds`, and with new ones until maintain has read its runs.",
           "anyOf": [
             {
               "$ref": "#/$defs/RankStatus"

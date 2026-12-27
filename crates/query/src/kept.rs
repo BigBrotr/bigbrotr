@@ -17,7 +17,7 @@ use serde::Serialize;
 use tokio::sync::OnceCell;
 
 use crate::doors::{USE_SQL, refused};
-use crate::{Budget, Query, ReadError, Rest};
+use crate::{Budget, Query, ReadError, Rest, RowCount};
 
 /// The JSON of all answers that one memory holds, with their questions (start value). In memory an answer takes about
 /// twice that, and `serve` has one memory for each class of callers (docs/spec/config.md#shares).
@@ -267,7 +267,8 @@ impl Query {
     /// A hash of the state of every table of the statistics, at most `Kept::good_for` old; `None`: it cannot be read. The
     /// job of a table writes its state after its rows (docs/spec/statistics.md#checkpoint), so an answer that was read
     /// after a state has at least the rows of that state. The headline log has no state and gets its rows after those of
-    /// the tables, those of one day in several inserts: its last day and the number of its rows stand for it.
+    /// the tables, those of one day in several inserts: its last day and the number of its rows stand for it. Whoever asks
+    /// next makes the look, for all: its rows are in the count of no request.
     async fn state_of_tables(&self, kept: &Kept, budget: Budget) -> Option<u64> {
         let mut look = kept.look.lock().await;
         if let Some((_, state)) = look.filter(|(at, _)| at.elapsed() < kept.good_for) {
@@ -279,6 +280,7 @@ impl Query {
                    FROM bigbrotr.derived_state FINAL";
         let at = Instant::now();
         let read = self.read::<u64>(sql, "state of every table", Rest::of(budget));
+        let read = RowCount::new(budget.max_rows_to_read).over(read);
         let state = read.await.ok()?.pop()?;
         *look = Some((at, state));
         Some(state)
