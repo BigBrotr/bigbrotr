@@ -38,7 +38,8 @@ pub(crate) const WAITS_SINCE: &str = "waits_since";
 /// (docs/spec/deploy.md#upgrade).
 pub const RESTORE: &str = "restore";
 /// What a restore found when it counted the events: one `done` row with `args.events` = the events of the record less
-/// those counted before (`seen::counted`), which has the rows of earlier restores; no row when they are equal.
+/// those counted before (`seen::counted`), which has the rows of earlier restores; no row when they are equal. And one
+/// row for each `prune --import` whose import had counted another number than the events that went (`uncount`).
 pub(crate) const RECOUNT: &str = "recount";
 /// The job of the seed: one `done` row per release whose shipped list was seeded (docs/spec/census.md#sources).
 const SEED: &str = "discover:seed";
@@ -285,14 +286,47 @@ pub async fn last_import(c: &impl GenericClient) -> Result<Option<LastImport>, E
 }
 
 /// Deletes the job row of the import run `run`, by which `import` finds the run of a source again: the next import of
-/// the same source is then a new run (docs/spec/data.md#prune).
-pub async fn forget_import(c: &impl GenericClient, run: NonZeroU16) -> Result<(), Error> {
+/// the same source is then a new run (docs/spec/data.md#prune). The new events that it counted go into the row `recount`
+/// of the prune `id`, until `uncount` knows how many went. A second call for the same prune changes nothing.
+pub async fn forget_import(c: &impl GenericClient, id: u64, run: NonZeroU16) -> Result<(), Error> {
     c.execute(
-        "DELETE FROM job WHERE name = $1",
-        &[&BodyWriter::Import(run).to_string()],
+        "WITH gone AS (DELETE FROM job WHERE name = $1 RETURNING checkpoint), \
+           counted AS (SELECT coalesce(sum(coalesce((checkpoint -> 'events' ->> 'new')::bigint, 0) \
+             + coalesce((checkpoint ->> 'new_before')::bigint, 0)), 0)::bigint AS n \
+             FROM gone WHERE checkpoint ? 'started_ms') \
+         INSERT INTO job (name, args, state, started, ended) \
+         SELECT $2, jsonb_build_object('events', n, 'counted', n, 'prune', $3::text), 'done', now(), now() FROM counted \
+         WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $2 AND args ->> 'prune' = $3::text)",
+        &[
+            &BodyWriter::Import(run).to_string(),
+            &RECOUNT,
+            &id.to_string(),
+        ],
     )
     .await
     .map_err(pg_error("delete the job row of an import"))?;
+    Ok(())
+}
+
+/// The end of `forget_import`: `went` events went with the import. With no difference to what it counted no row stays.
+pub async fn uncount(c: &impl GenericClient, id: u64, went: u64) -> Result<(), Error> {
+    let at = || pg_error("lower the number of the stored events");
+    let went = i64::try_from(went).unwrap_or(i64::MAX);
+    let name = &RECOUNT;
+    let id = &id.to_string();
+    c.execute(
+        "UPDATE job SET args = jsonb_set(args, '{events}', to_jsonb((args ->> 'counted')::bigint - $3)) \
+         WHERE name = $1 AND args ->> 'prune' = $2",
+        &[name, id, &went],
+    )
+    .await
+    .map_err(at())?;
+    c.execute(
+        "DELETE FROM job WHERE name = $1 AND args ->> 'prune' = $2 AND (args ->> 'events')::bigint = 0",
+        &[name, id],
+    )
+    .await
+    .map_err(at())?;
     Ok(())
 }
 

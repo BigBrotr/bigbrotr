@@ -307,12 +307,17 @@ pub(super) async fn plan(store: &Store, run: NonZeroU16) -> Result<Plan, Error> 
     })
 }
 
-/// Before the first step, and before the next one of an action that stopped: no process goes on with a run whose rows go.
-/// The job row of `run` is deleted, so the same source is a new run from here on; each other import of a folder that did not
-/// end reads its source from the start, and writes again what it counted on.
-pub(super) async fn cut_off(store: &Store, lock: &Lock, run: NonZeroU16) -> Result<(), Error> {
+/// Before the first step of the action `id`, and before the next one of an action that stopped: no process goes on with a
+/// run whose rows go. The job row of `run` is deleted, so the same source is a new run from here on; each other import of a
+/// folder that did not end reads its source from the start, and writes again what it counted on.
+pub(super) async fn cut_off(
+    store: &Store,
+    lock: &Lock,
+    id: u64,
+    run: NonZeroU16,
+) -> Result<(), Error> {
     lock.prove().await?;
-    job::forget_import(store.postgres(), run).await?;
+    job::forget_import(store.postgres(), id, run).await?;
     job::start_over(store.postgres()).await
 }
 
@@ -480,7 +485,25 @@ pub(super) async fn name_left(store: &Store, id: u64, undo: &mut Undo) -> Result
     Ok(())
 }
 
-/// The end: the rebuild jobs of the statistics tables, and then the `imports` row, by which the cut of an answer names
+/// The events of the keys that are not here any more.
+async fn went(store: &Store, id: u64) -> Result<u64, Error> {
+    let mut went = 0;
+    for p in keys::months(store, id).await? {
+        let (window, keys) = (window(p), keys::keys(id, p));
+        went += bulk::limited(store.clickhouse())
+            .query(&format!(
+                "SELECT uniqExact(created_at, id) FROM prune_keys WHERE run = {id} AND {window} \
+                 AND (created_at, id) NOT IN (SELECT created_at, id FROM events WHERE {window} AND {keys})"
+            ))
+            .fetch_one::<u64>()
+            .await
+            .map_err(ch_error("count the events that went with the import"))?;
+    }
+    Ok(went)
+}
+
+/// The end: the number of the stored events is less by those that went, whatever the run counted as new
+/// (docs/spec/data.md#recount); the rebuild jobs of the statistics tables, and then the `imports` row, by which the cut of an answer names
 /// the run; its part leaves the part snapshot, as with every delete (`delete_marked`). Returns the names of the jobs.
 pub(super) async fn forget(
     store: &Store,
@@ -488,7 +511,9 @@ pub(super) async fn forget(
     id: u64,
     run: NonZeroU16,
 ) -> Result<Vec<String>, Error> {
+    let went = went(store, id).await?;
     lock.prove().await?;
+    job::uncount(store.postgres(), id, went).await?;
     let cause = serde_json::json!({ "prune": id });
     let statistics = rebuild::queue_statistics(store, store.postgres(), &cause).await?;
     lock.prove().await?;

@@ -547,6 +547,47 @@ async fn epoch_between_its_steps_is_no_fault() {
     assert_eq!(report.exit_code(), 3);
 }
 
+/// One closed live session of `relay` that ended at `ended_ms`, as the `sessions` step of an epoch writes it.
+async fn session_row(db: &TempDb, id: u64, relay: RelayId, ended_ms: i64) {
+    let sql = "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, \
+               remote_ids, bytes, messages, pages, rejected, unserved, tls, status) \
+               SELECT ?, ?, 'anon', 'live', '{}', 0, 0, fromUnixTimestamp64Milli(?), fromUnixTimestamp64Milli(?), 0, 0, 0, \
+                 0, 0, 0, map(), [], 'verified', 'closed'";
+    let row = db.clickhouse().query(sql).bind(id).bind(relay.0);
+    row.bind(W_MS).bind(ended_ms).execute().await.unwrap();
+}
+
+// Property (docs/spec/cli.md#doctor): a session after W is no fault while its epoch is in flight. Its row is in
+// ClickHouse and its epoch is not acknowledged when doctor reads W; doctor waits for that epoch and counts 0. A session
+// after W that stays there counts 1, also beside a collect that lives. Source of truth: the write order of
+// docs/spec/data.md#write-chain, and the W that each epoch here moves.
+#[tokio::test]
+async fn a_session_of_the_epoch_in_flight_is_no_fault() {
+    let db = TempDb::new().await;
+    let (relays, _) = record(&db, &synthetic(5)).await;
+    let collect = another_store(&db).await;
+    let _collect = collect.collect_lock().await.unwrap();
+    let mut writer = db.writer().await;
+    session_row(&db, 900_001, relays[0], W_MS + 1_000).await;
+    let open = "INSERT INTO open_epoch (epoch, writer) VALUES (2, 'live')";
+    db.postgres().execute(open, &[]).await.unwrap();
+    let run = doctor_at_epochs(&db, NO_BOUND).await;
+    db.postgres().batch_execute("COMMIT").await.unwrap();
+    let mut epoch = bigbrotr_store::testkit::epoch(2);
+    bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, W_MS + 2_000);
+    writer.commit(&epoch).await.unwrap();
+    let (report, next) = collect_lives_until(run, &mut writer, 3).await;
+    assert_eq!(counts(&report), Invariants::default().list().to_vec());
+    assert_eq!(report.exit_code(), 0);
+
+    session_row(&db, 900_002, relays[0], W_MS + 60_000).await;
+    let run = doctor_at_epochs(&db, NO_BOUND).await;
+    db.postgres().batch_execute("COMMIT").await.unwrap();
+    let (report, _) = collect_lives_until(run, &mut writer, next).await;
+    assert_eq!(counts(&report), only("sessions_beyond_data", 1));
+    assert_eq!(report.exit_code(), 3);
+}
+
 // Property: a collect that dies between the events and the sightings step of an epoch (signal 9 closes its session,
 // and with it the collect lock) leaves its bodies to the journal row of the epoch, and a body that no journal row
 // holds beside them is a fault that doctor reports, also when doctor was waiting for that epoch: the wait ends when
