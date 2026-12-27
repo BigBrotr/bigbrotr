@@ -8,8 +8,9 @@ use std::time::Duration;
 use bigbrotr_core::{KindPolicy, Level};
 use bigbrotr_jobs::io::import::Said;
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
-use bigbrotr_store::ops::{OpsReport, doctor};
+use bigbrotr_store::ops::{Hooks, OpsReport, doctor};
 use bigbrotr_store::pg::rows::governor::Bulk;
+use bigbrotr_store::pg::rows::seen;
 
 use crate::fixture::{CUT, NOV, OCT, Stored, stored};
 use crate::import::{Here, collect, folder_of, line, session, waits_for_go_ahead, write_dump};
@@ -306,4 +307,74 @@ async fn an_import_keeps_what_another_one_holds() {
             doctor_clean(&here).await;
         }
     }
+}
+
+// Property (docs/spec/data.md#recount): the number of `status` is that of the record when a `prune --import 1` goes on
+// after a stop and other imports brought its events of October back meanwhile: a folder that has not written its sightings
+// yet, whose events go again, or a file. The stop is between the two months, in the delete of October, or just before it.
+// Source of truth: the ids of `events`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undone_import_beside_another_one_counts_once() {
+    let of = |at| stored(1, at, 1, &[], "text", CUT);
+    let october = [OCT + 1, OCT + 2].map(of);
+    let november = (1..=60).map(|at| of(NOV + at));
+    let all: Vec<String> = october
+        .iter()
+        .cloned()
+        .chain(november)
+        .map(|e| line(&e))
+        .collect();
+    let mut found = Vec::new();
+    // The month whose delete ran and was not counted, if any; who brings October back, and how many of its events.
+    let cases = [
+        (Some(202_611), "folder", 2),
+        (Some(202_611), "file", 2),
+        (Some(202_610), "folder", 1),
+        (Some(202_610), "file", 2),
+        (None, "file", 1),
+    ];
+    for (month, by, back) in cases {
+        let here = Here::new().await;
+        let [wrong, file] = ["wrong.jsonl", "file.jsonl"].map(|name| here.file(name));
+        write_dump(&wrong, &all);
+        here.import(&wrong, Some("wrong")).await.unwrap();
+        let pg = here.db.postgres();
+        let run = Action::Import(1.try_into().unwrap());
+        if let Some(month) = month {
+            // `delete_marked` writes this row right after its delete.
+            let stops = format!(
+                "CREATE FUNCTION stops() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'stop'; END $$; \
+                 CREATE TRIGGER stops BEFORE INSERT ON repeats FOR EACH ROW \
+                   WHEN (NEW.tbl = 'events' AND NEW.part = {month} AND NEW.pruned_at IS NOT NULL) EXECUTE FUNCTION stops()"
+            );
+            pg.batch_execute(&stops).await.unwrap();
+            let stopped = Box::pin(prune::apply(here.db.store(), run, Some("1"), false)).await;
+            assert!(stopped.is_err());
+            let go_on = "DROP TRIGGER stops ON repeats; DROP FUNCTION stops()";
+            pg.batch_execute(go_on).await.unwrap();
+        } else {
+            prune::apply_with(here.db.store(), run, Hooks::killed(2))
+                .await
+                .unwrap();
+            let goes = "UPDATE job SET args = args || '{\"going\": [202610, 2, 0]}' WHERE name = 'recount'";
+            assert_eq!(pg.execute(goes, &[]).await.unwrap(), 1);
+        }
+
+        let october = &october[..back];
+        if by == "folder" {
+            let of: Vec<_> = october.iter().map(|e| (e.clone(), 1)).collect();
+            let (_dir, folder) = folder_of(&of).await;
+            assert_eq!(here.stopped_at(2, here.cmd(&folder, None)).await, None);
+            assert_eq!(prune::finish_running(here.db.store()).await.unwrap(), [1]);
+            here.import(&folder, None).await.unwrap();
+        } else {
+            write_dump(&file, &october.iter().map(line).collect::<Vec<_>>());
+            here.import(&file, Some("file")).await.unwrap();
+            assert_eq!(prune::finish_running(here.db.store()).await.unwrap(), [1]);
+        }
+        let events = here.ch("SELECT toString(uniqExact(id)) FROM events").await;
+        assert_eq!(events, [back.to_string()], "{month:?}, {by}");
+        found.push(seen::stored(pg).await.unwrap());
+    }
+    assert_eq!(found, cases.map(|(_, _, back)| u64::try_from(back).ok()));
 }
