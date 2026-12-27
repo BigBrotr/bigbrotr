@@ -180,7 +180,7 @@ async fn rows_carry_the_stream_of_their_session() {
     hub.run(SessionId(3), a, None);
     let sessions = [(1, Method::Live), (2, Method::Req), (3, Method::Req)];
     for (id, method) in sessions {
-        assert!(s.report(open(id, a, method, "{}", 1_000)).await.is_ok());
+        assert!(s.take(open(id, a, method, "{}", 1_000)).await.is_ok());
     }
     drop(s);
     let mut streams = Vec::new();

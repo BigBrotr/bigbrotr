@@ -1,0 +1,417 @@
+//! The pieces of the NIP-77 sessions in the stage (docs/spec/collect.md#nip77, "Bodies"): which ids a session asks, what
+//! it leaves to the next one, what its unserved ids make of its end, and the room of its pieces.
+
+use super::*;
+
+const A: RelayId = RelayId(1);
+/// On the host of `A`.
+const A2: RelayId = RelayId(2);
+const B: RelayId = RelayId(3);
+
+fn ids(events: &[Event]) -> Vec<EventId> {
+    let mut ids: Vec<EventId> = events.iter().map(|e| e.id).collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// The ids of `Next::Ask`.
+fn asked(next: Next) -> Vec<EventId> {
+    match next {
+        Next::Ask(ids) => ids,
+        other => panic!("want ids to ask, got {other:?}"),
+    }
+}
+
+fn made_up(n: u8) -> EventId {
+    EventId([n; 32])
+}
+
+/// Window `n` of a day.
+fn day(n: u64) -> Window {
+    Window {
+        t_from: n * 86_400,
+        t_to: (n + 1) * 86_400,
+    }
+}
+
+/// The end that the stage gives the runner.
+fn to_runner(toward: &mut mpsc::UnboundedReceiver<Toward>) -> (SessionEnd, bool) {
+    match toward.try_recv() {
+        Ok(Toward::End { end, unserved }) => (end, unserved),
+        other => panic!("want the end of a session, got {other:?}"),
+    }
+}
+
+// Property: a relay gets a `neg` sighting of each id that it listed and whose body came from elsewhere, before the need
+// list or while the id waited in the piece, only with an `ok` end after its samples: with any other end, or with no
+// samples, it gets none, and with provenance `off` neither. An id that it serves itself has its sighting from the copy.
+// Hostile: a relay whose samples failed. Race: a body that comes on another relay between the need list and the request.
+// Source of truth: docs/spec/collect.md#nip77 ("Announced is not served"), docs/spec/config.md#provenance; the items
+// that this test reads off the chain's channel.
+#[tokio::test]
+async fn sightings_wait_for_the_samples() {
+    let events = synthetic(3);
+    let ends = Status::ALL.into_iter().filter(|s| *s != Status::Open);
+    for (status, samples, provenance) in ends
+        .map(|s| (s, true, true))
+        .chain([(Status::Ok, false, true), (Status::Ok, true, false)])
+    {
+        let map: SharedMap = Arc::default();
+        let (mut s, mut chain, hub, _toward) = hub_stage(&map);
+        s.provenance = provenance;
+        neg_session(&mut s, &hub, 7, A, false).await;
+        known(&map, &events[..1]);
+        let took = need_of(&mut s, 7, ALL, &ids(&events)).await;
+        assert_eq!((took.taken, took.wanted), (true, 2));
+        known(&map, &events[1..2]);
+        let next = bodies(&mut s, 7, None, false).await;
+        assert_eq!(asked(next), [events[2].id]);
+        assert_eq!(bodies(&mut s, 7, Some(&[]), false).await, Next::Done);
+        if samples {
+            assert_eq!(samples_of(&mut s, 7).await, ids(&events[..2]));
+        }
+        let end = Report::SessionEnd(neg_end(7, A, status));
+        assert!(s.take(end).await.is_ok());
+        let want: &[&str] = match (status, samples, provenance) {
+            (Status::Ok, true, true) => &["neg 1 0", "neg 1 1"],
+            _ => &[],
+        };
+        assert_eq!(seen(&mut chain, &events), want, "{status:?} {samples}");
+    }
+}
+
+// Property: an id that two sessions list is asked by the one that comes first; the other asks its own ids meanwhile, then
+// that one too, whether or not its body came to the first: it waits for nobody. A body that comes all the same counts its
+// bytes as repeated. Race: the first relay never answers. Source of truth: docs/spec/collect.md#nip77 ("Bodies").
+#[tokio::test]
+async fn an_id_is_asked_by_one_session_first() {
+    let events = synthetic(3);
+    let map: SharedMap = Arc::default();
+    let (mut s, _chain, hub, _toward) = hub_stage(&map);
+    neg_session(&mut s, &hub, 7, A, false).await;
+    neg_session(&mut s, &hub, 8, B, false).await;
+    assert!(need_of(&mut s, 7, ALL, &ids(&events[..2])).await.taken);
+    assert!(need_of(&mut s, 8, ALL, &ids(&events)).await.taken);
+    let of_a = asked(bodies(&mut s, 7, None, false).await);
+    assert_eq!(of_a, ids(&events[..2]));
+    assert_eq!(asked(bodies(&mut s, 8, None, false).await), [events[2].id]);
+    // A does not answer. B serves its own id, then the two of A.
+    let of_b = asked(bodies(&mut s, 8, Some(&[]), false).await);
+    assert_eq!(of_b, ids(&events[..2]));
+    known(&map, &events[..1]);
+    assert_eq!(s.metrics.repeated_bytes.get(), 0);
+    let copy = copy(&events[0], B, 8, Method::Req, now_ms());
+    assert!(s.take(copy).await.is_ok());
+    assert_eq!(s.metrics.repeated_bytes.get(), 1);
+    assert_eq!(bodies(&mut s, 8, Some(&[]), false).await, Next::Done);
+    // Nobody asks an id for a session that is over.
+    assert_eq!(s.flies.len(), 2);
+    let end = Report::SessionEnd(neg_end(7, A, Status::Interrupted));
+    assert!(s.take(end).await.is_ok());
+    assert!(s.flies.is_empty());
+}
+
+// Property: a session that a pause stopped in its piece leaves the ids that have no body yet, those with a body and the
+// result of its samples to the next session of the relay of its kind: that one asks fewer ids, names none again, and its
+// row counts the whole set and gives every sighting, while the row of the first says nothing of the set. The ids left
+// count on the board meanwhile. What it left goes when the next session starts anew, or when the actor of the relay
+// ends; a session that goes on with nothing here gets no answer, so it covers nothing. Race: the pause comes with a
+// request in flight, which had no answer. Source of truth: docs/spec/collect.md#nip77 ("An open piece").
+#[tokio::test]
+async fn an_open_piece_outlives_a_pause() {
+    let events = synthetic(4);
+    let map: SharedMap = Arc::default();
+    let (mut s, mut chain, hub, mut toward) = hub_stage(&map);
+    let parked = |n| {
+        let e = neg_end(n, A, Status::Refused);
+        Report::SessionEnd(SessionEnd {
+            parked: true,
+            remote_ids: 4,
+            ..e
+        })
+    };
+    known(&map, &events[..1]);
+    neg_session(&mut s, &hub, 7, A, false).await;
+    assert!(need_of(&mut s, 7, day(1), &ids(&events)).await.taken);
+    let all = asked(bodies(&mut s, 7, None, false).await);
+    assert_eq!(all, ids(&events[1..]));
+    // The first one came; the relay refuses the others.
+    let (reply, next) = oneshot::channel();
+    drop(next);
+    let refused = Report::Bodies {
+        session: SessionId(7),
+        asked: Some(Missed {
+            missed: Vec::new(),
+            unsent: all[1..].to_vec(),
+        }),
+        compared: false,
+        reply,
+    };
+    assert!(s.take(refused).await.is_ok());
+    assert!(s.take(parked(7)).await.is_ok());
+    let (end, unserved) = to_runner(&mut toward);
+    assert_eq!((end.missing, end.remote_ids, unserved), (0, 0, false));
+    hub.end(SessionId(7));
+    assert!(s.tick(now_ms()).await.is_ok());
+    assert_eq!(s.board.all_waiting(), 2);
+    let lists = hub.account().lists(Lists::Neg);
+    assert!(lists >= 2 * memory::WAITING, "{lists}");
+
+    neg_session(&mut s, &hub, 8, A, true).await;
+    assert_eq!(asked(bodies(&mut s, 8, None, false).await), all[1..]);
+    // Now the connection is lost with the request out: no word of the ids.
+    assert!(s.take(parked(8)).await.is_ok());
+    to_runner(&mut toward);
+    assert!(s.flies.is_empty());
+    neg_session(&mut s, &hub, 9, A, true).await;
+    assert_eq!(asked(bodies(&mut s, 9, None, false).await), all[1..]);
+    assert_eq!(bodies(&mut s, 9, Some(&[]), false).await, Next::Done);
+    assert_eq!(samples_of(&mut s, 9).await, [events[0].id]);
+    let end = Report::SessionEnd(neg_end(9, A, Status::Ok));
+    assert!(s.take(end).await.is_ok());
+    assert_eq!(to_runner(&mut toward).0.remote_ids, 4);
+    assert_eq!(seen(&mut chain, &events), ["neg 1 0"]);
+    assert_eq!(hub.account().lists(Lists::Neg), 0);
+
+    // It starts anew, its actor is gone, or the runner has ended: nothing stays.
+    for n in [10, 20, 30] {
+        neg_session(&mut s, &hub, n, A, false).await;
+        assert!(need_of(&mut s, n, day(1), &ids(&events)).await.taken);
+        assert!(s.take(parked(n)).await.is_ok());
+        match n {
+            10 => neg_session(&mut s, &hub, 11, A, false).await,
+            20 => hub.forget(A),
+            _ => hub.close(),
+        }
+        assert!(hub.state().parked.is_empty(), "{n}");
+        neg_session(&mut s, &hub, n + 2, A, true).await;
+        let (reply, next) = oneshot::channel();
+        let report = Report::Bodies {
+            session: SessionId(n + 2),
+            asked: None,
+            compared: false,
+            reply,
+        };
+        assert!(s.take(report).await.is_ok());
+        assert!(next.await.is_err(), "{n}");
+    }
+}
+
+/// The stage of a test with its hub and what it gives the runner.
+struct Staged {
+    s: Stage,
+    map: SharedMap,
+    hub: Hub,
+    toward: mpsc::UnboundedReceiver<Toward>,
+    n: u64,
+}
+
+impl Staged {
+    fn new() -> Staged {
+        let map: SharedMap = Arc::default();
+        let (s, _, hub, toward) = hub_stage(&map);
+        Staged {
+            s,
+            map,
+            hub,
+            toward,
+            n: 0,
+        }
+    }
+
+    /// The next session of `relay` lists 20 ids with a body and the 10 or fewer of `lists`, and serves none of these,
+    /// whose bodies `late` come after its first answer: its status, and whether it is the first one of its relay.
+    async fn unserved(
+        &mut self,
+        relay: RelayId,
+        lists: &[EventId],
+        late: &[Event],
+    ) -> (Status, bool) {
+        self.n += 1;
+        let (s, n) = (&mut self.s, self.n);
+        let with_body = synthetic(20);
+        known(&self.map, &with_body);
+        neg_session(s, &self.hub, n, relay, false).await;
+        let mut list = ids(&with_body);
+        list.extend(lists);
+        assert!(need_of(s, n, ALL, &list).await.taken);
+        let mut missed = None;
+        while let Next::Ask(ids) = bodies(s, n, missed.as_deref(), true).await {
+            missed = Some(ids);
+            known(&self.map, late);
+        }
+        samples_of(s, n).await;
+        let end = Report::SessionEnd(neg_end(n, relay, Status::Ok));
+        assert!(s.take(end).await.is_ok());
+        let (end, first) = to_runner(&mut self.toward);
+        let missing = u64::try_from(lists.len()).unwrap();
+        assert_eq!((end.missing, end.remote_ids), (missing, 20 + missing));
+        assert_eq!(end.window.is_empty(), end.status != Status::Ok);
+        (end.status, first)
+    }
+}
+
+const OK: (Status, bool) = (Status::Ok, false);
+const FIRST: (Status, bool) = (Status::Interrupted, true);
+const VIOLATION: (Status, bool) = (Status::Violation, false);
+
+// Property: too many ids that a relay lists and does not serve end its session `interrupted` the first time, and the
+// runner waits before it asks again, then `violation`; one that covers its window in between starts the count anew. An id
+// that a relay of another host listed and did not serve counts against none of the two, in both orders, and the row has
+// the full number; two relays of one host are one witness; an id whose body another relay has counts all the same.
+// Hostile: made-up ids. Race: the body comes after the first answer. Source of truth: docs/spec/collect.md#nip77
+// ("Unserved ids"); the relays of `hub_stage`.
+#[tokio::test]
+async fn unserved_ids_of_two_hosts_count_against_none() {
+    let mut t = Staged::new();
+    let ten: Vec<EventId> = (1..=10).map(made_up).collect();
+    assert_eq!(t.unserved(A, &ten, &[]).await, FIRST);
+    assert_eq!(t.unserved(B, &ten, &[]).await, OK);
+    assert_eq!(t.unserved(A, &ten, &[]).await, OK);
+
+    let others: Vec<EventId> = (11..=20).map(made_up).collect();
+    assert_eq!(t.unserved(A, &others, &[]).await, FIRST);
+    assert_eq!(t.unserved(A2, &others, &[]).await, FIRST);
+    assert_eq!(t.unserved(A, &others, &[]).await, VIOLATION);
+    assert_eq!(t.unserved(A2, &others, &[]).await, VIOLATION);
+    assert_eq!(t.unserved(A, &others[..9], &[]).await, OK);
+    assert_eq!(t.unserved(A, &others, &[]).await, FIRST);
+
+    let events = synthetic(30);
+    let (bodies, of) = (&events[20..], ids(&events[20..]));
+    assert_eq!(t.unserved(A, &of, &[]).await, VIOLATION);
+    assert_eq!(t.unserved(B, &of, bodies).await, FIRST);
+}
+
+// Property: a piece of which the relay did not serve too many ids is compared once more: an id that the relay lists no
+// more says nothing, one that it lists for the first time waits for its body, and one that it still lists counts. An
+// honest relay whose events expire between its list and the request so ends `ok`. Source of truth:
+// docs/spec/collect.md#nip77 ("Unserved ids"), NIP-40.
+#[tokio::test]
+async fn expired_ids_say_nothing() {
+    let mut t = Staged::new();
+    let events = synthetic(1);
+    let listed: Vec<EventId> = (1..=20).map(made_up).collect();
+    let s = &mut t.s;
+    neg_session(s, &t.hub, 1, A, false).await;
+    assert!(need_of(s, 1, ALL, &listed).await.taken);
+    let mut missed = None;
+    let next = loop {
+        match bodies(s, 1, missed.as_deref(), false).await {
+            Next::Ask(ids) => missed = Some(ids),
+            next => break next,
+        }
+    };
+    assert_eq!(next, Next::Again);
+    let mut now = listed[..3].to_vec();
+    now.push(events[0].id);
+    let took = need_of(s, 1, ALL, &now).await;
+    assert_eq!((took.taken, took.wanted), (true, 1));
+    assert_eq!(asked(bodies(s, 1, None, true).await), [events[0].id]);
+    assert_eq!(bodies(s, 1, Some(&[]), true).await, Next::Done);
+    samples_of(s, 1).await;
+    let end = Report::SessionEnd(neg_end(1, A, Status::Ok));
+    assert!(s.take(end).await.is_ok());
+    let (end, first) = to_runner(&mut t.toward);
+    assert_eq!((end.status, end.missing, first), (Status::Ok, 3, false));
+    assert_eq!(end.remote_ids, 20);
+}
+
+// Property: a piece is taken when the ids that wait for a body fit in the memory of history and in what the session
+// wants, whatever its ids with a body are; with no memory left a session still gets a piece of 4,000 ids. A live copy goes
+// to the chain at once while no memory is left, and no id waits for it. Restricted: an account that is full. Source of
+// truth: docs/spec/collect.md#nip77 ("Pieces"), docs/spec/flow.md#history-memory.
+#[tokio::test]
+async fn live_waits_for_no_memory_of_history() {
+    let map: SharedMap = Arc::default();
+    let (hub, _toward, _) = Hub::new();
+    let account = Account::new(400_000 * memory::WAITING);
+    let hub = hub.with_account(account.clone());
+    let (items, mut chain) = testkit::rows();
+    let admission = Admission {
+        map: Arc::clone(&map),
+        hub: Some(hub.clone()),
+        ..bare()
+    };
+    let mut s = Stage::new(items, admission);
+    let of = |n: u32, more: usize| -> Vec<EventId> {
+        let id = |i: usize| {
+            let mut id = [0; 32];
+            id[..4].copy_from_slice(&n.to_be_bytes());
+            id[4..12].copy_from_slice(&i.to_be_bytes());
+            EventId(id)
+        };
+        (0..more).map(id).collect()
+    };
+    // Three quarters of the room are the part of NIP-77, and a piece has a fifth of what is free of it.
+    let mut n = 1;
+    neg_session(&mut s, &hub, 1, A, false).await;
+    let took = need_of(&mut s, 1, day(1), &of(1, 60_001)).await;
+    assert_eq!((took.taken, took.room), (false, 60_000));
+    assert!(need_of(&mut s, 1, day(1), &of(1, 60_000)).await.taken);
+    let (reply, took) = oneshot::channel();
+    let list = Report::Need {
+        session: SessionId(1),
+        window: day(2),
+        remote_ids: 3,
+        ids: of(9, 3),
+        most: 2,
+        room: bigbrotr_net::neg::ListPermit::default(),
+        reply,
+    };
+    assert!(s.take(list).await.is_ok());
+    lists(&mut s).await;
+    assert!(!took.await.unwrap().taken);
+    let mut held = account.charge(Lists::Neg);
+    held.set(400_000 * memory::WAITING);
+    for relay in [B, RelayId(4)] {
+        n += 1;
+        neg_session(&mut s, &hub, u64::from(n), relay, false).await;
+        assert!(!need_of(&mut s, u64::from(n), day(1), &of(n, 4_001)).await.taken);
+        assert!(need_of(&mut s, u64::from(n), day(1), &of(n, 4_000)).await.taken);
+    }
+    let event = &synthetic(1)[0];
+    let now = now_ms();
+    assert!(s.take(open(50, B, Method::Live, "{}", now)).await.is_ok());
+    assert!(s.take(copy(event, B, 50, Method::Live, now)).await.is_ok());
+    let mut copies = 0;
+    while let Some(item) = chain.try_recv() {
+        copies += usize::from(matches!(item, Item::Copy(..)));
+    }
+    assert_eq!(copies, 1);
+}
+
+// Property: the set of the relay counts a known id once over the pieces of a session, in that of its `created_at`, and
+// so do its sighting and the need sample. An id of the set that is in no list, as both sides have it, counts where the
+// relay named the size of its set. Hostile: a relay that names each of its ids again in every piece, and twice in one.
+// Source of truth: the sets of the two pieces, by hand.
+#[tokio::test]
+async fn a_known_id_of_two_pieces_counts_once() {
+    let map: SharedMap = Arc::default();
+    let (mut s, mut chain, hub, mut toward) = hub_stage(&map);
+    let mut events = synthetic(4);
+    events.sort_by_key(|e| e.created_at);
+    known(&map, &events);
+    let at = events[2].created_at;
+    let (low, high) = (Window { t_to: at, ..ALL }, Window { t_from: at, ..ALL });
+    assert!(events[..2].iter().all(|e| low.contains(e.created_at)));
+    assert!(events[2..].iter().all(|e| high.contains(e.created_at)));
+    neg_session(&mut s, &hub, 7, A, false).await;
+    let named = [ids(&events), vec![events[0].id]].concat();
+    // 10 more in the upper piece that both sides have, 20 in the lower one.
+    for (window, remote) in [(high, 15), (low, 25)] {
+        let (need, took) = piece(7, window, remote, &named);
+        assert!(s.take(need).await.is_ok());
+        lists(&mut s).await;
+        assert!(took.await.unwrap().taken);
+        assert_eq!(bodies(&mut s, 7, None, false).await, Next::Done);
+    }
+    assert_eq!(samples_of(&mut s, 7).await, ids(&events));
+    let end = Report::SessionEnd(neg_end(7, A, Status::Ok));
+    assert!(s.take(end).await.is_ok());
+    assert_eq!(
+        seen(&mut chain, &events),
+        ["neg 1 0", "neg 1 1", "neg 1 2", "neg 1 3"]
+    );
+    assert_eq!(to_runner(&mut toward).0.remote_ids, 34);
+}

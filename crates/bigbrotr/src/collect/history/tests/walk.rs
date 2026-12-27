@@ -188,7 +188,7 @@ async fn range_falls_back_to_a_month() {
 
 // walk::range_ends_where_our_set_ends. Property: a relay with nothing makes no list longer than one session may hold,
 // however much we have of it: it gave 4,000 events of 2023-11 and as many of 2023-10 before, and has none now. A
-// session with the least memory has a set of 6,250 ids (`memory::FIRST`), so the range of these two months ends inside
+// session with the least memory has a set of 6,400 ids (`memory::FIRST`), so the range of these two months ends inside
 // 2023-10, at the newest second below which ours do not fit, and the next one is one month, the rest of 2023-10.
 // Hostile: the relay lists nothing. Restricted: no memory for the lists of the sessions but the first bytes of each.
 // Source of truth: docs/spec/collect.md#ranges ("Our own list"), docs/spec/flow.md#history-memory (rule 4); the events
@@ -217,7 +217,7 @@ async fn range_ends_where_our_set_ends() {
             .filter(|e| (t..DEC_1).contains(&e.created_at))
             .count()
     };
-    assert!(below(from) <= 6_250 && below(from - 1) > 6_250, "{asked:?}");
+    assert!(below(from) <= 6_400 && below(from - 1) > 6_400, "{asked:?}");
     let aug = HISTORY[2];
     assert_eq!(asked[2..], [(OCT_1, from), (aug, OCT_1), (bottom, aug)]);
 }
