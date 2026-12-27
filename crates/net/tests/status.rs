@@ -515,7 +515,7 @@ mod status {
     /// Restricted: a relay that ends the live subscription with `CLOSED restricted:` and its own text, after a
     /// `NOTICE` with text: the socket closes, `last_error` is the reason name `restricted`, and no field holds a byte
     /// of either text. After `stop` and `join` the last snapshot reads, with the socket as the actor left it:
-    /// `probe` here, as the relay refuses this reader, and `connected` for an actor stopped on its open socket.
+    /// `backoff` here, and `connected` for an actor stopped on its open socket.
     #[tokio::test(start_paused = true)]
     async fn stopped_and_no_relay_text() {
         const MARK: &str = "zq-relay-words-9";
@@ -530,7 +530,7 @@ mod status {
         );
         settle().await;
         let s = run.actor.status();
-        assert_eq!(s.socket, Socket::Probe);
+        assert_eq!(s.socket, Socket::Backoff);
         assert_eq!(s.last_error, Some(CheckReason::Restricted.into()));
         assert!(!format!("{s:?}").contains(MARK), "{s:?}");
         run.actor.stop(Stop::Clean);

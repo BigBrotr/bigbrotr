@@ -38,7 +38,6 @@ mod actor {
         Access, Class, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, RelayId, SessionId,
         Window,
     };
-    use bigbrotr_net::actor::status::Socket as SocketState;
     use bigbrotr_net::actor::{Fingerprints, Limits, Report, SessionEnd, Stop};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind as Socket, Part,
@@ -1086,10 +1085,10 @@ mod actor {
     }
 
     /// Rows "`CLOSED` with `auth-required:` or `restricted:`", "`CLOSED` with `rate-limited:`", "other `CLOSED`,
-    /// socket closed": the status of each, and what follows. Each costs the socket. A relay that refuses this reader
-    /// gets no other connection (`live::auth_required_waits_for_probe`), any other `CLOSED` a new one on the failure
-    /// ladder. `rate-limited:` keeps the socket and subscribes again after the larger of 60 s and the relay's value
-    /// (±20%), with the recovery `REQ`.
+    /// socket closed": the status of each, and what follows, on a relay that had taken the live `REQ` (one that never
+    /// took it: `live::auth_required_waits_for_probe`). Each costs the socket: a new connection on the failure ladder.
+    /// `rate-limited:` keeps the socket and subscribes again after the larger of 60 s and the relay's value (±20%), with
+    /// the recovery `REQ`.
     #[tokio::test(start_paused = true)]
     async fn closed_text_sets_status() {
         for (text, status) in [
@@ -1100,11 +1099,6 @@ mod actor {
         ] {
             let (end, net, mut run) = closed(text).await;
             assert_eq!(end.status, status, "{text}");
-            if status == Status::RefusedAuth {
-                drain(&mut run).await;
-                assert_eq!(run.actor.status().socket, SocketState::Probe, "{text}");
-                continue;
-            }
             // The next connection asks the gap and opens a new live session: two upgrades.
             let gap = run.open().await;
             let again = run.open().await;
