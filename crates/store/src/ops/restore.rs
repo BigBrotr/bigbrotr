@@ -653,7 +653,7 @@ async fn restore(
     record.months().await?;
     let (tables, damaged) = (record.done, record.damaged);
     settle(store, lock.pg(), m, &damaged).await?;
-    view_tables::fill(store.clickhouse()).await?;
+    view_tables::fill(store.clickhouse(), SystemTime::now()).await?;
     let reconcile = reconcile::run(store).await?;
     let scrub = scrub::check(
         store,

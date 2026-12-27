@@ -164,6 +164,8 @@ pub struct Filter {
     /// because the next page has another "now"; its cursor has their instants.
     pub written: BTreeMap<Bound, String>,
     pub limit: u16,
+    /// A Nostr client wrote no `limit`, so it is the default one. Only `parse_nostr` says it.
+    pub is_unlimited: bool,
     /// `with: ["relays"]`: each item with its sightings. Like the page size, it selects no event.
     pub with_relays: bool,
 }
@@ -265,6 +267,7 @@ impl Filter {
             }
         }
         let is_given = |key: &str| seen.contains_key(key);
+        filter.is_unlimited = fields == Fields::Nostr && !is_given("limit");
         if seen.get("month") == Some(&false) && (is_given("since") || is_given("until")) {
             errors.push(ProblemField::new(
                 "month",
@@ -619,6 +622,7 @@ impl Filter {
         let others = Filter {
             ids: Vec::new(),
             limit: 0,
+            is_unlimited: false,
             with_relays: false,
             ..self.clone()
         };
@@ -629,6 +633,7 @@ impl Filter {
     pub fn is_of_all(&self) -> bool {
         let others = Filter {
             limit: 0,
+            is_unlimited: false,
             sort: EventSort::default(),
             with_relays: false,
             ..self.clone()

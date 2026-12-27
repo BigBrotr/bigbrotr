@@ -8,7 +8,7 @@ use bigbrotr_core::doc::{
     RelaysDoc,
 };
 use bigbrotr_core::{relay_state, shell_word};
-use bigbrotr_query::{RelayFilter, Requires, Sort, missing};
+use bigbrotr_query::{RelayFilter, Sort, missing};
 use serde::Deserialize;
 
 use super::address::Address;
@@ -67,27 +67,6 @@ impl View {
             View::Collection => "collection",
         }
     }
-}
-
-/// Whether the list answers a filter on `name`: one that asks for the NIP-11 document of each relay is refused while the
-/// list does not read it, and no link leads to a refusal.
-fn is_answered(name: &str, value: &str) -> bool {
-    let filter = match name {
-        "nip" => RelayFilter {
-            nip: value.parse().ok(),
-            ..RelayFilter::default()
-        },
-        "software" => RelayFilter {
-            software: Some(value.to_owned()),
-            ..RelayFilter::default()
-        },
-        "requires" => RelayFilter {
-            requires: (value == "payment").then_some(Requires::Payment),
-            ..RelayFilter::default()
-        },
-        _ => return true,
-    };
-    filter.of_the_document().is_empty()
 }
 
 pub(super) async fn relays(
@@ -174,6 +153,7 @@ impl Asked {
             Sort::OpenP50Ms => "open_p50_ms",
             Sort::LastCheckMs => "last_check_ms",
             Sort::ReachableShare => "reachable_share",
+            Sort::UnexplainedShare => "unexplained_share",
         }
     }
 
@@ -199,7 +179,8 @@ impl Asked {
             format!("--scope {}", self.scope()),
         ];
         for name in [
-            "state", "health", "network", "nip", "software", "requires", "country", "q",
+            "state", "health", "socket", "network", "nip", "software", "requires", "writes",
+            "country", "q",
         ] {
             let given: Vec<&str> = self.address.values(name).collect();
             if !given.is_empty() {
@@ -637,6 +618,7 @@ impl ListPage {
                 Sort::OpenP50Ms => "open time, the shortest first",
                 Sort::LastCheckMs => "last check",
                 Sort::ReachableShare => "reachable, 30 d",
+                Sort::UnexplainedShare => "removed with no cause, last month",
             },
             matching: doc.matching,
             csv: source.csv.clone(),
@@ -813,24 +795,21 @@ fn notices(asked: &Asked) -> Vec<Html> {
     notices.into_iter().map(notice).collect()
 }
 
-/// The ready filters that the list answers, each in the view of the page.
+/// The ready filters, each in the view of the page.
 fn presets(asked: &Asked) -> Vec<(&'static str, String)> {
     let view = asked.address.values("view");
     let view = Address(view.map(|v| ("view".to_owned(), v.to_owned())).collect());
-    let answered = PRESETS
+    PRESETS
         .iter()
-        .filter(|(_, name, value)| is_answered(name, value));
-    let link = |(words, name, value): &(&'static str, &str, &str)| {
-        (*words, view.to(PATH, &[], &[(name, value)]))
-    };
-    answered.map(link).collect()
+        .map(|(words, name, value)| (*words, view.to(PATH, &[], &[(name, value)])))
+        .collect()
 }
 
 /// The view, the scope and the filters of the request, for a phone, where the filters stand after the list.
 fn in_force(asked: &Asked) -> String {
     let mut words = vec![asked.view.word().to_owned(), asked.scope().to_owned()];
     for name in [
-        "network", "health", "state", "requires", "software", "nip", "country", "q",
+        "network", "health", "state", "requires", "writes", "software", "nip", "country", "q",
     ] {
         let given = asked.address.values(name).map(fmt::visible);
         words.extend(
@@ -869,21 +848,12 @@ fn filters(asked: &Asked, doc: &RelaysDoc) -> Html {
     if asked.filter.scope == RelayScope::Known || asked.address.has("state") {
         f.several("state", &STATES);
     }
-    let answered = |name: &'static str| move |value: &&str| is_answered(name, value);
-    let requires: Vec<&str> = ["auth", "payment"]
-        .into_iter()
-        .filter(answered("requires"))
-        .collect();
-    f.one("requires", &requires);
-    let software: Vec<&str> = SOFTWARE.into_iter().filter(answered("software")).collect();
-    if !software.is_empty() {
-        f.one("software", &software);
+    f.one("requires", &["auth", "payment"]);
+    f.one("software", &SOFTWARE);
+    f.named("NIP", "nip", &NIPS);
+    if !asked.filter.writes.is_empty() {
+        f.named("writes", "writes", &[]);
     }
-    let nips: Vec<(&str, &str)> = NIPS
-        .into_iter()
-        .filter(|(nip, _)| is_answered("nip", nip))
-        .collect();
-    f.named("NIP", "nip", &nips);
     for country in &asked.filter.country {
         f.only("country", country, country);
     }
@@ -920,17 +890,19 @@ fn sql(asked: &Asked) -> Option<String> {
         nip,
         software,
         requires,
+        writes,
         country,
         url,
         q,
     } = &asked.filter;
     // the view has the word of the last judged round, also of a relay that refuses or whose check is too old
-    let has_other = !(health.is_empty() && socket.is_empty() && country.is_empty())
-        || nip.is_some()
-        || software.is_some()
-        || requires.is_some()
-        || url.is_some()
-        || q.is_some();
+    let has_other =
+        !(health.is_empty() && socket.is_empty() && writes.is_empty() && country.is_empty())
+            || nip.is_some()
+            || software.is_some()
+            || requires.is_some()
+            || url.is_some()
+            || q.is_some();
     let collected = *scope == RelayScope::Collected;
     // the view has no word on `[collect] relays`, and none on a role that is off
     let is_registry = asked.here.scope == CollectionOf::Registry;

@@ -138,10 +138,11 @@ pub fn block(what: &str, word: MissingWord, why: &Reason) -> Html {
 mod tests {
     use super::*;
 
-    const ALL: [MissingWord; 10] = [
+    const ALL: [MissingWord; 11] = [
         MissingWord::NotRecorded,
         MissingWord::NotCollected,
         MissingWord::NotAudited,
+        MissingWord::NotTested,
         MissingWord::NotMeasured,
         MissingWord::NotYet,
         MissingWord::NotKeptPerInsertDay,
@@ -151,12 +152,12 @@ mod tests {
         MissingWord::NotScanned,
     ];
 
-    // Property: each missing word has the label of the closed list. Source of truth: the paragraph "The ten:" of
+    // Property: each missing word has the label of the closed list. Source of truth: the paragraph "The eleven:" of
     // docs/spec/web.md#states.
     #[test]
     fn labels_are_the_closed_list() {
         let list = include_str!("../../../../docs/spec/web.md")
-            .split("The ten: ")
+            .split("The eleven: ")
             .nth(1)
             .and_then(|rest| rest.split("The API and the CLI").next())
             .unwrap();

@@ -115,7 +115,7 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
     if marks.is_empty() {
         return Ok(Checked::default());
     }
-    view_tables::fill(ch).await?;
+    view_tables::fill(ch, now).await?;
     let broken: Vec<(String, String, String)> = ch
         .query(
             "SELECT table, name, assumeNotNull(partition_id) FROM system.detached_parts WHERE database = currentDatabase() \
