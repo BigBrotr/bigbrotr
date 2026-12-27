@@ -2,11 +2,14 @@
 //! only what the changed addresses touch is counted again.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU16;
 use std::time::Duration;
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
-use bigbrotr_store::ops::prune::Poorer;
+use bigbrotr_store::ops::prune::{self, Action, Month, Poorer};
 
+use crate::delays::{LAGS, LAGS_DIRECT};
+use crate::first;
 use crate::rebuild::{months_of, prune_before, rig, rows, trigger};
 use crate::rig::{A, B, D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
 use crate::run::sent;
@@ -597,6 +600,65 @@ async fn lists_that_wait_for_their_rebuild() {
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D).await);
 }
 
+// Property: so it does when an import is undone and another map comes before the rebuild that this queued: what the tables
+// have of the import is in the record no more, so no difference takes it out. Source of truth: `rebuild::run`.
+#[tokio::test]
+async fn an_undone_import_before_the_map() {
+    let rig = five(true, &[&SUMS, &READ_BY_SUMS]).await;
+    let author = hex32(0xa1, 1);
+    let list = Ev::new(10_002, &author, T - 10 * DAY, &hex32(0xc0, 1), D).tag(&["r", &url(5)]);
+    let mut brought = on(5, &author, T - 20 * DAY, 2);
+    (brought.seen[0].method, brought.seen[0].src) = ("import", 2);
+    rig.write(&[list, on(5, &author, T, 1), brought]).await;
+    rig.ch("INSERT INTO imports (id, source) VALUES (2, 'export:unnamed')")
+        .await;
+    rig.run(D).await;
+    rebuilt(&rig, &OF_LISTS, D).await;
+    let undone = Action::Import(NonZeroU16::new(2).unwrap());
+    let doc = prune::apply(rig.db.store(), undone, Some("2"), false).await;
+    assert_eq!(doc.unwrap().events, Some(1));
+    map(&rig, &[(5, 5)], 2).await;
+    repaired(&rig, D).await;
+    differences(&rig, &SUMS, 0).await;
+    assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D).await);
+}
+
+// Property: a repair that stops between the exchange of a table and its checkpoint is not made twice: the table has its
+// new rows and stands as `rebuilding`, those before it have ended, those after it have the rows of the map before, and the
+// next run gives each of them the rows of its rebuild. A constraint of `derived_state` that refuses the checkpoint stops
+// it there. Source of truth: `rebuild::run`.
+#[tokio::test]
+async fn a_repair_that_stops_after_an_exchange() {
+    const STATES: &str = "SELECT canon, state FROM derived_state FINAL WHERE tbl IN ('relay_first', 'relay_lag', \
+                          'relay_day') ORDER BY tbl";
+    let rig = five(true, &[&SUMS, &READ_BY_SUMS]).await;
+    let author = hex32(0xa1, 1);
+    let list = |of: u32, n: u64| {
+        let at = T - (20 - n) * DAY;
+        Ev::new(10_002, &author, at, &hex32(0xc0, n), D).tag(&["r", &url(of)])
+    };
+    let notes = [on(5, &author, T, 1), on(1, &author, T - 15 * DAY, 2)];
+    rig.write(&[&[list(1, 1), list(5, 10)][..], &notes].concat())
+        .await;
+    rig.run(D).await;
+    rebuilt(&rig, &OF_LISTS, D).await;
+    let before = seen(&rig, &["relay_lag"]).await;
+    map(&rig, &[(5, 5)], 2).await;
+    rig.ch("ALTER TABLE derived_state ADD CONSTRAINT held CHECK tbl != 'relay_lag' OR canon < 2")
+        .await;
+    let stopped = Box::pin(rebuild::trigger(rig.job(), after(D), ONE));
+    rig.beside_collect(stopped).await.unwrap_err();
+    assert_eq!(rig.read(STATES).await, ["2 ok", "1 ok", "1 rebuilding"]);
+    let placed = seen(&rig, &["relay_lag"]).await;
+    assert_ne!(placed, before);
+    rig.ch("ALTER TABLE derived_state DROP CONSTRAINT held")
+        .await;
+    repaired(&rig, D).await;
+    assert_eq!(rig.read(STATES).await, ["2 ok", "2 ok", "2 ok"]);
+    assert_eq!(seen(&rig, &["relay_lag"]).await, placed);
+    assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D).await);
+}
+
 // Property: the tables that a repair made for itself and that a kill left are gone after the next run of the day job,
 // and no other table is. Source of truth: the names of the tables before.
 #[tokio::test]
@@ -764,34 +826,67 @@ async fn differences(rig: &Rig, tables: &[&str], n: usize) {
     }
 }
 
+/// The two tables of declared relays are what their direct queries say of the record up to the insert day `day`, where
+/// each address of `whole` counts for the relay beside it: with no file of the jobs, which a rebuild shares with a repair.
+async fn direct(rig: &Rig, day: i32, whole: &[(u32, u32)]) {
+    let canonical = |of: &str| {
+        let whens = whole
+            .iter()
+            .map(|(from, to)| format!("WHEN {from} THEN {to} "));
+        format!("CASE {of} {}ELSE {of} END", whens.collect::<String>())
+    };
+    for (rows, sql) in [(LAGS, LAGS_DIRECT), (first::FIRST, first::FIRST_DIRECT)] {
+        let mut sql = sql.to_owned();
+        for (old, new) in [
+            (
+                "WHERE relay != 4",
+                format!("WHERE ins <= {day} AND relay != 4"),
+            ),
+            ("if(relay = 3, 1, relay)", canonical("relay")),
+            ("if(relays.id = 3, 1, relays.id)", canonical("relays.id")),
+        ] {
+            assert_eq!(sql.matches(old).count(), 1, "{old}");
+            sql = sql.replace(old, &new);
+        }
+        let rows = rig.read(rows).await;
+        assert!(!rows.is_empty());
+        assert_eq!(rows, rig.read(&sql).await, "{sql}");
+    }
+}
+
 // Property: on days that each closed alone, as those of an installation, with lists that came after the notes of their
 // authors and rows written after midnight, every sum over events equals its rebuild after each of two relay maps, where
 // aliases part and other addresses join. The spread of the arrivals is counted 8 days after them, so the first map
 // finds none. The eight authors have most of the events before the first map, and a list of each names a changed
 // address: so it leaves the tables of the lists alone to a rebuild. Source of truth: `rebuild::run`, whose rows the
-// other tests compare with direct queries.
+// other tests compare with direct queries, and for the tables of the lists these queries here too, on each day and after
+// each map.
 #[tokio::test]
 async fn drawn_days() {
     let (rig, mut drawn) = before_the_drawn_days(35, &[&SUMS, &READ_BY_SUMS]).await;
     for day in [D, D + 1] {
         rig.write(&drawn.day(day)).await;
         rig.run(day).await;
+        direct(&rig, day, &[(3, 1), (5, 1)]).await;
     }
     let first = [(5, 5), (6, 2), (8, 1)];
     sums_after(&rig, D + 1, &first, 2, &["arrival_spread"]).await;
+    direct(&rig, D + 1, &[(3, 1), (6, 2), (8, 1)]).await;
     differences(&rig, &["relay_day"], 1).await;
     differences(&rig, &OF_LISTS, 0).await;
     rig.write(&drawn.day(D + 2)).await;
     rig.write(&others(D + 2)).await;
     rig.run(D + 10).await;
+    direct(&rig, D + 10, &[(3, 1), (6, 2), (8, 1)]).await;
     sums_after(&rig, D + 10, &[(6, 6), (7, 2), (8, 8), (9, 1)], 3, &[]).await;
+    direct(&rig, D + 10, &[(3, 1), (7, 2), (9, 1)]).await;
     differences(&rig, &["relay_day"], 2).await;
     differences(&rig, &OF_LISTS, 1).await;
 }
 
 // Property: so it does after a removal of whole months and another map, and again after the next ones: the rows of the
-// removed months stay by two maps, and the lists of these months are still those of the later notes. Source of truth:
-// as above.
+// removed months stay by two maps, and the lists of these months are still those of the later notes. One month goes by
+// `keep` and the next by `--before`, as when `keep` gets a smaller value. Source of truth: `rebuild::run`.
 #[tokio::test]
 async fn drawn_days_with_removals() {
     let (rig, mut drawn) = before_the_drawn_days(80, &[&SUMS, &READ_BY_SUMS]).await;
@@ -802,7 +897,9 @@ async fn drawn_days_with_removals() {
     rig.run(D + 9).await;
     // As in an installation, whose first tables a rebuild makes.
     rebuilt(&rig, &OF_LISTS, D + 9).await;
-    prune_before(&rig, "2026-10").await;
+    let september = Month::parse("2026-09").unwrap();
+    prune::keep(rig.db.store(), september).await.unwrap();
+    rig.locate().await;
     sums_after(&rig, D + 9, &[(5, 5), (6, 2), (8, 1)], 2, &[]).await;
     prune_before(&rig, "2026-11").await;
     sums_after(&rig, D + 9, &[(5, 1), (6, 7), (8, 8), (9, 1)], 3, &[]).await;

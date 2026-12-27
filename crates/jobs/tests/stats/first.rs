@@ -9,13 +9,13 @@ const X: u64 = (T + DAY / 2) * 1_000;
 const DAY_MS: u64 = DAY * 1_000;
 
 const FIRST_STEPS: [&str; 3] = ["current", "write_relay_span", "relay_first"];
-const FIRST: &str = "SELECT relay, month, declared, ins, arrived_first, arrived_live FROM relay_first FINAL ORDER BY ALL";
+pub(crate) const FIRST: &str = "SELECT relay, month, declared, ins, arrived_first, arrived_live FROM relay_first FINAL ORDER BY ALL";
 
 /// The definition over the record, with the relays 1 and 3 as one and without the pseudo relay 4: of each event that has a
 /// live arrival on its first insert day, the relays that gave one then, the earliest of them, the lower id of two in one
 /// millisecond, and whether the author's last list up to `created_at` among those stored up to that day names the relay
 /// with no marker or `write`.
-const FIRST_DIRECT: &str = "\
+pub(crate) const FIRST_DIRECT: &str = "\
 WITH
 seen AS (SELECT created_at AS at, id, if(relay = 3, 1, relay) AS relay, ins, toUnixTimestamp64Milli(first_seen) AS ms,
                 src = 0 AND method IN ('live', 'live_auth') AS live

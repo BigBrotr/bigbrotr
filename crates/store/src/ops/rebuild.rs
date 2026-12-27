@@ -576,6 +576,7 @@ pub(super) async fn statistics_lost(
         if left == Left::Nothing {
             (row.done_ins, row.canon_removed) = (0, None);
             row.kept_months.clear();
+            row.moved_months.clear();
         }
         derived::put(pg, &row).await?;
         rows.push(row);

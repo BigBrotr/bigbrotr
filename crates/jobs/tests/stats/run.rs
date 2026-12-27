@@ -190,12 +190,13 @@ async fn slice_over_the_limit_is_cut() {
 // `system.query_log`, where the two with the longest rows were refused their memory.
 #[tokio::test]
 async fn a_day_of_many_authors_is_cut() {
-    const STEPS: [&str; 5] = [
+    const STEPS: [&str; 6] = [
         "current",
         "author_counts",
         "author_kind",
         "author_relay",
         "author_day",
+        "relay_declared",
     ];
     let rig = Rig::new().await;
     rig.ch(&format!(
@@ -212,7 +213,13 @@ async fn a_day_of_many_authors_is_cut() {
     let sums = async || {
         let mut sums = Vec::new();
         for table in STEPS {
-            let sum = format!("SELECT count(), sum(cityHash64(*)) FROM {table} FINAL");
+            // A plain MergeTree has no FINAL.
+            let last = if table == "relay_declared" {
+                ""
+            } else {
+                "FINAL"
+            };
+            let sum = format!("SELECT count(), sum(cityHash64(*)) FROM {table} {last}");
             sums.extend(rig.read(&sum).await);
             rig.ch(&format!("TRUNCATE TABLE {table}")).await;
         }
@@ -221,12 +228,11 @@ async fn a_day_of_many_authors_is_cut() {
     rig.run(D).await;
     let whole = sums().await;
 
-    // The statement of `relay_declared` is not cut yet: #2795.
-    for table in rig::TABLES
-        .iter()
-        .filter(|table| **table != "relay_declared")
-    {
-        rig.checkpoint(table, D - 1, "ok").await;
+    for table in rig::TABLES {
+        // With this mark it is counted over all authors again.
+        let is_marked = table == "relay_declared";
+        let state = if is_marked { "failed" } else { "ok" };
+        rig.checkpoint(table, D - 1, state).await;
     }
     rig.ch("TRUNCATE TABLE day_new").await;
     let limit = "max_memory_usage = 64000000, max_bytes_before_external_group_by = 0, \
