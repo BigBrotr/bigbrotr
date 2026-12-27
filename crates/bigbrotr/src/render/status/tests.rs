@@ -1811,6 +1811,32 @@ fn each_hold_has_its_fix() {
     }
 }
 
+// Property: `status history` before the first relay gives the reason it knows: each relay waits for its first probe, or the
+// file asks for no history, and then nothing is to come. Neither says that a relay has no history. Source of truth:
+// docs/spec/cli.md#status, the first minute.
+#[test]
+fn history_of_no_relay_says_why() {
+    let mut doc = first_history();
+    doc.collect.as_mut().unwrap().relays.history = 0;
+    for (asks, sentence) in [
+        (
+            true,
+            "History has asked no relay yet: each one waits for its first probe, and joins by itself.",
+        ),
+        (
+            false,
+            "There is no history to fetch: the file asks for none.",
+        ),
+    ] {
+        doc.asks = asks;
+        for style in [&PIPE, &TTY] {
+            let text = history(&doc, style);
+            assert!(text.contains(sentence), "{text}");
+            assert!(lines_of(&text, "fix\t").is_empty(), "{text}");
+        }
+    }
+}
+
 // Property: `status collect` says what limits collect in the words of a person: for each stage that the rule can name, a
 // sentence while live keeps up, with nothing to do, and another one with a command while a new event waits over 5 s.
 // Source of truth: the stages of docs/spec/flow.md#status, and the target of the live lag of docs/spec/flow.md#alerts.

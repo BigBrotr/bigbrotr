@@ -571,12 +571,98 @@ async fn a_month_not_recorded_is_an_item() {
     }
 }
 
+/// collect started for the first time on the insert day `day`.
+async fn started(db: &TempDb, day: u16) {
+    let row = format!(
+        "{}, unhex('{}'), 'all', '{{\"default\":\"full\"}}', 0",
+        u64::from(day) * DAY,
+        "ab".repeat(32)
+    );
+    insert(
+        db,
+        "config_log",
+        "at, config_hash, provenance, levels, since",
+        &[&row],
+    )
+    .await;
+}
+
+// Property: no spread is counted before the seventh day after the first start of collect has ended, and until then an
+// empty answer names the insert day that brings the first rows; from that day on it is an empty list. Source of truth:
+// docs/spec/statistics.md#arrival-spread, an event of insert day a is counted on day a + 8; the starts written here.
+#[tokio::test]
+async fn arrival_spread_names_its_first_day() {
+    let db = world().await;
+    let q = query(&db).await;
+    run(&db, "TRUNCATE TABLE arrival_spread").await;
+    let doc = whole(&db, &q, "arrival-spread").await;
+    assert_eq!(
+        (&doc["items"], &doc["first_day"]),
+        (&Value::Null, &json!("2026-12-14"))
+    );
+    assert_eq!(doc["missing"], json!({"items": "not_yet"}));
+    for (day, first_day) in [(D - 7, json!("2026-12-10")), (D - 8, Value::Null)] {
+        started(&db, day).await;
+        let doc = whole(&db, &q, "arrival-spread").await;
+        let items = if first_day.is_null() {
+            json!([])
+        } else {
+            Value::Null
+        };
+        assert_eq!(
+            (&doc["items"], &doc["first_day"]),
+            (&items, &first_day),
+            "{day}"
+        );
+    }
+}
+
+// Property: of expected events of which none was audited nobody knows whether one was removed: `removed` is null, and so is
+// the share when no refusal is known either; a known refusal is the least of what is missing, and its share stands. Source
+// of truth: docs/spec/api.md#res-stats, "Absence"; the counts written here.
+#[tokio::test]
+async fn an_absence_that_nobody_audited_is_not_known() {
+    let db = world().await;
+    insert(
+        &db,
+        "selective_absence",
+        "month, relay, kind, expected, refused_or_never, removed, audited, as_of",
+        &[
+            "202611, 3, 1, 50, 0, 0, 0, 20796",
+            "202611, 3, 5, 50, 10, 0, 0, 20796",
+        ],
+    )
+    .await;
+    let doc = whole(&db, &query(&db).await, "selective-absence --month 2026-11").await;
+    let of = |kind| item(&doc, "2026-11", C, kind);
+    let nothing = of(1);
+    assert_eq!(
+        (&nothing["removed"], &nothing["missing_share"]),
+        (&Value::Null, &Value::Null)
+    );
+    let words = |i: &Value| {
+        (
+            i["missing"]["removed"].clone(),
+            i["missing"]["missing_share"].clone(),
+        )
+    };
+    assert_eq!(words(nothing), (json!("not_audited"), json!("not_audited")));
+    let refused = of(5);
+    assert_eq!(
+        (&refused["removed"], &refused["missing_share"]),
+        (&Value::Null, &json!(0.2))
+    );
+    assert_eq!(words(refused), (json!("not_audited"), Value::Null));
+}
+
 // Property: an empty list says why it is empty, the list of the authors too: `[]` when nothing exists, `not_collected`
 // for a kind that is not stored, for requests that are not stored, and for a relay that collect does not read. Source of
 // truth: docs/spec/api.md#res-stats, "An empty answer".
 #[tokio::test]
 async fn analytics_empty_says_why() {
     let db = world().await;
+    // the first week has ended
+    started(&db, D - 30).await;
     let q = query(&db).await;
     let empty = async |q: &Query, command: &str, word: Option<&str>| {
         let doc = whole(&db, q, command).await;

@@ -333,12 +333,13 @@ impl Log {
         let day = u16::try_from(turns.day).unwrap_or(0);
         let is_off = |(first, last): &Days| *first <= day && *last >= day.saturating_sub(BACK);
         let word = |name: Headline| match name {
-            _ if last(name).is_some() && (!is_open || had_its_turn(name)) => None,
             Headline::RelaysAnswered if !has_census => Some(MissingWord::NotMeasured),
             _ if name != Headline::RelaysAnswered && r.q.never_collects(kinds(name)) => {
                 Some(MissingWord::NotCollected)
             }
-            _ if !had_its_turn(name) => Some(MissingWord::NotYet),
+            _ if !had_its_turn(name) => {
+                (is_open || last(name).is_none()).then_some(MissingWord::NotYet)
+            }
             Headline::EventsOnRelaysTotal => Some(MissingWord::NotRecorded),
             _ => (counts_arrivals(name) && off.iter().any(is_off))
                 .then_some(MissingWord::NotRecorded),

@@ -13,14 +13,18 @@ use std::time::SystemTime;
 use bigbrotr_core::doc::{
     Collection, DayEvents, History, Missing, MissingWord, RelayDoc, RelayItem,
 };
+use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::session::Status;
+use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::stats::{self, Paging, RelayReachAsk};
 use bigbrotr_query::{Collect, Query, ReadError, RelayFilter, Relays, Scope, Sort};
 use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
-use common::{ANSWER, Reads, budget, database, done, now, query, query_of, run, too_broad};
+use common::{
+    ANSWER, Reads, budget, database, done, now, query, query_of, query_storing, run, too_broad,
+};
 use world::{R, url};
 
 /// The last closed insert day, 2026-12-09.
@@ -1046,6 +1050,20 @@ async fn facts_of_a_choice() {
     let page = q.relays(&sorted, 100, None, ANSWER).await.unwrap();
     // 0.02, then 0 of 100, then those that no audit compared, by their URL
     assert_eq!(urls(&page.items), [C, B, A, DORMANT, OLD_C]);
+
+    // A relay list at `meta` names no relay, and one at `skip` never comes: no relay has 0 authors then.
+    for (level, word) in [
+        (Level::Meta, MissingWord::NotMeasured),
+        (Level::Skip, MissingWord::NotCollected),
+    ] {
+        let lists = [(Selector::Kind(Kind(10_002)), level)];
+        let q = query_storing(&db, KindPolicy::new(&lists, Level::Full).unwrap()).await;
+        for of in [A, C] {
+            let doc = relay(&q, of).await;
+            assert!(doc.declared_by.is_none(), "{of} {level:?}");
+            assert_eq!(value(&doc.missing)["declared_by"], value(&word), "{of}");
+        }
+    }
 
     // before the first run of the statistics, and with no collect, each says which
     run(&db, "TRUNCATE TABLE derived_state").await;

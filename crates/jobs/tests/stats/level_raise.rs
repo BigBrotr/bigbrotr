@@ -494,7 +494,7 @@ async fn deletion_follows_a_refetch() {
             .await
     };
     rig.write(&[deletion.tag(&["e", &hex32(3, 3)])]).await;
-    for (kind, state) in [(7, "done"), (5, "failed"), (5, "running")] {
+    for (kind, state) in [(9, "done"), (5, "failed"), (5, "running")] {
         refetch(kind, state).await;
         assert!(trigger().await.is_none(), "{kind} {state}");
     }
@@ -510,6 +510,40 @@ async fn deletion_follows_a_refetch() {
     refetch(62, "done").await;
     assert!(trigger().await.is_some());
     assert_eq!(targets().await, [deleted, vanished("")]);
+    assert!(trigger().await.is_none());
+}
+
+// Property: the numbers over the tags of a reaction, those of its target and of the author that it names, are 0 in the
+// tables while the reaction is stored at `meta`, and the end of its refetch has both tables built again, once. Source of
+// truth: docs/spec/statistics.md#level-raise, rule 5, and the reaction written here.
+#[tokio::test]
+async fn counts_follow_a_refetch() {
+    let rig = crate::rebuild::rig().await;
+    let (event, author) = (hex32(3, 3), hex32(4, 4));
+    let reaction = Ev::new(7, &hex32(1, 1), T, &hex32(2, 1), D);
+    rig.write(&[reaction.clone().level("meta")]).await;
+    rig.run(D).await;
+    let trigger = async || rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
+    let counts = async || {
+        rig.read(
+            "SELECT concat('counts:', lower(hex(pubkey)), ':', toString(reactions_recd)) AS row FROM author_counts FINAL \
+             WHERE reactions_recd > 0 UNION ALL \
+             SELECT concat('cited:', lower(hex(target)), ':', toString(reactions)) AS row FROM cited_day FINAL \
+             WHERE ref = 'any' ORDER BY row",
+        )
+        .await
+    };
+    assert_eq!(counts().await, Vec::<String>::new());
+    let full = reaction.tag(&["e", &event]).tag(&["p", &author]).text("+");
+    rig.write(&[full]).await;
+    assert!(trigger().await.is_none(), "no refetch has ended");
+    rig.pg(
+        "INSERT INTO job (name, state, started, ended) VALUES ('refetch:7', 'done', now(), now())",
+    )
+    .await;
+    assert!(trigger().await.unwrap().failed.is_empty());
+    let want = [format!("cited:{event}:1"), format!("counts:{author}:1")];
+    assert_eq!(counts().await, want);
     assert!(trigger().await.is_none());
 }
 

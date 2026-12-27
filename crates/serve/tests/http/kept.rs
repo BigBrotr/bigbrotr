@@ -160,25 +160,49 @@ async fn a_removed_event_is_gone() {
     assert_eq!(authors().await, 0);
 }
 
-// Property (`http::a_new_headline_is_read`): an answer that came between the last table of a day and the rows of the
-// headline log goes with these rows. Source of truth: docs/spec/statistics.md#headline-log, the day written here.
+// Property (`http::a_new_headline_is_read`): an answer that came between the last table of a day and the turn of a headline
+// goes with that turn: with its first row of the day, with a second one, and with a turn that gave no row, after which the
+// name is missing no more. Source of truth: docs/spec/statistics.md#headline-log, the rows and the marks written here.
 #[tokio::test]
 async fn a_new_headline_is_read() {
     let db = world().await;
     let addr = keeping(&db).await;
     let run = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
-    let last_day = async || document(addr, "/v1/stats/summary").await["complete_to"].clone();
+    let summary = async || document(addr, "/v1/stats/summary").await;
+    // the job marks a name after its rows
+    let turn = async |written: &[&str]| {
+        let mark = json!({ "day": D + 1, "written": written }).to_string();
+        let sql = "INSERT INTO job (name, state, checkpoint) VALUES ('headline', 'running', $1::text::jsonb) \
+                   ON CONFLICT (name) DO UPDATE SET checkpoint = excluded.checkpoint";
+        db.postgres().execute(sql, &[&mark]).await.unwrap();
+    };
+    let headline = async |name: &str| {
+        run(format!(
+            "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
+             VALUES ({D} + 1, '{name}', {D} + 1, 5, 0, 0, 0, now64(3))"
+        ))
+        .await;
+    };
     run(format!(
         "INSERT INTO derived_state SELECT * REPLACE ({D} + 1 AS done_ins, updated + 1 AS updated) FROM derived_state FINAL"
     ))
     .await;
-    assert_eq!(last_day().await, json!("2026-12-09"));
-    run(format!(
-        "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
-         VALUES ({D} + 1, 'events_day', {D} + 1, 5, 0, 0, 0, now64(3))"
-    ))
-    .await;
-    assert_eq!(last_day().await, json!("2026-12-10"));
+    assert_eq!(summary().await["complete_to"], json!("2026-12-09"));
+    headline("events_day").await;
+    turn(&["events_day"]).await;
+    let first = summary().await;
+    assert_eq!(first["complete_to"], json!("2026-12-10"));
+    assert_eq!(first["missing"]["authors_day"], json!("not_yet"));
+    headline("authors_day").await;
+    turn(&["events_day", "authors_day"]).await;
+    let second = summary().await;
+    assert_eq!(second["missing"]["authors_day"], Value::Null);
+    assert_eq!(second["missing"]["authors_note_month"], json!("not_yet"));
+    turn(&["events_day", "authors_day", "authors_note_month"]).await;
+    assert_eq!(
+        summary().await["missing"]["authors_note_month"],
+        Value::Null
+    );
 }
 
 // Property: counts of several filters that are asked at one time are each the length of the list of its own filter, also
