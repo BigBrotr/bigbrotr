@@ -116,6 +116,6 @@ Each is an open `needs-owner` issue.
 |---|---|---|
 | Public visibility of the `ghcr.io/bigbrotr/bigbrotr` image | #566 | v0.3 |
 | The two proposals upstream: the small NIP-66 pull request, and the NIP-85 tags that only an archive can measure | #1187 | later |
-| The run on the target disks ([EXIT](docs/EXIT.md#v1.0) row 8) | #2085 | v1.0 |
+| The run on the target disks ([EXIT](docs/EXIT.md#v1.0) row 8) | #2085 | later |
 | Point `bigbrotr.com` at the Pages site; `docs.bigbrotr.com` redirects | #784 | v1.0 |
 | The production install and its `identity_key` | #927 | v1.0 |
