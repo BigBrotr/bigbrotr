@@ -15,8 +15,8 @@ Each role is a separate process of the same binary, with its own memory limit. O
 | `clickhouse` | `clickhouse/clickhouse-server:26.8` | — | 8123, 9000; HTTP 8123 also published on `127.0.0.1` at `BIGBROTR_SQL_PORT` of `.env`, 8123 by default (SQL from this computer) | always | v0.1 |
 | `postgres` | `postgres:18` | — | 5432 | always | v0.1 |
 | `migrate` | `bigbrotr migrate` | `admin` | — | always; runs once, then exits | v0.1 |
-| `collect` | `bigbrotr collect` | `collect`: the only user that writes the record | metrics 9464 | always; not in a monitor-only installation | v0.1 |
-| `census` | `bigbrotr census` | `census`: writes only relay state, checks and documents | metrics 9465 | always | v0.3 |
+| `collect` | `bigbrotr collect` | `collect`: the only user that writes the record | metrics 9464 | always; not in a monitor-only installation, nor in one that only imports | v0.1 |
+| `census` | `bigbrotr census` | `census`: writes only relay state, checks and documents | metrics 9465 | always; not where `[collect] relays` names none and nothing is published | v0.3 |
 | `maintain` | `bigbrotr maintain` | `admin` (OPTIMIZE, BACKUP, RESTORE of verify steps, the named collection of the backup target) | metrics 9467 | always | v0.3 |
 | `serve` | `bigbrotr serve` | `reader` (profile `bb_reader`) for token requests; `reader_public` (profile `bb_public`) for anonymous requests in `public` mode | HTTP 7070, published on `127.0.0.1` at `BIGBROTR_HTTP_PORT` of `.env`, 7070 by default; metrics 9466 | always | v0.6 |
 | `tor` | Tor SOCKS proxy | — | SOCKS 9050 | when `[collect] networks` holds `"tor"` | v0.5 |
