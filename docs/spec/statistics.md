@@ -83,12 +83,12 @@ CREATE TABLE bigbrotr.day_bodies (
     msat    UInt64, invoice FixedString(16),
     targets Array(Tuple(target_type Enum8('p' = 1, 'e' = 2, 'P' = 3), target FixedString(32))))),
   ver UInt32, ins UInt16
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- Of the events with a sighting or a body on d1..d2, the ones whose body was stored before d1
 CREATE TABLE bigbrotr.day_known (
   created_at UInt64, id FixedString(32), pubkey FixedString(32)
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- Every (event, canonical relay) pair of the events of the pass, with ins <= d2
 CREATE TABLE bigbrotr.day_pairs (
@@ -101,7 +101,7 @@ CREATE TABLE bigbrotr.day_pairs (
   ll UInt16,               -- that insert day of fl; 0: none
   la UInt16,               -- the first insert day with a local row that the relay served with no AUTH (src 0, method live or req); 0: none
   readded UInt8            -- 1: the created_at month of the pair is in {removed_sg}
-) ENGINE = MergeTree ORDER BY (created_at, id, relay) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id, relay) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- One row per event of day_pairs and insert day x of d1..d2 on which a pair of the event is new
 CREATE TABLE bigbrotr.day_events (
@@ -114,7 +114,7 @@ CREATE TABLE bigbrotr.day_events (
   fl_relay UInt32,         -- the relay of that first local live arrival; 0: none
   pubkey FixedString(32),  -- the author, as in day_pairs
   lr Array(UInt32)         -- the relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival
-) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- The events whose first body row has an insert day of d1..d2, with the columns the steps need
 CREATE TABLE bigbrotr.day_new (
@@ -129,14 +129,14 @@ CREATE TABLE bigbrotr.day_new (
     class   Enum8('counts' = 1, 'invalid' = 2, 'implausible' = 3, 'self' = 4, 'receiver_signed' = 5),
     msat    UInt64, invoice FixedString(16),
     targets Array(Tuple(target_type Enum8('p' = 1, 'e' = 2, 'P' = 3), target FixedString(32)))))
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- The events of the pass that can break an invariant of the record (#day-faults)
 CREATE TABLE bigbrotr.day_faults (
   created_at UInt64, id FixedString(32),
   has_body UInt8,              -- 1: a body with no sighting on d1..d2; 0: a sighting with no body
   ins UInt16                   -- the first insert day of that row in d1..d2
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 ```
 
 First the copy, for all `created_at` at once, and `day_known` for the slices of 8 K rows; then per slice `[{a}, {b}]` the pairs, the changes and the new events. `{keys}` is, in the day job, `AND (created_at, id) IN (SELECT created_at, id FROM bigbrotr.sightings WHERE ins BETWEEN {d1} AND {d2} AND created_at >= {a} AND created_at <= {b})`; a rebuild leaves it out. `mon(t)` is the partition value of [data.md#conventions](data.md#conventions):
@@ -2338,7 +2338,7 @@ CREATE TABLE bigbrotr.day_tags (
   facet LowCardinality(String), value String,
   pk8   FixedString(8), day Date, kind UInt16, fi UInt16,
   n     UInt32             -- new events of the key with this value
-) ENGINE = MergeTree ORDER BY (facet, value, pk8, day, kind, fi) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (facet, value, pk8, day, kind, fi) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 INSERT INTO bigbrotr.day_tags
 SELECT f.1 AS facet, f.2 AS value, toFixedString(substring(pubkey, 1, 8), 8) AS pk8,
