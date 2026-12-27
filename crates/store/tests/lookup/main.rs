@@ -5,6 +5,7 @@
 
 mod addresses;
 mod checks;
+mod choice;
 mod fixture;
 mod names;
 mod nip11;

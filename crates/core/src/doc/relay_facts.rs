@@ -37,7 +37,7 @@ pub struct RelayAccess {
     pub asks: Vec<Asks>,
     /// What its latest information document states; null with no document.
     pub stated: Option<Vec<Asks>>,
-    /// What its latest answers to this installation asked for; null when none was measured.
+    /// What its latest answers to this installation asked for; null when its latest check read nothing and it asked for nothing.
     pub seen: Option<Vec<Asks>>,
 }
 

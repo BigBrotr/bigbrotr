@@ -3,10 +3,15 @@
 
 use std::collections::HashMap;
 
-use bigbrotr_core::doc::{Collection, MissingWord, Reach, RelayItem};
+use bigbrotr_core::doc::{
+    Collection, DeclaredBy, DmWithoutAuth, MissingWord, Reach, RelayItem, RelayKeeps,
+};
 
-/// The values of every collected relay, or of the one that a document asks for.
-#[derive(Clone, Debug, Default)]
+/// The values of a field by registry number, or the word for why no relay has one.
+pub type Part<T> = Result<HashMap<u32, T>, MissingWord>;
+
+/// The values of every relay, or of the one that a document asks for.
+#[derive(Clone, Debug)]
 pub struct Collections {
     /// By registry number.
     pub of: HashMap<u32, Collection>,
@@ -14,28 +19,35 @@ pub struct Collections {
     pub other: Collection,
     /// The fields that no relay has a value of, each with its word.
     pub missing: Vec<(&'static str, MissingWord)>,
-    /// The reach of every relay that has a share, collected or not: the census measures it, for the relay list alone.
-    pub reach: HashMap<u32, Reach>,
-    /// Why no relay has a reach; `None`: a relay without one was not measured.
-    pub no_reach: Option<MissingWord>,
+    /// The reach of every relay that has a share, collected or not: the census measures it.
+    pub reach: Part<Reach>,
+    /// The authors that name each relay, collected or not; a relay that no list names is not here.
+    pub declared_by: Part<DeclaredBy>,
+    /// What the audits measured of each relay, with nothing `declared`; a relay that none compared is not here.
+    pub keeps: HashMap<u32, RelayKeeps>,
+    /// The direct messages that each relay gave with no login.
+    pub dm_without_auth: Part<DmWithoutAuth>,
+    /// Those of a relay that no list names, with the day of the lists.
+    pub no_author: Option<DeclaredBy>,
+}
+
+/// The values of an installation whose collect does not run.
+impl Default for Collections {
+    fn default() -> Collections {
+        Collections {
+            of: HashMap::new(),
+            other: Collection::default(),
+            missing: Vec::new(),
+            reach: Err(MissingWord::NotMeasured),
+            declared_by: Err(MissingWord::NotCollected),
+            keeps: HashMap::new(),
+            dm_without_auth: Err(MissingWord::NotCollected),
+            no_author: None,
+        }
+    }
 }
 
 impl Collections {
-    /// Those of a relay that collect does not read. Its document shows them when collect began to read it meanwhile.
-    pub fn not_collected() -> Collections {
-        let fields = [
-            "events_30d",
-            "days",
-            "seen_on_no_other",
-            "removals",
-            "history",
-        ];
-        Collections {
-            missing: fields.map(|f| (f, MissingWord::NotCollected)).to_vec(),
-            ..Collections::default()
-        }
-    }
-
     /// The `collection` of the relay with the number `relay`, and the paths that its document adds to `missing`.
     pub(super) fn object(&self, relay: u32) -> (Collection, Vec<(String, MissingWord)>) {
         let missing = self.missing.iter();
@@ -50,18 +62,12 @@ impl Collections {
         item.seen_on_no_other.clone_from(&of.seen_on_no_other);
         item.removals.clone_from(&of.removals);
         item.history.clone_from(&of.history);
-        let missing = self.missing.iter().filter(|(field, _)| *field != "days");
+        let missing = self
+            .missing
+            .iter()
+            .filter(|(field, _)| !matches!(*field, "days" | "arrived_first"));
         let missing = missing.map(|(field, word)| ((*field).to_owned(), *word));
         item.missing.0.extend(missing);
-    }
-
-    /// Fills the reach of `item`, the item of the relay with the number `relay`.
-    pub(super) fn fill_reach(&self, item: &mut RelayItem, relay: u32) {
-        item.reach = self.reach.get(&relay).cloned();
-        if item.reach.is_none() {
-            let word = self.no_reach.unwrap_or(MissingWord::NotMeasured);
-            item.missing.0.push(("reach".to_owned(), word));
-        }
     }
 
     fn of(&self, relay: u32) -> &Collection {

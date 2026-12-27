@@ -38,6 +38,7 @@ fn matching(p: &mut Params) -> RelayFilter {
         nip: p.one("nip", params::number),
         software: p.one("software", text),
         requires: p.one("requires", params::word),
+        writes: p.list("writes", params::word),
         country: p.list("country", country_code),
         url: p.one("relay", params::relay),
         q: p.one("q", text),

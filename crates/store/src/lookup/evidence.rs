@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    CheckStatus, LimitedAnswer, LimitedRounds, OpenSuccess, RefusedAnswer, RefusedBy,
+    Asks, CheckStatus, Limitation, LimitedAnswer, LimitedRounds, OpenSuccess, ProbeRead,
+    ProbeWrite, RefusedAnswer, RefusedBy, RelayAccess, RelayWrites, RetentionEntry,
 };
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::{
@@ -143,9 +144,14 @@ pub(super) fn delivers(rounds: &[census_reads::Round], lines: &[Line]) -> bool {
     since.peek().is_some() && since.all(live)
 }
 
+/// The checks that `facts` reads.
+const FACTS: &str = "type IN ('open', 'read', 'write', 'stored', 'retained', 'nip11')";
+/// So many read-backs of the write probe are looked at, the newest ones: a probe is made once a day.
+const READ_BACKS: usize = 40;
+
 /// The rows of `checks` that `facts` reads.
 pub(super) enum Rows {
-    /// Every `open` and `read` row of one relay (id, host).
+    /// Every such row of one relay (id, host).
     Relay(u32, u32),
     /// Those of every relay in `LIST_MS`.
     List,
@@ -156,10 +162,10 @@ impl Rows {
     fn sql(&self, now_ms: i64) -> String {
         match self {
             Rows::Relay(relay, host) => {
-                format!("type IN ('open', 'read') AND host = {host} AND relay = {relay}")
+                format!("{FACTS} AND host = {host} AND relay = {relay}")
             }
             Rows::List => format!(
-                "type IN ('open', 'read') AND relay != 0 AND at >= fromUnixTimestamp64Milli({})",
+                "{FACTS} AND relay != 0 AND at >= fromUnixTimestamp64Milli({})",
                 now_ms - LIST_MS
             ),
         }
@@ -170,10 +176,10 @@ impl Rows {
 #[derive(Clone, Debug, Default, clickhouse::Row, Deserialize)]
 pub(super) struct Facts {
     pub(super) relay: u32,
-    /// The latest census check that ran: its time, and the status and reason of its row (of the `read` when both
-    /// rows of a check ran).
+    /// The latest census `open` and `read` that ran: its time, and the status, the reason and the HTTP status of its row
+    /// (of the `read` when both rows of a check ran).
     pub(super) last_ms: Option<i64>,
-    pub(super) last: (String, String),
+    pub(super) last: (String, String, Option<u16>),
     /// The `ok` census `open` and `read` checks of 24 h, and the median `ms` of each (nearest rank).
     pub(super) opens: u64,
     pub(super) open_p50: u32,
@@ -188,9 +194,66 @@ pub(super) struct Facts {
     /// The census checks of 24 h that the relay answered or failed, in the order of time, each with whether it failed;
     /// empty when none failed. A refused one is not among them.
     pub(super) tried: Vec<(i64, bool)>,
+    /// The newest `write` of the probe that ran in 30 days: its time (0: none), its status and its reason.
+    write: (i64, String, String),
+    /// The reads of the events of the probe in 30 days that say whether the relay gave the event, `stored` and
+    /// `retained`, the newest first: the event, the time, whether it did.
+    stored: Vec<([u8; 32], i64, bool)>,
+    retained: Vec<([u8; 32], i64, bool)>,
+    /// The newest `nip11` that ran: its status (`""`: none) and its document.
+    nip11: (String, Option<[u8; 32]>),
+    /// `docs.facts` of that document; empty with none, and for one that the census has not read by its rules yet.
+    document: String,
 }
 
 impl Facts {
+    /// What the newest NIP-11 document of the relay states; `None` with no document.
+    pub(super) fn stated(&self) -> Result<Option<Stated>, LookupError> {
+        Ok(match self.nip11.1 {
+            Some(_) => Some(Stated::read(&self.document)?),
+            None => None,
+        })
+    }
+
+    /// What the relay did with the event of the write probe.
+    pub(super) fn writes(&self) -> Result<Option<RelayWrites>, Error> {
+        let at = "read the write probe of the relays";
+        let (at_ms, status, reason) = &self.write;
+        if *at_ms == 0 {
+            return Ok(None);
+        }
+        let write = ProbeWrite {
+            at_ms: *at_ms,
+            status: word(status, at)?,
+            reason: census_reads::reason(reason, at)?,
+        };
+        let reads = |of: &[([u8; 32], i64, bool)]| -> Vec<ProbeRead> {
+            let read = |&(event, at_ms, found)| ProbeRead {
+                event,
+                at_ms,
+                found,
+            };
+            of.iter().map(read).collect()
+        };
+        Ok(RelayWrites::new(
+            Some(write),
+            &reads(&self.stored),
+            &reads(&self.retained),
+        ))
+    }
+
+    /// What the newest answers of the relay asked for; `None` when the newest check gave no event and no such word: a
+    /// relay that does not answer is not open.
+    fn seen(&self) -> Option<Vec<Asks>> {
+        let (status, reason, http) = &self.last;
+        let write = &self.write.2;
+        let auth = reason == "auth-required" || *http == Some(401);
+        let payment =
+            [reason, write].iter().any(|r| *r == "payment-required") || *http == Some(402);
+        let asks = [(auth, Asks::Auth), (payment, Asks::Payment)];
+        let asks: Vec<Asks> = asks.iter().filter(|(is, _)| *is).map(|(_, a)| *a).collect();
+        (status == "ok" || !asks.is_empty()).then_some(asks)
+    }
     pub(super) fn last_check_reason(&self) -> Option<String> {
         matches!(self.last.0.as_str(), "fail" | "unknown")
             .then(|| self.last.1.clone())
@@ -210,11 +273,32 @@ impl Facts {
     }
 }
 
-/// The NIPs that this installation saw work at v0.3 (docs/spec/census.md#checks): 42 for an `AUTH` challenge in a
-/// `read` row of either writer in 30 days, 77 for the class `nip77` of the probe.
+/// What the relay asks before it serves (docs/spec/api.md#relay-facts): what `stated`, its document, says, and what its
+/// answers asked. `refuses_anonymous`: collect saw it refuse an anonymous read.
+pub(super) fn access(
+    facts: Option<&Facts>,
+    stated: Option<&Stated>,
+    refuses_anonymous: bool,
+) -> Option<RelayAccess> {
+    let mut seen = facts.and_then(Facts::seen);
+    if refuses_anonymous {
+        let seen = seen.get_or_insert_default();
+        if !seen.contains(&Asks::Auth) {
+            seen.insert(0, Asks::Auth);
+        }
+    }
+    RelayAccess::new(stated.map(Stated::asks), seen)
+}
+
+/// The NIPs that this installation saw work (docs/spec/census.md#checks): 11 for a newest `nip11` check that is `ok`, 42
+/// for an `AUTH` challenge in a `read` row of either writer in 30 days or a write taken after AUTH, 77 for the class
+/// `nip77` of the probe.
 pub(super) fn tested_nips(facts: Option<&Facts>, class: Option<Class>) -> Vec<u16> {
     let mut out = Vec::new();
-    if facts.is_some_and(|f| f.auth == 1) {
+    if facts.is_some_and(|f| f.nip11.0 == "ok") {
+        out.push(11);
+    }
+    if facts.is_some_and(|f| f.auth == 1 || f.write.2 == "after-auth") {
         out.push(42);
     }
     if class == Some(Class::Nip77) {
@@ -224,7 +308,8 @@ pub(super) fn tested_nips(facts: Option<&Facts>, class: Option<Class>) -> Vec<u1
 }
 
 /// The `Facts` of every relay with a row in `rows`, at `now_ms`, from one read of `checks`. The
-/// medians are of the nearest rank (`quantileExactLow`), so a median is a measured `ms`.
+/// medians are of the nearest rank (`quantileExactLow`), so a median is a measured `ms`. The documents are read beside it,
+/// once for all the relays.
 pub(super) async fn facts(
     reads: &Reads<'_>,
     rows: &Rows,
@@ -240,25 +325,42 @@ pub(super) async fn facts(
     let failed = "status = 'fail' AND NOT refused AND NOT answers";
     let tried =
         format!("census AND {day} AND (type = 'read' AND status = 'ok' OR answers OR {failed})");
+    let month = format!("at >= fromUnixTimestamp64Milli({})", now_ms - LIST_MS);
+    let read_back = |kind: &str| {
+        format!(
+            "arraySlice(arrayReverseSort(x -> x.2, groupArrayIf(\
+               (assumeNotNull(probe_event), toUnixTimestamp64Milli(at), toBool(status = 'ok')), \
+               own AND type = '{kind}' AND probe_event IS NOT NULL AND (status = 'ok' OR reason = 'missing') AND {month})), \
+             1, {READ_BACKS}) AS {kind}"
+        )
+    };
+    let (stored, retained) = (read_back("stored"), read_back("retained"));
     reads
         .query(&format!(
-            "SELECT relay, \
+            "SELECT f.*, d.facts AS document FROM (SELECT relay, \
                toUnixTimestamp64Milli(maxIfOrNull(at, census AND status != 'skip')) AS last_ms, \
-               argMaxIf(tuple(toString(status), toString(reason)), tuple(at, toInt8(type)), \
+               argMaxIf(tuple(toString(status), toString(reason), http_status), tuple(at, toInt8(type)), \
                         census AND status != 'skip') AS last, \
                countIf({ok_open}) AS opens, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_open}) AS open_p50, \
                countIf({ok_read}) AS reads, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_read}) AS read_p50, \
-               maxIf(auth_challenge, type = 'read' AND at >= fromUnixTimestamp64Milli({month})) AS auth, \
+               maxIf(auth_challenge, type = 'read' AND at >= fromUnixTimestamp64Milli({tested})) AS auth, \
                toUnixTimestamp64Milli(maxIfOrNull(at, {open})) AS open_ms, \
                argMaxIf(tuple(ip, CAST(cdn AS String)), at, {open}) AS address, \
                if(countIf(census AND {day} AND {failed}) = 0, [], \
-                  arraySort(groupArrayIf(tuple(toUnixTimestamp64Milli(at), {failed}), {tried}))) AS tried \
-             FROM (SELECT relay, type, at, status, reason, ms, auth_challenge, ip, cdn, {refused} AS refused, \
-                          type = 'read' AND (auth_challenge OR reason IN ({answers})) AS answers, \
-                          method < {COLLECT_METHOD} AS census \
+                  arraySort(groupArrayIf(tuple(toUnixTimestamp64Milli(at), {failed}), {tried}))) AS tried, \
+               argMaxIf(tuple(toUnixTimestamp64Milli(at), toString(status), toString(reason)), at, \
+                        own AND type = 'write' AND status IN ('ok', 'fail') AND {month}) AS write, \
+               {stored}, {retained}, \
+               argMaxIf(tuple(toString(status), doc), at, own AND type = 'nip11' AND status != 'skip') AS nip11, \
+               ifNull(nip11.2, toFixedString('', 32)) AS sha256 \
+             FROM (SELECT relay, type, at, status, reason, ms, http_status, auth_challenge, ip, cdn, probe_event, doc, \
+                          {refused} AS refused, type = 'read' AND (auth_challenge OR reason IN ({answers})) AS answers, \
+                          method < {COLLECT_METHOD} AS own, own AND type IN ('open', 'read') AS census \
                    FROM checks WHERE {rows}) \
-             GROUP BY relay ORDER BY relay",
-            month = now_ms - TESTED_42_MS,
+             GROUP BY relay) AS f \
+             LEFT JOIN (SELECT sha256, facts FROM docs FINAL WHERE facts != '') AS d ON d.sha256 = f.sha256 \
+             ORDER BY f.relay",
+            tested = now_ms - TESTED_42_MS,
             rows = rows.sql(now_ms),
             refused = refused_sql(),
             answers = CheckReason::ANSWERS
@@ -268,6 +370,43 @@ pub(super) async fn facts(
         .fetch_all()
         .await
         .map_err(ch_error("read the census facts of the relays"))
+}
+
+/// What a relay states in its NIP-11 document, as the census extracted it (`docs.facts`,
+/// docs/spec/census.md#check-result).
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+pub(super) struct Stated {
+    pub(super) software: Option<String>,
+    pub(super) version: Option<String>,
+    pub(super) declared_nips: Option<Vec<u16>>,
+    pub(super) limitation: Option<Limitation>,
+    pub(super) retention: Option<Vec<RetentionEntry>>,
+}
+
+impl Stated {
+    /// The fields of `facts`; none for the empty text, a document that no rule was read on. A text of another shape is
+    /// a problem, never a document that states nothing.
+    pub(super) fn read(facts: &str) -> Result<Stated, LookupError> {
+        if facts.is_empty() {
+            return Ok(Stated::default());
+        }
+        serde_json::from_str(facts).map_err(|e| LookupError::Row {
+            view: "docs",
+            detail: format!("the facts of a document: {e}"),
+        })
+    }
+
+    fn asks(&self) -> Vec<Asks> {
+        let states = |of: fn(&Limitation) -> Option<bool>| {
+            self.limitation.as_ref().and_then(of) == Some(true)
+        };
+        let asks = [
+            (states(|l| l.auth_required), Asks::Auth),
+            (states(|l| l.payment_required), Asks::Payment),
+        ];
+        asks.iter().filter(|(is, _)| *is).map(|(_, a)| *a).collect()
+    }
 }
 
 /// An address, and the country where the census placed it.

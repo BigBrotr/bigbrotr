@@ -147,11 +147,19 @@ async fn relay_doors_equal_lookup() {
 
     // no job has run, and no session asked for history
     let nothing = Collections {
-        missing: ["events_30d", "days", "seen_on_no_other"]
-            .map(|field| (field, MissingWord::NotYet))
-            .to_vec(),
+        missing: [
+            "events_30d",
+            "days",
+            "seen_on_no_other",
+            "removals",
+            "arrived_first",
+        ]
+        .map(|field| (field, MissingWord::NotYet))
+        .to_vec(),
+        declared_by: Err(MissingWord::NotYet),
+        dm_without_auth: Err(MissingWord::NotYet),
         // the census runs, and has ended no day
-        no_reach: Some(MissingWord::NotYet),
+        reach: Err(MissingWord::NotYet),
         ..Collections::default()
     };
     for u in &urls {

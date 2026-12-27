@@ -8,8 +8,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
-    CheckStatus, CheckType, Health, Missing, MissingWord, Network, RelayDoc, RelayState, RelaysBy,
-    RelaysDoc,
+    Asks, CheckStatus, CheckType, Health, Missing, MissingWord, Network, RelayDoc, RelayState,
+    RelaysBy, RelaysDoc,
 };
 use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::relay_state::{self, CheckReason, Failing};
@@ -19,8 +19,7 @@ use bigbrotr_core::{Access, Method};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup::{
-    self, CheckFilter, Collect, LookupError, RelayFilter, Relays, Requires, Scope, SessionFilter,
-    Sort,
+    self, CheckFilter, Collect, LookupError, RelayFilter, Relays, Scope, SessionFilter, Sort,
 };
 use bigbrotr_store::pg::rows::candidate::Status as CandidateStatus;
 use bigbrotr_store::pg::rows::health::Words;
@@ -1300,7 +1299,7 @@ async fn relay_list_filters() {
         ),
         (
             known(RelayFilter {
-                requires: Some(Requires::Auth),
+                requires: Some(Asks::Auth),
                 ..RelayFilter::default()
             }),
             urls_of(&db, "s.auth_required").await,
@@ -1308,7 +1307,7 @@ async fn relay_list_filters() {
         // no NIP-11 before v0.5: a declared NIP, a software and a payment match no relay
         (
             known(RelayFilter {
-                requires: Some(Requires::Payment),
+                requires: Some(Asks::Payment),
                 ..RelayFilter::default()
             }),
             Vec::new(),
