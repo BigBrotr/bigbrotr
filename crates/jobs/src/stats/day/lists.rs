@@ -2,27 +2,16 @@
 //! `write_relay_span` for kind 10002. A day reads every version of the authors with a new one, and writes what these
 //! changed; a rebuild reads every author. The authors go in parts of the order of the `events` key.
 
-use std::collections::HashSet;
-
-use bigbrotr_core::url::canonical;
-use clickhouse::Row;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::step::insert;
+use super::urls;
 use crate::Error;
 use crate::stats::run::place::{self, Target};
-use crate::stats::run::{
-    self, Cut, Job, Keys, Session, Statement, halves, in_parts, is_over_memory,
-};
+use crate::stats::run::{self, Cut, Job, Keys, Session, Statement, halves, in_parts};
 use crate::stats::sql;
 
 /// The versions of the lists of a step, in both states.
 const VERSIONS: &str = "list_versions";
-
-/// A part of the step of `write_relay_span` has this many times fewer rows than one of a statement that stays in the
-/// engine: its rows come to the process, for the URL rules.
-const TO_THE_PROCESS: u64 = 16;
 
 /// The authors in parts of at most `k` rows, from the rows by the first byte of their keys, in the order of the bytes.
 /// A byte above `k` is a part of its own. The parts hold every author.
@@ -129,19 +118,6 @@ pub(super) async fn spans(
     place::renew(job.store, VERSIONS).await
 }
 
-/// One row of `write_relay_span.sql`: a version, or one of its relays.
-#[derive(Row, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-struct Written {
-    author: String,
-    /// `''`: the row of the version itself.
-    url: String,
-    marker: String,
-    t_from: u64,
-    t_to: u64,
-    list: String,
-    known: u8,
-}
-
 /// Fills `write_relay_span_next` as `spans` does, with each URL in canonical form.
 pub(super) async fn relays(
     job: Job<'_>,
@@ -149,63 +125,16 @@ pub(super) async fn relays(
     days: (u16, u16),
     k: u64,
 ) -> Result<(), Error> {
-    const FILE: &str = "write_relay_span";
+    const TABLE: &str = "write_relay_span";
     let lists = Lists::new(job, session, &[10_002], days);
-    let mut parts = lists.parts((k / TO_THE_PROCESS).max(1)).await?;
+    let parts = lists.parts(k).await?;
     lists.versions(&parts).await?;
-    parts.reverse();
-    while let Some(part) = parts.pop() {
-        let params = [&lists.params[..], &part.bounds()].concat();
-        let written: Vec<Written> = match run::rows(job, sql::load(FILE)?, &params, FILE).await {
-            Ok(written) => written,
-            Err(error) => {
-                let halves = if is_over_memory(&error) {
-                    lists.cut(part).await?
-                } else {
-                    Vec::new()
-                };
-                if halves.is_empty() {
-                    return Err(error);
-                }
-                parts.extend(halves.into_iter().rev());
-                continue;
-            }
-        };
-        insert(
-            job,
-            session,
-            "write_relay_span_rows",
-            &canonical_rows(written),
-        )
-        .await?;
-    }
+    urls::renew(job, session).await?;
+    (lists.send("write_relay_span_urls", urls::URLS, &parts)).await?;
+    urls::forms(job, session).await?;
+    lists.send(TABLE, Target::Next(TABLE), &parts).await?;
+    urls::drop_urls(job).await?;
     place::renew(job.store, VERSIONS).await
-}
-
-/// The marker of a relay whose tag has a text that is not `read` or `write`.
-const OTHER: &str = "other";
-
-/// `rows` with the URL of each one in canonical form, without the rows whose URL the rules reject and without the
-/// duplicates that the forms of one URL make. A relay that a list names with no marker too has no row with `OTHER`:
-/// both stand for no marker in `relay_list`.
-fn canonical_rows(rows: Vec<Written>) -> Vec<Written> {
-    let mut rows: Vec<Written> = rows
-        .into_iter()
-        .filter_map(|mut row| {
-            if !row.url.is_empty() {
-                row.url = canonical(&row.url).ok()?.as_str().to_owned();
-            }
-            Some(row)
-        })
-        .collect();
-    rows.sort_unstable();
-    rows.dedup();
-    let of = |row: &Written| (row.author.clone(), row.url.clone(), row.list.clone());
-    let unmarked: HashSet<_> = (rows.iter().filter(|row| row.marker.is_empty()))
-        .map(of)
-        .collect();
-    rows.retain(|row| row.marker != OTHER || !unmarked.contains(&of(row)));
-    rows
 }
 
 #[cfg(test)]
