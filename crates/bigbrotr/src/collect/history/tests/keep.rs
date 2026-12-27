@@ -208,8 +208,13 @@ async fn no_plan_before_the_bottom_is_read() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn audits_stay_above_the_bottom() {
     let db = TempDb::new().await;
+    // A duration counts back from the newest month that the record reached: the relay holds events up to the last one.
+    let recent = [NOV_1, DEC_1].map(|start| synthetic_at(1, start + 86_400));
     let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: one_a_month(),
+        corpus: one_a_month()
+            .into_iter()
+            .chain(recent.into_iter().flatten())
+            .collect(),
         relays: 1,
         rate: Rate::off(),
         hostile: Vec::new(),
