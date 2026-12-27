@@ -5,7 +5,7 @@ use bigbrotr_serve::{http, web};
 use crate::common::{OPS, app, asked, start};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::world;
-use crate::world::ch;
+use crate::world::{R, ch, registry};
 
 /// The words of the cells of each row of the table in `block`.
 fn rows(page: &[Tag], block: &str) -> Vec<Vec<String>> {
@@ -136,6 +136,44 @@ async fn one_row_per_relay() {
     let methods = rows(&tags(own.text()), "history");
     let methods: Vec<&str> = methods.iter().map(|row| row[0].as_str()).collect();
     assert_eq!(methods, ["neg", "req"]);
+}
+
+// Property: a whole page, of twelve months and of relays with the longest addresses and with many windows that failed, keeps
+// its budget. Source of truth: "100 KB" of docs/spec/web.md#speed.
+#[tokio::test]
+async fn coverage_fits_a_page() {
+    let db = world().await;
+    let name = |n: u32| format!("ws://{}{n}.onion", "k".repeat(53));
+    let relays: Vec<R> = (100..140)
+        .map(|n| R::active(n, &name(n), n, "up"))
+        .collect();
+    registry(&db, &relays).await;
+    ch(
+        &db,
+        "INSERT INTO coverage_month (relay, month, access, method, covered_s, window_s, kinds_skipped, statuses, as_of) \
+         SELECT 100 + number % 40, toYYYYMM(addMonths(toDate('2026-01-01'), intDiv(number, 40))), 'anon', 'req', \
+                [0, 1000000, 2592000][1 + number % 3], 2592000, [], map(if(number % 3 = 0, 'refused', 'ok'), 3), 20796 \
+         FROM numbers(480)",
+    )
+    .await;
+    // of each year one half that is covered, a window that failed and a gap; the other method failed everywhere
+    ch(
+        &db,
+        "INSERT INTO coverage_span WITH arrayMap(y -> toUInt64(1577836800 + y * 31536000), range(7)) AS years \
+         SELECT 100 + number % 40, 'anon', if(number < 40, 'req', 'neg'), \
+                if(number < 40, arrayMap(t -> (t, least(t + 15000000, 1796860800), []), arrayFilter(t -> t < 1796860800, years)), []), \
+                [], arrayMap(t -> (t + 15000000, t + 25000000, 'interrupted'), arrayFilter(t -> t < 1766000000, years)), 20796 \
+         FROM numbers(80)",
+    )
+    .await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let page = asked(addr, "/coverage", OPS).await;
+    assert_eq!(page.status, 200, "{}", page.text());
+    let found = tags(page.text());
+    assert_eq!(rows(&found, "relays").len(), 20);
+    assert_eq!(rows(&found, "nums-months").len(), 12);
+    let bytes = page.text().len();
+    assert!(bytes < 100_000, "{bytes}");
 }
 
 // Property: where the read of one of the two lists fails, its notice stands in its place and the other list is there;
