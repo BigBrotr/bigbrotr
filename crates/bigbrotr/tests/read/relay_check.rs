@@ -279,6 +279,7 @@ async fn writes_without_collect() {
         ("page", Value::Null),
         ("auth_required", json!(false)),
         ("broad_filters_refused", json!(false)),
+        ("history_filter", json!("all")),
         ("depth_limit", Value::Null),
     ] {
         assert_eq!(after[key], want, "{key}");
@@ -295,6 +296,7 @@ async fn writes_without_collect() {
         "page",
         "auth_required",
         "broad_filters_refused",
+        "history_filter",
         "depth_limit",
     ];
     for (key, value) in before.as_object().unwrap() {
