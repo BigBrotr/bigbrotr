@@ -148,11 +148,11 @@ async fn present_state_goes_to_the_bottom() {
         hex::encode(profile.id.0)
     );
 
-    let wiring = Wiring {
+    let goes_on = Wiring {
         first_step: steps,
         ..wiring()
     };
-    let mut role = Role::start_with(&db, &asked, SINCE, wiring).await;
+    let mut role = Role::start_with(&db, &asked, SINCE, goes_on).await;
     steps_on(&mut role, 8).await;
     role.stop().await;
     let again = rows(&db).await;
