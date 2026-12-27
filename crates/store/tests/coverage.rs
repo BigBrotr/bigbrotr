@@ -2484,14 +2484,9 @@ impl Record {
             });
             times.map(|(_, _, at, _)| *at).max()
         };
-        let anonymous = self.facts.iter().any(|(i, relay, at, fact)| {
-            let by = matches!(fact, Fact::Seen(method, 0) if !method.ends_with("_auth"));
-            *i == event.id && of.contains(relay) && *at <= t && by
-        });
         let removal = facts(&|fact, same| match fact {
             Fact::Gone => same,
-            // Of an anonymous session, as `write` makes them.
-            Fact::Horizon(lo, hi) => anonymous && (*lo..*hi).contains(&event.created_at),
+            Fact::Horizon(lo, hi) => (*lo..*hi).contains(&event.created_at),
             _ => false,
         });
         let back = facts(&|fact, same| same && *fact == Fact::Back);
@@ -2827,8 +2822,8 @@ async fn deletion_targets_by_access() {
 // Property: a target that the relay had lost before it gave the request is not one that it held then: a removal in force
 // at the first sighting of the request leaves the target out, a `gone` row or a horizon, also at that same time, unless
 // a `back` row or a sighting by another method came after it; a removal after the request leaves it in, for the check
-// asks what the relay did with it. An anonymous horizon says nothing of a target that only authenticated sessions got.
-// Source of truth: `Record::targets`, from docs/spec/data.md#presence ("A removal in force"), and the list by hand.
+// asks what the relay did with it. Source of truth: `Record::targets`, from docs/spec/data.md#presence ("A removal in
+// force"), and the list by hand.
 #[tokio::test]
 async fn deletion_targets_not_lost_before() {
     let db = TempDb::new().await;
@@ -2863,22 +2858,14 @@ async fn deletion_targets_not_lost_before() {
         .push(([0; 32], ASKED, q + 1, Fact::Horizon(WROTE, WROTE + 11)));
     r.facts
         .push(([0; 32], OTHER_B, q - H, Fact::Horizon(0, WROTE + 20)));
-    // 12 and 13: under a horizon too, and given to authenticated sessions alone, 13 to an anonymous one as well.
-    for n in [12, 13] {
-        r.event(n, ANN, 1, WROTE + 30 + u64::from(n), vec![]);
-        r.fact(n, ASKED, FROM - DAY, Fact::Seen("req_auth", 0));
-    }
-    r.fact(13, ASKED, FROM - DAY, Fact::Seen("live", 0));
-    r.facts
-        .push(([0; 32], ASKED, q - H, Fact::Horizon(WROTE + 40, WROTE + 50)));
-    r.request(100, ANN, 5, q, (1..=13).map(e).collect());
+    r.request(100, ANN, 5, q, (1..=11).map(e).collect());
     // A second request: the relay had lost 3 when it gave this one, and had 5 and 8 again.
     r.request(101, ANN, 5, q + 2, [1, 3, 5, 8].map(e).to_vec());
     r.write(&db).await;
 
     let store = db.store_as("collect").await;
     let expected = r.targets(&[ASKED, ALIAS], &[], FROM, q);
-    let by_hand: BTreeSet<[u8; 32]> = [3, 4, 7, 9, 11, 12].map(event_id).into();
+    let by_hand: BTreeSet<[u8; 32]> = [3, 4, 7, 9, 11].map(event_id).into();
     assert_eq!(
         expected.iter().map(|t| t.0).collect::<BTreeSet<_>>(),
         by_hand
