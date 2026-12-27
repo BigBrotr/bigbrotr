@@ -18,12 +18,12 @@ const OLD: u64 = T - 200 * DAY;
 const DELAYS: &str =
     "SELECT kind, month, b, toString(late) AS l, ins, n FROM delay_first FINAL ORDER BY ALL";
 
-/// The definition over the record: relay 3 is an alias of 1, and 4 a pseudo relay. The bucket of a delay is the number of
+/// The definition over the record, by address: 4 is a pseudo relay. The bucket of a delay is the number of
 /// its binary digits. Each late arrival is compared with every session.
 const DELAYS_DIRECT: &str = "\
 WITH
 new AS (SELECT any(kind) AS kind, created_at, id, min(ins) AS day FROM events GROUP BY created_at, id),
-live AS (SELECT created_at, id, if(relay = 3, 1, relay) AS relay, first_seen, ins FROM sightings
+live AS (SELECT created_at, id, relay, first_seen, ins FROM sightings
          WHERE src = 0 AND method IN ('live', 'live_auth') AND relay != 4),
 first AS (SELECT new.kind AS kind, new.created_at AS at, new.id AS id, new.day AS day,
                  argMin((live.relay, live.first_seen), (live.first_seen, live.relay)) AS one,
@@ -33,7 +33,7 @@ first AS (SELECT new.kind AS kind, new.created_at AS at, new.id AS id, new.day A
 late AS (SELECT kind, at, id, day, one.1 AS relay,
                 count() OVER (PARTITION BY day, one.1, toStartOfMinute(one.2)) AS together
          FROM first WHERE delay >= 3600),
-asked AS (SELECT if(relay = 3, 1, relay) AS relay, t_from, t_to, filter, toUnixTimestamp(ended) AS ended
+asked AS (SELECT relay, t_from, t_to, filter, toUnixTimestamp(ended) AS ended
           FROM sessions FINAL WHERE method != 'live' AND status != 'open'),
 known AS (SELECT DISTINCT late.id AS id FROM late CROSS JOIN asked
           WHERE asked.relay != late.relay AND asked.t_from <= late.at AND late.at < asked.t_to
@@ -53,7 +53,7 @@ FROM first GROUP BY kind, month, b, l, day ORDER BY ALL";
 
 const LAGS: &str = "SELECT relay, month, b, ins, n FROM relay_lag FINAL ORDER BY ALL";
 
-/// The definition over the record, with the same two relays apart: of each pair that arrived live on its first insert day,
+/// The definition over the record, where relay 3 is an alias of 1, and 4 a pseudo relay: of each pair that arrived live on its first insert day,
 /// the milliseconds after the first live arrival of the event up to that day, when the author's last list up to
 /// `created_at` names an address of the relay with no marker or `write`.
 const LAGS_DIRECT: &str = "\

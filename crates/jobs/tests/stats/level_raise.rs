@@ -192,11 +192,12 @@ async fn facet_month_marked() {
     let left = "SELECT count(*) FROM level_raise WHERE state != 'done' OR rebuilt_at IS NULL";
     let left = rig.db.postgres().query_one(left, &[]).await.unwrap();
     assert_eq!(left.get::<_, i64>(0), 0);
+    // The log has the epoch of the requests that it counted.
     let epochs = "SELECT array_agg(tbl ORDER BY tbl) FROM derived WHERE epoch > 3";
     let rebuilt = rig.db.postgres().query_one(epochs, &[]).await.unwrap();
     assert_eq!(
         rebuilt.get::<_, Vec<String>>(0),
-        ["deletion", "facet_day", "facet_month"]
+        ["deletion", "deletion_log", "facet_day", "facet_month"]
     );
     let again = rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
     assert!(again.is_none(), "{again:?}");

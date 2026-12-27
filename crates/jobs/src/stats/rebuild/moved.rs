@@ -56,6 +56,10 @@ const MOVED: (&str, &str) = (
     "moved",
     "(created_at UInt64, id FixedString(32), ins UInt16 DEFAULT 0) ENGINE = MergeTree ORDER BY (created_at, id)",
 );
+const LOST: (&str, &str) = (
+    "lost",
+    "(relay UInt32, canonical UInt32) ENGINE = MergeTree ORDER BY relay",
+);
 const SIGHTINGS: (&str, &str) = (
     "sightings",
     "AS sightings ENGINE = MergeTree ORDER BY (created_at, id)",
@@ -235,11 +239,10 @@ impl Group<'_> {
             return Ok(());
         };
         for ((step, epoch), next) in steps.into_iter().zip(nexts) {
-            if self.adds_up(step).await? {
-                self.put(step, next).await?;
-                done.ended.push(self.ended(step.table, epoch + 1));
-            } else {
+            if !self.adds_up(step).await? {
                 done.left.push(step.table);
+            } else if self.put(step, next).await? {
+                done.ended.push(self.ended(step.table, epoch + 1));
             }
         }
         Ok(())
@@ -248,7 +251,7 @@ impl Group<'_> {
     /// Drops what the group made for itself.
     async fn sweep(&self, tables: &[(Table, Derived)]) -> Result<(), Error> {
         let store = self.job.store;
-        for (part, _) in [MAP, MOVED, SIGHTINGS, EVENTS] {
+        for (part, _) in [MAP, MOVED, LOST, SIGHTINGS, EVENTS] {
             place::drop_part(store, part).await?;
         }
         for (part, _) in [SIGHTINGS, EVENTS] {
@@ -349,6 +352,8 @@ impl Group<'_> {
             if step.table == SPAN {
                 let gone = months_of(self.job, FROM_SIGHTINGS).await?;
                 let params = [("d2", self.day.into()), ("removed_sg", gone.into())];
+                place::part(store, LOST.0, LOST.1).await?;
+                self.send("relay_span_lost", &[]).await?;
                 self.send("relay_span_moved", &params).await?;
             } else {
                 self.difference(step.table).await?;
@@ -461,20 +466,20 @@ impl Group<'_> {
     }
 
     /// Puts `next` in the place of the table of `step`. The mark comes before it: a run that stops between the exchange and
-    /// its checkpoint would move the same events again, so the table is built whole then.
-    async fn put(&self, step: &'static Step, next: Next) -> Result<(), Error> {
+    /// its checkpoint would move the same events again, so the table is built whole then. `false`: another map was loaded
+    /// meanwhile, so a statement may have counted by it, and the table stays as it is for the next run.
+    async fn put(&self, step: &'static Step, next: Next) -> Result<bool, Error> {
         let table = step.table;
         let kept = self.kept(Table::Day(step)).await?;
         let session = self.session;
         session.prove().await?;
-        // Every row was counted by one map only when no other one was loaded meanwhile.
         let canon = loaded(self.job).await?;
+        if canon != self.canon {
+            return Ok(false);
+        }
         session
             .change(self.job, table, |row| row.state = State::Rebuilding)
             .await?;
-        if canon != self.canon {
-            return Ok(());
-        }
         place::exchange(self.job.store, next).await?;
         session
             .change(self.job, table, |row| {
@@ -483,7 +488,8 @@ impl Group<'_> {
                 row.canon_removed = kept;
                 row.epoch += 1;
             })
-            .await
+            .await?;
+        Ok(true)
     }
 }
 

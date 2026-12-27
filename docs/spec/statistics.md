@@ -388,7 +388,7 @@ An alias moves the counts of the events of its address and of no other one. So a
 |---|---|
 | a table that none of these rows can move (for `relay_day` no sighting, for `coverage_span` no session, for `id_checks` no sample) | writes the loaded version as its `canon`; its rows and its `epoch` stay |
 | the sums over events: `relay_day`, `relay_kind_month`, `seen_day`, `replication`, `author_relay`, `arrival_spread`, `relay_lag`, `relay_first`, `restricted_served` | *rows* − *rows of the moved events by the map before* + *rows of the moved events by the loaded map*, in `<table>_next`, which an exchange puts in place |
-| `relay_span` | takes in the times of the moved events by the loaded map; a relay whose first or last time was that of a moved event is read again from the addresses that it has now |
+| `relay_span` | takes in the times of the moved events by the loaded map; a relay that an address left, and whose first or last time was that of a moved event, is read again from the addresses that it has now |
 | the monthly tables | marks the months with a sighting of a changed address (of a table that says what a relay should have had, every month when one has sessions); each one runs again at once when these sightings are 1% of its pairs, else 30 days after its last run (start values, as [#monthly-hold](#monthly-hold)). `canon` moves when no marked month is left |
 | the others | the rebuild of above: they read the sessions, the samples, the audits, the registry or other tables, never the events |
 
@@ -396,7 +396,7 @@ An alias moves the counts of the events of its address and of no other one. So a
 
 **What it leaves to a rebuild.** A table goes to the rebuild of above when the moved events are more than a quarter of the events (start value: each is counted twice), when a statement does not fit the memory, and when `<table>_next` does not add up: a number under zero, or a row of an address that is an alias now, but for the removed months, whose rows stay by the map before (`canon_removed`). This last one happens after a removal: `author_relay` has no month in its key, so it still holds the events of a removed month, which no record gives back.
 
-**No row by two maps.** The dictionary holds its own version beside the map (`version`, the same in each row), so a job reads which map its statements count by from the place that they read it from. The day job leaves out a table whose `canon` is not that version, and puts no row in place when the version changed while it counted; a rebuild whose map changed leaves the table `rebuilding`, and it is due again. The state is `rebuilding` between the exchange and the checkpoint of a repaired table: a run that stops there would take the moved events out twice, so the table is rebuilt.
+**No row by two maps.** The dictionary holds its own version beside the map (`version`, the same in each row), so a job reads which map its statements count by from the place that they read it from. The day job leaves out a table whose `canon` is not that version, and puts no row in place when the version changed while it counted, and neither does this repair; a rebuild whose map changed leaves the table `rebuilding`, and it is due again. The state is `rebuilding` between the exchange and the checkpoint of a repaired table: a run that stops there would take the moved events out twice, so the table is rebuilt.
 
 `delay_first` counts by address, so no map moves it ([#delay-first](#delay-first)). Tests: `moved::equals_a_rebuild`, `rebuild::kept_rows_name_their_relay_map`, `month::another_map_runs_its_months`, `relay_map_undo`.
 
@@ -2935,7 +2935,7 @@ COMMENT 'Distinct events seen on one relay per UTC day of created_at.';
 
 A table with no `ins` that a day step adds to (`relay_span`, `author_kind`, `author_day`, `current`, `deletion`, the coverage tables) has no bound either: between the rows of a day and its checkpoint, a moment, its view holds that day too.
 
-**The relay of a row** of a table that counts distinct events is the one that the table counted, until its rebuild with a new relay map ([data.md#views](data.md#views), "Canonical relays"). `relay` in `bb.relay_list` and `bb.write_relay_span` is no count: it takes the loaded map at the read.
+**The relay of a row** of a table that counts distinct events is the one that the table counted, until it counts by a new relay map ([data.md#views](data.md#views), "Canonical relays"). `relay` in `bb.relay_list` and `bb.write_relay_span` is no count: it takes the loaded map at the read.
 
 **The sentence of each document.** `meaning` of a statistics document says in one sentence what is counted, on which axis and among what ([api.md#res-stats](api.md#res-stats)). A sentence of a question that counts events says whether they are published or standing ([api.md#published-standing](api.md#published-standing)). `core` holds the sentences in one list, with the theme of each question; those of the documents of v0.8 and v0.10 are in the sections of their tables.
 

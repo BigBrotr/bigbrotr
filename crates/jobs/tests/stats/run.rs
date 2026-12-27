@@ -285,6 +285,8 @@ async fn parts_of_a_second_make_it_whole() {
         ("removed_sg", Vec::<u32>::new().into()),
         ("facets", true.into()),
         ("content", false.into()),
+        ("sightings", "sightings".into()),
+        ("canon", "canon".into()),
     ];
     for table in ["day_pairs", "day_events", "day_new", "day_tags"] {
         place::renew(rig.db.store(), table).await.unwrap();

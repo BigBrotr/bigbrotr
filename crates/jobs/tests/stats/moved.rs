@@ -61,7 +61,10 @@ fn drawn() -> Vec<Ev> {
     let mut events = Vec::new();
     let author = |n: u64| hex32(0xa0, n);
     let second = |day: i32| u64::try_from(day).unwrap() * DAY;
-    let mut draw = |of: &[u32]| of[usize::try_from(numbers.below(of.len() as u64)).unwrap()];
+    let mut draw = |of: &[u32]| {
+        let n = numbers.below(u64::try_from(of.len()).unwrap());
+        of[usize::try_from(n).unwrap()]
+    };
     for n in 0..900_u64 {
         let ins = FIRST + i32::try_from(draw(&[0, 1, 2])).unwrap();
         let at = match draw(&[0, 1, 2]) {
@@ -153,12 +156,12 @@ async fn rebuilt(
     seen(rig, tables).await
 }
 
-// Property: after each of six relay maps, with aliases that join, part and join again, one of a relay that has an alias
-// itself, one whose relay changes, and the map of before, every table that counts relays equals its rebuild, also one
-// that was brought to three maps with no rebuild between. The sums are
-// brought there by the events of the changed addresses, not by a rebuild; an address with no event at all moves nothing.
-// A day that closes between the reload and the repair leaves those tables out and counts the others, and the day after
-// the repair brings them forward. Source of truth: `rebuild::run`, whose rows the other tests compare with direct queries.
+// Property: after three relay maps and after three more, with aliases that join, part and join again, one of a relay that
+// has an alias itself, one whose relay changes, and the map of before, every table that counts relays equals its rebuild,
+// with none between the three. The sums are brought there by the events of the changed addresses; an address with no event
+// at all moves none of them. A day that closes between the reload and the repair leaves those tables out and counts the
+// others, and the day after the repair brings them forward. Source of truth: `rebuild::run`, whose rows the other tests
+// compare with direct queries.
 #[tokio::test]
 async fn equals_a_rebuild() {
     let rig = rig().await;

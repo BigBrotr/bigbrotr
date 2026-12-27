@@ -1,16 +1,11 @@
 -- relay_span up to the insert day {d2} by the loaded relay map, from the rows by the map before
--- (docs/spec/statistics.md#moved): relay_span_was and relay_span_now have the events of the addresses that changed, by
--- each map. A relay that lost none of its four times keeps them, or gets those of the new events; one that lost one is
--- read again from the addresses that it has now, and an alias has none.
+-- (docs/spec/statistics.md#moved): a relay takes in the times of the events that this map gives it (relay_span_now), one
+-- of lost_part is read again from its addresses, and an alias has no row.
 INSERT INTO relay_span_next
-WITH lost AS (
-  SELECT s.relay FROM relay_span AS s FINAL INNER JOIN relay_span_was AS w ON w.relay = s.relay
-  WHERE w.first_ca = s.first_ca OR w.last_ca = s.last_ca OR w.first_seen = s.first_seen OR w.last_seen = s.last_seen)
 SELECT relay, min(first_ca), max(last_ca), min(first_seen), max(last_seen)
 FROM (
-  SELECT * FROM relay_span WHERE relay NOT IN lost
-  UNION ALL
-  SELECT * FROM relay_span_now WHERE relay NOT IN lost
+  SELECT * FROM (SELECT * FROM relay_span UNION ALL SELECT * FROM relay_span_now)
+  WHERE relay NOT IN (SELECT canonical FROM lost_part) AND relay NOT IN (SELECT relay FROM map_part WHERE now != relay)
   UNION ALL
   -- as in day_pairs.sql
   SELECT canonical, created_at, created_at, fo, fo
@@ -18,9 +13,7 @@ FROM (
     SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canonical,
            argMinIfOrNull(first_seen, (ins, first_seen), src = 0) AS fo
     FROM sightings
-    WHERE relay IN (SELECT id FROM relays WHERE network != 'import'
-                      AND dictGetOrDefault('canon', 'canonical', toUInt64(id), id) IN lost)
-      AND ins <= {d2:UInt16}
+    WHERE relay IN (SELECT relay FROM lost_part) AND ins <= {d2:UInt16}
       AND NOT has({removed_sg:Array(UInt32)},
                   multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                           toYYYYMM(toDateTime(least(created_at, 4294967295)))))

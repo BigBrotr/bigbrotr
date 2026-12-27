@@ -2079,9 +2079,9 @@ COMMENT 'Freshness of each derived table and the relay map version it was built 
 -- The statistics views: one per statistics table (docs/spec/statistics.md#reads), with the names and types of
 -- the documents. A table with ins in its key is summed over it up to as_of, the checkpoint of its job: the rows of a
 -- step are in the table before the checkpoint names their day. A monthly table is summed over its slices and has the
--- day of the run in its rows. as_of is NULL before the first checkpoint. A relay is the one that the table counted: a
--- table takes a new relay map at its rebuild, which counts its pairs again, and two sums of the old map never add up
--- to one of the new.
+-- day of the run in its rows. as_of is NULL before the first checkpoint. A relay is the one that the table counted:
+-- maintain counts the pairs of the changed addresses again by a new relay map, and two sums of the old map never add
+-- up to one of the new.
 -- A month of a table is the number YYYYMM. toDateOrZero(toString(month * 100 + 1)) never fails, and the engine takes a
 -- filter on it to the partition of a monthly table, which it does not do for a multiIf; it takes neither to the key.
 -- The monthly tables hold 0 for every month before 2020, which that expression gives as 1970-01-01, and no time from
@@ -3726,7 +3726,7 @@ WITH
              WHERE url = {relay:String}),
   addresses AS (SELECT id FROM bigbrotr.relays
                 WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) IN target),
-  -- the row of the relay, and until the next rebuild those of the addresses that a new relay map joined to it
+  -- the row of the relay, and those of the addresses that a new relay map joined to it, until the table counts by it
   covered AS (SELECT spans, holes, as_of FROM bigbrotr.coverage_span FINAL
               WHERE relay IN addresses AND toString(method) = {method:String} AND toString(access) = {access:String}),
   (SELECT max(as_of) FROM covered) AS last_day,
