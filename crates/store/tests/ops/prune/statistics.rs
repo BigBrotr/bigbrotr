@@ -43,6 +43,10 @@ async fn rows(db: &TempDb, table: &Kept) {
                     .to_owned()
             }
             ("ins", _) => "toUInt16(60 + number % 6)".to_owned(),
+            // Of `write_relay_span`: `created_at` of a list.
+            ("t_from", _) if table.month.contains("t_from") => {
+                "toUInt64(if(number < 40, 1730937600, 1736208000) + number)".to_owned()
+            }
             ("day", _) => {
                 "if(number < 40, toDate('2024-11-07'), toDate('2025-01-07')) + number % 3"
                     .to_owned()

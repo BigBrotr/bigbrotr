@@ -1972,6 +1972,7 @@ SELECT relay, count(DISTINCT pubkey) AS authors FROM bb.write_relay_span WHERE t
 | t_from | UInt64 | created_at of the list, Unix seconds: it holds from here. |
 | t_to | Nullable(UInt64) | created_at of the next list of the author, excluded; NULL: none is stored. |
 | list_id | String | Event id of the kind 10002, lower-case hex. |
+| insert_day | Date | The UTC day that list entered. |
 | tags_known | Bool | false: the list is stored at level meta, so its relays are not known. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
