@@ -6,7 +6,7 @@ use std::num::NonZeroU64;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Cost, Missing, Presence, Provenance, WriteRelays, thousands};
+use super::{Cost, Links, Missing, Presence, Provenance, WriteRelays, thousands};
 use crate::nip19::short;
 use crate::time::at_second;
 use crate::{Access, Method};
@@ -253,6 +253,10 @@ pub struct References {
 /// The paths of the documents beside this one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EventLinks {
+    /// The path of this document; with `at` when an instant was asked for.
+    #[schemars(title = "This document")]
+    #[serde(rename = "self")]
+    pub self_: String,
     /// The path of the list of the relays of this event.
     pub relays: String,
 }
@@ -275,6 +279,7 @@ pub struct EventRelaysDoc {
     pub plan: String,
     pub cost: Cost,
     pub as_of_ms: i64,
+    pub links: Links,
 }
 
 /// One collected relay of the event. Every item has every key, whatever its word.

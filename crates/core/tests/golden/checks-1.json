@@ -87,5 +87,8 @@
     "rows": 24125,
     "ms": 37
   },
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": {
+    "self": "/v1/relays/wss/relay.primal.net/-/checks?type=open&since=2026-12-08T00:00:00Z&limit=2"
+  }
 }

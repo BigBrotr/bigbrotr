@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    By as CountedPer, CheckType, CountBy, GroupBy, Headline, Network, Period, PresenceWord,
-    Reference, RelayState, RelaysBy,
+    By as CountedPer, CheckType, Compare, CountBy, GroupBy, Headline, Network, Period,
+    PresenceWord, Reference, RelayState, RelaysBy,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19::Input;
@@ -35,6 +35,7 @@ use crate::common::{
     ANSWER, Answer, OPS, READ, app, asked, get, private, query, query_over, send, start, tick,
     with_proxy,
 };
+use crate::links::repeated;
 use crate::record::whole::Whole as _;
 use crate::recorded::{AUTHOR, D, id, world};
 
@@ -47,7 +48,7 @@ fn event_id(n: u32) -> EventId {
 }
 
 /// `text` without the time of its data, the last `as_of_ms`, and without what its read cost.
-fn timeless(text: &str) -> String {
+pub(crate) fn timeless(text: &str) -> String {
     const KEY: &str = "\"as_of_ms\":";
     let text = &match text.split_once("\"cost\":{") {
         Some((head, tail)) => head.to_owned() + tail.split_once('}').unwrap().1,
@@ -98,6 +99,7 @@ async fn same<T: Serialize>(
     let answer = answer(addr, target).await;
     assert_eq!(answer.status, 200, "{target}: {}", answer.text());
     assert_eq!(timeless(answer.text()), timeless(&doc), "{target}");
+    repeated(addr, target).await;
 }
 
 // Property (`http::data_routes_equal_query`): the body of each data route is, byte for byte without `as_of_ms`, the
@@ -252,6 +254,18 @@ async fn stats_routes_equal_query() {
     let doc = stats::events(q, &ask, page, ANSWER).await;
     let target = "/v1/stats/events?month=2026-11&kinds=1&period=month&as_of=2026-12-09";
     same(addr, target, doc, "\"events\":10").await;
+    let ask = EventsAsk {
+        compare: Some(Compare::Previous),
+        ..ask
+    };
+    let doc = stats::events(q, &ask, page, ANSWER).await;
+    same(
+        addr,
+        &format!("{target}&compare=previous"),
+        doc,
+        "\"compared\":",
+    )
+    .await;
     let first = Paging { limit: 1, ..page };
     let doc = stats::events(q, &EventsAsk::default(), first, ANSWER).await;
     let next = doc.as_ref().unwrap().page.next.clone().unwrap();
