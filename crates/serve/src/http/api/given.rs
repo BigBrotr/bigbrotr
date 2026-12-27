@@ -4,15 +4,15 @@
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    AUTHOR_SHARE, By, CheckType, Compare, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED, GroupBy,
-    Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Only, Period, PresenceWord,
-    REACH_DAYS, RELAY_SHARE, Reference, RelayScope, RelayState, RelaysBy, words,
+    AUTHOR_SHARE, Asks, By, CheckType, Compare, CountBy, GROUP_CONTAINMENT, GROUP_MIN_SHARED,
+    GroupBy, Headline, Health, Last, MIN_ANSWERS, MIN_CHECKS, Network, Only, Period, PresenceWord,
+    REACH_DAYS, RELAY_SHARE, Reference, RelayScope, RelayState, RelaysBy, Written, words,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
 use bigbrotr_query::stats::{MAX_REACH_DAYS, Sort as StatsSort, SpotCheckSort};
-use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Requires, Socket, Sort};
+use bigbrotr_query::{By as CoverageBy, MOST_ESTIMATED, Socket, Sort};
 use serde_json::{Value, json};
 use utoipa::openapi::path::{Parameter, ParameterBuilder, ParameterIn, ParameterStyle};
 use utoipa::openapi::schema::{
@@ -131,8 +131,9 @@ sets! {
         query("network", "Network", "The networks.", list(one_of(words::<Network>()))),
         query("nip", "NIP", "A NIP that the relay has: as the census tested it where it tests the NIP, else as the relay \
             says.", whole(0, 65_535)),
-        query("software", "Software", "The software that the relay names, in full.", text()),
-        query("requires", "Requires", "What the relay asks for before it serves.", one_of(words::<Requires>())),
+        query("software", "Software", "The software that the relay names, in full or by its name: `strfry`.", text()),
+        query("requires", "Requires", "What the relay asks for before it serves.", one_of(words::<Asks>())),
+        query("writes", "Writes", "What the relay did with the event of the write probe.", list(one_of(words::<Written>()))),
         query("country", "Country", "The countries of the addresses: two letters of ISO 3166.", list(text())),
         query("relay", "Relay", "The one relay of this URL.", text()),
         query("q", "Host", "A part of the host, in any case.", text()),

@@ -9,6 +9,7 @@
 mod addresses;
 mod candidates;
 mod check;
+mod choice;
 mod collection;
 pub(crate) mod cursor;
 mod door;
@@ -29,7 +30,7 @@ use bigbrotr_core::EventId;
 pub use bigbrotr_core::doc::RelayScope as Scope;
 use bigbrotr_core::doc::{
     ChecksDoc, EventRelaysDoc, MissingWord, Nip11VersionDoc, Nip11VersionsDoc, PresenceWord,
-    Provenance, RelayCountsDoc, RelayDoc, RelaysBy, RelaysDoc, SessionsDoc,
+    Provenance, RelayCountsDoc, RelayDoc, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::Time;
@@ -46,7 +47,7 @@ use crate::{Error, Store, ch_error};
 pub use addresses::{AddressCount, address_counts};
 pub(crate) use candidates::DOCUMENT as CANDIDATES;
 pub use candidates::{Candidate, Candidates};
-pub use collection::Collections;
+pub use collection::{Collections, Part};
 pub use cursor::RelayPlace;
 pub use door::{Door, Limit, Limits};
 pub use event::{Found, Head, Plan, Seen};
@@ -55,7 +56,7 @@ pub use page::{EventRelayFilter, FirstRelays};
 pub use pages::{CheckFilter, SessionFilter};
 pub use registry::{Collect, Relays, silent};
 pub use relay::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, silent_word};
-pub use relays::{RelayFilter, Requires, Socket, Sort, collected_relays};
+pub use relays::{RelayFilter, Socket, Sort, collected_relays};
 
 /// Why a lookup gives no document. Exit codes of docs/spec/cli.md#exit-codes.
 #[derive(Debug)]
@@ -373,21 +374,22 @@ pub async fn relay_with(
     door.within(Box::pin(one)).await
 }
 
-/// The registry number of the relay of `url`; `None` when `collect` does not read it now, as an alias.
-pub async fn collected_id(
+/// The registry number of the relay of `url`, and whether `collect` reads it now; `None` for an alias, which has no
+/// measurements.
+pub async fn relay_id(
     door: impl Into<Door<'_>>,
     url: &RelayUrl,
     collect: &Collect,
-) -> Result<Option<u32>, LookupError> {
+) -> Result<Option<(u32, bool)>, LookupError> {
     let door = door.into();
     door.finds(url)?;
     let found = async { Ok(registry::found(door.store, url.as_str()).await?) };
     let relay = door.within(found).await?.ok_or(LookupError::NoRelay)?;
-    let is_collected = collect.collects(
-        &relay.url,
-        relay.state == bigbrotr_core::doc::RelayState::Active,
-    );
-    Ok(is_collected.then_some(relay.id))
+    if relay.state == RelayState::Alias {
+        return Ok(None);
+    }
+    let is_collected = collect.collects(&relay.url, relay.state == RelayState::Active);
+    Ok(Some((relay.id, is_collected)))
 }
 
 /// The page of the relays of `filter` at `now_ms` (docs/spec/api.md#res-relays), at most `limit` items after the

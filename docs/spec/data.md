@@ -84,6 +84,7 @@ Release: v0.1
 | `relay_health_day` | ClickHouse | derived | health per relay and day | — | — | v0.5 |
 | `collect_span` | ClickHouse | derived | the first and the last time that collect read one address, and its newest sessions ([#collect-span](#collect-span)) | — | — | v0.6 |
 | `session_span` | ClickHouse | derived | the windows that the history sessions of one day covered ([#session-span](#session-span)) | — | 0.6 M rows, 9 MB for 2.4 M sessions of a year (synthetic, measured) | v0.6 |
+| `check_day` | ClickHouse | derived | what the checks of one day say of a relay ([#check-day](#check-day)) | — | 155,000 rows, 81 MB for 5,000 relays and 30 days (synthetic, measured) | v0.10 |
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
 | `rank_runs` | ClickHouse | record | one computation of the ranking ([statistics.md#rank](statistics.md#rank)) | — | — | v0.10 |
 | `rank`, `rank_edges` | ClickHouse | derived, synced | one key, and one follow, of one of the two newest converged runs: no backup holds them, and the next run makes them again ([statistics.md#rank](statistics.md#rank)) | — | — | v0.10 |
@@ -690,7 +691,7 @@ Release: v0.3 (`relay_canon`, the dictionary, `canon_loader` and the views; the 
 ## Small record tables
 
 ```sql
--- One row per collect start or configuration reload
+-- One row per collect start, and one when the bottom of history moves
 CREATE TABLE bigbrotr.config_log (
   at          DateTime64(3) CODEC(LZ4),
   config_hash FixedString(32) CODEC(LZ4),  -- sha256 of the normalized [collect] table
@@ -807,7 +808,7 @@ CREATE TABLE bigbrotr.imports (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 ```
 
-**The `config_log` row.** collect writes one row at each start, a resume after a pause too, once it holds the collect lock and has repaired the record ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3), as the user `collect`; `at` is the time of that start. `levels` is a JSON object with sorted keys: each kind rule of the file, its left side without quotes (`default`, `encrypted`, `7`, `30000-30099`, a class name), and its level, and the member `content_max` with its bytes when the file sets a limit ([config.md#content-max](config.md#content-max)), as `{"7":"full","content_max":16384,"default":"full","encrypted":"lean"}`; a reader resolves a kind with the precedence of [config.md#kinds](config.md#kinds). `config_hash` is the sha256 of the JSON text, with sorted keys and no spaces, of the `[collect]` table with each key that the build reads at its value or its default: `content_max` in bytes, or `null`; `default`; `kinds`, the rules of `levels` but `default`; `max_event_size` in bytes; `networks`; `provenance`; `relays`, the canonical URLs in the order of the file, a secret path as `/…` (the hash is public, and a path made of a public key could be found back by trying keys); `since`, as `all`, `none`, a date `YYYY-MM-DD` or `<n> days`, `months` or `years` (`1 day` for one). So two files that differ only in order, comments and keys written at their default give the same hash, and a key that a later release reads changes the hash at that upgrade. From v0.4 (#690, [statistics.md#kind-runs](statistics.md#kind-runs)) the column `since` holds the key `since` as that start resolved it ([config.md#time-window](config.md#time-window)), in Unix seconds: the first second of its date, 0 for `all`, 2^64 − 1 for `none`. A duration gives another date at each start, so neither the file of today nor `config_hash` can give the value of an earlier cut: a reader takes the last row with `at` before its cut. The column `networks` holds the key `networks`: `/v1/meta` prints it for each period, and a hash gives it to nobody ([api.md#res-meta](api.md#res-meta)). Both columns have a default, so they are additive and the pinned logical hash stays ([#freeze](#freeze)). Test: `collect::tests::config_log_row_is_normalized`; the rows of two starts: `admit::provenance_off`.
+**The `config_log` row.** collect writes one row at each start, a resume after a pause too, and one with a new `since` when the bottom of history moves while it runs. The row of a start is written once it holds the collect lock and has repaired the record ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3), as the user `collect`; `at` is the time of that start, or of the move. `levels` is a JSON object with sorted keys: each kind rule of the file, its left side without quotes (`default`, `encrypted`, `7`, `30000-30099`, a class name), and its level, and the member `content_max` with its bytes when the file sets a limit ([config.md#content-max](config.md#content-max)), as `{"7":"full","content_max":16384,"default":"full","encrypted":"lean"}`; a reader resolves a kind with the precedence of [config.md#kinds](config.md#kinds). `config_hash` is the sha256 of the JSON text, with sorted keys and no spaces, of the `[collect]` table with each key that the build reads at its value or its default: `content_max` in bytes, or `null`; `default`; `kinds`, the rules of `levels` but `default`; `max_event_size` in bytes; `networks`; `provenance`; `relays`, the canonical URLs in the order of the file, a secret path as `/…` (the hash is public, and a path made of a public key could be found back by trying keys); `since`, as `all`, `none`, a date `YYYY-MM-DD` or `<n> days`, `months` or `years` (`1 day` for one). So two files that differ only in order, comments and keys written at their default give the same hash, and a key that a later release reads changes the hash at that upgrade. From v0.4 (#690, [statistics.md#kind-runs](statistics.md#kind-runs)) the column `since` holds the bottom of history in Unix seconds, one rule for the plan of collect, for every coverage and for `config check`: the first second of the date that the key `since` gives ([config.md#time-window](config.md#time-window)), 0 for `all`, or the bottom that `keep` sets when that is later ([collect.md#history-asks](collect.md#history-asks)); 2^64 − 1 for `none`. It moves with the calendar and with what `keep` removes, so neither the file of today nor `config_hash` can give the value of an earlier cut: a reader takes the last row with `at` before its cut. The column `networks` holds the key `networks`: `/v1/meta` prints it for each period, and a hash gives it to nobody ([api.md#res-meta](api.md#res-meta)). Both columns have a default, so they are additive and the pinned logical hash stays ([#freeze](#freeze)). Tests: `collect::tests::config_log_row_is_normalized`; the bottom of `keep`, `collect::tests::a_finished_relay_under_keep_is_covered`; the rows of two starts: `admit::provenance_off`.
 
 **The `prune_log` row.** `arg` is JSON with no spaces, one shape per `what`: `months`, `provenance` and `keep` the months removed, as partition values in order (`[202411,202412]`; 0 is every `created_at` before 2020); `kind` `{"kinds":[4],"before":202501}` and `level` `{"kinds":[4],"to":"lean","before":202501}`, with `before` the partition value of the month of `--before` and only with it; `level` for the marked events `{"marked":true,"to":"lean"}` ([#marked-level](#marked-level)); `author` the pubkey as a JSON string of 64 lowercase hex; `id` the ids as a JSON array of such strings; `import` the number of the run and, for a run that did not end, the insert day on which it started, as days since 1970 (`{"import":2}`, `{"import":2,"since":20810}`), and from its end on `meta`, the kinds that imports left at `meta`, with `unread` where a mark waits for `deletion` (`{"import":2,"meta":[7],"unread":[5]}`, [#import-meta-kinds](#import-meta-kinds)). A reader of a removed window reads `arg` by `what` ([#presence](#presence)). `tables` names the record tables the action changes: `sightings` and `transitions` for `provenance`, these two and `events` for `kind`, `author`, `id` and `import`, `events` for `level`, which removes no window. Test: `prune::removed_marker`.
 
@@ -1201,6 +1202,62 @@ GROUP BY day, relay, access, method;
 
 Release: v0.6
 
+<a id="check-day"></a>
+## check_day: what the checks of a day say of a relay
+
+One row per relay and UTC day, with the newest check of each kind and the runs of that day. The relay list and the document of a relay need the newest check of 30 days, and the median and the failures of 24 h; `checks` has a hundred rows for each relay and day, in the order of the relays, so a read of the newest ones reads them all.
+
+```sql
+CREATE TABLE bigbrotr.check_day (
+  day   Date   CODEC(LZ4),
+  relay UInt32 CODEC(LZ4),                                                  -- the address, as checks.relay
+  -- the newest open or read of the census that ran, of two at one time the read; http_status 0: none
+  last  SimpleAggregateFunction(max, Tuple(at DateTime64(3), type Int8, status String, reason String,
+          http_status UInt16)) CODEC(ZSTD(3)),
+  -- the newest open of the census that is ok or fail; ip ::: it reached no address
+  address    SimpleAggregateFunction(max, Tuple(at DateTime64(3), ip IPv6, cdn String)) CODEC(ZSTD(3)),
+  challenged SimpleAggregateFunction(max, DateTime64(3)) CODEC(LZ4),        -- the newest read with an AUTH challenge, also of collect
+  -- the newest nip11 that ran; doc of zeros: it gave no document
+  nip11 SimpleAggregateFunction(max, Tuple(at DateTime64(3), status String, doc FixedString(32))) CODEC(ZSTD(3)),
+  write SimpleAggregateFunction(max, Tuple(at DateTime64(3), status String, reason String)) CODEC(ZSTD(3)), -- the newest that is ok or fail
+  -- the stored and retained checks that say whether the relay gave the event of the write probe
+  read_backs SimpleAggregateFunction(groupUniqArrayArray,
+               Array(Tuple(at DateTime64(3), type String, event FixedString(32), found Bool))) CODEC(ZSTD(3)),
+  -- the open and read checks of the census that ran; waits: the answer had a retry-after
+  runs  SimpleAggregateFunction(groupUniqArrayArray,
+          Array(Tuple(at DateTime64(3), type String, status String, reason String, http_status Nullable(UInt16),
+                      waits Bool, challenged Bool, ms Nullable(UInt32)))) CODEC(ZSTD(3))
+) ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(day) ORDER BY (day, relay)
+SETTINGS index_granularity = 256, storage_policy = 'derived';
+
+CREATE MATERIALIZED VIEW bigbrotr.check_day_of_checks TO bigbrotr.check_day SQL SECURITY NONE AS
+SELECT toDate(at, 'UTC') AS day, relay,
+       maxIf((at, toInt8(type), toString(status), toString(reason), ifNull(http_status, 0)), census) AS last,
+       maxIf((at, ifNull(ip, toIPv6('::')), toString(cdn)), type = 'open' AND ended) AS address,
+       maxIf(at, type = 'read' AND auth_challenge = 1) AS challenged,
+       maxIf((at, toString(status), ifNull(doc, toFixedString('', 32))), type = 'nip11' AND method < 128 AND status != 'skip') AS nip11,
+       maxIf((at, toString(status), toString(reason)), type = 'write' AND ended) AS write,
+       groupUniqArrayIf((at, toString(type), assumeNotNull(probe_event), status = 'ok'),
+                        type IN ('stored', 'retained') AND method < 128 AND probe_event IS NOT NULL
+                          AND (status = 'ok' OR reason = 'missing')) AS read_backs,
+       groupUniqArrayIf((at, toString(type), toString(status), toString(reason), http_status, retry_after IS NOT NULL,
+                         auth_challenge = 1, ms), census) AS runs
+FROM (SELECT *, method < 128 AND type IN ('open', 'read') AND status != 'skip' AS census,
+             method < 128 AND status IN ('ok', 'fail') AS ended
+      FROM bigbrotr.checks WHERE relay != 0 AND type IN ('open', 'read', 'write', 'nip11', 'stored', 'retained')
+                    AND (method < 128 OR auth_challenge = 1))
+GROUP BY day, relay;
+```
+
+- **Kept at insert.** Its view `check_day_of_checks` writes it at each insert into `checks`, by the census and by collect. Of a check of collect it takes one thing, the AUTH challenge of a `read`; a `skip` says nothing. Each value is the greatest one or a set, so rows in another order, a row that comes twice, or unmerged rows change no answer. What [#collect-span](#collect-span) says of the writers and of a view that fails holds here too.
+- **It keeps the rows and not the rules.** Which answer refuses, asks for a login or fails is judged by the reader, with the functions of the census ([census.md#failing](census.md#failing)): a changed rule needs no new table.
+- **A read** takes the days of its window, `max` of the newest checks and the union of the sets, and leaves out what is older than its first millisecond: the greatest row of a day is in the window, or no row of that day is.
+- **What it costs.** Measured on 26.8.77 with 5,000 relays, 30 days of `open` and `read` rows (14.4 M), 1.05 M rows of the other checks and 20,000 documents: the statement of the relay list reads 0.34 M rows, and 0.99 M before a merge, 90 MB, in 0.6 s with 2 threads; from `checks` it read 15.5 M rows, 1.69 GB, in 2.1 s. A visitor has 20 M rows a statement ([api.md#sql-limits](api.md#sql-limits)), so this statement ends at about 100,000 relays in place of 6,500. One relay takes 28,000 to 63,000 rows. An insert of 200 checks takes 19 to 23 ms in place of 11 to 17.
+- **It has a window.** `maintain` drops, once a day, each month that ended 40 days ago or earlier ([code.md#maintain-jobs](code.md#maintain-jobs), `keep`): no reader looks back further than 30 days. So it does not grow with the record. `checks` keeps every row.
+- **Computed again** by `maintain` at the start of ClickHouse or of the host ([#unclean-stop](#unclean-stop)), and by `restore` before it ends, from the checks of the last 40 days: a backup does not hold the table. Each statement has the limits of a job ([flow.md#jobs-limits](flow.md#jobs-limits)) and reads the checks of one day: 40 days of 1,800 relays, 3.0 M `open` and `read` rows as staging has them, take 39 MB of memory at most, and of 5,000 relays 164 MB (measured), where one statement for all the days fails at the 477 MB of a job on the smallest machine.
+
+Release: v0.10
+
 <a id="postgresql"></a>
 ## PostgreSQL: registry, cursors, epochs, jobs
 
@@ -1475,6 +1532,9 @@ CREATE TABLE own_events (                -- events this installation signs for t
   send_until timestamptz,                -- a 30166: created + 28,800 s, then undelivered sends give up; NULL: no limit
   PRIMARY KEY (pubkey, addr)             -- one event per signing key and address: a newer one replaces it
 );
+
+-- The events of a key in the order of a NIP-01 answer: a floor set of 82,000 leaves in pages, each one range of it.
+CREATE INDEX own_events_newest ON own_events (pubkey, (-created_at), id);
 
 CREATE TABLE own_event_send (            -- one row per (event, listed relay)
   event       bytea REFERENCES own_events(id) ON DELETE CASCADE,
@@ -1755,7 +1815,7 @@ The locators other than `by_arrival` are not synced, but the epoch that wrote th
 
 1. writes a `marked_day` row for each insert day of the last 24 h for each locator, so those days are rebuilt from `events` (seconds per day; an open mark answers "index incomplete", never "not found", [#locators](#locators));
 2. reads `system.detached_parts`: a broken part of a derived table starts a rebuild of that table ([statistics.md#rebuild](statistics.md#rebuild)) and writes its state `rebuilding` in the same transaction, because the part can hold rows of any insert day: until the whole rebuild ends, a miss in a locator answers "index incomplete", and a statistics table gets no day ([statistics.md#lost-rows](statistics.md#lost-rows)); a run of the ranking with a broken part in `rank` or `rank_edges` is dropped whole from both, with one line in the log that names it, and the next run follows ([statistics.md#rank](statistics.md#rank)); a broken part of a record table makes `doctor` fail and raises the alert `RecordPartBroken`, because a record row cannot be rebuilt ([flow.md#alerts](flow.md#alerts));
-3. fills `collect_span` and `session_span` again from the rows of `sessions` and `checks` ([#collect-span](#collect-span), [#session-span](#session-span)).
+3. fills `collect_span`, `session_span` and `check_day` again from the rows of `sessions` and `checks` ([#collect-span](#collect-span), [#session-span](#session-span), [#check-day](#check-day)).
 
 The steps are idempotent, and they cost seconds. No statistics table is rebuilt for a restart alone: a `sum` table whose step was cut is found by its mark at the next run of the day job, and rebuilt then ([statistics.md#sum-once](statistics.md#sum-once), with the cost of that rebuild). The engine keeps the source parts of a merge for 480 s (the 26.8 default of the MergeTree setting for the lifetime of merged-away parts) because a merged part may not be synced yet (engine documentation; not tested on a real power loss).
 

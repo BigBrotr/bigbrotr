@@ -491,7 +491,7 @@ mod chain {
         }
         assert_eq!(collect_span(&db).await, want);
         for user in ["collect", "census"] {
-            for table in ["collect_span", "session_span"] {
+            for table in ["collect_span", "session_span", "check_day"] {
                 let by_hand = format!("INSERT INTO {table} (relay) VALUES (9)");
                 let refused = db.clickhouse_as(user).query(&by_hand).execute().await;
                 let refused = refused.expect_err(user).to_string();

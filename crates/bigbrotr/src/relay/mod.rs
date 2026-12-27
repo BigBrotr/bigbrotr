@@ -34,7 +34,7 @@ pub(crate) use discover::{DiscoverDoc, command as discover};
 pub(crate) use normalize::{NormalizeDoc, command as normalize};
 
 use crate::cli::args::{
-    CheckType, Health, Network, RelaysBy, Requires, Scope, Socket, Sort, State,
+    CheckType, Health, Network, RelaysBy, Requires, Scope, Socket, Sort, State, Written,
 };
 use crate::cli::{
     Action, Confirm, Failure, Global, Out, RelayBlockArgs, RelayListArgs, RelayShowArgs,
@@ -74,9 +74,6 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
         Ok(is_csv) => is_csv,
         Err(failure) => return failure.print(out),
     };
-    if args.sort == Some(Sort::UnexplainedShare) {
-        return Failure::unbuilt("relay list --sort unexplained_share").print(out);
-    }
     let (config, _) = crate::file_to_read(global);
     let filter = filter(args);
     if let Some(by) = args.count_by {
@@ -149,19 +146,20 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
         nip: args.nip,
         software: args.software.clone(),
         requires: args.requires.map(|r| match r {
-            Requires::Auth => lookup::Requires::Auth,
-            Requires::Payment => lookup::Requires::Payment,
+            Requires::Auth => d::Asks::Auth,
+            Requires::Payment => d::Asks::Payment,
         }),
+        writes: args.writes.iter().map(|w| written(*w)).collect(),
         country: args.country.clone(),
         url: None,
         q: args.q.clone(),
         sort: match args.sort {
-            // `list` refused `UnexplainedShare`.
-            Some(Sort::Events30d | Sort::UnexplainedShare) | None => lookup::Sort::Events30d,
+            Some(Sort::Events30d) | None => lookup::Sort::Events30d,
             Some(Sort::Relay) => lookup::Sort::Relay,
             Some(Sort::OpenP50Ms) => lookup::Sort::OpenP50Ms,
             Some(Sort::ReachableShare) => lookup::Sort::ReachableShare,
             Some(Sort::LastCheckMs) => lookup::Sort::LastCheckMs,
+            Some(Sort::UnexplainedShare) => lookup::Sort::UnexplainedShare,
         },
     }
 }
@@ -172,6 +170,20 @@ pub(crate) fn relay_state(s: State) -> RelayState {
         State::Dormant => RelayState::Dormant,
         State::Alias => RelayState::Alias,
         State::Blocked => RelayState::Blocked,
+    }
+}
+
+fn written(w: Written) -> d::Written {
+    match w {
+        Written::Refused => d::Written::Refused,
+        Written::NoAnswer => d::Written::NoAnswer,
+        Written::Accepted => d::Written::Accepted,
+        Written::Stored => d::Written::Stored,
+        Written::NotReadableYet => d::Written::NotReadableYet,
+        Written::Kept => d::Written::Kept,
+        Written::Gone => d::Written::Gone,
+        Written::ReadableLate => d::Written::ReadableLate,
+        Written::NotReadable => d::Written::NotReadable,
     }
 }
 

@@ -61,6 +61,19 @@ mod msg {
                 message: "a\nb".to_owned()
             })
         );
+        // NIP-67: the third element of an `EOSE` is an array of hints, also empty or with one that nobody knows. The
+        // answer has ended all the same.
+        for frame in [
+            &br#"["EOSE","h1",["more"]]"#[..],
+            br#"["EOSE","h1",["auth","finish"]]"#,
+            br#"["EOSE","h1", []]"#,
+            br#"["EOSE","h1",["a hint of tomorrow",1]]"#,
+        ] {
+            assert_eq!(
+                RelayMsg::parse(frame),
+                Ok(RelayMsg::Eose { sub: sub("h1") })
+            );
+        }
         // An escaped subscription id is the id it names.
         assert_eq!(
             RelayMsg::parse(br#"["EOSE","l\u0069ve"]"#),
@@ -184,6 +197,8 @@ mod msg {
             b"[\"EVENT\",\"s\",{}] x",
             b"[\"EOSE\",1]",
             b"[\"EOSE\",\"s\",\"t\"]",
+            b"[\"EOSE\",\"s\",[\"more\"]",
+            b"[\"EOSE\",\"s\",[\"more\"],1]",
             b"[\"CLOSED\",\"s\"]",
             b"[\"CLOSED\",\"s\",\"m\",]",
             b"[\"CLOSED\",\"s\",\"m\",\"1\",\"2\"]",

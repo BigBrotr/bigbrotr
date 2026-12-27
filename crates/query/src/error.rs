@@ -157,8 +157,9 @@ pub enum ReadError {
     ArrivalNotKept { from: u64 },
     /// `422 search-unavailable`.
     SearchUnavailable(NoSearch),
-    /// `503 search-building`: maintain has built `progress` % of the text index.
-    SearchBuilding { progress: u8 },
+    /// `503 search-building`: maintain has built `progress` % of the text index, and a search can read the events from
+    /// `from` on; `None`: none yet.
+    SearchBuilding { progress: u8, from: Option<u64> },
     /// `400 cursor-filter-mismatch`: a cursor of another filter.
     CursorFilterMismatch,
     /// `422 query-too-broad`. `fix` names what to change: fields to add, fewer values of a field, a lower `limit`; or
@@ -285,16 +286,23 @@ impl ReadError {
                     vec![fix.to_owned()],
                 )
             }
-            ReadError::SearchBuilding { progress } => ProblemDoc {
+            ReadError::SearchBuilding { progress, from } => ProblemDoc {
                 progress: Some(*progress),
                 retry_after_s: Some(RETRY_BUILDING_S),
                 ..ProblemDoc::new(
                     ProblemType::SearchBuilding,
                     "The text index is not built yet".to_owned(),
-                    format!(
-                        "{progress} % of the text index is built, and a search needs all of it"
-                    ),
-                    vec!["ask again when bigbrotr status shows no text index build".to_owned()],
+                    match from {
+                        None => format!("{progress} % of the text index is built, and no month of it whole"),
+                        Some(from) => format!(
+                            "{progress} % of the text index is built, the newest months first: a search can read the events \
+                             created from {from} on"
+                        ),
+                    },
+                    from.map(|from| format!("ask with since={from} or later"))
+                        .into_iter()
+                        .chain(["ask again when bigbrotr status shows no text index build".to_owned()])
+                        .collect(),
                 )
             },
             ReadError::CursorFilterMismatch => ProblemDoc::new(
