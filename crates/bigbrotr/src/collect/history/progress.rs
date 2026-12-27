@@ -26,6 +26,9 @@ impl Runner {
         held: Option<&RelayUrl>,
         now_ms: i64,
     ) -> Option<Wait> {
+        if self.own_fault(relay) {
+            return Some(Wait::Fault);
+        }
         if held.is_some_and(|u| self.parts.table.paused(u).is_some()) {
             return Some(Wait::Host);
         }

@@ -419,6 +419,8 @@ pub enum Limit {
     HostPace,
     HourlyConnections,
     RelayWait,
+    /// The Tor proxy of this installation is down, or its clock is off (docs/spec/collect.md#own-fault).
+    OwnFault,
     /// The relays are asked now and answer no faster.
     Answers,
 }
@@ -436,6 +438,7 @@ impl Limit {
             Limit::HostPace => "host_pace",
             Limit::HourlyConnections => "hourly_connections",
             Limit::RelayWait => "relay_wait",
+            Limit::OwnFault => "own_fault",
             Limit::Answers => "answers",
         }
     }
@@ -449,6 +452,7 @@ impl Limit {
             (Limit::RelayWait, waits.relay_wait),
             (Limit::Memory, waits.memory),
             (Limit::Sockets, waits.sockets),
+            (Limit::OwnFault, waits.own_fault),
         ];
         let most = counts.into_iter().rev().max_by_key(|(_, relays)| *relays);
         most.map_or(Limit::Answers, |(limit, _)| limit)
@@ -947,6 +951,7 @@ mod tests {
             relay_wait: 2,
             memory: 1,
             sockets: 1,
+            own_fault: 1,
         };
         let of = |change: fn(&mut HistoryWaits)| {
             let mut i = Inputs { waits, ..calm() };
@@ -961,6 +966,7 @@ mod tests {
             ("relay_wait", of(|w| w.relay_wait = 6)),
             ("sockets", of(|w| w.sockets = 6)),
             ("memory", of(|w| w.memory = 6)),
+            ("own_fault", of(|w| w.own_fault = 6)),
             // As many: the one that no key changes.
             ("host_pace", of(|w| (w.host_pace, w.sockets) = (6, 6))),
             (

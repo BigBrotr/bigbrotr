@@ -113,6 +113,7 @@ fn progress(s: &mut Screen<'_>, c: &CollectStatus, style: &Style) {
         (w.relay_wait, "failed, asked again later"),
         (w.memory, "without memory"),
         (w.sockets, "without a free place"),
+        (w.own_fault, "held by a fault of this host"),
     ]
     .into_iter()
     .filter(|(relays, _)| *relays > 0)
@@ -177,7 +178,29 @@ pub(super) fn why_no_faster(c: &CollectStatus, bandwidth: Option<u64>, style: &S
                 "Most of the history that is left is of relays that failed: collect asks {failed} again later. {NO_KEY}"
             )
         }
+        Some("own_fault") => {
+            let why = c.auth_clock_off_s.map_or_else(
+                || "Its Tor proxy does not answer.".to_owned(),
+                |s| {
+                    format!(
+                        "Its clock is off by {s} s, so it answers no login. Set the clock right."
+                    )
+                },
+            );
+            let left = relays(style, w.own_fault.into());
+            format!("Most of the history that is left waits for this host: {left}. {why}")
+        }
         Some(_) => format!("History is as fast as the relays answer. {NO_KEY}"),
+    }
+}
+
+/// What to do beside `why_no_faster`.
+pub(super) fn way_on(c: &CollectStatus) -> Next {
+    match c.history.held_by.as_deref() {
+        Some("disk") => Next::Run(vec!["bigbrotr status disk".to_owned()]),
+        Some("own_fault") if c.auth_clock_off_s.is_some() => Next::Said,
+        Some("own_fault") => Next::Run(vec!["docker compose up -d".to_owned()]),
+        _ => Next::Nothing,
     }
 }
 
@@ -428,12 +451,11 @@ fn answer(doc: &HistoryDoc, style: &Style) -> (String, Next) {
     } else {
         ""
     };
-    let why = if doc.credit_bytes < doc.credit_cap_bytes {
+    if doc.credit_bytes < doc.credit_cap_bytes {
         let speed = percent_whole(speed(doc));
-        format!("History goes on at {speed} of its full speed and gets faster.{wanted}")
-    } else {
-        let speed = why_no_faster(c, doc.bandwidth_bytes_per_s, style);
-        format!("{speed}{wanted}")
-    };
-    (why, Next::Nothing)
+        let why = format!("History goes on at {speed} of its full speed and gets faster.{wanted}");
+        return (why, Next::Nothing);
+    }
+    let speed = why_no_faster(c, doc.bandwidth_bytes_per_s, style);
+    (format!("{speed}{wanted}"), way_on(c))
 }

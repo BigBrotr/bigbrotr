@@ -269,8 +269,8 @@ pub struct HistoryLeft {
     /// Half of the relays have given their history from now down to this day; null when half of them are done.
     pub reached: Option<String>,
     /// What holds history now: `disk`, `transfer`, `memory`, `database`, `processor` or `bandwidth`, which hold all of
-    /// it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`, `sockets`,
-    /// `memory`, or `answers` when most of them are asked now. Null when nothing is left.
+    /// it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`, `memory`,
+    /// `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.
     pub held_by: Option<String>,
     pub waits: HistoryWaits,
     /// At the pace of the last 24 h; null while collect has run for less than an hour, while the disk stops history, and
@@ -299,6 +299,8 @@ pub struct HistoryWaits {
     pub memory: u32,
     /// No connection of history is free for it.
     pub sockets: u32,
+    /// The Tor proxy of this installation does not answer, or the clock of its host is off while the relay asks for AUTH.
+    pub own_fault: u32,
 }
 
 /// The counts that the writer keeps at each acknowledged epoch; an import is not in them.

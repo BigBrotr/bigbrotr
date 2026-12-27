@@ -77,7 +77,8 @@
           "hourly_connections": 0,
           "relay_wait": 159,
           "memory": 0,
-          "sockets": 433
+          "sockets": 433,
+          "own_fault": 0
         },
         "days_left": null,
         "end": null

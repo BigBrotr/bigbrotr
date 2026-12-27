@@ -1040,7 +1040,7 @@
         },
         "held_by": {
           "title": "Held by",
-          "description": "What holds history now: `disk`, `transfer`, `memory`, `database`, `processor` or `bandwidth`, which hold all of it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`, `sockets`, `memory`, or `answers` when most of them are asked now. Null when nothing is left.",
+          "description": "What holds history now: `disk`, `transfer`, `memory`, `database`, `processor` or `bandwidth`, which hold all of it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`, `memory`, `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.",
           "type": [
             "string",
             "null"
@@ -1130,6 +1130,13 @@
           "format": "uint32",
           "minimum": 0
         },
+        "own_fault": {
+          "title": "Own fault",
+          "description": "The Tor proxy of this installation does not answer, or the clock of its host is off while the relay asks for AUTH.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
         "relay_wait": {
           "title": "Relay wait",
           "description": "Its last session or connection failed, and it is asked again later.",
@@ -1152,7 +1159,8 @@
         "hourly_connections",
         "relay_wait",
         "memory",
-        "sockets"
+        "sockets",
+        "own_fault"
       ]
     },
     "Imported": {

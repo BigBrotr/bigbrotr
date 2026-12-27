@@ -249,6 +249,8 @@ pub(super) enum Wait {
     Memory,
     /// Nothing of its own: no place of the history pool is free.
     Place,
+    /// A fault of this installation (docs/spec/collect.md#own-fault).
+    Fault,
 }
 
 /// How far the history of each relay is at a step of the plan.
@@ -279,6 +281,7 @@ impl Progress {
                 Wait::Relay => &mut waits.relay_wait,
                 Wait::Memory => &mut waits.memory,
                 Wait::Place => &mut waits.sockets,
+                Wait::Fault => &mut waits.own_fault,
             };
             *n += 1;
             if host && *wait != Wait::Host && seen.at_key.contains(relay) {
@@ -1035,15 +1038,16 @@ mod tests {
             Wait::Memory,
             Wait::Place,
             Wait::Place,
+            Wait::Fault,
         ];
         t.history(Progress {
-            relays: (1..=10).map(RelayId).collect(),
+            relays: (1..=11).map(RelayId).collect(),
             left: (1..).map(RelayId).zip(waits).collect(),
             ..Progress::default()
         });
         let mut reading = Reading::default();
         let host = |relay| (RelayId(relay), "full.example".to_owned());
-        reading.seen.host_waits = BTreeMap::from([host(2), host(3), host(10)]);
+        reading.seen.host_waits = BTreeMap::from([host(2), host(3), host(11)]);
         reading.seen.at_key = BTreeSet::from([RelayId(3), RelayId(4), RelayId(1)]);
         let c = t.collect(1, &reading);
         assert_eq!(
@@ -1056,9 +1060,10 @@ mod tests {
                 relay_wait: 1,
                 memory: 1,
                 sockets: 2,
+                own_fault: 1,
             }
         );
-        assert_eq!((c.relays.history, c.relays.history_done), (10, 1));
+        assert_eq!((c.relays.history, c.relays.history_done), (11, 1));
     }
 
     // stages::history_rate_last_hour. Property: the rate of history is the bytes of the last 60 min over those 60 min,

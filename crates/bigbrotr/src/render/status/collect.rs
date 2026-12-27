@@ -11,7 +11,7 @@ use super::super::form::{
 use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
-use super::history::why_no_faster;
+use super::history::{way_on, why_no_faster};
 use super::{
     LABEL, NO_COLLECT, Next, collected, last_tick, memory_high, memory_use, reads_nothing,
     relay_facts, runs, state_mark,
@@ -92,10 +92,7 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
         );
     }
     let (speed, cause, fix) = limit(doc, c, style);
-    let next = match c.history.held_by.as_deref() {
-        Some("disk") => Next::Run(vec!["bigbrotr status disk".to_owned()]),
-        _ => Next::Nothing,
-    };
+    let next = way_on(c);
     let Some(lag) = doc.lag.live_p95_s else {
         let why = "Collect waits for new events: none came in the last minute.";
         return (format!("{why} {speed}"), next);

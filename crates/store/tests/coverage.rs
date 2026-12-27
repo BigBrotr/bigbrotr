@@ -1775,6 +1775,7 @@ async fn history_received() {
         method: SessionMethod::Req,
         status: Status::Interrupted,
         revisit: false,
+        retry: false,
         since: None,
         window: Window {
             t_from: 1_796_083_210,

@@ -14,6 +14,7 @@ relays    4,294,967,295 asked now · 4,294,967,295 held by the pace of the host
           4,294,967,295 without a new connection
           4,294,967,295 failed, asked again later · 4,294,967,295 without memory
           4,294,967,295 without a free place
+          4,294,967,295 held by a fault of this host
 speed     0 % for 41 min
   parts       412 in sightings/202705 (half speed above 300, none above 600) ✓
   merges      94 % of their threads busy (half speed above 90 %) ✓

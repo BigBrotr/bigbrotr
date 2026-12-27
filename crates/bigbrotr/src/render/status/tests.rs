@@ -454,7 +454,7 @@ fn history_at_the_pace() -> HistoryDoc {
     full_speed(|p| {
         p["history"]["waits"] = json!({
             "asked": 38, "host_pace": 412, "host_pace_at_key": 390, "hourly_connections": 12,
-            "relay_wait": 138, "memory": 0, "sockets": 1
+            "relay_wait": 138, "memory": 0, "sockets": 1, "own_fault": 0
         });
     })
 }
@@ -1215,6 +1215,7 @@ fn what_holds_history_and_the_key() {
         ("hourly_connections", 0, &[]),
         ("relay_wait", 0, &[]),
         ("sockets", 0, &["bandwidth", "memory"]),
+        ("own_fault", 0, &[]),
     ] {
         let said = of(Some(word), at_key);
         let named: Vec<&str> = keys.into_iter().filter(|key| said.contains(key)).collect();
@@ -1223,12 +1224,21 @@ fn what_holds_history_and_the_key() {
         assert_eq!(said.contains("No setting makes it faster."), none, "{said}");
     }
     assert!(of(None, 0).contains("No history is left to fetch."));
-    let disk = {
+    let held = |word: &str, clock_off_s: Option<i64>| {
         let mut doc = stages();
-        doc.collect.as_mut().unwrap().history.held_by = Some("disk".to_owned());
+        let c = doc.collect.as_mut().unwrap();
+        c.history.held_by = Some(word.to_owned());
+        c.auth_clock_off_s = clock_off_s;
         collect(&doc, &PIPE)
     };
+    let disk = held("disk", None);
     assert!(disk.contains("\nfix\tbigbrotr status disk\n"), "{disk}");
+    let proxy = held("own_fault", None);
+    assert!(proxy.contains("Its Tor proxy does not answer."), "{proxy}");
+    assert!(proxy.contains("\nfix\tdocker compose up -d\n"), "{proxy}");
+    let clock = held("own_fault", Some(-61));
+    assert!(clock.contains("Its clock is off by -61 s"), "{clock}");
+    assert!(!clock.contains("\nfix\t") && !clock.contains("Nothing to do."));
 }
 
 fn largest_history() -> HistoryDoc {
@@ -1248,6 +1258,7 @@ fn largest_history() -> HistoryDoc {
         relay_wait: u32::MAX,
         memory: u32::MAX,
         sockets: u32::MAX,
+        own_fault: u32::MAX,
     };
     // Live alone uses the rest of the month: the longest sentence.
     held.transfer = Some(DayTransfer {
