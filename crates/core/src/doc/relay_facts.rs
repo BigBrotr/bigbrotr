@@ -10,7 +10,7 @@ use crate::relay_state::CheckReason;
 
 const DAY_S: u64 = 86_400;
 
-/// One thing that a relay asks for.
+/// One thing that a relay asks for. An open list.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -64,7 +64,7 @@ impl RelayAccess {
 }
 
 // docs/spec/census.md#write-probe.
-/// What the relay did with the event of the write probe.
+/// What the relay did with the event of the write probe. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Written {
@@ -232,6 +232,7 @@ fn span(s: u64) -> String {
 /// The authors whose current relay list (kind 10002) names the relay, seen there or not.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeclaredBy {
+    /// The number of these authors.
     pub authors: u64,
     /// The part of the (event, relay) pairs of the relay that come from these authors; null when no event was seen on
     /// the relay.

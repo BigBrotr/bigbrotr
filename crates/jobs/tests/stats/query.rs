@@ -226,10 +226,14 @@ async fn relay_collection() {
     let mut events = Vec::new();
     for (relay, url) in [(1, A), (2, B), (5, FIVE), (6, SIX), (7, NEVER)] {
         let doc = q.relay(&canonical(url).unwrap(), ANSWER).await.unwrap();
-        // no census check and no audit here: what only they know is missing, all that a job writes is there
+        // No census check and no audit here: what only they know is missing, with the reach, whose days are those of the
+        // census. All that a job writes from the record is there.
         assert_eq!(
             json!(doc.missing),
-            json!({ "access": "not_measured", "writes": "not_tested", "keeps.audited_ms": "not_audited" }),
+            json!({
+                "access": "not_measured", "writes": "not_tested", "reach": "not_yet",
+                "keeps.audited_ms": "not_audited",
+            }),
             "{url}"
         );
         let got = doc.collection.unwrap();
