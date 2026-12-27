@@ -1,0 +1,2 @@
+$ bigbrotr refetch --cancel
+✓ no refetch runs or waits

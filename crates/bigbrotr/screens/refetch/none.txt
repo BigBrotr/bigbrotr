@@ -1,0 +1,2 @@
+$ bigbrotr refetch --kinds 40-49 --since 2024-01
+✓ nothing to ask again: no event of these kinds is stored

@@ -334,7 +334,9 @@ fn cdn_relay() -> RelayShown {
         "not_after_ms": 1_796_000_000_000_i64, "issuer": "Let's Encrypt" });
     relay["latest"]["nip11"]["conformance_errors"] = json!(["cors", "type:supported_nips"]);
     relay["latest"]["nip11"]["declared_nips"] = Value::Null;
-    relay["access"] = json!({ "asks": ["auth"], "stated": [], "seen": ["auth"] });
+    relay["latest"]["dns"]["aaaa"] = json!(["2001:db8::45"]);
+    relay["access"] =
+        json!({ "asks": ["auth", "payment"], "stated": ["payment"], "seen": ["auth"] });
     relay["writes"] =
         json!({ "word": "gone", "age_s": 86_400, "reason": null, "at_ms": READ_AT - 60 * MINUTE });
     relay["dm_without_auth"] = json!({ "last": "30d", "events": 12, "as_of": "2026-12-08" });
@@ -347,6 +349,11 @@ fn unblocked_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["health"] = "unknown".into();
     relay["state_reason"] = "relay-unblock".into();
+    relay["latest"]["net"] = json!({ "at_ms": READ_AT, "status": "ok", "ip": "203.0.113.45", "asn": 64500,
+        "as_org": "Example Hosting", "prefix": "203.0.113.0/24", "edge": false });
+    relay["latest"]["geo"] = json!({ "at_ms": READ_AT, "status": "ok", "ip": "203.0.113.45", "country": "DE", "cdn": null });
+    relay["writes"] = json!({ "word": "refused", "age_s": null, "reason": "blocked", "at_ms": READ_AT - 60 * MINUTE });
+    relay["missing"] = json!({});
     shown(serde_json::from_value(relay).unwrap())
 }
 
@@ -1237,7 +1244,7 @@ fn relay_list_pipe_has_every_field() {
     let want = format!(
         "wss://relay.damus.io\tactive\tup\tnip77\t121\t18204118\t0.031\t—\topen\tstored, kept 24 h\t90 d measured, 365 d declared\t41207\n\
          {long}\tactive\tup\tnip77\t143\t16912005\t0.019\t—\tauth\trefused\tno limit seen\t1\n\
-         wss://relay.example.net\tactive\tdown\t—\t—\t—\t—\t—\tnot measured\tnot tested\tnot audited\t—\n"
+         wss://relay.example.net\tactive\tdown\t—\t—\t—\t—\t—\tnot measured by this installation\tnot tested\tnot audited\t—\n"
     );
     for width in [80, 200] {
         let pipe = Style {

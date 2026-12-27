@@ -10,6 +10,7 @@ use crate::cli::Style;
 use crate::render::checked;
 use crate::render::form::{DASH, DOT, count, counted, day, minute, percent, word};
 use crate::render::inert::{inert_field, inert_line};
+use crate::render::screen::{WIDTH, wrap};
 
 /// A label and the groups of its facts.
 type Line = (&'static str, Vec<Vec<String>>);
@@ -20,7 +21,7 @@ pub(crate) fn lines(style: &Style, doc: &RelayDoc) -> Vec<Line> {
     lines.extend(collection(style, doc));
     lines.extend(removals(style, doc));
     lines.push(("keeps", keeps(style, doc)));
-    lines.push(("access", access(doc)));
+    lines.push(("access", access(style, doc)));
     lines.push(("writes", vec![writes(style, doc)]));
     lines.extend(declared_by(style, doc));
     lines.extend(reach(style, doc));
@@ -56,8 +57,8 @@ pub(crate) fn of_item(style: &Style, item: &RelayItem) -> [String; 4] {
     ]
 }
 
-/// The line that `relay list -v` prints under a relay.
-pub(crate) fn under_row(style: &Style, item: &RelayItem) -> String {
+/// The lines that `relay list -v` prints under a relay.
+pub(crate) fn under_row(style: &Style, item: &RelayItem) -> Vec<String> {
     let [access, writes, keeps, _] = of_item(style, item);
     let mut facts = vec![
         format!("access {access}"),
@@ -69,7 +70,7 @@ pub(crate) fn under_row(style: &Style, item: &RelayItem) -> String {
         .extend(authors.map(|n| format!("declared by {}", counted(style, n, "author", "authors"))));
     let dm = item.dm_without_auth.as_ref();
     facts.extend(dm.map(|_| DmWithoutAuth::LABEL.to_owned()));
-    facts.join(DOT)
+    wrap(&facts, DOT, WIDTH - 2)
 }
 
 fn collection(style: &Style, doc: &RelayDoc) -> Option<Line> {
@@ -87,7 +88,7 @@ fn collection(style: &Style, doc: &RelayDoc) -> Option<Line> {
     if let Some(s) = &c.seen_on_no_other {
         facts.push(format!(
             "on no other relay in {}: {}",
-            s.month,
+            inert_line(&s.month),
             percent(s.share)
         ));
         beside.extend(s.relays_covered.map(|n| {
@@ -106,7 +107,7 @@ fn collection(style: &Style, doc: &RelayDoc) -> Option<Line> {
         beside.push(format!(
             "{} of its live events came here from it first in {}",
             percent(a.share),
-            a.month
+            inert_line(&a.month)
         ));
     }
     (!facts.is_empty()).then(|| ("collection", vec![facts, beside]))
@@ -118,9 +119,10 @@ fn removals(style: &Style, doc: &RelayDoc) -> Option<Line> {
         let why = missing(doc, "collection.removals")?;
         return Some(("removals", vec![vec![why.label().to_owned()]]));
     };
+    let month = inert_line(&r.month);
     if r.audited == 0 {
         let not = MissingWord::NotAudited.label();
-        return Some(("removals", vec![vec![format!("{}: {not}", r.month)]]));
+        return Some(("removals", vec![vec![format!("{month}: {not}")]]));
     }
     let causes = [
         ("superseded", r.superseded),
@@ -132,8 +134,12 @@ fn removals(style: &Style, doc: &RelayDoc) -> Option<Line> {
         .iter()
         .map(|(name, n)| format!("{name} {}", count(style, *n)))
         .collect();
-    told[0].insert_str(0, &format!("{}: ", r.month));
-    let share = r.unexplained_share.map(percent).unwrap_or_default();
+    told[0].insert_str(0, &format!("{month}: "));
+    // A small share is no 0: these are rows that were lost.
+    let share = match r.unexplained_share {
+        Some(share) if share > 0.0 && share < 0.001 => "under 0.1 %".to_owned(),
+        share => share.map(percent).unwrap_or_default(),
+    };
     let unexplained = format!(
         "unexplained {} ({share} of {} audited)",
         count(style, r.unexplained),
@@ -164,7 +170,7 @@ fn keeps(style: &Style, doc: &RelayDoc) -> Vec<Vec<String>> {
     ]
 }
 
-fn access(doc: &RelayDoc) -> Vec<Vec<String>> {
+fn access(style: &Style, doc: &RelayDoc) -> Vec<Vec<String>> {
     let Some(a) = &doc.access else {
         let why = missing(doc, "access").unwrap_or(MissingWord::NotMeasured);
         return vec![vec![why.label().to_owned()]];
@@ -197,7 +203,8 @@ fn access(doc: &RelayDoc) -> Vec<Vec<String>> {
     let mut groups = vec![facts];
     groups.extend(doc.dm_without_auth.as_ref().map(|d| {
         let label = DmWithoutAuth::LABEL;
-        vec![format!("{label}: {} in {}", d.events, d.last)]
+        let events = counted(style, d.events, "event", "events");
+        vec![format!("{label}: {events} in {}", inert_line(&d.last))]
     }));
     groups
 }
@@ -348,17 +355,12 @@ fn setup(style: &Style, doc: &RelayDoc) -> Vec<Line> {
     }
     let mut place = Vec::new();
     if let Some(n) = l.net.as_ref().filter(|n| n.status == CheckStatus::Ok) {
-        let edge = l.open.as_ref().is_some_and(|o| o.cdn.is_some());
-        let network = checked::network(style, n.asn, (n.as_org.as_ref(), None));
-        place.extend(
-            network
-                .into_iter()
-                .enumerate()
-                .map(|(i, fact)| match (i, edge) {
-                    (0, true) => format!("edge network {fact}"),
-                    _ => fact,
-                }),
-        );
+        let edge = n.edge == Some(true);
+        place.extend(checked::network(
+            style,
+            (n.asn, edge),
+            (n.as_org.as_ref(), None),
+        ));
     }
     if let Some(g) = l.geo.as_ref().filter(|g| g.status == CheckStatus::Ok) {
         place.extend(g.country.as_ref().map(|c| inert_field(style, c)));

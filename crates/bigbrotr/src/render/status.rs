@@ -687,6 +687,8 @@ fn refetches(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
                 thousands(events)
             ),
         }];
+        let started = |ms| format!("started {} ago", age_between(ms, doc.as_of_ms));
+        facts.extend(open.started_ms.map(started));
         facts.extend((open.no_holder > 0).then(|| holder(open.no_holder)));
         lines.push(facts);
         if !r.behind.is_empty() {

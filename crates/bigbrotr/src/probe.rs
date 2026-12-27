@@ -1014,7 +1014,9 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
     if let Some(no) = &doc.no_class {
         let title = inert_line(&no.title);
         let why = format!("{} no class: {title}", Mark::Refused.show(style));
-        s.row("  class", &[vec![why], vec![inert_line(&no.detail)]]);
+        let mut lines = vec![vec![why], vec![inert_line(&no.detail)]];
+        lines.extend(no.fix.iter().map(|fix| vec![inert_line(fix)]));
+        s.row("  class", &lines);
         return s.end();
     }
     let class = match was {
@@ -1047,7 +1049,7 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
     s.end()
 }
 
-/// The line of each check, then that of the canary.
+/// The line of each check, then `host`, that of the canary: whether the network of this host works.
 fn checked_lines(doc: &ProbeDoc, style: &Style) -> Vec<(String, Vec<String>)> {
     let mut lines: Vec<(String, Vec<String>)> = Vec::new();
     for c in &doc.checks {
@@ -1067,11 +1069,11 @@ fn checked_lines(doc: &ProbeDoc, style: &Style) -> Vec<(String, Vec<String>)> {
     let (mark, said) = match (canary.ok, canary.asked) {
         (_, 0) => (
             Mark::Attention,
-            "no canary relay to ask: a failure can be one of this host".to_owned(),
+            "no well-known relay to ask: a failure can be one of this host".to_owned(),
         ),
         (ok, asked) => {
             let mark = if ok { Mark::Done } else { Mark::Refused };
-            let relays = counted(style, asked.into(), "canary relay", "canary relays");
+            let relays = counted(style, asked.into(), "well-known relay", "well-known relays");
             (
                 mark,
                 format!("{} of {relays} {dns}", count(style, canary.answered.into())),
@@ -1079,7 +1081,7 @@ fn checked_lines(doc: &ProbeDoc, style: &Style) -> Vec<(String, Vec<String>)> {
         }
     };
     lines.push((
-        "canary".to_owned(),
+        "host".to_owned(),
         vec![format!("{} {said}", mark.show(style))],
     ));
     lines
@@ -1736,6 +1738,22 @@ pub(crate) mod tests {
         {"type":"geo","status":"skip","reason":"no-database"}
     ]"#;
 
+    /// Those of a relay behind a CDN that asks for a login: each of them has something to say against it.
+    const HARD: &str = r#"[
+        {"type":"open","status":"ok","ms":187,"family":"v6","ip":"2001:db8::45","cdn":"cloudflare",
+         "phases_ms":{"dns":18,"tcp":61,"tls":72,"upgrade":54}},
+        {"type":"read","status":"fail","reason":"auth-required","reason_text":"auth-required: log in","ms":243,"events":0},
+        {"type":"write","status":"fail","reason":"auth-required","reason_text":"auth-required: log in","ms":90},
+        {"type":"nip11","status":"ok","ms":211,"software":"strfry","version":"1.0.4","declared_nips":null,
+         "retention":[{"kinds":[0,[30000,39999]],"time":null},{"time":7776000,"count":1000}],
+         "conformance_errors":["cors","long:supported_nips"]},
+        {"type":"http","status":"ok","http_status":426,"server":"cloudflare"},
+        {"type":"dns","status":"ok","ms":18,"a":["203.0.113.45"],"aaaa":["2001:db8::45"]},
+        {"type":"ssl","status":"fail","reason":"tls","verify":"expired","issuer":"Let's Encrypt","not_after_ms":1796000000000},
+        {"type":"net","status":"ok","ip":"2001:db8::45","asn":13335,"as_org":"Cloudflare","prefix":"2001:db8::/32","edge":true},
+        {"type":"geo","status":"ok","country":"DE"}
+    ]"#;
+
     /// The checks of `text`, each with the fields that it leaves out as null.
     fn items(text: &str) -> Vec<CheckItem> {
         // 2026-12-09 22:14:07 UTC.
@@ -1803,7 +1821,15 @@ pub(crate) mod tests {
         let far = canonical(&format!("wss://nos.lol/{}", "a".repeat(180))).unwrap();
         [
             document(&url, &served(), checked_as(known, last), Some(at)),
-            document(&url, &flagged(), checked_as(known, None), None),
+            document(
+                &url,
+                &flagged(),
+                Checked {
+                    items: items(HARD),
+                    ..checked_as(known, None)
+                },
+                None,
+            ),
             document(
                 &far,
                 &newer,
@@ -1847,14 +1873,14 @@ pub(crate) mod tests {
             "wss://nos.lol\t17\tclearnet\tnip77\tanon\t125184\tserved\tnip77\twritten\n\
              open\tok 187 ms\t203.0.113.45 v4\tdns 18\ttcp 61\ttls 72\tupgrade 54\n\
              read\tok 243 ms\t1 event before EOSE\n\
-             write\tnot run: turned off: write_probe = false\n\
+             write\tnot run: write_probe = false\n\
              nip11\tok 211 ms\tstrfry 1.0.4\tdeclares NIPs 1 2 4 9 11 22 28 40 70 77\tat most 500 events an answer\tmessages up to 131072 B\tretention not stated\tthe same document since 2026-11-02\n\
              http\tok http 101\tserver nginx/1.26.2\n\
              dns\tok 18 ms\tA 203.0.113.45\tno AAAA\n\
              ssl\tok verify ok\tLet's Encrypt\texpires 2027-01-28\n\
              net\tok AS64500\tExample Hosting\t203.0.113.0/24\n\
              geo\tnot run: no address database is set\n\
-             canary\tok 3 of 3 canary relays and DNS answered\n\
+             host\tok 3 of 3 well-known relays and DNS answered\n\
              live\tok REQ {\"limit\":0} -> EOSE in 212 ms\n\
              nip-77\tok NEG-OPEN last 1 h, empty set -> 3 rounds, 3912 ids in 1.4 s\tlargest frame 125184 B\n\
              history\tok REQ until now\u{2212}1h limit 1 -> 1 event (2026-12-09 21:14:07)\n"

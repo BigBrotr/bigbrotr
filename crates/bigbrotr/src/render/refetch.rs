@@ -4,6 +4,7 @@
 use bigbrotr_jobs::io::refetch::{Action, KindPlan, RefetchDoc};
 
 use super::form::{count, counted, day, disk_size, percent, ratio};
+use super::inert::inert_line;
 use super::screen::Screen;
 use crate::cli::Style;
 
@@ -22,7 +23,7 @@ pub(crate) fn refetch(doc: &RefetchDoc, style: &Style) -> String {
         }
     }
     if asked {
-        let pace = "with the history credit, never above bandwidth: live is not slowed";
+        let pace = "with the part of the bandwidth that history has: live is not slowed";
         s.row("pace", &[vec![pace.to_owned()]]);
     }
     match doc.action {
@@ -54,7 +55,7 @@ fn plan(k: &KindPlan, since: u64, style: &Style) -> Vec<Vec<String>> {
     let from = k.from.as_deref().unwrap_or_default().join(" and ");
     let from = match from.is_empty() {
         true => String::new(),
-        false => format!("{from} → "),
+        false => format!("{} → ", inert_line(&from)),
     };
     let created = match since {
         0 => String::new(),
@@ -65,24 +66,21 @@ fn plan(k: &KindPlan, since: u64, style: &Style) -> Vec<Vec<String>> {
     };
     let below = counted(style, events, "event", "events");
     let first = vec![
-        format!("kind {} {from}{}", k.kind, k.level),
+        format!("kind {} {from}{}", k.kind, inert_line(&k.level)),
         format!("{below} below it{created}"),
     ];
     if events == 0 {
         return vec![first];
     }
     let held = events.saturating_sub(no_holder);
-    let mut lines = vec![
-        first,
-        vec![format!(
-            "a relay to ask for {} ({})",
-            count(style, held),
-            percent(ratio(held, events))
-        )],
-    ];
+    let mut lines = vec![first];
     if held > 0 {
         let bytes = disk_size(k.content_bytes.unwrap_or(0));
-        lines.push(vec![format!("about {bytes} of content (estimate)")]);
+        let (of, share) = (count(style, held), percent(ratio(held, events)));
+        lines.push(vec![
+            format!("{of} of them ({share}) on a relay to ask"),
+            format!("about {bytes} of content (estimate)"),
+        ]);
     }
     if no_holder > 0 {
         let rest = counted(style, no_holder, "event has", "events have");

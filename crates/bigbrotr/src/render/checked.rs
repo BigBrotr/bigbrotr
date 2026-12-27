@@ -315,17 +315,20 @@ pub(crate) fn certificate(
 }
 
 fn net(style: &Style, c: &CheckItem) -> Vec<String> {
-    network(style, c.asn, (c.as_org.as_ref(), c.prefix.as_ref()))
+    let edge = c.edge == Some(true);
+    network(style, (c.asn, edge), (c.as_org.as_ref(), c.prefix.as_ref()))
 }
 
-/// The network of an address: `AS64500`, who runs it, its prefix.
+/// The network of an address: `AS64500`, who runs it, its prefix; the edge of a CDN says so, as it is not that of the
+/// relay's host.
 pub(crate) fn network(
     style: &Style,
-    asn: Option<u32>,
+    (asn, edge): (Option<u32>, bool),
     (org, prefix): (Option<&String>, Option<&String>),
 ) -> Vec<String> {
     let mut facts = Vec::new();
-    facts.extend(asn.map(|n| format!("AS{n}")));
+    let of = if edge { "edge network " } else { "" };
+    facts.extend(asn.map(|n| format!("{of}AS{n}")));
     facts.extend(org.into_iter().chain(prefix).map(|t| inert_field(style, t)));
     facts
 }

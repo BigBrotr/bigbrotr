@@ -19,9 +19,23 @@ dormant   9,999,999,999,999 relays on 9,999,999,999,999 addresses and
           9,999,999,999,999 CDN addresses
           checked once a day · down 9,999,999,999,975 · refuse 24
 blocked   9,999,999,999,999 relays
+clearnet  up 9,999,999,999,999 · down 9,999,999,999,999
+          dormant 9,999,999,999,999 · median open 4,294,967,295 ms
+tor       up 9,999,999,999,999 · down 9,999,999,999,999
+          dormant 9,999,999,999,999 · median open 4,294,967,295 ms
 vantage   v4 and v6 · geohash u0 · AS 24940
           every latency and "unreachable" is from here
 checks    265,180 rows · rounds unknown 0
+last 24 h discovered 9,999,999,999,999 · validated 9,999,999,999,999
+          aliases found 9,999,999,999,999
+          went down 9,999,999,999,999 · came back 9,999,999,999,999
+probe     on · 24 h: 9,999,999,999,999 relays written
+          write ok 9,999,999,999,999 · not ok 29,999,999,999,997
+publish   on · 9,999,999,999,999 events kept
+          9,999,999,999,999 of their sends acknowledged
+          9,999,999,999,999 waiting
+          9,999,999,999,999 active relays not announced: checked less often than
+          every 2 h, no live socket
 canary    pool of 9, asked now:
           wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
           wss://relay.damus.io · wss://relay.primal.net

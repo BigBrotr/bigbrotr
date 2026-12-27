@@ -1,0 +1,3 @@
+$ bigbrotr refetch --cancel
+stopped  kind 30023
+✓ stopped: the rows made richer so far stay

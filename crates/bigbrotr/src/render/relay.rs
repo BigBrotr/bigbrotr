@@ -138,7 +138,7 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                 row.push(sentence(&standing(r)));
             }
             if style.detail {
-                row.push(relay_facts::under_row(style, r));
+                row.extend(relay_facts::under_row(style, r));
             }
             row
         })

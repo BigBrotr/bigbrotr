@@ -2,10 +2,10 @@
 //! the texts do that no single screen shows.
 #![allow(clippy::unwrap_used)]
 
-use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
+use bigbrotr_census::status::{CensusStatusDoc, NoRelay, RoundStatus};
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NextJob,
-    Pending, RoleState, Sightings, StatusDoc,
+    Pending, RefetchEnded, RefetchOpen, Refetches, RoleState, Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -91,6 +91,31 @@ fn paused() -> StatusDoc {
     });
     doc.traffic = None;
     doc.alerts_ended = Some(Vec::new());
+    doc
+}
+
+/// A refetch that runs, with two kinds behind it, and one that ended two days ago.
+fn refetching() -> StatusDoc {
+    let mut doc = first_screen();
+    let maintain = doc.roles.maintain.as_mut().unwrap();
+    maintain.refetch = Some(Refetches {
+        open: Some(RefetchOpen {
+            kind: 30_023,
+            started_ms: Some(doc.as_of_ms - 86_400_000),
+            events: Some(481_220),
+            asked: 120_000,
+            no_holder: 2_317,
+        }),
+        behind: vec![1, 0],
+        ended: Some(RefetchEnded {
+            kind: 7,
+            ended_ms: doc.as_of_ms - 2 * 86_400_000,
+            events: 9_012,
+            raised: 9_000,
+            not_served: 10,
+            no_holder: 2,
+        }),
+    });
     doc
 }
 
@@ -745,6 +770,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/warning", &warned()),
         first("status/first-minute", &no_answer_yet()),
         first("status/largest", &largest_first_screen()),
+        first("status/refetch", &refetching()),
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
     all.push(first("status/monitor", &screen));
@@ -866,6 +892,16 @@ fn publishing_census() -> CensusStatusDoc {
     p.on = true;
     (p.events, p.acknowledged, p.waiting) = (Some(2_115), Some(4_230), Some(12));
     p.not_announced = Some(68);
+    let url = |reason: &str, urls| NoRelay {
+        reason: reason.to_owned(),
+        urls,
+    };
+    doc.no_relay_30d = vec![
+        url("no-name", 812),
+        url("timeout", 240),
+        url("http", 96),
+        url("tls", 56),
+    ];
     doc
 }
 
@@ -876,21 +912,24 @@ fn census_not_announced() {
     let line = |doc: &CensusStatusDoc| {
         let text = census::status(doc, &TTY);
         let at = text.find("\npublish ").unwrap();
-        text[at + 1..].to_owned()
+        text[at + 1..]
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     };
     let mut doc = publishing_census();
     assert_eq!(
         line(&doc),
-        "publish   on · 2,115 events kept · 4,230 of their sends acknowledged\n          12 waiting\n          \
-         68 active relays not announced: checked less often than every 2 h, no live socket\n"
+        "publish on · 2,115 events kept · 4,230 of their sends acknowledged 12 waiting 68 active relays not \
+         announced: checked less often than every 2 h, no live socket"
     );
     doc.publish.not_announced = Some(1);
-    assert!(line(&doc).contains("\n          1 active relay not announced: "));
+    assert!(line(&doc).contains(" 1 active relay not announced: "));
     doc.publish.not_announced = Some(0);
     assert!(!line(&doc).contains("announced"));
     assert_eq!(
         line(&census_doc()),
-        "publish   off ([census.publish] enabled = false)\n"
+        "publish off ([census.publish] enabled = false)"
     );
 }
 
@@ -1459,15 +1498,17 @@ fn refetch_on_the_maintain_line() {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     };
     let day = 86_400_000;
-    let ended = |ago: i64| json!({ "kind": 1, "ended_ms": as_of - ago, "events": 12, "raised": 9_000, "not_served": 2, "no_holder": 1 });
+    let ended = |ago: i64| json!({ "kind": 1, "ended_ms": as_of - ago, "events": 9_003, "raised": 9_000, "not_served": 2, "no_holder": 1 });
     let runs = with(json!({
         "open": { "kind": 30023, "started_ms": as_of - day, "events": 481_220, "asked": 120_000, "no_holder": 2_317 },
         "behind": [1, 0], "ended": ended(2 * day),
     }));
     for fact in [
-        "refetch of kind 30023: 120,000 of 481,220 events asked · 2,317 with no known holder",
+        "refetch of kind 30023: 120,000 of 481,220 events asked",
+        "started 1 d ago · 2,317 with no known holder",
         "behind it: kind 1, 0",
-        "refetch of kind 1 ended 2 d ago: 9,000 richer · 2 not served · 1 with no known holder",
+        "refetch of kind 1 ended 2 d ago: 9,000 richer",
+        "2 not served · 1 with no known holder",
     ] {
         assert!(runs.contains(fact), "{runs}");
     }
