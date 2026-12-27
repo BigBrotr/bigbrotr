@@ -172,9 +172,10 @@ pub struct Status {
     /// The relay ignores `limit:0` (`Ctx::limit_zero_ignored`): each live `REQ` to it asks from now, so live misses the
     /// events that come late (docs/spec/collect.md#live), and the daily walk brings them (#recent-walk).
     pub limit_zero_ignored: bool,
-    /// Since when live reads the relay with no break: a live subscription with no `since` is open that the relay
-    /// answered with its `EOSE`, and no recovery is left to ask. `None` in every other case. Also a renewal is a break:
-    /// an event that comes late between its `CLOSE` and its `REQ` is in no recovery.
+    /// Since when live reads the relay with no break and no login: a live subscription with no `since` is open that the
+    /// relay answered with its `EOSE`, on a socket that is not authenticated, and no recovery is left to ask. `None` in
+    /// every other case. Also a renewal is a break: an event that comes late between its `CLOSE` and its `REQ` is in no
+    /// recovery.
     pub live_since_ms: Option<i64>,
     /// The filter of the last live subscription that the relay took; `None` before the first.
     pub live_filter: Option<ReqFilter>,

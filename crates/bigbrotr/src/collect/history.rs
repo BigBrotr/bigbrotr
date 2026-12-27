@@ -591,8 +591,8 @@ pub(super) struct Runner {
     /// The last revisit of each relay that had one in the last 48 h: of the record at the first step, then as each ends;
     /// `None` before that step.
     revisited: Option<BTreeMap<RelayId, Revisited>>,
-    /// Of each relay, the top of its last revisit of all of the recent window (`revisit::whole`) in this run: live had a
-    /// break before the first one.
+    /// Of each relay, the top of its last revisit of all of the recent window (`revisit::whole`) in this run, when no login
+    /// was behind its last one: live had a break before the first one.
     wholes: HashMap<RelayId, u64>,
     walks: revisit::Walks,
     /// The relays of the last line about cut daily walks.
@@ -2282,7 +2282,12 @@ impl Runner {
                 };
                 let of = ladder::Of::Revisit(nothing);
                 self.ladder_end(relay, Status::Interrupted, of, (false, failed));
-                self.revisited(relay, &revisit, Status::Interrupted, nothing);
+                self.revisited(
+                    (relay, Access::Anon),
+                    &revisit,
+                    Status::Interrupted,
+                    nothing,
+                );
                 false
             }
             _ => false,
@@ -2323,8 +2328,15 @@ impl Runner {
             .await;
     }
 
-    /// The last revisit of `relay` is `revisit`, which ended `status` and covered `written` (`revisit::Last`).
-    fn revisited(&mut self, relay: RelayId, revisit: &Revisit, status: Status, written: Window) {
+    /// The last revisit of `relay` is `revisit`, which read by `access`, ended `status` and covered `written`
+    /// (`revisit::Last`).
+    fn revisited(
+        &mut self,
+        (relay, access): (RelayId, Access),
+        revisit: &Revisit,
+        status: Status,
+        written: Window,
+    ) {
         let last = Revisited {
             status,
             asked: revisit.window,
@@ -2332,8 +2344,15 @@ impl Runner {
             started: revisit.at,
             ended: unix_s(self.now),
         };
-        if let Some(top) = revisit::whole(&last) {
-            self.wholes.insert(relay, top);
+        match revisit::whole(&last) {
+            // The hourly NIP-77 revisits read with no login: what came behind one says nothing of their window.
+            _ if access == Access::Auth => {
+                self.wholes.remove(&relay);
+            }
+            Some(top) => {
+                self.wholes.insert(relay, top);
+            }
+            None => {}
         }
         self.revisited.get_or_insert_default().insert(relay, last);
     }
@@ -2677,7 +2696,7 @@ impl Runner {
             if is_last && revisit.audit {
                 self.audited(run.relay, &revisit, status, e.window);
             } else if is_last {
-                self.revisited(run.relay, &revisit, status, e.window);
+                self.revisited((run.relay, e.access), &revisit, status, e.window);
             }
         }
         let (written, asked, pages) = (e.window, e.asked, e.pages);

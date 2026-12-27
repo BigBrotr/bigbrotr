@@ -282,6 +282,34 @@ mod auth {
         assert_eq!(net.counters(0).upgrades.len(), 1, "on the same socket");
     }
 
+    /// Property: live reads a relay for the readers with no key only while its socket has no login
+    /// (docs/spec/collect.md#hourly-window). The same socket reads on with no gap after the `AUTH`, and its status names no
+    /// time from then on. Source of truth: the replay relay, which refuses the anonymous session and takes the `AUTH`.
+    #[tokio::test(start_paused = true)]
+    async fn live_behind_a_login_reads_for_no_one_else() {
+        let net = replay(config(Vec::new(), 0, vec![Hostile::AuthorOnly])).await;
+        let mut run = spawn_auth(net.addr(0), None, Some(signer()));
+        let first = run.open().await;
+        is(&first, Method::Live, Access::Anon);
+        net.publish(0, synthetic(1).remove(0));
+        copy(&mut run, &synthetic(1)[0], first.session).await;
+        assert!(run.actor.status().live_since_ms.is_some());
+
+        net.closed(0, "restricted: members only");
+        ended(&run.end().await, &first, Status::RefusedAuth);
+        let gap = run.open().await;
+        is(&gap, Method::Req, Access::Auth);
+        let live = run.open().await;
+        is(&live, Method::Live, Access::Auth);
+        copy(&mut run, &synthetic(1)[0], gap.session).await;
+        let end = run.end().await;
+        ended(&end, &gap, Status::Interrupted);
+        assert_eq!(end.gap_from_ms, Some(None), "the recovery got its answer");
+        net.publish(0, private(2));
+        copy(&mut run, &private(2), live.session).await;
+        assert_eq!(run.actor.status().live_since_ms, None);
+    }
+
     /// A relay for members (`AuthRead`): the window that it refused is walked once more from its top with
     /// `access = auth`, as a session that names the refused one, and covers the whole window with every event. The
     /// authenticated socket ends with the window: the next window asks anonymously again on a new connection, and a

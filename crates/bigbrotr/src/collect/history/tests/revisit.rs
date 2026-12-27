@@ -775,6 +775,114 @@ async fn relays_that_live_does_not_read() {
     }
 }
 
+// Property: a NIP-77 relay that live reads behind a login is asked its last 48 h by each revisit, as those read with no
+// key: an event of 30 h ago that live gets there has no other way to the anonymous reader for a day. Its twin, which
+// serves live to everyone, gets short windows in the same time, so the live events of this test are enough for them.
+// They are older than each window: the sets of the revisits stay empty. Source of truth: `AuthRead` of the replay relay,
+// which takes a `NEG-OPEN` without login and no `REQ`; `sessions FINAL`, read with SQL of these tests;
+// docs/spec/collect.md#hourly-window, the windows by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_behind_a_login_shortens_no_window() {
+    let db = TempDb::new().await;
+    let (mut nets, mut relays) = (Vec::new(), Vec::new());
+    for (name, hostile) in [("open", Vec::new()), ("login", vec![Hostile::AuthRead])] {
+        let net = bigbrotr_replay::Server::spawn(Config {
+            corpus: Vec::new(),
+            relays: usize::from(hostile.is_empty()),
+            rate: Rate::off(),
+            hostile,
+            classes: vec![ReplayClass::Nip77(Nip77::default())],
+            served_log: None,
+        })
+        .await
+        .unwrap();
+        let url = format!("ws://{name}.replay.test:{}", net.addr(0).port());
+        let url = canonical(&url).unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        write_class(&db, relay, Class::Nip77).await;
+        relays.push((relay, url));
+        nets.push(net);
+    }
+    let (open, login) = (relays[0].0, relays[1].0);
+    let signer = bigbrotr_core::sign::Signer::from_secret([200; 32]).unwrap();
+    let (_clock, offset) = watch::channel(None);
+    let wiring = Wiring {
+        plan_net: true,
+        auth: Some(Identity::new(Arc::new(signer), offset)),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring).await;
+    let is_whole = |r: &Ended| r.asked.0 == r.asked.1 - 48 * HOUR_S;
+    let (of, on) = (&db, &nets);
+    let key = bigbrotr_replay::fixtures::keys()[0];
+    let mut sent = 0;
+    role.until("three short windows and six revisits", move || {
+        sent += 1;
+        let text = format!("live {sent}");
+        let (kind, at) = (bigbrotr_core::Kind(1), START_S - 30 * DAY_S);
+        let event = bigbrotr_replay::fixtures::signed(&key, at, kind, Vec::new(), text);
+        on.iter().for_each(|net| net.publish(0, event.clone()));
+        async move {
+            let short = ok_revisits(of, open).await;
+            let short = short.iter().filter(|r| !is_whole(r)).count();
+            short >= 3 && ok_revisits(of, login).await.len() >= 6
+        }
+    })
+    .await;
+    role.stop().await;
+    let behind: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM sightings WHERE relay = ? AND method = 'live_auth'")
+        .bind(login.0)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(behind > 0, "live read behind the login");
+    let rows = ok_revisits(&db, login).await;
+    assert!(rows.iter().all(is_whole), "{rows:?}");
+}
+
+// Property: a walk of the last 48 h behind a login is no whole revisit for the NIP-77 ones, which read with no key, and it
+// ends the one before it; the same walk with no login is one. Source of truth: docs/spec/collect.md#hourly-window, by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_walk_behind_a_login_is_no_whole_revisit() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: Vec::new(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: Vec::new(),
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let (mut runner, _reports, relays) = super::asks::runner_alone(&db, &net, None).await;
+    let relay = relays[0];
+    let mut whole_after = |access, hour: u64| {
+        let top = START_S + hour * HOUR_S;
+        let window = Window {
+            t_from: top - 48 * HOUR_S,
+            t_to: top,
+        };
+        let revisit = Revisit {
+            audit: false,
+            window,
+            at: top,
+            walks: None,
+            pages: 0,
+        };
+        runner.revisited((relay, access), &revisit, Status::Ok, window);
+        runner.wholes.get(&relay).copied()
+    };
+    assert_eq!(whole_after(Access::Auth, 0), None);
+    assert_eq!(whole_after(Access::Anon, 1), Some(START_S + HOUR_S));
+    assert_eq!(whole_after(Access::Auth, 2), None);
+    for a in read_actors(&runner.parts.actors).values() {
+        a.stop(Stop::Removed);
+    }
+}
+
 // Property: the local set of a NIP-77 revisit is the newest part of its window that fits the ids it may hold, with
 // exactly the ids that the record has of the relay there: of 300 ids, one each 576 s of 48 h but for the last 5, which
 // share the last second, from the whole window at 300 down to that second, which stays whole when it holds more than it

@@ -9,7 +9,7 @@ use std::time::Duration;
 use bigbrotr_core::policy::KindList;
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{Kind, Method, Window};
+use bigbrotr_core::{Access, Kind, Method, Window};
 
 use super::{
     Actor, Cause, Conn, GAP, LIVE, RECOVERY_AHEAD_S, RECOVERY_MARGIN_S, RENEW, THRASH_CLOSE,
@@ -158,7 +158,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let answered = c.live.session.is_some() && c.live.unanswered == 0;
         // With `since` the relay sends no event of an older date, also once a probe cleared the mark of `limit:0`.
         let every_date = c.live.filter.since.is_none();
-        let reads = answered && every_date && self.gap_from_ms.is_none();
+        // What comes behind a login is no read for the hourly NIP-77 revisits, which answer no challenge.
+        let anyone = c.access == Access::Anon;
+        let reads = answered && every_date && anyone && self.gap_from_ms.is_none();
         let now_ms = self.ctx.shared.clock.unix_ms();
         self.ctx.note(|s| {
             s.live_since_ms = reads.then(|| s.live_since_ms.unwrap_or(now_ms));
