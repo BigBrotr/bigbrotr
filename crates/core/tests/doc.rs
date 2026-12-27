@@ -5774,16 +5774,41 @@ mod problem {
             "invalid-filter" => &["errors"],
             "cut-not-kept" => &["as_of", "available", "methods"],
             "not-found" => &["what"],
-            "query-too-broad" => &["budget", "estimate"],
+            "query-too-broad" => &["budget", "estimate", "fits"],
+            "token-scope" => &["needs"],
+            "rate-limited" => &["quota", "retry_after_s"],
+            "index-incomplete" => &["insert_days", "progress", "retry_after_s"],
+            "search-building" => &["progress", "retry_after_s"],
+            // `over` is there with the state `over_memory_bound` only
+            "rank-unavailable" => &["state", "last", "retry_after_s"],
+            "busy" => &["retry_after_s"],
             "store-unavailable" => &["engine", "address"],
             _ => &[],
         }
     }
 
+    /// Property (`problem::fields_of_each_type`): the golden problem of each type is valid under the schema and has the
+    /// fields of every problem and those of its type, no other. Source of truth: the text of each type in
+    /// api.md#errors, as `fields` has it by hand, and the golden lines, written by hand.
+    #[test]
+    fn fields_of_each_type() {
+        for line in GOLDEN.lines() {
+            let value: Value = serde_json::from_str(line).unwrap();
+            let name = value["type"].as_str().unwrap();
+            let name = name.strip_prefix("/docs/problems#").unwrap();
+            let errors = schema_errors("problem", &value);
+            assert_eq!(errors, Vec::<String>::new(), "{name}");
+            let keys = value.as_object().unwrap().keys().map(String::as_str);
+            let mut want = BTreeSet::from(["format", "type", "title", "status", "detail", "fix"]);
+            want.extend(fields(name));
+            assert_eq!(keys.collect::<BTreeSet<_>>(), want, "{name}");
+        }
+    }
+
     /// Property: a problem has the type and the one status of its row, whatever made it; the code has each type of the
-    /// two tables and no other; the golden problem of each type is valid under the schema, comes back unchanged and has
-    /// the fields of its type only; `what`, `available`, `recipe` and `methods` take their documented values and refuse
-    /// another. Source of truth: the tables of api.md#errors, read as text, and the golden lines, written by hand.
+    /// two tables and no other; the golden problem of each type comes back unchanged; `what`, `available`, `recipe` and
+    /// `methods` take their documented values and refuse another. Source of truth: the tables of api.md#errors, read as
+    /// text, and the golden lines, written by hand.
     #[test]
     fn one_status_per_type() {
         let table = table();
@@ -5800,7 +5825,6 @@ mod problem {
 
         let mut seen = BTreeSet::new();
         for line in GOLDEN.lines() {
-            let value: Value = serde_json::from_str(line).unwrap();
             let doc: ProblemDoc = serde_json::from_str(line).unwrap();
             let name = doc.kind.strip_prefix("/docs/problems#").unwrap();
             assert_eq!(doc.status, rows[name], "{name}");
@@ -5810,20 +5834,6 @@ mod problem {
                 serde_json::from_str::<Ordered>(line).unwrap(),
                 "{name}"
             );
-            assert_eq!(
-                schema_errors("problem", &value),
-                Vec::<String>::new(),
-                "{name}"
-            );
-            let keys: BTreeSet<&str> = value
-                .as_object()
-                .unwrap()
-                .keys()
-                .map(String::as_str)
-                .collect();
-            let mut want = BTreeSet::from(["format", "type", "title", "status", "detail", "fix"]);
-            want.extend(fields(name));
-            assert_eq!(keys, want, "{name}");
             seen.insert(name.to_owned());
         }
         assert_eq!(seen, rows.keys().map(|n| (*n).to_owned()).collect());

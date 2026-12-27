@@ -1127,7 +1127,7 @@ async fn incomplete_not_absent() {
     for hex in [id_of(2), MISSING.to_owned()] {
         let err = q.event(&id(&hex), None, ANSWER).await.unwrap_err();
         assert!(
-            matches!(&err, ReadError::IndexIncomplete { locator: "id_index", days } if days == &[INS]),
+            matches!(&err, ReadError::IndexIncomplete(l) if (l.locator, &l.days[..]) == (Locator::IdIndex, &[INS])),
             "{err:?}"
         );
         let p = err.problem();
@@ -1136,14 +1136,13 @@ async fn incomplete_not_absent() {
             (503, "/docs/problems#index-incomplete")
         );
         assert!(p.detail.contains("2026-11-28"), "{}", p.detail);
+        let waits = (p.insert_days.unwrap(), p.progress, p.retry_after_s);
+        assert_eq!(waits, (vec!["2026-11-28".to_owned()], Some(0), Some(60)));
     }
     let ids = filter(&format!(r#"{{"ids": ["{}", "{MISSING}"]}}"#, id_of(2)));
     assert!(matches!(
         q.events(&ids, Newest::OfAnyDate, None, ANSWER).await,
-        Err(ReadError::IndexIncomplete {
-            locator: "id_index",
-            ..
-        })
+        Err(ReadError::IndexIncomplete(l)) if l.locator == Locator::IdIndex
     ));
     // a found id is no miss: the page answers while the day is marked
     let found = filter(&format!(r#"{{"ids": ["{}"]}}"#, id_of(1)));
@@ -1158,7 +1157,7 @@ async fn incomplete_not_absent() {
         .await
         .unwrap_err();
     assert!(
-        matches!(&err, ReadError::IndexIncomplete { locator: "tags", days } if days == &[INS]),
+        matches!(&err, ReadError::IndexIncomplete(l) if (l.locator, &l.days[..]) == (Locator::Tags, &[INS])),
         "{err:?}"
     );
 

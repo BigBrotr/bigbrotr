@@ -13,6 +13,7 @@ use axum::http::uri::PathAndQuery;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use bigbrotr_core::doc::MAX_TARGET;
 use bigbrotr_core::url::RelayUrl;
 use tracing::Instrument;
 
@@ -28,8 +29,7 @@ use super::share::{Open, Standing};
 use crate::relay;
 use crate::web::{self, Context, Reader};
 
-/// The largest request target and the largest header block (docs/spec/security.md#input-limits).
-const MAX_TARGET: usize = 8 * 1024;
+/// The largest header block (docs/spec/security.md#input-limits).
 const MAX_HEADERS: usize = 16 * 1024;
 /// The most bytes of the text of a library in the log.
 const MAX_CAUSE: usize = 1024;

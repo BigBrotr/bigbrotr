@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, AuthorsThen, Compare, Cost,
-    Missing, Period, PeriodParams, Question, StatsPage,
+    AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, AuthorsThen, Compare, Missing,
+    Period, PeriodParams, Question,
 };
 use bigbrotr_core::num::float;
 
@@ -51,7 +51,7 @@ pub async fn authors(
         Period::Month => "month",
     };
     let mut filter = Filter::default();
-    filter.arg("--period", word);
+    filter.arg("period", word);
     filter.range(&ask.range);
     if period != Period::Day {
         filter.word(format!("period {word}"));
@@ -142,6 +142,7 @@ pub async fn authors(
             c.against(((start, 0), value(authors)), &then, covered)
         }),
     });
+    let page = frame.page(next);
     Ok(AuthorsDoc {
         format: AuthorsFormat::V1,
         meaning: AuthorsMeaning::Sentence,
@@ -155,11 +156,7 @@ pub async fn authors(
         missing,
         complete: frame.complete(),
         citation: frame.citation(coverage.slot),
-        page: StatsPage {
-            next,
-            plan: "stats.authors".to_owned(),
-            cost: Cost::default(),
-        },
+        page,
     })
     })
     .await

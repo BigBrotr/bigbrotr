@@ -124,6 +124,31 @@ impl Time {
     }
 }
 
+impl Time {
+    /// The value on the clock as a request writes it, which `parse` gives back at the same `end`: a second stands for
+    /// its first or its last millisecond, and another one is written.
+    pub fn written(self, end: End) -> String {
+        let at = match self {
+            Time::At(at) => at,
+            Time::Back(span) => return span.to_string(),
+        };
+        let (s, ms) = (at / 1_000, at % 1_000);
+        let day = Date::from_days(i64::try_from(s / SECONDS_A_DAY).unwrap_or(0));
+        let of_day = s % SECONDS_A_DAY;
+        let (h, m, s) = (of_day / 3_600, of_day / 60 % 60, of_day % 60);
+        let is_whole = ms
+            == match end {
+                End::First => 0,
+                End::Last => 999,
+            };
+        let fraction = match is_whole {
+            true => String::new(),
+            false => format!(".{ms:03}"),
+        };
+        format!("{day}T{h:02}:{m:02}:{s:02}{fraction}Z")
+    }
+}
+
 impl Span {
     fn hours(self) -> u64 {
         match self {
@@ -498,6 +523,26 @@ mod tests {
             assert_eq!(created(seconds), text, "{seconds}");
             let day = created_day(seconds);
             assert!(text.starts_with(&day), "{seconds}: {day}");
+        }
+    }
+
+    // Property: a time on the clock is written so that `parse` gives the same millisecond back at both ends of a range, and
+    // a span as it was written. Source of truth: the forms of docs/spec/api.md#time-values, the texts by hand.
+    #[test]
+    fn written_reads_back() {
+        for (ms, end, text) in [
+            (0, End::First, "1970-01-01T00:00:00Z"),
+            (1_795_874_591_000, End::First, "2026-11-28T14:03:11Z"),
+            (1_795_874_591_000, End::Last, "2026-11-28T14:03:11.000Z"),
+            (1_795_874_591_999, End::Last, "2026-11-28T14:03:11Z"),
+            (1_795_874_591_250, End::First, "2026-11-28T14:03:11.250Z"),
+        ] {
+            assert_eq!(Time::At(ms).written(end), text);
+            assert_eq!(parse(text, Axis::Clock, end), Ok(Time::At(ms)), "{text}");
+        }
+        for text in ["24h", "30d", "now"] {
+            let span = parse(text, Axis::Clock, End::First).unwrap();
+            assert_eq!(span.written(End::First), text);
         }
     }
 

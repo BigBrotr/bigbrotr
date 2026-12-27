@@ -99,7 +99,7 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
         let links = QuestionLinks {
             self_: (built.question != Question::Relay).then(|| format!("/v1/stats/{word}")),
             now: now.as_ref().map(|(_, link)| link.clone()),
-            methods: format!("/docs/methods#{word}"),
+            methods: built.question.methods(),
         };
         items.push(IndexItem {
             question: word.to_owned(),

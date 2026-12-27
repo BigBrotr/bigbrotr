@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{Last, StatusHour, StatusHoursDoc, StatusHoursFormat};
+use bigbrotr_core::doc::{Last, Link, StatusHour, StatusHoursDoc, StatusHoursFormat};
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::status_hour::{Hour, hour_of};
@@ -81,6 +81,7 @@ fn document(rows: &[Hour], last: Last, now: SystemTime) -> StatusHoursDoc {
                 item(own, rows, span.start(period), to)
             })
             .collect(),
+        links: Link::to("/v1/status/hours").word("last", &last).into(),
     }
 }
 

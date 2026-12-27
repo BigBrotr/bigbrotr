@@ -6,17 +6,17 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::doc::{
-    Cost, EventBody, EventRelay, EventRelaysDoc, EventRelaysFormat, Missing, MissingWord,
-    NamesRelays, Presence, PresenceCounts, PresenceWord, Proof, ProofSession, Provenance,
-    RelaySighting, RetentionProof, Transition, UnknownByReason, UnknownReason,
+    Cost, EventBody, EventRelay, EventRelaysDoc, EventRelaysFormat, Link, Links, Missing,
+    MissingWord, NamesRelays, Presence, PresenceCounts, PresenceWord, Proof, ProofSession,
+    Provenance, RelaySighting, RetentionProof, Transition, UnknownByReason, UnknownReason,
 };
-use bigbrotr_core::time::Time;
+use bigbrotr_core::time::{End, Time};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Access, Method};
 use serde::Deserialize;
 
 use super::cursor::{self, Place, RelayPlace};
-use super::{Head, LookupError, Reads, lists};
+use super::{Head, LookupError, Reads, event, lists};
 use crate::migrations::view;
 use crate::{Error, ch_error};
 
@@ -68,6 +68,22 @@ pub(super) fn place(
     };
     let fields = cursor::Fields::from([("id", id.into()), (name, asked)]);
     Place::of(fields, [("at_ms", at)], cursor, now_ms)
+}
+
+/// The path of the relays of the event `id` that `filter` names, at the instant `at`.
+pub(super) fn link(id: &str, filter: &EventRelayFilter, at: Option<Time>) -> Link {
+    let mut link = Link::to(format!("{}/relays", event::path(id)));
+    if let Some(at) = at {
+        link = link.with("at", &at.written(End::First));
+    }
+    match filter {
+        EventRelayFilter::Relay(url) => link.with("relay", url.as_str()),
+        words if *words == EventRelayFilter::default() => link,
+        EventRelayFilter::Words(words) => {
+            let words: Vec<&str> = words.iter().map(|word| word.as_str()).collect();
+            link.with("presence", &words.join(","))
+        }
+    }
 }
 
 /// One row of `bb.sightings_of`: a canonical relay, method, access and import run (`None`: this installation).
@@ -392,6 +408,7 @@ pub(super) async fn relays(
         plan: super::Plan::IdIndex.as_str().to_owned(),
         cost: Cost::default(),
         as_of_ms: reads.as_of().await?,
+        links: Links::default(),
     };
     let of = (&*event.id, event.kind, &*event.pubkey, event.created_at);
     let answers = answers(reads, of, at_ms).await?;

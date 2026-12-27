@@ -11,7 +11,7 @@ use std::time::SystemTime;
 use bigbrotr_core::doc::{
     Behind, Cost, CountBasis, CountCoverage, CountDoc, CountGroup, GroupBy, MissingWord,
 };
-use bigbrotr_query::{KindsSoFar, ReadError, in_a_slot};
+use bigbrotr_query::{Budget, KindsSoFar, ReadError, in_a_slot};
 use bigbrotr_store::pg::rows::marked_day;
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A4, Ev, fixture, insert_events};
@@ -310,6 +310,65 @@ async fn whole_days_from_the_statistics() {
         let refused = q.count(&filter(&json), None, small).await.unwrap_err();
         let fits = refused.problem().fits.unwrap();
         assert!(fits.unwrap().since > NOV, "{json}: {fits:?}");
+    }
+}
+
+mod problem {
+    use std::time::Duration;
+
+    use super::{ALL, Budget, bodies, budget, database, direct, filter, query, rebuild};
+
+    /// 2026-11-01 00:00:00 UTC, the start of the month of most events.
+    const MONTH: u64 = super::NOV;
+
+    // Property (`problem::fits_passes`): the `since` of `fits` makes the same count pass, for a count with a `since` and
+    // for one with none, on a record whose events are mostly of its last month; the count is then exact. `fits` is null
+    // for a count that no window makes fit, as all its events are of one second, and for one whose time ended. Source of
+    // truth: docs/spec/api.md#errors, and a direct query over `events`.
+    #[tokio::test]
+    async fn fits_passes() {
+        let db = database().await;
+        // three years with 3,000 events, a month with 60,000, and 40,000 of another kind in the last second
+        let end = MONTH + 60_000 * 40;
+        for (salt, n, kind, at) in [
+            ("a", 3_000, "1", "1698796800 + number * 31000".to_owned()),
+            ("b", 60_000, "1", format!("{MONTH} + number * 40")),
+            ("c", 40_000, "7", end.to_string()),
+        ] {
+            bodies(&db, salt, n, [kind, "SHA256('a')", &at, "[]"]).await;
+        }
+        rebuild(&db, &ALL).await;
+        let q = query(&db).await;
+        let small = budget(20_000);
+        let refused = async |json: &str, budget: Budget| {
+            let problem = q
+                .count(&filter(json), None, budget)
+                .await
+                .unwrap_err()
+                .problem();
+            assert_eq!(problem.kind, "/docs/problems#query-too-broad", "{json}");
+            problem.fits.unwrap()
+        };
+        for since in [None, Some(MONTH - 86_400)] {
+            let of = |since: Option<u64>| match since {
+                Some(since) => format!(r#"{{"kinds": [1], "until": {end}, "since": {since}}}"#),
+                None => format!(r#"{{"kinds": [1], "until": {end}}}"#),
+            };
+            let fits = refused(&of(since), small).await.unwrap();
+            assert!(fits.estimate && fits.since > since.unwrap_or(0), "{fits:?}");
+            let counted = q.count(&filter(&of(Some(fits.since))), None, small).await;
+            let above = direct(&db, &format!("kind = 1 AND created_at >= {}", fits.since)).await;
+            assert!(!above.is_empty(), "{fits:?}");
+            assert_eq!(counted.unwrap().count, Some(above.len() as u64), "{fits:?}");
+        }
+
+        let of_a_second = format!(r#"{{"kinds": [7], "until": {end}}}"#);
+        assert_eq!(refused(&of_a_second, small).await, None);
+        let no_time = Budget {
+            max_time: Duration::ZERO,
+            ..budget(1_000_000)
+        };
+        assert_eq!(refused(r#"{"kinds": [1]}"#, no_time).await, None);
     }
 }
 

@@ -1,11 +1,15 @@
 //! The reference for people (docs/spec/api.md#openapi): `/docs`, drawn from the document that `/openapi.json` serves, so
-//! the two cannot differ, and `/docs/problems` from the list of the problem types.
+//! the two cannot differ, `/docs/problems` from the list of the problem types, and `/docs/methods` from the list of the
+//! statistics questions.
 
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use askama::Template;
-use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::doc::{
+    Axis, Counted, IndexParam, ParamValue, ProblemType, RankDoc, SummaryMeaning,
+    questions_of_the_build, schema_of,
+};
 use serde_json::{Map, Value};
 
 use super::head::Context;
@@ -43,6 +47,87 @@ pub(super) async fn problems(context: Context) -> Html {
     page("Error types", "/openapi.json", context, &BODY)
 }
 
+/// `/docs/methods`: how each statistics question is counted, and what stands beside the questions.
+pub(super) async fn methods(context: Context) -> Html {
+    static BODY: LazyLock<Html> = LazyLock::new(|| {
+        let questions = questions_of_the_build().map(|(question, built)| Method {
+            word: built.question.word(),
+            path: match built.question.word() {
+                "relay" => "/v1/stats/relays/{relay}".to_owned(),
+                word => format!("/v1/stats/{word}"),
+            },
+            command: format!("bigbrotr stats {}", built.question.word()),
+            meaning: question.meaning.to_owned(),
+            counted: match question.counted {
+                Counted::Published => {
+                    "Published events: also those that were replaced, deleted or expired later."
+                }
+                Counted::Standing => "The events that stand now: no newer version, no mark.",
+                Counted::NoEvents => "No events.",
+            },
+            axis: match built.axis {
+                Axis::CreatedAt => "The created_at of the events, which their author writes.",
+                Axis::AskedAt => "The time at which this installation asked a relay.",
+                Axis::CensusDay => "The ended days of the census.",
+                Axis::InsertDay => "The day on which the events reached this installation.",
+            },
+            against: built.denominator,
+            is_kept: built.question.per_insert_day(),
+            params: built.params.iter().map(|p| given(p.into())).collect(),
+            views: built.views,
+        });
+        let text = |value| match value {
+            Ok(Value::String(text)) => text,
+            _ => String::new(),
+        };
+        let beside = [
+            Method {
+                word: "summary",
+                path: "/v1/stats/summary".to_owned(),
+                command: "bigbrotr stats summary".to_owned(),
+                meaning: text(serde_json::to_value(SummaryMeaning::Sentence)),
+                counted: "The numbers that this installation showed, as it showed them.",
+                axis: "The period that the number is of.",
+                against: None,
+                is_kept: true,
+                params: Vec::new(),
+                views: &["bb.headline_log"],
+            },
+            Method {
+                word: "rank",
+                path: "/v1/rank".to_owned(),
+                command: "bigbrotr rank".to_owned(),
+                meaning: said(&schema_of::<RankDoc>().to_value(), "description"),
+                counted: "The follows of the current follow lists.",
+                axis: "The insert day of the run.",
+                against: None,
+                is_kept: false,
+                params: Vec::new(),
+                views: &["bb.rank"],
+            },
+        ];
+        Html::of(&Methods {
+            questions: questions.collect(),
+            beside,
+        })
+    });
+    page("How it is counted", "/v1/stats", context, &BODY)
+}
+
+/// `by=kind (kind, nip, family, all)`: a parameter with its start value and its words.
+fn given(param: IndexParam) -> (String, String) {
+    let start = param.default.map(|value| match value {
+        ParamValue::Word(word) => word,
+        ParamValue::Count(count) => count.to_string(),
+        ParamValue::Share(share) => share.to_string(),
+    });
+    let name = match start {
+        Some(start) => format!("{}={start}", param.name),
+        None => param.name,
+    };
+    (name, param.values.unwrap_or_default().join(", "))
+}
+
 fn page(title: &str, json: &str, context: Context, body: &'static Html) -> Html {
     Html::of(&Reference {
         page: Page {
@@ -77,6 +162,31 @@ struct Problems {
     answers: Vec<Kind>,
     /// The types of the commands alone.
     commands: Vec<Kind>,
+}
+
+#[derive(Template)]
+#[template(path = "reference-methods.html")]
+struct Methods {
+    questions: Vec<Method>,
+    /// What is no question and whose numbers have a block too.
+    beside: [Method; 2],
+}
+
+/// How one question is counted.
+struct Method {
+    /// The word of the command and the anchor of the block.
+    word: &'static str,
+    path: String,
+    command: String,
+    meaning: String,
+    counted: &'static str,
+    axis: &'static str,
+    /// What its counts are read against.
+    against: Option<&'static str>,
+    /// Whether an answer at an earlier insert day is exact.
+    is_kept: bool,
+    params: Vec<(String, String)>,
+    views: &'static [&'static str],
 }
 
 struct Kind {

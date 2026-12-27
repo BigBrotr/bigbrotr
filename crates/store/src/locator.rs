@@ -26,6 +26,8 @@ pub struct Look {
     days: Vec<i32>,
     /// What the last rebuild wrote, and when: at its start and at its end. `None` before the first one.
     rebuild: Option<(State, SystemTime)>,
+    /// How much of the table that rebuild has written, in percent, while it has not ended.
+    progress: u8,
     /// The last insert day that `by_arrival` no longer holds.
     gone: Option<i32>,
 }
@@ -36,6 +38,9 @@ pub struct Incomplete {
     pub locator: Locator,
     /// The marked insert days, days since 1970-01-01; empty when the whole table is rebuilt.
     pub days: Vec<i32>,
+    /// How much of what is missing is written again, in percent: the months of a rebuild of the whole table; 0 for a
+    /// marked day, whose rows come in one step, and for a rebuild that has not begun.
+    pub progress: u8,
 }
 
 impl Look {
@@ -45,10 +50,15 @@ impl Look {
         let (marks, row) =
             tokio::try_join!(marked_day::list(pg), derived::get(pg, locator.as_str()))?;
         let marks = marks.into_iter().filter(|m| m.tbl == locator);
+        let progress = match &row {
+            Some(row) if row.state != State::Ok => rebuild::progress(pg, locator).await?,
+            _ => 0,
+        };
         Ok(Look {
             locator,
             days: marks.map(|m| m.ins).collect(),
             rebuild: row.as_ref().map(|r| (r.state, r.updated)),
+            progress,
             gone: row
                 .filter(|_| locator == Locator::ByArrival)
                 .map(|r| r.rolled)
@@ -71,6 +81,7 @@ impl Look {
         Err(Incomplete {
             locator: self.locator,
             days: self.days.clone(),
+            progress: self.progress,
         })
     }
 
@@ -85,6 +96,7 @@ impl Look {
         Err(Incomplete {
             locator: self.locator,
             days: Vec::new(),
+            progress: 0,
         })
     }
 }
@@ -138,6 +150,7 @@ mod tests {
             locator: Locator::Tags,
             days: days.to_vec(),
             rebuild: rebuild.map(|(state, at)| (state, UNIX_EPOCH + Duration::from_secs(at))),
+            progress: 0,
             gone: None,
         }
     }
@@ -158,6 +171,7 @@ mod tests {
             Err(Incomplete {
                 locator: Locator::Tags,
                 days: days.to_vec(),
+                progress: 0,
             })
         };
         let failed = Some((State::Failed, 30));

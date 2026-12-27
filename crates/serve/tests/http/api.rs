@@ -35,6 +35,7 @@ use crate::common::{
     ANSWER, Answer, OPS, READ, app, asked, get, private, query, query_over, send, start, tick,
     with_proxy,
 };
+use crate::links::repeated;
 use crate::record::whole::Whole as _;
 use crate::recorded::{AUTHOR, D, id, world};
 
@@ -47,7 +48,7 @@ fn event_id(n: u32) -> EventId {
 }
 
 /// `text` without the time of its data, the last `as_of_ms`, and without what its read cost.
-fn timeless(text: &str) -> String {
+pub(crate) fn timeless(text: &str) -> String {
     const KEY: &str = "\"as_of_ms\":";
     let text = &match text.split_once("\"cost\":{") {
         Some((head, tail)) => head.to_owned() + tail.split_once('}').unwrap().1,
@@ -98,6 +99,7 @@ async fn same<T: Serialize>(
     let answer = answer(addr, target).await;
     assert_eq!(answer.status, 200, "{target}: {}", answer.text());
     assert_eq!(timeless(answer.text()), timeless(&doc), "{target}");
+    repeated(addr, target).await;
 }
 
 // Property (`http::data_routes_equal_query`): the body of each data route is, byte for byte without `as_of_ms`, the

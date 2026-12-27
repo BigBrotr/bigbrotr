@@ -18,7 +18,7 @@ use crate::recorded::{AUTHOR, D, id, world};
 use crate::world::{R, registry};
 
 /// The path of a route over the fixture, with the parameters that it needs.
-fn filled(path: &str) -> String {
+pub(crate) fn filled(path: &str) -> String {
     let path = path
         .replace("{relay}", "wss/r1.example")
         .replace("{id}", &id(1))
