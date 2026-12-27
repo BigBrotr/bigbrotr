@@ -203,7 +203,7 @@ async fn day_quota_counts_socket_bytes() {
 // status::traffic_counts_what_no_session_has (#2430). Property: the bytes that are in no session row count in the used
 // bytes of the month, and once: the class probe, whose steps get one event here, moves `used` by the size of its
 // message, and so does the fetch of one body; the frames around them (the answer of the upgrade, `EOSE`, `NEG-ERR`)
-// add less than 1 KB. The fetch is the one of the NIP-77 sessions and of the sweep: both ask through `Runner::pump`. Source of truth: docs/spec/flow.md#transfer ("all bytes, live included"), the length of the
+// add less than 1 KB. The fetch is that of a refetch. Source of truth: docs/spec/flow.md#transfer ("all bytes, live included"), the length of the
 // one event that the relay holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn traffic_counts_what_no_session_has() {

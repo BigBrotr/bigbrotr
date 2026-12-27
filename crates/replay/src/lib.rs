@@ -1373,8 +1373,10 @@ impl Relay {
             Ok(wire::ClientMsg::NegOpen { sub, filter, msg }) => {
                 // A new NEG-OPEN on an open subscription id replaces its session (NIP-77).
                 c.negs.remove(&sub);
-                let answer = match self.class {
-                    Class::Nip77(limits) => {
+                let refused = hostile::refused_neg(mode.as_ref(), !c.authed.is_empty(), &filter);
+                let answer = match (self.class, refused) {
+                    (Class::Nip77(_), Some(reason)) => Err(reason.to_owned()),
+                    (Class::Nip77(limits), None) => {
                         let stored = self
                             .stored
                             .iter()
@@ -1387,7 +1389,7 @@ impl Relay {
                         neg::Session::open(&members, limits)
                             .and_then(|mut s| s.answer(&msg).map(|a| (s, a)))
                     }
-                    Class::Paged => Err("error: NIP-77 is not served".to_owned()),
+                    (Class::Paged, _) => Err("error: NIP-77 is not served".to_owned()),
                 };
                 match answer {
                     Ok((session, (out, ids))) => {

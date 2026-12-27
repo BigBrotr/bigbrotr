@@ -293,7 +293,7 @@ pub(super) fn cause(cause: Option<RemovalCause>) -> Html {
 struct Sighted {
     relay: Html,
     word: Html,
-    method: &'static str,
+    method: String,
     /// The import run, for a sighting that this installation did not make.
     import_id: Option<u16>,
     first_seen: Html,
@@ -316,7 +316,7 @@ fn sighted(context: &Context, seen: &[EventRelay]) -> Vec<Sighted> {
             rows.push(Sighted {
                 relay: relay::link(context, &item.relay),
                 word: word(item.presence),
-                method: s.method.as_str(),
+                method: fmt::way(s),
                 import_id: s.import_id,
                 first_seen: Html::text(&fmt::moment(s.first_seen_ms, To::Milli)),
                 after: match (s.delay_ms, s.method) {
@@ -417,7 +417,7 @@ struct Proved {
 }
 
 enum Known {
-    Seen(Html, &'static str),
+    Seen(Html, String),
     Absent(Html),
     Not(&'static str),
 }
@@ -441,7 +441,7 @@ fn write(context: &Context, named: &Named) -> Write {
         ),
         (PresenceWord::Served | PresenceWord::Announced, _, Some(s)) => (
             word(presence),
-            Known::Seen(fmt::instant(s.first_seen_ms, To::Milli), s.method.as_str()),
+            Known::Seen(fmt::instant(s.first_seen_ms, To::Milli), fmt::way(s)),
         ),
         _ => (state::words(Lens::Unknown, why), Known::Not(why)),
     };
@@ -772,6 +772,7 @@ impl<'a> EventPage<'a> {
                 relay: &item.relay,
                 presence: item.presence.as_str(),
                 method: s.method,
+                way: fmt::way(s),
                 first_seen_ms: s.first_seen_ms,
                 delay_ms: s.delay_ms,
             })
@@ -1243,6 +1244,7 @@ fn notice(doc: &EventDoc, view: &View) -> Option<Html> {
 
 #[cfg(test)]
 mod tests {
+    use bigbrotr_core::Access;
     use bigbrotr_core::doc::EventRelaysDoc;
 
     use super::*;
@@ -1281,6 +1283,52 @@ mod tests {
         let audit_ms = 1_796_224_200_000;
         assert_eq!(since(&relays.items, audit_ms), [1, 0, 0]);
         assert_eq!(since(&relays.items, audit_ms + 1), [0, 0, 1]);
+    }
+
+    // Property: each place of the pages that says how a relay gave the event says that it gave it only after a login:
+    // the table, the numbers of the chart, the line of a declared relay and the list of the relays. Source of truth:
+    // the golden sighting with its `access` changed here; docs/spec/api.md#res-event-relays.
+    #[test]
+    fn a_copy_from_behind_a_login_says_so() {
+        let relays = include_str!("../../../core/tests/golden/event_relays-1.json");
+        let relays: EventRelaysDoc = serde_json::from_str(relays).unwrap();
+        let mut item = relays.items.into_iter().next().unwrap();
+        item.presence = PresenceWord::Served;
+        item.absent_as_of_ms = None;
+        item.proof = None;
+        for (access, says) in [(Access::Anon, "live"), (Access::Auth, "live auth")] {
+            item.sightings[0].access = access;
+            let doc = include_str!("../../../core/tests/golden/event-1.json");
+            let doc: EventDoc = serde_json::from_str(doc).unwrap();
+            let known = Beside {
+                seen: std::slice::from_ref(&item),
+                is_all: true,
+                declared: &Declared::default(),
+                person: &Person::of(&doc.event.pubkey, None).unwrap(),
+                unrecorded: None,
+                as_of_ms: 1,
+            };
+            let view = View {
+                address: Input::Hex(event_id(&doc.event.id).unwrap()),
+                is_whole: false,
+                tables: Tables::Closed,
+            };
+            let page = Html::of(&EventPage::new(Page::default(), &doc, &view, known));
+            let table = format!(r#"<td data-k="method"><span class="d">{says}</span>"#);
+            assert!(page.as_str().contains(&table), "{table}: {page}");
+            let numbers = page.as_str().matches(&format!(">{says}<")).count();
+            assert_eq!(numbers, 2, "the table and the numbers of the chart: {page}");
+            let named = Named {
+                relay: item.relay.clone(),
+                item: Some(item.clone()),
+                is_secret: false,
+            };
+            let proof = write(&Context::default(), &named).proof;
+            let words = format!("<code>{says}</code>");
+            assert!(proof.as_str().ends_with(&words), "{proof}");
+            let why = super::super::event_relays::why_of(&item);
+            assert!(why.as_str().starts_with(&words), "{why}");
+        }
     }
 
     // Property: an event with no live sighting says where it came from, and history only when history asked for it. Source

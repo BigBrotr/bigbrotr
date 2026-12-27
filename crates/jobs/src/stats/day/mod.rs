@@ -61,7 +61,8 @@ pub struct Report {
 pub struct Done {
     /// The first and the last one.
     pub days: (Day, Day),
-    /// The time of the day pass; `None`: no table was due that reads the working tables.
+    /// The time of the day pass; `None`: no table was due that reads the working tables, or they still held the pass of an
+    /// earlier run.
     pub pass: Option<Duration>,
     /// Each step that ended, in the order they ran, with its time.
     pub steps: Vec<(&'static str, Duration)>,
@@ -135,20 +136,21 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
     let tables = tables(job, &session, now, &[]).await?;
     let waits = tables.next_day().is_some() || !tables.whole().is_empty();
-    Ok(waits || Mark::read(&session).await?.open || deletion_log::due(&session).await?)
+    let mark = Mark::read(&session).await?;
+    Ok(waits || mark.is_due(job, &session).await? || deletion_log::due(&session).await?)
 }
 
 /// A rebuild that brought its tables to the closed insert day `day` ends, under the job lock of the working tables: gives
-/// the day its headlines when no job of a day had opened it, as on the first closed day of an installation. The next run
-/// of the day job writes them. Not while a table lacks the day: the pass, or the first rebuild, that brings it opens the
-/// day. A table that failed in the rebuild holds the others back no longer.
+/// the day its headlines when no job of a day had opened it, as on the first closed day of an installation. The next runs
+/// of the day job write each one when its tables are done. Not while a pass can bring a table to the day: it opens it.
 pub(super) async fn open_log(
     job: Job<'_>,
     session: &Session,
     now: SystemTime,
     day: Day,
 ) -> Result<(), Error> {
-    if !tables(job, session, now, &[]).await?.lacks(day) {
+    let next = tables(job, session, now, &[]).await?.next_day();
+    if next.is_none_or(|next| next > day) {
         Mark::read(session).await?.begin(session, day).await?;
     }
     Ok(())
@@ -204,8 +206,8 @@ async fn tables(
 }
 
 /// The work of `run`, under the job lock of the working tables. A rebuild holds that lock for hours, so it calls this
-/// between two of its months, with the tables `held` that it writes or reads: the other ones get one pass. `headline_log`
-/// needs every table at its day, so it waits for the day job after the rebuild, and no table goes past a day that it lacks.
+/// between two of its months with the tables `held` that it writes or reads: the other ones get one pass. None of them goes
+/// past a day of which a headline still waits for one of `held`, because a headline reads tables that stand at its day.
 pub(super) async fn days(
     job: Job<'_>,
     session: &Session,
@@ -216,18 +218,15 @@ pub(super) async fn days(
     level_raise::mark(job, session).await?;
     let mut tables = tables(job, session, now, held).await?;
     let mut log = Mark::read(session).await?;
-    let beside = !held.is_empty();
-    if beside && log.open {
-        tables.end_at(log.day);
+    if log.waits_for(held) {
+        tables.end_at(log.day());
     }
     let mut report = Report {
         closed: tables.closed,
         ..Report::default()
     };
-    if !beside {
-        // The rows of a run that stopped before them, while no table is past their day.
-        end_log(job, session, &mut log, &tables, &mut report).await;
-    }
+    // What a run that stopped left, and the headlines of a table that another job made since, while they stand at the day.
+    show(job, session, &mut log, &mut report).await;
     report
         .failed
         .extend(deletion_log::write(job, session).await.err());
@@ -251,7 +250,12 @@ pub(super) async fn days(
         }
         if !wanted.is_empty() {
             let start = Instant::now();
-            slices = pass(job, session, &wanted, days, limits.k).await?;
+            let kept = pass::kept(job, session, &wanted, days, limits.k).await?;
+            let is_new = kept.is_none();
+            slices = match kept {
+                Some(kept) => kept,
+                None => pass(job, session, &wanted, days, limits.k).await?,
+            };
             if checks {
                 let found = pass::faults(job, days, &slices).await?;
                 // With a prune that began since the start of the run, also one that has ended: left to the next run.
@@ -267,7 +271,7 @@ pub(super) async fn days(
                     ..at
                 });
             }
-            done.pass = Some(start.elapsed());
+            done.pass = is_new.then(|| start.elapsed());
         }
         let mut left_out = false;
         for step in STEPS.iter().filter(|step| step.place != Place::Whole) {
@@ -275,16 +279,16 @@ pub(super) async fn days(
                 let ran = one(job, session, step, days, &slices, limits).await?;
                 left_out |= !matches!(ran, Some(Ok(_)));
                 tables.took(step, last, ran, &mut done, &mut report);
+                show(job, session, &mut log, &mut report).await;
             }
         }
         report.days.push(done);
         report
             .failed
             .extend(deletion_log::write(job, session).await.err());
-        if beside {
+        if !held.is_empty() {
             break;
         }
-        end_log(job, session, &mut log, &tables, &mut report).await;
         // One pass, but for a table that is left out: it is the oldest one in the next run again, so the other tables
         // get their next days in this one.
         if !left_out {
@@ -309,23 +313,17 @@ pub(super) async fn days(
     Ok(report)
 }
 
-/// The last step of the job of a day: writes the rows of the open day of `log`, once no table lacks it and before one
-/// starts the next day. An error is in the report as that of any other step.
-async fn end_log(
-    job: Job<'_>,
-    session: &Session,
-    log: &mut Mark,
-    tables: &Tables,
-    report: &mut Report,
-) {
-    if !log.open || tables.next_day().is_some_and(|next| next <= log.day) {
+/// Writes the headlines whose tables are done. An error is in the report as that of any other step, and the next run
+/// tries them again.
+async fn show(job: Job<'_>, session: &Session, log: &mut Mark, report: &mut Report) {
+    let has_failed = |failure: &Failure| failure.table == headline::TABLE;
+    if report.failed.iter().any(has_failed) {
         return;
     }
-    let day = log.day;
-    if let Err(error) = log.end(job, session).await {
+    if let Err(error) = log.write(job, session).await {
         report.failed.push(Failure {
             table: headline::TABLE,
-            day,
+            day: log.day(),
             error,
         });
     }
@@ -500,17 +498,6 @@ impl Tables {
         self.by_day().any(|(step, at)| {
             !step.of_census() && at.next() == Some(first) && self.reaches(step.table, first)
         })
-    }
-
-    /// Whether a table of insert days waits for its first rebuild, or gets the day `day`, or one before it, in this run.
-    fn lacks(&self, day: Day) -> bool {
-        STEPS
-            .iter()
-            .filter(|step| step.place != Place::Whole && !step.of_census())
-            .any(|step| match self.at.get(step.table) {
-                None => true,
-                Some(at) => at.next().is_some_and(|next| next <= day),
-            })
     }
 
     /// What the steps of the days from `first` on read in the working tables: after a run that stopped, only what the

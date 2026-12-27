@@ -42,11 +42,12 @@ pub(crate) struct Last {
     pub(crate) whole: Option<u64>,
 }
 
-/// The top of `r` when it asked all of the recent window and covered a part of it: what it left is its rest, which the
-/// next revisit asks.
+/// The top that `r` covered when it asked all of the recent window and covered a part of it: what it left is its rest,
+/// which the next revisit asks. A NIP-77 one that goes on with what a stopped one left covers up to the top of that one,
+/// below its own.
 pub(crate) fn whole(r: &Revisited) -> Option<u64> {
     let all = r.asked.t_to.saturating_sub(r.asked.t_from) >= RECENT_S;
-    (all && !r.written.is_empty()).then_some(r.asked.t_to)
+    (all && !r.written.is_empty()).then_some(r.written.t_to)
 }
 
 impl Last {
@@ -330,6 +331,12 @@ mod tests {
         assert_eq!(covered(Status::Interrupted, day, 40), Some(at(48)));
         assert_eq!(covered(Status::Interrupted, day, 48), None);
         assert_eq!(covered(Status::Ok, hours(1, 48), 1), None);
+        // It went on with what a stopped one left, whose top was an hour lower: live is asked from that one.
+        let goes_on = Revisited {
+            written: hours(2, 49),
+            ..ended(Status::Ok, hours(2, 50), 2)
+        };
+        assert_eq!(whole(&goes_on), Some(at(49)));
     }
 
     // Property: a walk that lasts 20 h, or longer than a day, leaves no hour between it and the next: each window starts 1 h
@@ -369,7 +376,6 @@ mod tests {
             class: Class::Paged,
             top: covered.last().map(|w| w.t_to),
             served: 0,
-            room: true,
             depth_limit: None,
             covered,
             revisited: None,

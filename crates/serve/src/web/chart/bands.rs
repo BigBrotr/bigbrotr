@@ -52,9 +52,10 @@ const MARK: f64 = 2.0 / SMALLEST;
 const BESIDE: f64 = 5.0 / SMALLEST;
 const APART: f64 = 12.0 / SMALLEST;
 /// The least pixels of a piece in the smallest band: a time under one pixel gives its look to no piece of its own. Where
-/// the bands are too long for their page they are twice as many, up to the last.
+/// the bands are too long for their page, one under `MOST`. Never more: a longer piece draws covered months as never asked,
+/// and a page over its budget says nothing wrong.
 const LEAST: f64 = 1.0;
-const MOST: f64 = 32.0;
+const MOST: f64 = 2.0;
 /// The bytes of the words of one window under a pointer, at most.
 const WORDS: usize = 300;
 /// The bytes of the bands on a page that has little beside them.
@@ -303,7 +304,7 @@ fn drawn(
     }
 }
 
-/// The look of a result. A `neg` session covers its window when it ends `ok` or when the room of `wanted` cut it: its
+/// The look of a result. A `neg` session covers its window when it ends `ok` or when its visit ended before it: its
 /// row then holds the stretch that it covers (docs/spec/data.md#sessions).
 fn look(method: Option<Method>, status: Status) -> usize {
     match status {
@@ -366,7 +367,8 @@ struct Run {
     to: u64,
 }
 
-/// The whole axis in times of one look, from the oldest on: each second has the look that says the most of it.
+/// The axis in times of one look, from the oldest on: each second has the look that says the most of it. The rest of the
+/// last closed day is in none of them.
 fn runs(axis: Period, spans: &[Span]) -> Vec<Run> {
     let ends = spans.iter().flat_map(|span| {
         let (from, to) = (span.from.max(axis.from), span.to.min(axis.to));
@@ -392,15 +394,10 @@ fn runs(axis: Period, spans: &[Span]) -> Vec<Run> {
             open[look] -= 1;
         }
     }
-    let rest = runs.pop_if(|last| {
+    runs.pop_if(|last| {
         let is_short = last.to - last.from < DAY && 1.0 - axis.place(last.from) < MARK;
         axis.is_last && last.look == HOLE && is_short
     });
-    match (rest, runs.last_mut()) {
-        (Some(rest), Some(last)) => last.to = rest.to,
-        (Some(rest), None) => runs.push(rest),
-        _ => {}
-    }
     runs
 }
 
@@ -466,7 +463,12 @@ fn pieces(axis: Period, runs: &[Run], least: f64) -> Vec<Piece> {
         let at = (axis.place(first.from), axis.place(last.to));
         Some((first.look(), at))
     };
-    same.filter_map(piece).collect()
+    let mut pieces: Vec<Piece> = same.filter_map(piece).collect();
+    // over the rest of the last day too
+    if let Some((_, at)) = pieces.last_mut() {
+        at.1 = 1.0;
+    }
+    pieces
 }
 
 /// The marks of the holes that no piece shows, from the left to the right: a hole warns, however short it is. The longest
@@ -512,6 +514,8 @@ fn without(at: (f64, f64), holes: &[(f64, f64)]) -> Vec<(f64, f64)> {
     if from < at.1 {
         left.push((from, at.1));
     }
+    // a path would write no width
+    left.retain(|(from, to)| (from * FIELD).round() < (to * FIELD).round());
     left
 }
 

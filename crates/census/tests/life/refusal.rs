@@ -1,5 +1,9 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use bigbrotr_census::cycle::SLICE_MS;
-use bigbrotr_replay::Server;
+use bigbrotr_replay::tap::{Play, Tap, Up};
+use bigbrotr_replay::{Hostile, Server};
 
 use crate::cycle::{http, http_after, replay, rounds, url};
 use crate::world::*;
@@ -108,6 +112,96 @@ async fn run_rules() {
         let since = w.refused_since(r).await.unwrap();
         assert!(since > from, "{}: {since}", r.url);
     }
+}
+
+// Property: a relay that closes each filter with no kinds with `blocked:` stays `up` for 30 days, with and without a
+// collect that reads it, and has no run of refusals and no pause: the census asks with kinds. Source of truth: the
+// policy of the replay mode `RefuseOpen`, the log and `refused_since` read with SQL; docs/spec/census.md#checks
+// (`read`).
+#[tokio::test]
+async fn blocked_open_filter_is_an_answer() {
+    let mut w = World::new().await;
+    w.load_map().await;
+    let open = vec![Hostile::RefuseOpen, Hostile::RefuseOpen];
+    let net = Server::spawn(replay(0, open)).await.unwrap();
+    let read = w.relay(&url(&net, 0, "read.test"), 0, T0 - MIN).await;
+    let alone = w.relay(&url(&net, 1, "alone.test"), 0, T0 - MIN).await;
+    let rows = w.collect.connect(&read, T0 - MIN).await;
+    w.collect.write(rows, T0 - MIN).await;
+    w.start().await;
+    for k in 1..=60 {
+        let next = T0 + k * HALF_DAY;
+        w.judge(next).await;
+        w.deliveries(&[&read], next).await;
+        for r in [&read, &alone] {
+            assert_eq!(w.health(r).await.1, "up", "{} at {k}", r.url);
+        }
+    }
+    w.stop().await;
+    for r in [&read, &alone] {
+        assert_eq!(w.refused_since(r).await, None, "{}", r.url);
+        assert_eq!(w.host(r).await.refused_until, None, "{}", r.url);
+        assert_eq!(w.refused(r).await.by.blocked, 0, "{}", r.url);
+    }
+}
+
+// Property: a relay that closes the `read` of the census with `blocked:`, a filter that names kinds, refuses this
+// installation: its health stays as it was, each refusal pauses its host and counts under `blocked`, and after 7 days
+// it reads "refuses this installation" with that word, and its host waits 24 h. An answer ends the run. Source of
+// truth: the answers of the tap, the health and the pause read with SQL, the `REQ`s that came;
+// docs/spec/census.md#refusals.
+#[tokio::test]
+async fn blocked_read_refuses_this_installation() {
+    let mut w = World::new().await;
+    w.load_map().await;
+    let net = Server::spawn(replay(1, Vec::new())).await.unwrap();
+    let says = Arc::new(AtomicBool::new(false));
+    let mut play = Play::pass();
+    let no = says.clone();
+    play.up = Box::new(move |text| match text.split('"').nth(3) {
+        Some(sub) if no.load(Ordering::Relaxed) && text.starts_with(r#"["REQ""#) => {
+            Up::Answer(format!(r#"["CLOSED","{sub}","blocked: not this address"]"#))
+        }
+        _ => Up::Pass(text.to_owned()),
+    });
+    let tap = Tap::play(net.addr(0), play).await;
+    let address = format!("ws://no.test:{}", tap.addr.port());
+    let r = w.relay(&address, 0, T0 - MIN).await;
+    w.start().await;
+    w.judge(T0 + HALF_DAY).await;
+    assert_eq!(w.health(&r).await.1, "up");
+    assert_eq!(w.refused_since(&r).await, None);
+
+    says.store(true, Ordering::Relaxed);
+    let mut k = 1;
+    let mut half_days = async |w: &mut World, n: i64| {
+        for _ in 0..n {
+            k += 1;
+            w.judge(T0 + k * HALF_DAY).await;
+        }
+    };
+    half_days(&mut w, 3).await;
+    let since = w.refused_since(&r).await.unwrap();
+    assert_eq!(w.host(&r).await.refused_wait, Some(240), "60 s, doubled");
+    let line = w.refusal_line(&r).await.unwrap();
+    assert!(
+        line.starts_with("waiting (rate limit) until ") && line.ends_with(" (blocked)"),
+        "{line}"
+    );
+    half_days(&mut w, 15).await;
+    assert_eq!(w.health(&r).await.1, "up");
+    assert_eq!(w.host(&r).await.refused_wait, Some(86_400));
+    let daily = format!("refuses this installation since {since} (blocked; one connection a day)");
+    assert_eq!(w.refusal_line(&r).await, Some(daily));
+    let by = w.refused(&r).await.by;
+    assert!((10..=14).contains(&by.blocked), "one each half day: {by:?}");
+    assert_eq!((by.login, by.rate, by.payment), (0, 0, 0));
+
+    says.store(false, Ordering::Relaxed);
+    half_days(&mut w, 4).await;
+    w.stop().await;
+    assert_eq!(w.refused_since(&r).await, None);
+    assert_eq!(w.health(&r).await.1, "up");
 }
 
 // Property: a pause of 12 h or 24 h that a relay asked for with `Retry-After`, the longest being cut to 24 h, is one of

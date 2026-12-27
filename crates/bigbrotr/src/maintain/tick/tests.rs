@@ -403,9 +403,8 @@ async fn collection_paused_is_critical() {
             delayed_inserts: 0,
             rejected_inserts: 0,
             disk_free: free,
-            wanted: 0,
         };
-        state = governor::decide(&signals, &state, 640_000_000, 1_000_000, &guards);
+        state = governor::decide(&signals, &state, 640_000_000, &guards);
         let now = NOW + tick * 300_000;
         let mut g = collect(now, now);
         (g.live, g.bulk, g.guard) = (state.live, state.bulk, state.disk);
@@ -859,6 +858,7 @@ async fn sighting(db: &TempDb) {
         relay: db.store().relay_id(&url, "operator").await.unwrap(),
         session: SessionId(1),
         method: Method::Live,
+        access: bigbrotr_core::Access::Anon,
         raw: raw.into(),
         recv_ms: NOW,
         permit: Pool::new(1 << 20, 1 << 20, 1 << 20)

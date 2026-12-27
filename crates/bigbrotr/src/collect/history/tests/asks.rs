@@ -3,7 +3,6 @@
 //! window of each live recovery. The record is read with the SQL of this file, the requests from the request log of
 //! each replay relay.
 
-use super::neg::lone;
 use super::*;
 
 /// The class of `relay`, probed at the plan's first instant with no flag, so the role does not probe it.
@@ -15,6 +14,7 @@ pub(super) async fn write_class(db: &TempDb, relay: RelayId, class: Class) {
 pub(super) async fn write_class_at(db: &TempDb, relay: RelayId, class: Class, at: u64) {
     let start = UNIX_EPOCH + Duration::from_secs(at);
     let probe = bigbrotr_store::pg::Probe {
+        history_filter: None,
         class: Some(class),
         probed_at: Some(start),
         auth_required: Some(false),
@@ -225,11 +225,17 @@ async fn refused_size_window_goes_to_req() {
     let mut rows = rows(&db, relay).await;
     let top = rows[0].3;
     assert!(top >= SETTLED, "{rows:?}");
-    // Each later hour asks its last 48 h by NIP-77 again, and is refused, or ended by the stop of the role.
+    // Each later hour asks its last 48 h by NIP-77 again. It covers the empty part above the events when its visit ends
+    // there, and is refused, or ended by the stop of the role.
     rows.retain(|(m, s, f, t)| {
         let revisit = *t > top;
         assert!(
-            !revisit || (m == "neg" && f == t && (s == "refused_size" || s == "interrupted")),
+            !revisit
+                || m == "neg"
+                    && match s.as_str() {
+                        "no_credit" => f < t && *f >= START_S - 660,
+                        s => f == t && (s == "refused_size" || s == "interrupted"),
+                    },
             "{m} {s} {f} {t}"
         );
         !revisit
@@ -255,101 +261,6 @@ async fn refused_size_window_goes_to_req() {
         .into_iter()
         .collect();
     assert_eq!(sighted, hex_ids(&events));
-}
-
-// scheduler::refused_size_window_asked_in_the_hold (#2164). Property: while the governor holds new NIP-77 sessions
-// (`neg` is `hold`), a NIP-77 relay still gets the paged `REQ` of its `refused_size` window, which covers it, and no
-// NEG session. A NIP-77 replay relay holds 10 events near the top of a window that it refused for its size before this
-// start (its `neg` row, written by the test); `since` is 2023-11-01, so November below that window needs NIP-77 and
-// waits. Two `wanted` rows of a relay in its host pause, which no sweep takes away, keep the governor of bound 1 in `hold`
-// for the whole test. `sessions` holds the `refused_size` row and the `req` row `ok` from 2023-12-01 to its top, and
-// after 10 more plan steps nothing else. Failing input: a runner that takes the held NIP-77 relays out of the plan
-// never asks the window. Restricted: the relay refuses every set with an event. Race: the governor ticks beside the
-// plan. Oracles: `sessions FINAL`, read with SQL of this file; the `neg` changes that the tap saw; the window by hand;
-// docs/spec/flow.md#neg ("The bound holds only the work that adds `wanted` rows"), docs/spec/collect.md#history-asks.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn refused_size_window_asked_in_the_hold() {
-    let db = TempDb::new().await;
-    let top = START_S - 3_600;
-    let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: synthetic_at(10, top - 60),
-        relays: 1,
-        rate: Rate::off(),
-        hostile: Vec::new(),
-        classes: vec![ReplayClass::Nip77(Nip77 {
-            max_sync: 0,
-            ..Nip77::default()
-        })],
-        served_log: None,
-    })
-    .await
-    .unwrap();
-    let mut relays = relays(&db, &net).await;
-    let relay = relays[0].0;
-    write_class(&db, relay, Class::Nip77).await;
-    let (paused, url) = lone(&db).await;
-    relays.push((paused, url.clone()));
-    db.store()
-        .want(
-            paused,
-            SystemTime::now(),
-            &[EventId([7; 32]), EventId([8; 32])],
-        )
-        .await
-        .unwrap();
-    let start_ms = i64::try_from(START_S * 1000).unwrap();
-    let mut epoch = testkit::epoch(1);
-    epoch.push_session(SessionRow {
-        id: SessionId(1),
-        relay,
-        access: bigbrotr_core::Access::Anon,
-        method: SessionMethod::Neg,
-        filter: "{}".into(),
-        t_from: top,
-        t_to: top,
-        started_ms: start_ms - 1_000,
-        ended_ms: start_ms,
-        found: 0,
-        missing: 0,
-        remote_ids: 0,
-        bytes: 0,
-        messages: 0,
-        pages: 0,
-        rejected: Vec::new(),
-        unserved: Vec::new(),
-        tls: false,
-        status: Status::RefusedSize,
-        compared: 0,
-        missing_known: 0,
-    });
-    let mut writer = db.writer().await;
-    testkit::seal(&mut epoch, start_ms, start_ms);
-    writer.commit(&epoch).await.unwrap();
-    drop(writer);
-
-    let wiring = Wiring {
-        plan_net: true,
-        paused: vec![url],
-        wanted_max: Some(1),
-        ..Wiring::default()
-    };
-    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
-    role.until("the paged walk of the refused window", || async {
-        rows(&db, relay).await.iter().any(|(m, ..)| m == "req")
-    })
-    .await;
-    steps_on(&mut role, 10).await;
-    let neg = role.tapped.lock().unwrap().neg.clone();
-    role.stop().await;
-    assert!(neg.is_empty(), "the governor left hold: {neg:?}");
-    let want = |m: &str, s: &str, f: u64, t: u64| (m.to_owned(), s.to_owned(), f, t);
-    assert_eq!(
-        rows(&db, relay).await,
-        vec![
-            want("neg", "refused_size", top, top),
-            want("req", "ok", DEC_1, top),
-        ]
-    );
 }
 
 /// The closed live sessions of `relay`, as their `ended` in Unix ms, oldest first.
@@ -794,6 +705,20 @@ pub(super) async fn runner_alone(
     since: Option<u64>,
 ) -> (Runner, mpsc::Receiver<Report>, Vec<RelayId>) {
     let relays = super::relays(db, net).await;
+    let (runner, reports) = runner_over(db, &relays, since, Guard::default(), None).await;
+    let relays = relays.into_iter().map(|(id, _)| id).collect();
+    (runner, reports, relays)
+}
+
+/// `runner_alone` on `relays`, reached by `guard`, whose challenges `auth` answers.
+pub(super) async fn runner_over(
+    db: &TempDb,
+    relays: &[(RelayId, RelayUrl)],
+    since: Option<u64>,
+    guard: Guard,
+    auth: Option<Identity>,
+) -> (Runner, mpsc::Receiver<Report>) {
+    let has_key = auth.is_some();
     let map = admit::SharedMap::default();
     let (hub, toward, _) = Hub::new();
     let ids: Arc<dyn Ids> = Arc::new(StoreIds {
@@ -803,7 +728,7 @@ pub(super) async fn runner_alone(
         Arc::new(Loopback {
             down: BTreeSet::new(),
         }),
-        Guard::default(),
+        guard,
         Arc::clone(&ids),
         (
             (
@@ -811,6 +736,7 @@ pub(super) async fn runner_alone(
                 Arc::new(KindPolicy::all(Level::Full)),
             ),
             None,
+            auth,
         ),
         admit::fingerprints(&map),
         // No stage reads the reports, so no NIP-77 session waits for samples that nobody gives.
@@ -838,10 +764,9 @@ pub(super) async fn runner_alone(
             .collect(),
     ));
     let board = Board::default();
-    for (id, url) in &relays {
+    for (id, url) in relays {
         board.add(*id, url.clone(), 0);
     }
-    let mut registry = Registry::default();
     let runner = Runner::new(
         Parts {
             store: Arc::new(db.store_as("collect").await),
@@ -855,17 +780,10 @@ pub(super) async fn runner_alone(
             lookup: Arc::new(|_| Box::pin(async { vec![super::LOOPBACK] })),
             shares: Shares::default(),
             ids,
-            map,
             credit: pool.credit(),
             table: shared.table.clone(),
-            unserved: metrics::register(&mut registry).unserved_ids,
             tally: crate::collect::stages::Tally::default(),
-            neg: watch::channel(bigbrotr_store::governor::Neg::MayStart).1,
-            keys: watch::channel(bigbrotr_store::writer::WantedKeys {
-                waiting: 0,
-                limit: 1_000_000,
-            })
-            .1,
+            wake: watch::channel(()).1,
             acked: mpsc::unbounded_channel().1,
         },
         Setup {
@@ -877,19 +795,12 @@ pub(super) async fn runner_alone(
             keep: Keep::default(),
             logged: no_file(),
             provenance: true,
-            kinds: None,
+            auth: has_key,
             every: Duration::from_millis(200),
-            visit: Duration::MAX,
-            slow: Duration::MAX,
             clock: Arc::new(std::time::SystemTime::now),
-            wanted: WantedRows::of(u64::MAX),
         },
     );
-    (
-        runner,
-        reports,
-        relays.into_iter().map(|(id, _)| id).collect(),
-    )
+    (runner, reports)
 }
 
 /// A NIP-11 document of `relay` that the census stored at `at_ms`, which states `max_limit`.
@@ -984,19 +895,16 @@ async fn stated_limits_reach_the_actor() {
     }
 }
 
-// Property (#606, review of PR #1920 at 7981a8aa): a body request that credit 0 stops ends its NEG session `no_credit`
-// (docs/spec/collect.md#scheduler, "Budget"), and the relay failed nothing: its history wait and its NEG error count
-// stay as they were (docs/spec/collect.md#history-wait: `no_credit` adds nothing), and the wanted row keeps its attempts
-// (docs/spec/collect.md#nip77: only an id asked and not served is a failed attempt). One NIP-77 replay relay holds one
-// event of 2023-10, and a row covers it down to 2023-11, so the plan gives it October. Its session reconciles `ok` with
-// that id to fetch; the credit falls to 0 before the runner hears the end, so the body request does not go out. Before
-// the fix the session ended `interrupted` by its own close: one failure in the wait (2 s, the first wait of the failure
-// ladder) and one NEG error. Restricted: the wanted row stays, with no attempt. Race: the credit comes back, and the
-// plan step 1 s later on its clock gives the relay its window again: no wait holds it back. Source of truth: the
-// request log of the replay relay; the `wanted` rows by SQL; the table of docs/spec/collect.md#history-wait; the first
-// wait of `core::retry::failure`, 2 s ± 20%, longer than the 1 s of the second step.
+// Property: a body request that credit 0 stops ends its NEG session `no_credit` (docs/spec/collect.md#scheduler,
+// "Budget"), and the relay failed nothing: its history wait and its NEG error count stay as they were
+// (docs/spec/collect.md#history-wait: `no_credit` adds nothing). One NIP-77 replay relay holds one event of 2023-10, and
+// a row covers it down to 2023-11, so the plan gives it October; the credit falls to 0 when its session is to ask the
+// body. Restricted: credit 0. Race: the credit comes back, and the plan step 1 s later on its clock gives the relay its
+// window again: no wait holds it back. Source of truth: the request log of the replay relay; the table of
+// docs/spec/collect.md#history-wait; the first wait of `core::retry::failure`, 2 s ± 20%, longer than the 1 s of the
+// second step.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fetch_at_credit_0_is_no_credit() {
+async fn bodies_at_credit_0_are_no_credit() {
     const JAN_1: u64 = 1_704_067_200;
     let db = TempDb::new().await;
     let corpus = synthetic_at(1, OCT_15);
@@ -1054,63 +962,35 @@ async fn fetch_at_credit_0_is_no_credit() {
     // The pool of `runner_alone` starts at credit 0, where the plan starts no session.
     runner.parts.credit.set(64 << 20);
     whole_step(&mut runner).await;
-    let mut need = Vec::new();
+    let credit = runner.parts.credit.clone();
+    let mut named = Vec::new();
     let end = loop {
         match next_report(&mut reports).await {
-            Report::Need { ids, .. } => need.extend(ids),
+            Report::Need { ids, .. } => named = ids,
+            Report::Bodies { reply, .. } => {
+                credit.set(0);
+                let _ = reply.send(actor::Next::Ask(named.clone()));
+            }
             Report::SessionEnd(e) if e.method == Method::Neg => break e,
             _ => {}
         }
     };
-    assert_eq!((end.status, need.clone()), (Status::Ok, vec![corpus[0].id]));
-    runner
-        .parts
-        .store
-        .want(relay, std::time::SystemTime::now(), &need)
-        .await
-        .unwrap();
-    let set = u64::try_from(need.len()).unwrap();
-    runner.parts.hub.wants(end.session, set, &need);
-    runner.parts.credit.set(0);
-    runner.toward(Toward::End(end.clone())).await;
-    let fetched = loop {
-        if let Report::Fetched {
-            session,
-            relay: of,
-            missed,
-            unsent,
-            refused,
-            budget,
-            violation,
-            ..
-        } = next_report(&mut reports).await
-        {
-            break Toward::Fetched {
-                session,
-                relay: of,
-                missed,
-                unsent,
-                refused,
-                budget,
-                violation,
-            };
-        }
-    };
-    runner.toward(fetched).await;
+    assert_eq!(named, [corpus[0].id]);
+    let window = runner.runs[&end.session].range;
+    runner.toward(to_runner(end.clone())).await;
     let Some(Report::SessionEnd(last)) = finals.recv().await else {
         panic!("want the final row of the session");
     };
     assert_eq!(last.session, end.session);
     assert!(last.window.is_empty(), "a no_credit end covers nothing");
-    // The status, the history wait 1 ms after the end on the plan's clock, the NEG errors, the attempts of the row.
+    // The status, the history wait 1 ms after the end on the plan's clock, the NEG errors.
     assert_eq!(
         (
             last.status,
             runner.ladder.waits(relay, START_S * 1000 + 1),
             runner.neg_errors.get(&relay).copied().unwrap_or(0),
-            super::attempts(&db, relay).await,
         ),
-        (Status::NoCredit, false, 0, vec![0])
+        (Status::NoCredit, false, 0)
     );
     let bodies_asked = net
         .counters(0)
@@ -1127,7 +1007,7 @@ async fn fetch_at_credit_0_is_no_credit() {
         runner
             .runs
             .values()
-            .any(|r| r.relay == relay && r.range == end.window),
+            .any(|r| r.relay == relay && r.range == window),
         "the relay waits"
     );
     for a in read_actors(&runner.parts.actors).values() {
@@ -1229,14 +1109,21 @@ pub(super) async fn next_report(reports: &mut mpsc::Receiver<Report>) -> Report 
     report
 }
 
-/// The end of the next body request of `relay`, as the stage gives it to the runner, with its reject counts.
+/// The end of a session, as the stage gives it to the runner.
+fn to_runner(end: SessionEnd) -> Toward {
+    Toward::End {
+        end,
+        unserved: false,
+    }
+}
+
+/// The end of the next request of a refetch to `relay`, as the stage gives it to the runner, with its reject counts.
 async fn fetched_of(
     reports: &mut mpsc::Receiver<Report>,
     relay: RelayId,
 ) -> (Toward, BTreeMap<String, u32>) {
     loop {
         if let Report::Fetched {
-            session,
             relay: of,
             missed,
             unsent,
@@ -1244,11 +1131,11 @@ async fn fetched_of(
             budget,
             rejected,
             violation,
+            ..
         } = next_report(reports).await
             && of == relay
         {
             let t = Toward::Fetched {
-                session,
                 relay,
                 missed,
                 unsent,
@@ -1294,7 +1181,7 @@ async fn forging_relay(
     write_class(db, relay, Class::Nip77).await;
     covered_from(db, 1, relay, t_from).await;
     runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
-    // The pool of `runner_alone` starts at credit 0, where the plan starts no session and the sweep reads no page.
+    // The pool of `runner_alone` starts at credit 0, where the plan starts no session and a refetch asks nothing.
     runner.parts.credit.set(64 << 20);
     (runner, reports, relay, corpus, net)
 }
@@ -1309,58 +1196,36 @@ fn violation_wait(runner: &Runner, relay: RelayId) -> (bool, bool) {
     )
 }
 
-/// The delete of the void rows of `session`, before its final row: no row of `relay` is left.
-async fn void_rows_deleted(runner: &mut Runner, relay: RelayId, session: SessionId) {
-    let deleted = tokio::time::timeout(DEADLINE, runner.deleted_rx.recv());
-    assert_eq!(deleted.await.expect("the delete ends"), Some(session));
-    let rows = runner.parts.store.wanted_count(relay).await.unwrap();
-    assert_eq!(rows, 0, "a violation voids the rows of its session");
-    runner.deleted(session).await;
-}
-
-// Property (#2046, the record review of `verification` on #612): a body request of a NEG session to its own relay that
-// breaks the 1% rule ends the session `violation`, which covers nothing, and gives the relay the violation wait, as a
-// session that breaks it does (docs/spec/collect.md#verification, #history-wait). F covers down to 2023-11, so the plan
-// gives it October; its session reconciles `ok` with its 10 ids to fetch, and F sends each body twice, the second with
-// an invalid signature. Hostile: 10 bad signatures in 20 copies. Source of truth: the bound of the rule (more than 1%
-// and at least 10, written here; the exact bound is `fetch::one_percent_rule` of the net crate), the table of
+// Property: a body request of a NEG session that breaks the 1% rule ends the session `violation`, which covers nothing,
+// and gives the relay the violation wait, as a session that breaks it does (docs/spec/collect.md#verification,
+// #history-wait). F covers down to 2023-11, so the plan gives it October with its 10 ids; F sends each body twice, the
+// second with an invalid signature. Hostile: 10 bad signatures in 20 copies. Source of truth: the bound of the rule (more
+// than 1% and at least 10, written here; the exact bound is `fetch::one_percent_rule` of the net crate), the table of
 // docs/spec/collect.md#history-wait and the first wait of `core::retry::violation`, 15 min ± 20%.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn fetch_violation_ends_session() {
+async fn bodies_of_a_violation_end_the_session() {
     let db = TempDb::new().await;
     let (mut runner, mut reports, relay, corpus, _net) = forging_relay(&db, NOV_1).await;
     let (stage, mut finals) = mpsc::channel(16);
     runner.parts.stage = stage;
     whole_step(&mut runner).await;
-    let mut need = Vec::new();
+    let mut named = Vec::new();
     let end = loop {
         match next_report(&mut reports).await {
-            Report::Need { ids, .. } => need.extend(ids),
+            Report::Need { ids, .. } => named = ids,
+            Report::Bodies { reply, .. } => {
+                let _ = reply.send(actor::Next::Ask(named.clone()));
+            }
             Report::SessionEnd(e) if e.method == Method::Neg => break e,
             _ => {}
         }
     };
-    need.sort_unstable();
+    named.sort_unstable();
     let mut ids: Vec<EventId> = corpus.iter().map(|e| e.id).collect();
     ids.sort_unstable();
-    assert_eq!((end.status, need.clone()), (Status::Ok, ids));
-    runner
-        .parts
-        .store
-        .want(relay, std::time::SystemTime::now(), &need)
-        .await
-        .unwrap();
-    let set = u64::try_from(need.len()).unwrap();
-    runner.parts.hub.wants(end.session, set, &need);
-    runner.toward(Toward::End(end.clone())).await;
-    let (fetched, rejected) = fetched_of(&mut reports, relay).await;
-    let Toward::Fetched { violation, .. } = &fetched else {
-        unreachable!()
-    };
-    assert!(*violation);
-    assert_eq!(rejected, BTreeMap::from([("bad_sig".to_owned(), 10)]));
-    runner.toward(fetched).await;
-    void_rows_deleted(&mut runner, relay, end.session).await;
+    assert_eq!(named, ids);
+    assert_eq!(end.rejected, BTreeMap::from([("bad_sig".to_owned(), 10)]));
+    runner.toward(to_runner(end.clone())).await;
     let Some(Report::SessionEnd(last)) = finals.recv().await else {
         panic!("want the final row of the session");
     };
@@ -1373,105 +1238,23 @@ async fn fetch_violation_ends_session() {
     }
 }
 
-// Property: a body of a kind at `skip` that came before credit 0 cut the answer answers its id: the id is not asked
-// again, and the session ends as with any body that came, not `no_credit` (docs/spec/collect.md#nip77, "Unserved ids").
-// The report has the id as unsent, as the actor does not know whether it is the id of its content; the map does, or
-// not: hostile, another id of the relay came under a skipped kind with a false id, so the map holds nothing of it, and
-// the session ends `no_credit`. Source of truth: the two events, made here; the rule by hand.
+// Property: a request of a refetch that breaks the 1% rule gives its relay the violation wait, as a session that breaks
+// it does (docs/spec/collect.md#verification, #history-wait); a refetch has no session that could end `violation`. F
+// covers all from 2023-10, so the plan asks nothing of it; its 10 events have rows in `refetch`, which the runner asks
+// of F in one request at the first plan step. Hostile: F sends each body twice, the second with an invalid signature.
+// Source of truth: the bound of the rule (more than 1% and at least 10, written here), the table of
+// docs/spec/collect.md#history-wait and the first wait of `core::retry::violation`, 15 min ± 20%.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn skipped_body_before_credit_0() {
-    for forged in [false, true] {
-        let db = TempDb::new().await;
-        let key = &bigbrotr_replay::fixtures::keys()[0];
-        let e =
-            bigbrotr_replay::fixtures::signed(key, OCT_15, Kind(20_001), Vec::new(), String::new());
-        let net = bigbrotr_replay::Server::spawn(Config {
-            corpus: vec![e.clone()],
-            relays: 1,
-            rate: Rate::off(),
-            hostile: Vec::new(),
-            classes: vec![ReplayClass::Nip77(Nip77::default())],
-            served_log: None,
-        })
-        .await
-        .unwrap();
-        let (mut runner, mut reports, relays) = runner_alone(&db, &net, Some(OCT_1)).await;
-        let relay = relays[0];
-        write_class(&db, relay, Class::Nip77).await;
-        covered_from(&db, 1, relay, NOV_1).await;
-        runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
-        runner.parts.credit.set(64 << 20);
-        let (stage, mut finals) = mpsc::channel(16);
-        runner.parts.stage = stage;
-        whole_step(&mut runner).await;
-        let end = loop {
-            match next_report(&mut reports).await {
-                Report::SessionEnd(end) if end.method == Method::Neg => break end,
-                _ => {}
-            }
-        };
-        let now = std::time::SystemTime::now();
-        runner.parts.store.want(relay, now, &[e.id]).await.unwrap();
-        runner.parts.hub.wants(end.session, 1, &[e.id]);
-        runner.toward(Toward::End(end.clone())).await;
-        let (_, _) = fetched_of(&mut reports, relay).await;
-        let mut came = e.clone();
-        if forged {
-            came.content = "another".to_owned();
-        }
-        let held = crate::collect::admit::write_map(&runner.parts.map).skip(&came);
-        assert_eq!(held, !forged);
-        let cut = Toward::Fetched {
-            session: end.session,
-            relay,
-            missed: Vec::new(),
-            unsent: vec![e.id],
-            refused: false,
-            budget: true,
-            violation: false,
-        };
-        runner.toward(cut).await;
-        let Some(Report::SessionEnd(last)) = finals.recv().await else {
-            panic!("want the final row of the session");
-        };
-        let want = if forged { Status::NoCredit } else { Status::Ok };
-        assert_eq!(
-            (last.session, last.status, last.missing),
-            (end.session, want, 0)
-        );
-        for a in read_actors(&runner.parts.actors).values() {
-            a.stop(Stop::Removed);
-        }
-    }
-}
-
-// Property (#2046): a request of the sweep that breaks the 1% rule gives its relay the violation wait, as a session
-// that breaks it does (docs/spec/collect.md#verification, #history-wait); the sweep has no session that could end
-// `violation`. F covers all from 2023-10, so the plan asks nothing of it; its 10 events have `wanted` rows, which the
-// sweep reads at the first plan step and asks of F in one request. Hostile: F sends each body twice, the second with
-// an invalid signature. Source of truth: the bound of the rule (more than 1% and at least 10, written here), the table
-// of docs/spec/collect.md#history-wait and the first wait of `core::retry::violation`, 15 min ± 20%.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn sweep_violation_waits() {
+async fn refetch_violation_waits() {
     let db = TempDb::new().await;
     let (mut runner, mut reports, relay, corpus, _net) = forging_relay(&db, OCT_1).await;
-    let ids: Vec<EventId> = corpus.iter().map(|e| e.id).collect();
-    runner
-        .parts
-        .store
-        .want(relay, std::time::SystemTime::now(), &ids)
-        .await
-        .unwrap();
+    refetch::ask(&db, relay, &corpus).await;
     whole_step(&mut runner).await;
     assert!(runner.runs.is_empty(), "the plan gave F a session");
     let (fetched, rejected) = fetched_of(&mut reports, relay).await;
-    let Toward::Fetched {
-        session, violation, ..
-    } = &fetched
-    else {
+    let Toward::Fetched { violation, .. } = &fetched else {
         unreachable!()
     };
-    assert_eq!(runner.sweep.sessions.get(&relay), Some(session));
     assert!(*violation);
     assert_eq!(rejected, BTreeMap::from([("bad_sig".to_owned(), 10)]));
     assert_eq!(violation_wait(&runner, relay), (false, false));

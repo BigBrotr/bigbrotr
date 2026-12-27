@@ -17,7 +17,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Access, EventId, Kind, Method, PubKey, RelayId, Window};
 use bigbrotr_store::Store;
-use bigbrotr_store::coverage::{Coverage, Cut, History, HistorySum, Refused};
+use bigbrotr_store::coverage::{Coverage, History, HistorySum, Refused};
 use bigbrotr_store::testkit::TempDb;
 
 /// The time of the reads: 2026-12-09 00:00:00 UTC, in ms.
@@ -37,6 +37,7 @@ struct Row {
     started_ms: i64,
     ended_ms: i64,
     found: u64,
+    missing: u64,
     bytes: u64,
     pages: u32,
     status: &'static str,
@@ -54,6 +55,7 @@ fn req(id: u64, relay: u32, t_from: u64, t_to: u64, ended_ms: i64, status: &'sta
         started_ms: ended_ms - H,
         ended_ms,
         found: 10 + id,
+        missing: 0,
         bytes: 1_000 + id,
         pages: u32::try_from(id % 1_000).unwrap() + 1,
         status,
@@ -62,10 +64,10 @@ fn req(id: u64, relay: u32, t_from: u64, t_to: u64, ended_ms: i64, status: &'sta
 
 async fn insert(ch: &clickhouse::Client, r: &Row) {
     ch.query(
-        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, bytes, pages, \
-           tls, status) \
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, bytes, \
+           pages, tls, status) \
          SELECT ?, ?, 'anon', ?, ?, ?, ?, fromUnixTimestamp64Milli(toInt64(?)), \
-           fromUnixTimestamp64Milli(toInt64(?)), ?, ?, ?, 'none', ?",
+           fromUnixTimestamp64Milli(toInt64(?)), ?, ?, ?, ?, 'none', ?",
     )
     .bind(r.id)
     .bind(r.relay)
@@ -76,6 +78,7 @@ async fn insert(ch: &clickhouse::Client, r: &Row) {
     .bind(r.started_ms)
     .bind(r.ended_ms)
     .bind(r.found)
+    .bind(r.missing)
     .bind(r.bytes)
     .bind(r.pages)
     .bind(r.status)
@@ -145,7 +148,7 @@ impl From<History> for Said {
         Said {
             refused: h.refused.iter().map(of).collect(),
             top: h.top(),
-            covered: h.covered,
+            covered: h.covered(None),
             recovered: h.recovered,
             revisited: h.revisited,
         }
@@ -168,6 +171,9 @@ fn said(rows: &[Row], relay: u32) -> Said {
     let covered = union(asks.iter().chain(&revisits).filter_map(covers).collect());
     let mut refused = BTreeMap::new();
     for r in &asks {
+        if r.filter.contains(r#""retry":true"#) {
+            continue;
+        }
         let status = match r.status {
             "refused_age" => Status::RefusedAge,
             "refused_auth" => Status::RefusedAuth,
@@ -370,17 +376,23 @@ fn cases() -> Vec<Row> {
     ];
     // A refused window asked again after a probe: the same top twice, by start.
     rows.push(req(16, 1, 1_000, 1_000, AT - 30 * H, "refused_auth"));
+    // Refused before a login that asks the same window again: it stops nothing.
+    rows.push(Row {
+        filter: r#"{"since":1400,"until":1499,"retry":true}"#.to_owned(),
+        ..req(17, 1, 1_500, 1_500, AT - 5 * H, "refused_auth")
+    });
     rows
 }
 
 // Property: per relay, the union of the written windows of the closed history sessions, the tops that `refused_age`,
-// `refused_auth` or `refused_size` ended, each with its newest start, the top of the first history session with an
-// answer, and the bytes of the sessions that ended in the 24 h up to the read and to 2 s after it,
-// equal the fold of the same rows: with open, empty-window and replaced rows, a live session that ended and one that
-// runs, a `refused_auth` live recovery, a session that ended 24 h and 1 s before the read, and odd values (two sums
-// past `u64::MAX`, `t_from` above `t_to`, a `t_to` of `u64::MAX`, a start before 1970, an end after the read, relay
-// `u32::MAX`). Read as the user `collect`, with its real grants. Source of truth: the fold above, from
-// docs/spec/collect.md#history-asks, #sessions and rule 3, and docs/spec/data.md#sessions.
+// `refused_auth` or `refused_size` ended, each with its newest start, but for a refusal whose window is asked again
+// with a key (`"retry":true`), the top of the first history session with an answer, and the bytes of the sessions that
+// ended in the 24 h up to the read and to 2 s after it, equal the fold of the same rows: with open, empty-window and
+// replaced rows, a live session that ended and one that runs, a `refused_auth` live recovery, a session that ended 24 h
+// and 1 s before the read, and odd values (two sums past `u64::MAX`, `t_from` above `t_to`, a `t_to` of `u64::MAX`, a
+// start before 1970, an end after the read, relay `u32::MAX`). Read as the user `collect`, with its real grants. Source
+// of truth: the fold above, from docs/spec/collect.md#history-asks, #auth, #sessions and rule 3, and
+// docs/spec/data.md#sessions.
 #[tokio::test]
 async fn reads_sessions() {
     let db = TempDb::new().await;
@@ -471,7 +483,7 @@ async fn reads_while_sessions_close() {
         let mut seen = Vec::new();
         loop {
             let mut got = coverage(&collect).await;
-            let n = got.of(RelayId(3), []).covered.len();
+            let n = got.of(RelayId(3), []).covered(None).len();
             let mut rows = opens.clone();
             rows.extend_from_slice(&finals[..n]);
             agrees(&mut got, &rows, AT);
@@ -549,6 +561,7 @@ async fn stored(db: &TempDb) -> Vec<Row> {
             started_ms: r.started_ms,
             ended_ms: r.ended_ms,
             found: 0,
+            missing: 0,
             bytes: r.bytes,
             pages: 0,
             status: of(&r.status_word),
@@ -853,6 +866,7 @@ fn rec(id: u64, relay: u32, since: u64, until: u64, status: &'static str) -> Row
         started_ms,
         ended_ms: started_ms + 1_000,
         found: 0,
+        missing: 0,
         bytes: 0,
         pages: 0,
         status,
@@ -1894,6 +1908,15 @@ async fn revisits_apart() {
         row(2, 1, mark, (100, 52), hour(100), "ok"),
         row(3, 1, mark, (53, 28), hour(28), "refused_auth"),
         row(4, 1, mark, (29, 4), hour(20), "interrupted"),
+        // Its last one did not get the answer to its login (docs/spec/collect.md#own-fault): as one never asked.
+        row(
+            12,
+            1,
+            r#","revisit":true,"retry":true"#,
+            (28, 3),
+            hour(3),
+            "refused_auth",
+        ),
         // Relay 2: a refused revisit whose top is inside the recovery window [10 h, 6 h), and a later one still open.
         row(5, 2, mark, (56, 8), hour(8), "refused_size"),
         Row {
@@ -1952,7 +1975,7 @@ async fn revisits_apart() {
         let history = coverage.of(RelayId(relay), []);
         let tops: Vec<u64> = history.refused.iter().map(|r| r.top).collect();
         assert_eq!(tops, refused, "relay {relay}");
-        assert_eq!(history.covered, covered, "relay {relay}");
+        assert_eq!(history.covered(None), covered, "relay {relay}");
         assert_eq!(history.revisited, revisited, "relay {relay}");
         assert_eq!(history.top(), top, "relay {relay}");
     }
@@ -1969,7 +1992,7 @@ async fn revisits_apart() {
         .iter()
         .map(|e| (e.asked.t_to, e.revisit))
         .collect();
-    let marks = [(90, false), (52, true), (28, true), (4, true)];
+    let marks = [(90, false), (52, true), (28, true), (4, true), (3, true)];
     assert_eq!(ends, marks.map(|(h, revisit)| (hour(h), revisit)));
     let last = |status, (from, reached, to)| Revisited {
         status,
@@ -1996,7 +2019,7 @@ async fn revisits_apart() {
 // Property: an audit, the revisit whose `filter` says `"audit":true` too, is no last revisit of its relay, and it is what
 // `compared_since` gives, beside the NIP-77 sessions of history: of each relay and each asked bottom the start of the
 // newest one that ended `ok` at or after the instant and covered a window that holds that bottom, also of a window over
-// more than one of them. Neither a walk, a revisit
+// more than one of them. `audited_parts` gives the audit that stopped above the bottom alone. Neither a walk, a revisit
 // of the recent window, a session with another end, one that covered nothing, one that stopped above the bottom nor an
 // earlier one is it. `last_ok` is the newest history session of a relay that ended `ok` and started before an instant,
 // whatever its method. Read as the user `collect`. Source of truth: the rows below, by hand from
@@ -2048,6 +2071,13 @@ async fn audits_apart() {
         (RelayId(4), november, hour(5)),
     ];
     assert_eq!(found, want);
+    // The one that stopped above the bottom, and none of history.
+    let parts = collect.audited_parts(since, &[october, november]).await;
+    let part = Window {
+        t_from: november + 1,
+        t_to: november + 1_001,
+    };
+    assert_eq!(parts.unwrap(), [(RelayId(1), part, hour(8))]);
     let revisited = collect.revisits(since).await.unwrap();
     assert_eq!(revisited, BTreeMap::new(), "the revisit 4 names no window");
     assert_eq!(
@@ -2508,8 +2538,19 @@ async fn read_targets(
     limit: u32,
     seed: u64,
 ) -> Vec<Target> {
+    targets_for(store, relay, (from, to), (limit, seed), Access::Anon).await
+}
+
+/// `read_targets` for a session of `access`.
+async fn targets_for(
+    store: &Store,
+    relay: u32,
+    (from, to): (i64, i64),
+    cut: (u32, u64),
+    access: Access,
+) -> Vec<Target> {
     let got = store
-        .deletion_targets(RelayId(relay), time(from), time(to), limit, seed)
+        .deletion_targets(RelayId(relay), time(from), time(to), cut, access)
         .await
         .unwrap();
     let rows: Vec<Target> = got
@@ -2715,6 +2756,40 @@ async fn deletion_targets_due() {
     }
 }
 
+// Property: a session with no key is not asked for a target that the relay gave behind AUTH alone, where "not served"
+// says nothing of the request; an authenticated one is, also under an anonymous horizon, which says nothing of that
+// target but takes one that a session with no key got. Source of truth: docs/spec/data.md#silence ("Absence holds for
+// one access class only"), and the lists by hand.
+#[tokio::test]
+async fn deletion_targets_by_access() {
+    let db = TempDb::new().await;
+    write_relays(&db).await;
+    let mut r = Record::default();
+    let q = FROM + H / 2;
+    let behind = [Fact::Seen("req_auth", 0), Fact::Seen("live_auth", 0)];
+    // 1 and 4: with no key. 2 and 5: behind the login alone. 3 and 6: both ways. 4 to 6 are under the horizon.
+    for n in 1..=6 {
+        r.event(n, ANN, 1, WROTE + u64::from(n), vec![]);
+        if n % 3 != 2 {
+            r.fact(n, ASKED, FROM - DAY, Fact::Seen("req", 0));
+        }
+        if n % 3 != 1 {
+            behind.iter().for_each(|f| r.fact(n, ASKED, FROM - DAY, *f));
+        }
+    }
+    r.facts
+        .push(([0; 32], ASKED, q - H, Fact::Horizon(WROTE + 4, WROTE + 7)));
+    r.request(100, ANN, 5, q, (1..=6).map(e).collect());
+    r.write(&db).await;
+    let store = db.store_as("collect").await;
+    for (access, by_hand) in [(Access::Anon, &[1, 3][..]), (Access::Auth, &[1, 2, 3, 5])] {
+        let got = targets_for(&store, ASKED, (FROM, TO), (100, 5), access).await;
+        let got: BTreeSet<[u8; 32]> = got.into_iter().map(|t| t.0).collect();
+        let by_hand = by_hand.iter().map(|n| event_id(*n)).collect();
+        assert_eq!(got, by_hand, "{access:?}");
+    }
+}
+
 // Property: a target that the relay had lost before it gave the request is not one that it held then: a removal in force
 // at the first sighting of the request leaves the target out, a `gone` row or a horizon, also at that same time, unless
 // a `back` row or a sighting by another method came after it; a removal after the request leaves it in, for the check
@@ -2863,53 +2938,40 @@ async fn deletion_targets_many() {
     assert_eq!(cut, whole[..20]);
 }
 
-// Property: `cuts` gives the NIP-77 sessions of one relay that the room of `wanted` cut (`neg`, `no_credit`, a window
-// with a length), from a second on, by `t_from` and then by end: none that covers nothing (the credit stopped it), none
-// that ended in another way, no walk, no live recovery and no row of another relay, and of two rows of one session the
-// later. Restricted: read as the ClickHouse user `collect`. Source of truth: the rows, and docs/spec/collect.md#nip77,
-// "Unserved ids", by hand.
+// Property: a window whose relay did not serve every id that it listed there is asked once more after the next probe of
+// the relay, and no other window is: a session after the probe covers it again, also when ids lack once more. A session
+// that lacks nothing covers its part whatever the probes. Restricted: read as the ClickHouse user `collect`. Source of
+// truth: the rows, and docs/spec/collect.md#history-asks, by hand.
 #[tokio::test]
-async fn cuts_of_one_relay() {
+async fn lacking_window_is_asked_after_the_next_probe() {
     let db = TempDb::without_fsync().await;
-    let ch = db.clickhouse();
-    let rows = [
-        // (id, relay, method, status, t_from, t_to, missing, remote_ids, ended)
-        (1, 7, "neg", "no_credit", 500, 900, 3, 600, 2_000_000),
-        (2, 7, "neg", "no_credit", 300, 500, 4, 700, 3_000_000),
-        (3, 7, "neg", "no_credit", 300, 600, 5, 800, 4_000_000),
-        (4, 7, "neg", "no_credit", 100, 300, 6, 900, 5_000_000),
-        (5, 7, "neg", "no_credit", 400, 400, 9, 100, 5_000_000),
-        (6, 7, "neg", "ok", 500, 900, 9, 100, 5_000_000),
-        (7, 7, "req", "no_credit", 500, 900, 9, 100, 5_000_000),
-        (8, 8, "neg", "no_credit", 500, 900, 9, 100, 5_000_000),
-        (9, 7, "neg", "open", 500, 900, 0, 0, 1_000_000),
-        (9, 7, "neg", "no_credit", 700, 900, 1, 200, 6_000_000),
-    ];
-    for (id, relay, method, status, t_from, t_to, missing, remote_ids, ended) in rows {
-        ch.query(&format!(
-            "INSERT INTO sessions (id, relay, access, method, t_from, t_to, started, ended, missing, remote_ids, tls, \
-             status) SELECT {id}, {relay}, 'anon', '{method}', {t_from}, {t_to}, fromUnixTimestamp64Milli(1000000), \
-             fromUnixTimestamp64Milli({ended}), {missing}, {remote_ids}, 'none', '{status}'"
-        ))
-        .execute()
-        .await
-        .unwrap();
-    }
-    let cut = |t_from, t_to, missing, remote_ids, ended_ms| Cut {
-        window: Window { t_from, t_to },
+    let neg = |id, t_from, t_to, ended_ms, missing| Row {
+        method: "neg",
         missing,
-        remote_ids,
-        ended_ms,
+        ..req(id, 7, t_from, t_to, ended_ms, "ok")
     };
-    let store = db.store_as("collect").await;
+    let probe = AT - DAY;
+    let rows = [
+        neg(1, 100, 200, AT - 2 * DAY, 3),
+        neg(2, 200, 300, AT - 2 * DAY, 0),
+        // The part of the first that a later session with every id covers.
+        neg(3, 100, 120, AT - 2 * DAY, 0),
+        neg(4, 400, 500, AT - 2 * DAY, 1),
+        neg(5, 400, 500, AT, 1),
+        neg(6, 600, 700, AT, 9),
+    ];
+    for r in &rows {
+        insert(db.clickhouse(), r).await;
+    }
+    let history = coverage(&db.store_as("collect").await).await;
+    let history = history.of(RelayId(7), []);
+    let w = |t_from, t_to| Window { t_from, t_to };
+    let all = [w(100, 300), w(400, 500), w(600, 700)];
+    assert_eq!(history.covered(None), all);
+    assert_eq!(history.covered(Some(rows[0].started_ms)), all);
     assert_eq!(
-        store.cuts(RelayId(7), 300).await.unwrap(),
-        [
-            cut(300, 500, 4, 700, 3_000_000),
-            cut(300, 600, 5, 800, 4_000_000),
-            cut(500, 900, 3, 600, 2_000_000),
-            cut(700, 900, 1, 200, 6_000_000),
-        ]
+        history.covered(Some(probe)),
+        [w(100, 120), w(200, 300), w(400, 500), w(600, 700)]
     );
-    assert_eq!(store.cuts(RelayId(9), 0).await.unwrap(), []);
+    assert_eq!(history.covered(Some(AT)), [w(100, 120), w(200, 300)]);
 }

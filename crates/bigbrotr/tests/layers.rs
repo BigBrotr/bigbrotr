@@ -501,6 +501,7 @@ const FUZZED: &[(&str, &str)] = &[
     ("read", "nip19"),
     ("quoted", "nip19"),
     ("from_closed", "refusal_text"),
+    ("from_read", "refusal_text"),
     ("from_notice", "refusal_text"),
     ("canonical", "url_canonical"),
     ("reference", "url_canonical"),

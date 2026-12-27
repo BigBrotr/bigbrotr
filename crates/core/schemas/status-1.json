@@ -658,6 +658,15 @@
       "description": "The `governor` row of collect.",
       "type": "object",
       "properties": {
+        "auth_clock_off_s": {
+          "title": "Auth clock off",
+          "description": "The offset of the clock of the host in seconds while it keeps collect from answering a relay that asks for AUTH; null: nothing does, or `[collect] auth` is off.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
         "bottleneck": {
           "title": "Bottleneck",
           "description": "The stage that limits now: a name of the `STAGE` column of `status collect`, `bandwidth` for the history bandwidth, or `none`.",
@@ -728,7 +737,8 @@
         "ingest",
         "governor",
         "history",
-        "bottleneck"
+        "bottleneck",
+        "auth_clock_off_s"
       ]
     },
     "Delivery": {
@@ -909,7 +919,7 @@
         },
         "wanted": {
           "title": "Wanted",
-          "description": "Ids announced by NIP-77 whose body is still missing.",
+          "description": "The ids that wait for their body: those of the open NIP-77 lists, and those that a refetch asks again.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

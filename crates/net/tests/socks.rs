@@ -19,8 +19,9 @@ mod socks {
     use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_core::session::Status;
     use bigbrotr_core::url::{RelayUrl, canonical};
-    use bigbrotr_core::{Class, SessionId, Window};
-    use bigbrotr_net::actor::{FirstAnswer, Report};
+    use bigbrotr_core::{Class, Method, SessionId, Window};
+    use bigbrotr_net::actor::status::{Fault, Socket};
+    use bigbrotr_net::actor::{FirstAnswer, OwnFault, Report};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_RELAY, Kind, LIVE_SOCKETS, OPENS_PER_SECOND, Table, TokioClock,
     };
@@ -308,9 +309,8 @@ mod socks {
                 play(NO_AUTH, Some(&[5, 0, 0, 9]), Then::Hold),
             ),
         ];
-        // RFC 1928, 6: not allowed, its network unreachable, command and address type not supported; and a code that
-        // no RFC names.
-        for code in [2, 3, 7, 8, 0xf0] {
+        // RFC 1928, 6: its network unreachable, command and address type not supported.
+        for code in [3, 7, 8] {
             let reply = [5, code, 0, 1, 0, 0, 0, 0, 0, 0];
             cases.push((
                 "a fault of its own",
@@ -337,13 +337,16 @@ mod socks {
     }
 
     /// Property: a proxy that works and does not reach the relay gives a failure of the relay: the replies "host
-    /// unreachable", "connection refused" and "TTL expired" of RFC 1928, no reply inside the open timeout, and
-    /// "general failure", which Tor 0.4.9.18 gave for onion services that it reached and that ended the stream
-    /// (docs/spec/collect.md#tor).
+    /// unreachable", "connection refused" and "TTL expired" of RFC 1928, no reply inside the open timeout, "general
+    /// failure" and "not allowed", which Tor gives for onion services that it reached and that ended the stream, and
+    /// the first and the last code of its option `ExtendedErrors` (docs/spec/collect.md#tor).
     #[tokio::test(start_paused = true)]
     async fn a_dead_relay_is_the_relays_fault() {
         for (code, want) in [
             (1, DialError::Unreachable),
+            (2, DialError::Unreachable),
+            (0xf0, DialError::Unreachable),
+            (0xf7, DialError::Unreachable),
             (4, DialError::Unreachable),
             (5, DialError::PortClosed),
             (6, DialError::Timeout),
@@ -589,7 +592,7 @@ mod socks {
         // The second request of the walk, after a page that was answered.
         let (tap, kept) = stops_at(r#"["REQ","h2""#, 10).await;
         let proxy = fake::Proxy::to(tap.addr).await;
-        let mut run = spawn_onion(ONION, Proxy::parse(&proxy.url()).unwrap(), tap.addr);
+        let mut run = spawn_onion(ONION, tor(&proxy.url()), tap.addr);
         let asked = Window {
             t_from: SYNTHETIC_BASE,
             t_to: SYNTHETIC_BASE + 10,
@@ -611,12 +614,118 @@ mod socks {
         assert!(run.lookups.try_recv().is_err(), "a lookup");
     }
 
+    /// Property: while the proxy fails every `CONNECT` by its own fault, the relays behind it try it one at a time, 2 s
+    /// doubling up to a minute, for as long as it lasts; none of them has a session, an outcome or a failure of its
+    /// own. Once it works, both connect within the wait of one. Source of truth: the connections that the proxy
+    /// counted, at the times of the paused clock; docs/spec/collect.md#tor ("Proxy down").
+    #[tokio::test(start_paused = true)]
+    async fn a_proxy_that_is_down_is_no_failure_of_the_relay() {
+        let net = replay(config(synthetic(1), 1, Vec::new())).await;
+        let proxy = fake::Proxy::play(play(
+            NO_AUTH,
+            Some(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0]),
+            Then::Close,
+        ));
+        let proxy = proxy.await;
+        let guard = tor(&proxy.url());
+        let mut runs = ["a", "b"].map(|c| {
+            let onion = format!("{}d.onion", c.repeat(55));
+            spawn_onion(&onion, guard.clone(), net.addr(0))
+        });
+        let mut tries = Vec::new();
+        let mut last = 0;
+        while tries.len() < 9 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let now = proxy.accepted();
+            if now > last {
+                tries.push((Instant::now(), now - last));
+                last = now;
+            }
+        }
+        // Both dial at their start; from then on one tries for both.
+        assert_eq!(tries[0].1, 2);
+        assert!(tries[1..].iter().all(|t| t.1 == 1), "{tries:?}");
+        let waits = tries.windows(2).map(|t| (t[1].0 - t[0].0).as_secs());
+        for (wait, full) in waits.zip([2, 4, 8, 16, 32, 60, 60, 60]) {
+            assert!(wait.abs_diff(full) <= 1, "{wait} for {full}: {tries:?}");
+        }
+        for run in &mut runs {
+            let s = run.actor.status();
+            assert_eq!(run.actor.own_fault(), Some(OwnFault::Proxy));
+            assert_eq!(
+                (s.last_error, s.socket),
+                (Some(Fault::Proxy), Socket::Backoff)
+            );
+            assert_eq!((s.outcome, s.failed_run, s.attempts), (None, 0, 0));
+            while let Ok(report) = run.reports.try_recv() {
+                assert!(!matches!(report, Report::SessionOpen(_)), "{report:?}");
+            }
+        }
+
+        proxy.switch(play(NO_AUTH, Some(CONNECTED), Then::To(net.addr(0))));
+        let start = Instant::now();
+        for run in &mut runs {
+            loop {
+                if let Report::SessionOpen(open) = run.next().await {
+                    assert_eq!(open.method, Method::Live);
+                    break;
+                }
+            }
+            assert_eq!(run.actor.own_fault(), None);
+            assert!(run.lookups.try_recv().is_err(), "a lookup");
+        }
+        assert!(
+            start.elapsed() <= Duration::from_secs(61),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
+    /// Hostile: a Tor that works says "not allowed" for one relay, whose onion service ends each stream with that
+    /// reason. The proxy connects every other relay, so no fault of it holds them. Source of truth: the replies that the
+    /// proxy gave.
+    #[tokio::test(start_paused = true)]
+    async fn one_refused_relay_holds_no_other() {
+        let net = replay(config(synthetic(1), 1, Vec::new())).await;
+        let proxy = fake::Proxy::to(net.addr(0)).await;
+        let onion = |c: &str| format!("{}d.onion", c.repeat(55));
+        let not_allowed = [5, 2, 0, 1, 0, 0, 0, 0, 0, 0];
+        proxy.name(&onion("a"), play(NO_AUTH, Some(&not_allowed), Then::Close));
+        let guard = tor(&proxy.url());
+        let mut good = spawn_onion(&onion("b"), guard.clone(), net.addr(0));
+        loop {
+            if let Report::SessionOpen(open) = good.next().await {
+                assert_eq!(open.method, Method::Live);
+                break;
+            }
+        }
+        let bad = spawn_onion(&onion("a"), guard, net.addr(0));
+        let (mut held, seconds) = (0, 3_600);
+        for _ in 0..seconds {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            held += usize::from(good.actor.is_held());
+        }
+        let asked = proxy
+            .requests()
+            .iter()
+            .filter(|r| r.name == onion("a"))
+            .count();
+        assert_eq!(
+            held,
+            0,
+            "seconds of {seconds} in which history asks nothing of the good relay ({asked} requests for the bad one, \
+             own fault {:?})",
+            good.actor.own_fault()
+        );
+        drop(bad);
+    }
+
     /// Property: the first answer of a live `REQ` to a Tor relay is `Silence` after the same 90 s.
     #[tokio::test(start_paused = true)]
     async fn live_silence_90s() {
         let (tap, _) = stops_at(r#"["REQ","live""#, 0).await;
         let proxy = fake::Proxy::to(tap.addr).await;
-        let mut run = spawn_onion(ONION, Proxy::parse(&proxy.url()).unwrap(), tap.addr);
+        let mut run = spawn_onion(ONION, tor(&proxy.url()), tap.addr);
         loop {
             if let Report::Answered { ms, answer, .. } = run.next().await {
                 assert_eq!((ms, answer), (Some(90_000), FirstAnswer::Silence));

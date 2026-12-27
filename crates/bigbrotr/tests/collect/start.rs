@@ -1305,15 +1305,15 @@ async fn held_at(net: &Arc<bigbrotr_replay::Handle>, page: usize) -> u16 {
 }
 
 // Property: SIGTERM during a `REQ` walk and a NIP-77 session exits 0 within 30 s and leaves no `open` session; the
-// `req` row covers exactly the stretch walked and checked, the `neg` row covers nothing, and the `wanted` rows of the
-// NIP-77 session stay; every final row ends at or before W. Relay A, paged, holds 1,000 events of one per second and
+// `req` row covers exactly the stretch walked and checked, and the `neg` row covers nothing; every final row ends at or
+// before W. Relay A, paged, holds 1,000 events of one per second and
 // cuts each page at 3 (`Hostile::PageCap`), so its walk has hundreds of pages; the listener in front of it (`held_at`)
 // passes no answer from the fourth page on, and the walk waits on that page when SIGTERM comes. Its first spot check
 // would come after 100 pages, so the stretch walked and checked is empty and the row covers nothing; the stretch of a
 // passed check is the rule of the actor (net `tests/session.rs`). Relay B, NIP-77, announces 20,000 events of its own
-// that it never serves (`Hostile::AdvertisePopular`): its session waits on the `wanted` ids that it asks by id.
+// that it never serves (`Hostile::AdvertisePopular`): its session asks the bodies of its first piece.
 // Hostile: A stops answering mid-walk, B never serves. Oracles: the request log of each replay relay; `sessions FINAL`,
-// `wanted` and `batch`, read with SQL of this test; the rule of docs/spec/collect.md#sessions ("Partial coverage, one
+// and `batch`, read with SQL of this test; the rule of docs/spec/collect.md#sessions ("Partial coverage, one
 // rule": a check after each 100 pages sets the bottom of the checked stretch to the `until` of the next page + 1) and
 // #start-stop-crash ("Clean stop").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1349,6 +1349,7 @@ async fn sigterm_closes_history_at_w() {
             .await
             .unwrap();
         let probe = bigbrotr_store::pg::Probe {
+            history_filter: None,
             class: Some(class),
             probed_at: Some(SystemTime::now()),
             auth_required: Some(false),
@@ -1361,35 +1362,16 @@ async fn sigterm_closes_history_at_w() {
         ids.push(id.0);
     }
     let c = Collect::spawn(&super::common::role::env(&db, &list), &[], Stdio::null());
-    // The ids of B's `wanted` rows.
-    let wanted = || {
-        let db = &db;
-        let relay = i32::try_from(ids[1]).unwrap();
-        async move {
-            db.postgres()
-                .query("SELECT id FROM wanted WHERE relay = $1", &[&relay])
-                .await
-                .unwrap()
-                .iter()
-                .map(|r| r.get::<_, Vec<u8>>(0))
-                .collect::<BTreeSet<_>>()
-        }
-    };
     wait_until("the fourth page of A's walk is asked", &c, || async {
         walk_reqs(&a).len() == 4
     })
     .await;
-    wait_until("B's session waits on its wanted ids", &c, || async {
-        !wanted().await.is_empty()
-            && b.counters(0)
-                .reqs
-                .iter()
-                .any(|q| q.filters.iter().any(|f| f.ids.is_some()))
+    wait_until("B's session asks bodies", &c, || async {
+        let reqs = b.counters(0).reqs;
+        reqs.iter()
+            .any(|q| q.filters.iter().any(|f| f.ids.is_some()))
     })
     .await;
-    // The rows of B before the stop. Its body requests go on until the process ends (#1974): the 18 requests of a
-    // minute of its host can all go at once, so which rows are left at the stop is read from B's own log after it.
-    let waits = wanted().await;
     let (status, log) = c.term_within(CLEAN_STOP).await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
 
@@ -1435,36 +1417,13 @@ async fn sigterm_closes_history_at_w() {
         ("req", "interrupted", top, top),
         "{rows:?}"
     );
-    // B: its session covers nothing, and its wanted rows stay.
+    // B: its session covers nothing.
     let row = rows
         .iter()
         .rfind(|r| r.0 == ids[1] && r.1 == "neg")
         .unwrap();
     assert_eq!(row.2, "interrupted", "{rows:?}");
     assert_eq!(row.3, row.4, "{rows:?}");
-    // An id leaves `wanted` only at its third failed attempt (docs/spec/collect.md#nip77, "Unserved ids"); the stop
-    // deletes no row. B serves none, so every id that B was asked fewer than 3 times over the run keeps its row.
-    let mut asked: BTreeMap<Vec<u8>, usize> = BTreeMap::new();
-    for f in b.counters(0).reqs.iter().flat_map(|q| &q.filters) {
-        for id in f.ids.iter().flatten() {
-            *asked.entry(id.0.to_vec()).or_default() += 1;
-        }
-    }
-    let kept: BTreeSet<Vec<u8>> = waits
-        .into_iter()
-        .filter(|id| asked.get(id).copied().unwrap_or(0) < 3)
-        .collect();
-    assert!(
-        !kept.is_empty(),
-        "no wanted id of B was asked fewer than 3 times"
-    );
-    let after = wanted().await;
-    assert!(
-        kept.is_subset(&after),
-        "a wanted row went: {} of {}",
-        kept.difference(&after).count(),
-        kept.len()
-    );
 }
 
 /// The ClickHouse files of a release one file ahead of this binary: a new table `pause_probe`.

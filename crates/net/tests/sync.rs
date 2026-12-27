@@ -11,18 +11,35 @@ mod common;
 
 // The tests sit in `mod sync` so that their names are `sync::<name>`, the names of the issue.
 mod sync {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeSet, VecDeque};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::time::Duration;
 
+    use bigbrotr_core::policy::LiveLists;
     use bigbrotr_core::session::Status;
-    use bigbrotr_core::{Class, Event, EventId, Kind, Method, PubKey, SessionId, Window};
-    use bigbrotr_net::actor::{self, LocalSet, Report, SessionEnd};
+    use bigbrotr_core::{
+        Class, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, SessionId, Window,
+    };
+    use bigbrotr_net::actor::status::ReqFilter;
+    use bigbrotr_net::actor::{
+        HistoryAsks, Limits, LocalSet, Missed, Next, OwnFault, Report, SessionEnd, Stored, Took,
+    };
+    use bigbrotr_net::addr::Clock;
+    use bigbrotr_net::dial::Guard;
+    use bigbrotr_net::socks::Proxy;
+    use bigbrotr_replay::fixtures::synthetic_at;
     use bigbrotr_replay::{Class as ReplayClass, Nip77};
     use proptest::collection;
     use proptest::prelude::*;
+    use tokio::sync::watch;
 
     use crate::common::DAY;
-    use crate::common::actor::{Run, config, limits, replay, spawn_limits};
-    use crate::common::tap::{Play, Tap, Up};
+    use crate::common::actor::{
+        Run, config, limits, replay, spawn_limits, spawn_onion, spawn_stored,
+    };
+    use crate::common::socks::{self as fake, NO_AUTH, Then};
+    use crate::common::tap::{DownHook, Play, Tap, Up};
 
     /// 2023-11-01 00:00 UTC.
     const T0: u64 = 1_698_796_800;
@@ -59,6 +76,25 @@ mod sync {
     /// A replay relay of class nip77 with `set`, that refuses a set above `max_sync` with `NEG-ERR blocked`, behind a
     /// tap with `play`; and its actor, with its live session open.
     async fn nip77(set: Vec<Event>, max_sync: usize, play: Play) -> (bigbrotr_replay::Handle, Run) {
+        let (net, _, run) = tapped(set, max_sync, play).await;
+        (net, run)
+    }
+
+    /// `nip77`, with the tap, whose log a test reads.
+    async fn tapped(
+        set: Vec<Event>,
+        max_sync: usize,
+        play: Play,
+    ) -> (bigbrotr_replay::Handle, Tap, Run) {
+        tapped_with(set, max_sync, play, limits()).await
+    }
+
+    async fn tapped_with(
+        set: Vec<Event>,
+        max_sync: usize,
+        play: Play,
+        limits: Limits,
+    ) -> (bigbrotr_replay::Handle, Tap, Run) {
         let mut cfg = config(set, 1, Vec::new());
         cfg.classes = vec![ReplayClass::Nip77(Nip77 {
             max_sync,
@@ -66,11 +102,9 @@ mod sync {
         })];
         let net = replay(cfg).await;
         let tap = Tap::play(net.addr(0), play).await;
-        let mut run = spawn_limits(Some(tap.addr), None, limits());
+        let mut run = spawn_limits(Some(tap.addr), None, limits);
         assert_eq!(run.open().await.method, Method::Live);
-        // The tap forwards from its own task: its handle only reads the log.
-        drop(tap);
-        (net, run)
+        (net, tap, run)
     }
 
     /// The `Piece` reports of the session, in order, and its end. Each `Piece` follows the `Need` and `Have` of its
@@ -138,125 +172,708 @@ mod sync {
         (w.t_from..w.t_to).contains(&at)
     }
 
-    /// What a collect with `room` ids and no body of the `lacks` of `set` does with a session on `w` that asks a first
-    /// piece of `first` seconds: the pieces that it took, each with the ids without a body in it; how many need ids the
-    /// relay named; and the end. It takes a piece of a second past the room, up to 2,500 ids.
-    async fn with_room(
-        run: &mut Run,
-        w: Window,
-        lacks: &BTreeSet<EventId>,
-        (mut room, first): (u64, Option<u64>),
-    ) -> (Vec<(Window, u64)>, usize, SessionEnd) {
-        let local = LocalSet {
-            ids: Vec::new(),
-            room: actor::Room { ids: room, first },
-        };
-        run.actor.history(w, Class::Nip77, SESSION, Some(local));
-        let (mut took, mut named) = (Vec::new(), 0);
-        loop {
-            match run.reports.recv().await.unwrap() {
-                Report::Need {
-                    window, ids, reply, ..
-                } => {
-                    named += ids.len();
-                    let wanted = ids.iter().filter(|id| lacks.contains(id)).count();
-                    let wanted = u64::try_from(wanted).unwrap();
-                    let second = window.t_to - window.t_from == 1 && wanted <= 2_500 && room > 0;
-                    let taken = wanted <= room || second;
-                    if taken {
-                        room = room.saturating_sub(wanted);
-                        took.push((window, wanted));
-                    }
-                    let answer = actor::Took {
-                        taken,
-                        wanted,
-                        room,
-                    };
-                    reply.send(answer).unwrap();
-                }
-                Report::SessionEnd(end) => return (took, named, end),
-                _ => {}
+    /// The admission stage of collect as a test plays it over the sessions of one relay: it has no body at first, takes
+    /// each piece of at most `room` ids, asks each id up to three times, and keeps the open piece of a session that
+    /// parks. It can ask to compare a piece again.
+    struct Stage {
+        room: u64,
+        /// The kinds of its local sets.
+        asks: Option<HistoryAsks>,
+        open: VecDeque<(EventId, u8)>,
+        given: Vec<(EventId, u8)>,
+        failed: BTreeSet<EventId>,
+        bodies: BTreeSet<EventId>,
+        /// The pieces taken, each with its ids, and the need ids of every list.
+        took: Vec<(Window, u64)>,
+        named: usize,
+        /// The ids left at each body request, and the lists that the relay gave for `Next::Again`.
+        left: Vec<usize>,
+        compares: bool,
+        again: Vec<BTreeSet<EventId>>,
+        /// The credit goes to 0 with the first body that comes.
+        dry: bool,
+    }
+
+    impl Stage {
+        fn new(room: u64) -> Stage {
+            Stage {
+                room,
+                asks: None,
+                open: VecDeque::new(),
+                given: Vec::new(),
+                failed: BTreeSet::new(),
+                bodies: BTreeSet::new(),
+                took: Vec::new(),
+                named: 0,
+                left: Vec::new(),
+                compares: false,
+                again: Vec::new(),
+                dry: false,
             }
+        }
+
+        /// The session `n` of the relay on `w`, to its end, and whether it goes on with the piece of the one before.
+        async fn session(&mut self, run: &mut Run, n: u64, w: Window) -> (SessionEnd, bool) {
+            let local = Some(self.local());
+            run.actor.history(w, Class::Nip77, SessionId(n), local);
+            self.answers(run).await
+        }
+
+        /// As `session`, an audit.
+        async fn audit(&mut self, run: &mut Run, n: u64, w: Window) -> (SessionEnd, bool) {
+            run.actor.audit(w, SessionId(n), self.local());
+            self.answers(run).await
+        }
+
+        fn local(&self) -> LocalSet {
+            LocalSet {
+                room: self.room,
+                asks: self.asks.clone(),
+                ..LocalSet::default()
+            }
+        }
+
+        async fn answers(&mut self, run: &mut Run) -> (SessionEnd, bool) {
+            let mut resumes = false;
+            loop {
+                match run.reports.recv().await.unwrap() {
+                    Report::SessionOpen(o) => {
+                        resumes = o.resumes;
+                        if !resumes {
+                            self.open.clear();
+                        }
+                    }
+                    Report::Copy { copy, .. } => {
+                        self.bodies.insert(copy.event().id);
+                        if self.dry {
+                            run.pool.credit().set(0);
+                        }
+                    }
+                    Report::Need {
+                        window,
+                        ids,
+                        most,
+                        reply,
+                        ..
+                    } => reply.send(self.need(window, ids, most)).unwrap(),
+                    Report::Bodies {
+                        asked,
+                        compared,
+                        reply,
+                        ..
+                    } => {
+                        if let Some(next) = self.next(asked, compared, reply.is_closed()) {
+                            reply.send(next).unwrap();
+                        }
+                    }
+                    Report::SessionEnd(end) => return (end, resumes),
+                    _ => {}
+                }
+            }
+        }
+
+        fn need(&mut self, window: Window, ids: Vec<EventId>, most: u64) -> Took {
+            if self.took.last().is_some_and(|(w, _)| *w == window) {
+                let ids: BTreeSet<EventId> = ids.into_iter().collect();
+                self.failed.retain(|id| ids.contains(id));
+                self.again.push(ids);
+                return Took {
+                    taken: true,
+                    wanted: 0,
+                    room: self.room,
+                };
+            }
+            self.named += ids.len();
+            let new = ids.iter().filter(|id| !self.bodies.contains(id));
+            let new: Vec<(EventId, u8)> = new.map(|id| (*id, 0)).collect();
+            let wanted = u64::try_from(new.len()).unwrap();
+            let taken = wanted <= self.room.min(most);
+            if taken {
+                assert!(self.open.is_empty(), "a piece before the last one ended");
+                self.open = new.into();
+                self.took.push((window, wanted));
+            }
+            Took {
+                taken,
+                wanted,
+                room: self.room,
+            }
+        }
+
+        fn next(&mut self, asked: Option<Missed>, compared: bool, over: bool) -> Option<Next> {
+            if let Some(asked) = asked {
+                for (id, n) in self.given.drain(..) {
+                    if asked.unsent.contains(&id) {
+                        self.open.push_front((id, n));
+                    } else if asked.missed.contains(&id) {
+                        if n == 2 {
+                            self.failed.insert(id);
+                        } else {
+                            self.open.push_back((id, n + 1));
+                        }
+                    }
+                }
+            }
+            if over {
+                return None;
+            }
+            if self.open.is_empty() {
+                let again = self.compares && !compared && !self.failed.is_empty();
+                return Some(if again { Next::Again } else { Next::Done });
+            }
+            self.left.push(self.open.len());
+            self.given = self.open.drain(..self.open.len().min(500)).collect();
+            Some(Next::Ask(self.given.iter().map(|(id, _)| *id).collect()))
         }
     }
 
-    /// Property: a session finishes the newest part of its window whose ids without a body find room, and ends `ok` with
-    /// it: its pieces lie end to end from the end of the window down, it stops once half of the room is used, and the
-    /// next session, whose first piece is as long as that stretch, goes on right below, down to the bottom. With a
-    /// `COUNT` no piece names more new ids than the room, so each id is named once; with none the first piece names the
-    /// window. With every body here one session takes the whole window whatever the room. Restricted: no room at all asks
-    /// the relay nothing. Hostile: a second with 2,000 ids is taken past a room of 100; one with 3,000 stops the session
-    /// above it, and ends the next one, which starts with it, `refused_size`. Source of truth: `docs/spec/collect.md#nip77`, "Pieces"; the members of each set, counted here.
+    /// `n` signed events from a day after `T0` on, and a window of one month with all of them.
+    fn signed(n: usize) -> (Vec<Event>, Window) {
+        let events = synthetic_at(n, T0 + DAY);
+        let last = events.iter().map(|e| e.created_at).max().unwrap();
+        let w = Window {
+            t_from: T0 + DAY - HOUR,
+            t_to: last + HOUR,
+        };
+        (events, w)
+    }
+
+    /// The relay lists the members with the salt 7 and serves none of them.
+    fn unserved() -> DownHook {
+        Box::new(|text| {
+            let hidden = text.starts_with(r#"["EVENT""#) && text.contains(&"07".repeat(24));
+            (!hidden).then(|| text.to_owned())
+        })
+    }
+
+    fn ids_of(events: &[Event]) -> BTreeSet<EventId> {
+        events.iter().map(|e| e.id).collect()
+    }
+
+    /// Until the pause of the host of the relay is over.
+    async fn wait_out(run: &Run) {
+        if let Some(pause) = run.table.paused(&run.url) {
+            let left = pause.until_ms - run.clock.unix_ms();
+            tokio::time::advance(Duration::from_millis(u64::try_from(left).unwrap() + 1)).await;
+        }
+    }
+
+    /// Property: a session asks the bodies of its piece on its own socket, 500 a request, and ends `ok` once each came:
+    /// one history connection serves the lists and the bodies, the row counts the copies in `found` and none of their
+    /// bytes. An id that the relay does not serve has three attempts, then it is unserved, and the session still ends. Source of truth: the events that the relay holds, its set with one id more, and the frames in the
+    /// log of the tap; docs/spec/collect.md#nip77, docs/spec/data.md#fetch-bytes.
+    #[tokio::test(start_paused = true)]
+    async fn bodies_come_in_the_session() {
+        let (mut events, w) = signed(1_200);
+        let made_up = member(1, w.t_from + 10, 7);
+        let all = ids_of(&events);
+        events.push(made_up.clone());
+        let play = Play {
+            down: unserved(),
+            ..Play::pass()
+        };
+        let (_net, tap, mut run) = tapped(events, 1_000_000, play).await;
+        let mut stage = Stage::new(u64::MAX);
+        let (end, _) = stage.session(&mut run, 101, w).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!((end.found, end.remote_ids), (1_200, 1_201));
+        assert_eq!(stage.bodies, all);
+        assert_eq!(stage.failed, [made_up.id].into());
+        assert_eq!(stage.left, [1_201, 702, 202, 1]);
+        let log = tap.log();
+        let asks = log
+            .iter()
+            .filter(|f| f.out && f.text.contains(r#""ids":["#));
+        let conns: BTreeSet<_> = asks.map(|f| f.conn).collect();
+        let neg = log.iter().filter(|f| f.out && f.head().0 == "NEG-OPEN");
+        assert_eq!(neg.map(|f| f.conn).collect::<BTreeSet<_>>(), conns);
+        assert_eq!(conns.len(), 1);
+        let of = |kind: &str| -> usize {
+            let of = log.iter().filter(|f| !f.out && conns.contains(&f.conn));
+            of.filter(|f| f.head().0 == kind).map(|f| f.len).sum()
+        };
+        let bytes = usize::try_from(end.bytes).unwrap();
+        assert_eq!(bytes, of("COUNT") + of("NEG-MSG"));
+    }
+
+    /// Property: a relay that answers one request and refuses the next one, each time, gets to the end: each session on the
+    /// window goes on where the one before it stopped, so each body request has strictly fewer ids than the one
+    /// before, no id is named twice, and the last session covers the window with every event of it. Source of truth:
+    /// the tap, which refuses every second request of the history socket; the events that the relay holds.
+    #[tokio::test(start_paused = true)]
+    async fn a_pause_after_each_request_ends() {
+        let (events, w) = signed(2_300);
+        let all = ids_of(&events);
+        let asked = AtomicU64::new(0);
+        let play = Play {
+            up: Box::new(move |text| {
+                let counts = text.starts_with(r#"["COUNT""#)
+                    || text.starts_with(r#"["NEG-OPEN""#)
+                    || text.contains(r#""ids":["#);
+                if counts && asked.fetch_add(1, Ordering::SeqCst) % 2 == 1 {
+                    let sub = text.split('"').nth(3).unwrap();
+                    let verb = if text.starts_with(r#"["NEG-OPEN""#) {
+                        "NEG-ERR"
+                    } else {
+                        "CLOSED"
+                    };
+                    Up::Answer(format!(r#"["{verb}","{sub}","rate-limited: slow down"]"#))
+                } else {
+                    Up::Pass(text.to_owned())
+                }
+            }),
+            ..Play::pass()
+        };
+        let (_net, tap, mut run) = tapped(events, 1_000_000, play).await;
+        let mut stage = Stage::new(u64::MAX);
+        let mut ends = Vec::new();
+        for n in 0..12 {
+            let (end, resumes) = stage.session(&mut run, 101 + n, w).await;
+            assert_eq!(resumes, n > 0);
+            let done = end.status == Status::Ok;
+            assert_eq!(end.parked, !done);
+            ends.push(end);
+            if done {
+                break;
+            }
+            wait_out(&run).await;
+        }
+        let (last, stopped) = ends.split_last().unwrap();
+        assert_eq!((last.status, last.window), (Status::Ok, w));
+        for end in stopped {
+            assert_eq!((end.status, end.window.is_empty()), (Status::Refused, true));
+        }
+        assert_eq!(stage.bodies, all);
+        assert_eq!((stage.named, last.remote_ids), (2_300, 2_300));
+        let mut left = stage.left.clone();
+        left.dedup();
+        assert_eq!(left, [2_300, 1_800, 1_300, 800, 300]);
+        let log = tap.log();
+        let sent = |kind: &str| {
+            let of = log.iter().filter(|f| f.out && f.head().0 == kind);
+            of.count()
+        };
+        // One that was answered and one that was refused.
+        assert!(sent("COUNT") <= 2 && sent("NEG-OPEN") <= 2, "{log:?}");
+    }
+
+    /// Property: credit 0 in the middle of a piece ends the session `no_credit`, which covers nothing; the next session,
+    /// which is asked a later top and only the newest part of the window, names no id again, asks the ones left, and
+    /// covers the piece whole. One whose window does not meet the piece starts anew. Source of truth: the events that the
+    /// relay holds, and the credit that this test sets once 500 bodies came.
+    #[tokio::test(start_paused = true)]
+    async fn credit_0_leaves_the_piece_to_the_next_session() {
+        let (events, w) = signed(1_400);
+        let all = ids_of(&events);
+        let (_net, _tap, mut run) = tapped(events, 1_000_000, Play::pass()).await;
+        let mut stage = Stage::new(u64::MAX);
+        let pool = run.pool.clone();
+        let credit = pool.credit().get();
+        run.actor
+            .history(w, Class::Nip77, SESSION, Some(LocalSet::default()));
+        let end = loop {
+            match run.reports.recv().await.unwrap() {
+                Report::Copy { copy, .. } => {
+                    stage.bodies.insert(copy.event().id);
+                    pool.credit().set(0);
+                }
+                Report::Need {
+                    window,
+                    ids,
+                    most,
+                    reply,
+                    ..
+                } => reply.send(stage.need(window, ids, most)).unwrap(),
+                Report::Bodies {
+                    asked,
+                    compared,
+                    reply,
+                    ..
+                } => {
+                    if let Some(next) = stage.next(asked, compared, reply.is_closed()) {
+                        reply.send(next).unwrap();
+                    }
+                }
+                Report::SessionEnd(end) => break end,
+                _ => {}
+            }
+        };
+        assert_eq!((end.status, end.parked), (Status::NoCredit, true));
+        assert!(end.window.is_empty());
+        let came = stage.bodies.len();
+        assert!((1..1_400).contains(&came), "{came}");
+        pool.credit().set(credit);
+        let newer = Window {
+            t_from: w.t_to - HOUR,
+            t_to: w.t_to + HOUR,
+        };
+        let (end, resumes) = stage.session(&mut run, 102, newer).await;
+        assert_eq!((end.status, end.window, resumes), (Status::Ok, w, true));
+        assert_eq!((stage.named, stage.took.len()), (1_400, 1));
+        assert_eq!(stage.bodies, all);
+
+        pool.credit().set(0);
+        let (end, _) = stage.session(&mut run, 103, w).await;
+        assert_eq!(end.status, Status::NoCredit);
+        pool.credit().set(credit);
+        let older = Window {
+            t_from: w.t_from - DAY,
+            t_to: w.t_from,
+        };
+        let (end, resumes) = stage.session(&mut run, 104, older).await;
+        assert_eq!((end.status, end.window), (Status::Ok, older));
+        assert!(!resumes);
+
+        // Collect gave up what a session left: the next one compares its window from the top. A revisit's is another.
+        for (n, forget) in [(105, None), (107, Some(true)), (109, Some(false))] {
+            pool.credit().set(0);
+            let (end, _) = stage.session(&mut run, n, w).await;
+            assert_eq!((end.status, end.parked), (Status::NoCredit, true));
+            pool.credit().set(credit);
+            if let Some(revisit) = forget {
+                run.actor.forget(revisit);
+            }
+            let (end, resumes) = stage.session(&mut run, n + 1, w).await;
+            assert_eq!((end.status, end.window), (Status::Ok, w));
+            assert_eq!(resumes, forget != Some(false), "{forget:?}");
+        }
+    }
+
+    /// Property: a piece is compared once more when collect says so, and collect gets the list of now: an id that the
+    /// relay lists no more is not in it, and the session then ends as with none unserved. Source of truth: the 40 made-up
+    /// ids of the relay's set, which the tap leaves out of the second `NEG-OPEN` by its `since`.
+    #[tokio::test(start_paused = true)]
+    async fn a_piece_is_compared_again() {
+        let (mut events, w) = signed(300);
+        events.extend((0..40).map(|i| member(i, w.t_from + 10, 7)));
+        let opens = AtomicU64::new(0);
+        let since = format!(r#""since":{}"#, w.t_from);
+        let play = Play {
+            up: Box::new(move |text| {
+                let again =
+                    text.starts_with(r#"["NEG-OPEN""#) && opens.fetch_add(1, Ordering::SeqCst) == 1;
+                Up::Pass(match again {
+                    true => text.replace(&since, &format!(r#""since":{}"#, T0 + DAY)),
+                    false => text.to_owned(),
+                })
+            }),
+            down: unserved(),
+        };
+        let (_net, _tap, mut run) = tapped(events.clone(), 1_000_000, play).await;
+        let mut stage = Stage::new(u64::MAX);
+        stage.compares = true;
+        let (end, _) = stage.session(&mut run, 101, w).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(stage.again, [ids_of(&events[..300])]);
+        assert_eq!((stage.failed.len(), end.remote_ids), (0, 340));
+    }
+
+    /// Property: a piece has the ids that the memory of collect has room for, and no more than four times those that the
+    /// relay serves in 2 min: it is cut by its `COUNT`, or without one by the length of the piece that was too large;
+    /// the pieces lie end to end down to the bottom of the window, and each event comes once. A second is cut for the
+    /// memory alone: one with more ids than room ends the session above it, and the next one, which starts with it,
+    /// `refused_size`.
+    /// With every body here one session names the whole window whatever the room. Source of truth:
+    /// docs/spec/collect.md#nip77, "Pieces"; the members of each set, counted here.
     #[tokio::test(start_paused = true)]
     async fn pieces_follow_the_room() {
+        let (events, w) = signed(3_000);
+        for (counts, room, first) in [
+            (true, 700, u64::MAX),
+            (true, u64::MAX, 600),
+            (false, 700, u64::MAX),
+            (false, u64::MAX, 600),
+        ] {
+            let case = format!("{counts} {room} {first}");
+            let play = if counts { Play::pass() } else { no_count() };
+            let limits = Limits {
+                piece_first: first,
+                ..limits()
+            };
+            let (_net, _tap, mut run) = tapped_with(events.clone(), 1_000_000, play, limits).await;
+            let mut stage = Stage::new(room);
+            let (end, _) = stage.session(&mut run, 101, w).await;
+            assert_eq!((end.status, end.window), (Status::Ok, w), "{case}");
+            assert_eq!(end.found, 3_000, "{case}");
+            let mut top = w.t_to;
+            for (piece, ids) in &stage.took {
+                assert_eq!(piece.t_to, top, "{case}");
+                top = piece.t_from;
+                assert!(*ids <= room, "{case}: {ids}");
+            }
+            assert_eq!(top, w.t_from, "{case}");
+            let (_, ids) = stage.took[0];
+            assert!(ids <= first.saturating_mul(4), "{case}: {ids}");
+            if counts {
+                assert_eq!(stage.named, 3_000, "{case}");
+                assert!(ids <= first, "{case}: {ids}");
+            }
+            // Every body is here now.
+            stage.took.clear();
+            let (end, _) = stage.session(&mut run, 102, w).await;
+            assert_eq!((end.status, end.window), (Status::Ok, w), "{case}");
+            assert_eq!(
+                stage.left.iter().filter(|n| **n > 0).count(),
+                stage.left.len()
+            );
+        }
+
+        let at = T0 + 5 * DAY;
         let w = Window {
             t_from: T0,
             t_to: T0 + 10 * DAY,
         };
-        let set = spread(5_000, w, 60);
-        let all: BTreeSet<EventId> = set.iter().map(|e| e.id).collect();
-        for counts in [true, false] {
-            let play = if counts { Play::pass() } else { no_count() };
-            let (_net, mut run) = nip77(set.clone(), 1_000_000, play).await;
-            let (mut left, mut first, mut named, mut sessions) = (w, None, 0, 0);
-            while !left.is_empty() {
-                let (took, of, end) = with_room(&mut run, left, &all, (500, first)).await;
-                assert_eq!(end.status, Status::Ok);
-                assert_eq!(end.window.t_to, left.t_to);
-                let mut top = left.t_to;
-                for (piece, _) in &took {
-                    assert_eq!(piece.t_to, top);
-                    top = piece.t_from;
-                }
-                assert_eq!(top, end.window.t_from);
-                let wanted: u64 = took.iter().map(|(_, n)| n).sum();
-                assert!(
-                    wanted <= 500 && (wanted >= 250 || end.window == left),
-                    "{took:?}"
-                );
-                first = Some(end.window.t_to - end.window.t_from);
-                left.t_to = end.window.t_from;
-                (named, sessions) = (named + of, sessions + 1);
-            }
-            assert!((10..=20).contains(&sessions), "{sessions} sessions");
-            if counts {
-                assert_eq!(named, 5_000);
-            } else {
-                assert!((10_000..15_000).contains(&named), "{named}");
-            }
-            let (took, named, end) = with_room(&mut run, w, &BTreeSet::new(), (500, None)).await;
-            assert_eq!((end.status, end.window), (Status::Ok, w));
-            assert_eq!(named, 5_000);
-            assert!(took.len() <= 6, "{took:?}");
+        let mut set: Vec<Event> = (0..300).map(|i| member(i, at, 7)).collect();
+        set.extend((300..360).map(|i| member(i, at + DAY + i, 7)));
+        let play = Play {
+            down: unserved(),
+            ..Play::pass()
+        };
+        let (_net, _tap, mut run) = tapped(set, 1_000_000, play).await;
+        let mut stage = Stage::new(100);
+        let (end, _) = stage.session(&mut run, 101, w).await;
+        assert_eq!((end.status, end.parked), (Status::Ok, false));
+        assert_eq!(end.window.t_to, w.t_to);
+        assert_eq!(stage.took.iter().map(|(_, n)| n).sum::<u64>(), 60);
+        let w = Window {
+            t_to: end.window.t_from,
+            ..w
+        };
+        let (end, _) = stage.session(&mut run, 102, w).await;
+        assert_eq!((end.status, end.parked), (Status::RefusedSize, false));
+        assert!(end.window.is_empty());
+        assert_eq!(w.t_to, at + 1);
+    }
 
-            let (took, named, end) = with_room(&mut run, w, &all, (0, None)).await;
-            assert_eq!((took.len(), named, end.pages), (0, 0, 0));
-            assert_eq!((end.status, end.window.is_empty()), (Status::Ok, true));
+    /// Property: weeks with no event that is new here cost few requests: each piece after one with few ids starts at
+    /// twice its length. The set lies in the oldest hours of 28 days, in one month; at the share of the first piece, 50 of 3,000 ids,
+    /// the pieces above it would be over 400. Source of truth: docs/spec/collect.md#nip77, "Pieces"; the pieces, counted
+    /// here: about one for each doubling of the length and of the distance to the set.
+    #[tokio::test(start_paused = true)]
+    async fn quiet_weeks_take_few_pieces() {
+        let (events, w) = signed(3_000);
+        let w = Window {
+            t_to: w.t_from + 28 * DAY,
+            ..w
+        };
+        let limits = Limits {
+            piece_first: 50,
+            ..limits()
+        };
+        let (_net, _tap, mut run) = tapped_with(events, 1_000_000, Play::pass(), limits).await;
+        let mut stage = Stage::new(u64::MAX);
+        let (end, _) = stage.session(&mut run, 101, w).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w));
+        assert_eq!(end.found, 3_000);
+        let quiet = stage.took.iter().filter(|(_, ids)| *ids == 0).count();
+        assert!((1..=30).contains(&quiet), "{:?}", stage.took);
+    }
+
+    /// Property: a session that had its relay for `Limits::visit` ends `ok` after the piece that it is in, with the stretch
+    /// of the pieces that it finished, and the next one goes on right below. Source of truth: a limit of 0, with which
+    /// every session has one piece; the events that the relay holds.
+    #[tokio::test(start_paused = true)]
+    async fn a_visit_ends_after_its_piece() {
+        let (events, mut left) = signed(1_500);
+        let all = ids_of(&events);
+        let limits = Limits {
+            piece_first: 500,
+            visit: Duration::ZERO,
+            ..limits()
+        };
+        let (_net, _tap, mut run) = tapped_with(events, 1_000_000, Play::pass(), limits).await;
+        let mut stage = Stage::new(u64::MAX);
+        let mut n = 0;
+        while !left.is_empty() {
+            let (end, resumes) = stage.session(&mut run, 101 + n, left).await;
+            assert_eq!((end.status, end.window.t_to), (Status::Ok, left.t_to));
+            assert_eq!((end.parked, resumes), (false, false));
+            left.t_to = end.window.t_from;
+            n += 1;
+            assert_eq!(u64::try_from(stage.took.len()).unwrap(), n);
         }
+        assert!(n > 2, "{n} sessions");
+        assert_eq!(stage.bodies, all);
+    }
 
-        let at = T0 + 5 * DAY;
-        for (n, status) in [(2_000, Status::Ok), (3_000, Status::RefusedSize)] {
-            let mut set: Vec<Event> = (0..n).map(|i| member(i, at, 61)).collect();
-            set.extend((0..60).map(|i| member(i, at + DAY + i, 62)));
-            let all: BTreeSet<EventId> = set.iter().map(|e| e.id).collect();
-            let (_net, mut run) = nip77(set, 1_000_000, Play::pass()).await;
-            let (mut left, mut wanted, mut sessions) = (w, 0, 0);
+    /// Property: an audit that its visit ends is whole: its final row asked the stretch that it finished and nothing below,
+    /// while a session of history says the whole window that it was given. Source of truth: as
+    /// `a_visit_ends_after_its_piece`; docs/spec/collect.md#nip77, "The visit".
+    #[tokio::test(start_paused = true)]
+    async fn an_audit_ends_with_its_visit() {
+        let (events, w) = signed(1_500);
+        let all = ids_of(&events);
+        let limits = Limits {
+            piece_first: 500,
+            visit: Duration::ZERO,
+            ..limits()
+        };
+        let (_net, _tap, mut run) = tapped_with(events, 1_000_000, Play::pass(), limits).await;
+        let mut stage = Stage::new(u64::MAX);
+        let (mut left, mut n) = (w, 0);
+        while !left.is_empty() {
+            let (end, _) = stage.audit(&mut run, 101 + n, left).await;
+            assert_eq!((end.status, end.window.t_to), (Status::Ok, left.t_to));
+            assert_eq!(end.asked_from, end.window.t_from);
+            let since = format!(r#""since":{},"#, end.window.t_from);
+            assert!(end.filter.contains(&since), "{}", end.filter);
+            assert!(end.filter.contains(r#""audit":true"#), "{}", end.filter);
+            left.t_to = end.window.t_from;
+            n += 1;
+        }
+        assert!(n > 2, "{n} audits");
+        assert_eq!(stage.bodies, all);
+        let (end, _) = stage.session(&mut run, 200, w).await;
+        assert!(end.window.t_from > w.t_from);
+        assert_eq!(end.asked_from, w.t_from);
+    }
+
+    /// Property: an audit that credit 0 stops in its piece leaves nothing: the next one compares the window from the top.
+    /// What a session of history or a revisit left stays beside it, and the next session of that kind goes on with it.
+    /// Source of truth: docs/spec/collect.md#nip77, "An open piece"; the credit that this test sets.
+    #[tokio::test(start_paused = true)]
+    async fn an_audit_leaves_nothing() {
+        let (events, w) = signed(1_400);
+        let all = ids_of(&events);
+        let (_net, _tap, mut run) = tapped(events, 1_000_000, Play::pass()).await;
+        let (mut stage, mut audit) = (Stage::new(u64::MAX), Stage::new(u64::MAX));
+        (stage.dry, audit.dry) = (true, true);
+        let pool = run.pool.clone();
+        let credit = pool.credit().get();
+        let end = |(end, resumes): (SessionEnd, bool)| (end.status, end.parked, resumes);
+        let left = (Status::NoCredit, true, false);
+        assert_eq!(end(stage.session(&mut run, 101, w).await), left);
+        pool.credit().set(credit);
+        let nothing = (Status::NoCredit, false, false);
+        assert_eq!(end(audit.audit(&mut run, 102, w).await), nothing);
+        pool.credit().set(credit);
+        (stage.dry, audit.dry) = (false, false);
+        let whole = (Status::Ok, false, false);
+        assert_eq!(end(audit.audit(&mut run, 103, w).await), whole);
+        // The relay gave the list of the whole window once more.
+        assert_eq!((audit.took.len(), audit.again), (1, vec![all]));
+        let resumed = (Status::Ok, false, true);
+        assert_eq!(end(stage.session(&mut run, 104, w).await), resumed);
+        assert_eq!((stage.named, stage.took.len()), (1_400, 1));
+    }
+
+    /// The kinds that a history session asks a relay whose probe found `filter`.
+    fn asks(filter: ReqFilter) -> HistoryAsks {
+        let policy = KindPolicy::new(&[], Level::Full).unwrap();
+        let (_, lists) = watch::channel(Arc::new(LiveLists::of(&policy, []).unwrap()));
+        let stored = Stored {
+            history_filter: Some(filter),
+            ..Stored::default()
+        };
+        spawn_stored(None, stored, None, Some(lists)).actor.asks()
+    }
+
+    /// Property: a session goes on with an open piece only when it asks the kinds that the piece was compared with; one
+    /// that asks others, more or fewer, compares its window from the top, so its row names only kinds that it asked.
+    /// Source of truth: the events that the relay holds, all of a kind that both filters ask; the lists of docs/spec/collect.md#second-filter.
+    #[tokio::test(start_paused = true)]
+    async fn a_piece_goes_on_with_its_kinds_alone() {
+        let (events, w) = signed(1_400);
+        let all = ids_of(&events);
+        let (open, known) = (asks(ReqFilter::All), asks(ReqFilter::Known));
+        assert_ne!(open, known);
+        for (first, then) in [(&known, &known), (&open, &known), (&known, &open)] {
+            let (_net, _tap, mut run) = tapped(events.clone(), 1_000_000, Play::pass()).await;
+            let credit = run.pool.credit().get();
+            let mut stage = Stage::new(u64::MAX);
+            stage.dry = true;
+            stage.asks = Some(first.clone());
+            let (end, _) = stage.session(&mut run, 101, w).await;
+            assert_eq!((end.status, end.parked), (Status::NoCredit, true));
+            run.pool.credit().set(credit);
+            stage.dry = false;
+            stage.asks = Some(then.clone());
+            let (end, resumes) = stage.session(&mut run, 102, w).await;
+            assert_eq!((end.status, end.window), (Status::Ok, w));
+            let same = first == then;
+            assert_eq!((resumes, stage.again.len()), (same, usize::from(!same)));
+            assert!(stage.again.iter().all(|list| *list == all));
+            let listed = end.filter.contains(r#""listed":"#);
+            assert_eq!(listed, then.kinds().is_some(), "{}", end.filter);
+        }
+    }
+
+    /// Property: a session whose socket is lost in its piece, while the proxy is down, leaves nothing, and the next one
+    /// compares the window from the top; when the relay itself takes no new connection, the piece stays. Source of truth:
+    /// docs/spec/collect.md#own-fault, #tor (the reasons of a proxy); the tap, which closes the socket at the first
+    /// request of bodies.
+    #[tokio::test(start_paused = true)]
+    async fn a_fault_of_our_own_leaves_nothing() {
+        let (events, w) = signed(600);
+        let mut cfg = config(events, 1, Vec::new());
+        cfg.classes = vec![ReplayClass::Nip77(Nip77::default())];
+        let net = replay(cfg).await;
+        let answers = |reason, then| fake::Play {
+            greeting: NO_AUTH.to_vec(),
+            reply: Some(vec![5, reason, 0, 1, 0, 0, 0, 0, 0, 0]),
+            then,
+        };
+        // "Connection refused" by the onion service, and "network unreachable", which only the proxy can say of itself.
+        for (reason, fault) in [(5, None), (3, Some(OwnFault::Proxy))] {
+            let cut = AtomicBool::new(true);
+            let play = Play {
+                up: Box::new(move |text| {
+                    let bodies = text.starts_with(r#"["REQ""#) && text.contains(r#""ids""#);
+                    if bodies && cut.swap(false, Ordering::Relaxed) {
+                        return Up::Close;
+                    }
+                    Up::Pass(text.to_owned())
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let proxy = fake::Proxy::to(tap.addr).await;
+            let guard = Guard::default().with_tor(Proxy::parse(&proxy.url()).unwrap());
+            let mut run = spawn_onion(&format!("{}d.onion", "a".repeat(55)), guard, tap.addr);
+            // It reports its dials too.
+            while !matches!(run.reports.recv().await, Some(Report::SessionOpen(_))) {}
+
+            let mut stage = Stage::new(u64::MAX);
+            run.actor
+                .history(w, Class::Nip77, SESSION, Some(LocalSet::default()));
             let end = loop {
-                let (took, _, end) = with_room(&mut run, left, &all, (100, None)).await;
-                wanted += took.iter().map(|(_, n)| n).sum::<u64>();
-                left.t_to = end.window.t_from;
-                sessions += 1;
-                if end.status != Status::Ok || left.is_empty() {
-                    break end;
+                match run.reports.recv().await.unwrap() {
+                    Report::Need {
+                        window,
+                        ids,
+                        most,
+                        reply,
+                        ..
+                    } => {
+                        proxy.switch(answers(reason, Then::Close));
+                        reply.send(stage.need(window, ids, most)).unwrap();
+                    }
+                    Report::Bodies {
+                        asked,
+                        compared,
+                        reply,
+                        ..
+                    } => {
+                        if let Some(next) = stage.next(asked, compared, reply.is_closed()) {
+                            reply.send(next).unwrap();
+                        }
+                    }
+                    Report::SessionEnd(end) => break end,
+                    _ => {}
                 }
             };
-            assert_eq!(end.status, status, "{n}");
-            if status == Status::Ok {
-                assert_eq!((wanted, sessions), (n + 60, 3));
-            } else {
-                // What lies above the second is covered, and the session that starts with it ends for pages.
-                assert_eq!((wanted, sessions, left.t_to), (60, 3, at + 1));
+            let parks = fault.is_none();
+            assert_eq!(run.actor.own_fault(), fault);
+            assert_eq!((end.status, end.parked), (Status::Interrupted, parks));
+            assert!(end.window.is_empty());
+
+            proxy.switch(answers(0, Then::To(tap.addr)));
+            while run.actor.is_held() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
             }
+            let (end, resumes) = stage.session(&mut run, 102, w).await;
+            assert_eq!((end.status, end.window), (Status::Ok, w));
+            assert_eq!((resumes, stage.again.len()), (parks, usize::from(!parks)));
         }
     }
 
@@ -370,8 +987,9 @@ mod sync {
         /// Property: against a relay without `COUNT` that answers a set above its maximum with `NEG-ERR blocked`
         /// (no maximum named), whatever the window and the point of refusal, the session halves its window and
         /// reports each piece it reconciled once, with `count` `None`, inside the window and apart from the others;
-        /// the `Piece` reports of an `ok` session tile the window with no gap or overlap, and each `need` is the
-        /// relay's set in its bounds (the local set is empty).
+        /// the `Piece` reports of an `ok` session tile what it covers with no gap or overlap, and each `need` is the
+        /// relay's set in its bounds (the local set is empty). It covers the window down to an hour that the relay
+        /// refuses: each next session goes on from there, and the last one covers the bottom or ends `refused_size`.
         #[test]
         fn pieces_tile_window((w, offsets, max_sync) in case()) {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -384,11 +1002,25 @@ mod sync {
                 .zip(0..)
                 .map(|(o, i)| member(i, w.t_from + o, 3))
                 .collect();
-            let (got, end) = runtime.block_on(async {
+            let (got, end, last) = runtime.block_on(async {
                 let (_net, mut run) = nip77(set.clone(), max_sync, no_count()).await;
                 run.actor.history(w, Class::Nip77, SESSION, None);
-                pieces(&mut run).await
+                let (got, end) = pieces(&mut run).await;
+                let (mut last, mut left) = (end.status, w);
+                left.t_to = end.window.t_from;
+                // Each session has a piece of an hour at least.
+                for n in 0..200 {
+                    if last != Status::Ok || left.is_empty() {
+                        break;
+                    }
+                    run.actor.history(left, Class::Nip77, SessionId(102 + n), None);
+                    let (_, next) = run.until_end().await;
+                    assert!(next.status != Status::Ok || next.window.t_from < left.t_to);
+                    (last, left.t_to) = (next.status, next.window.t_from);
+                }
+                (got, end, (last, left.is_empty()))
             });
+            prop_assert!(matches!(last, (Status::Ok, true) | (Status::RefusedSize, _)), "{:?}", last);
             let mut sorted: Vec<Window> = got.iter().map(|p| p.0).collect();
             sorted.sort_by_key(|p| p.t_from);
             for pair in sorted.windows(2) {
@@ -402,7 +1034,7 @@ mod sync {
                 prop_assert_eq!(*have, 0);
             }
             if end.status == Status::Ok {
-                prop_assert_eq!(sorted.first().map(|p| p.t_from), Some(w.t_from));
+                prop_assert_eq!(sorted.first().map(|p| p.t_from), Some(end.window.t_from));
                 prop_assert_eq!(sorted.last().map(|p| p.t_to), Some(w.t_to));
                 for pair in sorted.windows(2) {
                     prop_assert_eq!(pair[0].t_to, pair[1].t_from, "gap: {:?}", sorted);

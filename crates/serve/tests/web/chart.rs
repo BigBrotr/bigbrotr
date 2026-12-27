@@ -2152,7 +2152,7 @@ fn bands_table_twin() {
                     (NEVER, _) => "hatchbox",
                     ("open", _) => "band-out",
                     (_, "neg") if *result != "no_credit" => "cell-ring",
-                    // and the stretch of a NIP-77 session that the room of `wanted` cut
+                    // and the stretch of a NIP-77 session whose visit ended before its window
                     _ => "cell-halffill",
                 };
                 // from its first pixel to its last one; a path gives its places in thousandths of the band
@@ -2297,6 +2297,14 @@ fn bands_of_odd_windows() {
     }
     let (_, _, title) = draw(axis, &one);
     assert_eq!(title, "covered: 24 hours · never asked: 1,999 days");
+    // the rest of the last day adds no time to the window before it
+    let short = [
+        window(at(0), at(1999), Status::Ok),
+        window(at(1999), at(1999) + 11, Status::Interrupted),
+    ];
+    let (.., title) = draw(axis, &short);
+    let words = "covered: 1,999 days · covered up to a point: 11 seconds";
+    assert_eq!(title, words);
 
     for (axis, given) in [(dates(at(0), at(9)), 0), (dates(at(9), at(9)), 1)] {
         let band = Band::of_method(None, Method::Req, &[], 0.0);
@@ -2308,9 +2316,9 @@ fn bands_of_odd_windows() {
 
 // Property: windows under a pixel are joined into pieces in the look that holds the most of their time: days that are
 // covered every second time have half of their pixels covered, and eleven seconds have none and are in the title. With less
-// room the pieces are longer, and no band has a look that its windows do not have. Under a pointer the widest windows have
-// their words, as many as there is room for, and a band with fewer leaves its room to the others. Source of truth: the days
-// and the windows, counted by hand, and the bytes of the lines.
+// room the pieces are longer, but months keep their pixels, and no band has a look that its windows do not have. Under a
+// pointer the widest windows have their words, as many as there is room for, and a band with fewer leaves its room to the
+// others. Source of truth: the days and the windows, counted by hand, and the bytes of the lines.
 #[test]
 fn bands_of_many_windows() {
     const FROM: u64 = 1_577_836_800; // 2020-01-01
@@ -2375,8 +2383,28 @@ fn bands_of_many_windows() {
         window(at(k * 66 + 6), at((k + 1) * 66), status)
     };
     let mixed: Vec<Window> = (0..30).map(mixed).collect();
-    // the least room: the frames of the bands with a few pieces
-    for room in [16_000, 20_000, 30_000, 60_000] {
+    // 100 days that are covered, 50 that nobody asked for, 50 that stopped and 130 that nobody asked for, six times
+    let long = |k: u64| {
+        let [ok, stopped] = [at(k * 330), at(k * 330 + 150)];
+        [
+            window(ok, ok + 100 * DAY, Status::Ok),
+            window(stopped, stopped + 50 * DAY, Status::Interrupted),
+        ]
+    };
+    let long: Vec<Window> = (0..6).flat_map(long).collect();
+    // a page with no room left has the same pixels in each look, 12.5 days each
+    for room in [Some(0), None] {
+        let lines = band_lines(&frame("b"), axis, &vec![band(&long); 20], room).lines;
+        for (class, wide) in [
+            ("cell-full", 48.0),
+            ("cell-halffill", 24.0),
+            ("hatchbox", 88.0),
+        ] {
+            let own = pixels(&lines[7], class, 0..160);
+            assert!(near(own, wide, 2.0), "{room:?}, {class}: {own}");
+        }
+    }
+    for room in [40_000, 60_000] {
         for windows in [&in_vain, &mixed, &of_days, &seconds] {
             let lines = band_lines(&frame("b"), axis, &vec![band(windows); 20], Some(room)).lines;
             assert!(bytes(&lines) <= room, "{room}: {}", bytes(&lines));
@@ -2422,6 +2450,7 @@ fn arrival(relay: &str, method: Method, delay_ms: i64) -> Arrival<'_> {
         relay,
         presence: "served",
         method,
+        way: method.as_str().to_owned(),
         first_seen_ms: 1_795_874_591_000 + delay_ms,
         delay_ms: (method == Method::Live).then_some(delay_ms),
     }
