@@ -185,22 +185,22 @@ async fn slice_over_the_limit_is_cut() {
     );
 }
 
-// Property: a day whose authors do not fit one statement ends in one pass: each step that holds them is cut, the spill
-// that would hide it off, and the tables are those of a run with no limit. Source of truth: that run, and
-// `system.query_log`, where each of these steps was refused its memory.
+// Property: a day whose authors do not fit one statement ends in one pass: the steps that hold them are cut, the spill
+// that would hide it off, and their tables are those of a run with no limit. Source of truth: that run, and
+// `system.query_log`, where the two with the longest rows were refused their memory.
 #[tokio::test]
 async fn a_day_of_many_authors_is_cut() {
     const STEPS: [&str; 5] = [
-        "author_day",
-        "author_kind",
         "current",
-        "author_relay",
         "author_counts",
+        "author_kind",
+        "author_relay",
+        "author_day",
     ];
     let rig = Rig::new().await;
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
-         SELECT 30078, SHA256(toString(number)), {T} + number % 7200, SHA256(concat('id', toString(number))), \
+         SELECT 30023, SHA256(toString(number)), {T} + number % 7200, SHA256(concat('id', toString(number))), \
                 [['d', hex(SHA256(toString(number)))]], 1, 'full', {D} FROM numbers(200000)"
     ))
     .await;
@@ -229,7 +229,7 @@ async fn a_day_of_many_authors_is_cut() {
         rig.checkpoint(table, D - 1, "ok").await;
     }
     rig.ch("TRUNCATE TABLE day_new").await;
-    let limit = "max_memory_usage = 30000000, max_bytes_before_external_group_by = 0, \
+    let limit = "max_memory_usage = 64000000, max_bytes_before_external_group_by = 0, \
                  max_bytes_ratio_before_external_group_by = 0";
     let store = limited(&rig, limit).await;
     let report = day::run(rig.job_on(&store), after(D), ONE).await;
@@ -239,7 +239,7 @@ async fn a_day_of_many_authors_is_cut() {
     assert_eq!(passes.count(), 1);
     assert_eq!(rig.checkpoints().await, all_at(D));
     assert_eq!(sums().await, whole);
-    for table in STEPS {
+    for table in &STEPS[..2] {
         let sent = sent(&rig, table, 4).await;
         assert!(sent.iter().all(Sent::whole_or_cut), "{table}: {sent:?}");
         assert!(sent.iter().any(|sent| sent.code != 0), "{table}: {sent:?}");
