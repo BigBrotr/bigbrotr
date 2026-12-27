@@ -9,7 +9,7 @@ use std::time::Duration;
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::place::{self, Target};
-use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, sliced};
+use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, each_sliced, sliced};
 use bigbrotr_store::Store;
 use tokio_postgres::Client;
 
@@ -183,6 +183,103 @@ async fn slice_over_the_limit_is_cut() {
         slices.iter().any(|s| s.a == s.b && s.i != LOWEST),
         "{slices:?}"
     );
+}
+
+// Property: after a slice that had to be cut the next one begins with the rows that fitted: the statements that found too
+// little memory all name rows of the first slice, and the working tables are those of the pass with no limit. Source of
+// truth: that pass, the days of the events written here, and `system.query_log`.
+#[tokio::test]
+async fn a_slice_begins_with_what_fitted() {
+    const EVENTS: u64 = 40_000;
+    let rig = Rig::new().await;
+    let second = format!("{T} + 86400 * intDiv(number, {EVENTS}) + number % 3600");
+    heavy(&rig, 4 * EVENTS, &second, "number % 200 + 1").await;
+    pass(&rig, rig.db.store()).await.unwrap();
+    let whole = sums(&rig).await;
+    let uncut = sent(&rig, "day_pairs", 1).await.len();
+
+    // a slice of the pairs takes four times this number: the rows of one day of `created_at`, a body and two sightings for each event
+    let store = limited(&rig, &memory(20_000_000)).await;
+    let session = Session::open(rig.job()).await.unwrap();
+    let day = u16::try_from(D).unwrap();
+    let k = 3 * EVENTS / 4;
+    let ran = day::pass(rig.job_on(&store), &session, &WORKING, (day, day), k).await;
+    ran.unwrap();
+    assert_eq!(sums(&rig).await, whole);
+
+    let sent = sent(&rig, "day_pairs", uncut + 9).await;
+    let (done, refused): (Vec<&Sent>, Vec<_>) = sent[uncut..].iter().partition(|s| s.code == 0);
+    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 8 * EVENTS);
+    apart(&done.iter().map(|s| slice(&s.query)).collect::<Vec<_>>());
+    assert!(!refused.is_empty() && refused.iter().all(|s| s.whole_or_cut()));
+    let last = refused.iter().map(|s| slice(&s.query).b).max();
+    assert!(last < Some(T + 86_400), "{refused:?}");
+}
+
+/// Holds 8 bytes for each unit of `content_len`, for all the events of a block at once.
+const WEIGHED: &str = "INSERT INTO blocks_slice SELECT created_at, id, arraySum(range(toUInt64(content_len))) FROM events \
+                       WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} \
+                         AND id BETWEEN unhex({i:String}) AND unhex({j:String})";
+
+// Property: one second that a stranger made heavy, and that is cut many times, costs the slices after it nothing: they
+// begin with the size of the light parts beside it, so each goes in halves at most, and each statement for it ends well.
+// Source of truth: the events written here, and `system.query_log`. Red when a slice begins with its rows divided by the
+// number of the statements that the one before it took.
+#[tokio::test]
+async fn a_heavy_second_costs_its_own_slice() {
+    // An hour is a slice: 16 events a minute, or in the first one 64 in one second beside 56 such minutes.
+    const AN_HOUR: u64 = 960;
+    let rig = Rig::new().await;
+    rig.ch(
+        "CREATE TABLE blocks (created_at UInt64, id FixedString(32), n UInt64) \
+         ENGINE = MergeTree ORDER BY (created_at, id)",
+    )
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
+         SELECT 1, toFixedString('a', 32), \
+                {T} + if(number < 64, 10, 3600 * intDiv(number, {AN_HOUR}) \
+                         + 60 * if(number < {AN_HOUR}, intDiv(number - 64, 16) + 1, intDiv(number % {AN_HOUR}, 16))), \
+                toFixedString(unhex(hex(sipHash128(number))), 32), if(number < 64, 125000, 1), 'full', {D} \
+         FROM numbers(5 * {AN_HOUR})"
+    ))
+    .await;
+    // The heavy second takes at least 64 MB, and each minute beside it nothing.
+    let store = limited(&rig, "max_memory_usage = 20000000").await;
+    let job = rig.job_on(&store);
+    let day = u16::try_from(D).unwrap();
+    let fill = Sliced {
+        target: Target::Working("blocks"),
+        sql: WEIGHED,
+        params: &[],
+        tables: &["events"],
+        days: (day, day),
+    };
+    let hours: Vec<Slice> = (0..5)
+        .map(|hour| Slice::new(T + 3_600 * hour, T + 3_600 * hour + 3_599))
+        .collect();
+    let session = Session::open(job).await.unwrap();
+    each_sliced(job, &session, &[fill], &hours, AN_HOUR)
+        .await
+        .unwrap();
+    let once = "SELECT count(), uniqExact(created_at, id) FROM blocks";
+    assert_eq!(rig.read(once).await, ["4800 4800"]);
+
+    let sent = sent(&rig, "blocks", 12).await;
+    let of = |hour: &Slice| -> Vec<i32> {
+        let in_it = sent
+            .iter()
+            .filter(|s| (hour.a..=hour.b).contains(&slice(&s.query).a));
+        in_it.map(|s| s.code).collect()
+    };
+    let first = of(&hours[0]);
+    assert!(
+        first.iter().filter(|code| **code == 0).count() >= 6,
+        "{first:?}"
+    );
+    for hour in &hours[1..] {
+        assert_eq!(of(hour), [0, 0]);
+    }
 }
 
 // Property: a day whose authors do not fit one statement ends in one pass: the steps that hold them are cut, the spill

@@ -105,6 +105,9 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     } else if !doc.skipped_kinds.is_empty() {
         let _ = writeln!(s, "not stored: {}", skipped(&doc.skipped_kinds));
     }
+    if let Some(searched) = searched(doc) {
+        let _ = writeln!(s, "{searched}");
+    }
     if let Some(absent) = doc.not_found.as_deref().filter(|ids| !ids.is_empty()) {
         // A coordinate has a `:`, an id is hex.
         let addresses = absent.iter().filter(|name| name.contains(':')).count();
@@ -152,6 +155,14 @@ pub(crate) fn later(doc: &CountDoc, end: u64, style: &Style) -> Option<String> {
     })
 }
 
+/// From when on a search read the events, while its index is built; `None` for a page that read its whole range.
+pub(crate) fn searched(doc: &EventsDoc) -> Option<String> {
+    let from = created(doc.searched_from?);
+    Some(format!(
+        "searched from {from} UTC on: the index of the older months is being built"
+    ))
+}
+
 /// What a page says that its budget ended before it had `limit` events; `None` for any other page.
 pub(crate) fn short(doc: &EventsDoc, limit: u16) -> Option<String> {
     let n = doc.items.as_ref().map_or(0, Vec::len);
@@ -197,7 +208,7 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
     if !doc.skipped_kinds.is_empty() {
         let _ = writeln!(s, "not stored: {}", skipped(&doc.skipped_kinds));
     }
-    if let Some(text) = &doc.cite {
+    if let Some(text) = doc.cite.as_ref().filter(|_| style.cites()) {
         s.push_str("\ncite\n");
         for line in cite(text) {
             let _ = writeln!(s, "{line}");
@@ -207,13 +218,14 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
 }
 
 /// The lines of a pipe for stderr: what stands behind the number, and the citation unchanged.
-pub(crate) fn beside_count(doc: &CountDoc) -> Vec<String> {
+pub(crate) fn beside_count(doc: &CountDoc, style: &Style) -> Vec<String> {
     let said = doc
         .count
         .map(|_| format!("count\t{}", inert_line(&doc.said())));
     let cite = doc
         .cite
         .as_ref()
+        .filter(|_| style.cites())
         .map(|text| format!("cite\t{}", inert(text)));
     said.into_iter().chain(cite).collect()
 }
@@ -249,6 +261,7 @@ mod tests {
         color: false,
         quiet: false,
         detail: false,
+        cite: false,
         width: 80,
     };
 
@@ -338,6 +351,13 @@ mod tests {
             some.contains("\nread down to 2026-11-28 14:03:10, where"),
             "{some}"
         );
+        // A search in the middle of the build of its index: no match is not said alone.
+        let mut searched = page(json!([]), &[], None);
+        searched.searched_from = Some(1_790_812_800);
+        let from = "searched from 2026-10-01 00:00:00 UTC on: the index of the older months is being built";
+        assert_eq!(super::searched(&searched).as_deref(), Some(from));
+        assert_eq!(show(&searched, &TTY), format!("no events\n{from}\n"));
+        assert_eq!(show(&searched, &pipe), "");
         // A walk by arrival can find none in a page and more in the next one.
         let walks = show(&page(json!([]), &[], Some("abc")), &TTY);
         let goes_on = "no events in this part of the walk; it goes on\nnext: --cursor abc\n";

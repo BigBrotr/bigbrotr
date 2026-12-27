@@ -5,8 +5,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::doc::{
-    AUTHOR_SHARE, AuthorCell, AuthorCellFields, Explanations, Missing, MissingWord, Question,
-    RELAY_SHARE, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields,
+    AUTHOR_SHARE, AuthorCell, AuthorCellFields, Explanations, Missing, MissingWord, Period,
+    Question, RELAY_SHARE, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields,
     SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams,
     StatedLimit, StatedLimitFields, share,
 };
@@ -131,7 +131,7 @@ pub async fn selective_absence(
                 return Err(bad(name, "not a share from 0 to 1"));
             }
         }
-        let mut filter = Filter::default();
+        let mut filter = Filter::new(Period::Month);
         filter.range(&ask.range);
         if let Some(url) = &ask.relay {
             filter.relay("relay", url);
@@ -142,9 +142,8 @@ pub async fn selective_absence(
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
-        let asked = (filter, &ask.range);
         let question = Question::SelectiveAbsence;
-        let mut frame: Frame<3> = Frame::open(r, question, asked, &TABLES, start).await?;
+        let mut frame: Frame<3> = Frame::open(r, question, filter, &TABLES, start).await?;
         let relay = match &ask.relay {
             Some(url) => Some(canonical(r, url).await?.0),
             None => None,
@@ -207,6 +206,7 @@ pub async fn selective_absence(
             format: SelectiveAbsenceFormat::V1,
             meaning: SelectiveAbsenceMeaning::Sentence,
             params,
+            range: frame.range(),
             authors: list(AUTHORS, cells)?,
             explanations: Explanations,
             items: list(VIEW, items)?,

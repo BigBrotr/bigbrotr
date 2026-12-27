@@ -54,6 +54,7 @@ LEFT ANY JOIN (
   WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
 ) AS a ON a.created_at = p.created_at AND a.id = p.id
 -- the engine sorts the pairs for the join, because it does not know that they come in order: it writes them to disk in
--- small parts, for a read in order holds a block of each part of the table beside them
-SETTINGS optimize_aggregation_in_order = 1, join_algorithm = 'full_sorting_merge', max_block_size = 8192,
-         max_bytes_before_external_sort = 64000000
+-- small parts. A read in order holds a block of each part of the table, and a fill can meet very many: so the blocks are
+-- small too
+SETTINGS optimize_aggregation_in_order = 1, join_algorithm = 'full_sorting_merge', max_block_size = 1024,
+         max_bytes_before_external_sort = 64000000, aggregation_in_order_max_block_bytes = 100000

@@ -8,12 +8,15 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{
-    By, Compare, EventsPerPeriod, MissingWord, MonthCoverage, Period, StatsEventsDoc,
+    AnswerRange, By, Compare, EventsPerPeriod, MissingWord, MonthCoverage, Period, StatsEventsDoc,
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_core::unix_ms;
 use bigbrotr_query::ReadError;
-use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Paging, Range, Sort, When, insert_day};
+use bigbrotr_query::missing::Reason;
+use bigbrotr_query::stats::{
+    self, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, When, insert_day,
+};
 
 use super::over_time::{MOST_DAYS, OverTime};
 use super::{Counted, Field, Question, TIMES, silent};
@@ -32,11 +35,8 @@ use crate::web::state;
 
 pub(in crate::web) const PATH: &str = "/stats/events";
 const JSON: &str = "/v1/stats/events";
-/// A request with no start has the last periods: so many days, or so many months.
-const DAYS: i64 = 30;
-const MONTHS: i64 = 12;
-/// The start of the whole record.
-const WHOLE: &str = "1970-01";
+/// The start of a request for every period.
+const EVERY: &str = "all";
 /// The rows of the list of what the answer is made of; the document has them all.
 const PARTS: usize = 8;
 
@@ -148,13 +148,10 @@ pub(in crate::web) async fn events(
             );
             return Ok(crate::web::answer(StatusCode::BAD_REQUEST, page));
         }
-        Err(ReadError::NoStatistics { .. }) => {
-            silent(
-                &visit,
-                "The events by day and by month",
-                MissingWord::NotYet,
-            )
-            .await?
+        Err(ReadError::NoStatistics(first)) => {
+            let (text, fix) = (first.when(), None);
+            let why = Reason { text, fix };
+            state::block("The events by day and by month", MissingWord::NotYet, &why)
         }
         Err(e) => return Err(e.into()),
     };
@@ -206,11 +203,7 @@ impl Asked {
 
     async fn read(&self, visit: &Visit, page: Paging<'_>) -> Result<Read, ReadError> {
         let (q, budget) = (visit.query(), visit.budget());
-        let mut ask = self.ask.clone();
-        if ask.range.since.is_none() {
-            ask.range.since = When::parse(&self.since()).ok();
-        }
-        let over_time = stats::events(q, &ask, page, budget).await?;
+        let over_time = stats::events(q, &self.ask, page, budget).await?;
         let month = self.last_month(&over_time.citation.cut.as_of);
         // no statistics are of a month before 1970
         let Some((month, when)) = month.and_then(|m| When::parse(&m).ok().map(|when| (m, when)))
@@ -220,15 +213,14 @@ impl Asked {
                 month: None,
             });
         };
-        let when = Some(when);
         let total = EventsAsk {
             range: Range {
-                since: when,
-                until: when,
+                since: Since::At(when),
+                until: Some(when),
             },
             period: Some(Period::Month),
             compare: Some(Compare::Previous),
-            ..ask
+            ..self.ask.clone()
         };
         let parts = EventsAsk {
             groups: GroupsAsk {
@@ -257,32 +249,13 @@ impl Asked {
         self.ask.as_of.map_or(self.today - 1, i64::from)
     }
 
-    /// The start of the request, or of one that names none: the last days or months up to its end. Empty for a request by
-    /// month.
-    fn since(&self) -> String {
-        if self.own.has("month") {
-            return String::new();
-        }
-        if let Some(since) = self.given("since") {
-            return since.to_owned();
-        }
-        let named = self.given("until").and_then(fmt::last_day);
-        let end = named.map_or(self.newest(), |named| named.min(self.newest()));
-        if self.is_by_month() {
-            month_of(month_before(end, MONTHS - 1).max(0))
-        } else {
-            fmt::day((end + 1 - DAYS).max(0))
-        }
-    }
-
-    /// The first and the last day of the periods of the document, whose last insert day is `cut`: a month is in it with its
-    /// first day, and then whole.
-    fn span(&self, cut: i64) -> (i64, i64) {
-        let since = self.since();
-        let month = self.given("month");
-        let from = fmt::first_of(month.unwrap_or(&since)).unwrap_or_default();
-        let until = month.or(self.given("until"));
-        let to = until.and_then(fmt::last_day).unwrap_or(cut);
+    /// The first and the last day of the periods of the document, whose ends are `range`: a month is in it with its first
+    /// day, and then whole.
+    fn span(&self, range: &AnswerRange) -> (i64, i64) {
+        let from = range.since.as_deref().and_then(fmt::first_of);
+        // the numbers begin with 1970
+        let from = from.unwrap_or_default();
+        let to = fmt::last_day(&range.until).unwrap_or_default();
         if !self.is_by_month() {
             return (from, to);
         }
@@ -353,7 +326,7 @@ impl Asked {
             errors: &[],
             choices: self.choices(),
             fields: vec![
-                field("since", "From", "2026-01, 2026-11-28"),
+                field("since", "From", "2026-01, 2026-11-28, all"),
                 field("until", "To", "2026-12, 2026-12-08"),
                 field("month", "Only the month", "2026-11"),
                 field("kinds", "Only the kinds", "1, 30023"),
@@ -370,37 +343,31 @@ impl Asked {
     fn choices(&self) -> Choices {
         let own = &self.own;
         // so many months, the one that still runs with them: the same start by day and by month
-        let back = |months| month_of(month_before(self.newest(), months - 1));
-        let days = fmt::day(self.newest() + 1 - DAYS);
-        let (spans, unnamed) = if self.is_by_month() {
-            let spans = [
-                ("3 months", back(3)),
-                ("12 months", back(MONTHS)),
-                ("all", WHOLE.to_owned()),
-            ];
-            (spans, "12 months")
+        let back = |months: i64| Some(month_of(month_before(self.newest(), months - 1)));
+        // the one with no start is what a request with none has
+        let spans = if self.is_by_month() {
+            let every = Some(EVERY.to_owned());
+            [("3 months", back(3)), ("12 months", None), ("all", every)]
         } else {
-            let spans = [
-                ("30 days", days),
+            [
+                ("30 days", None),
                 ("3 months", back(3)),
-                ("12 months", back(MONTHS)),
-            ];
-            (spans, "30 days")
+                ("12 months", back(12)),
+            ]
         };
         let since = self.given("since");
         let has_end = own.has("until") || own.has("month");
         let spans = spans.map(|(text, start)| {
-            let is_unnamed = text == unnamed;
-            let given = if is_unnamed { "" } else { &*start };
+            let start = start.as_deref();
             Choice {
                 text: text.to_owned(),
-                href: own.to(PATH, &TIMES, &[("since", given)]),
-                is_here: !has_end && since.map_or(is_unnamed, |since| since == start),
+                href: own.to(PATH, &TIMES, &[("since", start.unwrap_or_default())]),
+                is_here: !has_end && start == since,
             }
         });
         // the days of the whole record are more than a chart can show
-        let is_whole = since == Some(WHOLE);
-        let without: &[&str] = if is_whole { &TIMES } else { &["cursor"] };
+        let has_every = since == Some(EVERY);
+        let without: &[&str] = if has_every { &TIMES } else { &["cursor"] };
         let by = [("by day", ""), ("by month", "month")].map(|(text, period)| Choice {
             text: text.to_owned(),
             href: own.to(PATH, without, &[("period", period)]),
@@ -426,14 +393,12 @@ impl Asked {
     async fn page(&self, visit: &Visit, base: Page, read: &Read) -> Result<Html, Problem> {
         let doc = &read.over_time;
         let points = self.points(doc);
-        let since = self.since();
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
-            since: &since,
-            document: self.document(&since),
+            document: self.document(),
         };
-        let span = self.span(counted.last_day());
+        let span = self.span(&doc.range);
         let mut question = self.question(Vec::new());
         question.answer = self.answer(&points, read.month.as_ref());
         question.how = HOW.map(fmt::said).into();
@@ -691,14 +656,14 @@ impl Asked {
     }
 
     /// The address of the document of the chart.
-    fn document(&self, since: &str) -> String {
+    fn document(&self) -> String {
         let period = if self.is_by_month() { "month" } else { "day" };
         let limit = MOST_DAYS.to_string();
         let limit = self.given("limit").unwrap_or(&limit);
         let with = [
             ("by", "all"),
             ("period", period),
-            ("since", since),
+            ("since", self.given("since").unwrap_or_default()),
             ("limit", limit),
         ];
         self.own.to(JSON, &["tables"], &with)
@@ -775,7 +740,12 @@ mod tests {
             ask: EventsAsk::default(),
             today: 20_797,
         };
-        let failed = || Err(ReadError::SearchBuilding { progress: 3 });
+        let failed = || {
+            Err(ReadError::SearchBuilding {
+                progress: 3,
+                from: None,
+            })
+        };
         let of = OfMonth {
             month: "2026-11".to_owned(),
             total: failed(),

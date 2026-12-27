@@ -333,10 +333,10 @@ async fn summary_names_what_is_to_come() {
     let q = query(&db).await;
     let doc = summary_of(&q, &SummaryAsk::default()).await;
     assert_eq!(doc["items"].as_array().unwrap().len(), 3);
-    assert_eq!(named(&doc), Headline::ALL.len() - 4, "{}", doc["missing"]);
+    assert_eq!(named(&doc), Headline::ALL.len() - 3, "{}", doc["missing"]);
     let words = doc["missing"].as_object().unwrap();
     assert_eq!(words["authors_month"], "not_yet");
-    for name in ["events_month", "events_total", "events_day", "authors_day"] {
+    for name in ["events_month", "events_total", "events_day"] {
         assert!(!words.contains_key(name), "{name}");
     }
 
@@ -349,7 +349,7 @@ async fn summary_names_what_is_to_come() {
     let of_days = SummaryAsk {
         names: vec![Headline::AuthorsTotal, Headline::AuthorsWeek],
         range: Range {
-            since: Some(When::Day(D)),
+            since: Since::At(When::Day(D)),
             until: None,
         },
         ..SummaryAsk::default()
@@ -362,6 +362,23 @@ async fn summary_names_what_is_to_come() {
         ..SummaryAsk::default()
     };
     assert_eq!(summary_of(&q, &past).await["missing"], json!({}));
+
+    // The number of the day before stands, and the word says that it is not the one of the newest day.
+    let of_keys = async || summary_of(&q, &of(&[Headline::AuthorsDay])).await;
+    let doc = of_keys().await;
+    assert_eq!(doc["complete_to"], day);
+    assert_eq!(doc["items"][0]["last"]["as_of"], before);
+    assert_eq!(doc["missing"], json!({"authors_day": "not_yet"}));
+    let next = "UPDATE job SET checkpoint = $1::text::jsonb WHERE name = 'headline'";
+    for (of_day, written, missing) in [
+        (D, json!(["authors_day"]), json!({})),
+        // The job of the next day began: none of this day comes any more.
+        (D + 1, json!([]), json!({})),
+    ] {
+        let mark = json!({ "day": of_day, "written": written }).to_string();
+        db.postgres().execute(next, &[&mark]).await.unwrap();
+        assert_eq!(of_keys().await["missing"], missing, "{mark}");
+    }
 
     let census = Collect {
         runs: false,
@@ -463,12 +480,10 @@ async fn summary_pages() {
     let november = ranged(Range::month(202_611));
     let doc = summary_of(&q, &november).await;
     assert_eq!(keys(&doc), want[5..]);
-    assert_eq!(
-        (&doc["params"]["since"], &doc["params"]["until"]),
-        (&json!("2026-11"), &json!("2026-11"))
-    );
+    let range = json!({"since": "2026-11", "until": "2026-11", "wider": null});
+    assert_eq!(doc["range"], range);
     let since = ranged(Range {
-        since: Some(When::Day(D)),
+        since: Since::At(When::Day(D)),
         until: None,
     });
     assert_eq!(keys(&summary_of(&q, &since).await), want[3..4]);

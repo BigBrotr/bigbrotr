@@ -599,7 +599,7 @@ async fn no_closed_day() {
         let (code, text) = refusal(export(&db, command(&out)).await);
         assert_eq!(code, 2);
         let says = format!(
-            "no insert day can be exported yet: the first, {}, after its statistics job, from 00:15 UTC of {}",
+            "no insert day can be exported yet: the first, {}, is counted from {} 00:30 UTC on",
             day(OLD),
             day(OLD + 1)
         );

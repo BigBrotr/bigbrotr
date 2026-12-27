@@ -1193,6 +1193,10 @@ fn keep_lines(k: &KeepPlan) -> Vec<String> {
         None => "the first month kept is not known here".to_owned(),
     };
     let mut lines = vec![format!("{} → {first}", k.written)];
+    if k.first_kept.is_some() && k.free_at_size_bytes.is_none() {
+        // A duration: the first month of a size is the oldest one that the record holds now.
+        lines.push("history asks no month before it, whatever since says".to_owned());
+    }
     match &k.next {
         Some(next) => lines.push(format!(
             "{} goes on {}",

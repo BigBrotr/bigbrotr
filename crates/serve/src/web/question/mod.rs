@@ -68,9 +68,6 @@ struct Question<'a> {
 struct Counted<'a> {
     complete: &'a Complete,
     citation: &'a Citation,
-    /// The start of a request that names none, so that a link to these numbers holds later too; empty for a request by
-    /// month.
-    since: &'a str,
     /// The address of the document of the chart.
     document: String,
 }
@@ -165,7 +162,8 @@ fn page(visit: &Visit, base: Page, question: Question<'_>, counted: Option<&Coun
             cut.as_of
         );
         how.insert(0, fmt::said(&line));
-        let with = [("since", counted.since), ("as_of", &*cut.as_of)];
+        // the insert day holds the periods of a request with no start too
+        let with = [("as_of", &*cut.as_of)];
         let built = of.and_then(|of| of.built.as_ref());
         let is_kept = built.is_some_and(|built| built.question.per_insert_day());
         cited = Some(Cited {

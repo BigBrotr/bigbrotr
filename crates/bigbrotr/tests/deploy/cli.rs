@@ -11,8 +11,8 @@ use std::process::{Command, Output, Stdio};
 use bigbrotr_store::migrations::users::USERS;
 use serde_json::{Value, json};
 
-use super::stack::release_compose;
-use super::{Project, read, root};
+use super::stack::{Release, release_compose};
+use super::{Project, read, reader, root};
 
 /// The bucket of this test on its own S3 server, and the one key of that server (compose.yaml, `s3-identities`).
 const BUCKET: &str = "bb-cli";
@@ -485,10 +485,19 @@ fn restore_sets_each_user_from_its_file() {
     }
 }
 
-/// The commands that read, on the release stack: the cases and their truths are those of reader.rs.
+/// A stack of the release for the commands of `./bigbrotr`: the cases and their truths are those of reader.rs.
+fn stack() -> Release {
+    let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
+    release.up();
+    release
+}
+
 #[test]
 fn reads_at_once() {
-    let release = super::stack::Release::new(&["--relay", "wss://relay.example.com"], &[]);
-    release.up();
-    super::reader::cases(&release);
+    reader::cases(&stack());
+}
+
+#[test]
+fn containers_of_their_own() {
+    reader::cases_of_own_containers(&stack());
 }

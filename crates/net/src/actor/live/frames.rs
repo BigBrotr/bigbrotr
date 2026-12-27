@@ -47,6 +47,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let gap = (s.method == Method::Live || s.window.t_to > 0).then_some(self.gap_from_ms);
         let report = self.ctx.ended(s, status, at, gap);
         self.emit(c, report).await;
+        self.note_reads(c);
     }
 
     /// A new session with the next id of the process, of the kinds of the live subscription; its open row goes to
@@ -453,6 +454,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                     early.cost.pages += 1;
                 }
                 if c.live.session.is_some() || c.live.unanswered > 0 {
+                    self.note_reads(c);
                     return None;
                 }
                 let how = if c.live.filter.since.is_some() {
@@ -499,6 +501,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         // nothing). A number of an earlier subscription matches nothing.
         if c.live.reads_gap.take() == Some(self.live_sub) {
             self.gap_from_ms = None;
+            self.note_reads(c);
         }
         if c.gap_waits.take() == Some(self.live_sub) {
             c.gap_unread = None;

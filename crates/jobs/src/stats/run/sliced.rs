@@ -63,6 +63,17 @@ pub async fn sliced(
     fill: Sliced<'_>,
     slice: Slice,
 ) -> Result<(), Error> {
+    cut_to_fit(job, session, fill, slice).await?;
+    Ok(())
+}
+
+/// `sliced`; returns the cuts of its largest part, as `in_parts`.
+async fn cut_to_fit(
+    job: Job<'_>,
+    session: &Session,
+    fill: Sliced<'_>,
+    slice: Slice,
+) -> Result<u32, Error> {
     in_parts(
         job,
         session,
@@ -71,7 +82,44 @@ pub async fn sliced(
         Slice::bounds,
         |part| Box::pin(cut(job, fill, part)),
     )
-    .await?;
+    .await
+}
+
+/// A slice begins with this part of its rows at least, whatever fitted before it (start value).
+const SMALLEST: u64 = 64;
+
+/// The rows with which the next slice of at most `rows` begins, after one whose parts had at most `begun` rows and took
+/// `cuts` cuts or more each.
+fn next_begins(rows: u64, begun: u64, cuts: u32) -> u64 {
+    let fitted = begun.checked_shr(cuts).unwrap_or(0);
+    fitted.max(rows / SMALLEST).max(1)
+}
+
+/// Puts the rows of `slices`, each of at most `rows` rows, in the targets of `fills`, slice by slice. After a slice that
+/// had to be cut the next one of that fill begins with the size of the largest part that fitted: a statement that finds
+/// too little memory has read most of its rows before it fails. The largest, because a stranger can make one second as
+/// heavy as he likes, and what that second needs says nothing of the slices after it.
+pub async fn each_sliced(
+    job: Job<'_>,
+    session: &Session,
+    fills: &[Sliced<'_>],
+    slices: &[Slice],
+    rows: u64,
+) -> Result<(), Error> {
+    let mut fitting = vec![rows; fills.len()];
+    for &slice in slices {
+        for (&fill, fits) in fills.iter().zip(&mut fitting) {
+            let parts = match *fits < rows {
+                true => packed_again(job, fill, slice, *fits).await?,
+                false => vec![slice],
+            };
+            let mut cuts = Vec::with_capacity(parts.len());
+            for part in parts {
+                cuts.push(cut_to_fit(job, session, fill, part).await?);
+            }
+            *fits = next_begins(rows, *fits, cuts.into_iter().min().unwrap_or(0));
+        }
+    }
     Ok(())
 }
 
@@ -180,7 +228,8 @@ pub(crate) type Cut<'a, P> = Pin<Box<dyn Future<Output = Result<Vec<P>, Error>> 
 
 /// Puts the rows of the part `whole` in the target of `statement`, each once. `bounds` gives the parameters that name a
 /// part. A part that finds too little memory goes in the parts that `cut` makes of it, in their order, which together hold
-/// its rows once; when there are none, the failure of the part is that of the fill. Returns how many parts it took.
+/// its rows once; when there are none, the failure of the part is that of the fill. Returns how often the part was cut
+/// that was cut the least: 0 when one statement held the whole.
 ///
 /// The proof of the lock before `<table>_slice` is made empty keeps a run that lost its lock from emptying the one that
 /// the run with the lock fills now; the one before the attach keeps its rows out of the tables of that run.
@@ -191,12 +240,12 @@ pub(crate) async fn in_parts<'a, P: Copy>(
     whole: P,
     bounds: impl Fn(P) -> Vec<(&'static str, Value)>,
     cut: impl Fn(P) -> Cut<'a, P>,
-) -> Result<usize, Error> {
+) -> Result<u32, Error> {
     let kind = statement.target.table();
-    // The next part is the last one, so the parts of a part go in its place.
-    let mut parts = vec![whole];
-    let mut filled = 0;
-    while let Some(part) = parts.pop() {
+    // Each part with the number of its cuts. The next one is the last, so the parts of a part go in its place.
+    let mut parts = vec![(whole, 0)];
+    let mut least = u32::MAX;
+    while let Some((part, cuts)) = parts.pop() {
         session.prove().await?;
         place::slice(job.store, session, statement.target).await?;
         let params = [statement.params, &bounds(part)].concat();
@@ -213,14 +262,14 @@ pub(crate) async fn in_parts<'a, P: Copy>(
             if smaller.is_empty() {
                 return Err(error);
             }
-            parts.extend(smaller.into_iter().rev());
+            parts.extend(smaller.into_iter().rev().map(|part| (part, cuts + 1)));
             continue;
         }
         session.prove().await?;
         place::add_slice(job.store, session, statement.target).await?;
-        filled += 1;
+        least = least.min(cuts);
     }
-    Ok(filled)
+    Ok(least)
 }
 
 /// The parts of `slice`, in order, which hold each counted row of it once: the range packed again with half of its rows
@@ -228,15 +277,9 @@ pub(crate) async fn in_parts<'a, P: Copy>(
 /// None: one event cannot be cut.
 async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>, Error> {
     if slice.a < slice.b {
-        let of = async |k| count(job, fill.tables, fill.days, slice.a..=slice.b, k).await;
-        let half = of(u64::MAX).await?.hours.values().sum::<u64>() / 2;
-        let mut parts = slices(&of(half).await?, half);
-        for part in &mut parts {
-            // A cell at an end of the slice can begin before it or end after it.
-            part.a = part.a.max(slice.a);
-            part.b = part.b.min(slice.b);
-        }
-        return Ok(parts);
+        let range = slice.a..=slice.b;
+        let whole = count(job, fill.tables, fill.days, range, u64::MAX).await?;
+        return packed_again(job, fill, slice, whole.hours.values().sum::<u64>() / 2).await;
     }
     const FILE: &str = "id_ends";
     let mut found = Vec::new();
@@ -259,6 +302,23 @@ async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>,
     Ok(halves.map_or_else(Vec::new, |(j, i)| {
         vec![Slice { j, ..slice }, Slice { i, ..slice }]
     }))
+}
+
+/// `slice`, which has every id of its seconds, in slices of at most `k` rows.
+async fn packed_again(
+    job: Job<'_>,
+    fill: Sliced<'_>,
+    slice: Slice,
+    k: u64,
+) -> Result<Vec<Slice>, Error> {
+    let counts = count(job, fill.tables, fill.days, slice.a..=slice.b, k).await?;
+    let mut parts = slices(&counts, k);
+    for part in &mut parts {
+        // A cell at an end of the slice can begin before it or end after it.
+        part.a = part.a.max(slice.a);
+        part.b = part.b.min(slice.b);
+    }
+    Ok(parts)
 }
 
 /// Where the keys that `file` finds are cut in two: the last key of the one part and the first of the other. `None`: they
@@ -350,8 +410,22 @@ pub(in crate::stats) fn is_over_memory(error: &Error) -> bool {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{Keys, Piece, between, packed};
+    use super::{Keys, Piece, between, next_begins, packed};
     use crate::stats::run::Slice;
+
+    // Property: a slice after one that went whole begins as that one did, after one whose largest part is a half with half
+    // the rows, and never with less than a 64th of a slice, nor with none. Source of truth: the numbers written here.
+    #[test]
+    fn a_slice_begins_with_the_largest_part() {
+        assert_eq!(next_begins(6_400, 6_400, 0), 6_400);
+        assert_eq!(next_begins(6_400, 6_400, 1), 3_200);
+        assert_eq!(next_begins(6_400, 3_200, 1), 1_600);
+        assert_eq!(next_begins(6_400, 200, 0), 200);
+        for cuts in [2, 63, 64, u32::MAX] {
+            assert_eq!(next_begins(6_400, 200, cuts), 100, "{cuts}");
+        }
+        assert_eq!(next_begins(3, 1, 5), 1);
+    }
 
     // Property: the months of a copy go together up to the bound, a month above it goes in ranges of its authors that
     // follow each other and hold every key, and no piece has a part of a month beside another month. Source of truth: the

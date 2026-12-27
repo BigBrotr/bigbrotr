@@ -25,6 +25,7 @@ const TERMINAL: Style = Style {
     color: false,
     quiet: false,
     detail: false,
+    cite: false,
     width: WIDTH,
 };
 

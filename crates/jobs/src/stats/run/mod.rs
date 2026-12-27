@@ -26,7 +26,7 @@ use crate::stats::sql;
 pub use session::Session;
 pub(crate) use session::{pg_failed, set_position};
 pub(crate) use sliced::{Cut, Keys, Statement, in_parts};
-pub use sliced::{Sliced, sliced};
+pub use sliced::{Sliced, each_sliced, sliced};
 pub(super) use sliced::{copied, pieces};
 pub(in crate::stats) use sliced::{halves, is_over_memory};
 pub use slices::{Counts, Slice, count, slices};
@@ -184,7 +184,7 @@ pub(crate) fn open(
     sql: &str,
     params: Params<'_>,
     kind: &str,
-) -> Result<Query, Error> {
+) -> Result<Query, bigbrotr_store::Error> {
     let query = store.job_query(&sql.replace('?', "??"), kind)?;
     Ok(params
         .iter()
