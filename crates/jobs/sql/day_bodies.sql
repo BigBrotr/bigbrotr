@@ -1,6 +1,7 @@
 -- The body rows of the insert days {d1} to {d2}, copied once for a pass (docs/spec/statistics.md#day-job), so that no
 -- slice reads events again: its key begins with the kind and the author, and a slice is a range {a} to {b} of
--- created_at with the ids {i} to {j}. No grouping: each row of a key is a row here. {bodies}: with false the tags are
+-- created_at with the ids {i} to {j}. A statement copies whole months, or the authors {p} to {q} of one
+-- (docs/spec/statistics.md#one-copy). No grouping: each row of a key is a row here. {bodies}: with false the tags are
 -- not read. With {facets} true each row has its facets (docs/spec/statistics.md#day-tags), and the copy takes two
 -- sends: with {content} true the kinds whose content is read, with {content} false every other kind, and then no
 -- content is read. With {receipts} true a zap receipt has what it states. {kinds}: only these kinds; none: every kind.
@@ -94,11 +95,11 @@ SELECT kind, pubkey, created_at, id, content_len, level,
        ver, ins
 FROM events
 WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-  AND ins BETWEEN {d1:UInt16} AND {d2:UInt16}
+  AND pubkey BETWEEN unhex({p:String}) AND unhex({q:String}) AND ins BETWEEN {d1:UInt16} AND {d2:UInt16}
   AND (empty({kinds:Array(UInt16)}) OR kind IN {kinds:Array(UInt16)})
   AND if(NOT {facets:Bool}, true,
          if({content:Bool}, kind IN (0, 1, 7, 42, 1111, 30023), kind NOT IN (0, 1, 7, 42, 1111, 30023)))
 -- Every expression holds a copy of its block, and one granule of 1,024 events with long tags is 100 MB and more. With the
--- query condition cache the engine reads no block smaller than a granule. {block}: the events of a block, fewer after a
--- send that found too little memory (docs/spec/statistics.md#tag-blocks).
-SETTINGS max_block_size = {block:UInt64}, use_query_condition_cache = 0
+-- query condition cache the engine reads no block smaller than a granule. {block}: the events of a block, {gathered}: the
+-- rows of a part; both fewer after a send that found too little memory (docs/spec/statistics.md#tag-blocks).
+SETTINGS max_block_size = {block:UInt64}, min_insert_block_size_rows = {gathered:UInt64}, use_query_condition_cache = 0

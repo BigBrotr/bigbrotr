@@ -10,8 +10,8 @@ use bigbrotr_store::pg::rows::invariant_day::Invariant;
 use crate::Error;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
-    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Slice, Sliced, copied, count, removed, sliced,
-    slices,
+    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Slice, Sliced, copied, count, pieces, removed,
+    sliced, slices,
 };
 use crate::stats::sql;
 
@@ -101,7 +101,7 @@ pub(in crate::stats) async fn fill(
         ("unseen", unseen.into()),
         ("restricted", RESTRICTED.map(|kind| kind.0).to_vec().into()),
     ];
-    let whole = Slice::new(*range.start(), *range.end());
+    let pieces = pieces(job, days, range.clone(), k).await?;
     let copy = |content: bool| [&params[..], &[("content", content.into())]].concat();
     for params in facets.then(|| copy(true)).into_iter().chain([copy(false)]) {
         let fill = Sliced {
@@ -111,7 +111,7 @@ pub(in crate::stats) async fn fill(
             tables: &["events"],
             days,
         };
-        copied(job, session, fill, whole).await?;
+        copied(job, session, fill, &pieces).await?;
     }
     let tables = if pairs { COUNTED } else { &COUNTED[1..] };
     let counts = count(job, tables, days, range, k).await?;
