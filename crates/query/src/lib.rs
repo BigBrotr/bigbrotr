@@ -70,7 +70,7 @@ pub use cursor::Cursor;
 pub use doors::{Rest, country_code};
 pub use error::{Estimate, NOT_SHOWN, NoSearch, ReadError, TooBroad};
 pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS, Newest};
-pub use installation::{Frame, Installation};
+pub use installation::{Frame, Installation, Shown};
 pub use kept::LOOK;
 pub use kinds::{KindsAsk, kinds};
 pub use party::Party;

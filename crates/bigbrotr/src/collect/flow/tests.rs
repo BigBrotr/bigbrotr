@@ -1087,14 +1087,19 @@ struct Wiring {
 }
 
 impl Role {
-    /// `hot`: the hot months of the chain; the other months wait as cold rows. The chain has the largest cold quota
-    /// and the wall clock.
+    /// `hot`: the hot months of the chain; the other months wait as cold rows, those of history until the stop. The
+    /// chain has the largest cold quota and, but for that, the wall clock.
     async fn start(db: &TempDb, ids: Arc<dyn Ids>, limits: governor::Limits, hot: Hot) -> Role {
         let wiring = Wiring {
             hot,
             cold_quota: store_chain::COLD_QUOTA_MAX,
             cold_per_relay: config::COLD_PER_RELAY,
-            clock: wall(),
+            clock: match hot {
+                Hot::Every => wall(),
+                // An epoch of history takes cold rows also before they are due (docs/spec/flow.md#epoch, "Hot and cold
+                // months"), so under a clock that runs they can be gone at each look.
+                Hot::Recent => history_on(&Manual::new(now_ms())),
+            },
             stage: Arc::new(store_chain::Wall),
             checks: false,
             table: None,
@@ -2417,8 +2422,12 @@ async fn live_pinned(db: &TempDb, relay: RelayId) -> Option<i64> {
 #[tokio::test]
 async fn status_rows_pinned_and_invalid() {
     let db = TempDb::new().await;
+    // One event in each of 6 months: an epoch of history takes the rows of 4 before they are due, so those of 2 wait on
+    // after it (docs/spec/flow.md#epoch, "Hot and cold months").
+    let month = |m: u64| SYNTHETIC_BASE + m * 31 * 86_400;
+    let corpus: Vec<_> = (0..6).flat_map(|m| synthetic_at(1, month(m))).collect();
     let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: synthetic(3),
+        corpus: corpus.clone(),
         relays: 2,
         rate: Rate::off(),
         hostile: Vec::new(),
@@ -2429,11 +2438,12 @@ async fn status_rows_pinned_and_invalid() {
     .unwrap();
     let relays = relays(&db, &net, 2).await;
     let (quiet, bad) = (relays[0].0, relays[1].0);
+    let clock = Manual::new(now_ms());
     let wiring = || Wiring {
         hot: Hot::Recent,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         cold_per_relay: config::COLD_PER_RELAY,
-        clock: wall(),
+        clock: history_on(&clock),
         stage: Arc::new(store_chain::Wall),
         checks: true,
         table: None,
@@ -2462,17 +2472,28 @@ async fn status_rows_pinned_and_invalid() {
         role.tick(tick_at(start_ms, climb)).await;
     }
     assert_eq!(role.pool.credit().get(), calm().max);
+    let history = |role: &Role, relay: RelayId, session: u64| {
+        read_actors(&role.actors)[&relay].history(
+            bigbrotr_core::Window {
+                t_from: month(0),
+                t_to: month(6),
+            },
+            bigbrotr_core::Class::Paged,
+            SessionId(session),
+            None,
+        );
+    };
+    history(&role, quiet, 4_000);
+    until(
+        &mut role.saw,
+        "the history session of the quiet relay",
+        |s| s.relay == quiet && s.method == Method::Req && s.status == Status::Ok,
+        |_| false,
+    )
+    .await;
     // From now on relay 1 answers each `REQ` with the bad messages first: its live `REQ` went out before.
     net.set_hostile(1, Some(Hostile::Malformed)).unwrap();
-    read_actors(&role.actors)[&bad].history(
-        bigbrotr_core::Window {
-            t_from: SYNTHETIC_BASE,
-            t_to: SYNTHETIC_BASE + 100,
-        },
-        bigbrotr_core::Class::Paged,
-        SessionId(5_000),
-        None,
-    );
+    history(&role, bad, 5_000);
     let ended = until(
         &mut role.saw,
         "the history session of the hostile relay",
@@ -2505,7 +2526,7 @@ async fn status_rows_pinned_and_invalid() {
         "{ended:?}"
     );
     // `too_large` by the kind of the stored event that the message was made from.
-    let kinds: BTreeSet<String> = synthetic(3)
+    let kinds: BTreeSet<String> = corpus
         .iter()
         .map(|e| format!("too_large:{}", e.kind.0))
         .collect();
@@ -2513,9 +2534,16 @@ async fn status_rows_pinned_and_invalid() {
     let want = Some(serde_json::Value::Object(want));
     let ended_ms = ended.ended_ms.unwrap();
     let day = |k: i64| tick_at(ended_ms, climb + k);
-    // Its cold rows of history leave the live cursor alone: that of history has not passed them.
-    reached("the cold rows of its history", || async {
-        role.cold.bulk.borrow().relays.contains_key(&bad)
+    // The cold rows of history set no `pinned`, in the cursor or in the row, also when they wait on after an epoch of
+    // that lane, whose writer then says since when. A row gives its history permit back as it goes into its cold buffer.
+    reached("every row of history is cold", || async {
+        role.pool.in_use(PoolKind::History) == 0
+    })
+    .await;
+    clock.set(clock.now() + i64::try_from(Lane::Bulk.epoch().as_millis()).unwrap());
+    reached("an epoch of history that leaves cold rows", || async {
+        let waits = role.cold.bulk.borrow().pinned.clone();
+        waits.contains_key(&bad) && waits.contains_key(&quiet)
     })
     .await;
     assert_eq!(live_pinned(&db, bad).await, None);

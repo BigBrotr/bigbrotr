@@ -40,19 +40,22 @@ pub struct Pace {
 const REFUSED_MS: i64 = 24 * 3_600_000;
 
 impl Pace {
-    /// The next larger pace, an eighth more, at most `max` a minute; `None`: the host may get no more at `now_ms`.
-    pub fn grown(self, now_ms: i64, max: u32) -> Option<Pace> {
+    /// The next larger pace, an eighth more, at most `max` a minute; `None`: the host may get no more at `now_ms`. On a
+    /// host of the user (`own`) it grows past the pace that was refused, and at `max` that refusal is forgotten.
+    pub fn grown(self, now_ms: i64, max: u32, own: bool) -> Option<Pace> {
         let refused = self.refused.filter(|_| self.is_held(now_ms));
-        let most = refused.map_or(max, |(at, _)| at.saturating_sub(1).min(max));
+        let below = refused.filter(|_| !own);
+        let most = below.map_or(max, |(at, _)| at.saturating_sub(1).min(max));
         let step = (self.per_minute / 8).max(1);
         let per_minute = self.per_minute.saturating_add(step).min(most);
         (per_minute > self.per_minute).then_some(Pace {
             per_minute,
-            refused,
+            refused: refused.filter(|_| !own || per_minute < max),
         })
     }
 
-    /// The host refused less than 24 h before `now_ms`, so the pace stays below the refused one.
+    /// The host refused less than 24 h before `now_ms`, so the pace stays below the refused one; on a host of the user
+    /// the pace only holds until it has grown back to the most.
     pub fn is_held(self, now_ms: i64) -> bool {
         self.refused.is_some_and(|(_, until_ms)| now_ms < until_ms)
     }
