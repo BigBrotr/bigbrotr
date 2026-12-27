@@ -660,8 +660,8 @@ fn traffic_names_the_relays_out_of_live() {
     ] {
         let v = month(Some(used), Some(2 * TB));
         assert_eq!(v.doc.traffic.unwrap().cap_reached, reached, "{used}");
-        let line = first_line(&v, "traffic").unwrap();
-        assert_eq!(line.contains("the cap is reached"), reached, "{line}");
+        let text = text::status(&v.doc, &TTY);
+        assert_eq!(text.contains("the cap is reached"), reached, "{text}");
     }
 }
 

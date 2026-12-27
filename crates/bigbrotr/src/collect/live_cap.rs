@@ -184,12 +184,14 @@ mod tests {
         restarts: Vec<u64>,
     }
 
-    /// The bytes of each month, and the seconds at which the relays out of live changed, each with their number.
-    fn run(net: &Net) -> (Vec<u64>, Vec<(u64, usize)>) {
+    /// The bytes of each month, the seconds at which the relays out of live changed, each with their number, and how often
+    /// the relay that moved most left live or came back.
+    fn run(net: &Net) -> (Vec<u64>, Vec<(u64, usize)>, usize) {
         let from = UNIX_EPOCH + Duration::from_secs(NOVEMBER * DAY_S);
         let mut count = MonthCount::start(from);
         let mut choice = Choice::new(BTreeSet::new());
         let (mut months, mut changes) = (vec![0], Vec::new());
+        let mut moves: HashMap<RelayId, usize> = HashMap::new();
         let mut measured = HashMap::new();
         let said: Vec<_> = (1..=net.relays)
             .map(|r| (RelayId(r), net.said_day))
@@ -198,6 +200,9 @@ mod tests {
         for s in (0..net.days * DAY_S).step_by(usize::try_from(STEP_S).unwrap()) {
             let now = from + Duration::from_secs(s);
             if net.restarts.contains(&s) {
+                // A stop closes each live session, and its row says what it took.
+                let live = said.iter().filter(|(r, _)| !choice.is_out(*r));
+                measured.extend(live.map(|(r, _)| (*r, (net.true_day)(r.0, s / DAY_S))));
                 choice = Choice::new(choice.out);
             }
             let next = count.at(now);
@@ -222,6 +227,9 @@ mod tests {
                 choice.choose(priced.collect(), (left, pace), count.day, now);
                 if was != choice.out {
                     changes.push((s, choice.out.len()));
+                    for relay in was.symmetric_difference(&choice.out) {
+                        *moves.entry(*relay).or_default() += 1;
+                    }
                 }
             }
             let now_live = || said.iter().map(|(r, _)| r).filter(|r| !choice.is_out(**r));
@@ -236,7 +244,7 @@ mod tests {
             count = count.add(live, wants);
             *months.last_mut().unwrap() = count.used;
         }
-        (months, changes)
+        (months, changes, moves.into_values().max().unwrap_or(0))
     }
 
     // Property: a relay with a measure sends that; one with none what the seed list says, in the proportion that the
@@ -264,9 +272,10 @@ mod tests {
     }
 
     // Property: whatever the relays send, the bytes of each month stay under the cap, live stays on part of the relays to
-    // its end, and the relays out of live change at most once a day but on the first two. The seed list says a tenth of
-    // what they send, or ten times it; they send three times as much from the tenth day on; collect starts again five
-    // times. Source of truth: the sums of the bytes here, against the cap. Restricted: a cap that holds no relay.
+    // its end, the relays out of live change at most once a day but on the first two, and no relay goes in and out again and
+    // again: it leaves or comes back at most five times in two months. The seed list says a tenth of what they send, or ten
+    // times it; they send three times as much from the tenth day on; collect starts again five times. Source of truth: the
+    // sums of the bytes here, against the cap. Restricted: a cap that holds no relay.
     #[test]
     fn the_cap_holds_for_a_month() {
         const GB: u64 = 1_000_000_000;
@@ -288,8 +297,8 @@ mod tests {
                     days: 61,
                     restarts: restarts.clone(),
                 };
-                let (months, changes) = run(&net);
-                let said = format!("{name}, {restarts:?}: {months:?} {changes:?}");
+                let (months, changes, most) = run(&net);
+                let said = format!("{name}, {restarts:?}: {months:?} {changes:?} {most}");
                 assert_eq!(months.len(), 2, "{said}");
                 assert!(months.iter().all(|m| *m <= net.cap), "{said}");
                 // The cap is used, not feared: live and the history beside it take most of it.
@@ -300,11 +309,11 @@ mod tests {
                 let all = days.len();
                 days.dedup();
                 assert_eq!(days.len(), all, "{said}");
-                assert!(changes.len() <= 12, "{said}");
+                assert!(most <= 5, "{said}");
             }
         }
         // One relay sends more than the day has: only one with no measure is live, for some hours of a day.
-        let (months, changes) = run(&Net {
+        let (months, changes, _) = run(&Net {
             relays: 5,
             said_day: GB,
             true_day: |_, _| 100 * GB,
