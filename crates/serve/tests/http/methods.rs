@@ -28,8 +28,9 @@ fn text(html: &str) -> String {
 
 // Property (`methods::one_block_per_question`): the page has one block for each question of `/v1/stats`, with its
 // sentence, its parameters and its views, one for the headline numbers and one for the ranking, and no other; the
-// `links.methods` of an answer and the `methods` of a refused cut each lead to a block. The page needs no token and no
-// engine. Source of truth: docs/spec/api.md#resources, the document `/v1/stats` and the answers of the fixture.
+// `links.methods` of an answer and the `methods` of a refused cut that no SQL recipe answers each lead to a block. The
+// page needs no token and no engine. Source of truth: docs/spec/api.md#resources, the document `/v1/stats` and the
+// answers of the fixture.
 #[tokio::test]
 async fn one_block_per_question() {
     let db = world().await;
@@ -79,13 +80,18 @@ async fn one_block_per_question() {
         named(path.strip_prefix("/docs/methods#").unwrap());
     };
     for target in [
-        "/v1/stats/overlap?as_of=2026-11-01",
-        "/v1/stats/authors?as_of=2026-11-01",
         "/v1/stats/replication?count_by=content_groups&as_of=2026-11-01",
+        "/v1/stats/author-volume?as_of=2026-11-01",
+        "/v1/stats/deletion-compliance?as_of=2026-11-01",
+        "/v1/stats/no-holder-left?as_of=2026-11-01",
+        "/v1/stats/selective-absence?as_of=2026-11-01",
+        "/v1/stats/relay-reach?as_of=2026-11-01",
     ] {
         let refused = answer(addr, target).await;
         assert_eq!(refused.status, 422, "{target}: {}", refused.text());
-        leads(&refused.json()["methods"]);
+        let refusal = refused.json();
+        assert!(refusal["methods"].is_string(), "{target}: {refusal}");
+        leads(&refusal["methods"]);
     }
     leads(&answer(addr, "/v1/stats/summary").await.ok()["links"]["methods"]);
 }
