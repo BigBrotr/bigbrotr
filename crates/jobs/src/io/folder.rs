@@ -890,7 +890,7 @@ pub const STATS: [Table; 9] = [
             col(
                 "late",
                 "VARCHAR",
-                "Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified; no for any other.",
+                "Class of an arrival an hour late or more: sync in a burst of old events, backdated when another address was asked before and had no such event, else unclassified; no for any other.",
             ),
             col(
                 "events",

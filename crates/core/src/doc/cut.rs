@@ -15,7 +15,8 @@ pub struct Cut {
     /// The last insert day included, `YYYY-MM-DD`.
     pub as_of: String,
     pub source: Source,
-    /// The version of the relay map that the tables were built with; for the reach of the relays the newest one.
+    /// The version of the relay map that the tables were built with, and the oldest one while a table or a month of an
+    /// answer still counts by it; for the reach of the relays the newest one.
     pub canon: u32,
     /// The map version of the rows of removed months that a rebuild carried over; null when no removed month is
     /// kept.
