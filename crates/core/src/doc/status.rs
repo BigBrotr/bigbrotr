@@ -462,7 +462,7 @@ pub struct MaintainStatus {
     pub keep: Option<KeepNext>,
     /// The build of the text index; null while the search is off and was not stopped.
     pub text_index: Option<TextIndex>,
-    /// Where the ranking stands; null with no `[rank] seeds`, and with new ones until maintain has read its runs.
+    /// Where the ranking stands; null with no `[rank] seeds`, and while maintain has not read the runs.
     pub rank: Option<RankStatus>,
     /// The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is
     /// none.

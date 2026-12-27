@@ -1318,7 +1318,7 @@
         },
         "rank": {
           "title": "Rank",
-          "description": "Where the ranking stands; null with no `[rank] seeds`, and with new ones until maintain has read its runs.",
+          "description": "Where the ranking stands; null with no `[rank] seeds`, and while maintain has not read the runs.",
           "anyOf": [
             {
               "$ref": "#/$defs/RankStatus"
@@ -1728,7 +1728,7 @@
           "const": "no_seeds"
         },
         {
-          "description": "`[rank] seeds` is new, and maintain has not read yet whether there is a run.",
+          "description": "Seeds are set, and what is known of the runs is gone or was never read: maintain reads them at its next look.",
           "type": "string",
           "const": "unknown"
         },

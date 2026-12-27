@@ -283,7 +283,7 @@ pub enum RankSurface {
     /// `[rank] seeds` is empty.
     #[serde(rename = "no_seeds")]
     NoSeeds,
-    /// `[rank] seeds` is new, and maintain has not read yet whether there is a run.
+    /// Seeds are set, and what is known of the runs is gone or was never read: maintain reads them at its next look.
     #[serde(rename = "unknown")]
     Unknown,
     #[serde(rename = "no_converged_run")]
