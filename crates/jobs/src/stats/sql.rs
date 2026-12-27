@@ -4,6 +4,8 @@
 //! statement. A part that only some callers want, as the key filter that the day job has and a rebuild
 //! leaves out (docs/spec/statistics.md#rebuild), is a `Bool` parameter in the one file, `({every:Bool} OR (created_at,
 //! id) IN (…))`: with `true` the engine never reads the subquery, with `false` it uses the key (measured, 26.8.59.11).
+//! Where the engine takes no parameter, the text has a place `{{x}}` that the job fills from the schema or with a number
+//! of its own, never with a value of the record.
 
 use crate::Error;
 

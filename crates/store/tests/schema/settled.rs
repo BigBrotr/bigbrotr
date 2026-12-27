@@ -561,12 +561,14 @@ async fn tables_match_data_md() {
             "SOURCE(CLICKHOUSE(USER 'canon_loader'",
             "SOURCE(CLICKHOUSE(USER 'reader'",
             &[
-                "canon: CREATE DICTIONARY canon (`relay` UInt64, `canonical` UInt32) PRIMARY KEY \
+                "canon: CREATE DICTIONARY canon (`relay` UInt64, `canonical` UInt32, `version` UInt32) PRIMARY KEY \
                  relay SOURCE(CLICKHOUSE(USER 'canon_loader' QUERY 'SELECT toUInt64(relay), argMax(canonical, \
-                 version) FROM relay_canon GROUP BY relay')) LIFETIME(MIN 0 MAX 0) LAYOUT(HASHED()) in the migrated \
-                 engine, CREATE DICTIONARY canon (`relay` UInt64, `canonical` UInt32) PRIMARY KEY relay \
-                 SOURCE(CLICKHOUSE(USER 'reader' QUERY 'SELECT toUInt64(relay), argMax(canonical, version) FROM \
-                 relay_canon GROUP BY relay')) LIFETIME(MIN 0 MAX 0) LAYOUT(HASHED()) in data.md",
+                 version), (SELECT max(version) FROM relay_canon)\\n                         FROM relay_canon GROUP \
+                 BY relay')) LIFETIME(MIN 0 MAX 0) LAYOUT(HASHED()) in the migrated engine, CREATE DICTIONARY canon \
+                 (`relay` UInt64, `canonical` UInt32, `version` UInt32) PRIMARY KEY relay SOURCE(CLICKHOUSE(USER \
+                 'reader' QUERY 'SELECT toUInt64(relay), argMax(canonical, version), (SELECT max(version) FROM \
+                 relay_canon)\\n                         FROM relay_canon GROUP BY relay')) LIFETIME(MIN 0 MAX 0) \
+                 LAYOUT(HASHED()) in data.md",
             ],
         ),
     ];
