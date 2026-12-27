@@ -9,8 +9,9 @@ usage: uv run eose.py relays.txt out.jsonl     (relays.txt: one wss:// address a
 
 For each relay, on one connection, one request after the other, with a fixed `until` (10 minutes ago):
   all      REQ {since, until}               no `limit`
-  older    REQ {since, until: oldest second of `all`, limit: 500}   an id that `all` did not have proves a cut
+  older    REQ {since, until: oldest second of `all`, limit: 500}
   big      REQ {since, until, limit: 5000}
+           ids that `all` did not have, in `older` or in `big`, prove a cut (one or two can be old events that came late)
   notes    REQ {since, until, kinds: [1], limit: 20}   only when `all` was refused or gave nothing
 Signatures are not checked: the script counts ids, it does not store events."""
 import asyncio, json, sys, time
@@ -21,7 +22,7 @@ DAY, IDLE, AT_ONCE, AGENT = 86400, 15, 60, "eose-test/1"
 async def req(ws, name, flt):
     """One REQ to its end: ids, their oldest second, how it ended, seconds."""
     await ws.send(json.dumps(["REQ", name, flt]))
-    ids, oldest, outside, start, end = set(), None, 0, time.time(), "silent"
+    ids, oldest, outside, start, end, hint = set(), None, 0, time.time(), "silent", None
     while time.time() - start < 90:
         try:
             m = json.loads(await asyncio.wait_for(ws.recv(), IDLE))
@@ -38,13 +39,13 @@ async def req(ws, name, flt):
                 ids.add(m[2].get("id")); oldest = at if oldest is None else min(oldest, at)
             else: outside += 1
         elif m[0] == "EOSE" and m[1] == name:
-            end = "EOSE"; break
+            end, hint = "EOSE", m[2] if len(m) > 2 else None; break
         elif m[0] == "CLOSED" and m[1] == name:
             end = "CLOSED " + str(m[2] if len(m) > 2 else "")[:120]; break
     if end in ("EOSE", "silent"):
         try: await ws.send(json.dumps(["CLOSE", name]))
         except websockets.ConnectionClosed: pass
-    return ids, {"n": len(ids), "oldest": oldest, "outside": outside, "end": end, "s": round(time.time() - start, 2)}
+    return ids, {"n": len(ids), "oldest": oldest, "outside": outside, "end": end, "hint": hint, "s": round(time.time() - start, 2)}
 
 async def one(url, until, gate, http):
     row, since = {"relay": url, "since": until - DAY, "until": until}, until - DAY
