@@ -62,10 +62,10 @@ pub const CONNECTIONS_PER_HOST: usize = HOST_CONNS.size;
 /// The part of live in the budget of a relay: a history socket of collect opens only while it leaves this many, so a
 /// live socket that drops has them (docs/spec/collect.md#limits, "The part of live").
 pub const LIVE_PER_RELAY: usize = 6;
-/// The last connections of the budget of a relay that collect reads live: no check of the census, no probe and no command
-/// takes them, so four starts of collect in a row find one each, whatever the others asked. Less than `LIVE_PER_RELAY`:
-/// a check that is due goes before a history socket.
-pub const LIVE_ONLY: usize = 4;
+/// The last connections of the budget of a relay that collect reads live: of the census only the `open` check takes one of
+/// them, once in 30 min at most, and no probe and no command does. So four starts of collect in a row find one each,
+/// whatever the others asked. Less than `LIVE_PER_RELAY`: a check that is due goes before a history socket.
+pub const LIVE_ONLY: usize = 5;
 /// The part of the live sockets of all relays of a host in its budget.
 pub const LIVE_PER_HOST: usize = 30;
 /// What live leaves of the budget of a host: the census takes it when it has a check, so a host of many relays that

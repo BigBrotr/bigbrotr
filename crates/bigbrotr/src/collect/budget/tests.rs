@@ -425,13 +425,13 @@ mod host {
     }
 
     // Property: four restarts of collect in 3 min leave live open on each relay, though history, before the first start and
-    // after each, and a command that asks again and again take all that they may: the first two starts are as a person
-    // applies three changes of the file. Each relay gets at most its 12. Source of truth: docs/spec/collect.md#limits, "The
-    // part of live", by hand: 6 of history and 2 of the command leave 4, one for each start.
+    // after each, and a command that asks again and again take all that they may, and the census makes the check that is
+    // due. Each relay gets its 12. Source of truth: docs/spec/collect.md#limits, "The last 5 of a relay", by hand: 6 of
+    // history and 1 of the command leave 5, one for each start and one for the check.
     #[tokio::test]
     async fn four_restarts_leave_live_open() {
         let db = TempDb::new().await;
-        let (net, urls) = one_host(&db, 5).await;
+        let (net, urls) = one_host(&db, 4).await;
         let time = Manual::new(T0);
         let others = Coordination::connect(&db.postgres_url()).await.unwrap();
         let here = Host {
@@ -459,9 +459,13 @@ mod host {
                 {
                     commands.push(start);
                 }
+                // The check of the census: one in 30 min.
+                if start == 1 {
+                    others.count_url(url, at(time.now())).await.unwrap();
+                }
             }
         }
-        assert_eq!(commands, [0; 10]);
+        assert_eq!(commands, [0; 4]);
         for i in 0..urls.len() {
             assert_eq!(net.counters(i).upgrades.len(), 6 + 4, "relay {i}");
         }

@@ -1800,9 +1800,10 @@ pub(crate) mod tests {
         assert_eq!(used("wss://five.test/b", at).await, (0, 12));
     }
 
-    // Property: where collect runs, a command leaves an active relay its last 4 connections for the live socket, and says
-    // so; a relay that is not active has no live socket, so a command takes all 12. Source of truth: docs/spec/collect.md#limits, "The part of live", and the count by hand: 8 of 12 go, and the
-    // next one 5 min later.
+    // Property: where collect runs, a command leaves an active relay its last 5 connections for the live socket, and says
+    // so; a relay that is not active has no live socket, so a command takes all 12. Source of truth:
+    // docs/spec/collect.md#limits, the row "of these, for live only", and the count by hand: 7 of 12 go, and the next one
+    // 5 min later.
     #[tokio::test]
     async fn a_command_leaves_live_the_last_connections() {
         let db = TempDb::new().await;
@@ -1835,17 +1836,17 @@ pub(crate) mod tests {
             host: false,
             kept,
         };
-        assert_eq!(taken().await, (7, spent(4)));
-        let said = super::failure(&name, &spent(4), false).problem;
+        assert_eq!(taken().await, (6, spent(5)));
+        let said = super::failure(&name, &spent(5), false).problem;
         assert!(said.title.ends_with("left for a command"), "{}", said.title);
         assert!(
             said.detail
-                .contains("but for the last 4, which are for its live socket"),
+                .contains("but for the last 5, which are for its live socket"),
             "{}",
             said.detail
         );
         state("dormant").await;
-        assert_eq!(taken().await, (4, spent(0)));
+        assert_eq!(taken().await, (5, spent(0)));
     }
 
     // Property: the problem of a probe that dialled and gave no class names its counts only when `admitted` gave a

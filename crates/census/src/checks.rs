@@ -214,6 +214,14 @@ impl<R> Net<R> {
         if self.beside_live { LIVE_ONLY } else { 0 }
     }
 
+    /// `for_live` for a dial to `r`.
+    pub(crate) fn for_live_of(&self, r: &CensusRelay) -> usize {
+        match r.state {
+            RelayState::Dormant => 0,
+            _ => self.for_live(),
+        }
+    }
+
     /// The dialer of a census run, with `table` paced at `gap`, the census part of `[resources]
     /// new_connections_per_second` (docs/spec/census.md#pace, rule 6): every open of a check or of a validation
     /// attempt waits for its turn, one every `gap` over all addresses. The table is paced here, before any dial, and
@@ -1188,7 +1196,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         };
         match &found {
             Some((row, _)) if near && (*url == r.url || !own(row)) => {
-                let kept = self.kept(r.url.as_str());
+                let kept = self.kept(r.url.as_str()) + self.net.for_live_of(r);
                 let budget = self.net.budget(r, at_ms, kept, Share::Unit).await;
                 return Ok(budget.map(|_| unit));
             }
@@ -1260,6 +1268,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 return Err(Done::Late);
             }
         }
+        // It leaves live nothing: a check with no room holds the line of its host, and a live socket that drops again and
+        // again can take each connection that comes back.
         let Room {
             status,
             host_sockets,
@@ -1320,11 +1330,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             let now = clock.now_ms();
             let s = of_relay(r, *start.get_or_insert(now));
             let budget = match redirect {
-                None => self
-                    .net
-                    .budget(r, now, self.kept(r.url.as_str()), share(r))
-                    .await
-                    .map(|_| None),
+                None => {
+                    let kept = self.kept(r.url.as_str()) + self.net.for_live_of(r);
+                    let budget = self.net.budget(r, now, kept, share(r)).await;
+                    budget.map(|_| None)
+                }
                 Some(_) if now >= finished.saturating_add(REDIRECT_MS) => {
                     return none("the turn of its redirect came too long after the round");
                 }
@@ -1403,8 +1413,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
 
 impl<R: Resolve + Sync> Net<R> {
     /// The shared budget of one connection to `r` at `at_ms`, read in the turn of its host, and its count, there and in
-    /// the part of the census with `share`; it leaves the relay `kept` connections beside those of its live socket
-    /// (`for_live`). Its rows of PostgreSQL are those of this time: the round began up to a slice before.
+    /// the part of the census with `share`; it leaves the relay `kept` connections. Its rows of PostgreSQL are those of
+    /// this time: the round began up to a slice before.
     pub(crate) async fn budget(
         &self,
         r: &CensusRelay,
@@ -1431,10 +1441,6 @@ impl<R: Resolve + Sync> Net<R> {
             return Err(Held::Paused);
         }
         let conns_full = status.as_deref().and_then(|s| s.conns_full);
-        let kept = match r.state {
-            RelayState::Dormant => kept,
-            _ => kept + self.for_live(),
-        };
         let host_spent = HOST_CONNS.room_at(host.conns_full, at, 0).is_err();
         if (host_spent && !self.table.is_own_host(&r.url))
             || RELAY_CONNS.room_at(conns_full, at, kept).is_err()
