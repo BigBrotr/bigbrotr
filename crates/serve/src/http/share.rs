@@ -23,8 +23,6 @@ const MAX_ADDRESSES: usize = 65_536;
 const SWEEP: Duration = Duration::from_secs(1);
 /// An address with its requests at once all open: one of them ends in this time as a rule.
 const OPEN_RETRY_S: u32 = 1;
-/// A full queue: about the time that one anonymous statement may take.
-pub(super) const BUSY_RETRY_S: u32 = 5;
 
 /// The limits of one serve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

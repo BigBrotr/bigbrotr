@@ -75,11 +75,13 @@ pub fn pages() -> Pages {
         .public("/sitemap.xml", get(crawl::sitemap))
 }
 
-/// What every serve has, whatever its surfaces: the files of a page, and the meaning of each error.
+/// What every serve has, whatever its surfaces: the files of a page, the meaning of each error, and how each number is
+/// counted.
 pub fn base() -> Pages {
     Pages::default()
         .public("/static/{build}/{*file}", get(assets::file))
         .public("/docs/problems", get(reference::problems))
+        .public("/docs/methods", get(reference::methods))
 }
 
 /// `pages` and the reference of the API, for a serve that has it.

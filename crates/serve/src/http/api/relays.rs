@@ -34,6 +34,7 @@ pub(crate) fn matching(p: &mut Params) -> RelayFilter {
     let mut filter = RelayFilter {
         state: p.list("state", params::word),
         health: p.list("health", params::word),
+        socket: p.list("socket", params::word),
         network: p.list("network", params::word),
         nip: p.one("nip", params::number),
         software: p.one("software", text),

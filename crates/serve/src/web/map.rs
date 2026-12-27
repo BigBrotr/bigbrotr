@@ -313,7 +313,8 @@ mod tests {
         serde_json::from_value(json!({
             "format": "bigbrotr.relay_counts/1", "by": by, "scope": "collected", "items": list,
             "total": sum(|i| i.1), "addresses": sum(|i| i.2), "addresses_cdn": sum(|i| i.3),
-            "scopes": {"collected": 1_482, "known": 21_604}, "as_of_ms": 1_796_812_937_104_i64
+            "scopes": {"collected": 1_482, "known": 21_604}, "as_of_ms": 1_796_812_937_104_i64,
+            "links": {"self": null}
         }))
         .unwrap()
     }

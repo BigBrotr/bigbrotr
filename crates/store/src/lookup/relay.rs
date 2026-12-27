@@ -134,12 +134,13 @@ pub(super) async fn relay(
         asked: asked(store, &r, now_ms).await?,
         collection,
         missing: Missing(missing),
+        as_of_ms,
         links: RelayLinks {
+            self_: relay_path(&r.url),
             checks: format!("{}/-/checks", relay_path(&r.url)),
             nip11: format!("{}/-/nip11", relay_path(&r.url)),
             sessions: format!("{}/-/sessions", relay_path(&r.url)),
         },
-        as_of_ms,
     })
 }
 

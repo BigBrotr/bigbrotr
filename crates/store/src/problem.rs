@@ -4,6 +4,7 @@
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_core::service::Service;
 
+use crate::calendar::dates;
 use crate::ops::APPLY;
 use crate::ops::backup::list::NOT_ITS_CURSOR;
 use crate::reach::{self, Unreachable};
@@ -190,11 +191,21 @@ impl Error {
                 "the disk has no room for this prune",
                 fix,
             ),
-            Error::PruneIndexIncomplete { fix, .. } => (
-                ProblemType::IndexIncomplete,
-                "the prune cannot find its events now: a table that it reads is incomplete",
+            Error::PruneIndexIncomplete {
                 fix,
-            ),
+                days,
+                progress,
+                ..
+            } => {
+                return ProblemDoc::index_incomplete(
+                    "the prune cannot find its events now: a table that it reads is incomplete"
+                        .into(),
+                    self.to_string(),
+                    vec![fix.clone()],
+                    dates(days),
+                    *progress,
+                );
+            }
             Error::CollectNotStopped { fix, .. } => (
                 ProblemType::CollectNotStopped,
                 "a writer of the record did not stop for the prune",
@@ -872,6 +883,8 @@ mod errors {
                 Error::PruneIndexIncomplete {
                     detail: text(),
                     fix: fix(),
+                    days: vec![20_796],
+                    progress: 0,
                 },
                 ("index-incomplete", 503, 1),
                 "the prune cannot find its events now: a table that it reads is incomplete",

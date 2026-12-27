@@ -247,10 +247,11 @@
     ]
   },
   "missing": {},
+  "as_of_ms": 1796825190104,
   "links": {
+    "self": "/v1/relays/wss/relay.example.com",
     "checks": "/v1/relays/wss/relay.example.com/-/checks",
     "nip11": "/v1/relays/wss/relay.example.com/-/nip11",
     "sessions": "/v1/relays/wss/relay.example.com/-/sessions"
-  },
-  "as_of_ms": 1796825190104
+  }
 }

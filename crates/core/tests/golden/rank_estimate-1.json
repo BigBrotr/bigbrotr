@@ -23,5 +23,8 @@
       "rank": 78,
       "score": 0.0094
     }
-  ]
+  ],
+  "links": {
+    "self": "/v1/rank?from=3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d"
+  }
 }
