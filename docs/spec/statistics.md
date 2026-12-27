@@ -382,7 +382,7 @@ No other prune form and no `keep` round is a trigger ([#rules](#rules)). At 10 G
 <a id="moved"></a>
 ### After another relay map
 
-An alias moves the counts of the events of its address and of no other one. So a loaded map costs `maintain` what the changed addresses touch, never a read of the whole record for each table. `map_part` gets the addresses that count as another relay in the loaded version than in the version of the table (`canon`), and one statement counts what the record has of them: sightings, authors with a relay list that names one, history sessions, samples, what audits found, and the requests to vanish that name one. Then, for the tables of one `canon` and one `done_ins` together:
+An alias moves the counts of the events of its address and of no other one. So `maintain` counts again what the changed addresses touch, and builds a table again whole only where the events of these addresses do not say all of the change. `map_part` gets the addresses that count as another relay in the loaded version than in the version of the table (`canon`), and one statement counts what the record has of them: sightings, authors with a relay list that names one, history sessions, samples, what audits found, and the requests to vanish that name one. Then, for the tables of one `canon` and one `done_ins` together:
 
 | Tables | What `maintain` does |
 |---|---|
@@ -399,7 +399,7 @@ An alias moves the counts of the events of its address and of no other one. So a
 
 **No row by two maps.** The dictionary holds its own version beside the map (`version`, the same in each row), so a job reads which map its statements count by from the place that they read it from. The day job leaves out a table whose `canon` is not that version, and puts no row in place when the version changed while it counted, and neither does this repair, nor when a removal of whole months began while it counted; a rebuild whose map changed leaves the table `rebuilding`, and it is due again. The state is `rebuilding` between the exchange and the checkpoint of a repaired table: a run that stops there would take the moved events out twice, so the table is rebuilt.
 
-`delay_first` counts by address, so no map moves it ([#delay-first](#delay-first)). Tests: `moved::equals_a_rebuild`, `moved::months_without_a_sighting`, `moved::a_parted_alias_after_a_removal`, `moved::a_removal_beside_the_repair`, `rebuild::kept_rows_name_their_relay_map`, `month::another_map_runs_its_months`, `relay_map_undo`.
+`delay_first` counts by address, so no map moves it ([#delay-first](#delay-first)). Tests: `moved::equals_a_rebuild`, `moved::drawn_days`, `moved::a_list_that_came_later`, `moved::months_without_a_sighting`, `moved::a_parted_alias_after_a_removal`, `moved::a_removal_beside_the_repair`, `rebuild::kept_rows_name_their_relay_map`, `month::another_map_runs_its_months`, `relay_map_undo`.
 
 Release: v0.3 (locators), v0.4 (statistics tables)
 
