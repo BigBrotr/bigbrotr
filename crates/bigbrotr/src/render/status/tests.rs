@@ -1722,8 +1722,8 @@ fn no_collect_is_to_run() {
 #[test]
 fn stored_with_no_relay_written_down() {
     let of = |provenance: bool, relays: i32| {
-        let mut keys = derived();
-        keys.provenance = provenance;
+        let mut limits = derived().limits();
+        limits.records_relays = provenance;
         let mut rows = rows(governor(NOW, Some(part(NOW))));
         rows.seen = Some(Seen {
             events: 38_151,
@@ -1734,7 +1734,7 @@ fn stored_with_no_relay_written_down() {
             events_before: 0,
         });
         rows.stored = Some(38_151);
-        let doc = build(&rows, &keys.limits(), NOW).unwrap().doc;
+        let doc = build(&rows, &limits, NOW).unwrap().doc;
         (status(&doc, &PIPE), doc.seen.unwrap().relays)
     };
     let (text, relays) = of(false, 0);

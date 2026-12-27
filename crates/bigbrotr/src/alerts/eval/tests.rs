@@ -9,9 +9,10 @@ use bigbrotr_store::testkit::TempDb;
 use super::*;
 use crate::alerts::tests::{calm, whole_but};
 use crate::alerts::{Backup, Beside, inputs};
+use crate::config::Derived;
 use crate::date::unix_ms;
-use crate::status::read;
 use crate::status::tests::{NOW, at, auto_180, derived, governor, part, rows, stopped, ticked};
+use crate::status::{Rows, read};
 
 const MIN: i64 = 60_000;
 
