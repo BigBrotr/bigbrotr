@@ -1760,9 +1760,9 @@ SELECT relay, kind, expected, missing_share FROM bb.selective_absence WHERE mont
 | kind | UInt16 | Event kind. |
 | expected | UInt64 | Events that the relay was expected to hold: the denominator of missing_share. |
 | refused_or_never | UInt64 | Expected events that it never served. |
-| removed | UInt64 | Expected events that it served before and an audit found gone, with no known cause. |
+| removed | Nullable(UInt64) | Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited. |
 | audited | UInt64 | Expected events inside an audit of the relay: the denominator of removed. |
-| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0. |
+| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.selective_absence_author
@@ -1788,9 +1788,9 @@ SELECT relay, author, kind, expected, days, missing_share FROM bb.selective_abse
 | expected | UInt64 | Events of the author that the relay was expected to hold: 20 or more. |
 | days | UInt16 | Distinct created_at days of the expected events: 5 or more. |
 | refused_or_never | UInt64 | Expected events that it never served. |
-| removed | UInt64 | Expected events that it served before and an audit found gone, with no known cause. |
+| removed | Nullable(UInt64) | Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited. |
 | audited | UInt64 | Expected events inside an audit of the relay: the denominator of removed. |
-| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0. |
+| missing_share | Nullable(Float64) | refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited. |
 | as_of | Nullable(Date) | The insert day of the run that counted the month, UTC. |
 
 ## bb.session

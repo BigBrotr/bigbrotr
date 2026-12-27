@@ -438,10 +438,8 @@ mod tests {
             at(3, 1),
             at(3, 0),
         );
-        let unread = start("a text of a later build", at(0, 0));
         for left in [
             vec![start(META, at(0, 0)), start(FULL, at(2, 0))],
-            vec![unread, start(FULL, at(2, 0))],
             vec![always[0].clone(), import],
             vec![always[0].clone(), prune],
         ] {
@@ -466,12 +464,15 @@ mod tests {
             known(&later, Level::Full, Some(raised(&[COUNTS])), table),
             Err(NotMeasured)
         );
-        // an import of kinds that are not known stands for every one
-        let every = Periods::of(vec![of_every_kind]);
-        assert_eq!(
-            every.known(&at_level(Level::Full), 1984, table),
-            Err(NotMeasured)
-        );
+        // an import of kinds that are not known stands for every one, and so does a start whose levels cannot be read
+        let unread = start("a text of a later build", at(0, 0));
+        for left in [vec![of_every_kind], vec![unread, start(FULL, at(2, 0))]] {
+            let every = Periods::of(left);
+            for kind in [7, 1984] {
+                let known = every.known(&at_level(Level::Full), kind, table);
+                assert_eq!(known, Err(NotMeasured), "{kind}");
+            }
+        }
     }
 
     // periods::known_on_a_day. Property: a number that `cited_day` has of one insert day follows the levels of that day:
