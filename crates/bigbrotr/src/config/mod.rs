@@ -76,11 +76,11 @@ use filters::Filters;
 pub(crate) use identity::{IDENTITY_NPUB, Identity, alone, needs, source};
 pub(crate) use keys::INSTALLED;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
-pub(crate) use loaded::{loaded, why};
+pub(crate) use loaded::{loaded, shown, why};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{
-    BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, start,
+    BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, shown_file, start,
 };
 use seeds::Seeds;
 pub(crate) use size::GB;
@@ -882,7 +882,7 @@ impl File {
         self.outward(config);
         self.ranking(config);
         self.memory_parts(config);
-        if let Some(Service::Migrate | Service::Maintain) = self.service {
+        if let Some(Service::Migrate | Service::Maintain | Service::Serve) = self.service {
             return None;
         }
         let seeds = seeds.unwrap_or_else(|| match config.relays {
@@ -899,10 +899,7 @@ impl File {
                 Some(derived)
             }
             Err(why) => {
-                // `config env` has read the list for the roles that need it; serve shows no plan of collect without one.
-                if self.service != Some(Service::Serve) {
-                    self.no_seeds(why);
-                }
+                self.no_seeds(why);
                 None
             }
         }

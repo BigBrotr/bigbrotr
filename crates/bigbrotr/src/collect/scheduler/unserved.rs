@@ -100,6 +100,8 @@ pub(crate) struct Tally {
     order: u64,
     /// It held an id at some time.
     wants: bool,
+    /// The oldest `created_at` of a body that came for one of its ids: the relay holds that event.
+    oldest: Option<u64>,
     /// What `ids` take in RAM.
     charge: Charge,
 }
@@ -165,6 +167,10 @@ impl Tally {
         self.wants
     }
 
+    pub(crate) fn oldest(&self) -> Option<u64> {
+        self.oldest
+    }
+
     /// What its ids take in RAM.
     fn bytes(&self) -> u64 {
         u64::try_from(self.ids.len()).unwrap_or(u64::MAX) * WANTED_BYTES
@@ -197,8 +203,12 @@ impl Tally {
 
     /// A sighting of `id` on the session's relay went to the chain before the final row, so the epoch of that row or
     /// an earlier one holds it: the id no longer counts. After a failure that kept no id, a failed id stays counted.
-    pub(crate) fn sighted(&mut self, id: EventId) {
-        match self.ids.get(&id) {
+    pub(crate) fn sighted(&mut self, id: EventId, created_at: u64) {
+        let state = self.ids.get(&id);
+        if state.is_some() {
+            self.oldest = Some(self.oldest.map_or(created_at, |o| o.min(created_at)));
+        }
+        match state {
             Some(None) => {
                 self.ids.remove(&id);
             }
@@ -358,13 +368,13 @@ impl Tallies {
     }
 
     /// The chain holds a sighting of `id` on `relay`, in the epoch of a final row sent after this or in an earlier one.
-    pub(crate) fn sighted(&mut self, relay: RelayId, id: &EventId) {
+    pub(crate) fn sighted(&mut self, relay: RelayId, id: &EventId, created_at: u64) {
         let Some(sessions) = self.by_relay.get(&relay) else {
             return;
         };
         for s in sessions {
             if let Some((_, t)) = self.of.get_mut(s) {
-                t.sighted(*id);
+                t.sighted(*id, created_at);
                 t.weigh();
             }
         }
@@ -516,7 +526,7 @@ mod tests {
             match *c {
                 Call::Wanted(n) => t.wanted(id(n)),
                 Call::Failed(n) => t.failed(id(n)),
-                Call::Sighted(n) => t.sighted(id(n)),
+                Call::Sighted(n) => t.sighted(id(n), 0),
             }
         }
     }
@@ -640,10 +650,10 @@ mod tests {
                         }
                     }
                     Routed::Sighted(r, i) => {
-                        all.sighted(RelayId(r), &id(i));
+                        all.sighted(RelayId(r), &id(i), 0);
                         for (s, t) in &mut own {
                             if relay_of(s.0) == RelayId(r) {
-                                t.sighted(id(i));
+                                t.sighted(id(i), 0);
                             }
                         }
                     }
@@ -675,7 +685,7 @@ mod tests {
         let mut t = Tally::default();
         t.remote(2_000_000);
         for n in 0..2_000_000 {
-            t.sighted(id(n));
+            t.sighted(id(n), 0);
         }
         assert_eq!(t.ids.len(), 0);
 
@@ -685,7 +695,7 @@ mod tests {
             t.failed(id(i));
         }
         for i in 0..n {
-            t.sighted(id(i));
+            t.sighted(id(i), 0);
         }
         assert_eq!(t.ids.len(), 1_000_000);
         let end = t.end(Status::Ok, WINDOW, WINDOW.t_from, &Counter::default());
@@ -908,7 +918,7 @@ mod tests {
         }
         assert_eq!(ended, [(sa, fetch::End::Done), (sb, fetch::End::Done)]);
         // A late body on relay b: its epoch is acked after the failure, before the final row of session b only.
-        tallies.get_mut(&sb).unwrap().sighted(e);
+        tallies.get_mut(&sb).unwrap().sighted(e, 0);
         let counter = Counter::default();
         let ends: Vec<u64> = tallies
             .into_values()

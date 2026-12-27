@@ -90,11 +90,15 @@ impl Directory {
         })
     }
 
-    /// The host of the URL, for a line that people read: a path or a query can hold a token.
+    /// The URL up to its host, as its parser reads it: a path or a query can hold a token, and the text has forms, as
+    /// `https:host/token`, in which a cut at the first `/` finds neither. Empty for a URL that `config check` refuses.
+    pub(super) fn host(&self) -> String {
+        HttpUrl::parse(&self.url).map_or_else(|_| String::new(), |url| url.origin())
+    }
+
+    /// For a line that people read.
     pub(super) fn shown(&self) -> String {
-        let (scheme, rest) = self.url.split_once("://").unwrap_or(("", &self.url));
-        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-        format!("{} ({scheme}://{host})", self.name)
+        format!("{} ({})", self.name, self.host())
     }
 }
 

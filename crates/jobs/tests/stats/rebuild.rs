@@ -20,7 +20,7 @@ use crate::rig::{A, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 use crate::run::killed;
 
 /// The monthly tables that count relays, whose rows of one key from two slices stay apart.
-const MONTHLY: [&str; 8] = [
+pub(crate) const MONTHLY: [&str; 8] = [
     "overlap",
     "seen_only_here",
     "replication_month",
@@ -31,7 +31,7 @@ const MONTHLY: [&str; 8] = [
     "selective_absence_author",
 ];
 /// The tables of the month end that count authors.
-const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
+pub(crate) const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
 
 /// The tables whose rows count canonical relays (docs/spec/statistics.md#rebuild, "a relay map reload").
 const OF_RELAYS: [&str; 25] = [
@@ -85,9 +85,15 @@ pub(crate) async fn rig() -> Rig {
 /// Runs every month, and every whole table of the month end, that is due, as `maintain` does: one run of a month for
 /// all of its tables. Returns the name of the table of each run.
 pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
+    months_of(rig, |_| true).await
+}
+
+/// `months` for the tables that are `wanted`: the others stay due.
+pub(crate) async fn months_of(rig: &Rig, wanted: impl Fn(&str) -> bool) -> Vec<&'static str> {
     let session = Session::open(rig.job()).await.unwrap();
     let mut ran = Vec::new();
-    for (month, tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
+    for (month, mut tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
+        tables.retain(|table| wanted(table.name));
         let run = Box::pin(monthly::run(rig.job(), &session, &tables, month, ONE));
         let run = rig.beside_collect(run).await.unwrap();
         assert!(run.failed.is_empty(), "{:?}", run.failed);
@@ -96,7 +102,7 @@ pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
         ran.extend(names.filter(|table| *table != "selective_absence_author"));
     }
     for table in whole::TABLES {
-        if whole::due(&session, table).await.unwrap() {
+        if wanted(table.name) && whole::due(&session, table).await.unwrap() {
             let run = Box::pin(whole::run(rig.job(), &session, table, &[], ONE));
             rig.beside_collect(run).await.unwrap().unwrap();
             ran.push(table.name);

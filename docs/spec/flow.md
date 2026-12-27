@@ -317,7 +317,8 @@ The hold ends when the total is below 3/4 of the quota (start value). `status hi
 |---|---|
 | the local set of a NIP-77 session, from before its read until its last reconciliation ends, also while its socket dials again | 40 B an id: the client of each piece reads the set in place |
 | the wanted ids of a NIP-77 session, each while it is open or failed | 500 B an id (start value, from the live bytes of a heap profile, #2270). The session takes its first 500 ids (250 kB) at its start and keeps their bytes to its end, so each one can want some |
-| a held `neg` sighting or gone record, until the spot checks pass | 48 B an id |
+| a held `neg` sighting, until the spot checks pass | 48 B an id |
+| the have ids of an audit, until its final row | 40 B an id |
 | the copies of a walk since its last spot check: `created_at` and a hash of the id | 16 B a copy, 0.8 MB taken at its start (the 50,000 events between two checks) |
 | the `samples` rows of the spot checks of a session, until its final row | 64 B a row; for a NIP-77 session at most 20 and 40 for each month of its window, and 5,000 more when its need sample failed; for each check of a walk at most 40 for each month of its stretch |
 
@@ -700,7 +701,7 @@ Metrics per stage:
 | | `bb_store_dedupe_entries` (the ids that the dedupe map holds, those of skipped kinds too, of [collect.md#dedupe-map](collect.md#dedupe-map), read at collect's 10 s tick ([#status](#status))) | gauge | count | |
 | | `bb_store_repeated_bodies_ratio` | gauge | ratio | |
 | | `bb_collect_known_queue` | gauge | count | |
-| spot checks | `bb_collect_spot_checks_total{kind,result}` (kind: `need`, `have`, `walk`, `elsewhere`, `probe`, and from v0.8 `deleted_target`, the target of a deletion request, which tests no claim of the session ([collect.md#spot-checks](collect.md#spot-checks)); result: `passed`, `failed`, `not_checkable`) | counter | count | are the claims of relays true? |
+| spot checks | `bb_collect_spot_checks_total{kind,result}` (kind: `need`, `have`, `walk`, `elsewhere`, `probe`, and `deleted_target`, the target of a deletion request, which tests no claim of the session ([collect.md#spot-checks](collect.md#spot-checks)) and is `passed` when the relay does not serve it; result: `passed`, `failed`, `not_checkable`) | counter | count | are the claims of relays true? |
 | | `bb_collect_unserved_ids_total` (ids that a relay announced by NIP-77 and did not serve after the 3 attempts of `wanted`: the sum of `missing` over the final `neg` rows, [collect.md#nip77](collect.md#nip77)) | counter | count | |
 | writer and chain | `bb_store_epoch_rows_total{table}` | counter | count | how heavy is an epoch? which chain step is slow? |
 | | `bb_store_epoch_bytes` | gauge | bytes | |

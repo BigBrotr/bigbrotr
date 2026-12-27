@@ -147,12 +147,17 @@ impl HttpUrl {
             .map_or("", |(_, rest)| rest);
         rest.strip_suffix(self.relay.path()).unwrap_or(rest)
     }
+
+    /// The URL up to its host and port: with no path and no query, which can hold a token.
+    pub fn origin(&self) -> String {
+        let scheme = if self.relay.tls() { "https" } else { "http" };
+        format!("{scheme}://{}", self.authority())
+    }
 }
 
 impl fmt::Display for HttpUrl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let scheme = if self.relay.tls() { "https" } else { "http" };
-        write!(f, "{scheme}://{}{}", self.authority(), self.target)
+        write!(f, "{}{}", self.origin(), self.target)
     }
 }
 
