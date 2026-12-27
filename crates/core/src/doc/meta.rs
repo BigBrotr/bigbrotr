@@ -283,6 +283,9 @@ pub enum RankSurface {
     /// `[rank] seeds` is empty.
     #[serde(rename = "no_seeds")]
     NoSeeds,
+    /// `[rank] seeds` is new, and maintain has not read yet whether there is a run.
+    #[serde(rename = "unknown")]
+    Unknown,
     #[serde(rename = "no_converged_run")]
     NoConvergedRun,
     /// The graph needs more than `memory` / 16, so the job does not run.

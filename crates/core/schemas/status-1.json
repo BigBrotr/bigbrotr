@@ -1728,6 +1728,11 @@
           "const": "no_seeds"
         },
         {
+          "description": "`[rank] seeds` is new, and maintain has not read yet whether there is a run.",
+          "type": "string",
+          "const": "unknown"
+        },
+        {
           "description": "The graph needs more than `memory` / 16, so the job does not run.",
           "type": "string",
           "const": "over_memory_bound"

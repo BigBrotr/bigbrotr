@@ -124,7 +124,7 @@ async fn estimate(
     })?;
     let need = run.need_bytes(1);
     if need > bound {
-        return Err(core.too_large(run, need, bound).await);
+        return Err(core.too_large(run, (need, bound), budget).await);
     }
     let from = core.walk_source(run, from, budget).await?;
     if out.style().tty {
