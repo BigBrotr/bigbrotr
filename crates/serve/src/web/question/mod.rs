@@ -18,7 +18,7 @@ use super::address::Address;
 use super::blocks::{Choices, Field, Info, Notice, Title, Tone};
 use super::chart::Chart;
 use super::fmt::{self, DAY_MS, To};
-use super::head::{Share, Visit};
+use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Cited, Page, Place};
 use super::state;
@@ -30,7 +30,7 @@ const INDEX: &str = "/stats";
 /// The parameters that no link to another period keeps.
 const TIMES: [&str; 4] = ["since", "until", "month", "cursor"];
 /// The statistics of a day have this time after it, a start value: a day that is not there before is not late.
-const JOB_MS: i64 = 6 * 60 * 60 * 1000;
+const LATE_MS: i64 = 6 * 60 * 60 * 1000;
 
 /// What a question has of its own.
 struct Question<'a> {
@@ -42,8 +42,10 @@ struct Question<'a> {
     address: &'a Address,
     /// The one large number; none where the record has no number yet.
     answer: Option<Html>,
-    /// What stands in the place of numbers that are not there, and what is wrong with the request.
+    /// What stands in the place of numbers that are not there.
     notices: Vec<Html>,
+    /// The values of the request that cannot be read.
+    errors: &'a [ProblemField],
     /// Over the chart: the period, by month or by day, the kind.
     choices: Choices,
     /// The parameters of the question, for the values that no choice has.
@@ -144,6 +146,9 @@ fn page(visit: &Visit, base: Page, question: Question<'_>, counted: Option<&Coun
         });
     }
     notices.extend(question.notices);
+    if !question.errors.is_empty() {
+        notices.push(wrong(question.errors));
+    }
     let parts = question.parts;
     let charts = question.chart.iter().chain(parts.iter().map(|(_, c)| c));
     let page = Page {
@@ -194,7 +199,7 @@ fn page(visit: &Visit, base: Page, question: Question<'_>, counted: Option<&Coun
                 .collect()
         },
         fields: question.fields.iter().map(Html::of).collect(),
-        is_open: !is_chosen || asked_at.is_some(),
+        is_open: !is_chosen || asked_at.is_some() || !question.errors.is_empty(),
         chart: question.chart.map(|chart| chart.figure).unwrap_or_default(),
         next: question
             .next
@@ -203,10 +208,7 @@ fn page(visit: &Visit, base: Page, question: Question<'_>, counted: Option<&Coun
         parts: parts.map(|(head, chart)| (head, chart.figure)),
         related: related(question.name)
             .iter()
-            .filter_map(|(path, words)| {
-                let href = context.to(path, "")?;
-                Some(Next { href, words })
-            })
+            .filter_map(|next| next.of(context))
             .collect(),
         page,
     })
@@ -231,13 +233,36 @@ fn words(theme: Theme) -> (&'static str, &'static str) {
     }
 }
 
-/// Three pages that a reader of the question `name` goes on to, each with the question that it answers.
-fn related(name: &str) -> &'static [(&'static str, &'static str)] {
+/// A place that a question leads to.
+enum Go {
+    /// Another question, by its name.
+    Question(&'static str),
+    /// Another page, with the question that it answers.
+    Page(&'static str, &'static str),
+}
+
+impl Go {
+    /// The link, where this serve has the page.
+    fn of(&self, context: &Context) -> Option<Next> {
+        let (path, words) = match *self {
+            Go::Question(name) => (
+                format!("{INDEX}/{}", name.replace('_', "-")),
+                named(name)?.asks,
+            ),
+            Go::Page(path, words) => (path.to_owned(), words),
+        };
+        let href = context.to(&path, "")?;
+        Some(Next { href, words })
+    }
+}
+
+/// Three pages that a reader of the question `name` goes on to.
+fn related(name: &str) -> &'static [Go] {
     match name {
         "events" => &[
-            ("/stats/authors", "How many keys signed an event?"),
-            ("/kinds", "Which kinds are in use?"),
-            ("/coverage", "How much of the past was read?"),
+            Go::Question("authors"),
+            Go::Page("/kinds", "Which kinds are in use?"),
+            Go::Page("/coverage", "How much of the past was read?"),
         ],
         _ => &[],
     }
@@ -290,7 +315,7 @@ fn rebuilt(of: &Rebuilding) -> Html {
 /// The statistics stand still: the last day that they have, and how many days are missing (docs/spec/web.md#states).
 pub(super) fn behind(complete_to: &str, now_ms: i64) -> Option<Html> {
     let last = Date::parse_day(complete_to)?.days();
-    let due = now_ms.saturating_sub(JOB_MS).div_euclid(DAY_MS) - 1;
+    let due = now_ms.saturating_sub(LATE_MS).div_euclid(DAY_MS) - 1;
     let days = u64::try_from(due - last).ok().filter(|days| *days > 0)?;
     let days = match days {
         1 => "1 day".to_owned(),

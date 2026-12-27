@@ -16,7 +16,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::filter::MAX_LIMIT;
 use bigbrotr_query::stats::{self, EventsAsk, GroupsAsk, Paging, Range, Sort, When, insert_day};
 
-use super::{Counted, Field, Question, TIMES, silent, wrong};
+use super::{Counted, Field, Question, TIMES, silent};
 use crate::http::Problem;
 use crate::http::api::stats::{paging, range};
 use crate::http::params::{self, Params};
@@ -131,7 +131,15 @@ pub(in crate::web) async fn events(
     let notice = match read {
         Ok(read) => return Ok(asked.page(&visit, base, &read).await?.into_response()),
         Err(ReadError::InvalidFilter { errors }) => {
-            let page = super::page(&visit, base, asked.question(vec![wrong(&errors)]), None);
+            let page = super::page(
+                &visit,
+                base,
+                Question {
+                    errors: &errors,
+                    ..asked.question(Vec::new())
+                },
+                None,
+            );
             return Ok(crate::web::answer(StatusCode::BAD_REQUEST, page));
         }
         Err(ReadError::NoStatistics { .. }) => {
@@ -286,6 +294,7 @@ impl Asked {
             address: &self.own,
             answer: None,
             notices,
+            errors: &[],
             choices: self.choices(),
             fields: vec![
                 field("since", "From", "2026-01, 2026-11-28"),

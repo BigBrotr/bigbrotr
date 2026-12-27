@@ -214,7 +214,8 @@ async fn a_question_keeps_its_form() {
             let page = tags(page.text());
             let text = words(&page);
             assert!(text.contains("cannot be read"), "{wrong}: {text}");
-            assert!(text.contains("Other dates and filters"), "{wrong}: {text}");
+            let form = page.iter().find(|tag| tag.is("filters")).unwrap();
+            assert!(form.get("open").is_some(), "{wrong}: {text}");
             assert!(
                 page.iter()
                     .all(|tag| tag.name != "b" || !tag.text.is_empty())

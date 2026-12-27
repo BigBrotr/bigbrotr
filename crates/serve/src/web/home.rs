@@ -22,6 +22,7 @@ use super::go;
 use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::Page;
+use super::question;
 use super::state::{self, Lens};
 use crate::http::params::{self, Params};
 use crate::http::{App, Problem};
@@ -423,7 +424,8 @@ fn method(known: &Known) -> Vec<Html> {
          those of gift wraps do, are left out."
             .to_owned(),
         "A change is between two closed periods. “Low coverage” stands where fewer than 0.8 of the collected relays \
-         gave the month: the number can be low because this installation read less."
+         gave the month, or where those that gave it have fewer than 0.8 of the events of the three months before: the \
+         number can be low because this installation read less."
             .to_owned(),
     ];
     lines.iter().map(|line| fmt::said(line)).collect()
@@ -761,8 +763,8 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
             ],
         ));
     }
-    if known.day().is_some() {
-        return None;
+    if let Some(day) = known.day() {
+        return question::behind(day, now_ms);
     }
     let (_, at) = first_day(now_ms);
     if known.is_empty() {
