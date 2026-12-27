@@ -658,6 +658,11 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "",
+        "the command that gives more periods is one form for all, which `stats/events-recent` and `stats/summary` show",
+        "/range/wider",
+    ),
+    (
+        "",
         "the terminal reads as the operator, who gets every kind: the list is always empty there",
         "/restricted_kinds",
     ),

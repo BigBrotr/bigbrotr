@@ -84,7 +84,25 @@ async fn v010_exit_codes() {
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["type"], "/docs/problems#rank-unavailable");
         assert_eq!(doc["state"], "no_converged_run");
-        assert_eq!(doc["retry_after_s"], 300);
+        // the first ranking comes with the first counted day: a text says when, and nothing is wrong
+        let wait = doc["first_count"]["in_s"].as_u64().unwrap();
+        assert_eq!(doc["retry_after_s"], wait);
+        assert!(text(&out.stderr).contains(&format!("ask again in {wait} s")));
+        let out = bigbrotr(args, &env, "");
+        assert_eq!((out.status.code(), &*text(&out.stdout)), (Some(0), ""));
+        let said = text(&out.stderr);
+        assert!(said.starts_with("The first ranking"), "{said}");
+    }
+    let day = record::now_ms() / 86_400_000 - 1;
+    record::closed(&db, day.unsigned_abs()).await;
+    for args in [&["rank"][..], &from] {
+        let out = bigbrotr(&[args, &["--json"]].concat(), &env, "");
+        assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (&doc["first_count"], &doc["retry_after_s"]),
+            (&Value::Null, &json!(300))
+        );
         assert!(text(&out.stderr).contains("ask again in 300 s"), "{doc}");
     }
     four(41).write(&db).await;

@@ -140,7 +140,7 @@ fn end<A: Answer>(s: &mut String, doc: &A, style: &Style, under: &[Fact]) {
     rest(&mut screen, under);
     let frame = doc.frame();
     if let Some(wider) = frame.range.and_then(|range| range.wider.as_ref()) {
-        screen.text(&format!("{:<LABEL$}", "all"), &inert_line(wider));
+        screen.text(&format!("{:<LABEL$}", "all"), &inert(wider));
     }
     s.push_str(&screen.end());
     if style.cites() {
@@ -165,7 +165,7 @@ fn under<A: Answer>(doc: &A, style: &Style) -> Vec<Fact> {
     let mut facts = doc.facts(style);
     let frame = doc.frame();
     if style.detail {
-        facts.insert(0, ("meaning".into(), vec![inert_line(&frame.meaning)]));
+        facts.insert(0, ("meaning".into(), vec![inert(&frame.meaning)]));
     }
     facts.extend(missing(frame.missing));
     let kept = frame
@@ -173,7 +173,7 @@ fn under<A: Answer>(doc: &A, style: &Style) -> Vec<Fact> {
         .iter()
         .map(|k| format!("{}: {}", inert_line(&k.month), inert_line(&k.note)));
     facts.extend(some("kept", kept.collect()));
-    facts.extend(frame.range.and_then(periods));
+    facts.extend(frame.range.and_then(|range| periods(range, style)));
     let coverage = doc.coverage();
     let mut relays = Vec::new();
     match coverage.as_slice() {
@@ -213,17 +213,24 @@ fn few(months: &[String]) -> String {
     format!("low: few of the relays in {}{more}", named.join(", "))
 }
 
-/// The periods of an answer whose request named no start: a reader sees that they are not all.
-fn periods(range: &AnswerRange) -> Option<Fact> {
-    range.wider.as_ref()?;
+/// The periods of an answer whose request named no start: a reader sees that they are not all. With `-v` those of each.
+fn periods(range: &AnswerRange, style: &Style) -> Option<Fact> {
     let since = range.since.as_deref().unwrap_or_default();
+    let ends = format!("{} to {}", inert_line(since), inert_line(&range.until));
+    if range.wider.is_none() {
+        let ends = if since.is_empty() {
+            format!("all, to {}", inert_line(&range.until))
+        } else {
+            ends
+        };
+        return style.detail.then(|| ("period".into(), vec![ends]));
+    }
     // a month is `2026-11`, a day has two more digits
     let last = if since.len() == 7 {
         "the last 12 months"
     } else {
         "the last 30 days"
     };
-    let ends = format!("{} to {}", inert_line(since), inert_line(&range.until));
     Some(("period".into(), vec![last.to_owned(), ends]))
 }
 
@@ -231,7 +238,7 @@ fn periods(range: &AnswerRange) -> Option<Fact> {
 pub(crate) fn notes<A: Answer>(doc: &A, style: &Style) -> Vec<String> {
     let frame = doc.frame();
     let wider = frame.range.and_then(|range| range.wider.as_ref());
-    let wider = wider.map(|wider| ("all".to_owned(), vec![inert_line(wider)]));
+    let wider = wider.map(|wider| ("all".to_owned(), vec![inert(wider)]));
     let facts = doc
         .before()
         .into_iter()

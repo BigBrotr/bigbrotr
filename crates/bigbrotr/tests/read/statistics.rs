@@ -169,7 +169,7 @@ async fn cite_line() {
             .split(' ')
             .chain(["--cite"])
             .collect();
-        assert_eq!(on_terminal(&again), shown, "{command}");
+        assert_eq!(but_all(&on_terminal(&again)), but_all(&shown), "{command}");
     }
     let (cite_of_npub, _) = cite(QUESTIONS[0], &of_npub);
     assert!(
@@ -187,6 +187,13 @@ async fn cite_line() {
         "{source}"
     );
     drop(db);
+}
+
+/// `shown` without the command for more periods, which has the insert day of its own answer.
+fn but_all(shown: &str) -> String {
+    let (before, after) = shown.split_once("\ncite\n").unwrap();
+    let before = before.split("\nall  ").next().unwrap();
+    format!("{before}\ncite\n{after}")
 }
 
 // Property: the answers hold the rows written: the events of the day by kind, the published events of the author, and

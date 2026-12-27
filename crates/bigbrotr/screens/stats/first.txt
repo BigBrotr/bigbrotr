@@ -9,7 +9,7 @@ deletions      How many deletions do authors ask for?
 overlap        Which relays hold the same events?
 relay          What was seen on one relay?
 
-missing    author-volume.now, authors.now, events.now, replication.now: not yet:
+missing    the number of author-volume, authors, events, replication: not yet:
            after the next closed day
 complete   to 2026-11-14
 more       bigbrotr stats <question>
