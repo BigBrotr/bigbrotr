@@ -297,3 +297,52 @@ async fn one_place_for_an_event() {
     ];
     assert_eq!(rig.read(&of_all).await, want);
 }
+
+// Property: a day keeps the run that counted it when a newer one ends, and the next day has the newer one; a run whose row
+// is not written yet, with keys in `rank` already, counts nowhere; a rebuild counts every day with the newest run, and with
+// no keys left, as after a restore, no day has one. Source of truth: the replies and the runs written here.
+#[tokio::test]
+async fn a_day_names_its_run() {
+    let rig = Rig::new().await;
+    let target = hex32(0xf0, 1);
+    let keys = [1, 2, 3].map(|n| hex32(n, u64::from(n)));
+    let mut events = Vec::new();
+    for (day, by) in [(D, &keys[..]), (D + 1, &keys[..2])] {
+        for (key, n) in by.iter().zip(1..) {
+            let id = hex32(0xe0, u64::try_from(day).unwrap() * 10 + n);
+            events.push(Ev::new(1, key, T, &id, day).tag(&["e", &target]));
+        }
+    }
+    let ranking = |run: u32, above: &[String]| {
+        let key = |key: &String| hex::decode(key).unwrap().try_into().unwrap();
+        let above = above.iter().map(|k| (key(k), 0.9));
+        let keys = above.chain([([9; 32], 0.1)]).map(|(pubkey, score)| Ranked {
+            pubkey,
+            score,
+            rank: 50,
+        });
+        Ranking::of(run, keys.collect(), Vec::new())
+    };
+    ranking(1, &keys[..1]).write(&rig.db).await;
+    ranking(3, &keys).write(&rig.db).await;
+    rig.ch("DELETE FROM rank_runs WHERE run = 3").await;
+    rig.write(&events[..3]).await;
+    rig.run(D).await;
+    let rows =
+        "SELECT ins, authors, ranked, run FROM cited_day FINAL WHERE ref = 'any' ORDER BY ins";
+    let of = |day: i32, numbers: &str| format!("{day} {numbers}");
+    assert_eq!(rig.read(rows).await, [of(D, "3 1 1")]);
+    ranking(2, &keys[1..]).write(&rig.db).await;
+    rig.write(&events[3..]).await;
+    rig.run(D + 1).await;
+    assert_eq!(rig.read(rows).await, [of(D, "3 1 1"), of(D + 1, "2 1 2")]);
+    for (gone, want) in [("", ["3 2 2", "2 1 2"]), ("1 2 3", ["3 0 0", "2 0 0"])] {
+        for run in gone.split_whitespace() {
+            rig.ch(&format!("ALTER TABLE rank DROP PARTITION {run}"))
+                .await;
+        }
+        let ran = rebuild::run(rig.job(), &["cited_day"], Removed::Keep, after(D + 1), ONE).await;
+        assert!(ran.unwrap().unwrap().failed.is_empty());
+        assert_eq!(rig.read(rows).await, [of(D, want[0]), of(D + 1, want[1])]);
+    }
+}
