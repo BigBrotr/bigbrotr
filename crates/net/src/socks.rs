@@ -223,7 +223,7 @@ async fn connect(
     let answered = u64::MAX - socket.reader().limit();
     match answer {
         Ok(Ok(())) => Ok(stream),
-        Ok(Err(e)) => Err(reason(&e)),
+        Ok(Err(e)) => Err(reason(&e, answered > GREETING)),
         // Only the `CONNECT` waits: the proxy tries the relay.
         Err(_) if answered == GREETING => Err(DialError::Timeout),
         Err(_) => Err(DialError::ProxyUnreachable),
@@ -244,13 +244,19 @@ async fn open(proxy: &Proxy) -> Option<TcpStream> {
     None
 }
 
-/// The reason of a `CONNECT` that failed (RFC 1928, 6): the replies "connection refused", "host unreachable" and "TTL
-/// expired" are about the relay, and so is "general failure": a Tor that works gives it for an onion service that ends
-/// the stream, and any Tor for a name with a wrong checksum. Every other reply or answer is a fault of the proxy.
-fn reason(e: &Error) -> DialError {
+/// The reason of a `CONNECT` that failed (RFC 1928, 6), `replied`: after the greeting. The replies "connection refused",
+/// "host unreachable" and "TTL expired" are about the relay, and so are the ones that a Tor that works gives for one
+/// onion service: "general failure" and "not allowed", as the service ends the stream with a reason of its choice, and
+/// the codes of its option `ExtendedErrors`, which no RFC names. As a fault of the proxy (`Route`) one of them would
+/// hold every other relay. Every other reply or answer is a fault of the proxy.
+fn reason(e: &Error, replied: bool) -> DialError {
     match e {
         Error::ConnectionRefused => DialError::PortClosed,
-        Error::HostUnreachable | Error::GeneralSocksServerFailure => DialError::Unreachable,
+        Error::HostUnreachable
+        | Error::GeneralSocksServerFailure
+        | Error::ConnectionNotAllowedByRuleset => DialError::Unreachable,
+        // The code of tokio-socks for a method and for a reply that it does not know.
+        Error::UnknownAuthMethod if replied => DialError::Unreachable,
         Error::TtlExpired => DialError::Timeout,
         _ => DialError::ProxyUnreachable,
     }
