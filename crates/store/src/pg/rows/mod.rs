@@ -63,6 +63,14 @@ macro_rules! text_enum {
                     $($name::$variant => $word,)+
                 }
             }
+
+            /// The value whose word is `word`.
+            pub fn of_word(word: &str) -> Option<$name> {
+                match word {
+                    $($word => Some($name::$variant),)+
+                    _ => None,
+                }
+            }
         }
 
         impl<'a> tokio_postgres::types::FromSql<'a> for $name {
@@ -70,10 +78,9 @@ macro_rules! text_enum {
                 ty: &tokio_postgres::types::Type,
                 raw: &'a [u8],
             ) -> Result<Self, Box<dyn std::error::Error + Sync + std::marker::Send>> {
-                match <&str as tokio_postgres::types::FromSql>::from_sql(ty, raw)? {
-                    $($word => Ok($name::$variant),)+
-                    other => Err(format!("{} is no {}", other, stringify!($name)).into()),
-                }
+                let word = <&str as tokio_postgres::types::FromSql>::from_sql(ty, raw)?;
+                $name::of_word(word)
+                    .ok_or_else(|| format!("{} is no {}", word, stringify!($name)).into())
             }
 
             fn accepts(ty: &tokio_postgres::types::Type) -> bool {
