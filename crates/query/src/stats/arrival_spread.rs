@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
     ArrivalSpread, ArrivalSpreadDoc, ArrivalSpreadFormat, ArrivalSpreadItem, ArrivalSpreadMeaning,
-    Cost, KBand, Missing, NoParams, Period, Question, StatsPage,
+    KBand, Missing, NoParams, Period, Question,
 };
 use clickhouse::Row as ChRow;
 use serde::Deserialize;
@@ -104,6 +104,7 @@ pub async fn arrival_spread(
         let mut missing = Missing::default();
         let items = frame.known(q, items, ("items", &kinds), &mut missing);
         let params = NoParams {};
+        let page = frame.page(next);
         Ok(ArrivalSpreadDoc {
             format: ArrivalSpreadFormat::V1,
             meaning: ArrivalSpreadMeaning::Sentence,
@@ -113,11 +114,7 @@ pub async fn arrival_spread(
             missing,
             complete: frame.complete(),
             citation: frame.citation_with(&params)?,
-            page: StatsPage {
-                next,
-                plan: "stats.arrival_spread".to_owned(),
-                cost: Cost::default(),
-            },
+            page,
         })
     })
     .await

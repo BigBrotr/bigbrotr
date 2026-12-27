@@ -102,5 +102,9 @@
   "cost": {
     "rows": 89245,
     "ms": 197
+  },
+  "links": {
+    "self": "/v1/stats/selective-absence?month=2026-11",
+    "methods": "/docs/methods#selective-absence"
   }
 }

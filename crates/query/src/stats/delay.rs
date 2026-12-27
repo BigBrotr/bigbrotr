@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    Cost, Delay, DelayMeaning, Denominator, Late, Missing, NoParams, Period, Question,
-    StatsDelayDoc, StatsDelayFormat, StatsPage,
+    Delay, DelayMeaning, Denominator, Late, Missing, NoParams, Period, Question, StatsDelayDoc,
+    StatsDelayFormat,
 };
 
 use super::ask::{Filter, Paging, Range, first_day, kinds};
@@ -80,6 +80,7 @@ pub async fn delay(
         });
         let items = items.collect();
         let mut missing = Missing::default();
+        let page = frame.page(next);
         Ok(StatsDelayDoc {
             format: StatsDelayFormat::V1,
             meaning: DelayMeaning::Sentence,
@@ -90,11 +91,7 @@ pub async fn delay(
             missing,
             complete: frame.complete(),
             citation: frame.citation(Denominator::None),
-            page: StatsPage {
-                next,
-                plan: "stats.delay".to_owned(),
-                cost: Cost::default(),
-            },
+            page,
         })
     })
     .await

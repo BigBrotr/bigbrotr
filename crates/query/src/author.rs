@@ -12,8 +12,8 @@ use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
     AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, DeclaredRelay, DeclaredRelayFields,
-    FoundOn, KindEvents, Marker, Missing, MissingWord, MonthEvents, OutboxReason, Profile, Sought,
-    Stored, share,
+    FoundOn, KindEvents, Link, Marker, Missing, MissingWord, MonthEvents, OutboxReason, Profile,
+    Sought, Stored, share,
 };
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::{Kind, Level, PubKey, url};
@@ -239,6 +239,7 @@ impl<'a> Author<'a> {
             .map_err(|word| missing.push(("found_on", word)))
             .ok();
 
+        let link = Link::to(format!("/v1/authors/{pubkey}"));
         let doc = AuthorDoc {
             format: AuthorFormat::V1,
             pubkey,
@@ -265,6 +266,7 @@ impl<'a> Author<'a> {
                     .collect(),
             ),
             as_of_ms,
+            links: link.into(),
         };
         Ok((doc, day))
     }

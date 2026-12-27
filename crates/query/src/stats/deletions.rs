@@ -2,8 +2,8 @@
 //! requests of all months ask for, as the job counted it once at the end of the day of the answer, from `deletion_log`.
 
 use bigbrotr_core::doc::{
-    Compare, CompareParams, Cost, Deletions, DeletionsDoc, DeletionsFormat, DeletionsMeaning,
-    DeletionsThen, Denominator, Marked, Missing, MissingWord, Period, Question, StatsPage, Targets,
+    Compare, CompareParams, Deletions, DeletionsDoc, DeletionsFormat, DeletionsMeaning,
+    DeletionsThen, Denominator, Marked, Missing, MissingWord, Period, Question, Targets,
 };
 use bigbrotr_core::num::float;
 use clickhouse::Row;
@@ -130,6 +130,7 @@ pub async fn deletions(
                 c.against(((e.start, e.group), value(e)), &then, covered)
             }),
         });
+        let page = frame.page(next);
         Ok(DeletionsDoc {
             format: DeletionsFormat::V1,
             meaning: DeletionsMeaning::Sentence,
@@ -144,11 +145,7 @@ pub async fn deletions(
             missing,
             complete: frame.complete(),
             citation: frame.citation(Denominator::None),
-            page: StatsPage {
-                next,
-                plan: "stats.deletions".to_owned(),
-                cost: Cost::default(),
-            },
+            page,
         })
     })
     .await

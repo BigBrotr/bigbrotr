@@ -11,8 +11,8 @@ use crate::doc::{
     AnswerRange, Citation, Complete, DayEvents, KeptMonth, Missing, Removals, SeenOnNoOther,
 };
 
-use crate::doc::Cost;
 use crate::doc::page::costed;
+use crate::doc::{Cost, StatsLinks};
 format_word!(StatsRelayFormat, "bigbrotr.stats.relay/1");
 costed!(StatsRelayDoc: cost);
 
@@ -66,6 +66,7 @@ pub struct StatsRelayDoc {
     /// The read path the plan chose; one object is no page, so it has no `next`.
     pub plan: String,
     pub cost: Cost,
+    pub links: StatsLinks,
 }
 
 /// One log2 bucket of the delay of the first live arrival on the relay after the first live arrival anywhere,

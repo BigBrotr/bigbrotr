@@ -94,7 +94,7 @@ pub(crate) fn rank(args: &RankArgs, global: &Global, out: &Out) -> u8 {
 /// What `rank` asks, and the key of `--from`, or the refusal of what no retry can change.
 fn ranking(args: &RankArgs) -> Result<(RankAsk, Option<PubKey>), Failure> {
     if let Some(day) = args.as_of {
-        let instead = Instead::Methods("/docs/methods#rank");
+        let instead = Instead::Methods("rank");
         return Err(last_state(day, "bigbrotr rank".to_owned(), instead));
     }
     let key = |text: &Option<String>| text.as_deref().map(author_reference).transpose();

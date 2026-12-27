@@ -87,5 +87,9 @@
   "cost": {
     "rows": 77997,
     "ms": 93
+  },
+  "links": {
+    "self": "/v1/stats/no-holder-left?since=2026-09&until=2026-11",
+    "methods": "/docs/methods#no-holder-left"
   }
 }

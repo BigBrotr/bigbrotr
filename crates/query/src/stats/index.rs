@@ -20,7 +20,12 @@ use crate::error::date;
 use crate::provenance::Days;
 use crate::{Budget, Query, ReadError};
 
-/// Every question of the build. The headline log is read once for all of them.
+/// The questions that the build answers, each with a route of its own.
+pub fn questions() -> impl Iterator<Item = (&'static StatsQuestion, &'static Built)> {
+    questions_of_the_build().filter(|(_, built)| Source::of(built.question).is_some())
+}
+
+/// Every question that the build answers. The headline log is read once for all of them.
 pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
     let r = Reads::new(q, budget);
     let of: Vec<(&StatsQuestion, &Built, Source)> = questions_of_the_build()
@@ -99,7 +104,7 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
         let links = QuestionLinks {
             self_: (built.question != Question::Relay).then(|| format!("/v1/stats/{word}")),
             now: now.as_ref().map(|(_, link)| link.clone()),
-            methods: format!("/docs/methods#{word}"),
+            methods: built.question.methods(),
         };
         items.push(IndexItem {
             question: word.to_owned(),

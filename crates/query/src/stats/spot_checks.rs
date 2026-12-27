@@ -2,9 +2,8 @@
 //! ids that a relay announced and those that it said not to have are two shares, never one.
 
 use bigbrotr_core::doc::{
-    AnnouncedAnswers, ClaimedAbsentAnswers, Cost, MIN_ANSWERS, Missing, Period, Question,
-    SpotChecks, SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning,
-    SpotChecksParams, StatsPage,
+    AnnouncedAnswers, ClaimedAbsentAnswers, MIN_ANSWERS, Missing, Period, Question, SpotChecks,
+    SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning, SpotChecksParams,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row;
@@ -101,7 +100,7 @@ pub async fn spot_checks(
         };
         if let Some(sort) = sort {
             filter.word(format!("sort {sort}"));
-            filter.arg("--sort", sort);
+            filter.arg("sort", sort);
         }
 
         let r = Reads::new(q, budget);
@@ -135,6 +134,7 @@ pub async fn spot_checks(
         let mut missing = Missing::default();
         let items = frame.known(q, items, ("items", &[]), &mut missing);
         let params = SpotChecksParams { min_answers: min };
+        let page = frame.page(next);
         let doc = SpotChecksDoc::try_from(SpotChecksDocFields {
             format: SpotChecksFormat::V1,
             meaning: SpotChecksMeaning::Sentence,
@@ -144,11 +144,7 @@ pub async fn spot_checks(
             missing,
             complete: frame.complete(),
             citation: frame.citation_with(&params)?,
-            page: StatsPage {
-                next,
-                plan: "stats.spot_checks".to_owned(),
-                cost: Cost::default(),
-            },
+            page,
         });
         Ok(q.give(doc.map_err(broken(VIEW))?))
     })

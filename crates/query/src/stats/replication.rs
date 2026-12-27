@@ -4,9 +4,8 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    Compare, CompareParams, Cost, CountBy, Missing, Period, Question, Replication, ReplicationDoc,
+    Compare, CompareParams, CountBy, Missing, Period, Question, Replication, ReplicationDoc,
     ReplicationFormat, ReplicationMeaning, ReplicationNumbers, ReplicationThen, ShownCoverage,
-    StatsPage,
 };
 
 use clickhouse::Row;
@@ -99,7 +98,7 @@ pub async fn replication(
             }
             CountBy::ContentGroups => {
                 filter.word("count_by content_groups".to_owned());
-                filter.arg("--count-by", "content_groups");
+                filter.arg("count_by", "content_groups");
                 ("replication_month", &GROUPS)
             }
         };
@@ -171,6 +170,7 @@ pub async fn replication(
         });
         let mut missing = Missing::default();
         missing.0.extend(coverage.missing("coverage"));
+        let page = frame.page(next);
         Ok(ReplicationDoc {
             format: ReplicationFormat::V1,
             meaning: ReplicationMeaning::Sentence,
@@ -186,11 +186,7 @@ pub async fn replication(
             complete: frame.complete(),
             kept: kept_months(frame.kept(table, &runs)),
             citation: frame.citation(coverage.slot),
-            page: StatsPage {
-                next,
-                plan: "stats.replication".to_owned(),
-                cost: Cost::default(),
-            },
+            page,
         })
     })
     .await

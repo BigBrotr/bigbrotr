@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
-    Cost, MIN_CHECKS, Missing, MissingWord, Network, Period, Question, REACH_DAYS, Reach,
-    RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning,
-    RelayReachParams, StatsPage, share,
+    MIN_CHECKS, Missing, MissingWord, Network, Period, Question, REACH_DAYS, Reach, RelayReach,
+    RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning, RelayReachParams,
+    share,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row;
@@ -139,7 +139,7 @@ pub async fn relay_reach(
         filter.read("days", &ask.days, &REACH_DAYS);
         filter.read("min_checks", &ask.min_checks, &MIN_CHECKS);
         if let Some(network) = ask.network {
-            filter.arg("--network", network.as_str());
+            filter.arg("network", network.as_str());
         }
         if let Some(url) = &ask.relay {
             filter.relay("relay", url);
@@ -178,6 +178,7 @@ pub async fn relay_reach(
             min_checks: ask.min_checks,
             network: ask.network,
         };
+        let page = frame.page(next);
         let doc = RelayReachDoc::try_from(RelayReachDocFields {
             format: RelayReachFormat::V1,
             meaning: RelayReachMeaning::Sentence,
@@ -186,11 +187,7 @@ pub async fn relay_reach(
             missing,
             complete: frame.complete(),
             citation: frame.citation_with(&params)?,
-            page: StatsPage {
-                next,
-                plan: "stats.relay_reach".to_owned(),
-                cost: Cost::default(),
-            },
+            page,
         });
         Ok(q.give(doc.map_err(broken(VIEW))?))
     })

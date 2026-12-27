@@ -15,7 +15,7 @@ use serde::Deserialize;
 use super::ask::{Filter, Paging, Range};
 use super::compare::other;
 use super::cursor::Cursor;
-use super::frame::{Reads, cite, cut, states};
+use super::frame::{Reads, cite, cut, links, states};
 use crate::cost::costed;
 use crate::denominator::{month_name, month_of};
 use crate::doors::rows;
@@ -60,7 +60,7 @@ pub async fn summary(
         if !names.is_empty() {
             let words: Vec<&str> = names.iter().map(|name| name.as_str()).collect();
             filter.word(words.join(", "));
-            filter.arg("--name", &words.join(","));
+            filter.arg("name", &words.join(","));
         }
         filter.range(&ask.range);
 
@@ -124,6 +124,9 @@ pub async fn summary(
         });
         let items = asked.into_iter().map(|row| log.item(row)).collect();
         let cut = cut(r, day, &states).await?;
+        let link = filter.link(Question::Summary);
+        let link = link.with("as_of", &date(day.into()));
+        let link = link.page(page.limit.into(), page.after);
         Ok(StatsSummaryDoc {
             format: StatsSummaryFormat::V1,
             meaning: SummaryMeaning::Sentence,
@@ -153,6 +156,7 @@ pub async fn summary(
                 next,
                 plan: "stats.summary".to_owned(),
                 cost: Cost::default(),
+                links: links(Question::Summary, link),
             },
         })
     })

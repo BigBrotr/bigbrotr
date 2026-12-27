@@ -54,6 +54,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "link_text"
+path = "fuzz_targets/link_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "stats_command"
 path = "fuzz_targets/stats_command.rs"
 test = false

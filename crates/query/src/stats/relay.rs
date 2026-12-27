@@ -7,7 +7,6 @@ use bigbrotr_core::doc::{
     Question, RelayMeaning, RelayOverlap, SeenOnNoOther, StatsRelayDoc, StatsRelayFormat,
     YesNoUnknown, share,
 };
-use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
 
 use super::ask::{Filter, Range};
@@ -48,7 +47,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
     let mut filter = Filter::new(Period::Month);
     // the canonical relay of an open URL can have a secret path
     let shown = q.shown(url);
-    filter.object(&shown, &shell_word(&shown));
+    filter.object(&shown);
     filter.range(&ask.range);
     let start = Start::Object(ask.as_of);
     let mut frame: Frame<0> = Frame::open(r, Question::Relay, filter, &TABLES, start).await?;
@@ -159,6 +158,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         .0
         .extend(word.map(|word| ("reach".to_owned(), word)));
 
+    let links = frame.links();
     Ok(q.give(StatsRelayDoc {
         format: StatsRelayFormat::V1,
         meaning: RelayMeaning::Sentence,
@@ -181,6 +181,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         citation: frame.citation(denominator),
         plan: "stats.relay".to_owned(),
         cost: Cost::default(),
+        links,
     }))
     })
     .await

@@ -45,6 +45,7 @@ mod fields;
 mod hidden;
 mod index;
 mod kinds;
+mod links;
 mod meta;
 mod page;
 mod presence;
@@ -70,7 +71,7 @@ pub use coverage::{
 };
 pub use cut::{
     AnswerRange, Citation, Cited, Complete, CountBy, Cut, Denominator, FirstCount, KeptMonth,
-    Question, Rebuilding, Source, thousands,
+    METHODS, Question, Rebuilding, Source, thousands,
 };
 
 pub use event::{
@@ -87,13 +88,14 @@ pub use index::{
     ResolvedType, RouteAccess,
 };
 pub use kinds::{KindItem, KindsDoc, KindsFormat, kinds_named, kinds_of_registry};
+pub use links::{Link, Links, MAX_TARGET, SelfLink, StatsLinks};
 pub use meta::{
     BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf, CollectionRole,
     CollectionScope, EngineSchemas, IdentityWords, ImportRun, LevelRule, MetaDoc, MetaFormat,
     Nip85Surface, PageLimits, QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer,
     SearchSurface, Software, StatisticsState, Surfaces,
 };
-pub use page::{Cost, Costed, Page, StatsPage};
+pub use page::{Cost, Costed, DEFAULT_LIMIT, Page, StatsPage};
 pub use presence::{
     CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
     WriteRelays,
@@ -116,7 +118,7 @@ pub use relay::{
     Refused, RefusedAnswer, RefusedBy, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc,
     RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
     RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts,
-    SeenOnNoOther, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
+    SeenOnNoOther, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
     WriteProbe, YesNoUnknown,
 };
 pub use stats::{

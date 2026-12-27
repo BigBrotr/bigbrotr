@@ -12,6 +12,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::service::Service;
 use bigbrotr_core::time::age;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_store::calendar::dates;
 use bigbrotr_store::locator::Incomplete;
 
 use crate::status::roles::FIRST_TICK_MS;
@@ -172,11 +173,7 @@ pub enum ReadError {
     },
     /// `503 index-incomplete`: a miss in a `locator` that can lack rows, or a list read through it then: the record may
     /// hold what the locator misses.
-    IndexIncomplete {
-        locator: &'static str,
-        /// The insert days marked for a rebuild, days since 1970-01-01; empty when the whole table is rebuilt.
-        days: Vec<i32>,
-    },
+    IndexIncomplete(Incomplete),
     /// `503 statistics-unavailable`: a table that the question needs has no complete insert day.
     NoStatistics(FirstCount),
     /// `404 not-found`, with every locator complete.
@@ -349,20 +346,22 @@ impl ReadError {
                     )
                 }
             }
-            ReadError::IndexIncomplete { locator, days } => {
-                let days: Vec<String> = days.iter().map(|d| date(*d)).collect();
+            ReadError::IndexIncomplete(lacks) => {
+                let days = dates(&lacks.days);
                 let of = if days.is_empty() {
                     String::new()
                 } else {
                     format!(" for what was stored here on {}", days.join(", "))
                 };
-                ProblemDoc::new(
-                    ProblemType::IndexIncomplete,
+                ProblemDoc::index_incomplete(
                     "No whole answer yet: an index is being rebuilt".to_owned(),
                     format!(
-                        "the index {locator} is being rebuilt{of}: an answer now could miss events that the record holds"
+                        "the index {} is being rebuilt{of}: an answer now could miss events that the record holds",
+                        lacks.locator.as_str()
                     ),
                     vec!["ask again in a few minutes".to_owned()],
+                    days,
+                    lacks.progress,
                 )
             }
             ReadError::NoStatistics(first) => ProblemDoc {
@@ -472,8 +471,7 @@ impl ReadError {
                     vec![writer.log()],
                 )
             }
-            ReadError::Store(e) if e.is_busy() => ProblemDoc::new(
-                ProblemType::Busy,
+            ReadError::Store(e) if e.is_busy() => ProblemDoc::busy(
                 "Too many requests at once".to_owned(),
                 "ClickHouse runs as many queries of this user as it may at once".to_owned(),
                 vec!["ask again in some seconds".to_owned()],
@@ -519,7 +517,7 @@ impl ReadError {
             | ReadError::NotInTheGraph { .. }
             | ReadError::NoRelay { .. }
             | ReadError::RelayWaits { .. } => 4,
-            ReadError::IndexIncomplete { .. }
+            ReadError::IndexIncomplete(_)
             | ReadError::SearchBuilding { .. }
             | ReadError::NoStatistics(_)
             | ReadError::RankUnavailable { .. }
@@ -538,10 +536,7 @@ impl From<bigbrotr_store::Error> for ReadError {
 
 impl From<Incomplete> for ReadError {
     fn from(e: Incomplete) -> ReadError {
-        ReadError::IndexIncomplete {
-            locator: e.locator.as_str(),
-            days: e.days,
-        }
+        ReadError::IndexIncomplete(e)
     }
 }
 
@@ -780,7 +775,7 @@ mod tests {
         assert_eq!(last_state.get("methods"), None);
         assert_eq!(last_state.get("errors"), None);
 
-        let methods = Instead::Methods("/docs/methods#replication");
+        let methods = Instead::Methods("replication");
         for (available, kept) in [
             (days("2026-12-01", &[]), "2026-12-01 to 2026-12-09"),
             (

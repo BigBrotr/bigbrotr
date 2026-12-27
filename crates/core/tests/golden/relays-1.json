@@ -142,5 +142,8 @@
     "rows": 25272,
     "ms": 68
   },
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": {
+    "self": "/v1/relays?network=tor&scope=known&limit=2"
+  }
 }

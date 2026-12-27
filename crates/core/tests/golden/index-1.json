@@ -29,6 +29,7 @@
     "stats": "/v1/stats",
     "openapi": "/openapi.json",
     "docs": "/docs",
-    "problems": "/docs/problems"
+    "problems": "/docs/problems",
+    "methods": "/docs/methods"
   }
 }

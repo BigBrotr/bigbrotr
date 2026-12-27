@@ -5,10 +5,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::doc::{
-    AUTHOR_SHARE, AuthorCell, AuthorCellFields, Cost, Explanations, Missing, MissingWord, Period,
+    AUTHOR_SHARE, AuthorCell, AuthorCellFields, Explanations, Missing, MissingWord, Period,
     Question, RELAY_SHARE, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields,
     SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams,
-    StatedLimit, StatedLimitFields, StatsPage, share,
+    StatedLimit, StatedLimitFields, share,
 };
 use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row as ChRow;
@@ -200,6 +200,7 @@ pub async fn selective_absence(
             author_share: ask.author_share,
             relay_share: ask.relay_share,
         };
+        let page = frame.page(next);
         Ok(q.give(SelectiveAbsenceDoc {
             format: SelectiveAbsenceFormat::V1,
             meaning: SelectiveAbsenceMeaning::Sentence,
@@ -212,11 +213,7 @@ pub async fn selective_absence(
             complete: frame.complete(),
             kept: kept_months(frame.kept("selective_absence", &runs)),
             citation: frame.citation_with(&params)?,
-            page: StatsPage {
-                next,
-                plan: "stats.selective_absence".to_owned(),
-                cost: Cost::default(),
-            },
+            page,
         }))
     })
     .await

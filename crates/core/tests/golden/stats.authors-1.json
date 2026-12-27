@@ -62,5 +62,9 @@
   "cost": {
     "rows": 52023,
     "ms": 191
+  },
+  "links": {
+    "self": "/v1/stats/authors?period=month&since=2026-10&until=2026-11",
+    "methods": "/docs/methods#authors"
   }
 }

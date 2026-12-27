@@ -16,8 +16,8 @@ use bigbrotr_core::time::End;
 
 use super::Answer;
 use super::given::{
-    Answered, AsOf, AskedPeriods, CitedBy, CountedBy, Grouped, Headlines, Kinds, Measured, OfKinds,
-    OfRelay, OneRelay, Overlap, Paged, Periods, StandingOut,
+    Against, Answered, AsOf, AskedPeriods, CitedBy, CountedBy, Grouped, Headlines, Kinds, Measured,
+    OfKinds, OfRelay, OneRelay, Overlap, Paged, Periods, StandingOut,
 };
 use crate::http::params::{self, Page, Params};
 use crate::http::{Caller, Document, Relay, Routes};
@@ -73,7 +73,7 @@ async fn summary(caller: Caller, mut p: Params) -> Answer<StatsSummaryDoc> {
 #[utoipa::path(
     get,
     path = "/v1/stats/events",
-    params(Periods, OfKinds, Grouped, AsOf, Paged)
+    params(Periods, OfKinds, Grouped, Against, AsOf, Paged)
 )]
 async fn events(caller: Caller, mut p: Params) -> Answer<StatsEventsDoc> {
     let ask = EventsAsk {
@@ -81,7 +81,7 @@ async fn events(caller: Caller, mut p: Params) -> Answer<StatsEventsDoc> {
         groups: groups(&mut p),
         sort: p.one("sort", params::word).unwrap_or_default(),
         period: p.one("period", params::word),
-        compare: None,
+        compare: p.one("compare", params::word),
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page();
@@ -94,7 +94,7 @@ async fn events(caller: Caller, mut p: Params) -> Answer<StatsEventsDoc> {
 #[utoipa::path(
     get,
     path = "/v1/stats/replication",
-    params(Periods, Kinds, CountedBy, AsOf, Paged)
+    params(Periods, Kinds, CountedBy, Against, AsOf, Paged)
 )]
 async fn replication(caller: Caller, mut p: Params) -> Answer<ReplicationDoc> {
     let ask = ReplicationAsk {
@@ -103,7 +103,7 @@ async fn replication(caller: Caller, mut p: Params) -> Answer<ReplicationDoc> {
         count_by: p
             .one("count_by", params::word)
             .unwrap_or(CountBy::SeenAtAnyTime),
-        compare: None,
+        compare: p.one("compare", params::word),
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page();
@@ -113,12 +113,16 @@ async fn replication(caller: Caller, mut p: Params) -> Answer<ReplicationDoc> {
 }
 
 /// Active authors per day, week or month
-#[utoipa::path(get, path = "/v1/stats/authors", params(Periods, Grouped, AsOf, Paged))]
+#[utoipa::path(
+    get,
+    path = "/v1/stats/authors",
+    params(Periods, Grouped, Against, AsOf, Paged)
+)]
 async fn authors(caller: Caller, mut p: Params) -> Answer<AuthorsDoc> {
     let ask = AuthorsAsk {
         range: range(&mut p),
         period: p.one("period", params::word),
-        compare: None,
+        compare: p.one("compare", params::word),
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page();
@@ -131,14 +135,14 @@ async fn authors(caller: Caller, mut p: Params) -> Answer<AuthorsDoc> {
 #[utoipa::path(
     get,
     path = "/v1/stats/author-volume",
-    params(Periods, OfKinds, AsOf, Paged)
+    params(Periods, OfKinds, Against, AsOf, Paged)
 )]
 async fn author_volume(caller: Caller, mut p: Params) -> Answer<AuthorVolumeDoc> {
     let ask = AuthorVolumeAsk {
         range: range(&mut p),
         groups: groups(&mut p),
         sort: p.one("sort", params::word).unwrap_or_default(),
-        compare: None,
+        compare: p.one("compare", params::word),
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page();
@@ -175,11 +179,15 @@ async fn delay(caller: Caller, mut p: Params) -> Answer<StatsDelayDoc> {
 }
 
 /// Deletion and vanish requests per month, and the stored events that they mark
-#[utoipa::path(get, path = "/v1/stats/deletions", params(Periods, AsOf, Paged))]
+#[utoipa::path(
+    get,
+    path = "/v1/stats/deletions",
+    params(Periods, Against, AsOf, Paged)
+)]
 async fn deletions(caller: Caller, mut p: Params) -> Answer<DeletionsDoc> {
     let ask = DeletionsAsk {
         range: range(&mut p),
-        compare: None,
+        compare: p.one("compare", params::word),
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page();

@@ -2,10 +2,10 @@
 //! as the `cite` line prints it.
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::doc::{AnswerRange, Compare, Period, ProblemField, Question};
+use bigbrotr_core::doc::{AnswerRange, Compare, Link, Period, ProblemField, Question};
 use bigbrotr_core::shell_word;
 use bigbrotr_core::time::{Date, DayOrMonth};
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{RelayUrl, relay_path};
 
 use crate::ReadError;
 use crate::denominator::{month_name, month_of};
@@ -248,13 +248,20 @@ pub(super) fn unrestricted(asked: &[u16]) -> Result<Vec<u16>, ReadError> {
     }
 }
 
-/// The filter of an answer as its `cite` line prints it: in words, and as the arguments of the command that repeats
-/// it. The arguments are one text for one filter, so the cursor is bound to them.
+/// A parameter of a request and its value.
+type Arg = (&'static str, String);
+
+/// The start values that the command of a `cite` line names all the same.
+const START_WORDS: [(&str, &str); 2] = [("period", "day"), ("reference", "any")];
+
+/// The filter of an answer as the answer says it: in words and as the arguments of the command that repeats it for the
+/// `cite` line, and as the parameters of the path that does. The arguments are one text for one filter, so the cursor is
+/// bound to them.
 #[derive(Clone, Debug)]
 pub(super) struct Filter {
     object: Option<String>,
-    words: Vec<Part>,
-    args: Vec<Part>,
+    words: Vec<Part<String>>,
+    args: Vec<Part<Arg>>,
     /// What was asked for; the period is that of the answer.
     pub(super) range: Range,
     pub(super) period: Period,
@@ -264,8 +271,8 @@ pub(super) struct Filter {
 
 /// A part of the filter, in its place.
 #[derive(Clone, Debug)]
-enum Part {
-    Text(String),
+enum Part<T> {
+    One(T),
     /// That of `Filter::range`: only the day of the answer says where a range with no start begins.
     Range,
 }
@@ -283,18 +290,17 @@ impl Filter {
     }
 
     pub(super) fn word(&mut self, word: String) {
-        self.words.push(Part::Text(word));
+        self.words.push(Part::One(word));
     }
 
-    /// `value` is one word of a shell.
-    pub(super) fn arg(&mut self, flag: &str, value: &str) {
-        self.args.push(Part::Text(format!("{flag} {value}")));
+    /// The parameter `name`, whose flag has hyphens in place of `_`.
+    pub(super) fn arg(&mut self, name: &'static str, value: &str) {
+        self.args.push(Part::One((name, value.to_owned())));
     }
 
-    /// The one thing that the question is about, before its filter: `url`, and the same as one word of a shell.
-    pub(super) fn object(&mut self, url: &str, word: &str) {
+    /// The one thing that the question is about, before its filter.
+    pub(super) fn object(&mut self, url: &str) {
         self.object = Some(url.to_owned());
-        self.args.push(Part::Text(word.to_owned()));
     }
 
     pub(super) fn range(&mut self, range: &Range) {
@@ -303,28 +309,24 @@ impl Filter {
         self.args.push(Part::Range);
     }
 
-    /// The range in words, and as the arguments of the command.
-    fn of_range(&self) -> (String, String) {
+    /// The range in words, and as parameters.
+    fn of_range(&self) -> (Option<String>, Vec<Arg>) {
+        let is_all = self.range.since == Since::All;
         let (since, until) = (self.range.since.text(), self.range.until.map(When::text));
         match (since, until) {
-            (None, None) => (String::new(), String::new()),
-            (Some(all), None) if self.range.since == Since::All => {
-                ("all periods".to_owned(), format!("--since {all}"))
-            }
+            (None, None) => (None, Vec::new()),
+            (Some(all), None) if is_all => (Some("all periods".to_owned()), vec![("since", all)]),
             (Some(month), Some(until))
                 if month == until && matches!(self.range.since, Since::At(When::Month(_))) =>
             {
-                let arg = format!("--month {month}");
-                (month, arg)
+                (Some(month), vec![("month", until)])
             }
             (since, until) => {
-                let flags = [("--since", &since), ("--until", &until)].into_iter();
-                let args =
-                    flags.filter_map(|(flag, end)| Some(format!("{flag} {}", end.as_ref()?)));
-                let args: Vec<String> = args.collect();
-                let since = since.filter(|_| self.range.since != Since::All);
+                let args = [("since", since.clone()), ("until", until.clone())].into_iter();
+                let args = args.filter_map(|(name, end)| Some((name, end?))).collect();
+                let since = since.filter(|_| !is_all);
                 let [since, until] = [since, until].map(Option::unwrap_or_default);
-                (format!("{since}..{until}"), args.join(" "))
+                (Some(format!("{since}..{until}")), args)
             }
         }
     }
@@ -367,35 +369,39 @@ impl Filter {
             let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
             // `, ` and never `,`: two kinds must not read as one number with a thousands separator
             self.word(format!("kinds {}", kinds.join(", ")));
-            self.arg("--kinds", &kinds.join(","));
+            self.arg("kinds", &kinds.join(","));
         }
     }
 
-    /// The relay `url` of the parameter `name`, `relay_a`, whose flag has hyphens in place of `_`.
-    pub(super) fn relay(&mut self, name: &str, url: &RelayUrl) {
+    /// The relay `url` of the parameter `name`, `relay_a`.
+    pub(super) fn relay(&mut self, name: &'static str, url: &RelayUrl) {
         self.word(format!("{name} {}", url.as_str()));
-        let flag = format!("--{}", name.replace('_', "-"));
-        self.arg(&flag, &shell_word(url.as_str()));
+        self.arg(name, url.as_str());
     }
 
     pub(super) fn compare(&mut self, compare: Option<Compare>) {
         if let Some(compare) = compare {
             self.word(format!("compare {}", compare.as_str()));
-            self.arg("--compare", compare.as_str());
+            self.arg("compare", compare.as_str());
         }
         self.compare = compare;
     }
 
     /// The read parameter `name` when it is not the start value: `cite` names the value of each one beside the filter.
-    pub(super) fn read<T: PartialEq + ToString>(&mut self, name: &str, value: &T, start: &T) {
+    pub(super) fn read<T: PartialEq + ToString>(
+        &mut self,
+        name: &'static str,
+        value: &T,
+        start: &T,
+    ) {
         if value != start {
-            let flag = format!("--{}", name.replace('_', "-"));
-            self.arg(&flag, &value.to_string());
+            self.arg(name, &value.to_string());
         }
     }
 
     pub(super) fn words(&self) -> String {
-        let words = self.of(&self.words, self.of_range().0).join(", ");
+        let range: Vec<String> = self.of_range().0.into_iter().collect();
+        let words = with_range(&self.words, &range).join(", ");
         let parts = self
             .object
             .iter()
@@ -404,17 +410,36 @@ impl Filter {
     }
 
     pub(super) fn args(&self) -> String {
-        self.of(&self.args, self.of_range().1).join(" ")
+        let object = self.object.iter().map(|url| shell_word(url).into_owned());
+        let args = with_range(&self.args, &self.of_range().1);
+        let args = args.iter().map(|(name, value)| {
+            let flag = name.replace('_', "-");
+            format!("--{flag} {}", shell_word(value))
+        });
+        object.chain(args).collect::<Vec<_>>().join(" ")
     }
 
-    fn of(&self, parts: &[Part], range: String) -> Vec<String> {
-        let text = |part: &Part| match part {
-            Part::Text(text) => text.clone(),
-            Part::Range => range.clone(),
+    /// The path of `question` with this filter: a page of a question has its name, `relay` that of its relay.
+    pub(super) fn link(&self, question: Question) -> Link {
+        let path = match &self.object {
+            Some(url) => format!("/v1/stats/relays/{}", relay_path(url)),
+            None => format!("/v1/stats/{}", question.word()),
         };
-        let parts = parts.iter().map(text);
-        parts.filter(|part| !part.is_empty()).collect()
+        let args = with_range(&self.args, &self.of_range().1).into_iter();
+        let args = args.filter(|(name, value)| !START_WORDS.contains(&(*name, value)));
+        args.fold(Link::to(path), |link, (name, value)| {
+            link.with(name, &value)
+        })
     }
+}
+
+/// `parts` with `range` in its place.
+fn with_range<T: Clone>(parts: &[Part<T>], range: &[T]) -> Vec<T> {
+    let parts = parts.iter().flat_map(|part| match part {
+        Part::One(one) => std::slice::from_ref(one),
+        Part::Range => range,
+    });
+    parts.cloned().collect()
 }
 
 pub(super) fn next_month(month: u32) -> u32 {
@@ -570,7 +595,7 @@ mod tests {
         }
 
         let mut filter = Filter::new(Period::Day);
-        filter.arg("--period", "day");
+        filter.arg("period", "day");
         filter.range(&recent);
         filter.kinds(&[1]);
         assert_eq!(filter.args(), "--period day --kinds 1");

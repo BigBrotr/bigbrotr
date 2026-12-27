@@ -22,5 +22,8 @@
     "rows": 32228,
     "ms": 56
   },
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": {
+    "self": "/v1/coverage?network=clearnet&limit=1"
+  }
 }
