@@ -1226,19 +1226,14 @@ async fn csv_file_names_differ() {
             "relays-q-",
         ),
         (
-            "/v1/relays?q=a&sort=url",
-            "/v1/relays?q=a-sort-url",
-            "relays-q-a-sort-url",
+            "/v1/relays?q=a&sort=relay",
+            "/v1/relays?q=a-sort-relay",
+            "relays-q-a-sort-relay",
         ),
         (
             "/v1/relays?relay=wss://a.b.example",
             "/v1/relays?relay=wss://a-b.example",
             "relays-relay-wss-a-b-example-",
-        ),
-        (
-            "/v1/stats/overlap?relay_a=wss://a.b.example&relay_b=wss://c.example",
-            "/v1/stats/overlap?relay_a=wss://a-b.example&relay_b=wss://c.example",
-            "overlap-relay-a-wss-a-b-example-relay-b-wss-c-example-",
         ),
     ] {
         let [one, other] = [named(path).await, named(alike).await];
@@ -1248,6 +1243,10 @@ async fn csv_file_names_differ() {
         );
         assert_ne!(one, other);
     }
+    let pair = "/v1/stats/overlap?relay_a=wss://r1.example&relay_b=wss://r2.example";
+    let start = "overlap-relay-a-wss-r1-example-relay-b-wss-r2-example-";
+    let pair = named(pair).await;
+    assert_eq!(pair.strip_prefix(start).map(str::len), Some(8), "{pair}");
     assert_eq!(
         named("/v1/relays?q=a.b&state=active").await,
         named("/v1/relays?state=active&q=a.b").await
@@ -1283,10 +1282,10 @@ async fn csv_file_names_differ() {
             is_any.then(|| p["name"].as_str().unwrap().to_owned())
         }));
     }
-    // a country is two letters, and `cursor` is no filter; `software` is refused on this list
-    let known = [
-        "country", "cursor", "q", "relay", "relay_a", "relay_b", "software",
-    ];
+    // these have one form each: a country is two letters, an end of a range a day or a month; `cursor` is no filter
+    let closed = ["country", "cursor", "since", "until"];
+    texts.retain(|name| !closed.contains(&&**name));
+    let known = ["q", "relay", "relay_a", "relay_b", "software"];
     assert_eq!(texts.iter().collect::<Vec<_>>(), known);
     let kinds = |last: u16| {
         let kinds: Vec<String> = (1000..1030).chain([last]).map(|k| k.to_string()).collect();
