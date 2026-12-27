@@ -2705,7 +2705,7 @@ SELECT toDate(t.ins) AS insert_day, t.ref AS reference, lower(hex(t.target)) AS 
        if(t.run = 0, NULL, t.ranked) AS ranked, t.replies AS replies, t.quotes AS quotes, t.reactions AS reactions,
        t.reposts AS reposts, t.zaps AS zaps, nullIf(t.run, 0) AS rank_run, toDate(nullIf(done, 0)) AS as_of
 FROM bigbrotr.cited_day AS t FINAL WHERE t.ins <= done
-COMMENT 'The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time. A removed month leaves it at the next rebuild.';
+COMMENT 'The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. An event stored at meta names no other and is not counted. Read one reference at a time. A removed month leaves it at the next rebuild.';
 
 CREATE OR REPLACE VIEW bb.author_volume_month (
   month       Date             COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',
@@ -3227,7 +3227,7 @@ FROM bigbrotr.deletion_compliance AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.deletion_compliance GROUP BY month)
 GROUP BY t.month, r.url, t.kind
-COMMENT 'What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind.';
+COMMENT 'What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind. A request stored at meta names no target.';
 
 CREATE OR REPLACE VIEW bb.no_holder_left (
   month       Date           COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020.',

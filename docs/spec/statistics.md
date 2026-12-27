@@ -25,7 +25,7 @@ Every number marked `(measured)` comes from the whole test corpus (167,425,709 e
 <a id="not-known"></a>
 ## What is not known
 
-A number that this installation cannot make is not given, and the reason is: a document has `null` and the word in `missing` ([api.md#conventions](api.md#conventions)), a terminal and a page have the words of it, a view has NULL, and a signed event has no tag ([nip85.md#events](nip85.md#events)). One function decides it for the numbers over tags, for every surface and for the signer: `Periods` in `crates/store/src/periods.rs`.
+A number that this installation cannot make is not given, and the reason is: a document has `null` and the word in `missing` ([api.md#conventions](api.md#conventions)), a terminal and a page have the words of it, and a signed event has no tag ([nip85.md#events](nip85.md#events)). One function decides it for the numbers over tags, for every surface and for the signer: `Periods` in `crates/store/src/periods.rs`. A view of `bb.*` counts the tags that the record holds, whatever `bigbrotr.toml` says, and its comment says what an event at `meta` counts for; a share or a count that rests on an audit is NULL with none.
 
 | Why it cannot be made | Word | Which numbers |
 |---|---|---|

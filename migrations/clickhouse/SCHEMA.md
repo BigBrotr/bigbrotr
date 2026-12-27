@@ -218,7 +218,7 @@ SELECT family, authors, events, top10 / events AS top10_share FROM bb.author_vol
 
 Statistics view.
 
-The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time. A removed month leaves it at the next rebuild.
+The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. An event stored at meta names no other and is not counted. Read one reference at a time. A removed month leaves it at the next rebuild.
 
 Answers: Which events did the most different authors reply to, quote, react to, repost or zap on a day?
 
@@ -460,7 +460,7 @@ SELECT asked, count() AS requests FROM bb.deletion GROUP BY asked ORDER BY asked
 
 Statistics view.
 
-What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind.
+What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind. A request stored at meta names no target.
 
 Answers: What did the relays that received a deletion request do with its targets?
 
