@@ -575,15 +575,22 @@ fn thousands(n: u64) -> String {
     out
 }
 
+const TENTH_OF_A_GB: u64 = 100_000_000;
+
 /// `3,190.0 GB`: bytes in GB of 10^9 with one decimal, as `doctor` and `prune` print a disk size.
 fn gigabytes(bytes: u64) -> String {
-    let tenths = bytes / 100_000_000;
+    let tenths = bytes / TENTH_OF_A_GB;
     format!("{}.{} GB", thousands(tenths / 10), tenths % 10)
+}
+
+/// `gigabytes` of an amount to free, rounded up: with so much more free the same command goes on.
+fn gigabytes_to_free(bytes: u64) -> String {
+    gigabytes(bytes.div_ceil(TENTH_OF_A_GB).saturating_mul(TENTH_OF_A_GB))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{gigabytes, thousands};
+    use super::{gigabytes, gigabytes_to_free, thousands};
 
     // Property: groups of three digits from the right. Source of truth: the counts of docs/spec/cli.md#doctor.
     #[test]
@@ -594,5 +601,14 @@ mod tests {
         assert_eq!(thousands(1_712_408_113), "1,712,408,113");
         assert_eq!(gigabytes(3_190_000_000_000), "3,190.0 GB");
         assert_eq!(gigabytes(99_999_999), "0.0 GB");
+    }
+
+    // Property: the amount to free is never less than what lacks, so no refusal asks for 0.0 GB. Source of truth: the
+    // sums done here by hand.
+    #[test]
+    fn an_amount_to_free_is_rounded_up() {
+        assert_eq!(gigabytes_to_free(1), "0.1 GB");
+        assert_eq!(gigabytes_to_free(100_000_000), "0.1 GB");
+        assert_eq!(gigabytes_to_free(12_370_000_000), "12.4 GB");
     }
 }

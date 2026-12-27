@@ -3,23 +3,26 @@
 //! target, `bb.presence_of` of B and the invariants of its `doctor`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU16;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::{Event, RelayId, Window};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::Error;
+use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::backup::manifest::Manifest;
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
-use bigbrotr_store::ops::prune::Action;
+use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::ops::restore::{self, RestoreDoc};
-use bigbrotr_store::ops::{OpsReport, doctor};
+use bigbrotr_store::ops::{Hooks, OpsReport, doctor};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::pg::rows::seen;
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::{BlockAck, Checkpoint};
 
 use super::backup::{DEC, NOV, clean, entry, manifest, plan, start, target};
-use super::prune::{audited, canon_loader, presence_as};
+use super::prune::{audited, canon_loader, confirmed, import, import_block, presence_as};
 use super::rebuild::commit;
 use super::restore::{
     KEPT, OF_ROWS, SPANS_KEPT, SPANS_OF_ROWS, onto, read_times, rebuilt, seeded, spans,
@@ -396,6 +399,115 @@ async fn each_restore_counts_once() {
     for target in [of_a, of_b, of_c] {
         clean(&target).await;
     }
+}
+
+/// The events that an import counts as new, in the checkpoint of its job row, as `bigbrotr import` writes them.
+fn counted(ack: &BlockAck) -> Checkpoint {
+    Checkpoint::from_iter([
+        ("started_ms".to_owned(), 1.into()),
+        ("events".to_owned(), serde_json::json!({ "new": ack.new })),
+    ])
+}
+
+// Property (docs/spec/data.md#recount): `prune --import` takes the events that went out of the number of `status`, and
+// not those that the import had counted: 4 of its 10 events are of the month that the restore lost, and one of the
+// others came from collect too, so it stays. The number is that of the record after each step, the dry run changes
+// nothing, a second prune neither, and the next import of the same events adds each once. Source of truth: the ids of
+// `events`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undone_import_counts_what_went() {
+    let a = two_months().await;
+    let relay = RelayId(1);
+    let run_2 = NonZeroU16::new(2).unwrap();
+    let mut brought = synthetic_at(4, NOV + 300_000);
+    brought.extend(synthetic_at(6, DEC + 300_000));
+    let writer = import(&a, a.store(), run_2).await;
+    let block = import_block(&brought, relay);
+    let ack = Box::pin(writer.block(block, counted)).await.unwrap();
+    assert_eq!(ack.new, 10);
+    writer.finish().await.unwrap();
+    let mut epoch = testkit::epoch(3);
+    epoch.push(
+        super::copy(&brought[9], relay, super::SEAL_MS + 1_000),
+        Seen::Known { sig8: None },
+    );
+    testkit::seal(&mut epoch, super::SEAL_MS + 2_000, super::W_MS + 2_000);
+    a.writer().await.commit(&epoch).await.unwrap();
+    assert_eq!(counts(&a).await, (Some(50), 50, vec![]));
+    super::clean_stop(&a).await;
+    let target = target(&a).await;
+    let id = run(a.store(), &target, plan(start())).await.unwrap().id;
+    let m = manifest(&target, &id).await;
+    let piece = &entry(&m, "events", "202411").piece;
+    target.remove(piece).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    onto(&b, &target, &id).await.unwrap();
+    assert_eq!(counts(&b).await, (Some(26), 26, vec![-24]));
+
+    // On the record with every event, and on the one that lost a month.
+    for (db, went, left, rows) in [(&a, 9, 41, vec![1]), (&b, 5, 21, vec![-24, 5])] {
+        let action = || Action::Import(run_2);
+        let shown = prune::apply(db.store(), action(), None, true)
+            .await
+            .unwrap();
+        assert_eq!(shown.events, Some(went));
+        assert_eq!(counts(db).await.0, Some(left + went));
+        let doc = confirmed(db.store(), action()).await;
+        assert_eq!(doc.events, Some(went));
+        assert_eq!(counts(db).await, (Some(left), left, rows.clone()));
+        confirmed(db.store(), action()).await;
+        assert_eq!(counts(db).await, (Some(left), left, rows.clone()));
+        let run_3 = NonZeroU16::new(3).unwrap();
+        let writer = import(db, db.store(), run_3).await;
+        let block = import_block(&brought, relay);
+        let ack = Box::pin(writer.block(block, counted)).await.unwrap();
+        writer.finish().await.unwrap();
+        assert_eq!(counts(db).await, (Some(left + ack.new), left + 9, rows));
+    }
+    clean(&target).await;
+}
+
+// Property (docs/spec/data.md#recount): a `prune --import` that stops after its events went, and goes on later, takes each
+// of them once out of the number of `status`: also when collect gets 3 of the 10 again before it goes on, and when it
+// stops a second time at its last writes. Source of truth: the ids of `events`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_undone_import_that_stops_counts_once() {
+    let mut found = Vec::new();
+    for (back, stops_again) in [(3, false), (0, true), (3, true)] {
+        let db = two_months().await;
+        let run_2 = NonZeroU16::new(2).unwrap();
+        let mut brought = synthetic_at(4, NOV + 300_000);
+        brought.extend(synthetic_at(6, DEC + 300_000));
+        let writer = import(&db, db.store(), run_2).await;
+        let block = import_block(&brought, RelayId(1));
+        Box::pin(writer.block(block, counted)).await.unwrap();
+        writer.finish().await.unwrap();
+        prune::apply_with(db.store(), Action::Import(run_2), Hooks::killed(3))
+            .await
+            .unwrap();
+        if back > 0 {
+            commit(&db, 2, &brought[3..3 + back], NEXT_DAY).await;
+            super::clean_stop(&db).await;
+        }
+        if stops_again {
+            let away = async |from: &str, to: &str| {
+                let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+                db.postgres().batch_execute(&sql).await.unwrap();
+            };
+            away("part_snapshot", "part_snapshot_away").await;
+            prune::finish_running(db.store()).await.unwrap_err();
+            away("part_snapshot_away", "part_snapshot").await;
+        }
+        assert_eq!(prune::finish_running(db.store()).await.unwrap().len(), 1);
+        let (stored, events, _) = counts(&db).await;
+        found.push((back, stops_again, stored, events));
+    }
+    let want = [
+        (3, false, Some(43), 43),
+        (0, true, Some(40), 40),
+        (3, true, Some(43), 43),
+    ];
+    assert_eq!(found, want);
 }
 
 // Property (docs/spec/deploy.md#restore, "A damaged backup"): a table with no month, or a PostgreSQL file, that is

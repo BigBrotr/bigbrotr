@@ -3840,6 +3840,34 @@ fn prints_the_examples() {
     }
 }
 
+// Property (docs/spec/data.md#graph-files): a folder with a filter has no graph, and its import writes the same events and
+// sightings as the one of the folder that `--graph` made. Source of truth: the rows of the two installations.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_graph_changes_no_import() {
+    let (there, dir) = origin().await;
+    fixture::put_graph(&there, &fixture::SPANS, CUT).await;
+    fixture::ranking(41, CUT).write(&there).await;
+    let mut held = Vec::new();
+    for graph in [false, true] {
+        let out = dir.join(if graph { "with" } else { "without" });
+        let cmd = ExportCmd {
+            kinds: vec![1, 3],
+            graph,
+            ..command(&out)
+        };
+        export(&there, cmd).await.unwrap();
+        assert_eq!(manifest_of(&out)["tables"]["follows"].is_object(), graph);
+        let here = Here::new().await;
+        let (report, _) = here.import(&out, None).await.unwrap();
+        assert!(report.events.new > 0);
+        let [mut events, mut sightings] = [here.ch(EVENTS).await, here.ch(SIGHTINGS).await];
+        events.sort();
+        sightings.sort();
+        held.push((events, sightings));
+    }
+    assert_eq!(held[0], held[1]);
+}
+
 // Property (`import::skips_derived_graph_files`): an import of a folder with the graph writes no row of its tables, says
 // so with the other tables that it does not read, and a file has none. Source of truth: the tables here, and the four
 // tables that an import reads (docs/spec/data.md#export).

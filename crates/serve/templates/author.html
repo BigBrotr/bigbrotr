@@ -60,15 +60,11 @@
 {%- if !found.is_empty() %}
 <section class="block c-7" id="found" aria-labelledby="h-found">
   <div class="head"><h2 id="h-found">Where the events are</h2>{% if let Some(found_on) = doc.found_on %}<span class="aside">{% if found_on.len() > found.len() %}the {{ fmt::number(found.len()) }} of {{ fmt::number(found_on.len()) }} relays with the most events{% else %}the most events first{% endif %}</span>{% endif %}</div>
-  <table class="tbl rows mid"><thead><tr><th>Relay</th><th class="num">Events</th><th>Declared</th><th>First day</th></tr></thead><tbody>
+  <table class="tbl rows mid"><thead><tr><th>Relay</th><th class="num">Events</th><th>Declared</th><th class="num">By authors who declare it</th><th>First day</th></tr></thead><tbody>
   {%- for (item, relay, events) in found -%}
-  <tr><td class="lead">{{ relay }}</td><td class="num r" data-k="events">{% if let Some(events) = events %}<a href="{{ events }}">{{ fmt::number(item.events) }}</a>{% else %}{{ fmt::number(item.events) }}{% endif %}</td><td data-k="declared"><span class="words">{% if item.declared %}yes{% else %}no{% endif %}</span></td><td data-k="first day"><span class="d nowrap">{{ item.first_insert_day }}</span></td></tr>
+  <tr><td class="lead">{{ relay }}</td><td class="num r" data-k="events">{% if let Some(events) = events %}<a href="{{ events }}">{{ fmt::number(item.events) }}</a>{% else %}{{ fmt::number(item.events) }}{% endif %}</td><td data-k="declared"><span class="words">{% if item.declared %}yes{% else %}no{% endif %}</span></td><td class="num" data-k="by authors who declare it">{{ self.declared_share(item) }}</td><td data-k="first day"><span class="d nowrap">{{ item.first_insert_day }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
-  {%- if !holds_most.is_empty() %}
-  <h3 class="minor">Not declared, holds 90 % or more</h3>
-  <ul class="found">{% for item in holds_most %}<li>{{ self.link(item.relay) }}&nbsp;· {{ fmt::number(item.events) }} events ({{ self.share(item) }})&nbsp;· {{ self.declared_share(item) }} of the events it holds come from authors who declare it</li>{% endfor %}</ul>
-  {%- endif %}
 </section>
 {%- endif %}
 <section class="block c-5" id="kept" aria-labelledby="h-kept">
