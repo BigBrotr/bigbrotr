@@ -17,8 +17,8 @@ use bigbrotr_query::stats::{
     SummaryAsk, When,
 };
 use bigbrotr_query::{
-    Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Newest, Query, RankAsk, ReadError,
-    in_a_slot, walk,
+    Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Newest, Publication, Query, RankAsk,
+    ReadError, in_a_slot, walk,
 };
 use bigbrotr_serve::settings::{Access, Surface};
 use bigbrotr_store::Store;
@@ -319,10 +319,13 @@ pub(crate) async fn on(store: Store, pg: &str, config: &Config) -> Result<Query,
     let kinds = config.kinds.policy().clone();
     let core = Query::new(store, coordination, collect, kinds, source).await?;
     let core = core.ranking(!config.rank.seeds.is_empty());
-    Ok(match config.publish.enabled {
-        true => core.with_own_events(),
-        false => core,
-    })
+    let publications = [
+        (Publication::Nip66, config.publish.enabled),
+        (Publication::Nip85, config.rank.publish.enabled),
+    ];
+    let on = publications.into_iter().filter(|(_, on)| *on);
+    let on: Vec<Publication> = on.map(|(publication, _)| publication).collect();
+    Ok(core.with_own_events(&on))
 }
 
 /// What `bigbrotr.meta/1` says of this build and of the file.
@@ -348,8 +351,7 @@ pub(crate) fn about(config: &Config) -> About {
         geo: config.census.geo_database.is_some() || config.census.asn_database.is_some(),
         nip66: config.publish.enabled,
         nip85: config.rank.publish.enabled,
-        // the relay does not serve them yet (docs/spec/nip85.md#enable)
-        nip85_served: false,
+        nip85_served: serves(Surface::Relay),
         nip85_relays: !config.rank.publish.relays.is_empty(),
     }
 }

@@ -53,7 +53,7 @@ use super::flow::{Actors, Shares, read_actors};
 use super::relays;
 use super::scheduler::samples::After;
 use super::stages::{States, Tally};
-use crate::date::{now_ms, unix_ms};
+use crate::date::unix_ms;
 use crate::metrics::{SpotKind, SpotLabel, SpotResult};
 use crate::probe;
 use crate::status::stages::NoOther;
@@ -526,8 +526,9 @@ impl Rows {
     }
 
     /// The actors of `relays` were refused: the pause of each host goes into the rows of all its relays, once per
-    /// host. A write that fails is written again at the next tick. Returns the hosts whose pause runs.
-    pub(super) async fn refused(&self, relays: impl IntoIterator<Item = RelayId>) -> Vec<String> {
+    /// host. A write that fails is written again at the next tick. `tally` counts the hosts whose pause runs, before the
+    /// write: a PostgreSQL that is slow holds up no count.
+    async fn refused(&self, relays: impl IntoIterator<Item = RelayId>, tally: &Tally) {
         let at = SystemTime::now();
         let mut hosts = HashSet::new();
         for relay in relays {
@@ -538,10 +539,10 @@ impl Rows {
                 continue;
             };
             if hosts.insert(url.host().to_owned()) {
+                tally.refused(unix_ms(at), [url.host().to_owned()]);
                 self.pause_host(relay, at, pause).await;
             }
         }
-        hosts.into_iter().collect()
     }
 
     /// The snapshot of each running actor.
@@ -585,8 +586,7 @@ impl Rows {
                     while let Ok(r) = refused.try_recv() {
                         relays.insert(r);
                     }
-                    let hosts = self.refused(relays).await;
-                    tally.refused(now_ms(), hosts);
+                    self.refused(relays, &tally).await;
                 }
                 changed = due.changed() => {
                     if changed.is_err() {

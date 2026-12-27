@@ -467,6 +467,7 @@ async fn text_renders_from_document() {
         nip: None,
         software: None,
         requires: None,
+        writes: Vec::new(),
         country: Vec::new(),
         count_by: None,
         sort: None,

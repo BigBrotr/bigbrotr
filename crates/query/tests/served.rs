@@ -267,7 +267,7 @@ async fn an_own_key_by_a_walk() {
     let (kind, author) = ("number % 1000", "SHA256(toString(number))");
     bodies(&db, "far", 100_000, [kind, author, &at, "[]"]).await;
     common::rebuild(&db, &common::ALL).await;
-    let q = query(&db).await.with_own_events();
+    let q = query(&db).await.with_own_events(&[Publication::Nip66]);
     let f = filter(&format!(r#"{{"authors": ["{key}"]}}"#));
     let n = q.served_count(&f, &Party::default(), budget(60_000)).await;
     assert_eq!(n.unwrap(), exact(6));

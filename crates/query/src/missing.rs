@@ -67,6 +67,11 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
         (MissingWord::NotYet, _) => (FIRST_COUNT.to_owned(), None),
         (MissingWord::NotRecorded, _) => ("provenance was off for this period".to_owned(), None),
         (MissingWord::NotAudited, _) => ("no audit that ended ok covers it".to_owned(), None),
+        (MissingWord::NotTested, _) => (
+            "the write probe is off ([census] write_probe), or it has not come to the relay yet"
+                .to_owned(),
+            None,
+        ),
         (MissingWord::NotKeptPerInsertDay, _) => (
             "only its last state is kept: ask without as_of".to_owned(),
             None,

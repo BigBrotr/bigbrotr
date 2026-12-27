@@ -152,11 +152,10 @@ pub(super) async fn checks(
     let next = (rows.len() > limit)
         .then(|| rows.get(limit - 1).map(|c| place.next(key(c))))
         .flatten();
-    let items: Vec<CheckItem> = rows
-        .iter()
-        .take(limit)
-        .map(Check::item)
-        .collect::<Result<_, _>>()?;
+    let page = rows.get(..limit).unwrap_or(&rows);
+    let stated = check::stated(&reads, page).await?;
+    let items = page.iter().map(|c| c.item(&stated));
+    let items: Vec<CheckItem> = items.collect::<Result<_, _>>()?;
     Ok(ChecksDoc {
         format: ChecksFormat::V1,
         relay: r.url,

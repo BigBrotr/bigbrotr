@@ -731,6 +731,10 @@ mod tests {
             }
         );
 
+        // the hints of NIP-67 are no fault of a relay
+        let (r, end) = frames(&[r#"["EOSE","census",["more"]]"#]);
+        assert_eq!(r.read(end.unwrap()).end, ReadEnd::Eose);
+
         let (r, end) = frames(&[
             r#"["AUTH","c1"]"#,
             r#"["CLOSED","other","error: x"]"#,

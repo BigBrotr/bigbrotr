@@ -32,6 +32,9 @@ const PROFILE: Kind = Kind(0);
 const VANISH: Kind = Kind(62);
 /// The address of the kind 0 of a key.
 const PROFILE_AT: &str = "0:";
+const VANISH_AT: &str = "62:";
+/// The `relay` tag of a request to vanish for all of them (NIP-62).
+const EVERY_RELAY: &str = "ALL_RELAYS";
 
 /// The keys that are compared and signed at once: their events take 1 MB.
 const PART: usize = 1_000;
@@ -355,9 +358,9 @@ impl<C: GenericClient> Signing<'_, C> {
     }
 }
 
-/// The last word of the view of `old`, which `new` follows: its events go, and its key asks each relay of the list to
-/// drop them too, by one kind 62 at `at`, and says in its kind 0, one second later, who publishes now. Without `signer`
-/// the events only go. Returns the date of the kind 0.
+/// The last word of the view of `old`, which `new` follows: its events go, and its key asks every relay to drop them too,
+/// by a kind 62 at `at`, and says in its kind 0, one second later, who publishes now. Without `signer` the events only go.
+/// Returns the date of the kind 0.
 #[expect(
     clippy::too_many_arguments,
     reason = "the facts of one end, for one caller"
@@ -378,20 +381,22 @@ async fn end(
         return Ok(None);
     };
     let until = Some(now + ENDED);
-    for relay in &to.relays {
-        let tags = vec![tag(["relay", relay.as_str()])];
-        let addr = format!("{}:{}", VANISH.0, relay.as_str());
-        let event = own(signer, at, (VANISH, tags, String::new()), addr, until);
-        own_events::put_all(tx, &[event], &[relay.as_str().to_owned()]).await?;
-    }
+    // for every relay, and so with no URL of one: a listed URL can hold a secret path
+    let vanish = (VANISH, vec![tag(["relay", EVERY_RELAY])], String::new());
+    let vanish = own(signer, at, vanish, VANISH_AT.to_owned(), until);
     let last = last.and_then(|last| parse(&last.event).ok());
     let (tags, content) = last.map_or_else(Default::default, |last| {
         (last.event.tags, last.event.content)
     });
     let event = (PROFILE, tags, ended(&content, cut, new)?);
-    let event = own(signer, at + 1, event, PROFILE_AT.to_owned(), until);
+    let last = own(signer, at + 1, event, PROFILE_AT.to_owned(), until);
     let relays: Vec<String> = to.relays.iter().map(|r| r.as_str().to_owned()).collect();
-    own_events::put_all(tx, &[event], &relays).await?;
+    // with no relay to ask, the word alone
+    let said = match relays.is_empty() {
+        true => vec![last],
+        false => vec![vanish, last],
+    };
+    own_events::put_all(tx, &said, &relays).await?;
     Ok(Some(at + 1))
 }
 
