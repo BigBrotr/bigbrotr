@@ -583,14 +583,15 @@ fn gigabytes(bytes: u64) -> String {
     format!("{}.{} GB", thousands(tenths / 10), tenths % 10)
 }
 
-/// `gigabytes` of an amount to free, rounded up: with so much more free the same command goes on.
-fn gigabytes_to_free(bytes: u64) -> String {
+/// `gigabytes` rounded up, for what a command needs and what to free: beside free space rounded down, a refusal never
+/// reads as if there were room.
+fn gigabytes_up(bytes: u64) -> String {
     gigabytes(bytes.div_ceil(TENTH_OF_A_GB).saturating_mul(TENTH_OF_A_GB))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{gigabytes, gigabytes_to_free, thousands};
+    use super::{gigabytes, gigabytes_up, thousands};
 
     // Property: groups of three digits from the right. Source of truth: the counts of docs/spec/cli.md#doctor.
     #[test]
@@ -603,12 +604,12 @@ mod tests {
         assert_eq!(gigabytes(99_999_999), "0.0 GB");
     }
 
-    // Property: the amount to free is never less than what lacks, so no refusal asks for 0.0 GB. Source of truth: the
+    // Property: an amount to free is never less than what lacks, so no refusal asks for 0.0 GB. Source of truth: the
     // sums done here by hand.
     #[test]
     fn an_amount_to_free_is_rounded_up() {
-        assert_eq!(gigabytes_to_free(1), "0.1 GB");
-        assert_eq!(gigabytes_to_free(100_000_000), "0.1 GB");
-        assert_eq!(gigabytes_to_free(12_370_000_000), "12.4 GB");
+        assert_eq!(gigabytes_up(1), "0.1 GB");
+        assert_eq!(gigabytes_up(100_000_000), "0.1 GB");
+        assert_eq!(gigabytes_up(12_370_000_000), "12.4 GB");
     }
 }
