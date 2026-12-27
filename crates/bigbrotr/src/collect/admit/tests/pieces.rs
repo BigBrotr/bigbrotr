@@ -634,6 +634,44 @@ async fn a_row_waits_for_the_copies_of_the_stopped_session() {
     );
 }
 
+// Property: a NIP-77 session of the runner whose end comes after that of the runner covers nothing, a session of history as
+// an audit, also when its actor says `ok`: with no checker it asked no id that it left out. Another end stays as it is.
+// Race: the stop of the runner between the need list and the end. Source of truth: docs/spec/collect.md#audit ("so does
+// one that a stop of collect finds there"); the final rows that this test reads off the channel of the chain.
+#[tokio::test]
+async fn an_end_after_the_runner_covers_nothing() {
+    let events = synthetic(1);
+    for filter in ["{}", r#"{"revisit":true,"audit":true}"#] {
+        for (status, want) in [
+            (Status::Ok, Status::Interrupted),
+            (Status::Violation, Status::Violation),
+        ] {
+            let map: SharedMap = Arc::default();
+            let (mut s, mut chain, hub, _toward) = hub_stage(&map);
+            hub.run(SessionId(8));
+            let session = open(8, A, Method::Neg, filter, now_ms());
+            assert!(s.take(session).await.is_ok());
+            known(&map, &events);
+            assert!(need_of(&mut s, 8, ALL, &ids(&events)).await.taken);
+            hub.close();
+            let end = Report::SessionEnd(neg_end(8, A, status));
+            assert!(s.take(end).await.is_ok());
+            assert!(s.advance(now_ms() + 10_000).await.is_ok());
+            let mut rows = Vec::new();
+            while let Some(item) = chain.try_recv() {
+                match item {
+                    Item::Session(row, ..) if row.status != Status::Open => {
+                        rows.push((row.status, row.t_from == row.t_to));
+                    }
+                    Item::Announced { .. } => panic!("a sighting of an id with no proof"),
+                    _ => {}
+                }
+            }
+            assert_eq!(rows, [(want, true)], "{filter} {status:?}");
+        }
+    }
+}
+
 // Property: what a stopped session said is back goes to the session that goes on for it, and an id that the relay lists
 // and does not serve for its body is not back. Source of truth: docs/spec/collect.md#audit, "Returns"; one of the three ids
 // is known, one is served and one is not.
@@ -677,8 +715,9 @@ async fn an_audit_shares_no_piece() {
     let events = synthetic(4);
     let map: SharedMap = Arc::default();
     let (mut s, _chain, hub, _toward) = hub_stage(&map);
-    let at = |e: &Event| e.created_at;
-    let oldest = events.iter().map(at).min().unwrap();
+    let oldest = events.iter().map(|e| e.created_at).min().unwrap();
+    // Ids of the first list that the relay does not serve, and lists no more.
+    let expired: Vec<EventId> = (10..22).map(made_up).collect();
     let revisit = |n| {
         let filter = r#"{"revisit":true}"#;
         open(n, A, Method::Neg, filter, now_ms())
@@ -697,16 +736,21 @@ async fn an_audit_shares_no_piece() {
         let filter = r#"{"revisit":true,"audit":true}"#;
         let audit = open(n, A, Method::Neg, filter, now_ms());
         assert!(s.take(audit).await.is_ok());
-        // Refused for its size, taken, and compared once more.
-        for (most, taken) in [(1, false), (u64::MAX, true), (u64::MAX, true)] {
+        let listed = [ids(&events), expired.clone()].concat();
+        // Refused for its size, taken, and compared once more for the ids that did not come.
+        for (most, taken, listed) in [
+            (1, false, &listed),
+            (u64::MAX, true, &listed),
+            (u64::MAX, true, &ids(&events)),
+        ] {
             let (reply, took) = oneshot::channel();
             let list = Report::Need {
                 session: SessionId(n),
                 window: ALL,
-                remote_ids: 9,
+                remote_ids: 16,
                 local: 5,
                 shared: Some(oldest + 1_000_000),
-                ids: ids(&events),
+                ids: listed.clone(),
                 most,
                 room: bigbrotr_net::neg::ListPermit::default(),
                 reply,
@@ -714,6 +758,21 @@ async fn an_audit_shares_no_piece() {
             assert!(s.take(list).await.is_ok());
             lists(&mut s).await;
             assert_eq!(took.await.unwrap().taken, taken);
+            if listed.len() == events.len() {
+                assert_eq!(bodies(&mut s, n, None, true).await, Next::Done);
+            } else if taken {
+                let first = asked(bodies(&mut s, n, None, false).await);
+                assert_eq!(first.len(), listed.len());
+                for e in &events {
+                    let body = copy(e, A, n, Method::Req, now_ms());
+                    assert!(s.take(body).await.is_ok());
+                }
+                let mut next = Next::Ask(first);
+                while let Next::Ask(_) = next {
+                    next = bodies(&mut s, n, Some(&expired), false).await;
+                }
+                assert_eq!(next, Next::Again);
+            }
         }
         let have = Report::Have {
             session: SessionId(n),
@@ -721,13 +780,6 @@ async fn an_audit_shares_no_piece() {
             room: bigbrotr_net::neg::ListPermit::default(),
         };
         assert!(s.take(have).await.is_ok());
-        let first = asked(bodies(&mut s, n, None, false).await);
-        assert_eq!(first.len(), 4);
-        for e in &events {
-            let copy = copy(e, A, n, Method::Req, now_ms());
-            assert!(s.take(copy).await.is_ok());
-        }
-        assert_eq!(bodies(&mut s, n, Some(&[]), false).await, Next::Done);
         samples_of(&mut s, n).await;
         let end = Report::SessionEnd(neg_end(n, A, status));
         assert!(s.take(end).await.is_ok());

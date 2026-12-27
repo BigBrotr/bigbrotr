@@ -175,6 +175,8 @@ mod sync {
         left: Vec<usize>,
         compares: bool,
         again: Vec<BTreeSet<EventId>>,
+        /// The credit goes to 0 with the first body that comes.
+        dry: bool,
     }
 
     impl Stage {
@@ -190,6 +192,7 @@ mod sync {
                 left: Vec::new(),
                 compares: false,
                 again: Vec::new(),
+                dry: false,
             }
         }
 
@@ -225,6 +228,9 @@ mod sync {
                     }
                     Report::Copy { copy, .. } => {
                         self.bodies.insert(copy.event().id);
+                        if self.dry {
+                            run.pool.credit().set(0);
+                        }
                     }
                     Report::Need {
                         window,
@@ -711,21 +717,24 @@ mod sync {
     #[tokio::test(start_paused = true)]
     async fn an_audit_leaves_nothing() {
         let (events, w) = signed(1_400);
+        let all = ids_of(&events);
         let (_net, _tap, mut run) = tapped(events, 1_000_000, Play::pass()).await;
-        let mut stage = Stage::new(u64::MAX);
+        let (mut stage, mut audit) = (Stage::new(u64::MAX), Stage::new(u64::MAX));
+        (stage.dry, audit.dry) = (true, true);
         let pool = run.pool.clone();
         let credit = pool.credit().get();
         let end = |(end, resumes): (SessionEnd, bool)| (end.status, end.parked, resumes);
-        pool.credit().set(0);
         let left = (Status::NoCredit, true, false);
         assert_eq!(end(stage.session(&mut run, 101, w).await), left);
-        let mut audit = Stage::new(u64::MAX);
+        pool.credit().set(credit);
         let nothing = (Status::NoCredit, false, false);
         assert_eq!(end(audit.audit(&mut run, 102, w).await), nothing);
         pool.credit().set(credit);
+        (stage.dry, audit.dry) = (false, false);
         let whole = (Status::Ok, false, false);
         assert_eq!(end(audit.audit(&mut run, 103, w).await), whole);
-        assert_eq!((audit.named, audit.took.len()), (2_800, 2));
+        // The relay gave the list of the whole window once more.
+        assert_eq!((audit.took.len(), audit.again), (1, vec![all]));
         let resumed = (Status::Ok, false, true);
         assert_eq!(end(stage.session(&mut run, 104, w).await), resumed);
         assert_eq!((stage.named, stage.took.len()), (1_400, 1));

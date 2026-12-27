@@ -616,8 +616,18 @@ impl Hub {
         s.sessions.remove(&e.session);
         drop(s);
         self.cut_unproved(&mut e);
-        Some(e)
+        Some(interrupted(e))
     }
+}
+
+/// The end of a session that the runner takes no more, as it has ended. A NIP-77 one covers nothing: its actor can have got
+/// no ids for its samples, and nobody reads what an audit finds gone.
+fn interrupted(mut e: SessionEnd) -> SessionEnd {
+    if e.method == Method::Neg && (e.status == Status::Ok || !e.window.is_empty()) {
+        e.status = Status::Interrupted;
+        e.window.t_from = e.window.t_to;
+    }
+    e
 }
 
 /// The change of the live `pos` that the final row of a session carries: the gap start that its end leaves, NULL when

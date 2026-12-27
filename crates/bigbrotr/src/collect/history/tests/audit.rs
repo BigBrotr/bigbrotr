@@ -517,7 +517,8 @@ async fn failed_sessions_write_nothing() {
             assert_eq!(ids, sorted(&[&lost, &hides]));
             assert_eq!(back.len(), 1);
         } else {
-            assert!(audits.iter().all(|a| a.status != "ok" && a.compared == 0));
+            let nothing = |a: &Audit| a.status != "ok" && a.compared == 0;
+            assert!(audits.iter().all(nothing), "{audits:?}");
             assert_eq!((gone.len(), back.len()), (1, 0), "{end}");
         }
         assert_eq!(horizons, [], "{end}");
