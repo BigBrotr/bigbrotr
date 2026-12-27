@@ -2301,8 +2301,8 @@ async fn rank_daily_after_follow_span() {
 // maintain::statistics_after_a_restore (#2744). Property: a restore on a later day than its backup leaves each
 // statistics table empty, with no day and in the state `rebuilding`. The day job comes first and writes into none of
 // them, nothing into `headline_log`, and the ranking does not start; the rebuilds then make each table of the whole
-// record, and only then the ranking runs. The day after the backup never gets a row in the log, and the day after that
-// one does. The job tries the row of `deletion_log` at each check: it waits for `id_index`, which no job here builds.
+// record, and only then the ranking runs and the log gets the rows of the last closed day, which these tables show; the
+// next day has its rows too. The job tries the row of `deletion_log` at each check: it waits for `id_index`, which no job here builds.
 // The marked events are not known before `deletion` is built: `prune --marked` is refused, and after it finds the one
 // that is written here. Source of truth: docs/spec/statistics.md#rebuild (the row "a restore") and #headline-log,
 // docs/spec/data.md#marked-level, the number of events and the list written here, a second rebuild of each table.
@@ -2393,7 +2393,7 @@ async fn statistics_after_a_restore() {
     assert_eq!(started, ["rebuilds", "statistics", "rank", "statistics"]);
     assert_eq!(held("rebuilding").await, Vec::<String>::new());
     assert_eq!(runs().await, [(first + 1, 3)]);
-    assert_eq!(logged_days().await, Vec::<i64>::new());
+    assert_eq!(logged_days().await, [first + 1]);
     let plan = marked().await.unwrap();
     assert_eq!((plan.events, plan.marked.unwrap().deleted), (Some(1), 1));
     let events = "SELECT toUInt64(sum(n)) FROM kind_day";
@@ -2419,7 +2419,7 @@ async fn statistics_after_a_restore() {
     bring(&b, relay(&b, "a").await, 1, Vec::new()).await;
     let (started, _) = until_idle(&mut m, day(2) + 3 * HOUR_MS).await;
     assert_eq!(started, ["statistics", "rank"]);
-    assert_eq!(logged_days().await, [first + 2]);
+    assert_eq!(logged_days().await, [first + 1, first + 2]);
 }
 
 // maintain::statistics_of_a_removed_month (#2751). Property: the statistics of a month that `keep` removed are the same in

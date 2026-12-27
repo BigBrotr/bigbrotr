@@ -536,7 +536,8 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, _| i.behind.is_some(),
         says: "searches by id or tag, or statistics, are incomplete",
         fix: "`bigbrotr doctor` names what is not whole; `docker compose logs maintain --tail 50` has the error of a job \
-              that fails each time",
+              that fails each time; for a killed maintain, a larger maintain in [resources.memory_parts] of bigbrotr.toml, \
+              then `bigbrotr config env && docker compose up -d`",
     },
     Rule {
         name: "DiskLow",
