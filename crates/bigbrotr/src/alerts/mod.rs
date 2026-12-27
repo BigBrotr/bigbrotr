@@ -487,6 +487,24 @@ pub(crate) const RULES: &[Rule] = &[
         fix: "`bigbrotr status relays` gives the reason of each relay; if connections fail, check the network and the DNS of this host first",
     },
     Rule {
+        name: "LiveStopped",
+        severity: Severity::Critical,
+        sends: true,
+        when: "live lag above 30 min for 5 min",
+        condition: |i| {
+            let lag = i.live_lag_p95_s.filter(|s| *s > LIVE_STOPPED_S)?;
+            Some(format!("live {} behind", age(whole(lag * 1_000.0))))
+        },
+        hold_s: 5 * 60,
+        at_once: None,
+        exists: with_collect,
+        because: &CAUSES,
+        read: |i, _| i.live_lag_p95_s.is_some(),
+        says: "live stands still: what the relays send now is not stored",
+        fix: "`docker compose logs collect --tail 50` has the error of the write that is sent again; `bigbrotr status \
+              collect` names the stage that holds it",
+    },
+    Rule {
         name: "LiveLagHigh",
         severity: Severity::Warn,
         sends: false,

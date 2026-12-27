@@ -1440,7 +1440,8 @@ async fn after_removals(db: &TempDb, n: u64, hour: i64, ms: i64) -> Vec<(String,
 // created_at, makes the answer `absent` with its cause and its end from its own millisecond on, until a later `back` or
 // a sighting at or after it, by any method; the newest removal counts, and a horizon is the cause before any other. An
 // event at the horizon is not below it. A horizon proves absence also on a relay that never gave the event; a session
-// that proves absence has no cause. A kind of the restricted set has no removal and no absence. An event that a prune
+// that proves absence has no cause, and proves none of a replaced version. A kind of the restricted set has no removal
+// and no absence. An event that a prune
 // removed is `unknown` also after a gone row, and one that came again after the prune has its removals. bb.presence_of
 // gives the answers of bb.presence. Source of truth: docs/spec/data.md#presence and the rows written here, answered by
 // hand.
@@ -1837,6 +1838,8 @@ async fn presence_reads_removals() {
         let c = match n {
             7 => "unknown restricted_kind - -",
             12 | 13 => "unknown removed - -",
+            // The record holds a newer profile, so the walk of the relay says nothing of this one.
+            9 => "unknown not_provable - -",
             _ => "absent - - 2",
         };
         let want = [
@@ -1908,8 +1911,8 @@ async fn v05_scan_views_canonical() {
             "INSERT INTO sightings (created_at, id, relay, method, src, kind, first_seen, ins) \
              VALUES (1600000000, unhex('{id}'), 2, 'req', 0, 1, '2026-12-01 00:00:00.000', {INS})"
         ),
-        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
-         VALUES (2, '2026-12-03 00:00:00.500', 8, 'auth', 1500000000, 1600000001, 4)"
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+         VALUES (2, '2026-12-03 00:00:00.500', 8, 'auth', 1500000000, 1600000001, 4, [(4, 4), (20000, 29999)])"
             .to_owned(),
     ] {
         run(&db, &sql).await;
@@ -1933,7 +1936,10 @@ async fn v05_scan_views_canonical() {
     );
     assert_eq!(
         read(&db, "retention").await,
-        ["wss://a.example auth 2026-12-03 00:00:00.500 8 1500000000 1600000001 4"]
+        [
+            "wss://a.example auth 2026-12-03 00:00:00.500 8 1500000000 1600000001 4 \
+             [(4,4),(20000,29999)]"
+        ]
     );
     for (day, cause) in [(2, "unexplained"), (3, "retention")] {
         assert_eq!(
@@ -2135,7 +2141,9 @@ async fn views_declare_their_columns() {
             .clickhouse_as(&db.reader().await)
             .query(&fixture::views(
                 &db,
-                &format!("DESCRIBE (SELECT * FROM bb.{name}{args})"),
+                &format!(
+                    "DESCRIBE (SELECT * FROM bb.{name}{args}) SETTINGS print_pretty_type_names = 0"
+                ),
             ))
             .fetch_all()
             .await

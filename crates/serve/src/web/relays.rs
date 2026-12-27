@@ -97,8 +97,10 @@ pub(super) async fn relays(
 ) -> Result<Html, Problem> {
     let view: Option<View> = p.one("view", params::word);
     let mut filter = matching(&mut p);
-    // the form of a part of a host sends its field also when it is empty
-    filter.q = filter.q.filter(|q| !q.is_empty());
+    // the form of a part of a host sends its field also when it is empty, and a keyboard adds a space: the address, which
+    // the documents of the page are written from, has neither
+    let q = filter.q.map(|q| q.trim().to_owned());
+    filter.q = q.filter(|q| !q.is_empty());
     let sort: Option<Sort> = p.one("sort", params::word);
     let asked = p.page();
     p.done()?;
@@ -572,6 +574,8 @@ struct ListPage {
     head: &'static str,
     order: &'static str,
     matching: u64,
+    /// This page of the list as a file.
+    csv: Option<String>,
     columns: Vec<Column>,
     unsaid: Vec<(&'static str, Vec<&'static str>)>,
     rows: Vec<Row>,
@@ -594,7 +598,11 @@ impl ListPage {
             ..
         } = columns(&doc.items, asked, now_ms);
         let own = |with: &[(&str, &str)]| asked.address.to(PATH, &["cursor"], with);
-        let json = asked.json();
+        let source = Source {
+            sql: sql(asked),
+            ..Source::new(&["bb.relay", "bigbrotr.relays/1"], doc.as_of_ms)
+                .of_list(context.json(asked.json()))
+        };
         let size = |rows: &u16| Size {
             rows: *rows,
             href: own(&[("limit", &rows.to_string())]),
@@ -631,6 +639,7 @@ impl ListPage {
                 Sort::ReachableShare => "reachable, 30 d",
             },
             matching: doc.matching,
+            csv: source.csv.clone(),
             rows: doc.items.iter().map(|item| row(context, item)).collect(),
             compare: is_directory.then_some(super::compare::PATH),
             whole: PATH.to_owned(),
@@ -641,11 +650,7 @@ impl ListPage {
                 as_of_ms: Some(doc.as_of_ms),
                 place: Some(Place::Relays),
                 method: columns.iter().map(|c| fmt::said(c.method)).collect(),
-                sources: vec![Source {
-                    json: context.json(json),
-                    sql: sql(asked),
-                    ..Source::new(&["bb.relay", "bigbrotr.relays/1"], doc.as_of_ms)
-                }],
+                sources: vec![source],
                 // the command has no filter on one relay
                 cli: asked.filter.url.is_none().then(|| asked.cli()),
                 share: Some(Share {
@@ -952,7 +957,7 @@ fn sql(asked: &Asked) -> Option<String> {
         }
     }
     Some(format!(
-        "SELECT url, network, state, state_reason\nFROM bb.relay\nWHERE {}\nORDER BY url",
+        "SELECT url, network, state, state_reason\n-- the census copies the states once a round: a later change is not here yet\nFROM bb.relay\nWHERE {}\nORDER BY url",
         conditions.join(" AND ")
     ))
 }

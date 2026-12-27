@@ -268,10 +268,15 @@ def check(guide, root=ROOT, binary=None):
 # ---------- the references, generated from the binary ----------
 
 
+class NoCommand(SystemExit):
+    """The binary refused a command as one that it does not have, or with other arguments (exit 2)."""
+
+
 def run(binary, *args):
     r = subprocess.run([str(binary), *args], capture_output=True, text=True, env=clean_env(), timeout=HELP_TIMEOUT)
     if r.returncode != 0:
-        raise SystemExit("build: bigbrotr %s exited %d: %s" % (" ".join(args), r.returncode, r.stderr.strip()))
+        kind = NoCommand if r.returncode == 2 else SystemExit
+        raise kind("build: bigbrotr %s exited %d: %s" % (" ".join(args), r.returncode, r.stderr.strip()))
     return r.stdout
 
 
@@ -413,6 +418,44 @@ def fields(schema, defs, at=""):
         yield from fields(schema["items"], defs, at + "[]")
     if isinstance(schema.get("additionalProperties"), dict):
         yield from fields(schema["additionalProperties"], defs, at + ".*")
+
+
+def api(binary):
+    """What the version of the binary answers with: its OpenAPI document, and beside the documents of the API each one
+    that only a command prints."""
+    document = json.loads(run(binary, "schema", "openapi"))
+    schemas = document["components"]["schemas"]
+    for name in documents(binary):
+        if name not in schemas:
+            schemas[name] = json.loads(run(binary, "schema", "json", name))
+    return document
+
+
+def reference_changes(binary, before, work):
+    """What the API and the documents have, changed or lost since the tag before, whose binary is `before`: a path with
+    no file where the binary is not at hand, None for the first tag."""
+    head = "# API changes\n\n"
+    if before is None:
+        return head + "No earlier tag exists: this is the first version with an API.\n"
+    if not before.is_file():
+        return head + ("The binary of the version before this one was not there when this page was built, so the two are "
+                       "not compared.\n")
+    try:
+        older = api(before)
+    except NoCommand:
+        # The binary of a tag stays as it is: it lacks what a later version asks.
+        return head + ("The version before this one has no command that prints its API as this one reads it, so the two "
+                       "are not compared.\n")
+    files = [work / "api-before.json", work / "api.json"]
+    for file, document in zip(files, (older, api(binary))):
+        file.write_text(json.dumps(document), encoding="utf-8")
+    text = run(binary, "schema", "changes", *map(str, files))
+    head += ("What the HTTP API and the documents of `--json` have, changed or lost since version %s. A client that "
+             "ignores a field and accepts a word that it does not know needs only the lines that say more than \"added\"."
+             "\n\n" % html.escape(older["info"]["version"]))
+    if "\n|" not in text:
+        return head + html.escape(text)
+    return head + tables_html(tables("changes", text), {"Meaning"}, lambda of, r: slug("%s %s" % (of, r[0])))
 
 
 def reference_dictionary(binary, root):
@@ -583,9 +626,10 @@ def mdbook(src, out, title, mdbook_bin):
         p.write_text(text, encoding="utf-8")
 
 
-def build_book(root, binary, out, label, commit, work, mdbook_bin):
-    """One version of the documents: the pages of docs/guide/ of the tree, the references from its binary. A tag keeps
-    this function for good and every later build calls it (tag_book): its name and these arguments never change."""
+def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
+    """One version of the documents: the pages of docs/guide/ of the tree, the references from its binary. `before`: the
+    binary of the tag before, a path with no file where it is not at hand, None for the first one. A tag keeps this
+    function for good and every later build calls it (tag_book): its name and these arguments never change."""
     same_build(binary, root, commit)
     guide = root / "docs/guide"
     errors = check(guide, root, binary)
@@ -603,6 +647,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin):
     (ref / "configuration.md").write_text(reference_configuration(binary), encoding="utf-8")
     (ref / "metrics.md").write_text(reference_metrics(binary), encoding="utf-8")
     (ref / "schemas.md").write_text(reference_schemas(binary, ref), encoding="utf-8")
+    (ref / "changes.md").write_text(reference_changes(binary, before, work), encoding="utf-8")
     (ref / "dictionary.md").write_text(reference_dictionary(binary, root), encoding="utf-8")
     (ref / "screens.md").write_text(reference_screens(root), encoding="utf-8")
     (src / "alerts.md").write_text(reference_alerts(binary), encoding="utf-8")
@@ -630,20 +675,20 @@ TAG_BOOK = """
 import sys
 from pathlib import Path
 root, binary, out, work = map(Path, sys.argv[1:5])
-label, commit, mdbook_bin = sys.argv[5:]
+label, commit, mdbook_bin, before = sys.argv[5:]
 sys.path.insert(0, str(root / "docs/guide"))
 import guide
-guide.build_book(root, binary, out, label, commit, work, mdbook_bin)
+guide.build_book(root, binary, out, label, commit, work, mdbook_bin, Path(before) if before else None)
 """
 
 
-def tag_book(tree, binary, out, label, commit, work, mdbook_bin):
+def tag_book(tree, binary, out, label, commit, work, mdbook_bin, before):
     """The documents of a tag, built by the guide.py of its own tree: the commands of the binary and what they print
     change between versions, and that file is the one that fits the binary of the tag. A process of its own, so no
     module of this tree takes the place of one of the tag, and without the environment of the caller: in the site
     workflow it holds a token."""
     r = subprocess.run([sys.executable, "-I", "-B", "-c", TAG_BOOK, *map(str, (tree, binary, out, work)), label, commit,
-                        mdbook_bin], stderr=subprocess.PIPE, text=True, env=clean_env())
+                        mdbook_bin, str(before or "")], stderr=subprocess.PIPE, text=True, env=clean_env())
     if r.returncode != 0:
         raise SystemExit("build: the guide.py of the tag failed for /docs/%s/:\n%s" % (label, r.stderr.strip()))
 
@@ -654,11 +699,19 @@ def has_guide(root, tag):
                           capture_output=True).returncode == 0
 
 
+TAG = re.compile(r"v(\d+)\.(\d+)\.0")
+
+
 def tag_version(tag):
-    m = re.fullmatch(r"v(\d+)\.(\d+)\.0", tag)
+    m = TAG.fullmatch(tag)
     if not m:
         raise SystemExit("build: %s is not a tag vX.Y.0" % tag)
     return "%s.%s" % m.groups()
+
+
+def number(tag):
+    """The version of a tag, as it is compared: 0.10 comes after 0.9."""
+    return tuple(map(int, tag_version(tag).split(".")))
 
 
 def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
@@ -678,7 +731,15 @@ def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
         versions = sorted((tag_version(tag) for tag, _ in tags if has_guide(root, tag)),
                           key=lambda v: [int(n) for n in v.split(".")], reverse=True)
         front.build(root, site, commit, tmp / "site", mdbook_bin, url, demo is not None, versions)
-        build_book(root, binary, site / "docs/dev", "dev", commit, tmp / "dev", mdbook_bin)
+        released = sorted((number(tag), tag_binary) for tag, tag_binary in tags)
+        known = [number(tag) for tag in git(root, "tag", "-l", "v*.*.0").split() if TAG.fullmatch(tag)]
+
+        def before(version):
+            """The binary of the newest tag before the version; a path with no file where the build got none of them."""
+            earlier = [b for v, b in released if v < version]
+            return earlier[-1] if earlier else tmp / "no-binary" if any(v < version for v in known) else None
+
+        build_book(root, binary, site / "docs/dev", "dev", commit, tmp / "dev", mdbook_bin, before((float("inf"),)))
         for tag, tag_binary in tags:
             version = tag_version(tag)
             if not has_guide(root, tag):
@@ -687,7 +748,7 @@ def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
             tree = tree_of(root, tag, tmp / ("tree-" + version))
             tag_commit = git(root, "rev-parse", "--short=12", tag + "^{commit}").strip()
             tag_book(tree, tag_binary, site / "docs" / version, version, tag_commit, tmp / ("book-" + version),
-                     mdbook_bin)
+                     mdbook_bin, before(number(tag)))
         # The binary names the documents of its version (https://bigbrotr.com/docs/0.1/backup): until the release of
         # that version, those of dev answer there.
         coming = workspace_version(root).rpartition(".")[0]

@@ -361,6 +361,13 @@ pub(crate) enum SchemaCmd {
     Alerts,
     /// Print the OpenAPI 3.1 document of the HTTP API: what serve gives at /openapi.json
     Openapi,
+    /// Print what the API of one release has, changed or lost against an earlier one, as Markdown
+    Changes {
+        /// The file that schema openapi of the earlier release printed
+        older: PathBuf,
+        /// The file of the later one
+        newer: PathBuf,
+    },
 }
 
 /// How text for people looks here: a terminal gets aligned columns and symbols, a pipe tab-separated words.

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use bigbrotr_core::Access;
 use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::policy::Removed;
 use bigbrotr_core::verify::{self, Admitted, Reject, admit};
 use bigbrotr_core::{Event, KindPolicy, Level, Method, Received, RelayId, SessionId, parse};
 use bigbrotr_store::ops::prune::Poorer;
@@ -85,6 +86,11 @@ impl Admission {
         }
     }
 
+    /// From here on, no event of `removed` comes in.
+    pub(super) fn leaves_out(&mut self, removed: Removed) {
+        self.policy = Arc::new(KindPolicy::clone(&self.policy).with_removed(removed));
+    }
+
     pub(super) fn max_event_size(&self) -> u32 {
         self.max_event_size
     }
@@ -119,7 +125,7 @@ impl Admission {
         let event = parse(raw)?.event;
         let content = usize::try_from(content_len).unwrap_or(usize::MAX);
         let request = matches!(event.kind.0, 5 | 62) && matches!(level, Poorer::Lean);
-        let level = match (self.policy.level_of(event.kind, content), level) {
+        let level = match (self.policy.level_for(&event, content), level) {
             (Level::Skip, _) => {
                 return Err(Reject::Skipped {
                     id: event.id,

@@ -182,12 +182,33 @@ fn text_renders_from_document() {
 fn by_relay() -> CoverageDoc {
     changed("coverage", |doc| {
         let window = |from: u64, to: u64, status: &str| json!({ "t_from": from, "t_to": to, "status": status });
-        doc["items"] = json!([
-            { "relay": "wss://relay.nostr.bg", "method": "req", "covered_share": 0.846_581, "refused": 0,
-              "windows": [window(1_704_067_200, 1_796_083_200, "ok"), window(1_688_169_600, 1_704_067_200, "interrupted")] },
-            { "relay": format!("wss://{}.example", "a".repeat(200)), "method": "neg", "covered_share": null, "refused": 3,
-              "windows": [] },
+        let of = |relay: &str, method: &str, share: Value, refused: u64, windows: Value| {
+            json!({ "relay": relay, "covered_share": share, "windows": windows, "refused": refused,
+                    "methods": [{ "method": method, "covered_share": share, "windows": windows, "refused": refused }] })
+        };
+        let windows = json!([
+            window(1_704_067_200, 1_796_083_200, "ok"),
+            window(1_688_169_600, 1_704_067_200, "interrupted"),
         ]);
+        let long = format!("wss://{}.example", "a".repeat(200));
+        doc["items"] = json!([
+            of("wss://relay.nostr.bg", "req", 0.846_581.into(), 0, windows),
+            of(&long, "neg", Value::Null, 3, json!([])),
+        ]);
+    })
+}
+
+/// One relay, which one method read whole and the other one not at all.
+fn of_one_relay() -> CoverageDoc {
+    changed("coverage", |doc| {
+        let window = |status: &str| json!([{ "t_from": 1_704_067_200, "t_to": 1_796_860_800, "status": status }]);
+        doc["items"] = json!([{
+            "relay": "wss://relay.nostr.bg", "covered_share": 1.0, "windows": window("ok"), "refused": 4,
+            "methods": [
+                { "method": "neg", "covered_share": 0.0, "windows": window("refused"), "refused": 4 },
+                { "method": "req", "covered_share": 1.0, "windows": window("ok"), "refused": 0 },
+            ],
+        }]);
     })
 }
 
@@ -646,6 +667,12 @@ pub(crate) fn references() -> Vec<Reference> {
             "coverage/relay",
             "bigbrotr coverage",
             &by_relay(),
+            of_coverage,
+        ),
+        Reference::new(
+            "coverage/one",
+            "bigbrotr coverage --relay wss://relay.nostr.bg",
+            &of_one_relay(),
             of_coverage,
         ),
         Reference::new(
@@ -1115,6 +1142,7 @@ fn first_screen_fits() {
         let item = &mut doc["items"][0];
         for field in [
             "authors",
+            "ranked",
             "replies",
             "quotes",
             "reactions",

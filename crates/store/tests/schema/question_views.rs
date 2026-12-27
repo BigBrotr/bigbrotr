@@ -544,9 +544,10 @@ async fn views_need_no_setting() {
     assert_eq!(turned_on, [""; 0]);
 }
 
-// Property: an event that was cited on an insert day has its id in hex, the authors of its reference and the five counts;
-// a row written twice is one, equal numbers go by id, and an insert day after as_of has none. Source of truth: the rows
-// written here, and docs/spec/statistics.md#cited-day.
+// Property: an event that was cited on an insert day has its id in hex, the authors of its reference, those of them in the
+// ranking with its run, none for a day with no ranking, and the five counts; a row written twice is one, equal numbers go
+// by id, and an insert day after as_of has none. Source of truth: the rows written here, and
+// docs/spec/statistics.md#cited-day.
 #[tokio::test]
 async fn cited_day_by_authors() {
     let db = database().await;
@@ -558,14 +559,15 @@ async fn cited_day_by_authors() {
         "cited_day",
         &[
             [
-                row(D1, "any", "cd", "3, 2, 0, 3, 0, 0"),
-                row(D1, "any", "ab", "3, 0, 0, 3, 1, 0"),
-                row(D1, "reply", "cd", "2, 2, 0, 3, 0, 0"),
-                row(D2, "zap", "00", "7, 0, 0, 0, 0, 7"),
+                row(D1, "any", "cd", "3, 0, 2, 0, 3, 0, 0, 0"),
+                row(D1, "any", "ab", "3, 0, 0, 0, 3, 1, 0, 0"),
+                row(D1, "reply", "cd", "2, 0, 2, 0, 3, 0, 0, 0"),
+                row(D2, "reply", "ab", "4, 0, 4, 0, 0, 0, 0, 31"),
+                row(D2, "zap", "00", "7, 1, 0, 0, 0, 0, 7, 31"),
             ]
             .join(", "),
-            row(D2, "zap", "00", "7, 0, 0, 0, 0, 7"),
-            row(D3, "any", "ab", "9, 9, 0, 0, 0, 0"),
+            row(D2, "zap", "00", "7, 1, 0, 0, 0, 0, 7, 31"),
+            row(D3, "any", "ab", "9, 0, 9, 0, 0, 0, 0, 0"),
         ],
     )
     .await;
@@ -574,10 +576,14 @@ async fn cited_day_by_authors() {
     assert_eq!(
         read(&db, "cited_day").await,
         [
-            format!("2026-11-03 any {} 3 0 0 3 1 0 2026-11-04", id("ab")),
-            format!("2026-11-03 any {} 3 2 0 3 0 0 2026-11-04", id("cd")),
-            format!("2026-11-03 reply {} 2 2 0 3 0 0 2026-11-04", id("cd")),
-            format!("2026-11-04 zap {} 7 0 0 0 0 7 2026-11-04", id("00")),
+            format!("2026-11-03 any {} 3 \\N 0 0 3 1 0 \\N 2026-11-04", id("ab")),
+            format!("2026-11-03 any {} 3 \\N 2 0 3 0 0 \\N 2026-11-04", id("cd")),
+            format!(
+                "2026-11-03 reply {} 2 \\N 2 0 3 0 0 \\N 2026-11-04",
+                id("cd")
+            ),
+            format!("2026-11-04 reply {} 4 0 4 0 0 0 0 31 2026-11-04", id("ab")),
+            format!("2026-11-04 zap {} 7 1 0 0 0 0 7 31 2026-11-04", id("00")),
         ]
     );
 }

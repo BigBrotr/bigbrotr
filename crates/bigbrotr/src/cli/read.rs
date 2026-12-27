@@ -48,7 +48,7 @@ pub(crate) struct RankArgs {
 /// `coverage`: the filters of `GET /v1/coverage` (docs/spec/api.md#res-coverage).
 #[derive(clap::Args, Debug)]
 pub(crate) struct CoverageArgs {
-    /// One row per relay and method, or one row per month
+    /// One row per relay, or one row per month
     #[arg(long, value_enum, default_value_t = By::Relay)]
     pub(crate) by: By,
     /// One relay
@@ -386,6 +386,9 @@ pub(crate) enum StatsCmd {
         /// Count and order by this kind of reference
         #[arg(long, value_enum, default_value_t = Reference::Any)]
         reference: Reference,
+        /// Only the events of this record, not those of which only the references are here
+        #[arg(long, value_enum)]
+        only: Option<Only>,
         #[command(flatten)]
         page: Page,
         #[command(flatten)]
@@ -795,6 +798,20 @@ impl From<Period> for doc::Period {
             Period::Day => doc::Period::Day,
             Period::Week => doc::Period::Week,
             Period::Month => doc::Period::Month,
+        }
+    }
+}
+
+/// Which of the cited events `stats cited` lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Only {
+    Stored,
+}
+
+impl From<Only> for doc::Only {
+    fn from(only: Only) -> doc::Only {
+        match only {
+            Only::Stored => doc::Only::Stored,
         }
     }
 }

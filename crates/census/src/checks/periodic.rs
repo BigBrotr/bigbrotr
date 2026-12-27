@@ -125,7 +125,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         let Some(_unit) = self.net.parts.unit(r.url.host(), Use::Ssl, s.at_ms) else {
             return none("the rest of its host has no room");
         };
-        let kept = self.kept(r.url.as_str());
+        let kept = self.kept(r.url.as_str()) + self.net.for_live_of(r);
         let mut row = match self.net.budget(r, s.at_ms, kept, Share::Unit).await {
             Ok(_) => {
                 let net = self.net;

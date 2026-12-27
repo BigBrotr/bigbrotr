@@ -209,3 +209,27 @@ async fn home_numbers_are_fields() {
         (303, Some("/relays/wss/r1.example"))
     );
 }
+
+// Property: a block whose read fails has its notice, and the rest of the page is there; the headline numbers are the
+// answer of the page. Source of truth: docs/spec/web.md#speed, "A block whose read fails"; tables of this test's own
+// database that are not there.
+#[tokio::test]
+async fn a_block_fails_alone() {
+    let db = world_with(&numbers()).await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    ch(&db, "DROP TABLE kind_day").await;
+    let page = asked(addr, "/", OPS).await;
+    assert_eq!(page.status, 200, "{}", page.text());
+    let page = tags(page.text());
+    in_order(
+        &words(&page),
+        &[
+            "Events seen, November 2026".to_owned(),
+            "Events by family: not read this time".to_owned(),
+            "Events seen by day".to_owned(),
+        ],
+    );
+    ch(&db, "DROP TABLE headline_log").await;
+    let page = asked(addr, "/", OPS).await;
+    assert!(page.status >= 500, "{}", page.status);
+}

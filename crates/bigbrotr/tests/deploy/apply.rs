@@ -150,17 +150,42 @@ fn nightly_copies_the_install_files(release: &Release) {
     assert_eq!(copies_in(release, "install", &id), own_files(release));
 }
 
-/// Serve reads every key, because it shows the file, so each change of the file makes it again too.
+/// The value of `resources.bandwidth` that serve shows of the file.
+fn shown_bandwidth(release: &Release) -> Value {
+    let doc = super::serve::shown(release);
+    let mut values = doc["values"].as_array().unwrap().iter();
+    let bandwidth = values.find(|v| v["key"] == "resources.bandwidth");
+    bandwidth.unwrap()["value"].clone()
+}
+
+/// Serve shows the whole file and works with a few of its keys: a change of `since` or of `bandwidth` leaves it as it
+/// runs, and its pages have the new value.
 fn up_recreates_only_changed_roles(release: &Release) {
-    let first = file_of(release, "collect");
+    let started = || release.inspect("serve")["State"]["StartedAt"].clone();
+    let (first, serve) = (file_of(release, "collect"), started());
     set(release, "since", "\"3 days\"");
     let made = made_by(release, || one_way(release));
-    assert_eq!(made, BTreeSet::from(["collect", "serve"]));
+    assert_eq!(made, BTreeSet::from(["collect"]));
     assert_ne!(file_of(release, "collect"), first);
     set(release, "since", "\"7 days\"");
     let made = made_by(release, || one_way(release));
-    assert_eq!(made, BTreeSet::from(["collect", "serve"]));
+    assert_eq!(made, BTreeSet::from(["collect"]));
     assert_eq!(file_of(release, "collect"), first);
+    let path = release.dir.join("bigbrotr.toml");
+    let toml = fs::read_to_string(&path).unwrap();
+    let slower = toml.replacen(
+        "\n[resources]\n",
+        "\n[resources]\nbandwidth = \"3MB/s\"\n",
+        1,
+    );
+    assert_ne!(slower, toml);
+    fs::write(&path, slower).unwrap();
+    let made = made_by(release, || one_way(release));
+    assert_eq!(made, BTreeSet::from(["collect"]));
+    until("serve shows the file", || {
+        shown_bandwidth(release) == "3MB/s"
+    });
+    assert_eq!(started(), serve);
 }
 
 /// The file that each role has as its configuration.
@@ -175,7 +200,7 @@ fn role_files_stay(release: &Release) {
         release.bigbrotr(&["config", "env"]);
     }
     let after = role_files(release);
-    assert_eq!(after.len(), before.len() + 6, "collect and serve");
+    assert_eq!(after.len(), before.len() + 3, "those of collect");
     restart(release);
     assert_eq!(files_of_roles(release), applied, "config env alone");
     for (name, file) in &before {

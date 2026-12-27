@@ -1,5 +1,5 @@
-//! `bigbrotr.coverage/1` (docs/spec/api.md#res-coverage): how much of the past the collected relays gave, per relay
-//! and method or per `created_at` month, from `coverage_month` and `coverage_span`.
+//! `bigbrotr.coverage/1` (docs/spec/api.md#res-coverage): how much of the past the collected relays gave, per relay or
+//! per `created_at` month, from `coverage_month` and `coverage_span`.
 
 use std::ops::Deref;
 
@@ -14,7 +14,7 @@ use super::page::costed;
 format_word!(CoverageFormat, "bigbrotr.coverage/1");
 costed!(CoverageDoc: page.cost);
 
-/// A page of the history coverage of the collected relays, per relay and method or per `created_at` month.
+/// A page of the history coverage of the collected relays, per relay or per `created_at` month.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CoverageDoc {
     pub format: CoverageFormat,
@@ -31,24 +31,40 @@ pub struct CoverageDoc {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 pub enum CoverageItems {
-    /// `by=relay`: one item per relay and method.
+    /// `by=relay`: one item per relay.
     Relays(Vec<RelayCoverage>),
     /// `by=month`: one item per `created_at` month.
     Months(Vec<MonthRelays>),
 }
 
+/// What one relay gave, by any method: a second that one method covered is covered, whatever came of the other one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayCoverage {
     pub relay: String,
-    /// `req` or `neg`.
-    pub method: Method,
     /// The share of the asked time that `ok` windows cover, from the oldest `created_at` that history asks the relay
     /// for to the end of `complete_to`; null when history asks for no time.
     pub covered_share: Option<f64>,
     /// The covered and failed windows on the `created_at` axis, merged when adjacent with the same status; a gap was
     /// never asked and is unknown.
     pub windows: Vec<Window>,
-    /// The sessions of the relay by this method that ended `refused_auth`, `refused_size` or `refused_age`.
+    /// The sessions of the relay that ended `refused_auth`, `refused_size` or `refused_age`.
+    pub refused: u64,
+    /// The same for each method that history asked the relay by, `neg` before `req`.
+    pub methods: Vec<MethodCoverage>,
+}
+
+/// What one relay gave by one method.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MethodCoverage {
+    /// `req` or `neg`.
+    pub method: Method,
+    /// The share of the asked time that the `ok` windows of this method cover, by the same measure as that of the relay;
+    /// null when history asks for no time.
+    pub covered_share: Option<f64>,
+    /// The covered and failed windows of this method on the `created_at` axis, merged when adjacent with the same status;
+    /// a gap was never asked by it, and the other method can cover it.
+    pub windows: Vec<Window>,
+    /// The sessions of this method that ended `refused_auth`, `refused_size` or `refused_age`.
     pub refused: u64,
 }
 

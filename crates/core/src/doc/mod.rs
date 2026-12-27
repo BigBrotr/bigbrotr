@@ -66,12 +66,12 @@ pub use count::{
     KindCount,
 };
 pub use coverage::{
-    CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, RelayCoverage,
-    Window,
+    CoverageDoc, CoverageFormat, CoverageItems, MethodCoverage, MonthRelayCounts, MonthRelays,
+    RelayCoverage, Window,
 };
 pub use cut::{
     AnswerRange, Citation, Cited, Complete, CountBy, Cut, Denominator, FirstCount, KeptMonth,
-    METHODS, Question, Rebuilding, Source, thousands,
+    METHODS, Question, Rebuilding, Source, slug, thousands,
 };
 
 pub use event::{
@@ -137,21 +137,21 @@ pub use stats::{
     IndexItem, IndexOfStatsLinks, IndexParam, Items, KBand, KeptState, KindGroup, KindMonth, Late,
     MIN_ANSWERS, MIN_CHECKS, Marked, MonthCoverage, MonthGroups, MonthKindCoverage, MonthRow,
     Moved, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem,
-    NoHolderLeftMeaning, NoParams, NotRecorded, NotStored, Now, Number, OverlapDoc, OverlapFormat,
-    OverlapMeaning, OverlapPair, OverlapParams, PageItem, ParamValue, Period, PeriodParams,
-    QUESTIONS, QuestionLinks, REACH_DAYS, RELAY_SHARE, Reference, RelayMeaning, RelayOverlap,
-    RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning,
-    RelayReachParams, RelaysBucket, Replication, ReplicationDoc, ReplicationFormat,
-    ReplicationMeaning, ReplicationNumbers, ReplicationThen, SelectiveAbsence, SelectiveAbsenceDoc,
-    SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning,
-    SelectiveAbsenceParams, Shown, ShownCoverage, SpotCheckCounts, SpotChecks, SpotChecksDoc,
-    SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning, SpotChecksParams, SpreadBounds,
-    SpreadBucket, SpreadEvents, StatedLimit, StatedLimitFields, StatsDelayDoc, StatsDelayFormat,
-    StatsEventsDoc, StatsEventsFormat, StatsIndexDoc, StatsIndexFormat, StatsQuestion,
-    StatsRelayDoc, StatsRelayFormat, StatsSummaryDoc, StatsSummaryFormat, SummaryItem,
-    SummaryLinks, SummaryMeaning, SummaryParams, Targets, Theme, Unit, Unverified, VolumeBucket,
-    ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot,
-    questions_of_the_build, share, top_shares,
+    NoHolderLeftMeaning, NoParams, NotRecorded, NotStored, Now, Number, Only, OverlapDoc,
+    OverlapFormat, OverlapMeaning, OverlapPair, OverlapParams, PageItem, ParamValue, Period,
+    PeriodParams, QUESTIONS, QuestionLinks, REACH_DAYS, RELAY_SHARE, Reference, RelayMeaning,
+    RelayOverlap, RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat,
+    RelayReachMeaning, RelayReachParams, RelaysBucket, Replication, ReplicationDoc,
+    ReplicationFormat, ReplicationMeaning, ReplicationNumbers, ReplicationThen, SelectiveAbsence,
+    SelectiveAbsenceDoc, SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem,
+    SelectiveAbsenceMeaning, SelectiveAbsenceParams, Shown, ShownCoverage, SpotCheckCounts,
+    SpotChecks, SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat, SpotChecksMeaning,
+    SpotChecksParams, SpreadBounds, SpreadBucket, SpreadEvents, StatedLimit, StatedLimitFields,
+    StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat, StatsIndexDoc,
+    StatsIndexFormat, StatsQuestion, StatsRelayDoc, StatsRelayFormat, StatsSummaryDoc,
+    StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, Targets, Theme,
+    Unit, Unverified, VolumeBucket, ZapClass, ZapTarget, Zaps, ZapsDoc, ZapsDocFields, ZapsFormat,
+    ZapsMeaning, params_slot, questions_of_the_build, share, top_shares,
 };
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
@@ -385,7 +385,7 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
 }
 
 /// The type of a document: it knows the `format` that the document begins with.
-pub trait Named {
+pub trait Named: JsonSchema {
     /// `bigbrotr.<name>/<major>`, or an empty text for a type that is no document.
     fn format() -> String;
 }
