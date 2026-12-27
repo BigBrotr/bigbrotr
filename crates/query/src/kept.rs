@@ -289,6 +289,8 @@ impl Query {
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
+    use futures_util::FutureExt;
+
     use super::*;
 
     fn filled(kept: &Kept, question: &str, now: Instant, bytes: usize) {
@@ -411,8 +413,7 @@ mod tests {
         assert_eq!((one.err(), other.is_ok()), (Some("failed"), true));
         assert_eq!(reads.load(Ordering::Relaxed), 3);
         // one that goes away in the middle of its read
-        let gone = tokio::time::timeout(Duration::ZERO, ask(3, empty())).await;
-        assert!(gone.is_err());
+        assert!(ask(3, empty()).now_or_never().is_none());
         assert!(ask(3, Ok(None)).await.unwrap().is_none());
         assert!(ask(3, Err("again")).await.unwrap().is_none());
         assert_eq!(reads.load(Ordering::Relaxed), 5);
