@@ -645,13 +645,13 @@ fn live_ends_with_its_collect() {
         said
     };
     let (fires, ends) = (State::Firing, State::Resolved);
-    let (fail, warn) = (VerdictState::Fail, VerdictState::Warn);
+    let (fail, ok) = (VerdictState::Fail, VerdictState::Ok);
     let began = (30, "LiveStopped", fires, fail);
 
     // collect stands still from the start, and its operator stops it at tick 40
     let stops = |k| of(k, k.min(40), 2_000.0, k > 40, 1_642);
     assert_eq!(run(100, &stops), [began]);
-    assert_eq!(run(101, &stops), [began, (101, "LiveStopped", ends, warn)]);
+    assert_eq!(run(101, &stops), [began, (101, "LiveStopped", ends, ok)]);
     // it starts again 9 min later
     let starts = |k| match k {
         0..=94 => stops(k),
