@@ -164,6 +164,35 @@
     11,
     77
   ],
+  "access": {
+    "asks": [],
+    "stated": [],
+    "seen": []
+  },
+  "writes": null,
+  "keeps": {
+    "audited_ms": 1796771000000,
+    "horizon_s": 7776000,
+    "observed_ms": 1796771000000,
+    "declared": [
+      {
+        "kinds": [
+          1,
+          7
+        ],
+        "time": 7776000
+      },
+      {
+        "time": 31536000
+      }
+    ]
+  },
+  "declared_by": {
+    "authors": 41200,
+    "events_share": 0.62,
+    "as_of": "2026-12-08"
+  },
+  "dm_without_auth": null,
   "latency": {
     "last": "24h",
     "checks": 48,
@@ -198,6 +227,13 @@
     "limited": 2,
     "refused": 0,
     "unknown": 3
+  },
+  "reach": {
+    "reachable_share": 0.992,
+    "measured_s": 2505600,
+    "unknown_s": 86400,
+    "place": 214,
+    "places": 19804
   },
   "asked": {
     "day": "2026-12-09",
@@ -234,6 +270,13 @@
       "audited": 1220400,
       "unexplained_share": 0.000092
     },
+    "arrived_first": {
+      "month": "2026-11",
+      "as_of": "2026-12-08",
+      "events": 1204118,
+      "first": 410220,
+      "share": 0.341
+    },
     "history": {
       "t_from": 1609459200,
       "covered_share": 0.98,
@@ -244,9 +287,12 @@
         "day": "2026-11-12",
         "events": 1302118
       }
-    ]
+    ],
+    "complete_to": "2026-12-08"
   },
-  "missing": {},
+  "missing": {
+    "writes": "not_tested"
+  },
   "as_of_ms": 1796825190104,
   "links": {
     "self": "/v1/relays/wss/relay.example.com",

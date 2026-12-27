@@ -11,7 +11,7 @@ use bigbrotr_core::{Kind, KindRuns};
 use bigbrotr_query::live::{Arrived, Lane, Watch};
 use bigbrotr_query::search::analyzer::v1;
 use bigbrotr_query::{Budget, Filter, Newest, Party, Query, ReadError};
-use bigbrotr_store::ops::text_index::TextIndex;
+use bigbrotr_store::ops::text_index::{TextIndex, start_of};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::{ANSWER, T0, filter, run};
@@ -992,6 +992,140 @@ async fn search_with_fields() {
         (refused.status, refused.errors[0].field.as_str()),
         (400, "search")
     );
+}
+
+// Property: while the index is built, the newest months first, a list reads the events from the first month built on, and
+// says from when; a later page reads the months built by then. A list whose range begins later says nothing, for it read
+// all of it. A list that ends before, and a count and the answer of a relay that begin before, are refused with the time
+// from which they can ask. Source of truth: docs/spec/api.md#search ("Index states"), the row of maintain written here,
+// and the numbers of the events.
+#[tokio::test]
+async fn a_search_reads_the_months_that_are_built() {
+    let (db, q) = searching("['nostr a', 'nostr b', 'other', 'nostr d', 'nostr e']").await;
+    let built = async |from: u64| {
+        let index = json!({ "state": "building", "progress": 41, "from": T0 + from, "kinds": [[1, 1]], "stop": null });
+        maintain_says(&db, &index.to_string()).await;
+    };
+    let of = |more: &str| filter(&format!(r#"{{"search": "nostr"{more}}}"#));
+    let list = async |f: &Filter, after: Option<&bigbrotr_query::Cursor>| {
+        q.events(f, Newest::OfAnyDate, after, ANSWER).await
+    };
+    built(4).await;
+    let all = list(&of(""), None).await.unwrap();
+    assert_eq!(numbers(&all), [5, 4]);
+    assert_eq!(
+        (all.searched_from, all.matching_at_most, all.page.next),
+        (Some(T0 + 4), Some(2), None)
+    );
+    let inside = list(&of(&format!(r#", "since": {}"#, T0 + 4)), None)
+        .await
+        .unwrap();
+    assert_eq!((numbers(&inside), inside.searched_from), (vec![5, 4], None));
+
+    let one = of(r#", "limit": 1"#);
+    let first = list(&one, None).await.unwrap();
+    assert_eq!(numbers(&first), [5]);
+    built(2).await;
+    let mut found = Vec::new();
+    let mut next = common::next_of(&first);
+    while let Some(after) = next {
+        let page = list(&one, Some(&after)).await.unwrap();
+        assert_eq!(page.searched_from, Some(T0 + 2));
+        found.extend(numbers(&page));
+        next = common::next_of(&page);
+    }
+    assert_eq!(found, [4, 2]);
+
+    let before = of(&format!(r#", "until": {}"#, T0 + 1));
+    let refused = refusal(list(&before, None).await);
+    assert_eq!((refused.status, refused.progress), (503, Some(41)));
+    let since = format!("since={}", T0 + 2);
+    assert!(refused.fix[0].contains(&since), "{:?}", refused.fix);
+    assert_eq!(refusal(q.count(&of(""), None, ANSWER).await), refused);
+    let party = Party::default();
+    let served = q.served(&of(""), &party, None, 1 << 20, ANSWER).await;
+    assert_eq!(refusal(served.map(|_| ())), refused);
+    let inside = of(&format!(r#", "since": {}"#, T0 + 2));
+    let counted = q.count(&inside, None, ANSWER).await.unwrap();
+    assert_eq!(counted.count, Some(3));
+}
+
+/// The core over one event of each time of `at` with the word `nostr`, collected with the search off, and the index that is
+/// on and has built no partition: the rows do not hold their words yet.
+async fn unbuilt(at: &[u64]) -> (TempDb, Query) {
+    let db = common::database().await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, SHA256('a'), at, SHA256(toString(at)), toFixedString('', 64), [], 'nostr', 5, 'full', {} \
+             FROM (SELECT arrayJoin({at:?}) AS at)",
+            common::INS,
+        ),
+    )
+    .await;
+    common::rebuild(&db, &common::ALL).await;
+    index_of(&db, &KindRuns::all()).await;
+    let q = common::query(&db).await;
+    (db, q)
+}
+
+/// Builds the newest partitions of `db` down to that of `at`, and says it as maintain does; gives the time of the build.
+async fn build_to(db: &TempDb, at: u64) -> u64 {
+    let index = TextIndex::of(db.store()).await.unwrap();
+    let mut built = None;
+    while built.is_none_or(|from| from > at) {
+        let (left, _) = index.left(built).await.unwrap();
+        index.build(&left[0].0).await.unwrap();
+        built = Some(start_of(&left[0].0));
+    }
+    let says = json!({ "state": "building", "progress": 41, "from": built, "kinds": [[0, 65_535]], "stop": null });
+    maintain_says(db, &says.to_string()).await;
+    built.unwrap()
+}
+
+// Property: a list of ids tells of the months whose index is not built as every other list does: their rows do not hold
+// their words yet, so it is refused before the first month is built, and then it says from when on it read. Source of
+// truth: the texts written here, and docs/spec/api.md#search ("Index states").
+#[tokio::test]
+async fn ids_of_a_month_that_is_not_built() {
+    let june = 1_812_000_000;
+    let (db, q) = unbuilt(&[T0, june]).await;
+    let says = json!({ "state": "building", "progress": 0, "from": null, "kinds": [[0, 65_535]], "stop": null });
+    maintain_says(&db, &says.to_string()).await;
+    let ids = common::direct(&db, "1").await;
+    let f = filter(&json!({ "search": "nostr", "ids": ids }).to_string());
+    let refused = refusal(q.events(&f, Newest::OfAnyDate, None, ANSWER).await);
+    assert_eq!((refused.status, refused.progress), (503, Some(0)));
+
+    let from = build_to(&db, june).await;
+    let page = q.events(&f, Newest::OfAnyDate, None, ANSWER).await;
+    let page = page.unwrap();
+    assert_eq!(numbers(&page), [june - T0]);
+    assert_eq!(page.searched_from, Some(from));
+    assert_eq!(refusal(q.count(&f, None, ANSWER).await).status, 503);
+}
+
+// Property: from the time of a build on, every event is found, also those dated 2040 and later, whose partition has an
+// id below that of each month; and at the end of the build the whole range is. Source of truth: the texts written here,
+// and docs/spec/data.md#events (the partitions).
+#[tokio::test]
+async fn every_event_from_the_time_of_a_build_on_is_found() {
+    let (june, year_2041) = (1_812_000_000, 2_240_000_000);
+    let (db, q) = unbuilt(&[1_500_000_000, T0, june, year_2041]).await;
+    let from = build_to(&db, june).await;
+    assert!(T0 < from && from <= june, "{from}");
+    let inside = filter(&json!({ "search": "nostr", "since": from }).to_string());
+    let counted = q.count(&inside, None, ANSWER).await.unwrap();
+    assert_eq!(counted.count, Some(2), "June 2027 and 2041");
+
+    assert_eq!(build_to(&db, 0).await, 0);
+    let all = filter(&searches("nostr"));
+    let page = q.events(&all, Newest::OfAnyDate, None, ANSWER).await;
+    let page = page.unwrap();
+    assert_eq!((page.items.unwrap().len(), page.searched_from), (4, None));
+    let counted = q.count(&all, None, ANSWER).await.unwrap();
+    assert_eq!(counted.count, Some(4));
 }
 
 // Property: with search off, or before maintain said anything, a search is refused, and while the index is built it is told

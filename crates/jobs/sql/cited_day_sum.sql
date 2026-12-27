@@ -11,7 +11,10 @@ WITH counted AS (
   SELECT target, [uniqExact(pk8), uniqExactIf(pk8, bitTest(refs, 0)), uniqExactIf(pk8, bitTest(refs, 1)),
                   uniqExactIf(pk8, bitTest(refs, 2)), uniqExactIf(pk8, bitTest(refs, 3)),
                   uniqExactIf(pk8, bitTest(refs, 4))] AS n,
-         groupUniqArray((toFixedString(substring(pk8, 1, 4), 4), refs)) AS signed
+         groupUniqArray((toFixedString(substring(pk8, 1, 4), 4), refs)) AS signed,
+         -- the authors above the floor of the ranking {run}; 0: there is none, and no key is
+         groupUniqArrayIf((pk8, refs), pk8 IN (
+           SELECT toFixedString(substring(pubkey, 1, 8), 8) FROM rank WHERE run = {run:UInt32} AND below = 0)) AS ranked
   FROM cited_day_part
   WHERE ins = {d:UInt16} AND target BETWEEN unhex({p:String}) AND unhex({q:String}) GROUP BY ins, target),
 -- the count of the last place of each kind; a kind with fewer events has none, and the map gives 0
@@ -21,15 +24,17 @@ WITH counted AS (
              FROM counted ARRAY JOIN n AS c, arrayEnumerate(n) AS k WHERE c > 0 GROUP BY k, c)
        WHERE events >= {places:UInt64} GROUP BY k)) AS last,
 near AS (
-  SELECT target, n, signed FROM counted WHERE arrayExists((c, k) -> c > 0 AND c + 1 >= last[k], n, arrayEnumerate(n))),
+  SELECT target, n, signed, ranked FROM counted WHERE arrayExists((c, k) -> c > 0 AND c + 1 >= last[k], n, arrayEnumerate(n))),
 -- toFixedString: a comparison of a FixedString with a String drops the zero bytes at its end
 own AS (
   SELECT id8, groupUniqArray(pk4) AS keys FROM id_index
   WHERE id8 IN (SELECT toFixedString(substring(target, 1, 8), 8) FROM near) AND restricted = 0
   GROUP BY id8)
-SELECT {d:UInt16}, k - 1 AS ref, target, c AS authors, others[2], others[3], others[4], others[5], others[6]
+SELECT {d:UInt16}, k - 1 AS ref, target, c AS authors,
+       length(arrayDistinct(arrayMap(s -> s.1, arrayFilter(s -> bitAnd(s.2, [255, 1, 2, 4, 8, 16][k]) != 0, ranked)))),
+       others[2], others[3], others[4], others[5], others[6], {run:UInt32}
 FROM (
-  SELECT target,
+  SELECT target, arrayFilter(s -> NOT has(own.keys, toFixedString(substring(s.1, 1, 4), 4)), near.ranked) AS ranked,
          arrayReduce('groupBitOr', arrayMap(s -> s.2, arrayFilter(s -> has(own.keys, s.1), signed))) AS mask,
          arrayMap((c, own) -> toUInt64(c - own), n, [mask != 0, bitTest(mask, 0), bitTest(mask, 1), bitTest(mask, 2),
                                                      bitTest(mask, 3), bitTest(mask, 4)]) AS others

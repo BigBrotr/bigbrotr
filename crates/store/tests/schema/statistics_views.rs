@@ -560,7 +560,7 @@ async fn relay_reach_view() {
 }
 
 // Property: bb.retention_horizon gives per canonical relay and access the row with the newest horizon of the latest audit
-// day: not a newer horizon of an earlier day, nor another window of that day; the rows of an alias count for its relay,
+// day: not a newer horizon of an earlier day, nor another window of that day, nor one of 3 days or less; the rows of an alias count for its relay,
 // anon and auth stay apart, and a relay with no horizon has no row. declared is what the latest document of the relay
 // states, NULL with none. Source of truth: the rows written here; docs/spec/statistics.md#summary-views.
 #[tokio::test]
@@ -571,9 +571,10 @@ async fn retention_horizon_latest() {
         "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES (1, '2026-11-03 10:00:00.000', 1, 'anon', 1000, 1790000000, 9), \
          (1, '2026-11-04 10:00:00.900', 2, 'anon', 1000, 1780000000, 3), \
          (1, '2026-11-04 09:00:00.000', 3, 'anon', 2000, 1785000000, 3), \
-         (1, '2026-11-02 09:00:00.000', 4, 'auth', 0, 5, 0), \
+         (1, '2026-11-05 10:00:00.000', 7, 'anon', 1793491200, 1793491260, 1), \
+         (1, '2026-11-02 09:00:00.000', 4, 'auth', 0, 1000005, 0), \
          (2, '2026-11-05 09:00:00.000', 5, 'anon', 0, 1770000000, 0), \
-         (3, '2026-11-05 23:59:59.999', 6, 'anon', 7, 8, 0)",
+         (3, '2026-11-05 23:59:59.999', 6, 'anon', 7, 1000008, 0)",
     )
     .await;
     run(
@@ -590,8 +591,9 @@ async fn retention_horizon_latest() {
     nip11(&db, 3, "2026-11-01 00:00:00.000", Some(2)).await;
     let declared = r#"[{"kinds":[1],"time":3600},{"time":null}]"#;
     // 2026-11-04 00:00:00 is 1,793,750,400
-    let auth = format!("wss://a.example auth 2026-11-02 09:00:00.000 0 5 1793609995 {declared}");
-    let b = "wss://b.example anon 2026-11-05 23:59:59.999 7 8 1793923191 \\N".to_owned();
+    let auth =
+        format!("wss://a.example auth 2026-11-02 09:00:00.000 0 1000005 1792609995 {declared}");
+    let b = "wss://b.example anon 2026-11-05 23:59:59.999 7 1000008 1792923191 \\N".to_owned();
     assert_eq!(
         read(&db, "retention_horizon").await,
         [

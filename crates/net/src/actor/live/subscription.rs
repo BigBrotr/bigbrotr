@@ -150,6 +150,19 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let mut live = self.next_live(c, at).await;
         live.start = Some(how);
         c.live.session = Some(self.announce(c, live).await);
+        self.note_reads(c);
+    }
+
+    /// Notes `Status::live_since_ms`, after a change of the live session, of the answer to its `REQ` or of the gap.
+    pub(super) fn note_reads(&self, c: &Conn) {
+        let answered = c.live.session.is_some() && c.live.unanswered == 0;
+        // With `since` the relay sends no event of an older date, also once a probe cleared the mark of `limit:0`.
+        let every_date = c.live.filter.since.is_none();
+        let reads = answered && every_date && self.gap_from_ms.is_none();
+        let now_ms = self.ctx.shared.clock.unix_ms();
+        self.ctx.note(|s| {
+            s.live_since_ms = reads.then(|| s.live_since_ms.unwrap_or(now_ms));
+        });
     }
 
     /// The live session of a row that opens at `at`: the one that waits in `next`, with the counts of the copies that

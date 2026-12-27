@@ -64,8 +64,9 @@ LISTS = {
     "check_status": ("check `status`", {"ok": ["ok"], "down": ["fail"], "off": ["skip"], "unknown": ["unknown"]}),
     "session_status": ("session `status`", {"ok": ["ok"], "open": ["open"],
                                             "part": ["interrupted", "saturated", "refused", "no_credit"],
-                                            "down": ["refused_auth", "refused_size", "refused_age", "violation",
-                                                     "inconsistent"]}),
+                                            "down": ["refused_auth", "refused_size", "refused_age", "violation"],
+                                            # two answers do not agree: nothing is proven, and nobody broke a rule
+                                            "unknown": ["inconsistent"]}),
     # a stale role: no sign of life for 3 ticks; a paused collect: the collection guard closed the live
     # subscriptions; the verdict is fail for both
     "role_state": ("role `state`", {"ok": ["running", "idle"], "off": ["stopped"], "down": ["stale", "paused"]}),

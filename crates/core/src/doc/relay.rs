@@ -10,7 +10,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    CheckStatus, Cost, GoneByCause, Health, Links, Missing, Network, RelayState, SelfLink,
+    ArrivedFirst, CheckStatus, Cost, DeclaredBy, DmWithoutAuth, GoneByCause, Health, Links,
+    Missing, Network, RelayAccess, RelayKeeps, RelayState, RelayWrites, SelfLink,
     every_key_required, present,
 };
 use crate::num::float;
@@ -165,6 +166,19 @@ pub struct RelayItem {
     pub declared_nips: Option<Vec<u16>>,
     /// The NIPs whose behaviour this installation saw.
     pub tested_nips: Vec<u16>,
+    /// What the relay asks before it serves; null, with `not_measured` in `missing`, when neither its
+    /// document nor a check says it.
+    pub access: Option<RelayAccess>,
+    /// What the relay did with the event of the write probe; null, with `not_tested` in `missing`, when the probe made
+    /// no write there in 30 days.
+    pub writes: Option<RelayWrites>,
+    /// How far back the relay goes, measured and declared.
+    pub keeps: Option<RelayKeeps>,
+    /// The authors that name the relay in their relay list; null before the first count.
+    pub declared_by: Option<DeclaredBy>,
+    /// The direct messages that the relay gave with no login; null when it gave none.
+    #[schemars(title = "Direct messages without AUTH")]
+    pub dm_without_auth: Option<DmWithoutAuth>,
     /// The median `ms` of the `ok` census `open` checks of the last 24 h.
     pub open_p50_ms: Option<u64>,
     /// When the census checked the relay last, in Unix milliseconds; null before the first check.
@@ -184,7 +198,8 @@ pub struct RelayItem {
     /// The events seen on this relay and on no other in the last complete month; null when they are not counted.
     #[schemars(title = "On no other")]
     pub seen_on_no_other: Option<SeenOnNoOther>,
-    /// The events that the relay dropped in the last month that is counted; null when they are not counted.
+    /// The events that the relay dropped in the last complete month, and the ids that were audited in it; null when they
+    /// are not counted.
     pub removals: Option<Removals>,
     /// What collect asked the relay for; null for a relay that is not collected.
     pub history: Option<History>,
@@ -351,6 +366,10 @@ pub struct Reach {
     /// The seconds of the window that were not judged.
     #[schemars(title = "Not measured")]
     pub unknown_s: u64,
+    /// The place of the share among the relays of the network of the relay, from 1; relays with one share have one place.
+    pub place: u64,
+    /// The relays of the network that have a share.
+    pub places: u64,
 }
 
 /// One relay: what the census measured and what collect does with it.
@@ -406,10 +425,25 @@ pub struct RelayDoc {
     pub latest: Latest,
     /// The NIPs that a check of this installation saw at work.
     pub tested_nips: Vec<u16>,
+    /// What the relay asks before it serves; null, with `not_measured` in `missing`, when neither its
+    /// document nor a check says it.
+    pub access: Option<RelayAccess>,
+    /// What the relay did with the event of the write probe; null, with `not_tested` in `missing`, when the probe made
+    /// no write there in 30 days.
+    pub writes: Option<RelayWrites>,
+    /// How far back the relay goes, measured and declared.
+    pub keeps: Option<RelayKeeps>,
+    /// The authors that name the relay in their relay list; null before the first count.
+    pub declared_by: Option<DeclaredBy>,
+    /// The direct messages that the relay gave with no login; null when it gave none.
+    #[schemars(title = "Direct messages without AUTH")]
+    pub dm_without_auth: Option<DmWithoutAuth>,
     pub latency: Latency,
     /// The last 30 closed UTC days.
     pub health_days: Option<Vec<HealthDay>>,
     pub open_success: OpenSuccess,
+    /// The reach of the relay in the window; null when it is not measured.
+    pub reach: Option<Reach>,
     /// Null for an alias and for a relay with no count on the UTC day of the read.
     pub asked: Option<Asked>,
     /// What collect asked the relay for; null for a relay that is not collected.
@@ -1131,12 +1165,18 @@ pub struct Collection {
     /// the month.
     #[schemars(title = "On no other")]
     pub seen_on_no_other: Option<SeenOnNoOther>,
-    /// The events that the relay dropped in the last month that is counted; null when they are not counted.
+    /// The events that the relay dropped in the last complete month, and the ids that were audited in it; null when they
+    /// are not counted.
     pub removals: Option<Removals>,
+    /// The events of the last complete month that came from the relay first; null also for a relay that delivered none
+    /// live.
+    pub arrived_first: Option<ArrivedFirst>,
     /// Null for a relay that was never asked.
     pub history: Option<History>,
-    /// New (event, relay) pairs per `created_at` day, the last 30 days; a day with none is absent.
+    /// New (event, relay) pairs per `created_at` day, the 30 days up to `complete_to`; a day with none is absent.
     pub days: Option<Vec<DayEvents>>,
+    /// The last of the 30 days of `events_30d` and `days`; null when they are.
+    pub complete_to: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

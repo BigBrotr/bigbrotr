@@ -33,7 +33,7 @@ use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::health::{self, Words};
 use crate::pg::rows::marked_day::{self, Mark};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
-use crate::pg::rows::own_events;
+use crate::pg::rows::own_events::{self, Publication};
 use crate::pg::rows::registry;
 use crate::pg::rows::relay_status::{self, HostStatus, Listed, RelayStatus, Tick};
 use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
@@ -341,10 +341,23 @@ impl Coordination {
         .await
     }
 
-    /// `own_events::monitor_signers`.
-    pub async fn own_signers(&self, pubkeys: &[[u8; 32]]) -> Result<Vec<[u8; 32]>, Error> {
+    /// `own_events::has`.
+    pub async fn has_own(&self, publication: Publication) -> Result<bool, Error> {
         self.run(Again::Always, |c| async move {
-            let signers = own_events::monitor_signers(&c, pubkeys).await;
+            let has = own_events::has(&c, publication).await;
+            (c, has)
+        })
+        .await
+    }
+
+    /// `own_events::signers_of`.
+    pub async fn own_signers(
+        &self,
+        publication: Publication,
+        pubkeys: &[[u8; 32]],
+    ) -> Result<Vec<[u8; 32]>, Error> {
+        self.run(Again::Always, |c| async move {
+            let signers = own_events::signers_of(&c, publication, pubkeys).await;
             (c, signers)
         })
         .await
@@ -362,14 +375,36 @@ impl Coordination {
         .await
     }
 
+    /// `own_events::wanted_keys`.
+    pub async fn own_keys(
+        &self,
+        wanted: &own_events::Wanted,
+    ) -> Result<Vec<(i64, [u8; 32])>, Error> {
+        self.run(Again::Always, |c| async move {
+            let keys = own_events::wanted_keys(&c, wanted).await;
+            (c, keys)
+        })
+        .await
+    }
+
+    /// `own_events::wanted_count`.
+    pub async fn own_count(&self, wanted: &own_events::Wanted) -> Result<u64, Error> {
+        self.run(Again::Always, |c| async move {
+            let count = own_events::wanted_count(&c, wanted).await;
+            (c, count)
+        })
+        .await
+    }
+
     /// `own_events::versions`.
     pub async fn own_versions(
         &self,
+        publications: &[Publication],
         pubkeys: &[[u8; 32]],
         addrs: Option<&[String]>,
     ) -> Result<Vec<own_events::Version>, Error> {
         self.run(Again::Always, |c| async move {
-            let versions = own_events::versions(&c, pubkeys, addrs).await;
+            let versions = own_events::versions(&c, publications, pubkeys, addrs).await;
             (c, versions)
         })
         .await
@@ -633,7 +668,8 @@ impl Coordination {
         Fut: Future<Output = (Client, Result<T, Error>)>,
     {
         let (mut pg, seen) = self.pg.lock().await;
-        pg.run(again, seen, call).await
+        // with a new connection in it this future is large, and it is inside that of each request of serve
+        Box::pin(pg.run(again, seen, call)).await
     }
 }
 

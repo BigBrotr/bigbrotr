@@ -402,7 +402,9 @@ impl Drop for Release {
                 eprintln!("{}", String::from_utf8_lossy(&out.stdout));
             }
         }
-        let _ = self.compose(&["--profile", "*", "down", "-v", "--remove-orphans"]);
+        // The data goes with the stack, so nothing waits for a clean stop.
+        let down = ["down", "-v", "--remove-orphans", "--timeout", "0"];
+        let _ = self.compose(&[&["--profile", "*"], &down[..]].concat());
     }
 }
 
@@ -690,12 +692,28 @@ pub(super) async fn replay_on(
 /// Property: after `init --yes` and `docker compose up -d --wait` of an operator that is not root, with `observe` on,
 /// each role runs as that operator with its own secret files (mode 0600), in the container settings of
 /// docs/spec/deploy.md#hardening, and has logged in to ClickHouse with its password; the data folder is the operator's;
-/// Prometheus has each role up. A role that starts while its engine is away becomes healthy when the engine is back.
-/// Hostile: a relay on 127.0.0.1 is refused. Sources of truth: `docker inspect`, the files on the host, the query log of
+/// Prometheus has each role up. The secret of a ranking that is signed is in maintain alone, also its variable. A role
+/// that starts while its engine is away becomes healthy when the engine is back. Hostile: a relay on 127.0.0.1 is refused. Sources of truth: `docker inspect`, the files on the host, the query log of
 /// ClickHouse, the targets page of Prometheus.
 #[test]
 fn secrets_readable_under_compose() {
     let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
+    let file = release.dir.join("bigbrotr.toml");
+    let seed = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+    let toml = fs::read_to_string(&file).unwrap();
+    let signed = toml
+        .replacen(
+            "\n[rank]\n",
+            &format!("\n[rank]\nseeds = [\"{seed}\"]\n"),
+            1,
+        )
+        .replacen(
+            "\n[rank.publish]\n",
+            "\n[rank.publish]\nenabled = true\n",
+            1,
+        );
+    fs::write(&file, signed).unwrap();
+    release.bigbrotr(&["key", "new", "nip85"]);
     release.set_env(&["COMPOSE_PROFILES"], "COMPOSE_PROFILES=observe\n");
     release.up();
     let mut cases = Cases::default();
@@ -706,6 +724,16 @@ fn secrets_readable_under_compose() {
         let reader = ("reader", &["ch_reader", "pg_reader"][..]);
         for (role, secrets) in ROLES.into_iter().chain([reader]) {
             let of = release.inspect(role);
+            let signs = role == "maintain";
+            let mut secrets: BTreeSet<String> = secrets.iter().map(|s| (*s).to_owned()).collect();
+            secrets.extend(signs.then(|| "nip85_key".to_owned()));
+            let names = of["Config"]["Env"].as_array().unwrap().iter();
+            let mut names = names.filter_map(|line| line.as_str()?.split_once('='));
+            assert_eq!(
+                names.any(|(name, _)| name == "BIGBROTR_NIP85_KEY_FILE"),
+                signs,
+                "{role}"
+            );
             let mounted: BTreeSet<String> = of["Mounts"]
                 .as_array()
                 .unwrap()
@@ -722,7 +750,7 @@ fn secrets_readable_under_compose() {
                     Some(name.to_owned())
                 })
                 .collect();
-            assert_eq!(mounted, secrets.iter().map(|s| (*s).to_owned()).collect());
+            assert_eq!(mounted, secrets, "{role}");
         }
         let logged_in = release.admin(
             "SYSTEM FLUSH LOGS query_log; SELECT DISTINCT user FROM system.query_log ORDER BY user",

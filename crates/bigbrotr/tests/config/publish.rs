@@ -233,8 +233,9 @@ fn publish_strictest_limit() {
     }
 }
 
-/// Property: with the relay interface alone, the block says who reads the events there and that nothing is pushed.
-/// Source of truth: docs/spec/nip66.md#enable (`served`, `relays`).
+/// Property (`config::publish_served_only`): with the relay interface alone, the block says who reads the events there and
+/// that nothing is pushed; without the relay interface too, the error names each way out. Source of truth:
+/// docs/spec/nip66.md#enable (`served`, `relays`).
 #[test]
 fn publish_served_alone() {
     let tables = "[census.publish]\nenabled = true\n[serve]\naccess = \"public\"\n";
@@ -248,4 +249,14 @@ fn publish_served_alone() {
         assert!(said.iter().any(|l| l == line), "{line}: {said:?}");
     }
     assert_eq!(doc.publish.unwrap().served.as_deref(), Some("public"));
+
+    let tables = "[census.publish]\nenabled = true\n[serve]\nsurfaces = [\"web\", \"api\"]\n";
+    let (path, folder) = installation("publish-nowhere", tables, &KEYS);
+    let (doc, _) = checked(&path, &folder, None);
+    assert_eq!(doc.errors.len(), 1);
+    let said = &doc.errors[0].message;
+    assert!(
+        said.contains("write relays = [") && said.contains("add \"relay\" to surfaces"),
+        "{said}"
+    );
 }

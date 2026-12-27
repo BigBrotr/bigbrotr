@@ -31,7 +31,7 @@ writes (below) has a second one of its own.
 | `REQ {"kinds":[…],"limit":0}` | new events as they come | one subscription that stays open |
 | `REQ {"kinds":[…],"since":…,"until":…,"limit":…}` | what it missed after a break | once after each break |
 | `REQ {"since":…,"until":…,"limit":…}` | history, one page after the other | one page at a time, until history is done; then once a day the last 2 days, when it has no live subscription |
-| `COUNT` and `NEG-OPEN` with `since` and `until` | history on a relay with NIP-77: only the ids that are missing | in place of the pages; then once an hour for the time since the last one, and once a day for the last 2 days (every hour when it has no live subscription) |
+| `COUNT` and `NEG-OPEN` with `since` and `until` | history on a relay with NIP-77: only the ids that are missing | in place of the pages; then once an hour for the time since the last one, and once a day for the last 2 days (every hour while its live subscription does not run without a break) |
 | `REQ {"ids":[…],"limit":…}` | the events that it lacks, and small samples that check an answer | at most 500 ids in one request |
 | `REQ {"kinds":[0,1,3,10002],"limit":1}` on a new connection | whether the relay works | every 30 minutes, or every 2 hours while its live subscription delivers |
 | HTTP `GET` with `Accept: application/nostr+json` | the document of the relay (NIP-11) | every 6 hours |
@@ -97,7 +97,8 @@ data goes to the person who runs the installation: the project has none.
 | waiting (rate limit) | your relay asked for a pause |
 | refuses this installation | your relay has refused it for 7 days; it says nothing about others |
 | down, unreachable from this installation | no answer from there; others may reach you |
-| `violation`, `inconsistent` | an answer contradicted another one, for example an id in the list of NIP-77 that is then not served |
+| `violation` | your relay sent false data: ids or signatures that are wrong, or a list of NIP-77 with many ids that it then does not serve |
+| `inconsistent` | two answers do not agree: this window is not proven. For example your relay served by id an event that it had left out of its list |
 
 If one of these is wrong, [tell the project](https://github.com/BigBrotr/bigbrotr/issues), with the name of the relay and
 the hour.

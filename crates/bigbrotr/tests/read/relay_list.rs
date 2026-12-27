@@ -146,32 +146,21 @@ async fn socket_filter() {
 }
 
 // Property: `--requires auth` lists the relays that collect saw refuse an anonymous read. A filter on what a relay states
-// in its NIP-11 document, which the list does not read, is refused with the reason, by the list and by its counts, and
-// gives no empty list. Source of truth: `relay_status.auth_required` as the SQL of this test reads it, and
-// docs/spec/api.md#res-relays.
+// in its NIP-11 document gives the relays of which the census has such a document: none here. Source of truth:
+// `relay_status.auth_required` as the SQL of this test reads it, and docs/spec/api.md#res-relays.
 #[tokio::test]
 async fn requires_filter() {
     let (db, env) = installed(record::now_ms()).await;
     let want = holding(&db, "s.auth_required").await;
     assert_eq!(want, ["wss://r001.example"]);
     assert_eq!(listed(&["--requires", "auth"], &env), want);
-    for (more, field) in [
-        (["--requires", "payment"], "requires"),
-        (["--software", "strfry"], "software"),
-        (["--nip", "50"], "nip"),
+    for more in [
+        ["--requires", "payment"],
+        ["--software", "strfry"],
+        ["--nip", "50"],
+        ["--writes", "kept,stored"],
     ] {
-        for list in [
-            &["relay", "list"][..],
-            &["relay", "list", "--count-by", "state"],
-        ] {
-            let out = bigbrotr(&[list, &more, &["--json"]].concat(), &env, "");
-            assert_eq!(out.status.code(), Some(2), "{list:?} {more:?}");
-            let refused: Value = serde_json::from_str(&text(&out.stdout)).unwrap();
-            assert_eq!(refused["type"], "/docs/problems#invalid-filter");
-            assert_eq!(refused["errors"][0]["field"], field, "{refused}");
-            let reason = refused["errors"][0]["reason"].as_str().unwrap();
-            assert!(reason.contains("NIP-11 documents"), "{reason}");
-        }
+        assert_eq!(listed(&more, &env), [""; 0], "{more:?}");
     }
     assert_eq!(
         listed(&["--nip", "77"], &env),
@@ -275,6 +264,7 @@ async fn candidates() {
         &["--nip", "77"],
         &["--software", "strfry"],
         &["--requires", "auth"],
+        &["--writes", "kept"],
         &["--sort", "relay"],
     ] {
         let out = bigbrotr(&[&list[..], more].concat(), &env, "");

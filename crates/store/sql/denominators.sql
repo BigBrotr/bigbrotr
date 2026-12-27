@@ -71,7 +71,8 @@ WITH
           UNION ALL
           SELECT r, first, 0 FROM known)
     GROUP BY relay),
-  -- the horizons that an audit found
+  -- the horizons that the audits found: a relay whose horizons take over 10% of a month did not give it. One event that
+  -- the relay deleted at the start of a month makes a horizon too, of a few seconds
   gone AS (
     SELECT canonical AS r, groupArray((t_from, t_min)) AS horizons FROM retention
     WHERE at < cut AND t_from < t_min GROUP BY r),
@@ -84,14 +85,21 @@ WITH
     LEFT JOIN gone AS g ON g.r = c.r
     LEFT JOIN (SELECT m, r, groupArray((kinds_skipped, covered_s)) AS found FROM cov GROUP BY m, r) AS v
            ON v.m = c.x.1 AND v.r = c.r
-    GROUP BY m, if(h.is_there AND h.first <= c.x.2 AND NOT arrayExists(t -> t.1 < c.x.4 AND t.2 > c.x.3, g.horizons),
+    GROUP BY m, if(h.is_there AND h.first <= c.x.2
+                     AND arrayReduce('intervalLengthSum',
+                                     arrayMap(t -> greatest(t.1, c.x.3, {since:UInt64}),
+                                              arrayFilter(t -> t.1 < c.x.4 AND t.2 > greatest(c.x.3, {since:UInt64}),
+                                                          g.horizons) AS of_month),
+                                     arrayMap(t -> least(t.2, c.x.4), of_month)) <= 0.1 * c.x.5,
                    arrayMap(f -> f.1, arrayFilter(f -> f.2 >= 0.9 * c.x.5, v.found)), []) AS covering)
 SELECT a.x.1 AS month, a.x.2 AS any_kind, a.x.3 AS kind,
        toUInt64(sum(l.n)) AS relays_collected,
        toUInt64(sumIf(l.n, arrayExists(
          s -> if(a.x.2,
                  arrayAll(k -> arrayExists(c -> c.1 <= k.1 AND k.2 <= c.2, {cfg_skipped:Array(Tuple(UInt16, UInt16))}), s),
-                 NOT arrayExists(k -> a.x.3 BETWEEN k.1 AND k.2, s)), l.covering) AS is_covered)) AS relays_covered,
+                 NOT arrayExists(k -> a.x.3 BETWEEN k.1 AND k.2, s)), l.covering)
+         -- no relay gives a party's events to everybody (docs/spec/data.md#silence)
+         AND (a.x.2 OR a.x.3 NOT IN (SELECT kind FROM kinds WHERE has(marks, 'restricted'))) AS is_covered)) AS relays_covered,
        if(has({weighed:Array(UInt32)}, month), sumIf(l.w, is_covered) / nullIf(sum(l.w), 0), NULL) AS weighted_share,
        ifNull(relays_covered / nullIf(relays_collected, 0) < 0.8, 1) OR ifNull(weighted_share < 0.8, 0) AS low_coverage
 FROM (SELECT arrayJoin(arrayDistinct({of:Array(Tuple(UInt32, Bool, UInt16))})) AS x) AS a

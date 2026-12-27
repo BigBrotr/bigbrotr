@@ -107,11 +107,11 @@ fn rank_publish_errors() {
         ),
         (
             "no-relay",
-            publishing(&[SEED], ""),
+            format!("{}[serve]\nsurfaces = [\"api\"]\n", publishing(&[SEED], "")),
             &secret[..],
             "publish-relays",
             8,
-            "the relay interface does not serve them yet",
+            "write relays = [\"wss://…\"] in [rank.publish], add \"relay\" to surfaces, or enabled = false",
         ),
         (
             "npub1x",
@@ -284,7 +284,10 @@ fn rank_publish_check_block() {
             &service,
         ];
         lines.extend([new].into_iter().filter(|l| !l.is_empty()));
-        lines.push("  served    no: the relay interface does not serve them yet");
+        lines.extend([
+            "  served    the relay interface answers REQ by the service key (access private:",
+            "            a token, or NIP-42 with a key of the tokens file and [serve] url)",
+        ]);
         lines.extend(pushed);
         lines.push(floor);
         lines.into_iter().map(str::to_owned).collect::<Vec<_>>()
@@ -295,6 +298,24 @@ fn rank_publish_check_block() {
         block(&text, "ranking"),
         lines("            (new: no run has one yet)", &two, unknown)
     );
+
+    // Served only: no relay is listed, and nothing is wrong. Without the relay interface the block says so.
+    let (path, folder) = installation("served", &publishing(&[SEED_NPUB], ""), &keys);
+    let (doc, text) = checked(&path, &folder, Some(&db));
+    assert_eq!((doc.exit(), doc.warnings.len()), (0, 0), "{text}");
+    let none = ["  pushed    none ([rank.publish] relays is empty)"];
+    assert_eq!(
+        block(&text, "ranking"),
+        lines("            (new: no run has one yet)", &none, unknown)
+    );
+    let publish = doc.rank.unwrap().publish.unwrap();
+    assert_eq!(publish.served.as_deref(), Some("private"));
+    let pushed = format!("{own}[serve]\nsurfaces = [\"web\"]\n");
+    let (path, folder) = installation("pushed", &pushed, &keys);
+    let (doc, text) = checked(&path, &folder, Some(&db));
+    assert_eq!(doc.rank.unwrap().publish.unwrap().served, None);
+    let no = "  served    no ([serve] surfaces has no \"relay\")";
+    assert!(block(&text, "ranking").iter().any(|l| l == no), "{text}");
 
     // A run with other seeds that was published, then one that stopped at its limit of passes.
     let other_hash = "11".repeat(32);

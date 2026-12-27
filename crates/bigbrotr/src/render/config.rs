@@ -934,7 +934,7 @@ fn publication(s: &mut String, publish: Option<&PublishPlan>, style: &Style) {
             "key",
             vec![format!("{file}{DOT}mode {mode}"), p.key.clone()],
         ),
-        ("served", served(p.served.as_deref())),
+        ("served", served("signing", p.served.as_deref())),
         ("relays", publish_relays(p)),
         (
             "30166",
@@ -1074,17 +1074,16 @@ fn published(publish: &RankPublishPlan) -> [(&'static str, Vec<String>); 3] {
             }
         }
     }
-    let served = "no: the relay interface does not serve them yet".to_owned();
     [
         ("service", service),
-        ("served", vec![served]),
+        ("served", served("service", publish.served.as_deref())),
         ("pushed", pushed),
     ]
 }
 
-/// Whether the relay interface answers with the events of the monitor, and to whom.
-fn served(access: Option<&str>) -> Vec<String> {
-    let by_key = "the relay interface answers REQ by the signing key";
+/// Whether the relay interface answers with the events of a publication, which the `key` signs, and to whom.
+fn served(key: &str, access: Option<&str>) -> Vec<String> {
+    let by_key = format!("the relay interface answers REQ by the {key} key");
     match access {
         None => vec!["no ([serve] surfaces has no \"relay\")".to_owned()],
         Some("private") => vec![
@@ -1194,6 +1193,10 @@ fn keep_lines(k: &KeepPlan) -> Vec<String> {
         None => "the first month kept is not known here".to_owned(),
     };
     let mut lines = vec![format!("{} → {first}", k.written)];
+    if k.first_kept.is_some() && k.free_at_size_bytes.is_none() {
+        // A duration: the first month of a size is the oldest one that the record holds now.
+        lines.push("history asks no month before it, whatever since says".to_owned());
+    }
     match &k.next {
         Some(next) => lines.push(format!(
             "{} goes on {}",
