@@ -2327,7 +2327,7 @@ if(kind IN bigbrotr.one_time_kinds OR has({restricted}, kind), [], arrayDistinct
       kind IN (1, 1111), arrayConcat(arrayFilter(t -> t[4] = 'reply', cites), arrayFilter(t -> t[4] = 'root', cites),
                                      arrayReverse(arrayFilter(t -> t[4] != 'mention', cites))),
       kind = 7, arrayReverse(cites), cites), 1, 1)),
-    arrayMap(t -> concat('q', unhex(t[2])), arrayFilter(t -> t[1] = 'q' AND kind IN (1, 1111), refs)))))))
+    arrayMap(t -> concat('q', unhex(t[2])), arraySlice(arrayFilter(t -> t[1] = 'q' AND kind IN (1, 1111), refs), 1, 100)))))))
 
 -- {content_facets}: the two facets that read content; computed only in the send with {content} true
 arrayConcat(
