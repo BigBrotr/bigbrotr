@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::{
-    HeavyMigration, NextJob, RankOver, RankRun, RankStatus, RankSurface, Refetches, SearchSurface,
-    SpaceWait, TextIndex,
+    HeavyMigration, JobWait, NextJob, RankOver, RankRun, RankStatus, RankSurface, Refetches,
+    SearchSurface, SpaceWait, TextIndex,
 };
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_jobs::graph::{self, Due, Outcome, Standing, View};
@@ -28,7 +28,7 @@ use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::governor::{self, Bulk, Turns};
 use bigbrotr_store::migrations::rewrite::{self, Ran as Rewritten};
 use bigbrotr_store::migrations::{Files, SchemaLock};
-use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify};
+use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify, Wait};
 use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
 use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild};
 use bigbrotr_store::ops::{
@@ -62,6 +62,10 @@ const TAKEN_MS: i64 = MINUTE_MS;
 /// The wait after a run of `marked_days` (start value). Under load the chain marks the day of now again and again, and
 /// with no wait the heavy jobs after it in the table would never start.
 const MARKED_EVERY_MS: i64 = MINUTE_MS;
+/// How long after its hour a due backup waits for the end of a long job at most (start value).
+const BACKUP_WAITS_MS: i64 = 60 * MINUTE_MS;
+/// What a job waits for that gives way to live, in `waiting` of the status row.
+const LIVE: &str = "live";
 /// The wait before the cancel of the bulk statements is sent again after an error, and how often it is sent: over the
 /// 300 s that a `migrate` waits for the schema lock (docs/spec/deploy.md#upgrade). With the lock no alert is evaluated.
 const CANCEL_AGAIN: Duration = Duration::from_secs(10);
@@ -81,8 +85,8 @@ pub(crate) struct Job {
     /// Compaction asks by itself before each rewrite, because it writes the daily part snapshot also in a pause.
     go_ahead: bool,
     /// The job can run for hours, or waits in a run for the go-ahead, and it takes a turn (`With::turns`) for each of its
-    /// steps: a due backup starts beside it and goes between two of them. At the history guard its run ends, but that of
-    /// `statistics`.
+    /// steps: a due backup that waited for its end as long as it can (`backup_waits`) starts beside it and goes
+    /// between two of them, and so do the marked days. At the history guard its run ends, but that of `statistics`.
     turns: bool,
 }
 
@@ -148,11 +152,11 @@ impl Job {
 /// The jobs, the first one first when several are due. The days of the statistics tables are first, so they stay a day
 /// behind at most, one pass at a time, with the job that is due after them between two; then the ranking at the quiet
 /// hour, minutes at most, which reads the last of these days, and the seconds in which its assertions are signed; then
-/// the backup,
-/// before the jobs that can run for hours, and its verify after it. A backup that is due while a job with `turns` runs
-/// goes between two steps of it. The marked days, seconds each, are before the whole rebuilds, so the marks of a whole
-/// locator wait for no more than the run of `locators` that goes on. `keep` waits for the go-ahead itself, but not
-/// under a disk guard, which only a removal ends: so it never waits behind a heavy job that the guard holds. The
+/// the backup, before the jobs that can run for hours, and its verify after it. A backup that is due while a job with
+/// `turns` runs waits for its end, so that one heavy job works on the disk; an hour after its own, and beside a job that
+/// stands still, it goes between two steps of the job. The marked days, seconds each, go between two steps of such a job
+/// at once, for it can wait for live, and no search has a whole answer until then. `keep` waits for the go-ahead itself,
+/// but not under a disk guard, which only a removal ends: so it never waits behind a heavy job that the guard holds. The
 /// compaction, the rewrite of a heavy migration and the build of the text index each run one partition at a time, for
 /// hours or days, and each job before them that is due goes before the next one. `refetch` is last, as it is due
 /// again at the tick after each step: before the others it would take the start of every tick from them.
@@ -275,6 +279,26 @@ fn due(every: Every, last: Option<Last>, now_ms: i64, quiet_ms: i64) -> i64 {
             last.map_or(first, |l| first.max(l.started_ms + CHECKS_EVERY_MS))
         }
         Every::Needed => now_ms,
+    }
+}
+
+/// Whether a due backup still waits for the end of the job that runs: `BACKUP_WAITS_MS` from its own hour, never from the
+/// last backup, whose late start would make each next one later. The first backup, one that failed, and one after a run
+/// of a clock that was ahead (`due`), wait for nothing.
+fn backup_waits(last: Option<Last>, now_ms: i64, quiet_ms: i64) -> bool {
+    last.is_some_and(|last| {
+        last.again_at_ms.is_none()
+            && last.started_ms <= now_ms + AGAIN_MS
+            && now_ms < due(Every::Days(1), Some(last), now_ms, quiet_ms) + BACKUP_WAITS_MS
+    })
+}
+
+/// When a run that a pause of the governor ended is due again. The wait for live has an end soon, and the 5 min after it
+/// are short: a try each hour would miss them for days, as 60 min are four whole waits (docs/spec/flow.md#jobs-wait).
+async fn after_pause(store: &Store) -> End {
+    match governor::gives_way(store).await {
+        true => End::Again(MINUTE_MS),
+        false => End::Again(AGAIN_MS),
     }
 }
 
@@ -436,6 +460,8 @@ pub(crate) struct Jobs {
     rank_due_ms: Option<i64>,
     /// How far the clock of the host is off, as a census that runs measured it.
     clock_offset_s: Option<i64>,
+    /// The heavy jobs that gave way at the last `start`.
+    waiting: Vec<JobWait>,
     /// The text index at the last `start` that read it; `None` before the first.
     index: Option<Option<TextIndex>>,
     /// The cancel that `give_way` or `stop` started: until it ends the engine can work for a stopped job.
@@ -482,6 +508,7 @@ impl Jobs {
             ranking: None,
             rank_due_ms: None,
             clock_offset_s: None,
+            waiting: Vec::new(),
             index: None,
             cancel: None,
         }
@@ -545,6 +572,11 @@ impl Jobs {
             need_bytes: n.need,
             missing_free_bytes: n.missing,
         })
+    }
+
+    /// `maintain.waiting` of `bigbrotr.status/1`.
+    pub(crate) fn waiting(&self) -> &[JobWait] {
+        &self.waiting
     }
 
     /// Whether the file has `[rank] seeds`.
@@ -744,26 +776,72 @@ impl Jobs {
                 }
             }
         }
-        let mut bulk = None;
+        let for_live = governor::gives_way(store).await;
+        let wait = |job: &Job, of: &str| JobWait {
+            job: job.name.to_owned(),
+            of: of.to_owned(),
+        };
+        // The one that runs is at its next step at the latest; two end there and are due again soon (`after_pause`).
+        let steps = |job: &Job| job.turns || matches!(job.work, Work::Backup | Work::Keep);
+        let comes_back = |job: &Job| {
+            let again = self.last.get(job.name).and_then(|last| last.again_at_ms);
+            matches!(job.work, Work::Compaction | Work::BackupVerify)
+                && again.is_some_and(|at_ms| (now_ms + 1..=now_ms + MINUTE_MS).contains(&at_ms))
+        };
+        let running = self.running.iter().map(|r| r.job).filter(|j| steps(j));
+        let running: Vec<JobWait> = running.map(|j| wait(j, LIVE)).collect();
+        let one_runs = !running.is_empty();
+        let back = self.table.iter().filter(|j| comes_back(j));
+        let all = running.into_iter().chain(back.map(|j| wait(j, LIVE)));
+        self.waiting = all.filter(|_| for_live).collect();
+        let (mut bulk, mut named) = (None, false);
         for job in self.table {
             let mut same = self.running.iter().filter(|r| r.job.heavy == job.heavy);
-            let beside = job.work == Work::Backup && same.clone().any(|r| r.job.turns);
+            let between = matches!(job.work, Work::Backup | Work::MarkedDays);
+            let beside = between && same.clone().any(|r| r.job.turns);
             let busy = same.any(|r| !(beside && r.job.turns));
             if !self.loaded || busy || !self.exists(job) || self.due(job, now_ms) > now_ms {
                 continue;
             }
-            if job.go_ahead {
+            let last = self.last.get(job.name).copied();
+            let free_min = self.with.config.disk_free_min;
+            // Beside a job that stands still, for live or for free space, it holds nothing up.
+            if beside
+                && job.work == Work::Backup
+                && !for_live
+                && backup_waits(last, now_ms, self.with.quiet_ms)
+            {
                 let may = match bulk {
                     Some(b) => b,
-                    None => governor::go_ahead(store, self.with.config.disk_free_min).await,
+                    None => *bulk.insert(governor::go_ahead(store, free_min).await),
                 };
-                bulk = Some(may);
+                if may != Bulk::Stop {
+                    let of = self.running.iter().find(|r| r.job.turns);
+                    self.waiting.extend(of.map(|r| wait(job, r.job.name)));
+                    continue;
+                }
+            }
+            if job.go_ahead {
+                // The marked days take seconds each, and until they are rebuilt no search has a whole answer. A backup
+                // beside a job waits for live before each of its own steps.
+                let beside_live = job.work == Work::MarkedDays || beside;
+                let may = match bulk {
+                    _ if beside_live => governor::go_ahead_beside_live(store, free_min).await,
+                    Some(b) => b,
+                    None => *bulk.insert(governor::go_ahead(store, free_min).await),
+                };
                 let starts = match (may, job.work) {
                     (Bulk::MayStart, _) | (Bulk::Days, Work::Statistics) => true,
                     (_, Work::Backup) => self.disk_guarded(store).await,
                     _ => false,
                 };
                 if !starts {
+                    // The first one is that which starts when live is in time again.
+                    let first = for_live && !beside_live && !one_runs && !named;
+                    if first && self.wanted(job, store, now).await {
+                        self.waiting.push(wait(job, LIVE));
+                        named = true;
+                    }
                     continue;
                 }
             }
@@ -872,6 +950,7 @@ impl Jobs {
     /// heavy: the engine goes on with the statement of a task that stopped, until a cancel.
     async fn halt(&mut self, now_ms: i64) -> (Vec<String>, bool) {
         let running = std::mem::take(&mut self.running);
+        self.waiting.clear();
         let rows = running.iter().map(|r| r.job.row()).collect();
         let heavy = running.iter().any(|r| r.job.heavy);
         for r in running {
@@ -1119,7 +1198,10 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                 }
                 Ended::Waits { wait, .. } => {
                     tracing::info!("verify waits: {wait}");
-                    Ok(End::Again(AGAIN_MS))
+                    Ok(match wait {
+                        Wait::Governor(_) => after_pause(store).await,
+                        Wait::Room { .. } => End::Again(AGAIN_MS),
+                    })
                 }
             }
         }
@@ -1216,6 +1298,8 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
             );
             Ok(if r.goes_on() {
                 End::Again(0)
+            } else if r.stopped.is_some() {
+                after_pause(store).await
             } else if r.busy || !r.waiting.is_empty() {
                 End::Again(AGAIN_MS)
             } else {

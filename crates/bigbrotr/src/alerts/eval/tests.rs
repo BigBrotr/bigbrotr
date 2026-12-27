@@ -219,6 +219,7 @@ async fn state_rows_follow_rules() {
             backup: Some(Backup {
                 age_ms: Some(age_h * 3_600_000),
                 none_done: false,
+                moves: false,
                 chain_bad: None,
                 record_bad: 0,
                 late_proof: None,
@@ -782,6 +783,7 @@ fn verdict_and_a_rule_that_goes() {
     i.backup = Some(Backup {
         age_ms: Some(30 * 3_600_000),
         none_done: false,
+        moves: false,
         chain_bad: None,
         record_bad: 0,
         late_proof: None,
@@ -953,6 +955,7 @@ fn backup(age_ms: Option<i64>, chain_bad: Option<u64>) -> Option<Backup> {
     Some(Backup {
         age_ms,
         none_done: false,
+        moves: false,
         chain_bad,
         record_bad: 0,
         late_proof: None,
