@@ -343,7 +343,8 @@ async fn probe_and_publish() {
     let no_probe = json!({
         "on": false, "relays_24h": null, "ok_24h": null, "fail_24h": null, "skip_24h": null, "unknown_24h": null,
     });
-    let no_publish = json!({"on": false, "events": null, "acknowledged": null, "waiting": null});
+    let no_publish =
+        json!({"on": false, "events": null, "acknowledged": null, "waiting": null, "relays": []});
     let none = document(&db, on(true, true)).await;
     assert_eq!(
         none["probe"],
@@ -353,7 +354,7 @@ async fn probe_and_publish() {
     );
     assert_eq!(
         none["publish"],
-        json!({"on": true, "events": 0, "acknowledged": 0, "waiting": 0})
+        json!({"on": true, "events": 0, "acknowledged": 0, "waiting": 0, "relays": []})
     );
 
     checks(

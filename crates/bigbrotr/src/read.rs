@@ -556,8 +556,10 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
         Ask::Relay(ask) => {
             let doc = stats::relay(&core, ask, budget).await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
-            if !out.style().tty {
-                under(out, &doc, false, &mut Vec::new());
+            if notes_apart(out, false) {
+                for line in render::stats::notes(&doc, out.style()) {
+                    out.line(&line);
+                }
             }
             Ok(out.document(&doc, |style| render::stats::relay(&doc, style)))
         }
@@ -638,8 +640,8 @@ enum Ask<'a> {
     Relay(RelayAsk),
 }
 
-/// The pages of an answer. A pipe and a file have its rows alone, so what stands under them goes to stderr, each line
-/// once and before the last page.
+/// The pages of an answer. A pipe and a file have its rows alone, so what stands under them goes to stderr after the last
+/// page, each line once.
 async fn answer<D: render::stats::Paged + JsonSchema>(
     out: &Out,
     page: &Page,
@@ -651,34 +653,29 @@ async fn answer<D: render::stats::Paged + JsonSchema>(
     let read = async |after: Option<&str>| {
         let doc = read(Paging { limit, after }).await;
         let doc = doc.map_err(|e| Failure::read(&e))?;
-        if is_csv || !out.style().tty {
-            let next = doc.next().map(String::as_str);
-            let more = page.all && next.is_some() && next != after;
-            under(out, &doc, more, &mut said);
+        if notes_apart(out, is_csv) {
+            render::stats::notes_of_walk(&mut said, render::stats::notes(&doc, out.style()));
         }
         Ok(doc)
     };
-    if is_csv {
-        return out.csv(page, read, |doc| doc.next()).await;
-    }
     let none = |_: &D| "no row".to_owned();
-    out.pages(page, none, read, |doc| doc.next(), render::stats::answer)
-        .await
+    let code = match is_csv {
+        true => out.csv(page, read, |doc| doc.next()).await?,
+        false => {
+            let rows = render::stats::answer;
+            out.pages(page, none, read, |doc| doc.next(), rows).await?
+        }
+    };
+    for line in &said {
+        out.line(line);
+    }
+    Ok(code)
 }
 
-/// The lines of `doc` that are no rows, on stderr. Those of a page that has `more` after it wait in `said`: how far the
-/// answer is complete is of the last one.
-fn under(out: &Out, doc: &impl render::stats::Answer, more: bool, said: &mut Vec<String>) {
+/// Whether the lines of an answer that are no rows go to stderr.
+fn notes_apart(out: &Out, is_csv: bool) -> bool {
     let style = out.style();
-    if out.json() || style.quiet {
-        return;
-    }
-    render::stats::notes_of_walk(said, render::stats::notes(doc, style));
-    if !more {
-        for line in said.iter() {
-            out.line(line);
-        }
-    }
+    (is_csv || !style.tty) && !out.json() && !style.quiet
 }
 
 /// The question of `cmd`, or the refusal of what no retry can change.

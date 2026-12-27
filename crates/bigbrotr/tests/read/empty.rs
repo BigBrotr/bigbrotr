@@ -21,6 +21,12 @@ async fn an_empty_list_says_so() {
         content: "a note".to_owned(),
     };
     record::event(&db, &e).await;
+    // each relay was asked, for a time without the event
+    let asked = e.created_at - 172_800;
+    for relay in 1..=3 {
+        let id = 70 + u64::from(relay);
+        record::session(&db, id, relay, (asked, asked + 60), now - HOUR).await;
+    }
     let nobody = "served 0, announced 0, absent 0, unknown 3 (not asked 3); --presence unknown for the others";
     let of_event = format!("no relay to list: {nobody}");
     for (args, none) in [

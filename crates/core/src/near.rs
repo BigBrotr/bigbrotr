@@ -1,7 +1,7 @@
 //! The name that a person meant who wrote another word: the terminal and the API offer it beside their refusal.
 
-/// The one of `names` that is nearest to `word`: at most a third of its characters are added, left out or another one,
-/// and always one may be. `None` for a word that is near to none, or of less than three characters.
+/// The one of `names` that is nearest to `word`: at most a third of its characters are added, left out, another one or in
+/// the place of its neighbour, and always one may be. `None` for a word that is near to none, or of less than three characters.
 pub fn near<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let length = word.chars().count();
     // a longer word is no name with a slip, and each step costs its length
@@ -14,17 +14,23 @@ pub fn near<'a>(word: &str, names: impl IntoIterator<Item = &'a str>) -> Option<
     near.min_by_key(|(steps, _)| *steps).map(|(_, name)| name)
 }
 
-/// The characters to add, to leave out or to change that make `b` of `a` (Levenshtein).
+/// The characters to add, to leave out or to change, and the neighbours to swap, that make `b` of `a`: the distance of
+/// Damerau and Levenshtein, where no character moves twice.
 fn steps(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, x) in a.chars().enumerate() {
-        let mut before = std::mem::replace(&mut row[0], i + 1);
+    let mut above = row.clone();
+    for (i, x) in a.iter().enumerate() {
+        let mut next = vec![i + 1; b.len() + 1];
         for (j, y) in b.iter().enumerate() {
-            let changed = before + usize::from(x != *y);
-            before = row[j + 1];
-            row[j + 1] = changed.min(before + 1).min(row[j] + 1);
+            let changed = row[j] + usize::from(x != y);
+            let mut least = changed.min(row[j + 1] + 1).min(next[j] + 1);
+            if i > 0 && j > 0 && *x == b[j - 1] && a[i - 1] == *y {
+                least = least.min(above[j - 1] + 1);
+            }
+            next[j + 1] = least;
         }
+        above = std::mem::replace(&mut row, next);
     }
     row[b.len()]
 }
@@ -58,5 +64,6 @@ mod tests {
         assert_eq!(near(&"kinds".repeat(10_000), names), None);
         assert_eq!(near("kinds", []), None);
         assert_eq!((steps("kitten", "sitting"), steps("", "abc")), (3, 3));
+        assert_eq!((steps("ab", "ba"), steps("abcd", "badc")), (1, 2));
     }
 }

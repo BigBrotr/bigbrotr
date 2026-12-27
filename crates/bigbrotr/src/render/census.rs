@@ -1,9 +1,8 @@
 //! `bigbrotr status census` (docs/spec/census.md#reading): the v0.3 lines of the census loop, the registry by state and
 //! health, the vantage and the canary, every value a field of `bigbrotr.status.census/1`. Ages are counted to
-//! `as_of_ms`, so the text depends on the document alone. The lines of v0.5 (networks, the last 24 h, the write probe,
-//! publishing) are not printed.
+//! `as_of_ms`, so the text depends on the document alone. The networks, the last 24 h and the write probe are not printed.
 
-use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
+use bigbrotr_census::status::{CensusStatusDoc, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{Health, RelayState};
 use bigbrotr_core::service::Service;
 
@@ -91,6 +90,7 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     if style.detail || blocked > 0 {
         s.row("blocked", &[vec![relays(style, blocked)]]);
     }
+    publications(&mut s, doc, style);
     if !style.detail {
         s.more("bigbrotr status census -v");
         return s.end();
@@ -138,6 +138,29 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
     s.end()
 }
 
+/// A row for each relay that the events of this installation go to: what it took, what it did not take and why, and what
+/// waits for its first try.
+fn publications(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
+    let n = |v: u64| count(style, v);
+    for of in &doc.publish.relays {
+        // the URL and the answer are text from strangers (docs/spec/security.md#output)
+        let mut facts = vec![inert_line(&of.relay), format!("{} taken", n(of.taken))];
+        if of.refused > 0 {
+            facts.push(format!("{} refused", n(of.refused)));
+        }
+        if of.untried > 0 {
+            let wait = counted(style, of.untried, "waits", "wait");
+            facts.push(format!("{wait} for the first try"));
+        }
+        let next = of.next_try_ms.map(|at| match at > doc.as_of_ms {
+            true => format!("next try in {}", age_between(doc.as_of_ms, at)),
+            false => "next try now".to_owned(),
+        });
+        let why = of.answer.as_deref().map(inert_line);
+        s.row("publish", &[facts, why.into_iter().chain(next).collect()]);
+    }
+}
+
 /// `up 1,829 · down 345 · not checked yet 12 · refuse 9`: the parts of the relays that the census measures, from
 /// `[up, down, unknown]` and those of `unknown` that refuse this installation. The last two are left out at 0.
 pub(super) fn words(style: &Style, [up, down, unknown]: [u64; 3], refusing: u64) -> Vec<String> {
@@ -172,13 +195,28 @@ fn answer(doc: &CensusStatusDoc, style: &Style, up: u64, active: u64) -> (String
                 counted(style, active, "active relay is", "active relays are"),
                 age_between(at, doc.as_of_ms)
             );
-            (why, Next::Nothing)
+            // a few that a relay did not take go again by themselves; one that takes less than it refuses needs a person
+            let mut relays = doc.publish.relays.iter();
+            match relays.find(|of| of.refused > of.taken) {
+                Some(of) => (format!("{why} {}", refuses(of, style)), Next::Said),
+                None => (why, Next::Nothing),
+            }
         }
         (None, _) => {
             let why = "Census runs, and has not checked a relay yet.";
             (why.to_owned(), Next::Nothing)
         }
     }
+}
+
+fn refuses(of: &PublishRelay, style: &Style) -> String {
+    let all = of.taken.saturating_add(of.refused);
+    format!(
+        "{} refused {} of {}: ask its operator, or take it out of relays in [census.publish].",
+        inert_line(&of.relay),
+        count(style, of.refused),
+        counted(style, all, "publication", "publications")
+    )
 }
 
 /// The loop: whether it runs, its last check, its round and its pace.
@@ -358,6 +396,7 @@ pub(super) mod tests {
                 events: None,
                 acknowledged: None,
                 waiting: None,
+                relays: Vec::new(),
             },
         }
     }

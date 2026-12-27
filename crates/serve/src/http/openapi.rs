@@ -68,7 +68,7 @@ pub(super) fn either(formats: [String; 2]) -> Response {
 }
 
 /// An answer with this document: the golden file of its type, which a test holds equal to it.
-fn example(name: &str) -> Option<&'static str> {
+pub(crate) fn example(name: &str) -> Option<&'static str> {
     macro_rules! golden {
         ($($name:literal)*) => {
             match name {

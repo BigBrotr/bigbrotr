@@ -24,7 +24,6 @@ use std::future::Future;
 use std::io;
 use std::sync::Arc;
 
-use axum::http::Uri;
 use axum::middleware::{from_fn, from_fn_with_state};
 use axum::{Extension, Router};
 use tokio::net::TcpListener;
@@ -39,6 +38,7 @@ pub use document::Document;
 pub(crate) use front::OwnPage;
 pub use front::Relay;
 pub use list::List;
+pub(crate) use openapi::example;
 pub use params::Asked;
 pub use problem::Problem;
 pub use relay_path::link;
@@ -68,14 +68,8 @@ pub fn router(app: Arc<App>, api: Option<Routes>, web: Pages) -> Router {
 }
 
 /// A path of no route. A word in the place of a relay is a part of a host: the list finds the relays that have it.
-async fn nowhere(uri: Uri) -> Problem {
-    let word = uri.path().strip_prefix("/v1/relays/");
-    let word = word.filter(|word| {
-        let is_plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
-        !word.is_empty() && word.chars().all(is_plain)
-    });
+async fn nowhere() -> Problem {
     Problem::no_route("no page and no resource has this address")
-        .with_fix(word.map(|word| format!("GET /v1/relays?q={word}")))
 }
 
 /// Answers on `listener` until `stop`; then no new connection, and each open one ends after its answer.

@@ -684,6 +684,31 @@ fn no_backup() -> BackupDoc {
 }
 
 /// The first hour of the census, and a census that its operator stopped, which is no fault of the installation.
+/// Publication is on, and one of its relays takes next to nothing.
+fn census_refused() -> CensusStatusDoc {
+    let mut doc = census_doc();
+    let of = |relay: &str, taken, refused, untried| PublishRelay {
+        relay: relay.to_owned(),
+        taken,
+        refused,
+        untried,
+        answer: (refused > 0).then(|| "blocked: only members can write here".to_owned()),
+        next_try_ms: (refused > 0).then_some(doc.as_of_ms + 12 * 60_000),
+    };
+    let relays = vec![
+        of("wss://relay.example.org", 1, 40, 0),
+        of("wss://nos.example.net", 38, 0, 3),
+    ];
+    doc.publish = Publish {
+        on: true,
+        events: Some(41),
+        acknowledged: Some(39),
+        waiting: Some(43),
+        relays,
+    };
+    doc
+}
+
 fn census_now(running: bool) -> CensusStatusDoc {
     let mut doc = census_doc();
     if running {
@@ -855,6 +880,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/census", "", census_doc()),
         ("status/census-first", "", census_now(true)),
         ("status/census-stopped", "", census_now(false)),
+        ("status/census-refused", "", census_refused()),
         ("status/census-largest", "", largest_census()),
         ("status/census-detail", " -v", census_doc()),
         ("status/census-detail-largest", " -v", largest_census()),

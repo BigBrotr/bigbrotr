@@ -1253,7 +1253,12 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.census/1",
         "the lines of v0.5",
-        "/networks /last_24h /no_relay_30d /probe /publish",
+        "/networks /last_24h /no_relay_30d /probe",
+    ),
+    (
+        "bigbrotr.status.census/1",
+        "the rows `publish` have the counts of each relay",
+        "/publish/on /publish/events /publish/acknowledged /publish/waiting",
     ),
     (
         "bigbrotr.backups/1",
