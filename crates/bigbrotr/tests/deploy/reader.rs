@@ -397,9 +397,11 @@ fn a_killed_read_ends(release: &Release) {
 /// Ctrl-C, and its container goes; one with a name that is near to it stays.
 fn a_closed_terminal_leaves_no_container(release: &Release) {
     let near = format!("{}-cli-run-near", release.project);
+    // `--rm`: after a case that fails before its end the container goes with its program.
     let run = [
         "run",
         "-d",
+        "--rm",
         "--name",
         &near,
         "--network",
@@ -436,7 +438,7 @@ fn a_closed_terminal_leaves_no_container(release: &Release) {
     until("their containers are gone", || {
         left() == [near_runs.clone()]
     });
-    docker(&["rm", "--force", &near]);
+    docker(&["kill", &near]);
     assert_eq!(ends, [Some(129), Some(143), Some(130)]);
 }
 
