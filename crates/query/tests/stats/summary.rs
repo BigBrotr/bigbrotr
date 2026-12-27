@@ -349,7 +349,7 @@ async fn summary_names_what_is_to_come() {
     let of_days = SummaryAsk {
         names: vec![Headline::AuthorsTotal, Headline::AuthorsWeek],
         range: Range {
-            since: Some(When::Day(D)),
+            since: Since::At(When::Day(D)),
             until: None,
         },
         ..SummaryAsk::default()
