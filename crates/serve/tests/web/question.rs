@@ -214,6 +214,27 @@ async fn a_question_changes_by_links() {
         }
     }
     assert!(seen >= 6, "{seen}");
+
+    // twelve months are one choice by day and by month, also where the address names their start
+    let mut at = "/stats/events".to_owned();
+    for (choice, marked) in [
+        ("12 months", ["12 months", "by day"]),
+        ("by month", ["12 months", "by month"]),
+        ("by day", ["12 months", "by day"]),
+    ] {
+        let page = tags(asked(addr, &at, OPS).await.text());
+        let link = page
+            .iter()
+            .find(|tag| tag.name == "a" && tag.text == choice);
+        link.unwrap().get("href").unwrap().clone_into(&mut at);
+        let page = tags(asked(addr, &at, OPS).await.text());
+        let here = within(&page, "over-time").iter();
+        let here = here.filter(|tag| tag.get("aria-current").is_some());
+        let here: Vec<&str> = here.map(|tag| tag.text.as_str()).collect();
+        assert_eq!(here, marked, "{at}");
+        let form = page.iter().find(|tag| tag.is("filters")).unwrap();
+        assert!(form.get("open").is_none(), "{at}");
+    }
 }
 
 // Property (`web::a_question_keeps_its_form`): a form sends its empty fields, and the address has none of them; a value

@@ -1151,7 +1151,8 @@ async fn csv_file_name_is_safe() {
                 "/v1/stats/events?since=2026-10&until=2026-11&kinds=1,7",
                 "events-2026-10-2026-11-kinds-1-7",
             ),
-            ("/v1/stats/delay", "delay"),
+            // no start: the name says that of the recent period
+            ("/v1/stats/delay", "delay-since-@"),
             ("/v1/relays?q=a%22%0D%0Ax:%20y", "relays-q-a-x-y-#"),
             (
                 &format!("/v1/relays?relay=wss://paid.example.com/{key}"),
@@ -1163,6 +1164,8 @@ async fn csv_file_name_is_safe() {
                 Some(day) => day.to_owned(),
                 None => created_day(doc["as_of_ms"].as_u64().unwrap() / 1000),
             };
+            let since = doc["range"]["since"].as_str().unwrap_or_default();
+            let says = says.replace('@', since);
             let with = if path.contains('?') { '&' } else { '?' };
             let file = answer(addr, &format!("{path}{with}format=csv")).await;
             assert_eq!(file.status, 200, "{path}: {}", file.text());
@@ -1205,26 +1208,35 @@ async fn csv_file_names_differ() {
     for (path, name) in [
         ("/v1/stats/events?month=2026-11", "events-2026-11"),
         ("/v1/stats/events?since=2026-11", "events-since-2026-11"),
-        ("/v1/stats/events?until=2026-11", "events-until-2026-11"),
+        // the 30 days that end with that month, as with their start written out
+        (
+            "/v1/stats/events?until=2026-11",
+            "events-2026-11-01-2026-11",
+        ),
+        (
+            "/v1/stats/events?since=2026-11-01&until=2026-11",
+            "events-2026-11-01-2026-11",
+        ),
+        ("/v1/stats/events?since=all", "events-since-all"),
         (
             "/v1/stats/events?until=2026-11&kinds=1&since=2026-10",
             "events-2026-10-2026-11-kinds-1",
         ),
         (
-            "/v1/stats/selective-absence?relay_share=0.25",
-            "selective-absence-relay-share-0-25",
+            "/v1/stats/selective-absence?month=2026-11&relay_share=0.25",
+            "selective-absence-2026-11-relay-share-0-25",
         ),
         (
-            "/v1/stats/selective-absence?relay_share=.1",
-            "selective-absence-relay-share-0-1",
+            "/v1/stats/selective-absence?month=2026-11&relay_share=.1",
+            "selective-absence-2026-11-relay-share-0-1",
         ),
         (
-            "/v1/stats/selective-absence?relay_share=1",
-            "selective-absence-relay-share-1",
+            "/v1/stats/selective-absence?month=2026-11&relay_share=1",
+            "selective-absence-2026-11-relay-share-1",
         ),
         (
-            "/v1/stats/overlap?group_containment=1e-2",
-            "overlap-group-containment-0-01",
+            "/v1/stats/overlap?month=2026-11&group_containment=1e-2",
+            "overlap-2026-11-group-containment-0-01",
         ),
         ("/v1/relays?q=nostr", "relays-q-nostr"),
     ] {
@@ -1255,8 +1267,8 @@ async fn csv_file_names_differ() {
         );
         assert_ne!(one, other);
     }
-    let pair = "/v1/stats/overlap?relay_a=wss://r1.example&relay_b=wss://r2.example";
-    let start = "overlap-relay-a-wss-r1-example-relay-b-wss-r2-example-";
+    let pair = "/v1/stats/overlap?month=2026-11&relay_a=wss://r1.example&relay_b=wss://r2.example";
+    let start = "overlap-2026-11-relay-a-wss-r1-example-relay-b-wss-r2-example-";
     let pair = named(pair).await;
     assert_eq!(pair.strip_prefix(start).map(str::len), Some(8), "{pair}");
     assert_eq!(

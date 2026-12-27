@@ -234,7 +234,7 @@ async fn with_and_compare() {
     assert_eq!(blanked(&posted, "links").0, blanked(&shown, "links").0);
 
     for (question, more) in [
-        ("events", "by=all&period=month"),
+        ("events", "by=all&period=month&since=2026-10&until=2026-11"),
         ("replication", "month=2026-11"),
         ("authors", "period=month&month=2026-11"),
         ("author-volume", "by=all&month=2026-11"),
