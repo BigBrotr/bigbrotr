@@ -10,6 +10,6 @@ overlap        Which relays hold the same events?
 relay          What was seen on one relay?
 
 missing    the number of author-volume, authors, events, replication: not yet:
-           after the next closed day
+           after the next count
 complete   to 2026-11-14
 more       bigbrotr stats <question>

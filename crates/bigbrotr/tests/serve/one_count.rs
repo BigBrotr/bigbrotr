@@ -348,7 +348,10 @@ async fn events_are_one_count() {
 
     let status = surfaces.document(&["status"]);
     let text = surfaces.run(&["status"]).1;
-    assert!(text.contains("stored\t42 events on 1 relay\t"), "{text}");
+    assert!(
+        text.contains("stored\t42 events\t3 from 1 relay\t"),
+        "{text}"
+    );
     for filter in ["{}", r#"{"limit": 1}"#] {
         let doc = surfaces.document(&["query", "--count", filter]);
         assert_eq!(doc["count"], 42, "{filter}: {doc}");

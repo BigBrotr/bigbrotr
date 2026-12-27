@@ -32,6 +32,9 @@ fn init_with(dir: &Path, flags: &[&str], mounts: [String; 2]) -> (i32, Value) {
         "--rm",
         "--network",
         "none",
+        // the generated files say its number of cores, and the services of the project are on these too
+        "--cpuset-cpus",
+        &cores(),
         "-w",
         "/run/bigbrotr",
         "--user",
