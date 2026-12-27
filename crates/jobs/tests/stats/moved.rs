@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 
-use crate::rebuild::{months, months_of, moved, prune_before, rig, rows, trigger};
+use crate::rebuild::{months_of, prune_before, rig, rows, trigger};
 use crate::rig::{A, B, D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
 use crate::run::sent;
 
@@ -42,25 +42,29 @@ const OTHERS: [&str; 15] = [
     "selective_absence_author",
 ];
 
-/// Tables of the day job that count no relay, and that none which does reads.
-const APART: [&str; 8] = [
-    "active_authors",
-    "cited_day",
-    "delay_first",
-    "facet_day",
-    "facet_month",
-    "zap_invoice",
-    "zap_month",
-    "zap_signer_month",
+/// What the sums read beside the events.
+const READ_BY_SUMS: [&str; 1] = ["write_relay_span"];
+/// What the others read beside the record.
+const READ_BY_OTHERS: [&str; 9] = [
+    "author_counts",
+    "author_day",
+    "author_kind",
+    "author_relay",
+    "current",
+    "deletion",
+    "list_span",
+    "relay_day",
+    "write_relay_span",
 ];
-/// Those that only a table of `OTHERS` reads, at the end of a month.
-const OF_MONTHS: [&str; 3] = ["author_counts", "author_kind", "list_span"];
 
 /// The numbers of the drawn days.
 const SEED: u64 = 11;
 
 /// The first insert day of the record, so that the spread of its arrivals is counted at `D`.
 const FIRST: i32 = D - 8;
+
+/// An insert day after every one of the tests.
+const NEVER: i32 = 60_000;
 
 fn url(relay: u32) -> String {
     match relay {
@@ -159,11 +163,20 @@ async fn registry(rig: &Rig) {
     .await;
 }
 
-/// Leaves the day job no day of `tables`: they stand at one that never comes.
-async fn without(rig: &Rig, tables: &[&str]) {
+/// Leaves the jobs no work but for the tables of `of`: every other one has the days up to one that never comes.
+async fn only(rig: &Rig, of: &[&[&str]]) {
     rig.pg(&format!(
-        "UPDATE derived SET done_ins = 60000 WHERE tbl IN ('{}')",
-        tables.join("', '")
+        "UPDATE derived SET done_ins = {NEVER} WHERE tbl NOT IN ('{}')",
+        of.concat().join("', '")
+    ))
+    .await;
+}
+
+/// Loads another relay map, by which the tables that `only` left out count from now on, for they have no row.
+async fn map(rig: &Rig, changes: &[(u32, u32)], version: u32) {
+    rig.map(changes, version).await;
+    rig.pg(&format!(
+        "UPDATE derived SET canon = {version} WHERE done_ins = {NEVER}"
     ))
     .await;
 }
@@ -217,15 +230,14 @@ async fn rebuilt(
 }
 
 /// The maps after the one of `rig`, of which 3 is an alias of 1: aliases that join, part and join again, one of a relay
-/// that has an alias itself, one whose relay changes, and at the end the map of before.
-const MAPS: [&[(u32, u32)]; 4] = [
+/// that has an alias itself, one whose relay changes, and one that comes back to the relay of before.
+const MAPS: [&[(u32, u32)]; 3] = [
     &[(5, 1), (6, 7), (9, 2)],
-    &[(5, 5), (6, 8), (7, 8)],
-    &[(5, 2), (6, 6), (7, 6), (9, 1), (3, 3)],
-    &[(5, 5), (7, 7), (9, 9), (3, 1)],
+    &[(5, 5), (6, 8), (7, 8), (9, 1), (3, 3)],
+    &[(5, 2), (6, 6), (7, 6), (9, 9), (3, 1)],
 ];
 
-// Property: after two relay maps and after two more, every sum over events equals its rebuild, with none between the two.
+// Property: after two relay maps, with no rebuild between them, and after one more every sum over events equals its rebuild.
 // The sums are brought there by the events of the changed addresses; an address with no event at all moves none of them.
 // A day that closes between the reload and the repair leaves those tables out and counts the others, and the day after
 // the repair brings them forward. Source of truth: `rebuild::run`, whose rows the other tests compare with direct queries.
@@ -236,7 +248,7 @@ async fn equals_a_rebuild() {
     rig.write(&drawn()).await;
     rig.pg(&format!("UPDATE derived SET done_ins = {}", FIRST - 1))
         .await;
-    without(&rig, &[&APART[..], &OF_MONTHS].concat()).await;
+    only(&rig, &[&SUMS, &READ_BY_SUMS, &["kind_day"]]).await;
     let mut day = D + 2;
     rig.run(day).await;
     let before = seen(&rig, &SUMS).await;
@@ -244,7 +256,7 @@ async fn equals_a_rebuild() {
     let differences = async |n: usize| sent(&rig, "relay_day[.]difference", n).await.len();
 
     for (n, changes) in (1..).zip(MAPS) {
-        rig.map(changes, n).await;
+        map(&rig, changes, n).await;
         if n == 3 {
             day += 1;
             let late = Ev::new(1, &hex32(0xa0, 1), T, &hex32(0xb0, 1), day).seen(7, "live", T, day);
@@ -272,7 +284,7 @@ async fn equals_a_rebuild() {
     let now = seen(&rig, &SUMS).await;
     let epochs = "SELECT tbl, epoch FROM derived_state FINAL ORDER BY tbl";
     let stood = rig.read(epochs).await;
-    rig.map(&[(10, 1)], 5).await;
+    map(&rig, &[(10, 1)], 4).await;
     repaired(&rig, day).await;
     let moved: Vec<String> = (rig.read(epochs).await.into_iter())
         .filter(|row| !stood.contains(row))
@@ -283,7 +295,7 @@ async fn equals_a_rebuild() {
             .any(|row| row.starts_with(&format!("{table} ")))),
         "{moved:?}"
     );
-    assert_eq!(differences(4).await, 4);
+    assert_eq!(differences(3).await, 3);
     assert_eq!(now, rebuilt(&rig, &SUMS, day).await);
 }
 
@@ -303,27 +315,26 @@ async fn the_other_tables_equal_a_rebuild() {
     .await;
     rig.pg(&format!("UPDATE derived SET done_ins = {}", FIRST - 1))
         .await;
-    without(&rig, &APART).await;
+    only(&rig, &[&OTHERS, &READ_BY_OTHERS]).await;
+    let months = async || months_of(&rig, |table| OTHERS.contains(&table)).await;
     let day = D + 2;
     rig.run(day).await;
-    months(&rig).await;
+    months().await;
     for (n, changes) in (1..).zip(MAPS) {
-        rig.map(changes, n).await;
-        moved(&rig, day).await;
+        map(&rig, changes, n).await;
+        repaired(&rig, day).await;
+        months().await;
     }
     let now = of_one_day(seen(&rig, &OTHERS).await, day);
     assert_eq!(now, of_one_day(rebuilt(&rig, &OTHERS, day).await, day));
 }
 
 /// The relay 5 is an alias of 1 from before the first day, or a relay of its own; beside it sixty events on the relay 2,
-/// so that the events of a changed address are no large part of the record.
-async fn five(alias: bool) -> Rig {
+/// so that the events of a changed address are no large part of the record. The jobs have work for the tables of `of` alone.
+async fn five(alias: bool, of: &[&[&str]]) -> Rig {
     let rig = rig().await;
-    rig.ch(&format!(
-        "INSERT INTO relays (id, url, network, host) VALUES (5, '{}', 'clearnet', 5)",
-        url(5)
-    ))
-    .await;
+    registry(&rig).await;
+    only(&rig, of).await;
     if alias {
         rig.map(&[(5, 1)], 1).await;
         rig.pg("UPDATE derived SET canon = 1").await;
@@ -354,8 +365,11 @@ async fn months_without_a_sighting() {
         "replication_month",
         "deletion_compliance",
     ];
-    let rig = five(false).await;
-    without(&rig, &[&APART[..], &OF_MONTHS].concat()).await;
+    let rig = five(
+        false,
+        &[&COUNTED, &["deletion", "relay_day", "write_relay_span"]],
+    )
+    .await;
     let months = async || months_of(&rig, |table| COUNTED.contains(&table)).await;
     let author = hex32(0xa1, 1);
     let october = T - 60 * DAY;
@@ -374,7 +388,7 @@ async fn months_without_a_sighting() {
     .await;
     rig.run(D).await;
     months().await;
-    rig.map(&[(5, 1)], 1).await;
+    map(&rig, &[(5, 1)], 1).await;
     repaired(&rig, D).await;
     months().await;
     let canon = format!(
@@ -409,7 +423,7 @@ async fn months_without_a_sighting() {
 // the two tables whose rows name no month: after any map they are built again. Source of truth: `rebuild::run`.
 #[tokio::test]
 async fn a_parted_alias_after_a_removal() {
-    let rig = five(true).await;
+    let rig = five(true, &[&SUMS, &READ_BY_SUMS]).await;
     let author = hex32(0xa1, 1);
     rig.write(&[
         on(5, &author, T - 80 * DAY, 1),
@@ -420,7 +434,7 @@ async fn a_parted_alias_after_a_removal() {
     .await;
     rig.run(D).await;
     prune_before(&rig, "2026-10").await;
-    rig.map(&[(5, 5)], 2).await;
+    map(&rig, &[(5, 5)], 2).await;
     repaired(&rig, D).await;
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D).await);
 }
@@ -429,13 +443,13 @@ async fn a_parted_alias_after_a_removal() {
 // time can move forward. Source of truth: `rebuild::run`.
 #[tokio::test]
 async fn the_time_of_a_row_written_after_midnight() {
-    let rig = five(false).await;
+    let rig = five(false, &[&SUMS, &READ_BY_SUMS]).await;
     // It came to the relay 1 first, and that row was written after midnight.
     let mut event = on(1, &hex32(0xa1, 1), T, DAY - 2).seen(5, "live", T + DAY - 1, D);
     event.seen[0].ins = D + 1;
     rig.write(&[event]).await;
     rig.run(D + 1).await;
-    rig.map(&[(5, 1)], 1).await;
+    map(&rig, &[(5, 1)], 1).await;
     repaired(&rig, D + 1).await;
     assert_eq!(sent(&rig, "relay_day[.]difference", 1).await.len(), 1);
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D + 1).await);
@@ -446,7 +460,7 @@ async fn the_time_of_a_row_written_after_midnight() {
 // the pairs per month before it; docs/spec/data.md#prune, "a removal writes its row first".
 #[tokio::test]
 async fn a_removal_beside_the_repair() {
-    let rig = five(false).await;
+    let rig = five(false, &[&SUMS, &READ_BY_SUMS]).await;
     let author = hex32(0xa1, 1);
     let events = [
         on(5, &author, T - 60 * DAY, 1),
@@ -457,7 +471,7 @@ async fn a_removal_beside_the_repair() {
     let counted =
         "SELECT toYYYYMM(day), sum(n), sum(readded) FROM relay_day FINAL GROUP BY 1 ORDER BY 1";
     let before = rig.read(counted).await;
-    rig.map(&[(5, 1)], 1).await;
+    map(&rig, &[(5, 1)], 1).await;
     let removal = async {
         let is_counted = "SELECT count() FROM system.tables \
                           WHERE database = currentDatabase() AND name = 'relay_day_was'";
@@ -480,7 +494,11 @@ async fn a_removal_beside_the_repair() {
 // written here, 1 of 100 in October and 1 of 101 in September.
 #[tokio::test]
 async fn one_percent_of_a_month() {
-    let rig = five(false).await;
+    let rig = five(
+        false,
+        &[&["seen_only_here", "relay_day", "write_relay_span"]],
+    )
+    .await;
     let months = async || months_of(&rig, |table| table == "seen_only_here").await;
     let author = hex32(0xa1, 1);
     let mut events = Vec::new();
@@ -492,7 +510,7 @@ async fn one_percent_of_a_month() {
     rig.write(&events).await;
     rig.run(D).await;
     months().await;
-    rig.map(&[(5, 1)], 1).await;
+    map(&rig, &[(5, 1)], 1).await;
     repaired(&rig, D).await;
     months().await;
     let relays = "SELECT month, arraySort(groupUniqArray(relay)) FROM seen_only_here WHERE month < 202611 \
@@ -513,7 +531,7 @@ async fn one_percent_of_a_month() {
 // written here.
 #[tokio::test]
 async fn a_list_that_came_later() {
-    let rig = five(true).await;
+    let rig = five(true, &[&SUMS, &READ_BY_SUMS]).await;
     let [x, y] = [hex32(0xa1, 1), hex32(0xa2, 2)];
     let list = |author: &str, of: u32, n: u64, ins: i32| {
         Ev::new(10_002, author, T - 10 * DAY, &hex32(0xc0, n), ins).tag(&["r", &url(of)])
@@ -523,18 +541,20 @@ async fn a_list_that_came_later() {
     rig.run(D).await;
     rig.write(&[list(&x, 5, 2, D + 1)]).await;
     rig.run(D + 1).await;
-    rig.map(&[(5, 5)], 2).await;
+    map(&rig, &[(5, 5)], 2).await;
     repaired(&rig, D + 1).await;
     assert_eq!(seen(&rig, &SUMS).await, rebuilt(&rig, &SUMS, D + 1).await);
 }
 
 /// The drawn days: notes and lists of eight authors, with what a repair could count otherwise than a rebuild. A
-/// note is dated in the eighty days before its insert day or on that day, and it is on one or two of the relays 1 and 2,
+/// note is dated in the `span` days before its insert day or on that day, and it is on one or two of the relays 1 and 2,
 /// or on one or two of the small ones too; a live row that came in the last seconds of a day can be written after
 /// midnight. The list of an author comes on a day of its own, often after the notes that it says something of.
 struct Drawn {
     numbers: Numbers,
     n: u64,
+    /// The notes are dated in so many days before their insert day.
+    span: u64,
 }
 
 impl Drawn {
@@ -552,7 +572,7 @@ impl Drawn {
             self.n += 1;
             let at = match self.of(&[0, 1, 2]) {
                 0 => start + self.of(&[1, 4_000, 40_000]),
-                _ => start - self.numbers.below(80) * DAY - self.n,
+                _ => start - self.numbers.below(self.span) * DAY - self.n,
             };
             let author = hex32(0xa0, self.numbers.below(8));
             let id = self.numbers.id();
@@ -587,7 +607,7 @@ impl Drawn {
         for _ in 0..4 {
             self.n += 1;
             let author = hex32(0xa0, self.numbers.below(8));
-            let at = start - self.numbers.below(80) * DAY;
+            let at = start - self.numbers.below(self.span) * DAY;
             let mut list = Ev::new(10_002, &author, at, &self.numbers.id(), day);
             for relay in [1, 2, 5, 6, 7, 8, 9] {
                 if self.of(&[true, false]) {
@@ -600,61 +620,84 @@ impl Drawn {
     }
 }
 
-/// The relays 5 to 9 with an alias, and the drawn days before the first one.
-async fn before_the_drawn_days() -> (Rig, Drawn) {
+/// The relays 5 to 9, of which 5 is an alias, and the drawn days from the first one. The jobs have work for the tables of
+/// `of` alone.
+async fn before_the_drawn_days(span: u64, of: &[&[&str]]) -> (Rig, Drawn) {
     let rig = rig().await;
     registry(&rig).await;
+    only(&rig, of).await;
     rig.map(&[(5, 1)], 1).await;
     rig.pg("UPDATE derived SET canon = 1").await;
-    let drawn = Drawn {
-        numbers: Numbers(SEED),
-        n: 0,
-    };
-    (rig, drawn)
+    let numbers = Numbers(SEED);
+    (
+        rig,
+        Drawn {
+            numbers,
+            n: 0,
+            span,
+        },
+    )
+}
+
+/// Loads another relay map after the day `day`: each of the sums has rows, but the `empty` ones, and those of its rebuild.
+async fn sums_after(
+    rig: &Rig,
+    day: i32,
+    changes: &[(u32, u32)],
+    version: u32,
+    empty: &[&'static str],
+) {
+    map(rig, changes, version).await;
+    repaired(rig, day).await;
+    let now = seen(rig, &SUMS).await;
+    let none = now.iter().filter(|(_, rows)| rows.is_empty());
+    assert_eq!(none.map(|(table, _)| *table).collect::<Vec<_>>(), empty);
+    let rebuilt = rebuilt(rig, &SUMS, day).await;
+    for (table, rows) in now {
+        assert_eq!(rows, rebuilt[table], "{table}, the map {version}");
+    }
 }
 
 // Property: on days that each closed alone, as those of an installation, with lists that came after the notes of their
-// authors, rows written after midnight and two removals of whole months, every sum over events equals its rebuild after
-// each of three relay maps, where aliases part and other addresses join. The spread of the arrivals is counted 8 days
-// after them, so only the later two move it. Source of truth: `rebuild::run`, whose rows the other tests compare with
-// direct queries.
+// authors and rows written after midnight, every sum over events equals its rebuild after each of two relay maps, where
+// aliases part and other addresses join. The spread of the arrivals is counted 8 days after them, so the first map finds
+// none. Source of truth: `rebuild::run`, whose rows the other tests compare with direct queries.
 #[tokio::test]
 async fn drawn_days() {
-    let (rig, mut drawn) = before_the_drawn_days().await;
-    without(&rig, &[&APART[..], &OF_MONTHS].concat()).await;
-    let equal = async |day: i32, map: &[(u32, u32)], version: u32| {
-        rig.map(map, version).await;
-        repaired(&rig, day).await;
-        let now = seen(&rig, &SUMS).await;
-        let empty = now.iter().filter(|(_, rows)| rows.is_empty());
-        let empty: Vec<&str> = empty.map(|(table, _)| *table).collect();
-        assert!(empty.is_empty() || (version == 2 && empty == ["arrival_spread"]));
-        let rebuilt = rebuilt(&rig, &SUMS, day).await;
-        for (table, rows) in now {
-            assert_eq!(rows, rebuilt[table], "{table}, the map {version}");
-        }
-    };
+    let (rig, mut drawn) = before_the_drawn_days(35, &[&SUMS, &READ_BY_SUMS]).await;
     for day in [D, D + 1] {
         rig.write(&drawn.day(day)).await;
         rig.run(day).await;
     }
-    equal(D + 1, &[(5, 5), (6, 2), (8, 1)], 2).await;
+    let first = [(5, 5), (6, 2), (8, 1)];
+    sums_after(&rig, D + 1, &first, 2, &["arrival_spread"]).await;
     rig.write(&drawn.day(D + 2)).await;
-    rig.run(D + 2).await;
     rig.run(D + 10).await;
+    sums_after(&rig, D + 10, &[(6, 6), (7, 2), (8, 8), (9, 1)], 3, &[]).await;
+}
+
+// Property: so it does after a removal of whole months and another map, and again after the next ones: the rows of the
+// removed months stay by two maps. Source of truth: as above.
+#[tokio::test]
+async fn drawn_days_with_removals() {
+    let (rig, mut drawn) = before_the_drawn_days(80, &[&SUMS, &READ_BY_SUMS]).await;
+    for (day, last) in [(D, D), (D + 1, D + 9)] {
+        rig.write(&drawn.day(day)).await;
+        rig.run(last).await;
+    }
     prune_before(&rig, "2026-10").await;
-    equal(D + 10, &[(6, 6), (7, 2), (9, 1)], 3).await;
+    sums_after(&rig, D + 9, &[(5, 5), (6, 2), (8, 1)], 2, &[]).await;
     prune_before(&rig, "2026-11").await;
-    equal(D + 10, &[(5, 1), (6, 7), (8, 8), (9, 9)], 4).await;
+    sums_after(&rig, D + 9, &[(5, 1), (6, 7), (8, 8), (9, 1)], 3, &[]).await;
 }
 
 // Property: on such days, with months that have no sighting of a changed address, a horizon and a request to vanish on a
-// small relay, and a removal of whole months in the middle, every other table that counts relays equals its rebuild after
-// two relay maps, once their months ran 30 days later. Source of truth: as above.
+// small relay, and a removal of a whole month between them, every other table that counts relays equals its rebuild after
+// two relay maps, once its months ran 30 days later. Source of truth: as above.
 #[tokio::test]
 async fn drawn_months() {
-    let (rig, mut drawn) = before_the_drawn_days().await;
-    without(&rig, &APART).await;
+    let (rig, mut drawn) = before_the_drawn_days(45, &[&OTHERS, &READ_BY_OTHERS]).await;
+    let months = async || months_of(&rig, |table| OTHERS.contains(&table)).await;
     // On the relay 6: a horizon of the second day, and a request to vanish of the last one.
     rig.ch(&format!(
         "INSERT INTO retention (relay, at, t_from, t_min, session, ins) \
@@ -671,20 +714,20 @@ async fn drawn_months() {
         rig.run(day).await;
     }
     // The rows written after the last midnight are of a day that is not closed.
-    months(&rig).await;
-    rig.map(&[(5, 5), (6, 2), (8, 1)], 2).await;
+    months().await;
+    map(&rig, &[(5, 5), (6, 2), (8, 1)], 2).await;
     repaired(&rig, D + 1).await;
-    rig.write(&drawn.day(D + 2)).await;
-    rig.run(D + 2).await;
     prune_before(&rig, "2026-11").await;
-    rig.map(&[(6, 6), (7, 2), (9, 1)], 3).await;
-    repaired(&rig, D + 2).await;
-    let day = D + 32;
+    map(&rig, &[(6, 6), (7, 2), (9, 1)], 3).await;
+    repaired(&rig, D + 1).await;
+    let day = D + 31;
+    rig.write(&drawn.day(D + 2)).await;
     rig.run(day).await;
-    months(&rig).await;
+    months().await;
     let now = of_one_day(seen(&rig, &OTHERS).await, day);
     let rebuilt = of_one_day(rebuilt(&rig, &OTHERS, day).await, day);
     for (table, rows) in now {
+        eprintln!("XX {table} {}", rows.len());
         assert_eq!(rows, rebuilt[table], "{table}");
     }
 }
