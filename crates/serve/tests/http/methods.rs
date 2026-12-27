@@ -38,7 +38,7 @@ async fn one_block_per_question() {
     assert_eq!(page.status, 200, "{}", page.text());
     let blocks: Vec<(&str, String)> = page
         .text()
-        .split("<section ")
+        .split("<section class=\"prob\" ")
         .skip(1)
         .map(|block| {
             let id = block.split("id=\"").nth(1).unwrap();

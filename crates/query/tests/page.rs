@@ -1006,6 +1006,8 @@ mod events {
                 .await
                 .unwrap();
             plain.page.cost = page.page.cost;
+            assert_ne!(plain.page.links, page.page.links, "{json}");
+            plain.page.links = page.page.links.clone();
             assert_eq!(plain, page, "{json}");
         }
     }
