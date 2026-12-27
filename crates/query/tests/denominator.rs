@@ -401,7 +401,8 @@ async fn turn_of_a_month() {
 }
 
 // Property: the largest page, 1,000 counts of as many months and kinds, gets its denominators in one answer, each the one
-// of its month. Source of truth: the counts of `low_coverage_month_wide`.
+// of its month, and no relay covered a kind that relays serve to its parties alone. Source of truth: the counts of
+// `low_coverage_month_wide`; docs/spec/collect.md#restricted.
 #[tokio::test]
 async fn largest_page() {
     let db = record().await;
@@ -413,7 +414,11 @@ async fn largest_page() {
     let got = month(&q, &counts, D, Rest::of(ANSWER)).await.unwrap();
     assert_eq!(got.of.len(), counts.len());
     for ((month, kind), of) in counts.iter().zip(&got.of) {
-        let covered = if *month == 202_509 { 9 } else { 10 };
+        let covered = match (*month, *kind) {
+            (_, 4 | 78) => 0,
+            (202_509, _) => 9,
+            _ => 10,
+        };
         assert!(
             matches!(of, Denominator::Of(m) if (m.kind, m.relays_covered) == (*kind, covered)),
             "{month} {kind}: {of:?}"
@@ -526,7 +531,8 @@ async fn events_before_the_months() {
         done(&db, table, D + 1, "ok").await;
     }
     let earlier = at(D, [Denominator::Of(of_month((11, 14), 0.7, true))]);
-    assert_eq!(kindless(&q, &[202_509], D).await, earlier);
+    let days = month_kindless(&q, &[202_509], D, small).await;
+    assert_eq!(days.unwrap(), earlier);
     let current = at(D + 1, [Denominator::Of(of_month((12, 14), 0.7, true))]);
     let days = month_kindless(&q, &[202_509], D + 1, small).await;
     assert_eq!(days.unwrap(), current);

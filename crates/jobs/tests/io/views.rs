@@ -598,7 +598,7 @@ async fn denominators(rig: &Rig, view: &str, kind: &str) -> Vec<String> {
 // none for the pseudo relay of an import, NULL for no value, and the last insert day of the job as `as_of`; an event
 // and a sighting of a day that is not closed are in none. The denominators are those of the store for each
 // month and kind, and NULL in the row of every month before 2020. A day whose checkpoint is not written yet is in no
-// count. After a new relay map the views name the relays that the tables counted, up to the rebuild. Source of
+// count. After a new relay map the views name the relays that the tables counted, until they count by it. Source of
 // truth: the direct queries over `events` and `sightings`, the rows written here, and the sessions of the fixture.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stats_views_exact_after_replay() {
@@ -933,9 +933,9 @@ async fn v05_on_duckdb() {
         .await;
     }
     rig.ch(&format!(
-        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
-         (3, {a}, 11, 'auth', {NOV}, {NOV} + 9, 3), (2, {a}, 13, 'anon', {NOV} - 9, {NOV}, 0), \
-         (2, {}, 14, 'anon', {NOV}, {NOV} + 9, 0)",
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
+         (3, {a}, 11, 'auth', {NOV}, {NOV} + 9, 3, [(4, 4), (20000, 29999)]), \
+         (2, {a}, 13, 'anon', {NOV} - 9, {NOV}, 0, []), (2, {}, 14, 'anon', {NOV}, {NOV} + 9, 0, [])",
         ms(NEXT + DAY),
         a = ms(NEXT)
     ))
@@ -956,12 +956,15 @@ async fn v05_on_duckdb() {
         change(&old, A, "2026-12-10 00:00:00", "gone", 11),
     ];
     let horizons = [
-        format!("{A} auth 2026-12-10 00:00:00.250 11 {NOV} {} 3", NOV + 9),
-        format!("{B} anon 2026-12-10 00:00:00.250 13 {} {NOV} 0", NOV - 9),
+        format!(
+            "{A} auth 2026-12-10 00:00:00.250 11 {NOV} {} 3 [(4,4),(20000,29999)]",
+            NOV + 9
+        ),
+        format!("{B} anon 2026-12-10 00:00:00.250 13 {} {NOV} 0 []", NOV - 9),
     ];
     let late = [
         change(&note, B, "2026-12-11 00:00:00", "gone", 14),
-        format!("{B} anon 2026-12-11 00:00:00.250 14 {NOV} {} 0", NOV + 9),
+        format!("{B} anon 2026-12-11 00:00:00.250 14 {NOV} {} 0 []", NOV + 9),
     ];
     let views = [
         ("transition", &transitions[..], &late[0]),
@@ -989,14 +992,20 @@ async fn v05_on_duckdb() {
     let at = "strftime(observed_at, '%Y-%m-%d %H:%M:%S.%g')";
     let columns = [
         format!("id, created_at, relay, change, {at}, session"),
-        format!("relay, access, {at}, session, t_from, t_min, gone_events"),
+        format!(
+            "relay, access, {at}, session, t_from, t_min, gone_events, \
+             concat('[', array_to_string(list_transform(kinds_skipped, \
+                                                        lambda r: concat('(', r.first, ',', r.last, ')')), ','), ']')"
+        ),
     ];
     let of = |folder: &Path, view: usize| {
         let sql = format!(
             "SELECT concat_ws(' ', {}) FROM bb.{}",
             columns[view], views[view].0
         );
-        sorted(duckdb(folder, &sql))
+        // a value with a comma has quotes in the lines of DuckDB
+        let lines = duckdb(folder, &sql).into_iter();
+        sorted(lines.map(|l| l.trim_matches('"').to_owned()).collect())
     };
     assert_eq!(of(&folder, 0), sorted(transitions.to_vec()));
     assert_eq!(of(&folder, 1), sorted(horizons.to_vec()));
@@ -1406,9 +1415,6 @@ async fn coverage_view_from_spans() {
         "no run yet"
     );
     let answers = presence().await;
-    // the table follows the relay map of now: a read may leave out what its spans tell
-    rig.pg("UPDATE derived SET canon = 1 WHERE tbl = 'coverage_span'")
-        .await;
     rig.run(D).await;
     every(D).await;
     assert_eq!(

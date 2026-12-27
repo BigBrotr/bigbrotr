@@ -1,0 +1,235 @@
+//! What the silence of a relay proves is one rule (docs/spec/data.md#silence), and each place that uses it gives the
+//! same answer.
+
+use bigbrotr_core::{Access, Kind};
+use bigbrotr_replay::fixtures;
+use bigbrotr_store::coverage::{CoverageAt, Held};
+
+use super::super::super::removals;
+use super::super::super::scheduler::samples;
+use super::super::super::spot::{AskedKinds, Named, Stretch};
+use super::neg::presence;
+use super::spot::elsewhere;
+use super::*;
+
+/// A session on a relay of its own that did not get the event of the case.
+struct Case {
+    name: &'static str,
+    kind: u16,
+    method: &'static str,
+    status: &'static str,
+    /// What the session covered.
+    written: (u64, u64),
+    /// The notes of its filter.
+    note: String,
+    skipped: Vec<(u16, u16)>,
+    /// It names the second of the event as saturated; the event as not served.
+    saturated: bool,
+    unserved: bool,
+    /// The record holds a newer version.
+    replaced: bool,
+    /// The silence proves that the relay does not hold the event.
+    proves: bool,
+    /// The relay counts in `relays_covered` of the month and the kind; `None`: the line is of one id, one second or one
+    /// version, and the denominators of a month do not know it.
+    covers: Option<bool>,
+}
+
+impl Case {
+    fn new(name: &'static str, kind: u16, proves: bool) -> Case {
+        Case {
+            name,
+            kind,
+            method: "neg",
+            status: "ok",
+            written: (NOV_1, DEC_1),
+            note: String::new(),
+            skipped: Vec::new(),
+            saturated: false,
+            unserved: false,
+            replaced: false,
+            proves,
+            covers: Some(proves),
+        }
+    }
+}
+
+/// At least one case for each line of the table of docs/spec/data.md#silence, and what it says of the event.
+fn cases() -> Vec<Case> {
+    let empty = (DEC_1, DEC_1);
+    vec![
+        Case::new("covered", 1, true),
+        Case {
+            method: "req",
+            ..Case::new("covered by a walk", 1, true)
+        },
+        Case {
+            written: (NOV_1, NOV_1 + 86_400),
+            status: "interrupted",
+            method: "req",
+            ..Case::new("the window ends below the event", 1, false)
+        },
+        Case {
+            written: empty,
+            status: "inconsistent",
+            ..Case::new("two answers do not agree", 1, false)
+        },
+        Case {
+            method: "req",
+            status: "saturated",
+            saturated: true,
+            covers: None,
+            ..Case::new("a saturated second", 1, false)
+        },
+        Case {
+            note: r#","skipped":[[1,1]]"#.to_owned(),
+            skipped: vec![(1, 1)],
+            ..Case::new("a skipped kind", 1, false)
+        },
+        Case {
+            unserved: true,
+            covers: None,
+            ..Case::new("an id that the relay named and did not serve", 1, false)
+        },
+        Case {
+            replaced: true,
+            covers: None,
+            ..Case::new("an old version", 10_002, false)
+        },
+        Case::new("the newest version", 10_002, true),
+        Case::new("a private message", 1_059, false),
+    ]
+}
+
+/// What collect says: an id of its local set that this session did not get is one that the relay no longer holds.
+async fn collect_says(store: &Store, holder: RelayId, case: &Case, e: &Event) -> bool {
+    let window = Window {
+        t_from: case.written.0,
+        t_to: case.written.1,
+    };
+    let stretch = Stretch {
+        window,
+        started: unix_s(SystemTime::now()),
+        saturated: case.saturated.then_some(e.created_at).into_iter().collect(),
+        kinds: AskedKinds {
+            asked: None,
+            skipped: case.skipped.clone(),
+        },
+        named: Named::walked(case.unserved.then_some((e.id, e.created_at))),
+    };
+    let mut held = vec![Held {
+        id: e.id,
+        kind: e.kind,
+        created_at: e.created_at,
+        copies: 1,
+    }];
+    stretch.absent(&mut held);
+    let ids: Vec<(u64, EventId)> = held.iter().map(|h| (h.created_at, h.id)).collect();
+    let claims = (Access::Anon, &stretch.kinds);
+    let proved = removals::gone(store, holder, window, &ids, Some(window.t_from), claims);
+    let says = !proved.await.unwrap().gone.is_empty();
+    assert!(
+        says || held.iter().all(|h| !samples::checked(h.kind)),
+        "{}: a check would ask an id whose absence says nothing",
+        case.name
+    );
+    says
+}
+
+// presence::rule_is_one. Property: what collect samples and marks as gone, the word of `bb.presence` and the
+// denominator `relays_covered` give one answer on one table of cases, with a case for each line of the rule. Each case
+// is a relay with one closed session over 2023-11 that did not get an event which another relay gave. Restricted: the
+// private message. Source of truth: the table of docs/spec/data.md#silence, and the answer written beside each case.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rule_is_one() {
+    let db = TempDb::new().await;
+    let config = "INSERT INTO config_log (at, provenance, levels, since) VALUES (now64(3), 'all', '{\"default\":\"full\"}', 0)";
+    db.clickhouse().query(config).execute().await.unwrap();
+    let holder = elsewhere(&db).await;
+    let collect = db.store_as("collect").await;
+    let keys = fixtures::keys();
+    let cases = cases();
+    let mut relays = Vec::new();
+    let mut copies = Vec::new();
+    for (case, i) in cases.iter().zip(0_usize..) {
+        let url = canonical(&format!("wss://silent{i}.example")).unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        // The copy of the registry that a role makes when it starts.
+        let copy = format!(
+            "INSERT INTO relays VALUES ({}, '{}', 'clearnet', {}, 1, 0, now64(3), 'operator')",
+            relay.0,
+            url.as_str(),
+            relay.0
+        );
+        db.clickhouse().query(&copy).execute().await.unwrap();
+        relays.push((relay, url));
+        // An author for each case with versions: the versions of one replace no other one.
+        let key = &keys[if case.replaced { 1 } else { 0 }];
+        let at = NOV_1 + 10 * 86_400 + 60 * u64::try_from(i).unwrap();
+        let of = |at: u64| {
+            let tags = if case.kind == 1_059 {
+                vec![vec!["p".to_owned(), "aa".repeat(32)]]
+            } else {
+                Vec::new()
+            };
+            fixtures::signed(key, at, Kind(case.kind), tags, String::new())
+        };
+        copies.push((of(at), case.replaced.then(|| of(at + 1))));
+    }
+    let given: Vec<(&Event, RelayId)> = (copies.iter())
+        .flat_map(|(e, newer)| std::iter::once(e).chain(newer))
+        .map(|e| (e, holder))
+        .collect();
+    sightings_by_writer(&db, &given).await;
+    let rows: Vec<String> = (cases.iter().zip(&relays))
+        .zip(&copies)
+        .map(|((case, (relay, _)), (e, _))| {
+            let id = hex::encode(e.id.0);
+            let saturated = format!(r#","saturated":[{{"second":{},"kinds":[1]}}]"#, e.created_at);
+            let note = format!("{}{}", case.note, if case.saturated { &saturated } else { "" });
+            let unserved = if case.unserved { format!("unhex('{id}')") } else { String::new() };
+            format!(
+                "({}, {}, 'anon', '{}', '{{\"since\":{NOV_1},\"until\":{}{note}}}', {}, {}, now64(3) - 60, now64(3), \
+                 1, {}, [{unserved}], '{}')",
+                1_000 + relay.0,
+                relay.0,
+                case.method,
+                DEC_1 - 1,
+                case.written.0,
+                case.written.1,
+                u8::from(case.unserved),
+                case.status
+            )
+        })
+        .collect();
+    let sql = format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, \
+         unserved, status) VALUES {}",
+        rows.join(", ")
+    );
+    db.clickhouse().query_raw(&sql).execute().await.unwrap();
+
+    for ((case, (relay, url)), (e, _)) in cases.iter().zip(&relays).zip(&copies) {
+        let name = case.name;
+        let word = presence(&db, url, &e.id).await;
+        let want = if case.proves { "absent" } else { "unknown" };
+        assert_eq!(word, want, "bb.presence: {name}");
+        let says = collect_says(&collect, holder, case, e).await;
+        assert_eq!(says, case.proves, "collect: {name}");
+        // from the windows of the whole time, as `serve` keeps them
+        let (all, now) = ((0, u64::MAX), SystemTime::now());
+        let windows = CoverageAt::read(db.store(), all, None, now, usize::MAX);
+        let windows = windows.await.unwrap().unwrap();
+        let month = (NOV_1, DEC_1 - 1);
+        let covered = windows.covered(month, &[case.kind], Some(relay.0));
+        let covered = covered.unwrap();
+        assert_eq!(covered.relays_collected, 1, "{name}");
+        if let Some(covers) = case.covers {
+            assert_eq!(
+                covered.relays_covered,
+                u64::from(covers),
+                "coverage: {name}"
+            );
+        }
+    }
+}

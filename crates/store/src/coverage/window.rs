@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use bigbrotr_core::Window;
+use bigbrotr_core::{Kind, Window};
 use clickhouse::Row;
 use serde::Deserialize;
 
@@ -98,8 +98,9 @@ impl Relay {
     /// Its sessions gave the history of `asked`: those of one access and method covered 90% of it for every kind that is
     /// asked for. `is_let_out`: whether the count does not ask for a kind of the run. A relay whose oldest event is
     /// younger than the window held nothing of it; one that `relay_span` does not have yet held what the sessions since
-    /// then found.
+    /// then found. A relay that lost what is below a horizon still gave the window when that is at most 10% of it.
     fn gave(&self, asked: Window, is_let_out: impl Fn(Run) -> bool) -> bool {
+        let whole = u128::from(asked.t_to - asked.t_from);
         let is_whole = |of_way: &[Spans]| {
             let mut covered = Vec::new();
             for spans in of_way {
@@ -109,11 +110,11 @@ impl Relay {
                     return false;
                 }
             }
-            u128::from(seconds(covered)) * 10 >= u128::from(asked.t_to - asked.t_from) * 9
+            u128::from(seconds(covered)) * 10 >= whole * 9
         };
         let held = self.oldest.or(self.found).is_some_and(|at| at < asked.t_to);
-        held && inside(&self.gone, asked).next().is_none()
-            && self.spans.chunk_by(|a, b| a.way == b.way).any(is_whole)
+        let kept = u128::from(seconds(inside(&self.gone, asked).collect())) * 10 <= whole;
+        held && kept && self.spans.chunk_by(|a, b| a.way == b.way).any(is_whole)
     }
 
     fn add(&mut self, part: Part) {
@@ -237,11 +238,13 @@ impl CoverageAt {
         };
         let from_ms = window.t_from.saturating_mul(1000);
         let (mut relays_collected, mut relays_covered) = (0, 0);
+        // No session gives every event of a restricted kind (docs/spec/data.md#silence).
+        let is_provable = !of.iter().any(|kind| Kind(*kind).is_restricted());
         let (first, last) = relay.map_or((0, u32::MAX), |relay| (relay, relay));
         for (_, relay) in self.relays.range(first..=last) {
             if relay.read_ms.is_some_and(|at| at >= from_ms) {
                 relays_collected += 1;
-                relays_covered += u64::from(relay.gave(window, is_let_out));
+                relays_covered += u64::from(is_provable && relay.gave(window, is_let_out));
             }
         }
         Some(Covered {

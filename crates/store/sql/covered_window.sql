@@ -8,7 +8,8 @@
 --         a window of those days whose session found an event
 --   read: n: when collect read the relay last, Unix ms, the greatest number while a session is open
 --   held: n: the created_at of the oldest event of an address of it
---   gone: the windows below the horizons that its audits found
+--   gone: the windows below the horizons that its audits found. A horizon says nothing of the kinds that its audit did not
+--         ask (`retention.skipped`), and the rule takes the relay out for these too: fewer relays covered, never more
 -- {relay}: the one canonical relay that is asked for, 0 for all.
 WITH (SELECT max(done_ins) FROM derived_state FINAL WHERE tbl = 'coverage_span') AS closed, 18446744073709551615 AS none,
      t_from < t_to AND t_from < {to:UInt64} AND t_to > {from:UInt64} AS is_asked

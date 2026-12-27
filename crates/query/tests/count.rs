@@ -629,6 +629,11 @@ async fn says_how_complete() {
     let doc = of(&month.replace("[1]", "[1, 20001]"), None).await;
     assert_eq!(doc.coverage, Some(coverage(NOV, (1, 3), true)));
 
+    // no relay gives everybody the events of a restricted kind
+    let secret = filter(&month.replace("[1]", "[1, 4]"));
+    let doc = q.count(&secret, None, ANSWER).await.unwrap();
+    assert_eq!(timeless(doc.coverage), Some(coverage(NOV, (0, 3), true)));
+
     let longer = of(&format!(r#"{{"until": {}}}"#, end - 1), None).await;
     assert_eq!(longer.coverage, Some(coverage(first, (0, 3), true)));
     assert!(
@@ -789,10 +794,15 @@ async fn kept_windows_never_say_more() {
     };
     let canon =
         |at: &str| format!("INSERT INTO relay_canon VALUES (5, 1, {at}, now64(3), 'alias-test')");
-    let horizon = format!(
-        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES (4, now64(3), 1, 'anon', {NOV}, {}, 1)",
-        NOV + DAY
-    );
+    let horizon = |t_min: u64, skipped: &str| {
+        let row = format!("(4, now64(3), 1, 'anon', {NOV}, {t_min}, 1, {skipped})");
+        format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES {row}"
+        )
+    };
+    // the second one passes the tenth of the month, by an audit that did not ask the kind of the count
+    let (tenth, over) = (NOV + 3 * DAY, NOV + 3 * DAY + 1);
+    let (tenth, over) = (horizon(tenth, "[]"), horizon(over, "[(1, 1)]"));
     let level = config(2, r#"{"default":"full","1":"none"}"#);
     let oldest = format!(
         "INSERT INTO relay_span (relay, first_ca, last_ca) SELECT number + 1, {NOV}, {end} FROM numbers(4)"
@@ -801,10 +811,11 @@ async fn kept_windows_never_say_more() {
     // what happens, the last day that the statistics have closed after it, where they write it, and the relays that gave
     // the month then, of those that were read
     type Step = (&'static str, Vec<String>, Option<u16>, Option<(u64, u64)>);
-    let steps: [Step; 8] = [
+    let steps: [Step; 9] = [
         ("a new name that no read applies yet", vec![canon("1")], None, Some((5, 5))),
         ("and that they apply", vec!["SYSTEM RELOAD DICTIONARY canon".to_owned()], None, Some((4, 4))),
-        ("a horizon", vec![horizon], None, Some((3, 4))),
+        ("a horizon over a tenth of the month", vec![tenth], None, Some((4, 4))),
+        ("one second more, whatever its audit asked", vec![over], None, Some((3, 4))),
         ("a day closes", vec![spans(&[1, 2, 3]), oldest], Some(closed), Some((3, 4))),
         (
             "a month goes",

@@ -94,7 +94,7 @@ WITH
      WHERE e.kind IN (5, 62)
        AND (e.created_at, e.id) IN (SELECT a.1, toFixedString(unhex(a.2), 32) FROM (SELECT arrayJoin(asked) AS a))
      GROUP BY e.kind, e.pubkey, e.created_at, e.id)) AS requests,
-  (SELECT groupArray((toUnixTimestamp64Milli(at), t_from, t_min)) FROM retention WHERE relay IN addresses) AS horizons,
+  (SELECT groupArray((toUnixTimestamp64Milli(at), t_from, t_min, skipped)) FROM retention WHERE relay IN addresses) AS horizons,
   by_id AS (
     SELECT DISTINCT r.1 AS author, r.3 AS at, arrayJoin(r.5) AS id, toFixedString(substring(id, 1, 8), 8) AS id8
     FROM (SELECT arrayJoin(requests) AS r)),
@@ -148,12 +148,13 @@ WITH
     WHERE (created_at, id) IN (SELECT t.1, t.2 FROM (SELECT arrayJoin(targets) AS t)) AND relay IN addresses)
 SELECT id, any(kind) AS target_kind, created_at, sipHash64(id, toUInt64(?)) AS place
 FROM (
-  SELECT t.created_at AS created_at, t.id AS id, t.at AS asked_at, any(t.kind) AS kind, max((m.at, m.mark)) AS last,
-         arrayMax(h -> if(h.1 <= asked_at AND h.2 <= created_at AND created_at < h.3, h.1, 0), horizons) AS horizon
+  SELECT t.created_at AS created_at, t.id AS id, t.at AS asked_at, t.kind AS kind, max((m.at, m.mark)) AS last,
+         arrayMax(h -> if(h.1 <= asked_at AND h.2 <= created_at AND created_at < h.3
+                          AND NOT arrayExists(k -> k.1 <= t.kind AND t.kind <= k.2, h.4), h.1, 0), horizons) AS horizon
   FROM (SELECT x.1 AS created_at, x.2 AS id, x.3 AS kind, x.4 AS at FROM (SELECT arrayJoin(targets) AS x)) AS t
   INNER JOIN marks AS m ON m.created_at = t.created_at AND m.id = t.id
   WHERE m.at <= t.at
-  GROUP BY t.created_at, t.id, t.at
+  GROUP BY t.created_at, t.id, t.at, t.kind
   HAVING countIf(m.mark = 2 AND m.at < asked_at) > 0 AND last.2 != 1 AND (horizon, 1) < last)
 GROUP BY created_at, id
 ORDER BY place, id LIMIT ?
