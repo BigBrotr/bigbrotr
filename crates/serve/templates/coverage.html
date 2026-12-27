@@ -31,7 +31,7 @@
 {%- endif %}
 {%- if let Some(relays) = relays %}
 <section class="block" id="relays" aria-labelledby="h-relays">
-  <div class="head"><h2 id="h-relays">By relay and method</h2></div>
+  <div class="head"><h2 id="h-relays">By relay</h2></div>
   {{ choices }}
   {%- if *relays == 0 %}
   <p class="say">No relay with this filter has a session over its history yet: {{ self.unknown("not asked") }}, not empty.</p>

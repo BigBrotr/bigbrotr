@@ -40,7 +40,9 @@ pub(crate) async fn collections(
     }
     let r = Reads::of_part(q, rest);
     let first = |day| last_month(day).min(first_month(day));
-    let (days, no_other) = match newest(r, "relay_day", first).await? {
+    let newest = newest(r, "relay_day", first).await?;
+    let complete_to = newest.as_ref().map(|(day, _)| date((*day).into()));
+    let (days, no_other) = match newest {
         None => (Err(MissingWord::NotYet), Err(MissingWord::NotYet)),
         Some((day, off)) => (
             days(r, relay, day, &off).await?,
@@ -53,6 +55,7 @@ pub(crate) async fn collections(
         Ok(_) => {
             all.other.events_30d = Some(0);
             all.other.days = Some(Vec::new());
+            all.other.complete_to = complete_to;
         }
         Err(word) => all.missing.extend([("events_30d", *word), ("days", *word)]),
     }

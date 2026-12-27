@@ -48,6 +48,13 @@ pub(super) fn health(doc: &RelayDoc) -> Option<Html> {
     }
 }
 
+/// The pause of a relay that refuses since less than 7 days, which stands beside its health word.
+pub(super) fn waits(doc: &RelayDoc) -> Option<Html> {
+    let is_paused = doc.refused.words == Some(Words::Paused);
+    let line = relay_lines::refused(&doc.refused, &cells::lines()).filter(|_| is_paused);
+    line.map(|line| state::unknown(&line))
+}
+
 /// The facts of a relay. `month` is the month of the shares over a month, which stands in the name of their rows.
 pub(super) fn facts(
     doc: &RelayDoc,

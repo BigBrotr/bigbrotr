@@ -306,8 +306,8 @@ async fn compare_before_the_first_month() {
     assert!(!found.iter().any(|t| t.get("id") == Some("overlap")));
 }
 
-// Property: the health of a relay reads as on its page: a relay that waits keeps its word, and one that refuses for 7 days
-// or more has the line of its refusal in the place of it. Source of truth: docs/spec/census.md#refusals.
+// Property: the health of a relay reads as on its page: a relay that waits keeps its word and has the wait beside it, and one
+// that refuses for 7 days or more has the line of its refusal in the place of it. Source of truth: docs/spec/census.md#refusals.
 #[tokio::test]
 async fn compared_health_of_a_refusal() {
     let db = watched().await;
@@ -315,7 +315,10 @@ async fn compared_health_of_a_refusal() {
     let found = compared(addr, &["wss://r3.example", "wss://r4.example"]).await;
     let rows = facts(&found);
     let health = fact(&rows, "Health");
-    assert_eq!(health[0], "up");
+    assert!(
+        health[0].starts_with("up waiting (rate limit)"),
+        "{health:?}"
+    );
     let refuses = "refuses this installation since 20";
     assert!(health[1].starts_with(refuses), "{health:?}");
 }

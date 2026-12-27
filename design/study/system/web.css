@@ -601,9 +601,9 @@ ul.found > li { max-width: var(--measure); padding: var(--s-1) 0; }
 main > p.say { max-width: var(--measure); color: var(--ink-2); margin-top: var(--s-3); }
 /* a stored value in words that may be long (a JSON value in a diff) breaks anywhere */
 .tbl td code.any { white-space: normal; overflow-wrap: anywhere; }
-/* in a list of relays the address keeps its host whole: a long host (an onion) breaks only where fmt.relay allows */
+/* in a list of relays the address keeps its host whole; one of over 36 characters (an onion) breaks anywhere */
 .tbl.relays td.lead .url > .h { overflow-wrap: normal; }
-.tbl.relays td.lead .url > .h.any { overflow-wrap: anywhere; }   /* an onion host: its 56 letters break anywhere */
+.tbl.relays td.lead .url > .h.any { overflow-wrap: anywhere; }
 .tbl.relays td.lead { min-width: 26ch; }   /* in columns: an onion host breaks on two lines, not four */
 /* the relay list has ten columns: it becomes a list under 1,080 px of block, the width its columns need */
 @container (max-width: 1079px) {

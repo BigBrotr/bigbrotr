@@ -686,7 +686,7 @@ A row begins with the id of the event, which `event` takes, and its author: in a
 
 Screens: [coverage/month.txt](../../crates/bigbrotr/screens/coverage/month.txt), [coverage/relay.txt](../../crates/bigbrotr/screens/coverage/relay.txt).
 
-The columns are the fields of `bigbrotr.coverage/1` with `by=month`, and they add up to `relays_collected`. The words are those of the presence reasons: `refused` and `not_asked` mean the same on both resources ([api.md#res-coverage](api.md#res-coverage)). A month whose `relays_covered / relays_collected` or `weighted_share` is below `low_coverage_ratio` (0.8) has a line "low coverage" under its row, with the weighted share. Without `--by month` the command prints one row per relay and method, with its newest windows under it; a pipe has all of them in the last column. A pipe has the shares of the document in place of the percent.
+The columns are the fields of `bigbrotr.coverage/1` with `by=month`, and they add up to `relays_collected`. The words are those of the presence reasons: `refused` and `not_asked` mean the same on both resources ([api.md#res-coverage](api.md#res-coverage)). A month whose `relays_covered / relays_collected` or `weighted_share` is below `low_coverage_ratio` (0.8) has a line "low coverage" under its row, with the weighted share. Without `--by month` the command prints one row per relay, with its newest windows under it; a pipe has all of them in the last column. An answer with one relay has a row for each of its methods under that of the relay. A pipe has the shares of the document in place of the percent.
 
 Release: v0.4
 

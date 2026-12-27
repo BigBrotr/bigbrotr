@@ -1573,12 +1573,7 @@ fn every_form() -> Vec<(&'static str, String)> {
 
 /// The forms that have rows of their own, each with an ordinary input and with the smallest, the largest and a wrong one.
 fn own_forms() -> Vec<(&'static str, String)> {
-    let band = |windows| Band {
-        relay: Some(ONION),
-        method: Method::Req,
-        windows,
-        covered: f64::NAN,
-    };
+    let band = |windows| Band::of_method(Some(ONION), Method::Req, windows, f64::NAN);
     let odd = [
         window(0, 1, Status::Open),
         window(5, u64::MAX, Status::Inconsistent),
@@ -1834,12 +1829,12 @@ async fn tables_open() {
             chart::bands(
                 &frame("i"),
                 (0, DAY),
-                &[Band {
-                    relay: None,
-                    method: Method::Req,
-                    windows: &[window(0, 9, Status::Ok)],
-                    covered: 0.0,
-                }],
+                &[Band::of_method(
+                    None,
+                    Method::Req,
+                    &[window(0, 9, Status::Ok)],
+                    0.0,
+                )],
             ),
             chart::cumulative(
                 &frame("j"),
@@ -1996,12 +1991,7 @@ fn year_of_bands() -> String {
         window(at(59), at(90), Status::NoCredit),
         window(at(90), at(365), Status::Open),
     ];
-    let band = |method, windows, covered| Band {
-        relay: None,
-        method,
-        windows,
-        covered,
-    };
+    let band = |method, windows, covered| Band::of_method(None, method, windows, covered);
     let given = [
         band(Method::Req, req.as_slice(), 0.4137),
         band(Method::Neg, neg.as_slice(), 0.0),
@@ -2117,12 +2107,7 @@ fn bands_of_odd_windows() {
     const FROM: u64 = 1_577_836_800; // 2020-01-01
     let at = |day: u64| FROM + day * DAY;
     let draw = |windows: &[Window]| {
-        let band = Band {
-            relay: Some(ONION),
-            method: Method::Req,
-            windows,
-            covered: 0.5,
-        };
+        let band = Band::of_method(Some(ONION), Method::Req, windows, 0.5);
         let lines = band_lines(&frame("b"), (at(0), at(2000)), &[band]);
         let marks = said(&tags(lines.lines[0].as_str()), 160.0);
         (marks, table(&tags(lines.numbers.as_str())))
@@ -2170,12 +2155,7 @@ fn bands_of_odd_windows() {
     assert_eq!(draw(&many).1.len(), 2000);
 
     for (axis, given) in [((at(0), at(9)), 0), ((at(9), at(9)), 1)] {
-        let band = Band {
-            relay: None,
-            method: Method::Req,
-            windows: &[],
-            covered: 0.0,
-        };
+        let band = Band::of_method(None, Method::Req, &[], 0.0);
         let found = tags(bands(&frame("b"), axis, &vec![band; given]).as_str());
         assert!(found.iter().any(|t| t.text == "Nothing to draw."));
         assert!(found.iter().all(|t| t.name != "svg" && t.name != "table"));
@@ -3328,12 +3308,7 @@ fn names_are_text() {
     let draw = |name: &str| -> Vec<String> {
         let series = [one(name, whole(&[1.0, 2.0])), one(name, whole(&[3.0, 4.0]))];
         let window = [window(0, DAY, Status::Ok)];
-        let band = Band {
-            relay: Some(name),
-            method: Method::Req,
-            windows: &window,
-            covered: 1.0,
-        };
+        let band = Band::of_method(Some(name), Method::Req, &window, 1.0);
         let relay = || Health {
             relay: name,
             days: week(),
