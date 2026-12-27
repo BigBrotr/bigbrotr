@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::problem::Instead;
+use super::stats::Period;
 use crate::time::{age, at_second};
 
 /// What a statistics answer was computed from: with the same cut, the same request gives the same number.
@@ -321,10 +322,14 @@ pub fn thousands(n: u64) -> String {
 }
 
 // docs/spec/web.md#first-day.
-/// An installation with no counted day: when its first numbers by day are there, and what answers until then.
+/// When the first numbers of an installation, or of a question that is counted by month, are there, and what answers
+/// until then.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FirstCount {
-    /// 00:30 UTC after the first day. Null once that day has ended, also after a restore: the days are being counted now.
+    /// What is counted first: `month` for a question of whole months where days are counted, else `day`.
+    pub period: Period,
+    /// 00:30 UTC after the first day; for a month the first run of the job of the months that can have one. Null once that
+    /// time has passed, also after a restore: they are being counted now.
     pub at_ms: Option<i64>,
     /// The seconds to that time, or until it is worth to ask again.
     pub in_s: u32,
@@ -344,12 +349,13 @@ impl FirstCount {
 
     /// The clause that every surface says.
     pub fn when(&self) -> String {
-        match self.at() {
-            Some(at) => format!("the first full day is counted at {at}"),
-            None => {
-                "the days that ended are being counted now, and a month is counted after its end"
-                    .to_owned()
+        match (self.period, self.at()) {
+            (Period::Month, Some(at)) => {
+                format!("a month is counted after its end, at the earliest at {at}")
             }
+            (Period::Month, None) => "the months that ended are being counted now".to_owned(),
+            (_, Some(at)) => format!("the first full day is counted at {at}"),
+            (_, None) => "the days that ended are being counted now".to_owned(),
         }
     }
 }

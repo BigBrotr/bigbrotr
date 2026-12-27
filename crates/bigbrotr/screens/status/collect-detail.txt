@@ -12,7 +12,7 @@ hosts     3 paused          —       —                 11 of 1,240 hosts
                                                       at most 20 connections/s
 permits   live 4.1 MB       —       —                 █▁▁▁▁▁▁▁▁▁ 3 % of 152 MB
           history 612 MB    —       —                 █████████▁ 96 % of 640 MB
-admission 0.3 MB            8 ms    27,970 events     new 2.1 %
+admission 300 kB            8 ms    27,970 events     new 2.1 %
                                     received/s        verify busy 20 %
 dedupe    waiting 1,204     41 ms   —                 █▁▁▁▁▁▁▁▁▁ 2 % of 50,000
                                                       map 6,120,334 ids

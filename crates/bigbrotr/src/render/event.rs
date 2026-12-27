@@ -13,6 +13,7 @@ use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::{AFTER_9999, created, created_day};
 use bigbrotr_core::{Access, Kind, Method, PubKey};
+use bigbrotr_store::lookup::EventRelayFilter;
 
 use super::form::{
     Columns, DASH, DOT, Listing, count, day, first_items, milli, minute, second, secs_ms, span,
@@ -20,7 +21,7 @@ use super::form::{
 };
 use super::inert::{LINE_CHARS, inert, inert_cut, inert_field, inert_line};
 use super::mark::Mark;
-use super::screen::Screen;
+use super::screen::{Screen, WIDTH, words};
 use crate::cli::Style;
 use crate::site::here;
 
@@ -174,18 +175,7 @@ fn presence_lines(style: &Style, at_ms: i64, p: &Presence) -> String {
         n(p.relays),
         second(at_ms)
     ));
-    let r = &p.unknown_by_reason;
-    let reasons: Vec<String> = [
-        ("not asked", r.not_asked),
-        ("refused", r.refused),
-        ("not provable", r.not_provable),
-        ("restricted kind", r.restricted_kind),
-        ("removed", r.removed),
-    ]
-    .iter()
-    .filter(|(_, v)| *v > 0)
-    .map(|(name, v)| format!("{name} {}", n(*v)))
-    .collect();
+    let reasons = reasons(p, style);
     let of = &p.gone_by_cause;
     let causes: Vec<String> = [
         (RemovalCause::Retention, of.retention),
@@ -220,6 +210,52 @@ fn presence_lines(style: &Style, at_ms: i64, p: &Presence) -> String {
         }
     }
     s.end()
+}
+
+/// The reasons of `unknown` that hold a relay, each with its count.
+fn reasons(p: &Presence, style: &Style) -> Vec<String> {
+    let r = &p.unknown_by_reason;
+    let reasons = [
+        ("not asked", r.not_asked),
+        ("refused", r.refused),
+        ("not provable", r.not_provable),
+        ("restricted kind", r.restricted_kind),
+        ("removed", r.removed),
+    ];
+    let held = reasons.iter().filter(|(_, v)| *v > 0);
+    held.map(|(name, v)| format!("{name} {}", count(style, *v)))
+        .collect()
+}
+
+/// `served 3, announced 1, absent 12, unknown 1 (not asked 1)`, and how to see the relays with a word that was not
+/// `asked`. `None` for the question about one relay, and where the installation records no relay.
+fn summary(page: &EventRelaysDoc, asked: &EventRelayFilter, style: &Style) -> Option<String> {
+    let (Some(p), EventRelayFilter::Words(asked)) = (&page.presence, asked) else {
+        return None;
+    };
+    let words = [
+        (PresenceWord::Served, p.served),
+        (PresenceWord::Announced, p.announced),
+        (PresenceWord::Absent, p.absent),
+        (PresenceWord::Unknown, p.unknown),
+    ];
+    let counts = words.map(|(word, n)| format!("{} {}", marked(word).1, count(style, n)));
+    let mut s = counts.join(", ");
+    if p.unknown > 0 {
+        let _ = write!(s, " ({})", reasons(p, style).join(", "));
+    }
+    let left = words.iter().filter(|(w, n)| *n > 0 && !asked.contains(w));
+    let left: Vec<&str> = left.map(|(word, _)| marked(*word).1).collect();
+    if !left.is_empty() {
+        let _ = write!(s, "; --presence {} for the others", left.join(","));
+    }
+    Some(s)
+}
+
+/// What `event --relays` says beside a page with no relay.
+pub(crate) fn no_relay(page: &EventRelaysDoc, asked: &EventRelayFilter, style: &Style) -> String {
+    let said = summary(page, asked, style).map(|s| format!(": {s}"));
+    format!("no relay to list{}", said.unwrap_or_default())
 }
 
 /// The word of a presence, with its mark on a terminal.
@@ -274,11 +310,24 @@ fn legend(style: &Style, p: &Presence, created_at: u64) -> String {
 
 /// `event --relays`: each relay of the page with its word and the time that its absence holds from, and what proves the
 /// word under it.
-pub(crate) fn relays(page: &EventRelaysDoc, style: &Style, listing: &mut Listing) -> String {
+pub(crate) fn relays(
+    page: &EventRelaysDoc,
+    asked: &EventRelayFilter,
+    style: &Style,
+    listing: &mut Listing,
+) -> String {
     let mut s = String::new();
     if page.provenance == Provenance::Off {
         let _ = writeln!(s, "{NOT_RECORDED}");
         return s;
+    }
+    if style.tty && listing.first() {
+        for line in summary(page, asked, style)
+            .iter()
+            .flat_map(|s| words(s, WIDTH))
+        {
+            let _ = writeln!(s, "{line}");
+        }
     }
     let row = |item: &EventRelay| {
         vec![

@@ -168,7 +168,7 @@ fn every_field_named() {
             r#"{"limit":3,"since":1,"limit":3,"limit":501,"since":-1}"#,
             vec![("limit", "given twice"), ("since", "given twice")],
         ),
-        (r#"{"tags":1,"tags":2}"#, vec![("tags", UNKNOWN)]),
+        (r#"{"tags":1,"tags":2}"#, vec![("tags", &unknown("tags"))]),
     ] {
         match Filter::parse(body.as_bytes(), NOW_MS) {
             Err(ReadError::InvalidFilter { errors }) => {
@@ -595,4 +595,33 @@ fn with_relays() {
     assert!(
         matches!(limit(101, true), Err(ReadError::InvalidFilter { errors }) if errors[0].field == "limit")
     );
+}
+
+// Property: the citation of a count writes a time as a person reads it: a whole month as the month, an end at the edge of
+// a day as the day, any other one with its time of day, and a number of seconds past the year 9999 as it is. Source of
+// truth: docs/spec/api.md#cut, the dates by hand.
+#[test]
+fn words_of_a_time() {
+    // 2025-12-01 00:00:00 UTC
+    let day = 1_764_547_200_u64;
+    for (since, until, words) in [
+        (Some(day), Some(day + 31 * 86_400 - 1), "2025-12"),
+        (Some(day), Some(day + 86_399), "2025-12-01..2025-12-01"),
+        (
+            Some(day),
+            Some(day + 86_400),
+            "2025-12-01..2025-12-02 00:00:00 UTC",
+        ),
+        (Some(day + 3_661), None, "2025-12-01 01:01:01 UTC.."),
+        (None, Some(1 << 60), "..1152921504606846976"),
+        (None, None, ""),
+    ] {
+        let mut json = json!({});
+        for (key, at) in [("since", since), ("until", until)] {
+            if let Some(at) = at {
+                json[key] = at.into();
+            }
+        }
+        assert_eq!(parsed(&json).words(), words, "{json}");
+    }
 }

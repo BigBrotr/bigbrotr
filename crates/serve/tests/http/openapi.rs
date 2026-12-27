@@ -365,6 +365,58 @@ async fn reference_has_every_entry() {
     );
 }
 
+// Property: `/docs` opens with five requests, before the rules, each a whole command with its answer: the answer names
+// the path of the command as its own, and the last command asks for the page after the second with the `next` of its
+// answer. Source of truth: the list of docs/spec/api.md#openapi, written here.
+#[tokio::test]
+async fn reference_opens_with_five_requests() {
+    let db = TempDb::unmigrated().await;
+    let pages = bigbrotr_serve::web::with_api(bigbrotr_serve::web::base());
+    let addr = start(bare(&db).await, http::api(), pages).await;
+    let docs = asked(addr, "/docs", OPS).await;
+    let (before_the_rules, _) = docs.text().split_once("id=\"basics\"").unwrap();
+    let text = before_the_rules
+        .replace("&#34;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#60;", "<")
+        .replace("&#62;", ">")
+        .replace("&#38;", "&");
+    let commands = text.split("curl -H \"Authorization: Bearer $TOKEN\" \"$URL");
+    let found: Vec<(String, Value)> = commands
+        .skip(1)
+        .map(|rest| {
+            let (path, rest) = rest.split_once("\"</pre>").unwrap();
+            let (_, answer) = rest
+                .split_once("data-lang=\"json\" tabindex=\"0\">")
+                .unwrap();
+            let (answer, _) = answer.split_once("</pre>").unwrap();
+            (path.to_owned(), serde_json::from_str(answer).unwrap())
+        })
+        .collect();
+    let formats: Vec<&str> = found
+        .iter()
+        .map(|(_, a)| a["format"].as_str().unwrap())
+        .collect();
+    let want = [
+        "bigbrotr.event/1",
+        "bigbrotr.events/1",
+        "bigbrotr.relay/1",
+        "bigbrotr.stats.events/1",
+        "bigbrotr.events/1",
+    ];
+    assert_eq!(formats, want);
+    for (path, answer) in &found {
+        assert_eq!(answer["links"]["self"], path.as_str());
+    }
+    let (list, page) = (&found[1], &found[4]);
+    let next = list.1["next"].as_str().unwrap();
+    assert_eq!(page.0, format!("{}&cursor={next}", list.0));
+    assert_eq!(
+        (&page.1["next"], &page.1["read_to"]),
+        (&Value::Null, &Value::Null)
+    );
+}
+
 // Property (`openapi::diff_table`): two documents of `/openapi.json` differ by the lines that a reader of the API needs
 // and by no other: a part that is new or that left has one line and none for what it holds; a new text is no change.
 // Source of truth: the lines written here by hand, and docs/spec/api.md#versioning ("What changed").

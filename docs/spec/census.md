@@ -1124,6 +1124,8 @@ Screen: [status/census.txt](../../crates/bigbrotr/screens/status/census.txt).
 
 A census that does not run prints `○ not running`, the age of its last check and `fix: docker compose up -d --no-recreate census`. `up`, `down`, `not checked yet` and `refuse` add up to the `active` relays that the census measures ([one word](#health-word)); in the document `unknown` holds the last two, and `active.refusing` says how many of them refuse this installation for 7 days or more ([refusals](#refusals)); after a round that judged nothing the first lines say `the last round is unknown: it judged no relay !`.
 
+**A refused publication is seen.** While publication is on, a row `publish` for each relay says how many of the events kept now it took, how many it did not take with its last answer and the time of the next try, and how many wait for their first try. A relay that refused more than it took stands in the first lines, with what to do; a few refused ones are sent again by themselves. In the document: `publish.relays`. Screen: [status/census-refused.txt](../../crates/bigbrotr/screens/status/census-refused.txt).
+
 v0.5 adds, between `blocked` and `vantage`, one row per network, and after `canary` three lines:
 
 ```

@@ -668,7 +668,7 @@ mod status {
         assert_eq!(
             labels,
             [
-                "answer", "census", "registry", "active", "dormant", "blocked", "vantage", "checks"
+                "answer", "census", "registry", "active", "dormant", "blocked", "more"
             ],
             "{text}"
         );
@@ -970,7 +970,7 @@ mod status {
                 {"state": "dormant", "health": "down", "relays": 1}
             ])
         );
-        let out = bigbrotr(&["status", "census"], &env);
+        let out = bigbrotr(&["status", "census", "-v"], &env);
         assert_eq!(out.status.code(), Some(0));
         let text = String::from_utf8(out.stdout).unwrap();
         for line in [
@@ -1106,7 +1106,7 @@ mod census_status {
             (&serde_json::json!(0), &serde_json::json!(0)),
             "{doc}"
         );
-        let out = bigbrotr(&["status", "census"], &env);
+        let out = bigbrotr(&["status", "census", "-v"], &env);
         assert_eq!(
             out.status.code(),
             Some(0),

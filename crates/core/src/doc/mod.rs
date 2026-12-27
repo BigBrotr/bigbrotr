@@ -453,9 +453,11 @@ pub enum MissingWord {
     NotAudited,
     /// The write probe is off, or it has not come to the relay yet.
     NotTested,
-    /// The census or the job that measures it is off, or an input kind is stored at `meta`.
+    /// The census or the job that measures it is off, an input kind is stored at `meta`, or no month asked for is one
+    /// that the monthly job counts by itself.
     NotMeasured,
-    /// The daily job counts it, and has not come to it: before the first closed insert day, and what came after the last.
+    /// The job counts it, and has not come to it: before the first closed insert day, what came after the last, and a
+    /// month that has not ended.
     NotYet,
     /// An `as_of` before the current cut asks for a part whose table keeps only its last state.
     NotKeptPerInsertDay,
@@ -478,7 +480,7 @@ impl MissingWord {
             MissingWord::NotAudited => "not audited",
             MissingWord::NotTested => "not tested",
             MissingWord::NotMeasured => "not measured by this installation",
-            MissingWord::NotYet => "not yet: after the next closed day",
+            MissingWord::NotYet => "not yet: after the next count",
             MissingWord::NotKeptPerInsertDay => "not kept per insert day",
             MissingWord::OverBudget => "over budget",
             MissingWord::NotRead => "unknown: ClickHouse did not give it",

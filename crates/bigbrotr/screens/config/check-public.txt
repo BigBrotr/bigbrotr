@@ -1,8 +1,6 @@
 $ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. The files that config env made of it are
 old.
-file        hash af065d76 · 4 keys set, every other one a default
-            bigbrotr config check -v has them all
 changes since the last bigbrotr config env
   serve.access                private → public            bigbrotr.toml:6
       anyone who reaches the port reads the pages, /v1 and the archive relay
@@ -13,19 +11,8 @@ exposed
                 the path of a relay with a secret path,
                 direct messages and private app data (kinds 4, 78, 1059, 30078)
                 never on this port: SQL, /metrics
-  one request   at most 20 M rows, 5 s, 1 GB
-  one address   200 M rows a minute, 4 requests at once
-  all readers   with no token, together: 2 G rows a minute (then 429),
-                8 requests at once and 64 waiting (then 503)
-  events        marked deleted, vanished or expired: served as they are
-                stored, with their marks
-                To take their content out:
-                bigbrotr prune --marked --to lean
   relay         to anyone, read-only:
                 only events that are stored full, each as its author signed it
-                direct messages and private app data (kinds 4, 78, 1059, 30078):
-                only to their author and to the keys that they name, after a
-                login with that key
   published     NIP-66 off · NIP-85 off
   proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
 apply       bigbrotr config env && docker compose up -d
@@ -33,40 +20,12 @@ then        from another network:
               curl -sI https://bigbrotr.example.org/          → 200
               curl -s  https://bigbrotr.example.org/v1/status → 401
               curl -s  https://bigbrotr.example.org/relay     → 426
-filters     live asks for the known kinds, history for all;
-            skipped kinds are dropped at admission
-relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
-            no operator contact
-memory      11GB for the whole installation:
-            clickhouse   6.95 GB  1.34 GB to work, and 69% of what is left
-            collect      3.31 GB  0.79 GB to work, and 31% of what is left
-            postgres     0.27 GB  buffers, connections and a health check
-            serve        0.27 GB  answers and the archive relay
-            census       0.13 GB  a round of checks
-            maintain     0.07 GB  its jobs
-collect     needs 0.77 of its 3.31 GB
-            every listed relay has a live socket;
-            history pool 1 (room for 5,346 sockets)
-disk        inserts refused at 10 GB free · live stops at 13.3 GB
-            history stops at 16.7 GB
+memory      11GB for the whole installation
+disk        size unknown until 24 h of collection
 traffic     live about 41 GB a month (estimate)
-            a relay that is not on the seed list counts as one of the largest
-            history at most 5MB/s
-estimate    about 376 to 421 B per event
-            size unknown until 24 h of collection
-            (estimate; seeds.txt 2027-01-20)
-search      the cost of the text index: unknown until 24 h of collection
-publication
-  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 alerts      notify on · heartbeat on
 files       generated files stale
             bind sources under ./data owned by uid 1000
-[collect]
-  relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
-[resources]
-  memory        11GB                                      bigbrotr.toml:4
-[serve]
-  access        public                                    bigbrotr.toml:6
-  url           wss://bigbrotr.example.org/relay          bigbrotr.toml:7
+more: bigbrotr config check -v

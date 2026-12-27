@@ -616,6 +616,91 @@ fn nothing_live_through_a_restart() {
     }
 }
 
+// alerts::live_ends_with_its_collect. Property: `LiveStopped` goes on over a clean stop of collect and a start within 10
+// min; 10 min after a stop with no start it ends, and the verdict is `fail` no more; it ends at the first tick with no
+// copy that waits, also when no relay is live. Refused inserts explain it: an hour of them with live as far behind
+// starts one rule that sends, and when they have ended it starts. `ChainSlow`, which reads the chain of collect, ends 10
+// min after the stop too. Source of truth: docs/spec/flow.md#who-watches ("After
+// a clean stop of collect no rule fires") and #one-message, the parts written here.
+#[test]
+fn live_ends_with_its_collect() {
+    // The part of a collect that ticked last at `k` and runs since long, and how far live is behind.
+    let of = |k: i64, last: i64, lag: f64, stopped: bool, live: u64| {
+        let mut p = part(NOW + last * 10_000);
+        p["since_ms"] = (NOW - 3_600_000).into();
+        p["lag"]["live_p95_s"] = lag.into();
+        p["relays"]["live"] = live.into();
+        p["stopped"] = stopped.into();
+        let now = NOW + k * 10_000;
+        let rows = rows(governor(now, Some(p)));
+        inputs(&rows, &[], &derived(), &Beside::default(), now).unwrap()
+    };
+    let run = |ticks: i64, at: &dyn Fn(i64) -> Inputs| {
+        let mut prev = Previous::default();
+        let mut said = Vec::new();
+        for k in 0..=ticks {
+            let e = evaluate(&at(k), &prev, NOW + k * 10_000);
+            let sent = e.changes.iter().filter(|c| c.rule.sends);
+            said.extend(sent.map(|c| (k, c.rule.name, c.row.state, e.verdict.state)));
+            prev = e.next;
+        }
+        said
+    };
+    let (fires, ends) = (State::Firing, State::Resolved);
+    let (fail, ok) = (VerdictState::Fail, VerdictState::Ok);
+    let began = (30, "LiveStopped", fires, fail);
+
+    // collect stands still from the start, and its operator stops it at tick 40
+    let stops = |k| of(k, k.min(40), 2_000.0, k > 40, 1_642);
+    assert_eq!(run(100, &stops), [began]);
+    assert_eq!(run(101, &stops), [began, (101, "LiveStopped", ends, ok)]);
+    // it starts again 9 min later
+    let starts = |k| match k {
+        0..=94 => stops(k),
+        _ => of(k, k, 2_000.0, false, 1_642),
+    };
+    assert_eq!(run(300, &starts), [began]);
+    // the writes go again when no relay is live
+    let said = run(60, &|k| match k {
+        0..=50 => of(k, k, 2_000.0, false, 0),
+        _ => of(k, k, 0.0, false, 0),
+    });
+    let said: Vec<_> = said
+        .iter()
+        .filter(|(_, name, ..)| *name == "LiveStopped")
+        .collect();
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert_eq!((said[1].0, said[1].2), (51, ends));
+
+    let mut prev = Previous::default();
+    for k in 0..=142 {
+        let mut i = of(k, k.min(80), 0.0, k > 80, 1_642);
+        i.chain = Some(0.9);
+        prev = evaluate(&i, &prev, NOW + k * 10_000).next;
+        let fires = (60..=140).contains(&k);
+        assert_eq!(firing(&prev).contains(&"ChainSlow"), fires, "tick {k}");
+    }
+
+    // an insert is refused each 5 min for an hour, and live stands still for longer
+    let said = run(480, &|k| {
+        let mut i = of(k, k, 2_000.0, false, 1_642);
+        i.rejected_total = u64::try_from(k.min(360) / 30).ok();
+        i
+    });
+    let said: Vec<_> = said
+        .iter()
+        .map(|(k, name, state, _)| (*k, *name, *state))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (30, "InsertRejected", fires),
+            (420, "InsertRejected", ends),
+            (450, "LiveStopped", fires),
+        ]
+    );
+}
+
 // alerts::a_cause_speaks_alone. Property: while a rule holds that explains another one, that one does not start, and
 // one that fired before goes on to its own end: a disk below the collection guard gives one message,
 // `CollectionPaused`, a ClickHouse that does not answer `EngineDown` alone, one that takes no statement `ClickHouseBusy`

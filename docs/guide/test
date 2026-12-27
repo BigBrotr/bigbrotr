@@ -375,20 +375,30 @@ class Build(unittest.TestCase):
                     columns += 1
                     self.assertIn("bb.%s-%s" % (view, column), rows)
         self.assertGreater(columns, 100)
-    def test_the_page_of_screens_holds_every_reference_screen(self):
-        # The source of truth: the files of crates/bigbrotr/screens, each held to the binary by its own test.
+    def test_the_page_of_screens_holds_or_links_every_reference_screen(self):
+        # The source of truth: the files of crates/bigbrotr/screens, each held to the binary by its own test, and the
+        # ordinary screens written here.
         page = (self.site / "docs/dev/reference/screens.html").read_text()
         folder = ROOT / "crates/bigbrotr/screens"
-        screens = sorted(folder.glob("*/*.txt"))
+        screens = {s.relative_to(folder).as_posix(): s.read_text() for s in folder.glob("*/*.txt")}
         self.assertGreater(len(screens), 50)
-        self.assertEqual(re.findall(r"<h2 id=\"([^\"]+)\"", page), sorted({s.parent.name for s in screens}))
+        self.assertEqual(re.findall(r"<h2 id=\"([^\"]+)\"", page), sorted({s.split("/")[0] for s in screens}))
         shown = [html.unescape(t) for t in re.findall(r'<pre class="code">(.*?)</pre>', page, re.S)]
-        self.assertEqual(sorted(shown), sorted(s.read_text().rstrip("\n") for s in screens))
+        linked = re.findall(r'href="screens/([^"]+)"', page)
+        for name in linked:
+            self.assertEqual((self.site / "docs/dev/reference/screens" / name).read_text(), screens[name])
+        rest = [text.rstrip("\n") for name, text in screens.items() if name not in linked]
+        self.assertEqual(sorted(shown), sorted(rest))
+        self.assertEqual(len(linked), len(set(linked)))
+        for name in ("event/event", "relay/list", "relay/show", "status/status", "status/backup", "config/check"):
+            self.assertNotIn(name + ".txt", linked)
+        for name in ("event/event.120", "relay/list-down", "status/backup-failed", "config/check-detail"):
+            self.assertIn(name + ".txt", linked)
         self.assertIn("screens.html", (self.site / "docs/dev/index.html").read_text())
 
     def test_a_tree_with_no_screen_builds_no_page(self):
         with self.assertRaises(SystemExit) as e:
-            guide.reference_screens(self.tmp)
+            guide.reference_screens(self.tmp, self.tmp)
         self.assertIn("holds no screen", str(e.exception))
 
     def test_a_schema_name_with_an_underscore_has_its_file_and_section(self):
