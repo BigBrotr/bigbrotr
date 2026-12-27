@@ -9,7 +9,7 @@ use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Digest, Kind, Level, Sha256};
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::testkit::TempDb;
-use futures_util::future::join_all;
+use futures_util::future::{join, join_all};
 use serde_json::{Value, json};
 
 use super::{Client, common, serve};
@@ -442,17 +442,19 @@ async fn compared(client: &mut Client, addr: SocketAddr, filter: &Value) -> Seen
     let mut seen = Seen::default();
     let limit = filter.get("limit").map_or(100, |n| n.as_u64().unwrap());
     let limit = usize::try_from(limit).unwrap();
-    let want = of_http(addr, filter, limit, &mut seen).await;
-    client.ask("REQ", std::slice::from_ref(filter)).await;
-    let mut got = Vec::new();
-    let end = loop {
-        let mut message = client.next().await;
-        if message[0] != "EVENT" {
-            break message;
+    let of_relay = async {
+        client.ask("REQ", std::slice::from_ref(filter)).await;
+        let mut got = Vec::new();
+        loop {
+            let mut message = client.next().await;
+            if message[0] != "EVENT" {
+                client.send(&json!(["CLOSE", "s"])).await;
+                return (got, message);
+            }
+            got.push(message[2].take());
         }
-        got.push(message[2].take());
     };
-    client.send(&json!(["CLOSE", "s"])).await;
+    let (want, (got, end)) = join(of_http(addr, filter, limit, &mut seen), of_relay).await;
     let kinds = filter.get("kinds").and_then(Value::as_array);
     let kinds: Vec<u64> = kinds
         .into_iter()
