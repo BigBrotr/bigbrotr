@@ -3005,7 +3005,7 @@ Each row has its trigger; nothing here is built before it. The rows that change 
 | The exact keys per facet value and day | a set table of (day, value, key), as `author_day` is for the authors | the two bounds of `bb.facet_day` are measured too far apart |
 | The latest retention horizon per relay as a table | `bb.retention_horizon` reads `retention` whole | that read is measured above the budget of a request |
 | The mutual edges of the follow graph by one pass of the ranking job | the job holds the graph only when seeds are set | the `mutual` statement of `author_dist` is measured too slow |
-| NIP-85 tags for facts only this archive has (for example first seen by an archive, relays that hold a key's events) | the NIP defines no such tag; a proposal is the owner step of v1.0 ([ROADMAP.md](../../ROADMAP.md)) | the proposal is merged upstream |
+| NIP-85 tags for facts only this archive has (for example first seen by an archive, relays that hold a key's events) | the NIP defines no such tag; a proposal is a later owner step, #1187 ([ROADMAP.md](../../ROADMAP.md)) | the proposal is merged upstream |
 
 Release: later
 

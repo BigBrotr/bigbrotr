@@ -270,14 +270,14 @@ def main():
     wave = sh("tools/next", fail="tools/next failed:")
     prs = json.loads(sh("tools/merge-train", "--steps", fail="tools/merge-train --steps failed:", tries=TRIES))
     head = sh("gh", "api", "repos/{owner}/{repo}/commits/dev", "--jq", ".sha")
-    runs = json.loads(sh("gh", "run", "list", "--branch", "dev", "--limit", "10", "--json", "status,conclusion,headSha,updatedAt") or "[]")
+    runs = json.loads(sh("gh", "run", "list", "--workflow", "ci.yml", "--branch", "dev", "--limit", "10", "--json", "status,conclusion,headSha,updatedAt") or "[]")
     verified = sh("gh", "api", "repos/{owner}/{repo}/compare/main...dev", "--jq", '"\\(.base_commit.sha) \\(.ahead_by)"', tries=1).split()  # no main: fails
     verified = (verified[0], int(verified[1])) if len(verified) == 2 else None
     prof = json.loads(sh("tools/profile", "--json", fail="tools/profile failed:"))
     milestones = json.loads(sh("gh", "api", "repos/{owner}/{repo}/milestones?state=all&per_page=100") or "[]")
     today = datetime.datetime.now(datetime.timezone.utc).date()
     if opt.cadence:
-        nightly = json.loads(sh("gh", "run", "list", "--branch", "dev", "--event", "schedule", "--limit", "1", "--json", "updatedAt") or "[]")
+        nightly = json.loads(sh("gh", "run", "list", "--workflow", "ci.yml", "--branch", "dev", "--event", "schedule", "--limit", "1", "--json", "updatedAt") or "[]")
         longrun = sh("tools/longrun", "status") if os.path.exists("tools/longrun") else None
         staging = os.path.exists(os.environ.get("BB_STAGING", "/data/staging/current/bigbrotr.toml"))
         return print("\n".join(cadence(runs, nightly[0] if nightly else None, longrun, wave, prof, os.path.exists(".github/workflows/ci.yml"), staging)))
