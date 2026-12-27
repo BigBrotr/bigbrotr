@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    AvailableDays, Citation, Cited, Complete, Cost, Cut, Denominator, KeptMonth, Link, Missing,
-    MissingWord, MonthCoverage, MonthKindCoverage, ProblemField, Question, Rebuilding, Sought,
-    StatsLinks, StatsPage,
+    AnswerRange, AvailableDays, Citation, Cited, Complete, Cost, Cut, Denominator, KeptMonth, Link,
+    Missing, MissingWord, MonthCoverage, MonthKindCoverage, ProblemField, Question, Rebuilding,
+    Sought, StatsLinks, StatsPage,
 };
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
@@ -100,6 +100,14 @@ impl<'q> Reads<'q> {
             .rows("levels of the periods", Periods::SQL, &[])
             .await?;
         Ok(self.q.periods_of(rows).await?)
+    }
+
+    /// The refusal of a question whose table has no insert day.
+    pub(super) async fn no_statistics(&self) -> ReadError {
+        match self.within(self.q.first_count(self.rest)).await {
+            Ok(first) => ReadError::NoStatistics(first),
+            Err(e) => e,
+        }
     }
 
     /// The database of the tables.
@@ -209,11 +217,15 @@ pub(super) enum Start<'a> {
 pub(super) struct Frame<const N: usize> {
     question: Question,
     filter: Filter,
+    /// That of the filter, with its start written out.
+    range: Range,
     /// The request for the same answer: it names the insert day where an answer at an earlier one is exact.
     link: Link,
     /// The last insert day of the answer.
     pub(super) day: u16,
-    /// The first and the last month of the filter, YYYYMM.
+    /// The first and the last day of the range.
+    pub(super) days: (u16, u16),
+    /// The first and the last month of the range, YYYYMM.
     pub(super) months: (u32, u32),
     /// `Tables::by_run`: the recorded months of the answer that the table holds, each with the insert day of its run.
     pub(super) runs: BTreeMap<u32, u16>,
@@ -241,7 +253,7 @@ impl<const N: usize> Frame<N> {
     pub(super) async fn open(
         r: Reads<'_>,
         question: Question,
-        (filter, range): (Filter, &Range),
+        filter: Filter,
         tables: &Tables,
         start: Start<'_>,
     ) -> Result<Frame<N>, ReadError> {
@@ -266,15 +278,16 @@ impl<const N: usize> Frame<N> {
         let (states, holds_nothing) = states(r, &of, is_off).await?;
         let done = |table: &str| states.get(table).map_or(0, |s| s.done_ins);
         let mut needed = tables.needed.iter().chain(written);
-        if let Some(table) = needed.find(|t| done(t) == 0) {
-            return Err(ReadError::NoStatistics { table });
+        if needed.any(|t| done(t) == 0) {
+            return Err(r.no_statistics().await);
         }
         let newest = tables.newest(question, written, done);
+        let range = |cut| filter.range.with_its_start(filter.period, cut);
 
         let mut runs = BTreeMap::new();
         let mut not_recorded = BTreeSet::new();
         if let Some(month) = tables.by_run {
-            let months = Months::of(range.months(newest), filter.compare);
+            let months = Months::of(range(newest).months(newest), filter.compare);
             runs = self::runs(r, (tables.needed[0], month), months.span()).await?;
             // a run has the events of its month up to its own day
             let first_off = first_off(r, &off, months.span(), newest).await?;
@@ -286,11 +299,11 @@ impl<const N: usize> Frame<N> {
         }
         let newest_run = runs.values().max().copied();
         let current = newest_run.unwrap_or(newest);
-        if let Some(table) = written
+        if written
             .iter()
-            .find(|t| newest_run.is_some_and(|run| run > done(t)))
+            .any(|t| newest_run.is_some_and(|run| run > done(t)))
         {
-            return Err(ReadError::NoStatistics { table });
+            return Err(r.no_statistics().await);
         }
         let cursor = cursor.map(|c| c.of::<N>(question, &filter.args(), &runs));
         let (key, page) = cursor.transpose()?.unzip();
@@ -313,7 +326,9 @@ impl<const N: usize> Frame<N> {
             }
             _ => current,
         };
-        let months = range.months(if tables.by_run.is_some() { newest } else { day });
+        let to = if tables.by_run.is_some() { newest } else { day };
+        let range = range(to);
+        let (days, months) = (range.days(to), range.months(to));
         if tables.by_run.is_none() {
             let months = Months::of(months, filter.compare);
             let first_off = first_off(r, &off, months.span(), day).await?;
@@ -330,8 +345,10 @@ impl<const N: usize> Frame<N> {
         Ok(Frame {
             question,
             filter,
+            range,
             link,
             day,
+            days,
             months,
             runs,
             not_recorded,
@@ -431,13 +448,24 @@ impl<const N: usize> Frame<N> {
         }
     }
 
+    /// The periods of the answer, and the command that gives all of them when the request named no start.
+    pub(super) fn range(&self) -> AnswerRange {
+        self.filter
+            .answer_range(self.question, self.range, self.day)
+    }
+
     pub(super) fn citation(self, denominator: Denominator<'_>) -> Citation {
+        // the answer of one relay has days and months, and no one start says both: its insert day gives it again
+        let range = match self.question {
+            Question::Relay => self.filter.range,
+            _ => self.range,
+        };
         let oldest = self.runs.values().min().filter(|day| **day < self.day);
         let oldest = oldest.map(|day| date((*day).into()));
         cite(
             self.cut,
             self.question,
-            &self.filter,
+            &self.filter.with(range),
             oldest.as_deref(),
             denominator,
         )

@@ -349,6 +349,7 @@ mod tests {
 
     use std::time::Duration;
 
+    use bigbrotr_core::Level;
     use bigbrotr_core::doc::Source;
     use bigbrotr_core::policy::KindPolicy;
     use bigbrotr_store::coordination::Coordination;

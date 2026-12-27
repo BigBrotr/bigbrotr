@@ -88,7 +88,7 @@ pub async fn replication(
     answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let kinds = kinds(&ask.kinds)?;
-        let mut filter = Filter::default();
+        let mut filter = Filter::new(Period::Month);
         filter.range(&ask.range);
         filter.kinds(&kinds);
         let (table, tables) = match ask.count_by {
@@ -107,8 +107,7 @@ pub async fn replication(
         let r = Reads::new(q, budget);
         let question = Question::Replication(ask.count_by);
         let start = Start::Page(ask.as_of, page);
-        let asked = (filter, &ask.range);
-        let frame: Frame<2> = Frame::open(r, question, asked, tables, start).await?;
+        let frame: Frame<2> = Frame::open(r, question, filter, tables, start).await?;
         let which = Which::Page(frame.key, frame.limit + 1);
         let read = async |which| histograms(r, ask.count_by, &frame, &kinds, which).await;
         let mut found = read(which).await?;
@@ -178,6 +177,7 @@ pub async fn replication(
             params: CompareParams {
                 compare: ask.compare,
             },
+            range: frame.range(),
             count_by: ask.count_by,
             not_recorded: frame.months_not_recorded(),
             items: frame.known(q, items.collect(), ("items", &kinds), &mut missing),

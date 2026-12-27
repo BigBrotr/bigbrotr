@@ -349,7 +349,7 @@ async fn summary_names_what_is_to_come() {
     let of_days = SummaryAsk {
         names: vec![Headline::AuthorsTotal, Headline::AuthorsWeek],
         range: Range {
-            since: Some(When::Day(D)),
+            since: Since::At(When::Day(D)),
             until: None,
         },
         ..SummaryAsk::default()
@@ -543,12 +543,10 @@ async fn summary_pages() {
     let november = ranged(Range::month(202_611));
     let doc = summary_of(&q, &november).await;
     assert_eq!(keys(&doc), want[5..]);
-    assert_eq!(
-        (&doc["params"]["since"], &doc["params"]["until"]),
-        (&json!("2026-11"), &json!("2026-11"))
-    );
+    let range = json!({"since": "2026-11", "until": "2026-11", "wider": null});
+    assert_eq!(doc["range"], range);
     let since = ranged(Range {
-        since: Some(When::Day(D)),
+        since: Since::At(When::Day(D)),
         until: None,
     });
     assert_eq!(keys(&summary_of(&q, &since).await), want[3..4]);

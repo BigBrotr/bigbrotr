@@ -13,7 +13,7 @@ use super::{
     PageItem, sum,
 };
 use crate::doc::page::costed;
-use crate::doc::{Citation, Complete, Missing, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, Missing, StatsPage};
 
 format_word!(ArrivalSpreadFormat, "bigbrotr.stats.arrival_spread/1");
 costed!(ArrivalSpreadDoc: page.cost);
@@ -26,6 +26,7 @@ pub struct ArrivalSpreadDoc {
     pub meaning: ArrivalSpreadMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
+    pub range: AnswerRange,
     /// The oldest month first, then by kind and band. Null with its word in `missing` when none is known.
     pub items: Option<Items<ArrivalSpreadItem>>,
     /// The insert day whose rows are the first ones, `YYYY-MM-DD`, while it is not closed: an event has 7 days to arrive

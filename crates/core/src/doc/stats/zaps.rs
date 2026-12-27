@@ -8,7 +8,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{AnalyticsError, Items, NoParams, PageItem, ZapsMeaning};
-use crate::doc::{Citation, Complete, Missing, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, Missing, StatsPage};
 
 format_word!(ZapsFormat, "bigbrotr.stats.zaps/1");
 
@@ -19,6 +19,7 @@ pub struct ZapsDocFields {
     pub meaning: ZapsMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
+    pub range: AnswerRange,
     /// The share of the receipts of the whole period that the 10 largest signers signed, whatever the target; null
     /// when the period has no receipt.
     pub top10_signer_share: Option<f64>,

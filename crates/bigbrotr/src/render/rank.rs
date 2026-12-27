@@ -9,6 +9,7 @@ use bigbrotr_query::Walked;
 use super::form::{Columns, DASH, Listing, count, counted, heads, or_dash, word};
 use super::inert::inert_line;
 use super::screen::{Screen, WIDTH, words};
+use super::stats::sentence;
 use crate::cli::Style;
 
 /// The column of the facts, after the labels.
@@ -18,6 +19,12 @@ const SEEDS: usize = 3;
 
 /// What stands before the keys: a label, and its facts in groups.
 type Fact = (&'static str, Vec<Vec<String>>);
+
+/// Before the first counted day there is no ranking, and nothing is wrong: `detail` of the problem says when it comes.
+pub(crate) fn first_day(detail: &str) -> String {
+    let lines = words(&sentence(&inert_line(detail)), WIDTH);
+    lines.iter().map(|line| format!("{line}\n")).collect()
+}
 
 pub(crate) fn rank(doc: &RankDoc, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();

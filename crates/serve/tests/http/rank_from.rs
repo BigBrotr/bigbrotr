@@ -8,6 +8,7 @@ use std::sync::Arc;
 use bigbrotr_core::PubKey;
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_core::rank::{Edge, OutGraph, Source, WALKS, walks};
+use bigbrotr_core::time::age;
 use bigbrotr_serve::http::App;
 use bigbrotr_serve::{http, web};
 use bigbrotr_store::Store;
@@ -280,6 +281,23 @@ async fn third_request_429() {
     assert_eq!(*gate.came.borrow(), 1, "one read of the graph");
 }
 
+/// Takes the wait to the first ranking out of the refusal `doc`, from each field that says it: it counts down between two
+/// requests. In one answer they say the same; the hour stays.
+fn take_wait(doc: &mut Value) {
+    let first = doc["first_count"].as_object_mut().unwrap();
+    assert!(first["at_ms"].is_i64(), "{first:?}");
+    let wait = first.remove("in_s").unwrap().as_u64().unwrap();
+    let retry = doc.as_object_mut().unwrap().remove("retry_after_s");
+    assert_eq!(retry, Some(json!(wait)));
+    let in_words = age(wait * 1_000);
+    for said in ["/detail", "/fix/0"] {
+        let said = doc.pointer_mut(said).unwrap();
+        let text = said.as_str().unwrap();
+        assert!(text.contains(&in_words), "{text}: {in_words}");
+        *said = text.replace(&in_words, "").into();
+    }
+}
+
 // Property (`rank_from::not_in_graph_404`): a key that is no node gets "not in the graph of run N", and nobody reads the
 // graph for it; with no converged run, and with no seeds, the answer is that of `/v1/rank`. A graph over the bound gets
 // `503 rank-unavailable` with its need and the bound. Source of truth: docs/spec/api.md#res-rank.
@@ -289,25 +307,28 @@ async fn not_in_graph_404() {
     let gate = Gate::new(&db).await;
     let addr = gate.serve(&db, WIDE).await;
     let from = format!("/v1/rank?from={}", hex(1));
-    let same = async |addr| {
+    let same = async |addr, waits: bool| {
         let [mut from, mut list] = [
             get(addr, &from).await.json(),
             get(addr, "/v1/rank").await.json(),
         ];
         for doc in [&mut from, &mut list] {
             assert!(doc.as_object_mut().unwrap().remove("request_id").is_some());
+            if waits {
+                take_wait(doc);
+            }
         }
         assert_eq!(from, list);
         from
     };
-    let none = same(addr).await;
+    let none = same(addr, true).await;
     assert_eq!(
         (&none["status"], &none["state"]),
         (&json!(503), &json!("no_converged_run"))
     );
     let seedless = crate::common::app(&db).await;
     let seedless = start(seedless, http::api(), web::base()).await;
-    assert_eq!(same(seedless).await["what"], "ranking");
+    assert_eq!(same(seedless, false).await["what"], "ranking");
 
     wheel(41, 20).write(&db).await;
     let answer = get(addr, &format!("/v1/rank?from={}", hex(99))).await;

@@ -57,7 +57,7 @@ pub async fn deletions(
 ) -> Result<DeletionsDoc, ReadError> {
     answered(q, (ask, page), budget, async {
         ask.range.check()?;
-        let mut filter = Filter::default();
+        let mut filter = Filter::new(Period::Month);
         filter.range(&ask.range);
         filter.compare(ask.compare);
         let comparison = Comparison::of(ask.compare, Period::Month);
@@ -65,9 +65,8 @@ pub async fn deletions(
 
         let r = Reads::new(q, budget);
         let start = Start::Page(ask.as_of, page);
-        let asked = (filter, &ask.range);
-        let frame: Frame<2> = Frame::open(r, Question::Deletions, asked, tables, start).await?;
-        let days = ask.range.days(frame.day);
+        let frame: Frame<2> = Frame::open(r, Question::Deletions, filter, tables, start).await?;
+        let days = frame.days;
         let which = Which::Page(frame.key, frame.limit + 1);
         let month = "toStartOfMonth(day)";
         let of = ("kind", &*of_kinds(&KINDS));
@@ -137,6 +136,7 @@ pub async fn deletions(
             params: CompareParams {
                 compare: ask.compare,
             },
+            range: frame.range(),
             targets,
             marked,
             items: frame.known(q, items.collect(), ("items", &KINDS), &mut missing),
