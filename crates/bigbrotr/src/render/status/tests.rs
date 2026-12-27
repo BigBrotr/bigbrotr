@@ -420,6 +420,14 @@ fn first_history() -> HistoryDoc {
     doc
 }
 
+/// History in the first minute, before the first probe of a relay.
+fn no_relay_asked() -> HistoryDoc {
+    let mut doc = first_history();
+    doc.collect.as_mut().unwrap().relays.history = 0;
+    (doc.months, doc.months_done) = (Some(0), Some(0));
+    doc
+}
+
 /// History under way: the credit is half its cap and no input holds it.
 fn history_with_credit() -> HistoryDoc {
     let mut g = governor(NOW, Some(part(NOW)));
@@ -803,6 +811,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     for (name, typed, doc) in [
         ("status/history", "", slow_history()),
         ("status/history-first", "", first_history()),
+        ("status/history-no-relay", "", no_relay_asked()),
         ("status/history-with-credit", "", history_with_credit()),
         ("status/history-memory", "", full_memory(false)),
         ("status/history-late", "", full_memory(true)),
@@ -1868,8 +1877,7 @@ fn each_hold_has_its_fix() {
 // docs/spec/cli.md#status, the first minute.
 #[test]
 fn history_of_no_relay_says_why() {
-    let mut doc = first_history();
-    doc.collect.as_mut().unwrap().relays.history = 0;
+    let mut doc = no_relay_asked();
     for (asks, sentence) in [
         (
             true,
@@ -1883,8 +1891,9 @@ fn history_of_no_relay_says_why() {
         doc.asks = asks;
         for style in [&PIPE, &TTY] {
             let text = history(&doc, style);
-            assert!(text.contains(sentence), "{text}");
-            assert!(lines_of(&text, "fix\t").is_empty(), "{text}");
+            let says = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(says.contains(sentence), "{text}");
+            assert!(!says.contains("fix:"), "{text}");
         }
     }
 }

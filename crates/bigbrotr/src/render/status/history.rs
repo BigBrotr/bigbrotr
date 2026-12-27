@@ -80,12 +80,13 @@ fn done(doc: &HistoryDoc, style: &Style) -> Vec<String> {
     }
 }
 
-/// `since all · 98,204 of 152,208 months done`.
+/// `since all · 98,204 of 152,208 months done`; no number before a relay is asked.
 fn months(doc: &HistoryDoc, style: &Style) -> Vec<String> {
     let Some(since) = &doc.since else {
         return Vec::new();
     };
-    let done = doc.months.zip(doc.months_done).map(|(all, done)| {
+    let asked = doc.months.filter(|all| *all > 0);
+    let done = asked.zip(doc.months_done).map(|(all, done)| {
         let of = |n: u32| count(style, u64::from(n));
         format!("{} of {} months done", of(done), of(all))
     });

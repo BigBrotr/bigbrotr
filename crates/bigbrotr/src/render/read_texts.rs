@@ -55,6 +55,14 @@ fn changed<D: Serialize + DeserializeOwned>(name: &str, change: impl FnOnce(&mut
     serde_json::from_value(doc).unwrap()
 }
 
+/// The arrival spread in the first week of an installation.
+fn first_spread() -> ArrivalSpreadDoc {
+    changed("stats.arrival_spread", |doc| {
+        (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_yet" }));
+        doc["first_day"] = "2026-12-17".into();
+    })
+}
+
 /// A page of a client that reads an hour behind.
 fn page_by_arrival() -> EventsDoc {
     let mut page = events_page();
@@ -771,6 +779,12 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats.arrival_spread",
         ),
         Reference::new(
+            "stats/arrival-spread-first",
+            "bigbrotr stats arrival-spread",
+            &first_spread(),
+            page,
+        ),
+        Reference::new(
             "stats/arrival-spread-one",
             "bigbrotr stats arrival-spread --month 2026-11 --kinds 1",
             &one_spread,
@@ -1034,10 +1048,7 @@ fn an_answer_with_no_row_says_why() {
     });
     says(&doc, "not measured by this installation");
     beside(&doc, "items: not measured by this installation");
-    let doc: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
-        (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_yet" }));
-        doc["first_day"] = "2026-12-17".into();
-    });
+    let doc = first_spread();
     let first = "not yet: an event has 7 days to arrive, so the first rows are those of insert day 2026-12-17";
     says(&doc, first);
     beside(&doc, &format!("items: {first}"));
@@ -1271,7 +1282,13 @@ fn first_screen_fits() {
         for field in ["refused_or_never", "removed"] {
             item[field] = 49_995_000_u64.into();
         }
-        item["missing_share"] = json!(1.0);
+        (item["missing_share"], item["missing"]) = (json!(1.0), json!({}));
+        let item = &mut doc["items"][1];
+        (item["expected"], item["authors_standing_out"]) = (99_990_000_u64.into(), 0.into());
+        (item["refused_or_never"], item["audited"]) = (0.into(), 0.into());
+        (item["removed"], item["missing_share"]) = (Value::Null, Value::Null);
+        item["missing"] = json!({ "removed": "not_audited", "missing_share": "not_audited" });
+        doc["authors"] = json!([]);
     });
     fits("stats selective-absence", &page(&doc, &TTY));
     let doc: RelayReachDoc = changed("stats.relay_reach", |doc| {
