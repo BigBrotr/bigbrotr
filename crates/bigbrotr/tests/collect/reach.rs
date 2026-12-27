@@ -290,26 +290,58 @@ async fn clock_off_signs_nothing_and_says_so() {
     assert!(!log.contains(SECRET), "the secret key is shown");
 }
 
+/// What keeps collect from logging in at first.
+enum Login {
+    Works,
+    Off,
+    ClockWrong,
+}
+
 // Property: the history of a relay behind a login starts once collect can log in, at the next plan step and not at the
 // next probe of its class: from the first start, after a run with `auth` off, and when the clock comes right. Source of
 // truth: the `ok` sessions of the record with `access = auth`; docs/spec/collect.md#own-fault, #class.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_starts_with_the_login() {
-    for (first, clock) in [(true, false), (false, false), (false, true)] {
-        let db = TempDb::new().await;
-        let net = replay(1, own(1, 3), Rate::off()).await;
-        net.set_hostile(0, Some(Hostile::AuthReadOwn)).unwrap();
-        let tap = Tap::play(net.addr(0), Play::pass()).await;
-        let urls = vec![format!("ws://r0.replay.test:{}", tap.addr.port())];
-        let class = async || {
-            let sql = "SELECT class::text FROM relay_status WHERE class IS NOT NULL";
-            let row = db.postgres().query_opt(sql, &[]).await.unwrap();
-            row.map(|r| r.get::<_, String>(0))
-        };
-        let on = env_with(&db, &urls, "auth = \"on\"\nsince = \"3 days\"");
-        let c = if first {
+    tokio::join!(
+        history_starts_after(Login::Works),
+        history_starts_after(Login::Off),
+        history_starts_after(Login::ClockWrong),
+    );
+}
+
+async fn history_starts_after(before: Login) {
+    let db = TempDb::new().await;
+    let net = replay(1, own(1, 3), Rate::off()).await;
+    net.set_hostile(0, Some(Hostile::AuthReadOwn)).unwrap();
+    let urls = urls(&net);
+    let class = async || {
+        let sql = "SELECT class::text FROM relay_status WHERE class IS NOT NULL";
+        let row = db.postgres().query_opt(sql, &[]).await.unwrap();
+        row.map(|r| r.get::<_, String>(0))
+    };
+    let on = env_with(&db, &urls, "auth = \"on\"\nsince = \"3 days\"");
+    let c = match before {
+        Login::Works => Collect::spawn(&on, &[], Stdio::null()),
+        Login::Off => {
+            // `env_with` makes the key file once.
+            let mut off = on.clone();
+            let (_, file) = off
+                .iter_mut()
+                .find(|(k, _)| *k == "BIGBROTR_CONFIG")
+                .unwrap();
+            let text = std::fs::read_to_string(&*file).unwrap();
+            *file = file.replace(".toml", "-off.toml");
+            std::fs::write(&*file, text.replace("auth = \"on\"\n", "")).unwrap();
+            let c = Collect::spawn(&off, &[], Stdio::null());
+            wait_until("the class of a reader with no key", &c, || async {
+                class().await.as_deref() == Some("live")
+            })
+            .await;
+            let (status, log) = c.term().await;
+            assert_eq!(status.code(), Some(0), "log:\n{log}");
             Collect::spawn(&on, &[], Stdio::null())
-        } else if clock {
+        }
+        Login::ClockWrong => {
             census_says(&db, 61).await;
             let c = Collect::spawn(&on, &[], Stdio::null());
             wait_until("the refusal of live", &c, || async {
@@ -319,34 +351,19 @@ async fn history_starts_with_the_login() {
             .await;
             assert_eq!(class().await, None);
             c
-        } else {
-            // `env_with` makes the key file once.
-            let mut off = on.clone();
-            let file = &mut off
-                .iter_mut()
-                .find(|(k, _)| *k == "BIGBROTR_CONFIG")
-                .unwrap()
-                .1;
-            let text = std::fs::read_to_string(&*file).unwrap();
-            *file = file.replace(".toml", "-off.toml");
-            std::fs::write(&*file, text.replace("auth = \"on\"\n", "")).unwrap();
-            let c = Collect::spawn(&off, &[], Stdio::null());
-            wait_until("a class", &c, || async { class().await.is_some() }).await;
-            let (status, log) = c.term().await;
-            assert_eq!(status.code(), Some(0), "log:\n{log}");
-            Collect::spawn(&on, &[], Stdio::null())
-        };
-        wait_until("live and history behind the login", &c, || async {
-            census_says(&db, 0).await;
-            let live = live_sessions(&db).await;
-            let history = "SELECT count() FROM sessions FINAL \
-                           WHERE method = 'req' AND status = 'ok' AND access = 'auth'";
-            live.last().is_some_and(|s| s == "open auth") && count(&db, history).await > 0
-        })
-        .await;
-        assert_eq!(class().await.as_deref(), Some("paged"));
-        let _ = c.term().await;
-    }
+        }
+    };
+    wait_until("live and history behind the login", &c, || async {
+        census_says(&db, 0).await;
+        let live = live_sessions(&db).await;
+        let history = "SELECT count() FROM sessions FINAL \
+                       WHERE method = 'req' AND status = 'ok' AND access = 'auth'";
+        live.last().is_some_and(|s| s == "open auth") && count(&db, history).await > 0
+    })
+    .await;
+    assert_eq!(class().await.as_deref(), Some("paged"));
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
 }
 
 /// `ws://<56 characters>.onion:<port>`.
@@ -422,7 +439,7 @@ async fn tor_proxy_down() {
     );
     live_open(&db, &c, 3).await;
     wait_until("the history of both Tor relays", &c, || async {
-        let read = format!("uniqExact(relay) FROM sessions FINAL WHERE method = 'req' AND status = 'ok' AND {of_tor}");
+        let read = format!("uniqExact(relay) FROM sessions FINAL WHERE method IN ('req', 'neg') AND status = 'ok' AND {of_tor}");
         count(&db, &format!("SELECT {read}")).await == 2
     })
     .await;

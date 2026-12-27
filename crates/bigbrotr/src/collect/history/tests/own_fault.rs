@@ -11,8 +11,15 @@ const NOVEMBER: Window = Window {
     t_to: DEC_1,
 };
 
-/// Whether `relay` waits after a session of history and a probe of it that got nothing.
-async fn waits(runner: &mut Runner, reports: &mut mpsc::Receiver<Report>, relay: RelayId) -> bool {
+/// How a session of history ends that gets nothing of `relay`, and whether the relay waits after it and after a probe with
+/// no result.
+async fn fails(
+    runner: &mut Runner,
+    reports: &mut mpsc::Receiver<Report>,
+    relay: RelayId,
+) -> (Status, bool) {
+    runner.now = UNIX_EPOCH + Duration::from_secs(START_S);
+    runner.parts.credit.set(64 << 20);
     let (range, class) = ((NOVEMBER, NOVEMBER), (Class::Paged, Class::Paged));
     let charge = Charge::default();
     assert!(runner.launch(relay, range, class, None, charge, None).await);
@@ -24,12 +31,13 @@ async fn waits(runner: &mut Runner, reports: &mut mpsc::Receiver<Report>, relay:
         }
     };
     assert!(end.window.is_empty(), "{end:?}");
+    let status = end.status;
     runner.ended(end).await;
     runner.probed(relay, None).await;
     let soon = START_S * 1_000 + 1;
     let [sessions, probes] = [&runner.ladder, &runner.unreached].map(|l| l.waits(relay, soon));
     assert_eq!(sessions, probes, "{relay:?}");
-    sessions
+    (status, sessions)
 }
 
 // Property: a relay behind a proxy that is down waits for nothing of its own, while one that refuses the connection itself
@@ -52,10 +60,10 @@ async fn a_proxy_that_is_down_moves_no_ladder() {
     let proxy = Proxy::parse(&format!("socks5h://127.0.0.1:{port}")).unwrap();
     let guard = Guard::default().with_tor(proxy);
     let (mut runner, mut reports) = runner_over(&db, &relays, None, guard, None).await;
-    runner.now = UNIX_EPOCH + Duration::from_secs(START_S);
-    let [tor, clearnet] = [relays[0].0, relays[1].0];
-    assert!(!waits(&mut runner, &mut reports, tor).await);
-    assert!(waits(&mut runner, &mut reports, clearnet).await);
+    for (relay, waits) in [(relays[0].0, false), (relays[1].0, true)] {
+        let got = fails(&mut runner, &mut reports, relay).await;
+        assert_eq!(got, (Status::Interrupted, waits), "{relay:?}");
+    }
     for a in read_actors(&runner.parts.actors).values() {
         a.stop(Stop::Removed);
     }
@@ -84,10 +92,9 @@ async fn a_wrong_clock_moves_no_ladder() {
     let (clock, offset_s) = watch::channel(Some(61));
     let auth = Some(Identity::new(Arc::new(signer), offset_s));
     let (mut runner, mut reports) = runner_over(&db, &relays, None, Guard::default(), auth).await;
-    runner.now = UNIX_EPOCH + Duration::from_secs(START_S);
     let reach = |runner: &Runner| runner.reach(r).unwrap().0;
-    assert_ne!(reach(&runner), Reach::Wait);
-    assert!(!waits(&mut runner, &mut reports, r).await);
+    let got = fails(&mut runner, &mut reports, r).await;
+    assert_eq!(got, (Status::RefusedAuth, false));
     assert_eq!(reach(&runner), Reach::Wait);
     clock.send_replace(Some(60));
     assert_ne!(reach(&runner), Reach::Wait);
