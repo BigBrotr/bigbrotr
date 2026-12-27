@@ -36,16 +36,16 @@ pub(in crate::stats) const COUNTED: &[&str] = &["sightings", BODIES];
 /// (docs/spec/statistics.md#slices): so it takes this many slices at once.
 const KNOWN_SLICES: u64 = 8;
 
-/// Makes the working tables new and fills all of them with the insert days `d1` to `d2`, one slice of at most `k` rows
-/// of those days at a time, and returns the slices. `session` holds the job lock `day_pass`.
+/// Makes the working tables new and fills those of `wanted` (`Step::pass`) with the insert days `d1` to `d2`, one slice
+/// of at most `k` rows of those days at a time, and returns the slices. `session` holds the job lock `day_pass`.
 pub async fn pass(
     job: Job<'_>,
     session: &Session,
+    wanted: &[&str],
     days: (u16, u16),
     k: u64,
 ) -> Result<Vec<Slice>, Error> {
-    let wanted = [&TABLES[..], &[FACETS, RECEIPTS]].concat();
-    fill(job, session, &wanted, &[], days, 0..=u64::MAX, k).await
+    fill(job, session, wanted, &[], days, 0..=u64::MAX, k).await
 }
 
 /// Makes the working tables new and fills those of `wanted`, with the ones that they are made from, with the events

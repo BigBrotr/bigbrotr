@@ -34,6 +34,7 @@ use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild};
 use bigbrotr_store::ops::{
     Checked, Facts, Hooks, OpsCmd, bulk, compact, repair, scrub, text_index,
 };
+use bigbrotr_store::pg::rows::job::STARTS;
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
@@ -356,6 +357,23 @@ impl With {
         Session::open(self.job(&self.store)).await
     }
 
+    /// Writes that this maintain ended the runs of the `job` rows `rows` itself, so their starts count no more (`begin`).
+    async fn stopped(&self, rows: &[String]) {
+        let written = async {
+            let session = self.session().await?;
+            for name in rows {
+                if let Some(Value::Object(mut row)) = session.position(name).await? {
+                    row.remove(STARTS);
+                    session.set_position(name, &row.into()).await?;
+                }
+            }
+            Ok::<_, Error>(())
+        };
+        if let Err(e) = written.await {
+            tracing::warn!(error = %e, "the stop of the jobs was not written: their runs count as cut ones");
+        }
+    }
+
     /// Where the ranking stands, read on `store`.
     async fn standing(&self, store: &Store) -> Result<Standing, Error> {
         let job = self.job(store);
@@ -412,6 +430,8 @@ pub(crate) struct Jobs {
     refetch: bool,
     /// Where the ranking stood at the last `start` that read it; `None`: the next one reads it.
     ranking: Option<Standing>,
+    /// When the last look of the job `rank` found a run due; `None`: it found none.
+    rank_due_ms: Option<i64>,
     /// How far the clock of the host is off, as a census that runs measured it.
     clock_offset_s: Option<i64>,
     /// The text index at the last `start` that read it; `None` before the first.
@@ -458,6 +478,7 @@ impl Jobs {
             rewrites: None,
             refetch: false,
             ranking: None,
+            rank_due_ms: None,
             clock_offset_s: None,
             index: None,
             cancel: None,
@@ -526,7 +547,18 @@ impl Jobs {
 
     /// `maintain.rank` of `bigbrotr.status/1`; `None` with no seeds, and before the first read of the runs.
     pub(crate) fn ranking(&self) -> Option<RankStatus> {
+        let ranking = |standing| ranking(standing, self.rank_due_ms);
         self.ranking.as_ref().map(ranking)
+    }
+
+    /// Takes the time from which the ranking is due of the last row of maintain, which a restart does not move.
+    pub(crate) fn restore_ranking(&mut self, last: Option<RankStatus>) {
+        self.rank_due_ms = last.and_then(|rank| rank.due_ms);
+    }
+
+    /// The keys of a run of the ranking are gone: the next `start` reads where it stands.
+    pub(crate) fn lost_a_run(&mut self) {
+        (self.ranking, self.rank_due_ms) = (None, None);
     }
 
     /// Takes `migration` of the last row of maintain, which stands until ClickHouse answers.
@@ -766,6 +798,14 @@ impl Jobs {
             Work::Nip85 => signing_due(of, self.with.rank.as_ref(), self.clock_offset_s).await,
             _ => return true,
         };
+        if job.work == Work::Rank {
+            match asked {
+                // the run that failed is the one that is due: the time of the first look stands
+                Ok(true) => _ = self.rank_due_ms.get_or_insert(unix_ms(now)),
+                Ok(false) => self.rank_due_ms = None,
+                Err(_) => {}
+            }
+        }
         let wanted = asked.unwrap_or_else(|e| {
             tracing::warn!(job = job.name, error = %e, "the work of a job was not read; the next check reads it");
             false
@@ -811,16 +851,17 @@ impl Jobs {
         false
     }
 
-    /// Stops the jobs that run; each is due again. Returns whether one was heavy: the engine goes on with the
-    /// statement of a task that stopped, until a cancel.
-    async fn halt(&mut self, now_ms: i64) -> bool {
+    /// Stops the jobs that run; each is due again. Returns their `job` rows, for `With::stopped`, and whether one was
+    /// heavy: the engine goes on with the statement of a task that stopped, until a cancel.
+    async fn halt(&mut self, now_ms: i64) -> (Vec<String>, bool) {
         let running = std::mem::take(&mut self.running);
+        let rows = running.iter().map(|r| r.job.row()).collect();
         let heavy = running.iter().any(|r| r.job.heavy);
         for r in running {
             r.task.abort();
             self.take(r, now_ms).await;
         }
-        heavy
+        (rows, heavy)
     }
 
     /// A `migrate` waits for `lock` (`announced`; docs/spec/deploy.md#upgrade, step 2), or its session may be lost: the
@@ -834,10 +875,13 @@ impl Jobs {
         now_ms: i64,
         wait: Duration,
     ) {
-        let heavy = self.halt(now_ms).await;
+        let (halted, heavy) = self.halt(now_ms).await;
         let with = Arc::clone(&self.with);
         let tries = if announced || heavy { CANCEL_TRIES } else { 0 };
         let mut cancel = tokio::spawn(async move {
+            if !halted.is_empty() {
+                with.stopped(&halted).await;
+            }
             for _ in 0..tries {
                 let Err(e) = with.cancel().await else {
                     break;
@@ -861,10 +905,12 @@ impl Jobs {
 
     /// The clean stop, before the last status row: no job runs after it.
     pub(crate) async fn stop(&mut self, now_ms: i64) {
-        if self.halt(now_ms).await {
+        let (halted, heavy) = self.halt(now_ms).await;
+        if !halted.is_empty() {
             let with = Arc::clone(&self.with);
             self.cancel = Some(tokio::spawn(async move {
-                if let Err(e) = with.cancel().await {
+                with.stopped(&halted).await;
+                if heavy && let Err(e) = with.cancel().await {
                     tracing::warn!(error = %e, "the bulk statements were not cancelled");
                 }
             }));
@@ -949,6 +995,7 @@ async fn locked(
             }
         }
         _ => {
+            begin(&session, job).await?;
             let ran = match run(job.work, with, now).await {
                 Ok(end) => Ran { started_ms, end },
                 Err(e) => failed(job, now, &e),
@@ -969,6 +1016,16 @@ async fn locked(
         tracing::warn!(job = job.name, error = %e, "the lock of a job ended with its session");
     }
     Ok(ran)
+}
+
+/// Counts a start of `job` in its `job` row, beside the last run that ended: maintain was killed in the middle of each
+/// start but this one. The row of an end has no count (`Ran::row`, `With::stopped`).
+async fn begin(session: &Session, job: &Job) -> Result<(), Error> {
+    let name = job.row();
+    let mut row = session.position(&name).await?.unwrap_or_default();
+    let starts = row[STARTS].as_i64().unwrap_or(0) + 1;
+    row[STARTS] = starts.into();
+    session.set_position(&name, &row).await
 }
 
 /// One run of `work` at `now`.
@@ -1261,7 +1318,7 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
 }
 
 /// Whether the ranking has a run to make at `now`: that of a day from the first quiet hour after the day, and at once
-/// that of a view that has none yet.
+/// that of a view that has none yet or whose keys are gone.
 async fn ranking_due(job: block::Job<'_>, with: &With, now: SystemTime) -> Result<bool, Error> {
     let Some(view) = &with.rank else {
         return Ok(false);
@@ -1269,7 +1326,7 @@ async fn ranking_due(job: block::Job<'_>, with: &With, now: SystemTime) -> Resul
     let session = Session::open(job).await?;
     let due = graph::due(job, &session, view).await?;
     Ok(due.is_some_and(|due| {
-        due.new_view || unix_ms(now) >= (i64::from(due.cut) + 1) * DAY_MS + with.quiet_ms
+        due.at_once || unix_ms(now) >= (i64::from(due.cut) + 1) * DAY_MS + with.quiet_ms
     }))
 }
 
@@ -1341,16 +1398,21 @@ async fn assertions(with: &With, now: SystemTime) -> Result<End, Error> {
 }
 
 /// The words of `standing` in the status document. A run in force stays so while a later graph is over the bound.
-fn ranking(standing: &Standing) -> RankStatus {
+/// `due_ms`: when the run that waits was first found due.
+fn ranking(standing: &Standing, due_ms: Option<i64>) -> RankStatus {
     let day = |cut: u16| Date::from_days(cut.into()).to_string();
+    let state = match standing {
+        Standing {
+            in_force: Some(_), ..
+        } => RankSurface::Ready,
+        Standing { over: Some(_), .. } => RankSurface::OverTheMemoryBound,
+        Standing {
+            last: Some(last), ..
+        } if last.converged == 1 => RankSurface::ComputedAnew,
+        Standing { .. } => RankSurface::NoConvergedRun,
+    };
     RankStatus {
-        state: match standing {
-            Standing {
-                in_force: Some(_), ..
-            } => RankSurface::Ready,
-            Standing { over: Some(_), .. } => RankSurface::OverTheMemoryBound,
-            Standing { .. } => RankSurface::NoConvergedRun,
-        },
+        state,
         in_force: standing.in_force.as_ref().map(|run| run.run),
         last: standing.last.as_ref().map(|run| RankRun {
             run: run.run,
@@ -1365,6 +1427,7 @@ fn ranking(standing: &Standing) -> RankStatus {
             need_bytes: over.need.need,
             bound_bytes: over.need.bound,
         }),
+        due_ms: due_ms.filter(|_| state == RankSurface::ComputedAnew),
     }
 }
 

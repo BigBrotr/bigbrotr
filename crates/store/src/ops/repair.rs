@@ -2,16 +2,18 @@
 //! the rebuild of each marked insert day of a locator from `events` (docs/spec/data.md#locators). maintain calls `run`
 //! at each tick and rebuilds what it finds in two of its jobs (docs/spec/code.md#maintain-jobs).
 
+use std::collections::BTreeSet;
 use std::time::SystemTime;
 
 use bigbrotr_core::unix_ms;
 use serde::Deserialize;
 
 use super::bulk::{self, Ids};
-use super::rebuild::{self, Left, Rows};
+use super::rebuild::{self, Left, OF_PART, Rows, insert_in_parts};
+use super::restore::lost;
 use super::{Hooks, LOCATORS, REBUILT, open_postgres, view_tables};
 use crate::calendar::day;
-use crate::client::IN_TRANSACTION;
+use crate::client::{IN_TRANSACTION, Query};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::pg::Connection;
@@ -26,6 +28,10 @@ const JOB: &str = "repair";
 pub const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 
 const DAY_MS: i64 = 86_400_000;
+
+/// The tables of the keys and the follows of the ranking, one partition a run. No rebuild gives them again, a new run
+/// does. The keys go first: a run counts while they are there.
+const OF_A_RUN: [&str; 2] = ["rank", "rank_edges"];
 
 /// What maintain saw of the engine and of the host at its last check.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -74,6 +80,8 @@ pub struct Checked {
     pub marked: u64,
     /// The `rebuild:<table>` jobs queued for broken parts of derived tables.
     pub queued: Vec<String>,
+    /// The runs of the ranking that lost a part, dropped whole.
+    pub runs: BTreeSet<String>,
 }
 
 /// The steps when ClickHouse or the host started since the last check (`check`): `view_tables` filled again, broken
@@ -81,7 +89,9 @@ pub struct Checked {
 /// the engine set aside as broken; a broken part of a
 /// record table is `doctor`'s (`RecordPartBroken`), as no rebuild can give its rows. A broken part of a locator can hold
 /// the rows of any insert day, so its state is `rebuilding` from here on (`rebuild::lost`), as is that of a statistics
-/// table, whose numbers lack the rows of the part (`rebuild::statistics_lost`). The marks, the jobs, the
+/// table, whose numbers lack the rows of the part (`rebuild::statistics_lost`). A run of the ranking that lost a part
+/// loses its other rows too, so that no surface shows a ranking with holes, and maintain computes a new one
+/// (docs/spec/statistics.md#rank). The marks, the jobs, the
 /// states and the new checkpoint are one transaction, so a run that stops before its end leaves the old checkpoint and
 /// the next run does it all again. `boot_id`: `boot_id()`; `now`: the clock of the host, which seals the epochs (`ins`).
 pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checked, Error> {
@@ -106,9 +116,9 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         return Ok(Checked::default());
     }
     view_tables::fill(ch).await?;
-    let broken: Vec<(String, String)> = ch
+    let broken: Vec<(String, String, String)> = ch
         .query(
-            "SELECT table, name FROM system.detached_parts WHERE database = currentDatabase() \
+            "SELECT table, name, assumeNotNull(partition_id) FROM system.detached_parts WHERE database = currentDatabase() \
              AND (startsWith(reason, 'broken') OR startsWith(reason, 'unexpected')) \
              AND table IN (SELECT name FROM system.tables \
                WHERE database = currentDatabase() AND storage_policy = 'derived' AND NOT has(?, name)) \
@@ -118,13 +128,29 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         .fetch_all()
         .await
         .map_err(ch_error("read the broken parts of the derived tables"))?;
-    let parts: Vec<String> = broken.iter().map(|(t, n)| format!("{t}/{n}")).collect();
+    let parts: Vec<String> = broken.iter().map(|(t, n, _)| format!("{t}/{n}")).collect();
     let before = stored.map(|c| c.broken).unwrap_or_default();
-    let mut queued: Vec<String> = broken
+    let new = broken
         .iter()
         .zip(&parts)
         .filter(|(_, part)| !before.contains(part))
-        .map(|((table, _), _)| format!("rebuild:{table}"))
+        .map(|(broken, _)| broken);
+    let (of_runs, of_tables): (Vec<_>, Vec<_>) =
+        new.partition(|(table, ..)| OF_A_RUN.contains(&table.as_str()));
+    let runs: BTreeSet<String> = of_runs
+        .into_iter()
+        .map(|(.., run)| run.clone())
+        // the engine gives no partition for a folder whose name it cannot read
+        .filter(|run| !run.is_empty())
+        .collect();
+    for run in &runs {
+        for table in OF_A_RUN {
+            lost::empty(ch, table, run).await?;
+        }
+    }
+    let mut queued: Vec<String> = of_tables
+        .iter()
+        .map(|(table, ..)| format!("rebuild:{table}"))
         .collect();
     queued.dedup();
     let checkpoint = serde_json::json!({
@@ -162,7 +188,11 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
     }
     job::set_position(&tx, JOB, &checkpoint, now).await?;
     tx.commit().await.map_err(pg_error(at))?;
-    Ok(Checked { marked, queued })
+    Ok(Checked {
+        marked,
+        queued,
+        runs,
+    })
 }
 
 /// The checkpoint of the newest job row `repair`; `None` before the first check, and for a checkpoint that this binary
@@ -233,6 +263,7 @@ pub async fn rebuild_marked_with(
 /// transaction: a skip that marks the day before the delete had its bodies in `events` before it, and this insert reads
 /// them; a skip after it waits for the commit and then writes a new mark. The second insert reads only the parts of
 /// `events` made since the first read (new bodies, merges), so the epoch transaction of a skip waits seconds at most.
+/// Each insert goes in parts where one does not fit (`insert_in_parts`).
 /// Returns false where a `Kill` of `hooks` stopped it.
 async fn rebuild_day(
     store: &Store,
@@ -244,7 +275,7 @@ async fn rebuild_day(
     let (tbl, ins) = (mark.tbl, mark.ins);
     let ch = bulk::limited(store.clickhouse());
     let rows = Rows::of(connection.client().await?, tbl).await?;
-    let at = || ch_error(format!("rebuild the insert day {ins} of {}", tbl.as_str()));
+    let at = format!("rebuild the insert day {ins} of {}", tbl.as_str());
     let before: Vec<String> = ch
         .query(
             "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'events' AND active",
@@ -252,11 +283,9 @@ async fn rebuild_day(
         .fetch_all()
         .await
         .map_err(ch_error("read the parts of events"))?;
-    ids.tag(ch.query(&rows.insert("ins = ?")), "repair")
-        .bind(ins)
-        .execute()
-        .await
-        .map_err(at())?;
+    let of_day = rows.insert(&format!("ins = ? AND {OF_PART}"));
+    let bind = |query: Query| query.bind(ins);
+    insert_in_parts(&ch, ids, "repair", &of_day, bind, &at).await?;
     if hooks.halted(|s| *s == DayStep::Inserted).await {
         return Ok(false);
     }
@@ -280,15 +309,9 @@ async fn rebuild_day(
     // With no row, another process rebuilt the day and deleted the mark since the list was read.
     if deleted > 0 {
         let ch = ch.with_patience(IN_TRANSACTION);
-        ids.tag(
-            ch.query(&rows.insert_of_parts("ins = ? AND NOT has(?, _part)")),
-            "repair",
-        )
-        .bind(ins)
-        .bind(&before)
-        .execute()
-        .await
-        .map_err(at())?;
+        let new = rows.insert_of_parts(&format!("ins = ? AND NOT has(?, _part) AND {OF_PART}"));
+        let bind = |query: Query| query.bind(ins).bind(&before);
+        insert_in_parts(&ch, ids, "repair", &new, bind, &at).await?;
     }
     tx.commit().await.map_err(pg_error(pg_at))?;
     Ok(true)

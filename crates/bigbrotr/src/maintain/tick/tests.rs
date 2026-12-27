@@ -871,16 +871,16 @@ async fn sighting(db: &TempDb) {
     db.writer().await.commit(&epoch).await.unwrap();
 }
 
-/// Cuts a file of the first active part of `sightings` inside the ClickHouse container of compose.yaml, which its host
+/// Cuts a file of the first active part of `table` inside the ClickHouse container of compose.yaml, which its host
 /// name names, and loads the table again, as a server start after a lost write does: the engine sets the part aside.
-async fn break_a_sightings_part(db: &TempDb) {
+pub(in crate::maintain) async fn break_a_part(db: &TempDb, table: &str) {
     let ch = db.clickhouse();
-    sighting(db).await;
     let (host, path): (String, String) = ch
         .query(
             "SELECT hostName(), path FROM system.parts \
-             WHERE database = currentDatabase() AND table = 'sightings' AND active LIMIT 1",
+             WHERE database = currentDatabase() AND table = ? AND active LIMIT 1",
         )
+        .bind(table)
         .fetch_one()
         .await
         .unwrap();
@@ -893,8 +893,11 @@ async fn break_a_sightings_part(db: &TempDb) {
         .unwrap();
     assert!(cut.success(), "docker exec {host}");
     // SYNC: the DETACH returns only when no query holds the table, so the ATTACH never meets one.
-    for sql in ["DETACH TABLE sightings SYNC", "ATTACH TABLE sightings"] {
-        ch.query(sql).execute().await.unwrap();
+    for sql in [
+        format!("DETACH TABLE {table} SYNC"),
+        format!("ATTACH TABLE {table}"),
+    ] {
+        ch.query(&sql).execute().await.unwrap();
     }
 }
 
@@ -908,7 +911,8 @@ async fn break_a_sightings_part(db: &TempDb) {
 async fn record_part_broken() {
     let db = TempDb::new().await;
     let url = db.postgres_url();
-    break_a_sightings_part(&db).await;
+    sighting(&db).await;
+    break_a_part(&db, "sightings").await;
     let (hook, mut got) = receiver(Answering::Status(200)).await;
     row::upsert(db.postgres(), &collect(NOW, NOW))
         .await
@@ -1020,6 +1024,43 @@ async fn derived_lag() {
     pg.execute("DELETE FROM marked_day", &[]).await.unwrap();
     tick(from + HOUR + 30_000).await;
     assert_eq!(tick(from + HOUR + 40_000).await, none);
+    unlock(m).await;
+}
+
+// alerts::derived_lag. Property: a maintain that is killed twice in a row in the daily statistics fires `DerivedLag` at
+// the next tick, with no wait, and says the job and which part of the memory to raise; one kill does not, and the run
+// that ends ends the alert. Source of truth: docs/spec/flow.md#alerts (`DerivedLag`), the rows written here.
+#[tokio::test]
+async fn a_job_killed_twice_is_an_alert() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    let mut tick = async |ms: i64, row: &str| {
+        let pg = db.postgres();
+        let clear = "DELETE FROM job WHERE name = 'maintain:statistics'";
+        pg.execute(clear, &[]).await.unwrap();
+        let put = "INSERT INTO job (name, state, checkpoint) VALUES ('maintain:statistics', 'running', $1::text::jsonb)";
+        pg.execute(put, &[&row]).await.unwrap();
+        row::upsert(pg, &collect(ms, ms)).await.unwrap();
+        // The first tick reads how far the jobs are, the second one judges it.
+        m.tick(at(ms)).await;
+        m.tick(at(ms + 1_000)).await;
+        firing(&db).await
+    };
+    let none: [&str; 0] = [];
+    let started = |starts: i64| format!(r#"{{"started_ms": 1, "done": true, "starts": {starts}}}"#);
+    assert_eq!(tick(NOW, &started(2)).await, none);
+    assert_eq!(tick(NOW + 10_000, &started(3)).await, ["DerivedLag"]);
+    let r = stored_row(&db, "DerivedLag").await;
+    assert_eq!(
+        r.value.as_deref(),
+        Some(
+            "maintain was killed 2 times in a row in the daily statistics, most often for lack of memory: raise \
+             maintain in [resources.memory_parts]"
+        )
+    );
+    let ended = r#"{"started_ms": 2, "done": true}"#;
+    assert_eq!(tick(NOW + 20_000, ended).await, none);
     unlock(m).await;
 }
 
@@ -1990,6 +2031,50 @@ pub(in crate::maintain) fn log_lines() -> Vec<String> {
     });
     let log = String::from_utf8(LOG.take()).unwrap();
     log.lines().map(str::to_owned).collect()
+}
+
+// Property: a tick reads no URL of the registry, though the rules judge each active relay: it asks for ids. Source of
+// truth: the log, in which each read of the registry names a stored URL that the URL rules refuse, as the read of the
+// census does here.
+#[tokio::test]
+async fn a_tick_reads_no_registry() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES (1, 'h.example', 'clearnet'); \
+             INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) OVERRIDING SYSTEM VALUE \
+             SELECT n, 'no url ' || n, 1, 1, 'clearnet', state, 'unknown', now(), now(), 'import:1' \
+             FROM (VALUES (1, 'active'), (2, 'dormant')) AS r (n, state); \
+             INSERT INTO relay_status (relay, at, socket, attempts, seen_on_no_other) VALUES (1, now(), 'connected', 0, 0.3)",
+        )
+        .await
+        .unwrap();
+    let reads = || -> usize {
+        let lines = log_lines();
+        let named = lines
+            .iter()
+            .filter(|l| l.contains("that the URL rules refuse"));
+        named.count()
+    };
+    reads();
+    db.store().census_relays().await.unwrap();
+    assert_eq!(reads(), 2);
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    for n in 0..2 {
+        let now = NOW + n * 10_000;
+        let mut g = collect(now, now);
+        g.stages["collect"]["no_other"] =
+            serde_json::json!({ "since_ms": now - 30 * HOUR, "enough": true });
+        row::upsert(db.postgres(), &g).await.unwrap();
+        m.tick(at(now)).await;
+    }
+    assert_eq!(reads(), 0);
+    // The ticks did judge the relay: a tick whose rules were not evaluated reads nothing either.
+    let share = stored_row(&db, "SeenOnNoOtherHigh").await;
+    assert_eq!(share.state, alert_state::State::Firing);
+    unlock(m).await;
 }
 
 /// The `open_epoch` rows by number, and the token of the collect fence.

@@ -1,0 +1,438 @@
+//! The page of a statistics question (docs/spec/web.md#stats-page), over a socket.
+
+use bigbrotr_serve::{http, web};
+use serde_json::Value;
+
+use crate::common::{OPS, app, asked, get, start};
+use crate::markup::{Tag, said, tags, within};
+use crate::recorded::{D, world_with};
+use crate::world::ch;
+
+/// The events of three months: 20,730 is 2026-10-04, 20,790 is 2026-12-03.
+fn months() -> Vec<String> {
+    vec![format!(
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) VALUES \
+         (20730, 1, {D}, 7, 70, 0), (20731, 7, {D}, 5, 5, 0), (20790, 1, {D}, 1301, 60, 0), ({D}, 7, {D}, 2, 2, 0)"
+    )]
+}
+
+fn words(tags: &[Tag]) -> String {
+    said(tags).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn links(page: &[Tag]) -> Vec<&str> {
+    page.iter().filter_map(|tag| tag.get("href")).collect()
+}
+
+fn count(n: &Value) -> String {
+    bigbrotr_core::doc::thousands(n.as_u64().unwrap())
+}
+
+/// The cells of the rows of the table in the element `id`.
+fn rows(page: &[Tag], id: &str) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    for tag in within(page, id) {
+        match tag.name.as_str() {
+            "tr" => rows.push(Vec::new()),
+            "td" => rows.last_mut().unwrap().push(tag.text.clone()),
+            _ => rows
+                .last_mut()
+                .and_then(|row| row.last_mut())
+                .into_iter()
+                .for_each(|cell| cell.push_str(&tag.text)),
+        }
+    }
+    rows.retain(|row| !row.is_empty());
+    rows
+}
+
+// Property (`web::a_question_has_one_form`): a question page has its parts in the one order: the question with what it
+// means, the answer, what can be changed, one chart, of how many relays it is, what it is made of, the closed parts. Its
+// numbers are those of the documents that it names, a month with low coverage says so on the chart and in the table, the
+// running month is no closed one, and its cite line is the field of the document. Source of truth: the documents of the
+// API, over the same socket, and docs/spec/web.md#stats-page.
+#[tokio::test]
+async fn a_question_has_one_form() {
+    let db = world_with(&months()).await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let at = "/stats/events?period=month&since=2026-10";
+    let answer = asked(addr, at, OPS).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let html = answer.text();
+    let page = tags(html);
+    let of = |start: &str| {
+        let links = links(&page);
+        let link = links
+            .iter()
+            .find(|href| href.starts_with(start) && !href.contains("format="));
+        (*link.unwrap_or_else(|| panic!("no {start}: {links:?}"))).to_owned()
+    };
+    let over_time = of("/v1/stats/events?by=all&period=month&since=2026-10&limit=500");
+    let month = of("/v1/stats/events?by=all&period=month&month=2026-11&compare=previous");
+    let families = of("/v1/stats/events?by=family&period=month&month=2026-11&sort=events");
+    let over_time = asked(addr, &over_time, OPS).await.ok();
+    let month = asked(addr, &month, OPS).await.ok();
+    let families = asked(addr, &families, OPS).await.ok();
+
+    let text = words(&page);
+    let item = &month["items"][0];
+    let last = over_time["items"].as_array().unwrap().last().unwrap();
+    let mut from = 0;
+    for wanted in [
+        "Statistics › Size and growth".to_owned(),
+        month["meaning"].as_str().unwrap().to_owned(),
+        format!("{} events seen in November 2026", count(&item["events"])),
+        format!("{} in December 2026 so far", count(&last["events"])),
+        "3 months12 monthsall".to_owned(),
+        "by dayby month".to_owned(),
+        "Other dates and filters".to_owned(),
+        "collected relays covered November 2026".to_owned(),
+        "What they were, November 2026".to_owned(),
+        families["items"][0]["family"].as_str().unwrap().to_owned(),
+        "The numbers".to_owned(),
+        "How it is counted".to_owned(),
+        "complete to 2026-12-09".to_owned(),
+        "Cite, download, query".to_owned(),
+        over_time["cite"].as_str().unwrap().to_owned(),
+    ] {
+        let at = text[from..].find(&wanted);
+        from += at.unwrap_or_else(|| panic!("{wanted}, after {from}: {text}")) + wanted.len();
+    }
+
+    let low = |start: &str| {
+        let months = over_time["coverage"].as_array().unwrap();
+        let of = months
+            .iter()
+            .find(|m| Some(m["month"].as_str().unwrap()) == start.get(..7));
+        of.is_some_and(|m| m["low_coverage"] == true)
+    };
+    let items = over_time["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert!(items.iter().any(|i| low(i["start"].as_str().unwrap())));
+    let wanted: Vec<Vec<String>> = items
+        .iter()
+        .map(|item| {
+            let start = item["start"].as_str().unwrap();
+            let note = match start {
+                "2026-12-01" => "so far",
+                start if low(start) => "low coverage",
+                _ => "",
+            };
+            vec![
+                start[..7].to_owned(),
+                count(&item["events"]),
+                note.to_owned(),
+            ]
+        })
+        .collect();
+    assert_eq!(rows(&page, "nums-over-time"), wanted);
+    let chart = words(within(&page, "over-time"));
+    assert!(
+        chart.contains("low coverage") && chart.contains("so far"),
+        "{chart}"
+    );
+
+    // the address of the same numbers gives the same table
+    let later = links(&page)
+        .into_iter()
+        .find(|href| href.starts_with("/stats/events") && href.contains("as_of=2026-12-09"));
+    let later = asked(addr, later.unwrap(), OPS).await;
+    assert_eq!(rows(&tags(later.text()), "nums-over-time"), wanted);
+    assert!(words(&tags(later.text())).contains("as counted on 9 December 2026"));
+}
+
+// Property (`web::a_question_changes_by_links`): each choice and each part of the answer is a page of the same question,
+// a filter goes on with it, and the statement of the page gives its columns. Source of truth: the documents of the API
+// with the same parameters, and the rows written here.
+#[tokio::test]
+async fn a_question_changes_by_links() {
+    let db = world_with(&months()).await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let door = "/stats/events?period=month&since=2026-10&family=reaction";
+    let page = asked(addr, door, OPS).await;
+    let page = tags(page.text());
+    let wanted = [
+        ["2026-10", "5", ""],
+        ["2026-11", "", ""],
+        ["2026-12", "2", "so far"],
+    ];
+    let read = rows(&page, "nums-over-time");
+    assert_eq!(read[0][..2], wanted[0][..2]);
+    assert!(read[1][1].contains("no event seen"), "{read:?}");
+    assert_eq!(read[2], wanted[2]);
+    // one kind is no list of parts, and no answer stands in the place of a month with no event
+    let text = words(&page);
+    assert!(!text.contains("What they were"), "{text}");
+    assert!(text.contains("every kindthe family reaction"), "{text}");
+    let sql = within(&page, "cite")
+        .iter()
+        .find(|tag| tag.name == "pre")
+        .unwrap();
+    let sql = sql.text.replace("bb.", &format!("{}.bb_", db.name()));
+    let sums = format!("SELECT groupArray(events) FROM ({sql})");
+    let sums: Vec<u64> = db.clickhouse().query(&sums).fetch_one().await.unwrap();
+    assert_eq!(sums, [5, 2]);
+    let mut seen = 0;
+    for href in links(&page) {
+        if href.starts_with("/stats/events") && !href.contains("as_of") {
+            let answer = asked(addr, href, OPS).await;
+            assert_eq!(answer.status, 200, "{href}: {}", answer.text());
+            assert!(
+                href.contains("family=reaction") || !href.contains("family"),
+                "{href}"
+            );
+            seen += 1;
+        }
+    }
+    assert!(seen >= 6, "{seen}");
+}
+
+// Property (`web::a_question_keeps_its_form`): a form sends its empty fields, and the address has none of them; a value
+// that cannot be read is named beside the form, which keeps it, with the status of the document; and no value of the
+// request is markup on the page. Source of truth: the answers of the API to the same parameters.
+#[tokio::test]
+async fn a_question_keeps_its_form() {
+    let db = world_with(&months()).await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let sent = "/stats/events?since=2026-10&until=&month=&kinds=1%2C+7&as_of=&period=month";
+    let to = asked(addr, sent, OPS).await;
+    let clean = "/stats/events?since=2026-10&kinds=1,7&period=month";
+    assert_eq!((to.status, to.header("location")), (303, Some(clean)));
+    for wrong in [
+        "since=2026-13",
+        "since=2026-12&until=2026-10",
+        "kinds=x%3Cb%3E",
+        "kinds=1&family=note",
+        "period=week",
+        "nothing=1",
+        "as_of=2026-12-31",
+    ] {
+        let page = asked(addr, &format!("/stats/events?{wrong}"), OPS).await;
+        let api = asked(addr, &format!("/v1/stats/events?by=kind&{wrong}"), OPS).await;
+        assert_eq!(page.status, api.status, "{wrong}: {}", page.text());
+        if api.status == 400 {
+            let page = tags(page.text());
+            let text = words(&page);
+            assert!(text.contains("cannot be read"), "{wrong}: {text}");
+            let form = page.iter().find(|tag| tag.is("filters")).unwrap();
+            assert!(form.get("open").is_some(), "{wrong}: {text}");
+        }
+        assert!(!page.text().contains("x<b>"), "{wrong}");
+    }
+    let page = asked(addr, "/stats/events?since=2026-13&kinds=7", OPS).await;
+    let page = tags(page.text());
+    let value = |name: &str| {
+        let field = page
+            .iter()
+            .find(|tag| tag.name == "input" && tag.get("name") == Some(name));
+        field.unwrap().get("value").unwrap().to_owned()
+    };
+    assert_eq!(
+        (value("since"), value("kinds")),
+        ("2026-13".to_owned(), "7".to_owned())
+    );
+}
+
+// Property (`web::a_question_with_no_number_says_why`): before the first closed day the page answers with the word of the
+// closed list and when the first number comes, and shows no zero. Source of truth: docs/spec/web.md#states, "First day".
+#[tokio::test]
+async fn a_question_with_no_number_says_why() {
+    let db = world_with(&[]).await;
+    ch(&db, "TRUNCATE TABLE derived_state").await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let page = get(addr, "/stats/events").await;
+    assert_eq!(page.status, 200, "{}", page.text());
+    let page = tags(page.text());
+    let text = words(within(&page, "main"));
+    assert!(
+        text.contains("not yet: after the next closed day"),
+        "{text}"
+    );
+    assert!(
+        page.iter().all(|tag| !tag.is("ans") && !tag.is("chart")),
+        "{text}"
+    );
+}
+
+// Property (`web::a_question_ends_where_its_numbers_do`): the chart goes up to the last day of the numbers, of the request
+// or of `as_of`, and a day with no event says so, also when no day has one; a day of a month with low coverage has the
+// words beside its number; a coverage that is not known is no other coverage; and the statement of the page gives the
+// periods of the page alone. Source of truth: the rows written here, and docs/spec/web.md#stats-page.
+#[tokio::test]
+async fn a_question_ends_where_its_numbers_do() {
+    // 20,650 is 2026-07-16, 20,690 is 2026-08-25, 20,700 is 2026-09-04, 20,740 is 2026-10-14, 20,840 is 2027-01-22
+    let db = world_with(&[format!(
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) VALUES \
+         (20650, 1, 20700, 40, 1, 0), (20690, 1, 20700, 50, 1, 0), (20740, 1, {D}, 11, 70, 0), \
+         (20789, 9999, {D}, 4, 1, 0), (20790, 9999, {D}, 6, 1, 0), (20840, 1, {D}, 6, 1, 0)"
+    )])
+    .await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    let read = async |query: &str| {
+        let answer = asked(addr, &format!("/stats/events?{query}"), OPS).await;
+        assert_eq!(answer.status, 200, "{query}: {}", answer.text());
+        let page = tags(answer.text());
+        (
+            words(within(&page, "main")),
+            rows(&page, "nums-over-time"),
+            page,
+        )
+    };
+    let (text, table, _) = read("since=2026-11-28&kinds=9999").await;
+    assert!(
+        text.contains(
+            "6 events of kind 9999 seen on 3 December 2026 (low coverage) 2 Dec: 4, low coverage"
+        ),
+        "{text}"
+    );
+    assert_eq!((table.len(), &*table[7][0]), (8, "2026-12-09"));
+    assert!(table[7][1].contains("no event seen"), "{table:?}");
+
+    let (text, table, _) = read("since=2026-12&kinds=12345").await;
+    assert!(
+        text.contains(
+            "No events of kind 12345 seenNone has a date from 1 December 2026 to 9 December 2026."
+        ),
+        "{text}"
+    );
+    assert!(text.contains("no event seen"), "{text}");
+    assert_eq!(table.len(), 9);
+
+    // a month that still runs, with none before it
+    let (text, _, _) = read("period=month&kinds=9999").await;
+    assert!(
+        text.contains("10 events of kind 9999 seen in December 2026 so far"),
+        "{text}"
+    );
+    // a request after the numbers has no period to draw
+    let late = asked(addr, "/stats/events?since=2027-01&kinds=12345", OPS).await;
+    let text = words(within(&tags(late.text()), "main"));
+    assert!(
+        text.contains("No events of kind 12345 seenThe numbers end on 9 December 2026."),
+        "{text}"
+    );
+
+    // the last 30 days up to that day, and not up to today
+    let (text, table, _) = read("as_of=2026-09-10").await;
+    assert!(
+        text.contains("as counted on 10 September 2026, not the newest numbers"),
+        "{text}"
+    );
+    assert!(text.contains("July: 40, coverage not known"), "{text}");
+    let ends = [&table[0], &table[table.len() - 1]].map(|row| row[0].as_str());
+    assert_eq!(ends, ["2026-08-25", "2026-09-10"]);
+    let (text, _, _) = read("since=2026-11-28&as_of=2026-12-09").await;
+    assert!(text.contains("as counted on 9 December 2026"), "{text}");
+    assert!(!text.contains("not the newest"), "{text}");
+
+    for (query, name, wanted) in [
+        (
+            "since=2026-10",
+            "day",
+            vec!["2026-10-14", "2026-11-28", "2026-12-02", "2026-12-03"],
+        ),
+        (
+            "since=2026-10-10&period=month",
+            "month",
+            vec!["2026-11-01", "2026-12-01"],
+        ),
+        (
+            "since=2026-10&until=2026-11-10&period=month",
+            "month",
+            vec!["2026-10-01", "2026-11-01"],
+        ),
+    ] {
+        let (_, table, page) = read(query).await;
+        let sql = within(&page, "cite").iter().find(|tag| tag.name == "pre");
+        let sql = sql
+            .unwrap()
+            .text
+            .replace("bb.", &format!("{}.bb_", db.name()));
+        let of = format!("SELECT groupArray((toString({name}), events)) FROM ({sql})");
+        let of: Vec<(String, u64)> = db.clickhouse().query(&of).fetch_one().await.unwrap();
+        let periods: Vec<&str> = of.iter().map(|(start, _)| start.as_str()).collect();
+        assert_eq!(periods, wanted, "{query}");
+        for (start, events) in &of {
+            let row = table.iter().find(|row| start.starts_with(&row[0])).unwrap();
+            assert_eq!(
+                row[1],
+                bigbrotr_core::doc::thousands(*events),
+                "{query} {start}"
+            );
+        }
+    }
+}
+
+// Property (`web::a_question_with_absurd_dates_is_one_page`): two events that are a century apart by their dates, or a
+// year of days, make no page over its budget, and what the chart has no room for is one link away. Source of truth: the
+// rows written here; 500 days or 120 months at most, and the 100 KB of docs/spec/web.md#speed, which one form of the
+// chart may pass by a quarter.
+#[tokio::test]
+async fn a_question_with_absurd_dates_is_one_page() {
+    let db = world_with(&[
+        format!(
+            "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) VALUES \
+             (0, 9999, {D}, 1, 1, 0), (20790, 9999, {D}, 2, 1, 0), (49710, 9999, {D}, 3, 1, 0)"
+        ),
+        format!(
+            "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+             SELECT 18600 + number, 1, {D}, 1500000 + number, 60, 0 FROM numbers(2196)"
+        ),
+    ])
+    .await;
+    let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
+    for (query, most, early) in [
+        (
+            "since=1970-01&kinds=9999",
+            500,
+            "back 500 days at most. Earlier ones, from 1 January 1970 on",
+        ),
+        (
+            "since=1970-01&until=2106-02-07&kinds=9999",
+            500,
+            "back 500 days at most. Earlier ones, from 1 January 1970 on",
+        ),
+        (
+            "since=1970-01&period=month",
+            120,
+            "back 120 months at most. Earlier ones, from January 1970 on",
+        ),
+        ("since=2025-12", 500, ""),
+        ("since=2020-12", 500, ""),
+    ] {
+        let page = asked(addr, &format!("/stats/events?{query}"), OPS).await;
+        assert_eq!(page.status, 200, "{query}");
+        let bytes = page.text().len();
+        let of = tags(page.text());
+        let periods = rows(&of, "nums-over-time").len();
+        assert!(periods <= most, "{query}: {periods}");
+        let text = words(within(&of, "over-time"));
+        assert!(text.contains(early), "{query}: {text}");
+        assert_eq!(text.contains("Earlier ones"), !early.is_empty());
+        assert!(bytes < 125_000, "{query}: {bytes}");
+    }
+    // back to the first event, one page after the other
+    let mut at = "/stats/events?since=1970-01&until=2106-02-07&kinds=9999".to_owned();
+    let mut ends = Vec::new();
+    loop {
+        let page = asked(addr, &at, OPS).await;
+        assert_eq!(page.status, 200, "{at}");
+        let of = tags(page.text());
+        ends.push(rows(&of, "nums-over-time").pop().unwrap());
+        let mut links = within(&of, "over-time").iter();
+        let earlier = links.find(|tag| tag.name == "a" && tag.text.contains("Earlier ones"));
+        match earlier.and_then(|link| link.get("href")) {
+            Some(href) => at = href.replace("&amp;", "&"),
+            None => break,
+        }
+    }
+    let ends = ends.iter().map(|row| (&*row[0], &*row[1]));
+    assert_eq!(
+        ends.collect::<Vec<_>>(),
+        [
+            ("2106-02-07", "3"),
+            ("2026-12-03", "2"),
+            ("1970-01-01", "1")
+        ]
+    );
+}

@@ -280,10 +280,11 @@ async fn lists_in_parts() {
                     .tag(&["r", A, "read"])
                     .tag(&["r", B]),
             );
+            events.push(Ev::new(10_002, &author, T, &hex32(6, n), D).tag(&["r", ALIAS]));
         }
     }
     rig.write(&events).await;
-    // Two first bytes have 20 rows of kind 3: a version and its keys. A part of the relay lists has K / 16 rows.
+    // Two first bytes have 20 rows of kind 3: a version and its keys.
     let report = rig.run_k(D, 24).await;
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     let one = |kind: u16, columns: &str, name: &str| {
@@ -312,7 +313,7 @@ async fn lists_in_parts() {
         kinds,
         [
             ("list_span".to_owned(), 3),
-            ("write_relay_span".to_owned(), 6)
+            ("write_relay_span".to_owned(), 3)
         ]
     );
 }
