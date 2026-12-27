@@ -9,6 +9,7 @@ use axum::response::{IntoResponse, Response};
 use bigbrotr_core::csv;
 use bigbrotr_core::doc::{Link, Named, Source, slug};
 use bigbrotr_core::time::created_day;
+use bigbrotr_core::url::HIDDEN_PATH;
 use serde::Serialize;
 use utoipa::IntoResponses;
 use utoipa::openapi::RefOr;
@@ -21,6 +22,19 @@ use super::problem::Problem;
 
 /// The most characters of the filter in the name of a file.
 const FILTER: usize = 64;
+
+/// The characters of the hash at its end.
+const HASH: usize = 8;
+
+/// The parameters that are no part of the filter: the name has the day of the cut in its place.
+const APART: [&str; 4] = ["as_of", "cursor", "format", "limit"];
+
+const RANGE: [&str; 3] = ["month", "since", "until"];
+
+const RELAYS: [&str; 3] = ["relay", "relay_a", "relay_b"];
+
+/// The parameters that take any text.
+const ANY_TEXT: [&str; 5] = ["q", "relay", "relay_a", "relay_b", "software"];
 
 /// The page of a list, in the form that its request asks for.
 pub struct List<T> {
@@ -46,22 +60,46 @@ impl<T> List<T> {
 }
 
 impl AsFile {
-    /// The question and its filter, in the characters of a file name: the days of a range alone, every other parameter
-    /// behind its name. A secret path of a relay is left out.
+    /// The question and its filter, in the characters of a file name: a month or both ends of a range alone, every other
+    /// parameter behind its name. Where that says less than was asked, a part of the hash of the filter stands at the end,
+    /// so two filters never have one name with no sign of it.
     fn said(&self) -> String {
         let question = self.path.rsplit('/').next().unwrap_or_default();
-        let filter = self.given.iter().filter_map(|(name, value)| {
-            let value = match name.as_str() {
-                "as_of" | "cursor" | "format" | "limit" => return None,
-                "since" | "until" | "month" => return Some(value.clone()),
-                name if name.starts_with("relay") => {
-                    relay(value).map_or(String::new(), |r| r.shown())
-                }
-                _ => value.clone(),
-            };
-            Some(format!("{name}-{value}"))
-        });
-        let filter = slug(&filter.collect::<Vec<_>>().join("-"), FILTER);
+        let given = self.given.iter();
+        let mut given: Vec<(&str, String)> = given
+            .filter(|(name, _)| !APART.contains(&name.as_str()))
+            .map(|(name, value)| (name.as_str(), shown(name, value)))
+            .collect();
+        given.sort();
+        let of = |name: &str| given.iter().find(|(n, _)| *n == name).map(|(_, v)| v);
+        let range = match (of("since"), of("until")) {
+            (Some(since), Some(until)) => Some(format!("{since}-{until}")),
+            (Some(since), None) => Some(format!("since-{since}")),
+            (None, Some(until)) => Some(format!("until-{until}")),
+            (None, None) => of("month").cloned(),
+        };
+        let others = given.iter().filter(|(name, _)| !RANGE.contains(name));
+        // a word for the sign of a secret path, which these characters do not have
+        let others =
+            others.map(|(name, value)| format!("{name}-{}", value.replace(HIDDEN_PATH, "/hidden")));
+        let told: Vec<String> = range.into_iter().chain(others).collect();
+        let whole = slug(&told.join("-"), usize::MAX);
+        let mut filter = slug(&whole, FILTER);
+        // a number, a day and a word of a list have one form each in these characters; a text can share its form
+        let is_plain = |text: &str| {
+            text.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        };
+        let mut texts = given.iter().filter(|(name, _)| ANY_TEXT.contains(name));
+        if filter != whole || !texts.all(|(_, text)| is_plain(text)) {
+            let asked = given
+                .iter()
+                .fold(Link::to(question), |link, (name, value)| {
+                    link.with(name, value)
+                });
+            let hash = blake3::hash(asked.to_string().as_bytes()).to_hex();
+            filter = format!("{}-{}", slug(&whole, FILTER - HASH - 1), &hash[..HASH]);
+        }
         let parts = [question, &filter];
         parts
             .into_iter()
@@ -78,6 +116,15 @@ impl AsFile {
         });
         again.with("cursor", cursor)
     }
+}
+
+/// The value of a parameter in its one form, a relay without its secret path. The path is not in the hash either: with the
+/// hash of a path that names a key, a list of keys would find it.
+fn shown(name: &str, value: &str) -> String {
+    if !RELAYS.contains(&name) {
+        return value.to_owned();
+    }
+    relay(value).map_or(String::new(), |r| r.shown())
 }
 
 impl<T: Serialize + Named> IntoResponse for List<T> {

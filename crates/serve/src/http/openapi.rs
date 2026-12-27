@@ -38,7 +38,10 @@ pub(super) const CSV: &str = "text/csv; charset=utf-8";
 pub(super) fn list(format: &str) -> Response {
     let mut answer = answer(format);
     let rows = ObjectBuilder::new().schema_type(Type::String);
-    let rows = rows.description(Some("With `format=csv`: the items of this page, one row each under the names of their         fields. The header `link` leads to the next page."));
+    let rows = rows.description(Some(
+        "With `format=csv`: the items of this page, one row each under the names of their \
+        fields. The header `link` leads to the next page.",
+    ));
     let file = ContentBuilder::new().schema(Some(Schema::from(rows)));
     answer.content.insert(CSV.to_owned(), file.build().into());
     answer

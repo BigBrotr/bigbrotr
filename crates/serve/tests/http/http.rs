@@ -1117,8 +1117,8 @@ async fn openapi_names_the_routes() {
 // Property (`http::csv_file_name_is_safe`): the name of a file has the installation, the question, its filter and its cut,
 // each in the characters `a-z0-9-`, so neither the name that an operator wrote nor a value of the filter ends the header
 // or starts another one; with no name, or one with no such character, it has the 8 characters after `npub1`. A secret
-// path of a relay is not in it. Source of truth: docs/spec/api.md#res-stats ("As a file, and against another period") and
-// the cut of the JSON twin.
+// path of a relay is not in it. A `#` here is a hash of the filter. Source of truth: docs/spec/api.md#res-stats ("As a
+// file, and against another period") and the cut of the JSON twin.
 #[tokio::test]
 async fn csv_file_name_is_safe() {
     let db = crate::recorded::world().await;
@@ -1152,10 +1152,10 @@ async fn csv_file_name_is_safe() {
                 "events-2026-10-2026-11-kinds-1-7",
             ),
             ("/v1/stats/delay", "delay"),
-            ("/v1/relays?q=a%22%0D%0Ax:%20y", "relays-q-a-x-y"),
+            ("/v1/relays?q=a%22%0D%0Ax:%20y", "relays-q-a-x-y-#"),
             (
                 &format!("/v1/relays?relay=wss://paid.example.com/{key}"),
-                "relays-relay-wss-paid-example-com",
+                "relays-relay-wss-paid-example-com-hidden-#",
             ),
         ] {
             let doc = answer(addr, path).await.ok();
@@ -1166,11 +1166,137 @@ async fn csv_file_name_is_safe() {
             let with = if path.contains('?') { '&' } else { '?' };
             let file = answer(addr, &format!("{path}{with}format=csv")).await;
             assert_eq!(file.status, 200, "{path}: {}", file.text());
-            let want = format!("attachment; filename=\"bigbrotr-{slug}-{says}-as-of-{as_of}.csv\"");
-            assert_eq!(file.header("content-disposition"), Some(&*want), "{path}");
+            let name = file.header("content-disposition").unwrap();
+            let start = format!("attachment; filename=\"bigbrotr-{slug}-{says}");
+            let rest = name.strip_prefix(start.trim_end_matches('#'));
+            let mut rest = rest.unwrap_or_else(|| panic!("{path}: {name}"));
+            if says.ends_with('#') {
+                let hash;
+                (hash, rest) = rest.split_at(8);
+                assert!(
+                    hash.bytes().all(|b| b"0123456789abcdef".contains(&b)),
+                    "{name}"
+                );
+            }
+            assert_eq!(rest, format!("-as-of-{as_of}.csv\""), "{path}: {name}");
             assert_eq!(file.header("content-type"), Some("text/csv; charset=utf-8"));
             assert_eq!(file.header("set-cookie"), None);
         }
+    }
+}
+
+// Property (`http::csv_file_names_differ`): two filters of one question never have one name with no sign of it: a range
+// that is open at one end is no month, each parameter has its value, and a filter that is cut, or a text that these
+// characters cannot tell from another one, ends with a hash; the order of the parameters changes nothing. Two secret
+// paths of one host have one name, which says `hidden`: the hash is not of the path. Source of truth:
+// docs/spec/api.md#res-stats ("As a file, and against another period"), and the parameters of `/openapi.json`.
+#[tokio::test]
+async fn csv_file_names_differ() {
+    let db = crate::recorded::world().await;
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    let named = async |path: &str| {
+        let file = answer(addr, &format!("{path}&format=csv")).await;
+        assert_eq!(file.status, 200, "{path}: {}", file.text());
+        let name = file.header("content-disposition").unwrap();
+        let name = name.strip_prefix("attachment; filename=\"bigbrotr-unnamed-");
+        let (name, _) = name.unwrap().split_once("-as-of-").unwrap();
+        name.to_owned()
+    };
+    for (path, name) in [
+        ("/v1/stats/events?month=2026-11", "events-2026-11"),
+        ("/v1/stats/events?since=2026-11", "events-since-2026-11"),
+        ("/v1/stats/events?until=2026-11", "events-until-2026-11"),
+        (
+            "/v1/stats/events?until=2026-11&kinds=1&since=2026-10",
+            "events-2026-10-2026-11-kinds-1",
+        ),
+        (
+            "/v1/stats/selective-absence?relay_share=0.25",
+            "selective-absence-relay-share-0-25",
+        ),
+        ("/v1/relays?q=nostr", "relays-q-nostr"),
+    ] {
+        assert_eq!(named(path).await, name, "{path}");
+    }
+    for (path, alike, start) in [
+        ("/v1/relays?q=a.b", "/v1/relays?q=a-b", "relays-q-a-b-"),
+        (
+            "/v1/relays?q=%E6%97%A5",
+            "/v1/relays?q=%E6%9D%B1",
+            "relays-q-",
+        ),
+        (
+            "/v1/relays?q=a&sort=url",
+            "/v1/relays?q=a-sort-url",
+            "relays-q-a-sort-url",
+        ),
+        (
+            "/v1/relays?relay=wss://a.b.example",
+            "/v1/relays?relay=wss://a-b.example",
+            "relays-relay-wss-a-b-example-",
+        ),
+        (
+            "/v1/stats/overlap?relay_a=wss://a.b.example&relay_b=wss://c.example",
+            "/v1/stats/overlap?relay_a=wss://a-b.example&relay_b=wss://c.example",
+            "overlap-relay-a-wss-a-b-example-relay-b-wss-c-example-",
+        ),
+    ] {
+        let [one, other] = [named(path).await, named(alike).await];
+        assert!(
+            one.starts_with(start) && other.starts_with(start),
+            "{one}, {other}"
+        );
+        assert_ne!(one, other);
+    }
+    assert_eq!(
+        named("/v1/relays?q=a.b&state=active").await,
+        named("/v1/relays?state=active&q=a.b").await
+    );
+    let secret = |digit: &str| format!("/v1/relays?relay=wss://paid.example/{}", digit.repeat(64));
+    let hidden = named(&secret("a")).await;
+    assert!(
+        hidden.starts_with("relays-relay-wss-paid-example-hidden-"),
+        "{hidden}"
+    );
+    assert_eq!(named(&secret("b")).await, hidden);
+    let path = named("/v1/relays?relay=wss://paid.example/hidden").await;
+    assert_ne!(path, hidden);
+    // a new parameter that takes any text needs a pair above, and its place in `ANY_TEXT`
+    let document = crate::openapi::document();
+    let mut texts = BTreeSet::new();
+    for route in document["paths"].as_object().unwrap().values() {
+        let given = route["get"]["parameters"].as_array().into_iter().flatten();
+        let given: Vec<&Value> = given.collect();
+        if !given.iter().any(|p| p["name"] == "format") {
+            continue;
+        }
+        texts.extend(given.into_iter().filter_map(|p| {
+            let items = &p["schema"]["items"];
+            let schema = if items.is_object() {
+                items
+            } else {
+                &p["schema"]
+            };
+            let is_any = schema["type"] == "string"
+                && schema.get("enum").is_none()
+                && schema.get("pattern").is_none();
+            is_any.then(|| p["name"].as_str().unwrap().to_owned())
+        }));
+    }
+    // a country is two letters, and `cursor` is no filter; `software` is refused on this list
+    let known = [
+        "country", "cursor", "q", "relay", "relay_a", "relay_b", "software",
+    ];
+    assert_eq!(texts.iter().collect::<Vec<_>>(), known);
+    let kinds = |last: u16| {
+        let kinds: Vec<String> = (1000..1030).chain([last]).map(|k| k.to_string()).collect();
+        format!("/v1/stats/events?kinds={}", kinds.join(","))
+    };
+    let [one, other] = [named(&kinds(1)).await, named(&kinds(7)).await];
+    assert_ne!(one, other);
+    for name in [one, other] {
+        assert!(name.starts_with("events-kinds-1000-1001-"), "{name}");
+        assert!(name.len() <= "events-".len() + 64, "{name}");
     }
 }
 

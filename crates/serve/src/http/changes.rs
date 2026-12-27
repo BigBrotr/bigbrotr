@@ -32,6 +32,8 @@ pub enum Part {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum How {
     Added,
+    /// A new parameter without which the request is refused.
+    AddedAndRequired,
     /// Its type before and its type now.
     Changed(String, String),
     Left,
@@ -51,6 +53,7 @@ impl fmt::Display for How {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             How::Added => f.write_str("added"),
+            How::AddedAndRequired => f.write_str("added, and required"),
             How::Changed(before, now) => write!(f, "changed: {before} is now {now}"),
             How::Left => f.write_str("left"),
         }
@@ -65,6 +68,9 @@ struct Fact {
 
 type Facts = BTreeMap<(String, Part), Fact>;
 
+/// The end of the form of a parameter that a request must have.
+const REQUIRED: &str = ", required";
+
 /// The differences between the documents `old` and `new` of `/openapi.json`, by route and document. A document that only a
 /// command prints can stand beside the others, with its own `$defs`. A part of a route, of a document or of a key that is
 /// new or that left has no line of its own; a text that changed is no difference.
@@ -76,6 +82,7 @@ pub fn changes(old: &Value, new: &Value) -> Vec<Change> {
             Some(before) if before.form == fact.form => continue,
             Some(before) => How::Changed(before.form.clone(), fact.form.clone()),
             None if is_covered(at, &old) => continue,
+            None if fact.form.ends_with(REQUIRED) => How::AddedAndRequired,
             None => How::Added,
         };
         out.push(change(at, how, fact));
@@ -145,7 +152,7 @@ fn facts(document: &Value) -> Facts {
             let parameters = operation["parameters"].as_array().into_iter().flatten();
             let parameters = parameters.map(|parameter| {
                 let needs = if parameter["required"] == true {
-                    ", required"
+                    REQUIRED
                 } else {
                     ""
                 };
@@ -158,8 +165,8 @@ fn facts(document: &Value) -> Facts {
             let body =
                 body.map(|(name, schema)| (name.clone(), schema, "", said(schema, "description")));
             for (name, schema, needs, says) in parameters.chain(body) {
-                let form = form_of(document, schema) + needs;
-                words(document, schema, (&of, &name), &mut facts);
+                let form = form_of(document, &[schema]) + needs;
+                words(document, &[schema], (&of, &name), &mut facts);
                 facts.insert((of.clone(), Part::Parameter(name)), Fact { form, says });
             }
         }
@@ -183,74 +190,74 @@ fn facts(document: &Value) -> Facts {
             says: said(schema, "description"),
         };
         facts.insert((of.to_owned(), Part::Whole), whole);
-        keys(root, schema, (of, ""), &mut Vec::new(), &mut facts);
+        keys(root, &[schema], (of, ""), &mut Vec::new(), &mut facts);
     }
     facts
 }
 
-/// Adds the keys of the object `schema` that stands at `path` of the document `of`. `inside`: the types that the path
-/// went through, so a type that holds itself ends.
+/// Adds the keys of the objects `schemas`, the forms of what stands at `path` of the document `of`: a key of several forms
+/// is one fact with the types of all. `inside`: the types that the path went through, so a type that holds itself ends.
 fn keys<'v>(
     root: &'v Value,
-    schema: &'v Value,
+    schemas: &[&'v Value],
     (of, path): (&str, &str),
     inside: &mut Vec<&'v Value>,
     facts: &mut Facts,
 ) {
-    for form in all_forms(root, schema) {
-        if inside.iter().any(|seen| std::ptr::eq(*seen, form)) {
+    let forms = schemas.iter().flat_map(|schema| all_forms(root, schema));
+    let forms: Vec<&Value> = forms
+        .filter(|form| !inside.iter().any(|seen| std::ptr::eq(*seen, *form)))
+        .collect();
+    let depth = inside.len();
+    inside.extend(&forms);
+    for (below, sign) in [("items", "[]"), ("additionalProperties", ".*")] {
+        let held = forms.iter().map(|form| &form[below]);
+        let held: Vec<&Value> = held.filter(|schema| schema.is_object()).collect();
+        if !held.is_empty() {
+            keys(root, &held, (of, &format!("{path}{sign}")), inside, facts);
+        }
+    }
+    let objects = forms.iter().filter(|form| form["properties"].is_object());
+    let objects: Vec<&Value> = objects.copied().collect();
+    let mut found = BTreeMap::<&str, Vec<&Value>>::new();
+    for (key, schema) in objects
+        .iter()
+        .flat_map(|object| object["properties"].as_object().into_iter().flatten())
+    {
+        found.entry(key).or_default().push(schema);
+    }
+    for (key, schemas) in found {
+        let path = if path.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{path}.{key}")
+        };
+        if path == "format" {
             continue;
         }
-        inside.push(form);
-        if form["items"].is_object() {
-            keys(
-                root,
-                &form["items"],
-                (of, &format!("{path}[]")),
-                inside,
-                facts,
-            );
-        }
-        if form["additionalProperties"].is_object() {
-            let any = format!("{path}.*");
-            keys(
-                root,
-                &form["additionalProperties"],
-                (of, &any),
-                inside,
-                facts,
-            );
-        }
-        let always: Vec<&str> = form["required"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        for (key, schema) in form["properties"].as_object().into_iter().flatten() {
-            let path = if path.is_empty() {
-                key.clone()
-            } else {
-                format!("{path}.{key}")
-            };
-            if path == "format" {
-                continue;
-            }
-            let absent = if always.contains(&key.as_str()) {
-                ""
-            } else {
-                ", can be absent"
-            };
-            let fact = Fact {
-                form: form_of(root, schema) + absent,
-                says: said_of(root, schema),
-            };
-            facts.insert((of.to_owned(), Part::Key(path.clone())), fact);
-            words(root, schema, (of, &path), facts);
-            keys(root, schema, (of, &path), inside, facts);
-        }
-        inside.pop();
+        let needs = |object: &&Value| {
+            let always = object["required"].as_array();
+            always.is_some_and(|always| always.iter().any(|name| name == key))
+        };
+        let absent = if objects.iter().all(needs) {
+            ""
+        } else {
+            ", can be absent"
+        };
+        // the form of an item with no numbers says only why they are null
+        let says = schemas
+            .iter()
+            .find(|schema| form_of(root, &[schema]) != "null")
+            .or(schemas.first());
+        let fact = Fact {
+            form: form_of(root, &schemas) + absent,
+            says: says.map_or(String::new(), |schema| said_of(root, schema)),
+        };
+        facts.insert((of.to_owned(), Part::Key(path.clone())), fact);
+        words(root, &schemas, (of, &path), facts);
+        keys(root, &schemas, (of, &path), inside, facts);
     }
+    inside.truncate(depth);
 }
 
 /// `schema` where its reference leads.
@@ -287,7 +294,7 @@ fn all_forms<'v>(root: &'v Value, schema: &'v Value) -> Vec<&'v Value> {
     own.into_iter().chain(parts).collect()
 }
 
-/// The words of the list of `schema`, or of the items of a list. A sentence, as `meaning` is one, is none.
+/// The words of the list of `schema`, or of the values of a list or of a map. A sentence, as `meaning` is one, is none.
 fn list_of<'v>(root: &'v Value, schema: &'v Value) -> Vec<(&'v str, &'v Value)> {
     let mut found = Vec::new();
     for form in all_forms(root, schema) {
@@ -295,15 +302,17 @@ fn list_of<'v>(root: &'v Value, schema: &'v Value) -> Vec<(&'v str, &'v Value)> 
         let list = list.chain(form.get("const")).filter_map(Value::as_str);
         let words = list.filter(|word| !word.contains(' '));
         found.extend(words.map(|word| (word, &form["description"])));
-        if form["items"].is_object() {
-            found.extend(list_of(root, &form["items"]));
+        for held in [&form["items"], &form["additionalProperties"]] {
+            if held.is_object() {
+                found.extend(list_of(root, held));
+            }
         }
     }
     found
 }
 
-fn words(root: &Value, schema: &Value, (of, name): (&str, &str), facts: &mut Facts) {
-    for (word, says) in list_of(root, schema) {
+fn words(root: &Value, schemas: &[&Value], (of, name): (&str, &str), facts: &mut Facts) {
+    for (word, says) in schemas.iter().flat_map(|schema| list_of(root, schema)) {
         let fact = Fact {
             form: String::new(),
             says: says.as_str().unwrap_or_default().to_owned(),
@@ -313,10 +322,10 @@ fn words(root: &Value, schema: &Value, (of, name): (&str, &str), facts: &mut Fac
     }
 }
 
-/// The type of `schema` in words: `string`, `integer or null`, `list of object`.
-fn form_of(root: &Value, schema: &Value) -> String {
+/// The type of what has the forms `schemas`, in words: `string`, `integer or null`, `list of object`, `map of integer`.
+fn form_of(root: &Value, schemas: &[&Value]) -> String {
     let mut found = Vec::new();
-    for form in all_forms(root, schema) {
+    for form in schemas.iter().flat_map(|schema| all_forms(root, schema)) {
         let types: Vec<&str> = match &form["type"] {
             Value::String(one) => vec![one],
             Value::Array(several) => several.iter().filter_map(Value::as_str).collect(),
@@ -325,7 +334,12 @@ fn form_of(root: &Value, schema: &Value) -> String {
             _ => vec!["any"],
         };
         found.extend(types.into_iter().map(|word| match word {
-            "array" => format!("list of {}", form_of(root, &form["items"])),
+            "array" => format!("list of {}", form_of(root, &[&form["items"]])),
+            "object"
+                if !form["properties"].is_object() && form["additionalProperties"].is_object() =>
+            {
+                format!("map of {}", form_of(root, &[&form["additionalProperties"]]))
+            }
             other => other.to_owned(),
         }));
     }

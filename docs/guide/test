@@ -530,10 +530,16 @@ class Build(unittest.TestCase):
         self.assertIn("Nothing changed.", head.read_text())
 
     def test_api_changes_first_tag(self):
-        # docs::api_changes_first_tag
-        page = self.site / "docs/dev/reference/changes.html"
-        self.assertIn("No earlier tag exists", page.read_text())
-        self.assertEqual(self.cells(page), ([], []))
+        # docs::api_changes_first_tag: with no tag in the repository, and with one whose binary the build did not get.
+        repo, git = self.repository("no-tag")
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "no tag"], check=True)
+        for tags, says in (([], "No earlier tag exists"), (["v0.9.0"], "so the two are not compared")):
+            for tag in tags:
+                subprocess.run(git + ["tag", tag], check=True)
+            page = guide.build(self.tmp / "no-tag-site", self.fake(), [], MDBOOK, root=repo) / "docs/dev/reference/changes.html"
+            self.assertIn(says, page.read_text())
+            self.assertEqual(self.cells(page), ([], []))
 
     def test_a_tag_builds_its_version_beside_dev_from_its_own_tree(self):
         repo, git = self.repository("repo")

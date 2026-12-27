@@ -432,11 +432,14 @@ def api(binary):
 
 
 def reference_changes(binary, before, work):
-    """What the API and the documents have, changed or lost since the tag before, whose binary is `before`: None for the
-    first tag."""
+    """What the API and the documents have, changed or lost since the tag before, whose binary is `before`: a path with
+    no file where the binary is not at hand, None for the first tag."""
     head = "# API changes\n\n"
     if before is None:
         return head + "No earlier tag exists: this is the first version with an API.\n"
+    if not before.is_file():
+        return head + ("The binary of the version before this one was not there when this page was built, so the two are "
+                       "not compared.\n")
     try:
         older = api(before)
     except NoCommand:
@@ -448,7 +451,7 @@ def reference_changes(binary, before, work):
         file.write_text(json.dumps(document), encoding="utf-8")
     text = run(binary, "schema", "changes", *map(str, files))
     head += ("What the HTTP API and the documents of `--json` have, changed or lost since version %s. A client that "
-             "ignores a field and accepts a word that it does not know needs only the lines that do not say \"added\"."
+             "ignores a field and accepts a word that it does not know needs only the lines that say more than \"added\"."
              "\n\n" % html.escape(older["info"]["version"]))
     if "\n|" not in text:
         return head + html.escape(text)
@@ -625,8 +628,8 @@ def mdbook(src, out, title, mdbook_bin):
 
 def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
     """One version of the documents: the pages of docs/guide/ of the tree, the references from its binary. `before`: the
-    binary of the tag before, None for the first one. A tag keeps this function for good and every later build calls it
-    (tag_book): its name and these arguments never change."""
+    binary of the tag before, a path with no file where it is not at hand, None for the first one. A tag keeps this
+    function for good and every later build calls it (tag_book): its name and these arguments never change."""
     same_build(binary, root, commit)
     guide = root / "docs/guide"
     errors = check(guide, root, binary)
@@ -696,11 +699,19 @@ def has_guide(root, tag):
                           capture_output=True).returncode == 0
 
 
+TAG = re.compile(r"v(\d+)\.(\d+)\.0")
+
+
 def tag_version(tag):
-    m = re.fullmatch(r"v(\d+)\.(\d+)\.0", tag)
+    m = TAG.fullmatch(tag)
     if not m:
         raise SystemExit("build: %s is not a tag vX.Y.0" % tag)
     return "%s.%s" % m.groups()
+
+
+def number(tag):
+    """The version of a tag, as it is compared: 0.10 comes after 0.9."""
+    return tuple(map(int, tag_version(tag).split(".")))
 
 
 def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
@@ -720,20 +731,24 @@ def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
         versions = sorted((tag_version(tag) for tag, _ in tags if has_guide(root, tag)),
                           key=lambda v: [int(n) for n in v.split(".")], reverse=True)
         front.build(root, site, commit, tmp / "site", mdbook_bin, url, demo is not None, versions)
-        # The binary of the tag before each version: of all of them for the head.
-        released = sorted((tuple(map(int, tag_version(tag).split("."))), tag_binary) for tag, tag_binary in tags)
-        before = released[-1][1] if released else None
-        build_book(root, binary, site / "docs/dev", "dev", commit, tmp / "dev", mdbook_bin, before)
+        released = sorted((number(tag), tag_binary) for tag, tag_binary in tags)
+        known = [number(tag) for tag in git(root, "tag", "-l", "v*.*.0").split() if TAG.fullmatch(tag)]
+
+        def before(version):
+            """The binary of the newest tag before the version; a path with no file where the build got none of them."""
+            earlier = [b for v, b in released if v < version]
+            return earlier[-1] if earlier else tmp / "no-binary" if any(v < version for v in known) else None
+
+        build_book(root, binary, site / "docs/dev", "dev", commit, tmp / "dev", mdbook_bin, before((float("inf"),)))
         for tag, tag_binary in tags:
             version = tag_version(tag)
-            earlier = [b for v, b in released if v < tuple(map(int, version.split(".")))]
             if not has_guide(root, tag):
                 print("build: %s has no docs/guide/: no /docs/%s/" % (tag, version))
                 continue
             tree = tree_of(root, tag, tmp / ("tree-" + version))
             tag_commit = git(root, "rev-parse", "--short=12", tag + "^{commit}").strip()
             tag_book(tree, tag_binary, site / "docs" / version, version, tag_commit, tmp / ("book-" + version),
-                     mdbook_bin, earlier[-1] if earlier else None)
+                     mdbook_bin, before(number(tag)))
         # The binary names the documents of its version (https://bigbrotr.com/docs/0.1/backup): until the release of
         # that version, those of dev answer there.
         coming = workspace_version(root).rpartition(".")[0]

@@ -734,6 +734,36 @@ async fn two_migrates_at_once_set_the_users() {
     }
 }
 
+/// Property: `schema changes` reads the files that `schema openapi` printed and exits 0; a file that is not there, that is
+/// no JSON or that is another document is a usage error that names it, as the first file and as the second. Source of
+/// truth: the row of `schema` of docs/spec/cli.md#short-commands.
+#[test]
+fn schema_changes_reads_two_files() {
+    let file = |name: &str, text: &[u8]| {
+        let path = format!("{}/changes-{name}.json", env!("CARGO_TARGET_TMPDIR"));
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let api = bigbrotr(&["schema", "openapi"], &[]);
+    let api = file("api", &api.stdout);
+    let same = bigbrotr(&["schema", "changes", &api, &api], &[]);
+    assert_eq!(same.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(same.stdout).unwrap(),
+        "Nothing changed.\n"
+    );
+    let gone = format!("{}/changes-gone.json", env!("CARGO_TARGET_TMPDIR"));
+    let other = file("other", br#"{"format":"bigbrotr.status/1"}"#);
+    for bad in [gone, file("empty", b""), other] {
+        for files in [[&*bad, &*api], [&*api, &*bad]] {
+            let out = bigbrotr(&["schema", "changes", files[0], files[1]], &[]);
+            let said = String::from_utf8(out.stderr).unwrap();
+            assert_eq!(out.status.code(), Some(2), "{files:?}: {said}");
+            assert!(said.contains(&bad) && out.stdout.is_empty(), "{said}");
+        }
+    }
+}
+
 /// Property: every document that a command prints with `--json` is one line that starts with `"format"`, a command
 /// document then `"ok"`, and `bigbrotr schema json` knows its name. Source of truth: docs/spec/cli.md#json-contract
 /// and api.md#errors (a problem has no `ok`).

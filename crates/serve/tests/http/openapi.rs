@@ -425,6 +425,22 @@ fn diff_table() {
     );
     retyped["paths"]["/v1/events"]["get"]["parameters"][0]["required"] = json!(true);
     let events = "bigbrotr.events/1";
+    // an item with numbers, and one with none that says why; a map of numbers, and one of words
+    let forms = |events: &str, refusals: &str, words: &[&str]| {
+        with(
+            "/components/schemas/events/properties/months",
+            json!({ "description": "The months.", "type": "array", "items": { "oneOf": [
+                { "type": "object", "required": ["events"], "properties": {
+                    "events": { "description": "The events of the month.", "type": events },
+                    "refusals": { "description": "By word.", "type": "object", "additionalProperties": { "type": refusals } },
+                    "missing": { "description": "Why.", "type": "object", "additionalProperties": { "enum": words } },
+                } },
+                { "type": "object", "required": ["events"], "properties": {
+                    "events": { "description": "Null: not recorded.", "type": "null" },
+                } },
+            ] } }),
+        )
+    };
     for (what, older, newer, lines) in [
         ("nothing", base(), base(), vec![]),
         (
@@ -510,6 +526,29 @@ fn diff_table() {
                     "| `next` | changed: string or null is now integer | The cursor. |",
                 ),
             ],
+        ),
+        (
+            "a key of one form of two, the values of a map, and a word of them",
+            forms("integer", "integer", &["not_yet", "not_read"]),
+            forms("string", "string", &["not_yet"]),
+            vec![(
+                events,
+                "| `months[].events` | changed: integer or null is now string or null | The events of the month. |\n\
+                     | `months[].refusals` | changed: map of integer, can be absent is now map of string, can be absent | By word. |\n\
+                     | `months[].missing`: `not_read` | left |  |",
+            )],
+        ),
+        (
+            "a parameter that a request needs",
+            base(),
+            with(
+                "/paths/~1v1~1events/get/parameters/-",
+                json!({ "name": "month", "description": "The month.", "required": true, "schema": { "type": "string" } }),
+            ),
+            vec![(
+                "GET /v1/events",
+                "| `month` | added, and required | The month. |",
+            )],
         ),
         (
             "a document that only a command prints",
