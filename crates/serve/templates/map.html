@@ -5,7 +5,9 @@
 {% include "relays-tabs.html" %}
 {{ answer }}
 {{ choices }}
-{%- if !has_geo %}
+{%- if let Some(failed) = failed %}
+{{ failed }}
+{%- else if !has_geo %}
 <div class="notice"><div><p><b>Location not measured: no geo database in <code>[census]</code></b></p><p>The census looks up each address in a geo database that the operator gives (<code>geo_database</code>); this installation has none, so no relay has a country. The network split and the CDN group do not need it.</p></div></div>
 {%- else if countries.is_none() %}
 <div class="notice"><div><p><b>No relay has a country yet</b></p><p>The census looks up an address after the relay answered on it. An address that is not in the database of the operator has no country.</p></div></div>

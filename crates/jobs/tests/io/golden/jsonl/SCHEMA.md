@@ -53,7 +53,7 @@ One row per closed session with a relay, the proof of coverage: what was asked o
 
 ## transitions
 
-One row per event that an audit found gone from inside the retained range of a relay, or back on it. Files: `transitions/part-NNNN.parquet`.
+One row per event that a session found gone from inside the retained range of a relay, or back on it. Files: `transitions/part-NNNN.parquet`.
 
 | Column | Type | Meaning |
 |---|---|---|
@@ -61,7 +61,7 @@ One row per event that an audit found gone from inside the retained range of a r
 | `created_at` | UBIGINT | The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1. |
 | `relay` | VARCHAR | The canonical relay: the URL itself, or the relay it is an alias of (relay map). |
 | `change` | VARCHAR | gone: the relay no longer served the event; back: it served it again. |
-| `observed_at` | TIMESTAMP WITH TIME ZONE | End of the audit session that found the change, UTC milliseconds. |
+| `observed_at` | TIMESTAMP WITH TIME ZONE | End of the session that found the change, UTC milliseconds. |
 | `session` | UBIGINT | That session (sessions.id). |
 
 ## retention
@@ -75,8 +75,9 @@ One row per audit session that found a horizon of a relay: it held nothing older
 | `observed_at` | TIMESTAMP WITH TIME ZONE | End of the audit session, UTC milliseconds. |
 | `session` | UBIGINT | That session (sessions.id). |
 | `t_from` | UBIGINT | Start of the audited window of created_at, Unix seconds. |
-| `t_min` | UBIGINT | The horizon: the relay held no event with created_at in [t_from, t_min). |
+| `t_min` | UBIGINT | The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for. |
 | `gone_events` | UBIGINT | Known events of the relay in [t_from, t_min): gone since the horizon before. |
+| `kinds_skipped` | STRUCT(first USMALLINT, last USMALLINT)[] | Kinds that the audit did not ask for, as runs (first, last), both included: the horizon says nothing of them. |
 
 ## samples
 

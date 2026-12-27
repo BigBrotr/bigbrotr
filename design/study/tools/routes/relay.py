@@ -466,7 +466,7 @@ MEANING = {
     "refused_size": "NIP-77 refused even at a 1 h window; nothing covered",
     "refused_age": "the relay refuses dates past an age; nothing covered",
     "violation": "invalid or unserved ids over 1 %; nothing covered",
-    "inconsistent": "a spot check found a claimed absence false; nothing covered",
+    "inconsistent": "two answers do not agree: this window is not proven",
 }
 # the sessions of relay.damus.io that ran in the last 24 h (collect.md#revisit): the live subscription, the hourly NIP-77
 # revisit of the last 48 h, one daily audit of a month, two history windows. id, method, access, from, to, started,
@@ -618,7 +618,7 @@ def sessions_view():
                       W.table(cols, rows, form="list", size="wide", dense=True)
                       + W.cap("A <code>req</code> or <code>neg</code> window is a span of <code>created_at</code>; a live session "
                               f"covers the time it read the socket. The hourly <code>neg</code> revisit reads the last {q(48, 'h')}; the <code>neg</code> audit <span class=\"d\">{AUDIT_ID}</span> ended <code>inconsistent</code>: "
-                              "a spot check found an id it called absent, so it covers nothing and is asked again.")
+                              "two answers of the relay do not agree: it served by id one that its list left out, so the session covers nothing and is asked again.")
                       + W.pager(f"1–{len(items)}{SEP}newest first", f"{BASE}?view=sessions&limit=10&cursor=" + W.cursor([ms_of(items[-1][5]), items[-1][0]], "7c40")),
                       source=W.src(["bb.session"], json=f"{JSON}/-/sessions",
                                    sql="SELECT id, method, access, t_from, t_to, started, ended, found, missing, status\n"
@@ -1009,7 +1009,7 @@ def monitor_only():
 def alias():
     url = "wss://relay.damus.io/nostr"
     body = (W.crumb([("Relays", "/relays"), ("List", "/relays")]) + W.title("Relay", ent=W.esc(url))
-            + W.lede(f'Alias of {W.relay(S.RELAY)}, tested on {W.day("2026-11-19")}.')
+            + W.lede(f'Alias of {W.relay(S.RELAY)}, decided on {W.day("2026-11-19")}.')
             + W.src(["bb.relay"], json="/v1/relays/wss/relay.damus.io/nostr",
                     sql="SELECT url, alias_of_url\nFROM bb.relay\nWHERE url = 'wss://relay.damus.io/nostr';"))
     return W.Page("relay-alias.html", "/relays/wss/relay.damus.io/nostr", "Relay relay.damus.io/nostr", body, place="Relays",

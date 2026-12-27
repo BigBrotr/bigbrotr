@@ -125,13 +125,13 @@ unknown on 2,085 relays | not asked 2,071 | refused 9 | not provable 5
 verdict   ok <span class="dim">·</span> it works; its setup has a part left
 setup     heartbeat off <span class="dim">·</span> how: https://bigbrotr.com/docs/0.5/setup
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 6 d 3 h <span class="dim">·</span> config 5e1d07c2 applied <span class="dim">·</span> 2027-05-18 07:40 UTC
-collect   <span class="ok">●</span> running   1,642 of 1,812 relays answer <span class="dim">·</span> 158 are down <span class="dim">·</span> 9 wait
-                      3 refuse
+collect   <span class="ok">●</span> running   1,642 of 1,812 relays answer <span class="dim">·</span> 158 do not connect now
+                      9 wait <span class="dim">·</span> 3 refuse
                       34.7 events/s stored <span class="dim">·</span> live 1.9 s behind
 census    <span class="ok">●</span> running   last check 12 min ago
 maintain  <span class="ok">●</span> idle      next: backup in 2 h 10 min <span class="dim">·</span> verify in 2 h 40 min
-stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,688 relays <span class="dim">·</span> today 1.2 M <span class="dim">·</span> yesterday 3.0 M
+stored    about 857 M events on 1,688 relays <span class="dim">·</span> today 1.2 M <span class="dim">·</span> yesterday 3.0 M
+          8.30 billion sightings up to 2027-05-17
 history   1,211 of 1,812 relays done <span class="dim">·</span> about 9 days left
 disk      412 GB used <span class="dim">·</span> 3.19 TB free <span class="dim">·</span> about 6 years left
 backup    s3 <span class="dim">·</span> last ok 3 h ago <span class="dim">·</span> last proven 12 d ago
@@ -141,13 +141,13 @@ more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /t
 verdict   ok · it works; its setup has a part left
 setup     heartbeat off · how: https://bigbrotr.com/docs/0.5/setup
 bigbrotr 0.5.0 · up 6 d 3 h · config 5e1d07c2 applied · 2027-05-18 07:40 UTC
-collect   ● running   1,642 of 1,812 relays answer · 158 are down · 9 wait
-                      3 refuse
+collect   ● running   1,642 of 1,812 relays answer · 158 do not connect now
+                      9 wait · 3 refuse
                       34.7 events/s stored · live 1.9 s behind
 census    ● running   last check 12 min ago
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
-stored    about 857 M events · 8.30 billion sightings
-          on 1,688 relays · today 1.2 M · yesterday 3.0 M
+stored    about 857 M events on 1,688 relays · today 1.2 M · yesterday 3.0 M
+          8.30 billion sightings up to 2027-05-17
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
 backup    s3 · last ok 3 h ago · last proven 12 d ago
@@ -157,13 +157,13 @@ more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /t
 verdict   ok | it works; its setup has a part left
 setup     heartbeat off | how: https://bigbrotr.com/docs/0.5/setup
 bigbrotr 0.5.0 | up 6 d 3 h | config 5e1d07c2 applied | 2027-05-18 07:40 UTC
-collect   * running   1,642 of 1,812 relays answer | 158 are down | 9 wait
-                      3 refuse
+collect   * running   1,642 of 1,812 relays answer | 158 do not connect now
+                      9 wait | 3 refuse
                       34.7 events/s stored | live 1.9 s behind
 census    * running   last check 12 min ago
 maintain  * idle      next: backup in 2 h 10 min | verify in 2 h 40 min
-stored    about 857 M events | 8.30 billion sightings
-          on 1,688 relays | today 1.2 M | yesterday 3.0 M
+stored    about 857 M events on 1,688 relays | today 1.2 M | yesterday 3.0 M
+          8.30 billion sightings up to 2027-05-17
 history   1,211 of 1,812 relays done | about 9 days left
 disk      412 GB used | 3.19 TB free | about 6 years left
 backup    s3 | last ok 3 h ago | last proven 12 d ago
@@ -180,6 +180,7 @@ more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /t
 <li><code>status</code> exits 0 even with alerts: it worked, and it reports. For pass or fail in a script, use <code>health</code> (the verdict as an exit code) or <code>doctor</code> (the data).</li>
 </ul></div></div>
 <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status disk</code></b><span class="c"><!-- cols:status-why-disk:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr status disk
+verdict   fail <span class="dim">·</span> CollectionPaused: 41 GB free, live stops below 41 GB
 The disk is almost full: nothing new is stored. Nothing was deleted, and nothing
 stored was lost. Make room: the ways are below.
 disk      41 GB free of 466 GB <span class="err">✗</span>
@@ -190,8 +191,11 @@ guard     disk_free_min = auto: 1.2 x the largest record partition
 
   when free space is   what stops                           now
     below 62 GB        alert DiskLow                        firing
-    below 52 GB        history, audit, rebuild, compaction  stopped
-    below 41 GB        every live subscription              stopped
+    below 52 GB        history, audit, imports, rebuilds,   stopped
+                       compaction, ranking, monthly
+                       statistics
+    below 41 GB        every live subscription, daily       stopped
+                       statistics
     below 31 GB        ClickHouse refuses inserts           10 GB above it
 
 whole months that prune --before can drop at once
@@ -212,6 +216,7 @@ ways forward
                       bigbrotr config env &amp;&amp; docker compose up -d
     move the data to a bigger disk
                       https://bigbrotr.com/docs/0.5/disk#move</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-why-disk:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr status disk
+verdict   fail · CollectionPaused: 41 GB free, live stops below 41 GB
 The disk is almost full: nothing new is stored. Nothing was deleted, and nothing
 stored was lost. Make room: the ways are below.
 disk      41 GB free of 466 GB ✗
@@ -222,8 +227,11 @@ guard     disk_free_min = auto: 1.2 x the largest record partition
 
   when free space is   what stops                           now
     below 62 GB        alert DiskLow                        firing
-    below 52 GB        history, audit, rebuild, compaction  stopped
-    below 41 GB        every live subscription              stopped
+    below 52 GB        history, audit, imports, rebuilds,   stopped
+                       compaction, ranking, monthly
+                       statistics
+    below 41 GB        every live subscription, daily       stopped
+                       statistics
     below 31 GB        ClickHouse refuses inserts           10 GB above it
 
 whole months that prune --before can drop at once
@@ -244,6 +252,7 @@ ways forward
                       bigbrotr config env &amp;&amp; docker compose up -d
     move the data to a bigger disk
                       https://bigbrotr.com/docs/0.5/disk#move</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-why-disk:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:status-why-disk:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr status disk
+verdict   fail | CollectionPaused: 41 GB free, live stops below 41 GB
 The disk is almost full: nothing new is stored. Nothing was deleted, and nothing
 stored was lost. Make room: the ways are below.
 disk      41 GB free of 466 GB x
@@ -254,8 +263,11 @@ guard     disk_free_min = auto: 1.2 x the largest record partition
 
   when free space is   what stops                           now
     below 62 GB        alert DiskLow                        firing
-    below 52 GB        history, audit, rebuild, compaction  stopped
-    below 41 GB        every live subscription              stopped
+    below 52 GB        history, audit, imports, rebuilds,   stopped
+                       compaction, ranking, monthly
+                       statistics
+    below 41 GB        every live subscription, daily       stopped
+                       statistics
     below 31 GB        ClickHouse refuses inserts           10 GB above it
 
 whole months that prune --before can drop at once
@@ -553,8 +565,8 @@ unknown  not asked: no ok session covers that time yet
 <li><code>absent</code> needs a history session that ended <code>ok</code> over <code>created_at</code>, or a later audit that found it gone. A live session proves that an event arrived, never that it did not. So a two-minute-old event is mostly unknown (<code>2,085</code> of the <code>2,104</code> collected relays, <code>not_asked</code> for most), and the count falls as the history pass asks.</li>
 </ul></div></div>
 <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, the default file, then a change</b><span class="c"><!-- cols:config-check:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr config check
-0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 4aaf7aca <span class="dim">·</span> 2 keys set, every other one a default
+0 errors, 0 warnings in bigbrotr.toml. The file needs no change.
+file        hash 78489130 <span class="dim">·</span> 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -566,11 +578,16 @@ filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
-memory      9GB → clickhouse 4.25 GB <span class="dim">·</span> collect 1.92 <span class="dim">·</span> serve 0.48
-            postgres 0.21 <span class="dim">·</span> fixed first: census 1.07 <span class="dim">·</span> maintain 1.07
-collect     needs 1.82 of its 1.92 GB
+memory      7GB for the whole installation:
+            clickhouse   4.19 GB  1.34 GB to work, and 69% of what is left
+            collect      2.07 GB  0.79 GB to work, and 31% of what is left
+            postgres     0.27 GB  buffers, connections and a health check
+            serve        0.27 GB  answers and the archive relay
+            census       0.13 GB  a round of checks
+            maintain     0.07 GB  its jobs
+collect     needs 1.82 of its 2.07 GB
             every active relay has a live socket;
-            history pool 400 (room for 2,423 sockets)
+            history pool 400 (room for 2,736 sockets)
 disk        inserts refused at 10 GB free <span class="dim">·</span> live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
@@ -588,7 +605,7 @@ large       contents above 16 KiB of kinds that people do not read:
             about 63 GB of history, then 4.1 GB a month (estimate)
             to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
-            memory 0.65 GB of the clickhouse share 4.25 GB,
+            memory 0.65 GB of the clickhouse part 4.19 GB,
             for 13 GB of text in a month
             (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
 publication
@@ -603,7 +620,7 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        9GB                                       bigbrotr.toml:54
+  memory        7GB                                       bigbrotr.toml:54
 <span class="p">$</span> bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -651,14 +668,20 @@ filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
-memory      11GB → clickhouse 5.49 GB <span class="dim">·</span> collect 2.48 <span class="dim">·</span> serve 0.62
-            postgres 0.27 <span class="dim">·</span> fixed first: census 1.07 <span class="dim">·</span> maintain 1.07
-collect     needs 0.77 of its 2.48 GB
+memory      11GB for the whole installation:
+            clickhouse   6.95 GB  1.34 GB to work, and 69% of what is left
+            collect      3.31 GB  0.79 GB to work, and 31% of what is left
+            postgres     0.27 GB  buffers, connections and a health check
+            serve        0.27 GB  answers and the archive relay
+            census       0.13 GB  a round of checks
+            maintain     0.07 GB  its jobs
+collect     needs 0.77 of its 3.31 GB
             every listed relay has a live socket;
-            history pool 1 (room for 3,602 sockets)
+            history pool 1 (room for 5,346 sockets)
 disk        inserts refused at 10 GB free <span class="dim">·</span> live stops at 13.3 GB
             history stops at 16.7 GB
 traffic     live about 41 GB a month (estimate)
+            a relay that is not on the seed list counts as one of the largest
             history at most 5MB/s
 estimate    at most 421 B per event
             size unknown until 24 h of collection
@@ -679,8 +702,8 @@ files       generated files stale
   "7"           skip                                      bigbrotr.toml:23
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
-0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 4aaf7aca · 2 keys set, every other one a default
+0 errors, 0 warnings in bigbrotr.toml. The file needs no change.
+file        hash 78489130 · 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -692,11 +715,16 @@ filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
-memory      9GB → clickhouse 4.25 GB · collect 1.92 · serve 0.48
-            postgres 0.21 · fixed first: census 1.07 · maintain 1.07
-collect     needs 1.82 of its 1.92 GB
+memory      7GB for the whole installation:
+            clickhouse   4.19 GB  1.34 GB to work, and 69% of what is left
+            collect      2.07 GB  0.79 GB to work, and 31% of what is left
+            postgres     0.27 GB  buffers, connections and a health check
+            serve        0.27 GB  answers and the archive relay
+            census       0.13 GB  a round of checks
+            maintain     0.07 GB  its jobs
+collect     needs 1.82 of its 2.07 GB
             every active relay has a live socket;
-            history pool 400 (room for 2,423 sockets)
+            history pool 400 (room for 2,736 sockets)
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
@@ -714,7 +742,7 @@ large       contents above 16 KiB of kinds that people do not read:
             about 63 GB of history, then 4.1 GB a month (estimate)
             to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
-            memory 0.65 GB of the clickhouse share 4.25 GB,
+            memory 0.65 GB of the clickhouse part 4.19 GB,
             for 13 GB of text in a month
             (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
 publication
@@ -729,7 +757,7 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        9GB                                       bigbrotr.toml:54
+  memory        7GB                                       bigbrotr.toml:54
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -777,14 +805,20 @@ filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
-memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
-            postgres 0.27 · fixed first: census 1.07 · maintain 1.07
-collect     needs 0.77 of its 2.48 GB
+memory      11GB for the whole installation:
+            clickhouse   6.95 GB  1.34 GB to work, and 69% of what is left
+            collect      3.31 GB  0.79 GB to work, and 31% of what is left
+            postgres     0.27 GB  buffers, connections and a health check
+            serve        0.27 GB  answers and the archive relay
+            census       0.13 GB  a round of checks
+            maintain     0.07 GB  its jobs
+collect     needs 0.77 of its 3.31 GB
             every listed relay has a live socket;
-            history pool 1 (room for 3,602 sockets)
+            history pool 1 (room for 5,346 sockets)
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
 traffic     live about 41 GB a month (estimate)
+            a relay that is not on the seed list counts as one of the largest
             history at most 5MB/s
 estimate    at most 421 B per event
             size unknown until 24 h of collection
@@ -805,8 +839,8 @@ files       generated files stale
   "7"           skip                                      bigbrotr.toml:23
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
-0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 4aaf7aca | 2 keys set, every other one a default
+0 errors, 0 warnings in bigbrotr.toml. The file needs no change.
+file        hash 78489130 | 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -818,11 +852,16 @@ filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
-memory      9GB -&gt; clickhouse 4.25 GB | collect 1.92 | serve 0.48
-            postgres 0.21 | fixed first: census 1.07 | maintain 1.07
-collect     needs 1.82 of its 1.92 GB
+memory      7GB for the whole installation:
+            clickhouse   4.19 GB  1.34 GB to work, and 69% of what is left
+            collect      2.07 GB  0.79 GB to work, and 31% of what is left
+            postgres     0.27 GB  buffers, connections and a health check
+            serve        0.27 GB  answers and the archive relay
+            census       0.13 GB  a round of checks
+            maintain     0.07 GB  its jobs
+collect     needs 1.82 of its 2.07 GB
             every active relay has a live socket;
-            history pool 400 (room for 2,423 sockets)
+            history pool 400 (room for 2,736 sockets)
 disk        inserts refused at 10 GB free | live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
@@ -840,7 +879,7 @@ large       contents above 16 KiB of kinds that people do not read:
             about 63 GB of history, then 4.1 GB a month (estimate)
             to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
-            memory 0.65 GB of the clickhouse share 4.25 GB,
+            memory 0.65 GB of the clickhouse part 4.19 GB,
             for 13 GB of text in a month
             (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
 publication
@@ -855,7 +894,7 @@ files       .env generated block matches
 [collect]
   relays        discovered -&gt; 1,812 active relays         bigbrotr.toml:9
 [resources]
-  memory        9GB                                       bigbrotr.toml:54
+  memory        7GB                                       bigbrotr.toml:54
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -903,14 +942,20 @@ filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
-memory      11GB -&gt; clickhouse 5.49 GB | collect 2.48 | serve 0.62
-            postgres 0.27 | fixed first: census 1.07 | maintain 1.07
-collect     needs 0.77 of its 2.48 GB
+memory      11GB for the whole installation:
+            clickhouse   6.95 GB  1.34 GB to work, and 69% of what is left
+            collect      3.31 GB  0.79 GB to work, and 31% of what is left
+            postgres     0.27 GB  buffers, connections and a health check
+            serve        0.27 GB  answers and the archive relay
+            census       0.13 GB  a round of checks
+            maintain     0.07 GB  its jobs
+collect     needs 0.77 of its 3.31 GB
             every listed relay has a live socket;
-            history pool 1 (room for 3,602 sockets)
+            history pool 1 (room for 5,346 sockets)
 disk        inserts refused at 10 GB free | live stops at 13.3 GB
             history stops at 16.7 GB
 traffic     live about 41 GB a month (estimate)
+            a relay that is not on the seed list counts as one of the largest
             history at most 5MB/s
 estimate    at most 421 B per event
             size unknown until 24 h of collection
@@ -938,22 +983,25 @@ files       generated files stale
 <li>Each change has its key, the old and new value, what happens to new events and what happens to the rows already stored: nothing. Freeing space is a separate, explicit command.</li>
 <li>The <code>apply</code> line is the one way to apply any change, and it names the roles that it restarts.</li>
 </ul></div></div>
-<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status</code>, a change not applied</b><span class="c"><!-- cols:status-not-applied:colour -->68 of 80 columns<!-- /cols --></span></div><!-- term:status-not-applied:colour --><pre class="term cols-80 l69" tabindex="0"><span class="p">$</span> bigbrotr status
+<div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr status</code>, a change not applied</b><span class="c"><!-- cols:status-not-applied:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:status-not-applied:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr status
 …
 <b>bigbrotr 0.5.0</b> <span class="dim">·</span> up 6 d 3 h <span class="dim">·</span> config 7a1d0e4b <span class="dim">·</span> 2027-05-18 07:40 UTC
-config    not applied: collect, census, serve, maintain <span class="warn">!</span>
+config    not applied: collect, census, serve, maintain, clickhouse, postgres <span class="warn">!</span>
+          applying restarts clickhouse and postgres: collection waits for them <span class="warn">!</span>
           generated files stale <span class="warn">!</span>
           fix: bigbrotr config env &amp;&amp; docker compose up -d
-…</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-not-applied:plain -->68 of 80 columns<!-- /cols --></span></div><!-- term:status-not-applied:plain --><pre class="term cols-80 l69" tabindex="0">$ bigbrotr status
+…</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status-not-applied:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:status-not-applied:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr status
 …
 bigbrotr 0.5.0 · up 6 d 3 h · config 7a1d0e4b · 2027-05-18 07:40 UTC
-config    not applied: collect, census, serve, maintain !
+config    not applied: collect, census, serve, maintain, clickhouse, postgres !
+          applying restarts clickhouse and postgres: collection waits for them !
           generated files stale !
           fix: bigbrotr config env &amp;&amp; docker compose up -d
-…</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-not-applied:ascii -->68 of 80 columns<!-- /cols --></span></div><!-- term:status-not-applied:ascii --><pre class="term cols-80 l69" tabindex="0">$ bigbrotr status
+…</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status-not-applied:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:status-not-applied:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr status
 ...
 bigbrotr 0.5.0 | up 6 d 3 h | config 7a1d0e4b | 2027-05-18 07:40 UTC
-config    not applied: collect, census, serve, maintain !
+config    not applied: collect, census, serve, maintain, clickhouse, postgres !
+          applying restarts clickhouse and postgres: collection waits for them !
           generated files stale !
           fix: bigbrotr config env &amp;&amp; docker compose up -d
 ...</pre><!-- /term --></div></details></div><div class="notes">
@@ -969,7 +1017,7 @@ this machine   16 cores <span class="dim">·</span> 64.0 GB RAM, 58.2 GB availab
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) <span class="dim">·</span> 3.6 TB free
 speed          disk 1,000 synced writes a second (200 needed)
                processor 14,200 signature checks a second for each core
-carries        the whole seed list, 1,812 relays, with 9GB of memory
+carries        the whole seed list, 1,812 relays, with 7GB of memory
 network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
@@ -979,7 +1027,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → 1,812 relays <span class="dim">·</span> memory need 9GB
+  → 1,812 relays <span class="dim">·</span> memory need 7GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
@@ -994,13 +1042,13 @@ To try it small first, answer 2 with 20 relays, then 7d.
 
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
-  → 1.4 billion events: about 610 to 673 GB once, then 40 to 44 GB a month
+  → 1.4 billion events: about 610 to 673 GB once, about 40 to 44 GB a month
     text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 9GB)                   [9GB]
+? 4/4 Memory for the whole installation (need: 7GB)                   [7GB]
   → live first: 1,812 live sockets, then 400 for history
 
 summary
@@ -1014,12 +1062,12 @@ summary
             elsewhere: --data &lt;dir&gt;
   traffic   live about 2.2 TB a month <span class="dim">·</span> history 37 to 74 TB once (estimate)
             to cap it: transfer_per_month in [resources]
-  memory    9GB, the computed need <span class="dim">·</span> 58.2 GB available
+  memory    7GB, the computed need <span class="dim">·</span> 58.2 GB available
   setup     backup none <span class="dim">·</span> notify off <span class="dim">·</span> heartbeat off
             a backup target needs about 730 GB, then about 44 GB a month
             how: https://bigbrotr.com/docs/0.3/setup
 <span class="ok">✓</span> wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 66434aec
+<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 2d7d2805
                         every other key as a comment
 <span class="ok">✓</span> wrote .env            data ./data <span class="dim">·</span> uid 1000 <span class="dim">·</span> gid 1000 <span class="dim">·</span> instance bigbrotr
 <span class="ok">✓</span> wrote secrets/        7 engine passwords and the identity key, mode 0600
@@ -1043,7 +1091,7 @@ this machine   16 cores · 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
 speed          disk 1,000 synced writes a second (200 needed)
                processor 14,200 signature checks a second for each core
-carries        the whole seed list, 1,812 relays, with 9GB of memory
+carries        the whole seed list, 1,812 relays, with 7GB of memory
 network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
@@ -1053,7 +1101,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → 1,812 relays · memory need 9GB
+  → 1,812 relays · memory need 7GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
@@ -1068,13 +1116,13 @@ To try it small first, answer 2 with 20 relays, then 7d.
 
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
-  → 1.4 billion events: about 610 to 673 GB once, then 40 to 44 GB a month
+  → 1.4 billion events: about 610 to 673 GB once, about 40 to 44 GB a month
     text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 9GB)                   [9GB]
+? 4/4 Memory for the whole installation (need: 7GB)                   [7GB]
   → live first: 1,812 live sockets, then 400 for history
 
 summary
@@ -1088,12 +1136,12 @@ summary
             elsewhere: --data &lt;dir&gt;
   traffic   live about 2.2 TB a month · history 37 to 74 TB once (estimate)
             to cap it: transfer_per_month in [resources]
-  memory    9GB, the computed need · 58.2 GB available
+  memory    7GB, the computed need · 58.2 GB available
   setup     backup none · notify off · heartbeat off
             a backup target needs about 730 GB, then about 44 GB a month
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 66434aec
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 2d7d2805
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        7 engine passwords and the identity key, mode 0600
@@ -1117,7 +1165,7 @@ this machine   16 cores | 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) | 3.6 TB free
 speed          disk 1,000 synced writes a second (200 needed)
                processor 14,200 signature checks a second for each core
-carries        the whole seed list, 1,812 relays, with 9GB of memory
+carries        the whole seed list, 1,812 relays, with 7GB of memory
 network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
@@ -1127,7 +1175,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  -&gt; 1,812 relays | memory need 9GB
+  -&gt; 1,812 relays | memory need 7GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
@@ -1142,13 +1190,13 @@ To try it small first, answer 2 with 20 relays, then 7d.
 
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
-  -&gt; 1.4 billion events: about 610 to 673 GB once, then 40 to 44 GB a month
+  -&gt; 1.4 billion events: about 610 to 673 GB once, about 40 to 44 GB a month
     text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 9GB)                   [9GB]
+? 4/4 Memory for the whole installation (need: 7GB)                   [7GB]
   -&gt; live first: 1,812 live sockets, then 400 for history
 
 summary
@@ -1162,12 +1210,12 @@ summary
             elsewhere: --data &lt;dir&gt;
   traffic   live about 2.2 TB a month | history 37 to 74 TB once (estimate)
             to cap it: transfer_per_month in [resources]
-  memory    9GB, the computed need | 58.2 GB available
+  memory    7GB, the computed need | 58.2 GB available
   setup     backup none | notify off | heartbeat off
             a backup target needs about 730 GB, then about 44 GB a month
             how: https://bigbrotr.com/docs/0.3/setup
 + wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-+ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 66434aec
++ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 2d7d2805
                         every other key as a comment
 + wrote .env            data ./data | uid 1000 | gid 1000 | instance bigbrotr
 + wrote secrets/        7 engine passwords and the identity key, mode 0600
@@ -1271,12 +1319,14 @@ Nothing was written.</pre><!-- /term --></div></details></div><div class="notes"
 <li>The second run is the scripted form; the third shows that init never overwrites a file.</li>
 </ul></div></div>
 <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr doctor</code>, with a problem</b><span class="c"><!-- cols:doctor:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr doctor
-The record is whole: 13 checks passed. Nothing to do.
+The record is whole: 13 checks passed.
 <span class="ok">✓</span> engines     clickhouse 26.8.59.11 <span class="dim">·</span> postgres 18.1
 <span class="ok">✓</span> schema      clickhouse 0014 <span class="dim">·</span> postgres 0009 <span class="dim">·</span> hashes match
 <span class="ok">✓</span> config      valid <span class="dim">·</span> applied to every role <span class="dim">·</span> generated files current
-  data        857,204,118 events <span class="dim">·</span> 8,301,557,004 sightings <span class="dim">·</span> 1,688 relays
-              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+  census      last round ended 2027-05-18 07:35 UTC
+  data        857,204,118 events <span class="dim">·</span> 8,301,557,004 sightings up to 2027-05-17
+              on 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-17 23:58 UTC, in 5 d 15 h
 <span class="ok">✓</span> invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
               events without sighting 0
@@ -1310,8 +1360,10 @@ The record is whole: 13 checks passed. Nothing to do.
 <span class="ok">✓</span> engines     clickhouse 26.8.59.11 <span class="dim">·</span> postgres 18.1
 <span class="ok">✓</span> schema      clickhouse 0014 <span class="dim">·</span> postgres 0009 <span class="dim">·</span> hashes match
 <span class="ok">✓</span> config      valid <span class="dim">·</span> applied to every role <span class="dim">·</span> generated files current
-  data        857,204,118 events <span class="dim">·</span> 8,301,557,004 sightings <span class="dim">·</span> 1,688 relays
-              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+  census      last round ended 2027-05-18 07:35 UTC
+  data        857,204,118 events <span class="dim">·</span> 8,301,557,004 sightings up to 2027-05-17
+              on 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-17 23:58 UTC, in 5 d 15 h
 <span class="err">✗</span> invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0 (prune in progress)
               events without sighting 6 (prune in progress)
@@ -1324,12 +1376,14 @@ The record is whole: 13 checks passed. Nothing to do.
               history stops at 52 GB <span class="dim">·</span> live stops at 41 GB
               inserts refused at 31 GB
 <span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> last proven 2027-05-06 07:10 UTC</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:doctor:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
-The record is whole: 13 checks passed. Nothing to do.
+The record is whole: 13 checks passed.
 ✓ engines     clickhouse 26.8.59.11 · postgres 18.1
 ✓ schema      clickhouse 0014 · postgres 0009 · hashes match
 ✓ config      valid · applied to every role · generated files current
-  data        857,204,118 events · 8,301,557,004 sightings · 1,688 relays
-              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+  census      last round ended 2027-05-18 07:35 UTC
+  data        857,204,118 events · 8,301,557,004 sightings up to 2027-05-17
+              on 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-17 23:58 UTC, in 5 d 15 h
 ✓ invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
               events without sighting 0
@@ -1363,8 +1417,10 @@ $ bigbrotr doctor
 ✓ engines     clickhouse 26.8.59.11 · postgres 18.1
 ✓ schema      clickhouse 0014 · postgres 0009 · hashes match
 ✓ config      valid · applied to every role · generated files current
-  data        857,204,118 events · 8,301,557,004 sightings · 1,688 relays
-              received 2027-05-12 09:11 → 2027-05-18 07:40 UTC, in 5 d 22 h
+  census      last round ended 2027-05-18 07:35 UTC
+  data        857,204,118 events · 8,301,557,004 sightings up to 2027-05-17
+              on 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-17 23:58 UTC, in 5 d 15 h
 ✗ invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0 (prune in progress)
               events without sighting 6 (prune in progress)
@@ -1377,12 +1433,14 @@ $ bigbrotr doctor
               history stops at 52 GB · live stops at 41 GB
               inserts refused at 31 GB
 ✓ backup      s3 · last 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:doctor:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
-The record is whole: 13 checks passed. Nothing to do.
+The record is whole: 13 checks passed.
 + engines     clickhouse 26.8.59.11 | postgres 18.1
 + schema      clickhouse 0014 | postgres 0009 | hashes match
 + config      valid | applied to every role | generated files current
-  data        857,204,118 events | 8,301,557,004 sightings | 1,688 relays
-              received 2027-05-12 09:11 -&gt; 2027-05-18 07:40 UTC, in 5 d 22 h
+  census      last round ended 2027-05-18 07:35 UTC
+  data        857,204,118 events | 8,301,557,004 sightings up to 2027-05-17
+              on 1,688 relays
+              received 2027-05-12 09:11 -&gt; 2027-05-17 23:58 UTC, in 5 d 15 h
 + invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
               events without sighting 0
@@ -1416,8 +1474,10 @@ x cursors beyond acknowledged: 41 cursors claim live events that the record does
 + engines     clickhouse 26.8.59.11 | postgres 18.1
 + schema      clickhouse 0014 | postgres 0009 | hashes match
 + config      valid | applied to every role | generated files current
-  data        857,204,118 events | 8,301,557,004 sightings | 1,688 relays
-              received 2027-05-12 09:11 -&gt; 2027-05-18 07:40 UTC, in 5 d 22 h
+  census      last round ended 2027-05-18 07:35 UTC
+  data        857,204,118 events | 8,301,557,004 sightings up to 2027-05-17
+              on 1,688 relays
+              received 2027-05-12 09:11 -&gt; 2027-05-17 23:58 UTC, in 5 d 15 h
 x invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0 (prune in progress)
               events without sighting 6 (prune in progress)
@@ -1682,7 +1742,7 @@ on your own machine.
   -c, --config &lt;FILE&gt;  The configuration file [env: BIGBROTR_CONFIG]
       --json           Print one JSON document on stdout
   -q, --quiet          Print only the result; on stderr only errors
-  -v, --verbose...     More detail on stderr; -vv adds the engine queries
+  -v, --verbose...     More detail on stderr; -vv adds each read of ClickHouse
       --color &lt;WHEN&gt;   auto, always or never; NO_COLOR is respected
   -h, --help           Print help
   -V, --version        Print version
@@ -1746,7 +1806,7 @@ Global options:
   -c, --config &lt;FILE&gt;  The configuration file [env: BIGBROTR_CONFIG]
       --json           Print one JSON document on stdout
   -q, --quiet          Print only the result; on stderr only errors
-  -v, --verbose...     More detail on stderr; -vv adds the engine queries
+  -v, --verbose...     More detail on stderr; -vv adds each read of ClickHouse
       --color &lt;WHEN&gt;   auto, always or never; NO_COLOR is respected
   -h, --help           Print help
   -V, --version        Print version
@@ -1810,7 +1870,7 @@ Global options:
   -c, --config &lt;FILE&gt;  The configuration file [env: BIGBROTR_CONFIG]
       --json           Print one JSON document on stdout
   -q, --quiet          Print only the result; on stderr only errors
-  -v, --verbose...     More detail on stderr; -vv adds the engine queries
+  -v, --verbose...     More detail on stderr; -vv adds each read of ClickHouse
       --color &lt;WHEN&gt;   auto, always or never; NO_COLOR is respected
   -h, --help           Print help
   -V, --version        Print version
@@ -2418,8 +2478,11 @@ collect   <span class="err">○</span> paused    live subscriptions closed
 census    <span class="ok">●</span> running   last check 4 min ago
 serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+                      daily statistics wait for more than 43 GB of free space
+                      monthly statistics, rebuilds and compaction wait for more
+                      than 54 GB of free space
+stored    about 859 M events on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+          8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
@@ -2447,8 +2510,11 @@ collect   ○ paused    live subscriptions closed
 census    ● running   last check 4 min ago
 serve     ● running   127.0.0.1:7070 private · 1,204 requests
 maintain  ● idle      next: backup in 12 min · verify in 42 min
-stored    about 857 M events · 8.30 billion sightings
-          on 1,702 relays · today 401,220 · yesterday 1.1 M
+                      daily statistics wait for more than 43 GB of free space
+                      monthly statistics, rebuilds and compaction wait for more
+                      than 54 GB of free space
+stored    about 859 M events on 1,702 relays · today 401,220 · yesterday 1.1 M
+          8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full !
 disk      412 GB used · 41 GB free of 466 GB ✗
           history stops below 52 GB · live below 41 GB · inserts below 31 GB
@@ -2476,8 +2542,11 @@ collect   o paused    live subscriptions closed
 census    * running   last check 4 min ago
 serve     * running   127.0.0.1:7070 private | 1,204 requests
 maintain  * idle      next: backup in 12 min | verify in 42 min
-stored    about 857 M events | 8.30 billion sightings
-          on 1,702 relays | today 401,220 | yesterday 1.1 M
+                      daily statistics wait for more than 43 GB of free space
+                      monthly statistics, rebuilds and compaction wait for more
+                      than 54 GB of free space
+stored    about 859 M events on 1,702 relays | today 401,220 | yesterday 1.1 M
+          8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full !
 disk      412 GB used | 41 GB free of 466 GB x
           history stops below 52 GB | live below 41 GB | inserts below 31 GB
@@ -2632,7 +2701,7 @@ wss://relay.nostr.bg
   <p class="cap">Most fallbacks are one cell, so columns stay aligned. Two are wider: <code>…</code> becomes <code>...</code> and takes the two characters before it, so a cut value keeps its width; <code>→</code> becomes <code>-&gt;</code> and takes one space from the gap that ends its cell. A mark with the East Asian width "ambiguous" is drawn two cells wide by a terminal set to treat ambiguous characters as wide (some CJK setups); there, <code>LC_ALL=C</code> gives the ASCII form. No box drawing, no emoji, no spinner, no banner.</p>
   <h4>The lens and the closed lists</h4>
   <p>The four lens marks say what BigBrotr saw. The word beside them is always the closed-list value, printed exactly as stored: <code>absent</code>, <code>not_asked</code>, <code>refused_size</code>. Only a heading sentence uses plain words ("absent at the last check on 12").</p>
-  <!-- gen:lists --><div class="scroll-x"><table class="spec lists"><thead><tr><th>List</th><th><span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg></span>full, green</th><th><span class="state part"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span>half, yellow</th><th><span class="state open"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span>half, no colour</th><th><span class="state down"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span>ring, red</th><th><span class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span>ring, no colour</th><th><span class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg></span>dotted, faint</th><th>Other</th></tr></thead><tbody><tr><td>relay <code>state</code></td><td class="na" data-label="full, green">–</td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td class="na" data-label="ring, red">–</td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"><code>active</code>, <code>dormant</code>, <code>alias</code>, <code>blocked</code>: the word alone</td></tr><tr><td>relay <code>health</code></td><td data-label="full, green"><code>up</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>down</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"></td></tr><tr><td><code>presence</code></td><td data-label="full, green"><code>served</code></td><td class="na" data-label="half, yellow">–</td><td data-label="half, no colour"><code>announced</code></td><td class="na" data-label="ring, red">–</td><td data-label="ring, no colour"><code>absent</code></td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"></td></tr><tr><td>check <code>status</code></td><td data-label="full, green"><code>ok</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>fail</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"><code>skip</code>: faint ring</td></tr><tr><td>session <code>status</code></td><td data-label="full, green"><code>ok</code></td><td data-label="half, yellow"><code>interrupted</code>, <code>saturated</code>, <code>refused</code>, <code>no_credit</code></td><td data-label="half, no colour"><code>open</code></td><td data-label="ring, red"><code>refused_auth</code>, <code>refused_size</code>, <code>refused_age</code>, <code>violation</code>, <code>inconsistent</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"></td></tr><tr><td>role <code>state</code></td><td data-label="full, green"><code>running</code>, <code>idle</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>stale</code>, <code>paused</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"><code>stopped</code>: faint ring</td></tr><tr><td><code>verdict</code></td><td data-label="full, green"><code>ok</code></td><td data-label="half, yellow"><code>warn</code></td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>fail</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"></td></tr><tr><td>a lookup</td><td class="na" data-label="full, green">–</td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td class="na" data-label="ring, red">–</td><td data-label="ring, no colour">Not found (exit 4)</td><td data-label="dotted, faint">Cannot say now (exit 1)</td><td data-label="Other"></td></tr></tbody></table></div><!-- /gen -->
+  <!-- gen:lists --><div class="scroll-x"><table class="spec lists"><thead><tr><th>List</th><th><span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg></span>full, green</th><th><span class="state part"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span>half, yellow</th><th><span class="state open"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span>half, no colour</th><th><span class="state down"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span>ring, red</th><th><span class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span>ring, no colour</th><th><span class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg></span>dotted, faint</th><th>Other</th></tr></thead><tbody><tr><td>relay <code>state</code></td><td class="na" data-label="full, green">–</td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td class="na" data-label="ring, red">–</td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"><code>active</code>, <code>dormant</code>, <code>alias</code>, <code>blocked</code>: the word alone</td></tr><tr><td>relay <code>health</code></td><td data-label="full, green"><code>up</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>down</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"></td></tr><tr><td><code>presence</code></td><td data-label="full, green"><code>served</code></td><td class="na" data-label="half, yellow">–</td><td data-label="half, no colour"><code>announced</code></td><td class="na" data-label="ring, red">–</td><td data-label="ring, no colour"><code>absent</code></td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"></td></tr><tr><td>check <code>status</code></td><td data-label="full, green"><code>ok</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>fail</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"><code>skip</code>: faint ring</td></tr><tr><td>session <code>status</code></td><td data-label="full, green"><code>ok</code></td><td data-label="half, yellow"><code>interrupted</code>, <code>saturated</code>, <code>refused</code>, <code>no_credit</code></td><td data-label="half, no colour"><code>open</code></td><td data-label="ring, red"><code>refused_auth</code>, <code>refused_size</code>, <code>refused_age</code>, <code>violation</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>inconsistent</code></td><td data-label="Other"></td></tr><tr><td>role <code>state</code></td><td data-label="full, green"><code>running</code>, <code>idle</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>stale</code>, <code>paused</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"><code>stopped</code>: faint ring</td></tr><tr><td><code>verdict</code></td><td data-label="full, green"><code>ok</code></td><td data-label="half, yellow"><code>warn</code></td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>fail</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"></td></tr><tr><td>a lookup</td><td class="na" data-label="full, green">–</td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td class="na" data-label="ring, red">–</td><td data-label="ring, no colour">Not found (exit 4)</td><td data-label="dotted, faint">Cannot say now (exit 1)</td><td data-label="Other"></td></tr></tbody></table></div><!-- /gen -->
 
   <h3 id="width">5.3 Width: 80 columns always fit</h3>
   <div class="ex">
@@ -2759,8 +2828,11 @@ collect   <span class="err">○</span> paused    live subscriptions closed
 census    <span class="ok">●</span> running   last check 4 min ago
 serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+                      daily statistics wait for more than 43 GB of free space
+                      monthly statistics, rebuilds and compaction wait for more
+                      than 54 GB of free space
+stored    about 859 M events on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+          8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
@@ -2788,8 +2860,11 @@ collect   <span class="err">○</span> paused    live subscriptions closed
 census    <span class="ok">●</span> running   last check 4 min ago
 serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+                      daily statistics wait for more than 43 GB of free space
+                      monthly statistics, rebuilds and compaction wait for more
+                      than 54 GB of free space
+stored    about 859 M events on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+          8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
@@ -2817,8 +2892,11 @@ collect   <span class="err">○</span> paused    live subscriptions closed
 census    <span class="ok">●</span> running   last check 4 min ago
 serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+                      daily statistics wait for more than 43 GB of free space
+                      monthly statistics, rebuilds and compaction wait for more
+                      than 54 GB of free space
+stored    about 859 M events on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+          8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
@@ -2846,8 +2924,11 @@ collect   <span class="err">○</span> paused    live subscriptions closed
 census    <span class="ok">●</span> running   last check 4 min ago
 serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+                      daily statistics wait for more than 43 GB of free space
+                      monthly statistics, rebuilds and compaction wait for more
+                      than 54 GB of free space
+stored    about 859 M events on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+          8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
@@ -2875,8 +2956,11 @@ collect   <span class="err">○</span> paused    live subscriptions closed
 census    <span class="ok">●</span> running   last check 4 min ago
 serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+                      daily statistics wait for more than 43 GB of free space
+                      monthly statistics, rebuilds and compaction wait for more
+                      than 54 GB of free space
+stored    about 859 M events on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+          8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
@@ -2904,8 +2988,11 @@ collect   <span class="err">○</span> paused    live subscriptions closed
 census    <span class="ok">●</span> running   last check 4 min ago
 serve     <span class="ok">●</span> running   127.0.0.1:7070 private <span class="dim">·</span> 1,204 requests
 maintain  <span class="ok">●</span> idle      next: backup in 12 min <span class="dim">·</span> verify in 42 min
-stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
-          on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+                      daily statistics wait for more than 43 GB of free space
+                      monthly statistics, rebuilds and compaction wait for more
+                      than 54 GB of free space
+stored    about 859 M events on 1,702 relays <span class="dim">·</span> today 401,220 <span class="dim">·</span> yesterday 1.1 M
+          8.30 billion sightings up to 2027-05-17
 history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB

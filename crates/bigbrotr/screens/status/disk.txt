@@ -10,8 +10,11 @@ guard     disk_free_min = auto: 1.2 × the largest record partition
 
   when free space is   what stops                           now
     below 62 GB        alert DiskLow                        firing
-    below 52 GB        history, audit, rebuild, compaction  stopped
-    below 41 GB        every live subscription              stopped
+    below 52 GB        history, audit, imports, rebuilds,   stopped
+                       compaction, ranking, monthly
+                       statistics
+    below 41 GB        every live subscription, daily       stopped
+                       statistics
     below 31 GB        ClickHouse refuses inserts           10 GB above it
 
 whole months that prune --before can drop at once
