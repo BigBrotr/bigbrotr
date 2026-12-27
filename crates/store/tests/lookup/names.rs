@@ -46,6 +46,8 @@ async fn documents_with_vocabulary_names() {
     let version = |n: u64, at: u64| {
         let mut e = Ev::new(&hex_of(4, n), &author, 30_023, at);
         e.tags = vec![vec!["d".to_owned(), "names".to_owned()]];
+        // stored on the day of its first sighting: a version dated days after it is not the current one
+        e.ins = u16::try_from(at / 86_400).unwrap() + 1;
         e
     };
     let (old, new) = (version(1, created), version(2, created + 60));
@@ -106,16 +108,22 @@ async fn documents_with_vocabulary_names() {
         ),
     )
     .await;
-    let [relays_at, served, announced, absent] = words[..] else {
+    let [relays_at, served, announced, silent] = words[..] else {
         panic!("{words:?}")
     };
-    assert_eq!((relays_at, served, announced, absent), (4, 1, 1, 1));
-    let unknown = relays_at - served - announced - absent;
+    assert_eq!((relays_at, served, announced, silent), (4, 1, 1, 1));
+    // The silence of a relay proves the absence of the version of now, and says nothing of the replaced one.
+    let of_new = &event(&new.id).await["presence"];
+    assert_eq!(
+        (&of_new["served"], &of_new["absent"]),
+        (&json!(1), &json!(2))
+    );
+    let unknown = relays_at - served - announced;
     assert_eq!(
         doc["presence"],
-        json!({ "at_ms": NOW, "relays": relays_at, "served": served, "announced": announced, "absent": absent,
+        json!({ "at_ms": NOW, "relays": relays_at, "served": served, "announced": announced, "absent": 0,
             "gone": null, "unknown": unknown, "gone_by_cause": null,
-            "unknown_by_reason": { "not_asked": unknown, "refused": 0, "not_provable": 0, "restricted_kind": 0,
+            "unknown_by_reason": { "not_asked": unknown - silent, "refused": 0, "not_provable": silent, "restricted_kind": 0,
                 "removed": 0 } })
     );
     assert_eq!(doc["missing"], json!({}));

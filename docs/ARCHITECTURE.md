@@ -58,7 +58,7 @@ flowchart LR
 | `sightings` | the address of relay R served or announced event E, first time, by method and source | `(created_at, id, relay, method, src)` | 9.69 per canonical relay, 23.08 per address (measured, test corpus) |
 | `sessions` | one request to one relay: method, access, window, result | `(relay, method, id)` | ≪ 1 |
 | `samples` | one id that a spot check asked again, with its claim and outcome | `(relay, session, id)` | ≪ 1 (about 4 B per event, estimate) |
-| `transitions`, `retention` | an event a relay no longer serves inside its retained range, or serves again; the retained range of a relay in one audit | `(created_at, id, relay, at)`; `(relay, at)` | none: the audit that writes both is not built yet: #755 |
+| `transitions`, `retention` | an event a relay no longer serves inside its retained range, or serves again; the retained range of a relay in one audit | `(created_at, id, relay, at)`; `(relay, at)` | ≪ 1 (not measured) |
 | `relay_canon` | one version of the canonical relay of an address | `(relay, version)` | — |
 | `checks` | one census check of one subject in one round | `(type, method, host, relay, at)` | — |
 | `id_index`, `tags`, `by_time`, `by_author`, `by_arrival` | locators into the `events` key; `by_arrival` keeps the last 35 days (default) | by id, tag, kind and time, author and time, arrival | 1, 2.86, 1, 1, 1 |

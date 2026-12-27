@@ -88,14 +88,15 @@ SELECT s.* FROM folder.session_row AS s WHERE folder.one()
 UNION ALL
 SELECT DISTINCT ON (s.relay_id, s.method, s.id) s.* FROM folder.session_row AS s WHERE NOT folder.one();
 
--- One row per event that an audit found gone from inside the retained range of a relay, or back on it.
+-- One row per event that a session found gone from inside the retained range of a relay, or back on it.
 CREATE OR REPLACE VIEW bb.transition AS
 SELECT DISTINCT t.id, t.created_at, coalesce(r.relay, t.relay) AS relay, t.change, t.observed_at, t.session
 FROM read_parquet(folder.files('transitions/*.parquet')) AS t LEFT JOIN folder.canonical AS r ON r.url = t.relay;
 
 -- One row per audit session that found a horizon of a relay.
 CREATE OR REPLACE VIEW bb.retention AS
-SELECT DISTINCT coalesce(r.relay, h.relay) AS relay, h.access, h.observed_at, h.session, h.t_from, h.t_min, h.gone_events
+SELECT DISTINCT coalesce(r.relay, h.relay) AS relay, h.access, h.observed_at, h.session, h.t_from, h.t_min, h.gone_events,
+       h.kinds_skipped
 FROM read_parquet(folder.files('retention/*.parquet')) AS h LEFT JOIN folder.canonical AS r ON r.url = h.relay;
 
 -- One row per event id that a spot check asked a relay again.
