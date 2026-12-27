@@ -2,6 +2,8 @@
    Tokens only, as in design/study/system/docs.css. */
 .docs .dbody h1 a.header, .docs .dbody h2 a.header, .docs .dbody h3 a.header, .docs .dbody h4 a.header { color: inherit; text-decoration: none; }
 .docs .dbody > pre:not(.code) { background: var(--well); color: var(--ink); padding: var(--s-3) var(--s-4); border-radius: var(--radius); overflow-x: auto; }
+.docs .dbody .to-right { text-align: right; }
+.docs .dbody .to-center { text-align: center; }
 
 /* ---------- the pages of no version (docs/guide/front.py): one column, no list of pages ---------- */
 .docs .front { padding-top: var(--s-6); padding-bottom: var(--s-8); }
@@ -10,9 +12,12 @@
 .docs .front .when { color: var(--muted); font-size: var(--text-md); margin-top: var(--s-2); }
 .docs .front .dbody blockquote { margin-left: 0; margin-right: 0; padding: var(--s-3) var(--s-4); max-width: var(--measure); background: var(--well); border-radius: var(--radius); }
 .docs .front .dbody blockquote > p { margin: 0; }
+.docs .front table { border-collapse: collapse; }
 .docs .front .dbody > table, .docs .front .dbody > .table-wrapper { display: block; max-width: 100%; overflow-x: auto; }
-.docs .front .dbody > .table-wrapper th, .docs .front .dbody > .table-wrapper td { text-align: left; vertical-align: top; padding: var(--cell) var(--s-4) var(--cell) 0; border-bottom: var(--hair) solid var(--line); font-size: var(--text-md); line-height: var(--lh-md); }
-.docs .front .dbody hr { border: 0; border-top: var(--hair) solid var(--line); max-width: var(--measure); margin-left: 0; }
+.docs .front .dbody > .table-wrapper :is(th, td):not([class]) { text-align: left; }
+.docs .front .dbody > .table-wrapper :is(th, td) { vertical-align: top; padding: var(--cell) var(--s-4) var(--cell) 0; border-bottom: var(--hair) solid var(--line); font-size: var(--text-md); line-height: var(--lh-md); }
+.docs .front .dbody hr { display: none; }   /* a head of a part has its line */
+.docs .front :not(pre) > code { white-space: normal; overflow-wrap: anywhere; }
 
 /* a list of posts */
 .docs .posts { list-style: none; padding: 0; max-width: 44em; }

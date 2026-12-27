@@ -573,6 +573,14 @@ def mdbook(src, out, title, mdbook_bin):
                 p.is_file() and p.suffix in (".js", ".css", ".png") and p.parent == out) or (
                 p.is_file() and p.name.startswith("favicon")):
             shutil.rmtree(p) if p.is_dir() else p.unlink()
+    # What its own stylesheet and a looser policy would need: a control around each picture that shows it a second time,
+    # and a style on each cell of an aligned column.
+    for p in out.rglob("*.html"):
+        text = p.read_text(encoding="utf-8")
+        text = re.sub(r'<label class="checkbox-label"><input[^>]*>(<img[^>]*>)<span class="img-wrapper"><img[^>]*></span></label>',
+                      r"\1", text)
+        text = re.sub(r'(<t[hd]) style="text-align: ?(\w+);?"', r'\1 class="to-\2"', text)
+        p.write_text(text, encoding="utf-8")
 
 
 def build_book(root, binary, out, label, commit, work, mdbook_bin):

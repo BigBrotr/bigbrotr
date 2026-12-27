@@ -8,7 +8,7 @@
 
 <p class="lede">BigBrotr finds the relays of the Nostr network, checks them, and keeps the public events that they serve, with where and when each one was seen. You run it on your own machine, and you ask it.</p>
 
-<p class="notice"><span><b>There is no public release yet.</b> The first one will be 0.1.0. Until then you build it from its source, which is one more command.</span></p>
+<p class="notice"><span><b>There is no public release yet.</b> The first one will be 0.1.0. Until then you build it from its source, which is one more step.</span></p>
 
 <p class="go"><a class="btn primary" href="#try">Try it</a><a class="btn" href="#demo">See the pages</a></p>
 
@@ -49,7 +49,7 @@ On how many relays the events of a month are found, and how long after the first
 
 ### Was it really deleted?
 
-Which relays still serve an event after its author asked them to delete it.
+What the relays that got a request of its author to delete an event did with that event.
 `bigbrotr stats deletion-compliance`
 
 </div><div>
@@ -83,11 +83,11 @@ In SQL, over HTTP as JSON, or in files: Parquet and JSONL.
 
 <div class="two"><div>
 
-This installation reads 20 relays and the last 7 days. It needs Linux and Docker; here is
+**Until the first release,** one step comes before these: [build the image from the source](docs/dev/source.html), once.
+
+This installation reads 20 relays and the last 7 days, on Linux with Docker. Here is
 [what it needs and what it costs](docs/dev/requirements.html). When you like it, two lines in one file open it to the whole
 network and all of its history, and nothing starts again.
-
-**Until the first release,** build the image first, once: [Build it from the source](docs/dev/source.html).
 
 Everything is in one folder and in Docker, and [two commands remove it](docs/dev/try.html#leave).
 
@@ -96,8 +96,11 @@ Everything is in one folder and in Docker, and [two commands remove it](docs/dev
 ```sh
 # write the installation, in an empty folder
 mkdir bigbrotr && cd bigbrotr
-docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
-  ghcr.io/bigbrotr/bigbrotr:0.1.0 init --yes --relays seeds:20 --since 7d
+docker run --rm --user "$(id -u):$(id -g)" \
+  -e TZ="$(date +%z)" \
+  -v "$PWD:/run/bigbrotr" -w /run/bigbrotr \
+  ghcr.io/bigbrotr/bigbrotr:0.1.0 \
+  init --yes --relays seeds:20 --since 7d
 
 # start it
 docker compose up -d
