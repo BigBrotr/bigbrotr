@@ -93,10 +93,10 @@ pub async fn pass(
 }
 
 /// Makes the working tables new and fills those of `wanted`, with the ones that they are made from, with the events
-/// whose `created_at` is in `range`. From the insert day 0
-/// on every row is wanted, so no statement looks for the keys that the days touched, and no event was known before. With
-/// no `day_events` the arrival of an event in `day_new` is the end of its insert day. With `FACETS` wanted the copy of
-/// the bodies takes two sends: the kinds whose content gives a facet, then every other kind, whose content it does not
+/// whose `created_at` is in `range`. From the insert day 0 on every row is wanted, so no statement looks for the keys that
+/// the days touched, and no event was known before. With no `day_events` the arrival of an event in `day_new` is the end
+/// of its insert day. With `FACETS` wanted the copy of the bodies takes two sends: the kinds whose content gives a facet,
+/// then every other kind, whose content it does not
 /// read. Returns the slices, which hold every row.
 pub(in crate::stats) async fn fill(
     job: Job<'_>,

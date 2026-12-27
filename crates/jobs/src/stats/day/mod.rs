@@ -392,10 +392,10 @@ struct Tables {
 
 impl Tables {
     /// Reads the checkpoints. The run leaves out a table in state `rebuilding` until its rebuild ends, a `failed` `sum`
-    /// table, which can hold its next day already: its rebuild is queued, a table of lists of which a prune took
-    /// some, whose rebuild is due, and one that counts by another relay map than the loaded one, until it counts by that
-    /// one (docs/spec/statistics.md#moved). `closed` is the last closed insert day, and `census` the last day that has ended for
-    /// the census, which needs no insert day.
+    /// table, which can hold its next day already: its rebuild is queued, a table of lists of which a prune took some,
+    /// whose rebuild is due, and one that counts by another relay map than the loaded one, until it counts by that one
+    /// (docs/spec/statistics.md#moved). `closed` is the last closed insert day, and `census` the last day that has ended
+    /// for the census, which needs no insert day.
     async fn read(
         job: Job<'_>,
         session: &Session,
