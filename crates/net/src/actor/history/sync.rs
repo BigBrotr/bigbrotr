@@ -11,28 +11,32 @@
 //! One whose lists pass that room, or that takes more than `TURN` of the relay's time, is cut as one that the relay
 //! refuses for its size. One that the relay does not answer within the silence limit goes on with its newest hour, and
 //! the later pieces of the session are at most half as long; an hour without an answer ends the session.
-//! Each piece is one reconciliation of `neg::Client`. Its need list goes to collect as `Need`, which collect takes
-//! whole or not at all by the room of the session (`Sized`): a piece that found no room is asked again shorter, down to
-//! one second. Then come its have list as `Have`, and its bounds, its `COUNT` and the sizes of its lists as `Piece`. A
-//! refusal of a `COUNT`, a `NEG-OPEN` or the dial of the history socket pauses the host (`Ctx::refused`) and ends the
-//! session `refused`. At credit 0 the session waits for no credit: a request, a round or an answer past its reservation
-//! stops, and the session ends `no_credit` (docs/spec/collect.md#scheduler, "Budget"). The session ends `ok` with the
-//! stretch of the pieces that collect took: the asked window, or the newest part of it when the room of the session is
-//! used. Any other end covers nothing.
+//! Each piece is one reconciliation of `neg::Client`. Its need list goes to collect as `Need`, which takes it whole or
+//! not at all (`Sized`): a piece with too many ids is asked again shorter, down to one second. Then come its have list as
+//! `Have`, and its bounds, its `COUNT` and the sizes of its lists as `Piece`. Then the session asks the bodies of its ids on
+//! the same socket, those that collect names (`Report::Bodies`), and the piece is finished when none is left to ask.
+//!
+//! A refusal of a `COUNT`, a `NEG-OPEN`, a body request or the dial of the history socket pauses the host
+//! (`Ctx::refused`) and ends the session `refused`. At credit 0 the session waits for no credit: a request, a round or an
+//! answer past its reservation stops, and the session ends `no_credit` (docs/spec/collect.md#scheduler, "Budget"). Such
+//! an end, and a lost socket, covers nothing, but the actor keeps the place that the session had (`Course`): the next one
+//! asks what is left of the open piece, with no `COUNT` and no `NEG-OPEN` for it. The session ends `ok` with the stretch
+//! of the pieces that it finished: the asked window, or the newest part of it once it had the relay for `Limits::visit`.
 
+use std::collections::VecDeque;
 use std::time::Duration;
 
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
-use bigbrotr_core::{Access, EventId, Method, SessionId, Window};
+use bigbrotr_core::{EventId, Method, SessionId, Window};
 use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
-use super::{Answer, History, Outcomes, Read, Request, Sub};
+use super::{Answer, Bodies, History, Outcomes, Read, Request};
 use crate::actor::{
-    Fit, IdOutcome, Judged, LocalSet, Note, Report, Room, Running, SAMPLE_MAX, Took, stop_signal,
-    write,
+    Fit, HistoryAsks, IdOutcome, Judged, Limits, LocalSet, Missed, Next, Note, Report, Running,
+    SAMPLE_MAX, Samples, Took, stop_signal, write,
 };
 use crate::addr::Table;
 use crate::dial::{Resolve, Socket};
@@ -55,6 +59,14 @@ const NEED_ATTEMPTS: usize = 3;
 /// (docs/spec/collect.md#spot-checks, docs/spec/flow.md#permits, item 3).
 const SAMPLE_BYTES: usize = 3 * SAMPLE_MAX * EVENT_BYTES_START;
 
+/// A piece has as many ids without a body as the relay serves in this time (start value).
+const PIECE_TIME: Duration = Duration::from_secs(120);
+/// The least that it is to have: one request.
+const PIECE_LEAST: u64 = 500;
+/// A piece that has more than so many times these ids is asked again shorter: its size comes from a `COUNT` and from the
+/// piece before it, so it is seldom exact, and a second `NEG-OPEN` costs more than a longer piece (start value).
+const PIECE_OVER: u64 = 4;
+
 /// A part of the asked window on `created_at`, with the relay's `COUNT` of it once asked.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Piece {
@@ -63,6 +75,7 @@ pub(super) struct Piece {
 }
 
 /// The pieces of a session that it has not asked yet. A stack: the newest is last, so it goes first.
+#[derive(Clone, Debug)]
 struct Todo {
     pieces: Vec<Piece>,
     /// What the session asks: its range of history, or the newest month of it once the answer did not fit in one list
@@ -186,47 +199,75 @@ fn scaled(n: u64, a: u64, b: u64) -> u64 {
     of.and_then(|x| u64::try_from(x).ok()).unwrap_or(u64::MAX)
 }
 
-/// What sizes the next piece of a session (docs/spec/collect.md#nip77, "Pieces"): the room that collect says is left
-/// for ids without a body, and what the pieces that it took named.
+/// What sizes the next piece of a session (docs/spec/collect.md#nip77, "Pieces"): the bodies that the relay serves in
+/// `PIECE_TIME`, and what the pieces that collect took named.
+#[derive(Clone, Copy, Debug)]
 struct Sized {
+    /// The most ids without a body for which collect has memory.
     room: u64,
+    pace: u64,
     /// The need ids of the pieces taken, and those of them without a body.
     named: u64,
     wanted: u64,
     /// The last piece taken: its length and its need ids.
     last: Option<(u64, u64)>,
+    /// Twice its length, once, when it named at most half of the ids that it could.
+    sparse: Option<u64>,
 }
 
 impl Sized {
-    fn new(room: u64) -> Sized {
+    fn new(room: u64, first: u64) -> Sized {
         Sized {
             room,
+            pace: first,
             named: 0,
             wanted: 0,
             last: None,
+            sparse: None,
         }
     }
 
     /// Collect took a piece of `length` with `named` need ids.
     fn took(&mut self, length: u64, named: u64, took: &Took) {
+        let sparse = named.saturating_mul(2) <= self.most();
+        self.sparse = sparse.then_some(length.saturating_mul(2));
         self.room = took.room;
         self.named = self.named.saturating_add(named);
         self.wanted = self.wanted.saturating_add(took.wanted);
         self.last = Some((length, named));
     }
 
-    /// The need ids whose bodies the room takes at the share of missing bodies so far.
-    fn at_share(&self) -> u64 {
-        scaled(self.room, self.named, self.wanted)
+    /// The relay served `n` bodies in `time`.
+    fn served(&mut self, n: u64, time: Duration) {
+        let ms = |d: Duration| u64::try_from(d.as_millis()).unwrap_or(u64::MAX);
+        self.pace = scaled(n, ms(PIECE_TIME), ms(time).max(1)).max(PIECE_LEAST);
     }
 
-    /// The most ids new here that the next piece may name by its `COUNT`: what the room takes with no body known; after
-    /// a piece also twice as many as it named, up to what the room takes at the share of missing bodies so far.
+    /// The ids without a body that the next piece is to have.
+    fn bodies(&self) -> u64 {
+        self.pace.min(self.room).max(1)
+    }
+
+    /// The most that a piece of `length` may have; one second is not cut, but for the memory.
+    fn over(&self, length: u64) -> u64 {
+        if length <= 1 {
+            return u64::MAX;
+        }
+        self.bodies().saturating_mul(PIECE_OVER)
+    }
+
+    /// The need ids of the next piece at the share of missing bodies so far.
+    fn at_share(&self) -> u64 {
+        scaled(self.bodies(), self.named, self.wanted)
+    }
+
+    /// The most ids new here that the next piece may name by its `COUNT`: `bodies` with no body known; after a piece also
+    /// twice as many as it named, up to those at the share of missing bodies so far.
     fn most(&self) -> u64 {
         let more = self
             .last
             .map_or(0, |(_, named)| named.saturating_mul(2).min(self.at_share()));
-        self.room.max(more)
+        self.bodies().max(more)
     }
 
     /// The most length of the next piece on a relay with no `COUNT`, or after a piece without an answer, by the same rule
@@ -240,10 +281,114 @@ impl Sized {
                 .max(1),
         )
     }
+}
 
-    /// Half of the room of the session is used, or there was none.
-    fn half_used(&self) -> bool {
-        self.wanted >= self.room
+/// The piece whose bodies the session asks: collect took it, and holds its ids.
+#[derive(Clone, Copy, Debug)]
+struct Open {
+    w: Window,
+    /// It was compared again (`Next::Again`), or cannot be.
+    compared: bool,
+    /// The bodies that came, and the time that they took.
+    served: u64,
+    time: Duration,
+}
+
+/// The place of a NIP-77 session in its window. One that a refusal, credit 0 or a lost socket ends leaves it to the next
+/// one: a relay whose pauses come more often than a piece ends still gets to the end
+/// (docs/spec/collect.md#nip77, "An open piece").
+pub(super) struct Course {
+    /// The kinds that its pieces were compared with.
+    asks: HistoryAsks,
+    todo: Todo,
+    /// The pieces that it finished, from the top of its window down.
+    stretch: Window,
+    open: Option<Open>,
+    sized: Sized,
+    /// The largest set that the relay serves: strfry's `maxSyncEvents`, until a `NEG-ERR` names a lower one.
+    cap: u64,
+    /// The relay answers `COUNT`.
+    counts: bool,
+    /// The largest count, not approximate, that the relay answered.
+    top: u64,
+    /// The largest set that the relay reconciled.
+    served: u64,
+    /// No piece is longer than half of one that the relay left without an answer.
+    longest: u64,
+    /// The size of the relay's set in the pieces that collect took.
+    remote_ids: u64,
+    /// The spot checks of the stretch, once collect gave their ids.
+    checks: Option<Checks>,
+}
+
+impl Course {
+    fn new((w, asks): (Window, HistoryAsks), by_month: bool, room: u64, limits: &Limits) -> Course {
+        Course {
+            asks,
+            todo: Todo::new(w, by_month),
+            stretch: Window {
+                t_from: w.t_to,
+                t_to: w.t_to,
+            },
+            open: None,
+            sized: Sized::new(room, limits.piece_first),
+            cap: u64::try_from(limits.neg_set_max).unwrap_or(u64::MAX),
+            counts: true,
+            top: 0,
+            served: 0,
+            longest: u64::MAX,
+            remote_ids: 0,
+            checks: None,
+        }
+    }
+
+    /// It goes on in a session that is asked `w`, whose top can be a later second: up to its own top, and down to the
+    /// bottom of `w`, but for the open piece, which it finishes. `None` when `w` does not meet what it has, and when the
+    /// session asks other kinds: its row would claim them for pieces that nobody compared with them.
+    fn resumed(mut self, w: Window, asks: &HistoryAsks, room: u64) -> Option<Course> {
+        let at = self.open.map_or(self.stretch.t_from, |o| o.w.t_from);
+        let top = self.stretch.t_to;
+        if w.t_from >= top || w.t_to < at || self.asks != *asks {
+            return None;
+        }
+        self.sized.room = room;
+        if self.checks.is_some() {
+            return Some(self);
+        }
+        // The relay's answer to a longer range did not fit.
+        let least = match self.todo.fit {
+            Fit::Whole => w.t_from,
+            Fit::Cut | Fit::Silent => w.t_from.max(self.todo.w.t_from),
+        };
+        let bottom = least.min(at);
+        self.todo.pieces.retain(|p| p.w.t_to > bottom);
+        match self.todo.pieces.first_mut() {
+            // The oldest piece.
+            Some(p) if p.w.t_from != bottom => {
+                p.w.t_from = bottom;
+                p.count = None;
+            }
+            None if at > bottom => self.todo.pieces.push(Piece {
+                w: Window {
+                    t_from: bottom,
+                    t_to: at,
+                },
+                count: None,
+            }),
+            _ => {}
+        }
+        self.todo.w.t_from = bottom;
+        Some(self)
+    }
+
+    /// The open piece is finished.
+    fn finished(&mut self) {
+        if let Some(open) = self.open.take() {
+            self.stretch.t_from = open.w.t_from;
+            if open.served > 0 {
+                self.sized.served(open.served, open.time);
+            }
+        }
     }
 }
 
@@ -264,13 +409,68 @@ enum Counted {
     End(Status),
 }
 
-/// The spot check of one session while it asks.
-struct Check<'a> {
-    sub: &'a mut Sub,
-    r: &'a mut Running,
+/// The spot checks of one session while it asks.
+#[derive(Default)]
+struct Checks {
+    requests: VecDeque<Ids>,
     outcomes: Outcomes,
     /// A have or a held-elsewhere id was served.
     inconsistent: bool,
+}
+
+/// The ids of one request of the spot checks: those asked until `NEED_ATTEMPTS` answers served none of them, and those
+/// asked once.
+#[derive(Default)]
+struct Ids {
+    need: Vec<EventId>,
+    once: Vec<EventId>,
+    attempts: usize,
+    /// They went out.
+    asked: bool,
+}
+
+impl Checks {
+    /// `given`: the three samples of one month go out in one request, at most `each` ids of a sample. The have and the
+    /// held-elsewhere ids of the other months of a range follow, each asked once, `most` a request: all of them, also
+    /// after one served, as each month with a served id is asked again alone.
+    fn new(given: Samples, each: usize, most: usize) -> Checks {
+        let mut need = given.need;
+        need.truncate(each);
+        let mut once = given.have;
+        once.extend(given.elsewhere);
+        let more = once.split_off(once.len().min(2 * each));
+        let first = Ids {
+            need,
+            once,
+            ..Ids::default()
+        };
+        let more = more.chunks(most.max(1)).map(|ids| Ids {
+            once: ids.to_vec(),
+            ..Ids::default()
+        });
+        Checks {
+            requests: std::iter::once(first).chain(more).collect(),
+            ..Checks::default()
+        }
+    }
+
+    /// No session goes on with them: the ids that went out and got no verdict are not checkable.
+    fn leaves(&mut self, at: i64) {
+        for ids in self.requests.iter_mut().filter(|ids| ids.asked) {
+            let left = std::mem::take(&mut ids.need);
+            let left = left.into_iter().chain(std::mem::take(&mut ids.once));
+            self.outcomes.add(left, IdOutcome::NotCheckable, at);
+        }
+    }
+
+    /// The need ids that collect names after its sample, `most` a request.
+    fn more(&mut self, need: &[EventId], most: usize) {
+        self.requests
+            .extend(need.chunks(most.max(1)).map(|ids| Ids {
+                need: ids.to_vec(),
+                ..Ids::default()
+            }));
+    }
 }
 
 /// How the reconciliation of one piece ended.
@@ -295,10 +495,34 @@ pub(super) enum Reconciled {
     End(Status),
 }
 
+/// The local set of a session, and the window that it holds.
+struct Set {
+    w: Window,
+    ids: Local,
+}
+
+impl Set {
+    /// The sizes of the two sets of a reconciliation of `w`, whose have list is `have`.
+    fn beside(&self, w: Window, remote: u64, have: &[(EventId, u64)]) -> Sizes {
+        Sizes {
+            remote,
+            local: u64::try_from(self.ids.within(w).len()).unwrap_or(u64::MAX),
+            shared: self.ids.oldest_beside(w, have),
+        }
+    }
+}
+
+/// `remote_ids`, `local` and `shared` of `Report::Need`.
+struct Sizes {
+    remote: u64,
+    local: u64,
+    shared: Option<u64>,
+}
+
 impl<R: Resolve + Send + Sync + 'static> History<R> {
-    /// One window of a NIP-77 relay against `local`: its session opens, the pieces are reconciled newest first, as
-    /// a walk goes back from the end of its window, and the session ends with `remote_ids` summed over those that collect
-    /// took.
+    /// One window of a NIP-77 relay against `local`: its session opens, the pieces are reconciled and their bodies asked,
+    /// newest first, as a walk goes back from the end of its window, and the session ends with `remote_ids` summed over
+    /// those that collect took. It goes on from the place that the last session of its kind left (`Course::resumed`).
     /// With `Shared::samples` the answers of its samples hold a history permit to the end, but for the waits of
     /// `Standing`; at credit 0 before that permit comes, the session ends `no_credit`.
     pub(super) async fn sync(
@@ -312,8 +536,27 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // set of those kinds only, so a local id of another kind is no `have` id.
         let asks = local.asks.unwrap_or_else(|| self.ctx.history.now());
         let no_kind = asks.kinds().is_some_and(|k| k.is_empty());
+        self.unanswered = false;
+        // An audit goes on with nothing and leaves nothing (`Handle::audit`).
+        let is_audit = note == Some(Note::Audit);
+        let place = usize::from(note.is_some());
+        let parked = match is_audit {
+            true => None,
+            false => self.courses[place].take(),
+        };
+        let parked = parked.and_then(|c| c.resumed(w, &asks, local.room));
+        let resumes = parked.is_some();
+        let limits = &self.ctx.shared.limits;
+        let mut c = match parked {
+            Some(c) => c,
+            None => Course::new((w, asks.clone()), note.is_none(), local.room, limits),
+        };
+        let asked = Window {
+            t_from: c.todo.w.t_from,
+            t_to: c.stretch.t_to,
+        };
         let mut s = self
-            .open_window(w, (session, None), Method::Neg, asks, note)
+            .open_window(asked, (session, None), Method::Neg, asks, (note, resumes))
             .await;
         if no_kind {
             // No history kind is kept (each kept kind is ephemeral, or none is): no `COUNT` and no `NEG-OPEN`, as a walk
@@ -326,8 +569,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             self.ctx.end(s, Status::Ok, ended).await;
             return;
         }
-        let room = local.room;
-        let local = Local::from(local.ids);
+        let set = Set {
+            w,
+            ids: Local::from(local.ids),
+        };
         if self.ctx.shared.samples {
             // The answers of the samples are reserved from the start, so the checks go out at credit 0 too, on a socket
             // that needs no dial (docs/spec/collect.md#spot-checks).
@@ -335,31 +580,42 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         let ended = match self.reserve(0).await {
             Err(answer) => Err(unsent(&answer)),
-            Ok(_) => {
-                let todo = Todo::new(w, note.is_none());
-                self.pieces(todo, (&local, room), session, &mut s).await
-            }
+            Ok(_) if c.checks.is_some() => Ok(()),
+            Ok(_) => self.pieces(&mut c, &set, &mut s).await,
         };
         self.set_max(self.ctx.shared.limits.message_max);
         // The spot checks take the reservation; every other end gives it back. The local set goes with it: no later
         // step reads it, and the end of the session can wait for room in the channel of collect.
-        drop(local);
+        drop(set);
         let answers = std::mem::take(&mut self.samples).permit;
-        let status = match (ended, answers) {
-            (Ok(stretch), answers) => {
-                let checked = match answers {
-                    Some(answers) if !stretch.is_empty() => {
-                        self.spot(session, stretch, &mut s, answers).await
-                    }
-                    _ => Status::Ok,
-                };
-                if checked == Status::Ok && !stretch.is_empty() {
-                    s.window = stretch;
-                }
-                checked
+        let ended = match (ended, answers) {
+            (Ok(()), Some(answers)) if !c.stretch.is_empty() => {
+                self.spot(&mut c, &mut s, answers).await
             }
-            (Err(status), _) => status,
+            (ended, _) => ended.map(|()| Status::Ok),
         };
+        let status = match ended {
+            Ok(status) => {
+                if status == Status::Ok && !c.stretch.is_empty() {
+                    s.window = c.stretch;
+                }
+                status
+            }
+            Err(status) => {
+                let goes_on = matches!(
+                    status,
+                    Status::Refused | Status::NoCredit | Status::Interrupted
+                );
+                // What a fault of this installation cut is asked again once it is over (`own::Own`), from the top.
+                let cut = self.stopping() || self.unanswered || self.ctx.own.fault().is_some();
+                s.parked = goes_on && !is_audit && !cut;
+                status
+            }
+        };
+        s.remote_ids = c.remote_ids;
+        if s.parked {
+            self.courses[place] = Some(c);
+        }
         self.credit(&None);
         let ended = self.ctx.shared.clock.unix_ms();
         self.ctx.end(s, status, ended).await;
@@ -370,225 +626,413 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         tokio::select! {
             biased;
             () = stop_signal(&mut self.stopped) => Err(Status::Interrupted),
-            given = given => given.map_err(|_| Status::Interrupted),
+            given = given => {
+                self.unanswered = given.is_err();
+                given.map_err(|_| Status::Interrupted)
+            }
         }
     }
 
-    /// The pieces of `w`, the newest first, each sized by the room of the session and by its `COUNT`, and reconciled:
-    /// the stretch of those that collect took, the whole window when it took every one. `Err`: the status of a session
-    /// that covers nothing. An empty window asks nothing.
-    async fn pieces(
-        &mut self,
-        mut todo: Todo,
-        (local, room): (&Local, Room),
-        session: SessionId,
-        s: &mut Running,
-    ) -> Result<Window, Status> {
-        let w = todo.w;
-        if w.is_empty() {
-            return Ok(w);
-        }
-        let mut stretch = Window {
-            t_from: w.t_to,
-            t_to: w.t_to,
-        };
-        if room.ids == 0 {
-            return Ok(stretch);
-        }
-        let mut sized = Sized::new(room.ids);
-        if let Some(first) = room.first
-            && let Some(p) = todo.pieces.pop()
-        {
-            todo.cut(p.newest(first));
-        }
-        // The largest set that the relay serves: strfry's `maxSyncEvents`, until a `NEG-ERR` names a lower one.
-        let mut cap = u64::try_from(self.ctx.shared.limits.neg_set_max).unwrap_or(u64::MAX);
-        // The most ids that the two lists of a piece keep before the piece is cut.
-        let kept = u64::try_from(self.kept().0.max(1)).unwrap_or(u64::MAX);
-        let mut counts = true;
-        // The largest count, not approximate, that the relay answered in this session.
-        let mut top = 0;
-        // The largest set that the relay reconciled in this session.
-        let mut served = 0;
-        // No piece is longer than half of one that the relay left without an answer.
-        let mut longest = u64::MAX;
-        while let Some(mut p) = todo.pieces.pop() {
-            s.filter.since = Some(todo.w.t_from);
-            // Until it took every piece.
-            s.fit = match todo.fit {
+    /// The pieces that `c` has not finished, the newest first, each sized by the pace of the relay and by its `COUNT`,
+    /// reconciled, and its bodies asked: `Course::stretch` is then the stretch of those that it finished, the whole window
+    /// when it finished every one. `Err`: the status of a session that covers nothing. An empty window asks nothing.
+    async fn pieces(&mut self, c: &mut Course, set: &Set, s: &mut Running) -> Result<(), Status> {
+        let mut b = self.bodies_of(s.id, s.asked);
+        let started = self.ctx.shared.clock.now();
+        let ended = loop {
+            s.filter.since = Some(c.todo.w.t_from);
+            if c.open.is_none() && (c.todo.pieces.is_empty() || c.todo.w.is_empty()) {
+                s.fit = c.todo.fit;
+                break Ok(());
+            }
+            // Until it finished every piece.
+            s.fit = match c.todo.fit {
                 Fit::Whole => Fit::Cut,
                 fit => fit,
             };
-            // After a silence the pieces grow from the hour that follows it, also with `COUNT`: at most one more silence
-            // finds the length that the relay serves, and the session fits the connections that history has in a row.
-            let grows = !counts || longest < u64::MAX;
-            let by_room = if grows { sized.length() } else { None };
-            let length = by_room.map_or(longest, |l| l.min(longest));
-            if p.length() > length {
-                todo.cut(p.newest(length));
-                continue;
-            }
-            if counts && p.count.is_none() {
-                match self.count(&p, Some(s)).await {
-                    Counted::Of(c) => {
-                        p.count = Some(c);
-                        if !c.approximate {
-                            top = top.max(c.n);
-                        }
-                        // The ids that only the relay can have, at least: they come as need ids, and what
-                        // the lists or the room cannot keep is cut before its first round.
-                        let ours = u64::try_from(local.within(p.w).len()).unwrap_or(u64::MAX);
-                        let new = c.n.saturating_sub(ours);
-                        let k = c.n.div_ceil(cap).max(new.div_ceil(kept)).min(p.hours());
-                        let most = sized.most();
-                        let length = if new > most {
-                            shorter(&p, most, new)
-                        } else {
-                            u64::MAX
-                        };
-                        if length < p.length() / k.max(1) {
-                            todo.cut(p.newest(length));
-                            continue;
-                        }
-                        if k > 1 {
-                            todo.cut(p.cut(k));
-                            continue;
-                        }
-                    }
-                    Counted::Unsupported => {
-                        counts = false;
-                        todo.pieces.push(p);
-                        continue;
-                    }
-                    Counted::Lost => return Err(Status::Interrupted),
-                    Counted::End(status) => return Err(status),
+            let before = c.stretch;
+            if c.open.is_some() {
+                b.r.asked = s.asked;
+                let done = self.piece_bodies(c, set, s, &mut b).await;
+                // One subscription at a time on the socket.
+                self.unsubscribe(&b.sub).await;
+                b.sub = self.sub();
+                if let Err(status) = done {
+                    break Err(status);
+                }
+                c.finished();
+            } else {
+                match self.piece(c, set, s).await {
+                    Ok(()) => {}
+                    // What the session finished above it is covered; the next one starts with it.
+                    Err(Status::RefusedSize) if !c.stretch.is_empty() => break Ok(()),
+                    Err(status) => break Err(status),
                 }
             }
-            match self.reconcile(&p, local, s).await {
+            let turn = self.ctx.shared.clock.now().saturating_sub(started);
+            if c.stretch != before
+                && turn >= self.ctx.shared.limits.visit
+                && !c.todo.pieces.is_empty()
+            {
+                break Ok(());
+            }
+        };
+        if ended.is_ok() && s.note == Some(Note::Audit) && !c.stretch.is_empty() {
+            // The next audit asks what is below, so this one is whole: what it finds gone counts.
+            s.filter.since = Some(c.stretch.t_from);
+        }
+        // The bytes of the bodies are not those of the comparison (docs/spec/data.md#session-bytes).
+        b.r.cost = Default::default();
+        s.takes(b.r);
+        ended
+    }
+
+    /// The bodies of the open piece: collect names the ids of each request, until none is left
+    /// (`Report::Bodies`). `Err`: another end of the session, once collect has what came of the last request.
+    async fn piece_bodies(
+        &mut self,
+        c: &mut Course,
+        set: &Set,
+        s: &mut Running,
+        b: &mut Bodies,
+    ) -> Result<(), Status> {
+        self.set_max(self.ctx.shared.limits.message_max);
+        let mut asked: Option<Missed> = None;
+        while let Some(open) = c.open {
+            let (reply, next) = oneshot::channel();
+            let bodies = Report::Bodies {
+                session: s.id,
+                asked: asked.take(),
+                compared: open.compared,
+                reply,
+            };
+            self.ctx.report(bodies).await;
+            let ids = match self.reply(next).await? {
+                Next::Ask(ids) => ids,
+                Next::Again => {
+                    self.compare_again(c, set, s).await?;
+                    self.set_max(self.ctx.shared.limits.message_max);
+                    continue;
+                }
+                Next::Done => break,
+            };
+            let n = u64::try_from(ids.len()).unwrap_or(u64::MAX);
+            let clock = self.ctx.shared.clock.clone();
+            let before = clock.now();
+            let came = self.bodies(ids, b).await;
+            s.asked = b.r.asked;
+            let left = came.of.missed.len() + came.of.unsent.len();
+            let served = n.saturating_sub(u64::try_from(left).unwrap_or(u64::MAX));
+            if let Some(open) = c.open.as_mut() {
+                open.served = open.served.saturating_add(served);
+                open.time += clock.now().saturating_sub(before);
+            }
+            // A lost socket ends no session while the relay has a new connection for it: each answer of a relay that
+            // closes after it brings bodies.
+            let lost = came.end == Some(Status::Interrupted) && came.of.unsent.is_empty();
+            match came.end {
+                Some(status) if !lost || self.stopping() => {
+                    let (reply, closed) = oneshot::channel();
+                    drop(closed);
+                    let bodies = Report::Bodies {
+                        session: s.id,
+                        asked: Some(came.of),
+                        compared: open.compared,
+                        reply,
+                    };
+                    self.ctx.report(bodies).await;
+                    return Err(status);
+                }
+                _ => asked = Some(came.of),
+            }
+        }
+        Ok(())
+    }
+
+    /// The open piece compared again: collect gets the need list as that of the piece. It is not compared a third time,
+    /// also when this one gave no list, or the local set of the session does not hold all of the piece.
+    async fn compare_again(
+        &mut self,
+        c: &mut Course,
+        set: &Set,
+        s: &mut Running,
+    ) -> Result<(), Status> {
+        let Some(open) = c.open.as_mut() else {
+            return Ok(());
+        };
+        let w = open.w;
+        if set.w.t_from <= w.t_from {
+            let p = Piece { w, count: None };
+            match self.reconcile(&p, &set.ids, s).await {
                 Reconciled::Done {
                     need,
                     have,
                     remote_ids,
-                    mut room,
+                    room,
                     ..
                 } => {
-                    let named = u64::try_from(need.len()).unwrap_or(u64::MAX);
-                    let piece = Report::Piece {
-                        session,
-                        window: p.w,
-                        count: p.count.map(|c| c.n),
-                        need: named,
-                        have: u64::try_from(have.len()).unwrap_or(u64::MAX),
-                    };
-                    let of_need = room.split(need.len());
-                    let of_have = room.split(have.len());
-                    // What the lists did not fill goes back before the reports, which can wait for collect.
-                    drop(room);
-                    served = served.max(remote_ids);
-                    let (reply, took) = oneshot::channel();
-                    let list = Report::Need {
-                        session,
-                        window: p.w,
-                        local: u64::try_from(local.within(p.w).len()).unwrap_or(u64::MAX),
-                        shared: local.oldest_beside(p.w, &have),
-                        remote_ids,
-                        ids: need,
-                        room: of_need,
-                        reply,
-                    };
-                    self.ctx.report(list).await;
-                    let took = self.reply(took).await?;
-                    if !took.taken {
-                        if took.room == 0 || !stretch.is_empty() {
-                            return Ok(stretch);
-                        }
-                        // A second is not cut: the window goes to pages (docs/spec/collect.md#nip77, "Pieces").
-                        if p.length() == 1 {
-                            return Err(Status::RefusedSize);
-                        }
-                        sized.room = took.room;
-                        let length = shorter(&p, took.room, took.wanted);
-                        todo.cut(p.newest(length));
-                        continue;
-                    }
-                    if !have.is_empty() {
-                        let list = Report::Have {
-                            session,
-                            ids: have,
-                            room: of_have,
-                        };
-                        self.ctx.report(list).await;
-                    }
-                    self.ctx.report(piece).await;
-                    s.remote_ids = s.remote_ids.saturating_add(remote_ids);
-                    stretch.t_from = p.w.t_from;
-                    sized.took(p.length(), named, &took);
-                    if sized.half_used() && !todo.pieces.is_empty() {
-                        return Ok(stretch);
-                    }
-                }
-                // A range of several months: the relay is asked its newest month before it is taken at its word.
-                Reconciled::Blocked(_) | Reconciled::Above if todo.falls(Fit::Cut) => {
-                    note(&p, "months");
-                }
-                Reconciled::Silent if todo.falls(Fit::Silent) => note(&p, "silence"),
-                Reconciled::Blocked(max) => {
-                    // The relay's own numbers rule out the size: the refusal is for the age of the window. It needs
-                    // proof, since `refused_age` asks nothing further back. An empty piece is at most `served`.
-                    let age = |p: &Piece, top: u64| {
-                        p.size(top)
-                            .is_some_and(|n| n <= served || max.is_some_and(|m| n <= m))
-                    };
-                    if age(&p, top) {
-                        // The set can grow past the proof between its `COUNT` and its `NEG-OPEN`: its count of now
-                        // must prove it again. One request, at the end of the session.
-                        match self.count(&p, Some(s)).await {
-                            Counted::Of(c) => {
-                                p.count = Some(c);
-                                if !c.approximate {
-                                    top = top.max(c.n);
-                                }
-                                if age(&p, top) {
-                                    return Err(Status::RefusedAge);
-                                }
-                            }
-                            // No count now: no proof, and the piece is cut as one refused for its size.
-                            Counted::Unsupported => counts = false,
-                            Counted::Lost => return Err(Status::Interrupted),
-                            Counted::End(status) => return Err(status),
-                        }
-                    }
-                    if p.shortest() {
-                        return Err(Status::RefusedSize);
-                    }
-                    if let Some(m) = max {
-                        cap = cap.min(m.max(1));
-                    }
-                    let k = match (p.count, max) {
-                        (Some(c), Some(_)) => c.n.div_ceil(cap).min(p.hours()).max(2),
-                        _ => 2,
-                    };
-                    note(&p, "blocked");
-                    todo.cut(p.cut(k));
-                }
-                Reconciled::Above if p.shortest() => return Err(Status::RefusedSize),
-                Reconciled::Above => {
-                    note(&p, "lists");
-                    todo.cut(p.cut(2));
-                }
-                // The relay needs longer than the silence limit for so large a set, or it is down: its newest hour
-                // tells which, at the cost of one more silence.
-                Reconciled::Silent if p.shortest() => return Err(Status::Interrupted),
-                Reconciled::Silent => {
-                    note(&p, "silence");
-                    longest = (p.length() / 2).max(HOUR);
-                    todo.cut(p.newest(HOUR));
+                    let sizes = set.beside(w, remote_ids, &have);
+                    self.need(s.id, (w, sizes), need, u64::MAX, room).await?;
                 }
                 Reconciled::End(status) => return Err(status),
+                Reconciled::Above | Reconciled::Blocked(_) | Reconciled::Silent => {}
             }
         }
-        s.fit = todo.fit;
-        Ok(todo.w)
+        if let Some(open) = c.open.as_mut() {
+            open.compared = true;
+        }
+        Ok(())
+    }
+
+    /// Gives collect the need list of the piece `window`, and gets its answer.
+    async fn need(
+        &mut self,
+        session: SessionId,
+        (window, of): (Window, Sizes),
+        ids: Vec<EventId>,
+        most: u64,
+        room: ListPermit,
+    ) -> Result<Took, Status> {
+        let (reply, took) = oneshot::channel();
+        let list = Report::Need {
+            session,
+            window,
+            remote_ids: of.remote,
+            local: of.local,
+            shared: of.shared,
+            ids,
+            most,
+            room,
+            reply,
+        };
+        self.ctx.report(list).await;
+        self.reply(took).await
+    }
+
+    /// The next piece of `c`: its `COUNT`, then its reconciliation, then its lists to collect. It is the open one when
+    /// collect took it; else it stays the next one, or parts of it do.
+    async fn piece(&mut self, c: &mut Course, set: &Set, s: &mut Running) -> Result<(), Status> {
+        let Some(mut p) = c.todo.pieces.pop() else {
+            return Ok(());
+        };
+        // The most ids that the two lists of a piece keep before the piece is cut.
+        let kept = u64::try_from(self.kept().0.max(1)).unwrap_or(u64::MAX);
+        // After a silence the pieces grow from the hour that follows it, also with `COUNT`: at most one more silence
+        // finds the length that the relay serves, and the session fits the connections that history has in a row.
+        let grows = !c.counts || c.longest < u64::MAX;
+        let by_pace = if grows { c.sized.length() } else { None };
+        let length = by_pace.map_or(c.longest, |l| l.min(c.longest));
+        if p.length() > length {
+            c.todo.cut(p.newest(length));
+            return Ok(());
+        }
+        if c.counts && p.count.is_none() {
+            let counted = self.count(&p, Some(s)).await;
+            // It stays the next one, whatever ends the session here.
+            let Counted::Of(n) = counted else {
+                c.todo.pieces.push(p);
+                return match counted {
+                    Counted::Unsupported => {
+                        c.counts = false;
+                        Ok(())
+                    }
+                    Counted::End(status) => Err(status),
+                    _ => Err(Status::Interrupted),
+                };
+            };
+            p.count = Some(n);
+            if !n.approximate {
+                c.top = c.top.max(n.n);
+            }
+            // The ids that only the relay can have, at least: they come as need ids, and what the lists cannot keep, or
+            // the relay does not serve soon, is cut before its first round.
+            let ours = u64::try_from(set.ids.within(p.w).len()).unwrap_or(u64::MAX);
+            let new = n.n.saturating_sub(ours);
+            let k = n.n.div_ceil(c.cap).max(new.div_ceil(kept)).min(p.hours());
+            let most = c.sized.most();
+            let length = if new > most {
+                // The events of the last weeks are here already on many relays: by the share alone each piece of those
+                // weeks would be as short as one that is full.
+                let sparse = c.sized.sparse.take().unwrap_or(0);
+                shorter(&p, most, new).max(sparse.min(p.length() / 2))
+            } else {
+                u64::MAX
+            };
+            if length < p.length() / k.max(1) {
+                c.todo.cut(p.newest(length));
+                return Ok(());
+            }
+            if k > 1 {
+                c.todo.cut(p.cut(k));
+                return Ok(());
+            }
+        }
+        match self.reconcile(&p, &set.ids, s).await {
+            Reconciled::Done {
+                need,
+                have,
+                remote_ids,
+                room,
+                ..
+            } => {
+                let sizes = set.beside(p.w, remote_ids, &have);
+                self.lists_of(c, p, (need, have), (sizes, room), s).await
+            }
+            // A range of several months: the relay is asked its newest month before it is taken at its word.
+            Reconciled::Blocked(_) | Reconciled::Above if c.todo.falls(Fit::Cut) => {
+                note(&p, "months");
+                Ok(())
+            }
+            Reconciled::Silent if c.todo.falls(Fit::Silent) => {
+                note(&p, "silence");
+                Ok(())
+            }
+            Reconciled::Blocked(max) => self.blocked(c, p, max, s).await,
+            Reconciled::Above if p.shortest() => Err(Status::RefusedSize),
+            Reconciled::Above => {
+                note(&p, "lists");
+                c.todo.cut(p.cut(2));
+                Ok(())
+            }
+            // The relay needs longer than the silence limit for so large a set, or it is down: its newest hour
+            // tells which, at the cost of one more silence.
+            Reconciled::Silent => {
+                note(&p, "silence");
+                let shortest = p.shortest();
+                c.longest = (p.length() / 2).max(HOUR);
+                c.todo.cut(p.newest(HOUR));
+                if shortest {
+                    Err(Status::Interrupted)
+                } else {
+                    Ok(())
+                }
+            }
+            Reconciled::End(status) => {
+                c.todo.pieces.push(p);
+                Err(status)
+            }
+        }
+    }
+
+    /// The lists of the reconciled piece `p` go to collect.
+    async fn lists_of(
+        &mut self,
+        c: &mut Course,
+        p: Piece,
+        (need, have): (Vec<EventId>, Vec<(EventId, u64)>),
+        (sizes, mut room): (Sizes, ListPermit),
+        s: &mut Running,
+    ) -> Result<(), Status> {
+        let remote_ids = sizes.remote;
+        let named = u64::try_from(need.len()).unwrap_or(u64::MAX);
+        let piece = Report::Piece {
+            session: s.id,
+            window: p.w,
+            count: p.count.map(|c| c.n),
+            need: named,
+            have: u64::try_from(have.len()).unwrap_or(u64::MAX),
+        };
+        let of_need = room.split(need.len());
+        let of_have = room.split(have.len());
+        // What the lists did not fill goes back before the reports, which can wait for collect.
+        drop(room);
+        c.served = c.served.max(remote_ids);
+        let over = c.sized.over(p.length());
+        let list = self.need(s.id, (p.w, sizes), need, over, of_need);
+        let took = match list.await {
+            Ok(took) => took,
+            Err(status) => {
+                c.todo.pieces.push(p);
+                return Err(status);
+            }
+        };
+        if !took.taken {
+            // A second is not cut: the window goes to pages (docs/spec/collect.md#nip77, "Pieces").
+            if p.length() == 1 {
+                return Err(Status::RefusedSize);
+            }
+            c.sized.room = took.room;
+            let length = shorter(&p, c.sized.bodies(), took.wanted);
+            c.todo.cut(p.newest(length));
+            return Ok(());
+        }
+        if !have.is_empty() {
+            let list = Report::Have {
+                session: s.id,
+                ids: have,
+                room: of_have,
+            };
+            self.ctx.report(list).await;
+        }
+        self.ctx.report(piece).await;
+        c.remote_ids = c.remote_ids.saturating_add(remote_ids);
+        c.sized.took(p.length(), named, &took);
+        c.open = Some(Open {
+            w: p.w,
+            compared: false,
+            served: 0,
+            time: Duration::ZERO,
+        });
+        if took.wanted == 0 {
+            c.finished();
+        }
+        Ok(())
+    }
+
+    /// The relay refused the piece `p` for its size, or for its age: `max` is the largest set that it serves, when it
+    /// names it.
+    async fn blocked(
+        &mut self,
+        c: &mut Course,
+        mut p: Piece,
+        max: Option<u64>,
+        s: &mut Running,
+    ) -> Result<(), Status> {
+        // The relay's own numbers rule out the size: the refusal is for the age of the window. It needs
+        // proof, since `refused_age` asks nothing further back. An empty piece is at most `served`.
+        let served = c.served;
+        let age = |p: &Piece, top: u64| {
+            p.size(top)
+                .is_some_and(|n| n <= served || max.is_some_and(|m| n <= m))
+        };
+        if age(&p, c.top) {
+            // The set can grow past the proof between its `COUNT` and its `NEG-OPEN`: its count of now
+            // must prove it again. One request, at the end of the session.
+            match self.count(&p, Some(s)).await {
+                Counted::Of(n) => {
+                    p.count = Some(n);
+                    if !n.approximate {
+                        c.top = c.top.max(n.n);
+                    }
+                    if age(&p, c.top) {
+                        return Err(Status::RefusedAge);
+                    }
+                }
+                // No count now: no proof, and the piece is cut as one refused for its size.
+                Counted::Unsupported => c.counts = false,
+                Counted::Lost => {
+                    c.todo.pieces.push(p);
+                    return Err(Status::Interrupted);
+                }
+                Counted::End(status) => {
+                    c.todo.pieces.push(p);
+                    return Err(status);
+                }
+            }
+        }
+        if p.shortest() {
+            return Err(Status::RefusedSize);
+        }
+        if let Some(m) = max {
+            c.cap = c.cap.min(m.max(1));
+        }
+        let k = match (p.count, max) {
+            (Some(n), Some(_)) => n.n.div_ceil(c.cap).min(p.hours()).max(2),
+            _ => 2,
+        };
+        note(&p, "blocked");
+        c.todo.cut(p.cut(k));
+        Ok(())
     }
 
     /// The relay's `COUNT` of `w` for `Handle::count`: `reply` drops when the request did not go out or was refused.
@@ -1010,192 +1454,211 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// The spot checks of the `stretch` that a session finished (docs/spec/collect.md#spot-checks): collect gives the
-    /// ids of its three samples on the reply of `Report::Samples`, and the actor asks them by id on one subscription,
-    /// each answer read out of `answers`, the reservation of the session: also at credit 0, where a message past it
-    /// ends the request (`Answer::Budget`). The first request asks the three samples together. Collect gets what came of
-    /// each id (`Report::Checked`), judges the need ids, and can name more of them (`Judged::Ask`), which are asked with
-    /// permits of their own. The copies are `req` copies of the session, as the bodies of a fetch: their sightings stay
-    /// whatever the status. The status of the session: `violation` by the verdict of collect, else `inconsistent` for a
-    /// served have or held-elsewhere id, else `ok`. A request that cannot go out ends it as one of the walk: `refused` in
-    /// a host pause or at a refusal, `no_credit` at credit 0 with the reservation spent or given back for a dial
-    /// (`History::open`), `interrupted` for a failed dial or send and at `stop`; the 1% rule `violation`.
+    /// The spot checks of the stretch that `c` finished (docs/spec/collect.md#spot-checks): collect gives the ids of its
+    /// three samples on the reply of `Report::Samples`, and the actor asks them by id on one subscription, the first
+    /// request out of `answers`, the reservation of the session: also at credit 0, where a message past it ends the
+    /// request (`Answer::Budget`). Collect gets what came of each id (`Report::Checked`), judges the need ids, and can name
+    /// more of them (`Judged::Ask`), which are asked with permits of their own. The copies are `req` copies of the session,
+    /// as its bodies: their sightings stay whatever the status. The status of the session: `violation` by the verdict of
+    /// collect, else `inconsistent` for a served have or held-elsewhere id, else `ok`. `Err`: a request could not go out,
+    /// as one of the walk: `refused` in a host pause or at a refusal, `no_credit` at credit 0 with the reservation spent or
+    /// given back for a dial (`History::open`), `interrupted` for a failed dial or send and at `stop`; the 1% rule
+    /// `violation`. After the first three the next session asks the ids that are left (`Course::checks`), and collect
+    /// gets what came of all of them then.
     async fn spot(
         &mut self,
-        session: SessionId,
-        stretch: Window,
+        c: &mut Course,
         s: &mut Running,
         answers: Permit,
-    ) -> Status {
-        let (reply, given) = oneshot::channel();
-        let samples = Report::Samples {
-            session,
-            window: stretch,
-            cut: stretch.t_from > s.filter.since.unwrap_or(0),
-            reply,
+    ) -> Result<Status, Status> {
+        let session = s.id;
+        let most = self.ctx.ids_per_request();
+        let mut checks = match c.checks.take() {
+            Some(checks) => checks,
+            None => {
+                let (reply, given) = oneshot::channel();
+                let samples = Report::Samples {
+                    session,
+                    window: c.stretch,
+                    reply,
+                };
+                self.ctx.report(samples).await;
+                let given = tokio::select! {
+                    biased;
+                    () = stop_signal(&mut self.stopped) => return Err(Status::Interrupted),
+                    given = given => given.unwrap_or_default(),
+                };
+                Checks::new(given, SAMPLE_MAX.min(most / 3).max(1), most)
+            }
         };
-        self.ctx.report(samples).await;
-        let given = tokio::select! {
-            biased;
-            () = stop_signal(&mut self.stopped) => return Status::Interrupted,
-            given = given => given.unwrap_or_default(),
-        };
-        // The three samples of one month go out in one request.
-        let each = SAMPLE_MAX.min(self.ctx.ids_per_request() / 3).max(1);
-        let mut need = given.need;
-        need.truncate(each);
-        // The have and the held-elsewhere ids: asked once. Those of the other months of a range follow the first
-        // request.
-        let mut once = given.have;
-        once.extend(given.elsewhere);
-        let more = once.split_off(once.len().min(2 * each));
-        let at = self.ctx.shared.clock.unix_ms();
-        let mut r = self
-            .ctx
-            .running(session, Access::Anon, Method::Req, Filter::default(), at);
-        r.asked = s.asked;
-        let mut sub = self.sub();
-        let mut check = Check {
-            sub: &mut sub,
-            r: &mut r,
-            outcomes: Outcomes::default(),
-            inconsistent: false,
-        };
+        let mut b = self.bodies_of(session, s.asked);
+        b.r.bad = None;
         let mut reserve = Some(answers);
-        let mut asked = self.ask_ids(need, once, &mut check, &mut reserve).await;
-        drop(reserve);
-        if asked.is_ok() {
-            asked = self.ask_months(&more, &mut check).await;
-        }
         let status = loop {
-            let outcomes = std::mem::take(&mut check.outcomes);
-            let status = match asked {
-                Err(status) => {
-                    self.checked(session, outcomes).await;
-                    break status;
+            let asked = self.ask_checks(&mut checks, &mut b, &mut reserve).await;
+            reserve = None;
+            let outcomes = &mut checks.outcomes;
+            let reply = match asked {
+                Err(Status::Violation) => {
+                    self.checked(session, std::mem::take(outcomes)).await;
+                    break Err(Status::Violation);
                 }
-                Ok(()) if outcomes.0.is_empty() => Status::Ok,
+                Err(status) => {
+                    // The next session of the relay has them, but after `stop` and after an audit (`Handle::audit`).
+                    if self.stopping() || s.note == Some(Note::Audit) {
+                        checks.leaves(b.r.sent_ms);
+                        self.checked(session, std::mem::take(&mut checks.outcomes))
+                            .await;
+                    }
+                    break Err(status);
+                }
+                Ok(()) if outcomes.0.is_empty() => Judged::Passed,
                 Ok(()) => {
                     let (reply, judged) = oneshot::channel();
                     let checked = Report::Checked {
                         session,
-                        ids: outcomes.0,
+                        ids: std::mem::take(outcomes).0,
                         reply: Some(reply),
                     };
                     self.ctx.report(checked).await;
                     match self.reply(judged).await {
-                        Err(status) => break status,
-                        Ok(Judged::Violation) => break Status::Violation,
-                        Ok(Judged::Passed) => Status::Ok,
-                        // A served have or held-elsewhere id fails the session already.
-                        Ok(Judged::Ask(_)) if check.inconsistent => Status::Ok,
-                        Ok(Judged::Ask(more)) => {
-                            asked = self.ask_more(&more, &mut check).await;
-                            continue;
-                        }
+                        Err(status) => break Err(status),
+                        Ok(judged) => judged,
                     }
                 }
             };
-            break if check.inconsistent {
-                Status::Inconsistent
-            } else {
-                status
+            break match reply {
+                Judged::Violation => Ok(Status::Violation),
+                // A served have or held-elsewhere id fails the session already.
+                _ if checks.inconsistent => Ok(Status::Inconsistent),
+                Judged::Passed => Ok(Status::Ok),
+                Judged::Ask(more) => {
+                    checks.more(&more, most);
+                    continue;
+                }
             };
         };
-        s.takes(r);
-        if matches!(status, Status::Ok | Status::Inconsistent) {
-            self.ask_targets(session, &mut sub, s).await;
+        if status.is_err() {
+            c.checks = Some(checks);
         }
-        self.unsubscribe(&sub).await;
+        s.asked = b.r.asked;
+        s.takes(b.r);
+        if matches!(status, Ok(Status::Ok | Status::Inconsistent)) {
+            self.ask_targets(session, &mut b.sub, s).await;
+        }
+        self.unsubscribe(&b.sub).await;
         status
     }
 
-    /// The have and the held-elsewhere ids of a range of several months that the first request had no place for, each
-    /// asked once, as many a request as the relay takes. All of them, also after one served: each month with a served
-    /// id is asked again alone.
-    async fn ask_months(&mut self, more: &[EventId], check: &mut Check<'_>) -> Result<(), Status> {
-        for ids in more.chunks(self.ctx.ids_per_request()) {
-            let bytes = ids.len().saturating_mul(EVENT_BYTES_START);
-            let mut reserve = Some(self.reserve(bytes).await.map_err(|a| unsent(&a))?);
-            self.ask_ids(Vec::new(), ids.to_vec(), check, &mut reserve)
-                .await?;
-        }
-        Ok(())
-    }
-
-    /// The need ids that collect names after its sample, as many a request as the relay takes, each with a permit for
-    /// its answer.
-    /// An answer that leaves its ids not checkable stops the others: the ids asked so far give the verdict.
-    async fn ask_more(&mut self, more: &[EventId], check: &mut Check<'_>) -> Result<(), Status> {
-        for ids in more.chunks(self.ctx.ids_per_request()) {
-            let bytes = ids.len().saturating_mul(EVENT_BYTES_START);
-            let mut reserve = Some(self.reserve(bytes).await.map_err(|a| unsent(&a))?);
-            self.ask_ids(ids.to_vec(), Vec::new(), check, &mut reserve)
-                .await?;
-            let last = check.outcomes.0.last();
-            if last.is_some_and(|c| c.outcome == IdOutcome::NotCheckable) {
-                break;
+    /// Asks the requests of `checks`, the first one out of `reserve` when it holds one, each other with a permit of its
+    /// own. An answer that leaves need ids not checkable stops those after it: the ids asked so far give the verdict.
+    /// `Err`: another end stopped the session, and `checks` keeps the ids left.
+    async fn ask_checks(
+        &mut self,
+        checks: &mut Checks,
+        b: &mut Bodies,
+        reserve: &mut Option<Permit>,
+    ) -> Result<(), Status> {
+        while let Some(mut ids) = checks.requests.pop_front() {
+            if reserve.is_none() {
+                let n = ids.need.len().saturating_add(ids.once.len());
+                match self.reserve(n.saturating_mul(EVENT_BYTES_START)).await {
+                    Ok(permit) => *reserve = Some(permit),
+                    Err(answer) => {
+                        checks.requests.push_front(ids);
+                        return Err(unsent(&answer));
+                    }
+                }
+            }
+            let asked = self.ask_ids(&mut ids, checks, b, reserve).await;
+            *reserve = None;
+            match asked {
+                Ok(()) => {}
+                Err(Status::Violation) => return Err(Status::Violation),
+                Err(status) => {
+                    checks.requests.push_front(ids);
+                    return Err(status);
+                }
+            }
+            let last = checks.outcomes.0.last();
+            if checks
+                .requests
+                .front()
+                .is_some_and(|next| !next.need.is_empty())
+                && last.is_some_and(|c| c.outcome == IdOutcome::NotCheckable)
+            {
+                checks.requests.clear();
             }
         }
         Ok(())
     }
 
-    /// Asks `need` and `once` by id in one request; then the need ids that it did not serve again, up to `NEED_ATTEMPTS`
-    /// answers that serve none of them: an answer that served some can be a cut (docs/spec/collect.md#class, "Limits from
+    /// Asks `ids` in one request; then the need ids that it did not serve again, up to `NEED_ATTEMPTS` answers that serve
+    /// none of them: an answer that served some can be a cut (docs/spec/collect.md#class, "Limits from
     /// measurement"). A copy that passes admission proves its id served, whatever ends the answer; a `CLOSED` that
     /// refuses nothing (`auth-required:`, `restricted:` or another prefix) and an answer with no `EOSE` (silence, a
     /// closed socket, a message above the limit) leave the ids of the request not checkable. `Err`: another end stopped
-    /// the session.
+    /// the session, and `ids` keeps those left, but for the 1% rule.
     async fn ask_ids(
         &mut self,
-        mut need: Vec<EventId>,
-        mut once: Vec<EventId>,
-        check: &mut Check<'_>,
+        ids: &mut Ids,
+        checks: &mut Checks,
+        b: &mut Bodies,
         reserve: &mut Option<Permit>,
     ) -> Result<(), Status> {
-        let (mut attempts, mut asked) = (0, false);
         let mut left = IdOutcome::NotServed;
-        let mut ended = Ok(());
-        while attempts < NEED_ATTEMPTS && !(need.is_empty() && once.is_empty()) {
-            let ids: Vec<EventId> = need.iter().chain(&once).copied().collect();
-            let (answer, served) = self.by_ids(ids, check.sub, check.r, reserve).await;
-            let at = check.r.sent_ms;
+        while ids.attempts < NEED_ATTEMPTS && !(ids.need.is_empty() && ids.once.is_empty()) {
+            let of = ids.need.iter().chain(&ids.once).copied().collect();
+            let (answer, served) = self.by_ids(of, &mut b.sub, &mut b.r, reserve).await;
+            let at = b.r.sent_ms;
+            let stops = match answer {
+                Answer::Lost if !self.stopping() => None,
+                Answer::Lost | Answer::Unsent => Some(Status::Interrupted),
+                Answer::Refused { .. } | Answer::Paused => Some(Status::Refused),
+                Answer::Budget | Answer::NoPermit => Some(Status::NoCredit),
+                Answer::Violation => Some(Status::Violation),
+                Answer::Eose | Answer::Closed(_) => None,
+            };
             if let Some(served) = &served {
-                asked = true;
-                check.inconsistent |= once.iter().any(|id| served.contains(id));
-                check.outcomes.once(&once, served, &answer, at);
-                once.clear();
-                let before = need.len();
-                let came = need.extract_if(.., |id| served.contains(id));
-                check.outcomes.add(came, IdOutcome::Served, at);
+                ids.asked = true;
+                checks.inconsistent |= ids.once.iter().any(|id| served.contains(id));
+                if stops.is_none() {
+                    let once = std::mem::take(&mut ids.once);
+                    checks.outcomes.once(&once, served, &answer, at);
+                } else {
+                    let came = ids.once.extract_if(.., |id| served.contains(id));
+                    checks.outcomes.add(came, IdOutcome::Served, at);
+                }
+                let before = ids.need.len();
+                let came = ids.need.extract_if(.., |id| served.contains(id));
+                checks.outcomes.add(came, IdOutcome::Served, at);
                 // Some of the need ids: the relay can have cut the answer, so the ids left count no attempt.
-                if need.len() == before {
-                    attempts += 1;
+                if ids.need.len() == before {
+                    ids.attempts += 1;
                 }
             }
-            left = IdOutcome::NotCheckable;
-            match answer {
-                Answer::Eose => {
-                    left = IdOutcome::NotServed;
-                    continue;
-                }
-                Answer::Closed(_) => {}
-                Answer::Lost if !self.stopping() => {}
-                Answer::Lost | Answer::Unsent => ended = Err(Status::Interrupted),
-                Answer::Violation => {
+            match stops {
+                None => {}
+                Some(Status::Violation) => {
                     // The 1% rule ends an answer whose bodies failed the verification: those ids were not served.
-                    left = IdOutcome::NotServed;
-                    ended = Err(Status::Violation);
+                    let need = std::mem::take(&mut ids.need);
+                    checks.outcomes.add(need, IdOutcome::NotServed, at);
+                    let once = std::mem::take(&mut ids.once);
+                    checks.outcomes.add(once, IdOutcome::NotCheckable, at);
+                    return Err(Status::Violation);
                 }
-                Answer::Refused { .. } | Answer::Paused => ended = Err(Status::Refused),
-                Answer::Budget | Answer::NoPermit => ended = Err(Status::NoCredit),
+                Some(status) => return Err(status),
             }
-            break;
+            if !matches!(answer, Answer::Eose) {
+                left = IdOutcome::NotCheckable;
+                break;
+            }
         }
-        if asked {
-            check.outcomes.add(need, left, check.r.sent_ms);
+        if ids.asked {
+            let need = std::mem::take(&mut ids.need);
+            checks.outcomes.add(need, left, b.r.sent_ms);
         }
-        ended
+        Ok(())
     }
 
     /// The message limit of the history socket, when it is open.

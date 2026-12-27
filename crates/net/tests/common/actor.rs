@@ -35,9 +35,13 @@ use bigbrotr_replay::{Config, Rate};
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::time::Instant;
 
-/// The start values, at the start value of `max_event_size` (docs/spec/config.md#event-size).
+/// The start values, at the start value of `max_event_size` (docs/spec/config.md#event-size), but for the first piece
+/// of a NIP-77 session, which names every id of its window that the lists hold.
 pub(crate) fn limits() -> Limits {
-    Limits::start(512 * 1024)
+    Limits {
+        piece_first: u64::MAX,
+        ..Limits::start(512 * 1024)
+    }
 }
 /// The pools of the actor tests: room for every message of a test, so no test waits for a permit unless it says so.
 pub(crate) const POOL_BYTES: u64 = 64 << 20;
@@ -778,6 +782,10 @@ impl Run {
                 .expect("the actor ended");
             match report {
                 Report::Asked { session } => self.asked.push(session),
+                // No body of a piece is asked: the test plays a collect that got each one from another relay.
+                Report::Bodies { reply, .. } => {
+                    let _ = reply.send(actor::Next::Done);
+                }
                 other => break other,
             }
         };

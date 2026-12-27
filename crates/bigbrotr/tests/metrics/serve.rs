@@ -423,7 +423,7 @@ fn handles_reach_the_role() {
             merge_pool_ratio,
             inserts_delayed_total,
             inserts_rejected_total,
-            wanted_rows,
+            wanted_ids,
             days_marked,
             cold_bytes,
             disk_free_ratio,
@@ -448,7 +448,7 @@ fn handles_reach_the_role() {
         merge_pool_ratio.set(0.125);
         inserts_delayed_total.inc_by(24);
         inserts_rejected_total.inc_by(25);
-        wanted_rows.set(26);
+        wanted_ids.set(26);
         days_marked.set(27);
         cold_bytes.set(28);
         disk_free_ratio.set(0.75);
@@ -476,10 +476,12 @@ fn handles_reach_the_role() {
             admitted: _, // `count` below is its one writer
             known_queue,
             unserved_ids,
+            repeated_bytes,
         } = admission.clone();
         admission.count("bad_sig", 35);
         known_queue.set(36);
         unserved_ids.inc_by(37);
+        repeated_bytes.inc_by(46);
         let CensusMetrics {
             relays,
             last_round_timestamp_seconds,
@@ -541,7 +543,7 @@ fn handles_reach_the_role() {
             ("bb_store_merge_pool_ratio", 0.125),
             ("bb_store_inserts_delayed_total", 24.0),
             ("bb_store_inserts_rejected_total", 25.0),
-            ("bb_store_wanted_rows", 26.0),
+            ("bb_store_wanted_ids", 26.0),
             ("bb_store_days_marked", 27.0),
             ("bb_store_cold_bytes", 28.0),
             ("bb_store_disk_free_ratio", 0.75),
@@ -556,6 +558,7 @@ fn handles_reach_the_role() {
             ("bb_collect_admitted_total{result=\"bad_sig\"}", 35.0),
             ("bb_collect_known_queue", 36.0),
             ("bb_collect_unserved_ids_total", 37.0),
+            ("bb_collect_repeated_body_bytes_total", 46.0),
             ("bb_census_relays{state=\"active\",health=\"down\"}", 33.0),
             ("bb_census_last_round_timestamp_seconds", 34.0),
             ("bb_census_canary_ok", 1.0),
@@ -710,13 +713,13 @@ fn roles_do_not_mix() {
         outer_handles.net.requests.inc_by(1);
         let (_, stray) = crate::metrics::registry();
         stray.net.requests.inc_by(100);
-        stray.store.wanted_rows.set(100);
+        stray.store.wanted_ids.set(100);
         beside(inner, Role::Collect, move |inner_handles| {
             inner_handles.net.requests.inc_by(2);
             for (addr, requests) in [(outer_addr, 1.0), (inner_addr, 2.0)] {
                 let body = scrape(addr);
                 assert_eq!(sample(&body, "bb_net_requests_total"), Some(requests));
-                assert_eq!(sample(&body, "bb_store_wanted_rows"), Some(0.0));
+                assert_eq!(sample(&body, "bb_store_wanted_ids"), Some(0.0));
             }
             0
         })

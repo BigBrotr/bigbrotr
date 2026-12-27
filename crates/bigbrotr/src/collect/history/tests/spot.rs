@@ -113,15 +113,15 @@ pub(super) fn of_kinds(kinds: &[u16], at: u64) -> Vec<Event> {
 
 // spot::failed_need_sample_asks_on. Property: a need id with a known body that its announcer does not serve gets no
 // `neg` sighting and counts in `missing`, also when the sample of 20 did not hold it; by the 1% rule they make the
-// session a `violation` or not. The record holds the 25 events of 2023-11 from another relay. P
+// session fail or not. The record holds the 25 events of 2023-11 from another relay. P
 // (`Hostile::AdvertisePopular`) announces them and serves none: 10 or more of its sample fail, so it asks no more than
-// the sample, 3 times, and ends `violation` with no sighting at all. W (`Hostile::Withhold`) serves 19 of them: at
-// least one of its 6 others is in the sample, so it asks the 5 ids left over too, finds all 6, ends `ok` with `missing`
-// 6 (fewer than 10) and has a `neg` sighting of each of the 19. V (`Hostile::Advertise`) serves the 25 and also
-// announces 20 made-up ids: its sample passes, so each of the 25 has its `neg` sighting on V, and the 20 made-up ids,
-// fetched 3 times each and never served, have no sighting and end the session `violation` (20 of 45 ids). Hostile: the
-// three announce what they never serve. Oracles: the request log of each replay relay, `sightings` and `sessions
-// FINAL`, read with SQL of this test; the rules of docs/spec/collect.md#spot-checks and #nip77 ("Unserved ids").
+// the sample, 3 times, and its session ends `violation` with no sighting at all, as another relay has the bodies. W
+// (`Hostile::Withhold`) serves 19 of them: at least one of its 6 others is in the sample, so it asks the 5 ids left over
+// too, finds all 6, ends `ok` with `missing` 6 (fewer than 10) and has a `neg` sighting of each of the 19. V
+// (`Hostile::Advertise`) serves the 25 and also announces 20 made-up ids: the 20, asked 3 times each and never served,
+// end its session `interrupted`, as the first of the relay (20 of 45 ids), with no `neg` sighting. Hostile: the three announce what they never
+// serve. Oracles: the request log of each replay relay, `sightings` and `sessions FINAL`, read with SQL of this test; the
+// rules of docs/spec/collect.md#spot-checks and #nip77 ("Unserved ids").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failed_need_sample_asks_on() {
     let db = TempDb::new().await;
@@ -164,8 +164,8 @@ async fn failed_need_sample_asks_on() {
     .await;
     let corpus = ids(&events.iter().collect::<Vec<_>>());
     let kept = ids(&served.iter().collect::<Vec<_>>());
-    role.until("the neg sighting of each id that V and W serve", || async {
-        sightings_by(&db, v, "neg").await == corpus && sightings_by(&db, w, "neg").await == kept
+    role.until("the neg sighting of each id that W serves", || async {
+        sightings_by(&db, w, "neg").await == kept
     })
     .await;
     let made_up = made_up(&tapped, &events);
@@ -194,7 +194,8 @@ async fn failed_need_sample_asks_on() {
     }
 
     let (status, t_from, t_to, _, missing, _) = asked_november(&db, v, "neg").await.remove(0);
-    assert_eq!((status.as_str(), missing), ("violation", 20));
+    assert_eq!((status.as_str(), missing), ("interrupted", 20));
+    assert!(sightings_by(&db, v, "neg").await.is_empty());
     assert_eq!(t_from, t_to, "covers nothing");
     assert_eq!(made_up.len(), 20);
     for id in &made_up {
@@ -203,15 +204,13 @@ async fn failed_need_sample_asks_on() {
 }
 
 // spot::have_sample_served_is_inconsistent. Property: a NIP-77 relay that serves by id an id it left out of its set
-// ends `inconsistent`: its session covers nothing, its held `neg` sightings are dropped, its `wanted` rows are deleted
-// and never fetched, and the `req` sightings of the bodies it served by id stay. H (`Hostile::HideFromSet`) holds 40
-// events of 2023-11 and leaves those with an even first byte out of its NIP-77 set; the record holds 12 of those as
-// `live` sightings of H (H's local set: its have list, all of it sampled), half of the others from another relay (need
-// ids whose body is known), and none of the rest (wanted). Hostile: H hides events from its set and serves them by id.
-// Race: the next session of H can want the same ids before the epoch that deletes the rows of the first commits; it
-// writes them again at its own end (`neg::failed_delete_races`), so only the rows written before the end of the first
-// are checked. Oracles: the request log of H, `sightings`, `wanted`
-// and `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#spot-checks ("What a failed check does").
+// ends `inconsistent`: its session covers nothing, its held `neg` sightings are dropped, and the `req` sightings of the
+// bodies it served by id stay, those of its piece and those of the sample. H (`Hostile::HideFromSet`) holds 40 events of
+// 2023-11 and leaves those with an even first byte out of its NIP-77 set; the record holds 12 of those as `live`
+// sightings of H (H's local set: its have list, all of it sampled), half of the others from another relay (need ids
+// whose body is known), and none of the rest. Hostile: H hides events from its set and serves them by id. Oracles: the
+// request log of H, `sightings` and `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#spot-checks ("What
+// a failed check does").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn have_sample_served_is_inconsistent() {
     let db = TempDb::new().await;
@@ -245,25 +244,13 @@ async fn have_sample_served_is_inconsistent() {
         !asked_november(&db, h, "neg").await.is_empty()
     })
     .await;
-    let (status, t_from, t_to, _, _, ended_ms) = asked_november(&db, h, "neg").await.remove(0);
+    let (status, t_from, t_to, ..) = asked_november(&db, h, "neg").await.remove(0);
     assert_eq!(status, "inconsistent");
     assert_eq!(t_from, t_to, "covers nothing");
     let (have, known, unknown) = (ids(&have), ids(known), ids(unknown));
-    role.until("the wanted rows of the first session deleted", || async {
-        let left: i64 = db
-            .postgres()
-            .query_one(
-                "SELECT count(*) FROM wanted WHERE relay = $1 AND at <= to_timestamp($2::bigint::float8 / 1000)",
-                &[&i32::try_from(h.0).unwrap(), &ended_ms],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        left == 0
-    })
-    .await;
-    role.until("a req sighting of each have id that H served", || async {
-        sightings_by(&db, h, "req").await.is_superset(&have)
+    let served: BTreeSet<EventId> = have.union(&unknown).copied().collect();
+    role.until("a req sighting of each id that H served", || async {
+        sightings_by(&db, h, "req").await.is_superset(&served)
     })
     .await;
     role.stop().await;
@@ -274,8 +261,7 @@ async fn have_sample_served_is_inconsistent() {
     );
     let asked = asked_ids(&net, 0);
     assert!(asked.is_superset(&have), "the have sample: all of them");
-    assert!(asked.is_disjoint(&unknown), "no wanted id fetched");
-    assert!(asked.is_subset(&have.union(&known).copied().collect()));
+    assert!(asked.is_subset(&served.union(&known).copied().collect()));
 }
 
 // spot::walk_missing_known_id_served_is_inconsistent. Property: a walk whose relay leaves out of its broad answers an
@@ -415,12 +401,12 @@ async fn walk_check_unread_covers_nothing() {
     }
 }
 
-/// Whether a session waits for a lock on `wanted` that the session of `db` holds.
+/// Whether a session waits for a lock on `refetch` that the session of `db` holds.
 async fn step_waits(db: &TempDb) -> bool {
     let n: i64 = db
         .postgres()
         .query_one(
-            "SELECT count(*) FROM pg_locks WHERE relation = 'wanted'::regclass AND NOT granted",
+            "SELECT count(*) FROM pg_locks WHERE relation = 'refetch'::regclass AND NOT granted",
             &[],
         )
         .await
@@ -433,7 +419,7 @@ async fn step_waits(db: &TempDb) -> bool {
 // while the runner is inside a plan step, so the bytes of its page reservation go back to the history pool however
 // long that step takes. Two paged relays hold 10 events of 2023-11 each. The tap holds the check of each walk of
 // 2023-11: both walks have read their pages and stand on what is left of a reservation. Then a second session takes
-// `LOCK TABLE wanted`, so the plan step stops in the read of the sweep, as it stops in the load of a large window, and
+// `LOCK TABLE refetch`, so the plan step stops in the read of that table, as it stops in the load of a large window, and
 // the relays stop. The test gives the checks to the stage: the history pool reads 0 while the step still waits on the
 // lock. Hostile: relays that stop while a check waits. Race: the check comes while the runner is in a step. With the
 // lock gone the runner writes both ends `ok` over the whole window. Source of truth: the pool's own count, against the
@@ -472,7 +458,7 @@ async fn walk_check_answered_during_a_plan_step() {
     .await;
 
     let lock = db.postgres();
-    lock.batch_execute("BEGIN; LOCK TABLE wanted IN ACCESS EXCLUSIVE MODE")
+    lock.batch_execute("BEGIN; LOCK TABLE refetch IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
     role.until("the plan step waits on the lock", || step_waits(&db))
@@ -523,7 +509,7 @@ async fn walk_check_answered_during_a_plan_step() {
 // spot::walk_ends_during_the_last_plan_step. Property: a clean stop closes every session, also one whose actor
 // reported its end while the runner was inside a plan step and did not read it before the stop. Eight paged relays
 // hold 10 events of 2023-11 each. The tap holds the check of each walk of 2023-11; the plan step stops on `LOCK TABLE
-// wanted`, as in `walk_check_answered_during_a_plan_step`; the test gives the checks to the stage, so the walks end
+// refetch`, as in `walk_check_answered_during_a_plan_step`; the test gives the checks to the stage, so the walks end
 // while the step waits. Race: the stop is sent before the lock goes, so the runner finds the stop and the eight ends
 // at the same time. Each walk has its final row, `ok` over the whole window, and no row is `open`. Source of truth:
 // `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#start-stop-crash ("Clean stop": close every
@@ -560,7 +546,7 @@ async fn walk_ends_during_the_last_plan_step() {
     })
     .await;
     let lock = db.postgres();
-    lock.batch_execute("BEGIN; LOCK TABLE wanted IN ACCESS EXCLUSIVE MODE")
+    lock.batch_execute("BEGIN; LOCK TABLE refetch IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
     role.until("the plan step waits on the lock", || step_waits(&db))
@@ -1722,7 +1708,7 @@ async fn ids_of_each_month_from_its_pool() {
         check.stretch.window.t_from = OCT_1;
         let window = check.stretch.window;
         let of = (&check.stretch, window);
-        let got = c.pools.sample(relay, of, |_| false, (3, at)).await.unwrap();
+        let got = c.pools.sample(relay, of, (3, at)).await.unwrap();
         let (of_oct, of_nov) = got
             .iter()
             .partition::<Vec<Known>, _>(|k| k.created_at < NOV_1);
@@ -1781,7 +1767,7 @@ async fn ids_of_the_last_days_from_pools_of_hours() {
         let mut check = november(relay, HashMap::new(), 0);
         check.stretch.window = window;
         let of = (&check.stretch, window);
-        let got = c.pools.sample(relay, of, |_| false, (3, now_ms)).await;
+        let got = c.pools.sample(relay, of, (3, now_ms)).await;
         let ids: Vec<EventId> = got.unwrap().into_iter().map(|k| k.id).collect();
         ids.into_iter().collect::<BTreeSet<EventId>>()
     };
@@ -1894,6 +1880,7 @@ fn end_of_november(c: &Checker, relay: RelayId) -> (Status, u64) {
         asked: true,
         gap_from_ms: None,
         cause: None,
+        parked: false,
     };
     c.hub.cut_unproved(&mut e);
     (e.status, e.window.t_from)
@@ -1926,7 +1913,7 @@ async fn closed_window_kinds_of_the_record() {
     sightings_given(&db, &held, Method::Live).await;
     let checked = async |relay, named| {
         let mut c = checker(&db).await;
-        c.hub.run(SessionId(7), relay, None);
+        c.hub.run(SessionId(7));
         let mut check = november(relay, named, full);
         check.stretch.started = started;
         let (known, _) = c.ids(&check).await.unwrap();

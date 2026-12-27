@@ -926,6 +926,11 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/items/*/compared",
     ),
     (
+        "bigbrotr.stats.zaps/1",
+        "`Receipt amounts (unverified)` stands before the first amount",
+        "/verified",
+    ),
+    (
         "bigbrotr.backup.verify/1",
         "a step that ended is past its stop",
         "/stop",

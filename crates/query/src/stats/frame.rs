@@ -31,7 +31,7 @@ use crate::provenance::{Days, is_in};
 use crate::{Budget, Query, ReadError, Rest};
 
 /// The tables that count no relay: the version of the relay map says nothing of them.
-const NO_RELAY: [&str; 7] = [
+const NO_RELAY: [&str; 9] = [
     "active_authors",
     "author_dist",
     "author_volume_month",
@@ -39,6 +39,8 @@ const NO_RELAY: [&str; 7] = [
     "deletion_log",
     "kind_day",
     "seen_day",
+    "zap_month",
+    "zap_signer_month",
 ];
 
 /// The tables that say which insert days wrote an event of a month: `kind_day` has every month, and `seen_day`, which

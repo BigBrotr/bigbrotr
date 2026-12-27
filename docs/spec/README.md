@@ -341,7 +341,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | no holder left | events that no audited holder still returns | `stats.no_holder_left` | "no audited holder still has it" | `stats no-holder-left` | A C W S | "lost from Nostr" |
 | selective absence | expected events of some authors that a relay does not return, with the other explanations | `stats.selective_absence`; `explanations` | the label of [web.md#stats](web.md#stats) | `stats selective-absence` | A C W S | "censorship", "evidence" |
 | relay reach | per relay: reachable, unreachable and unknown time, and latency, from this installation | `stats.relay_reach`; `reach` | "Reachable, 30 d" | `stats relay-reach` | A C W S | "uptime report", one score |
-| zap receipt amounts | amounts that zap receipts state, unverified | `stats.zaps`; `msat`, `p50_msat`, `receipts` | "Receipt amounts (unverified)" | `stats zaps` | A C W S | "zaps sent", "volume" |
+| zap receipt amounts | amounts that zap receipts state, unverified; a whole number of millisatoshi in a document, sats on a terminal and a page | `stats.zaps`; `msat`, `p50_msat`, `receipts` | "Receipt amounts (unverified)" | `stats zaps` | A C W S | "zaps sent", "volume" |
 | rank | the scaled value (0 to 100) of a key in the newest converged run | `rank`, `score`, `position`, `run`; `bigbrotr.rank/1`, `bigbrotr.rank_estimate/1` | "rank 25 · run 412 of 2026-12-09" | `rank [<key>]`, `rank --from` | A C W S X | "reputation", "trust score" |
 
 **Reading: documents, pages, limits, problems**

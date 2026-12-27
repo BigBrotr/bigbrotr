@@ -15,7 +15,7 @@ pub(crate) const AUTHOR: &str = "11111111111111111111111111111111111111111111111
 /// The time of the last acknowledged batch: the `as_of_ms` of an answer that reads the record.
 pub(crate) const AS_OF: u64 = 1_796_860_000_000;
 
-const DAILY: [&str; 19] = [
+const DAILY: [&str; 21] = [
     "arrival_spread",
     "id_checks",
     "relay_reach",
@@ -35,6 +35,8 @@ const DAILY: [&str; 19] = [
     "headline_log",
     "deletion_log",
     "cited_day",
+    "zap_month",
+    "zap_signer_month",
 ];
 const MONTHLY: [&str; 9] = [
     "deletion_compliance",
@@ -280,6 +282,21 @@ async fn statistics(db: &TempDb) {
             format!(
                 "(1, {D}, 86000, 400, 0, 0, 6, [80, 90], [120]), (2, {D}, 0, 0, 86400, 0, 0, [], [])"
             ),
+        ),
+        (
+            "zap_month (month, target_type, target, ins, receipts, msat, amounts, invalid, repeated, implausible, self_n, \
+             self_msat, recv_n, recv_msat)",
+            ["'p'", "'P'"]
+                .map(|of| {
+                    format!(
+                        "(202611, {of}, unhex('{AUTHOR}'), {D}, 3, 24000, [21000, 1000, 2000], 1, 0, 0, 0, 0, 0, 0)"
+                    )
+                })
+                .join(", "),
+        ),
+        (
+            "zap_signer_month (month, signer, ins, receipts, invalid, repeated, implausible, self_n, recv_n, unknown)",
+            format!("(202611, repeat('a', 32), {D}, 3, 1, 0, 0, 0, 0, 2)"),
         ),
     ] {
         run(db, &format!("INSERT INTO {table} VALUES {rows}")).await;

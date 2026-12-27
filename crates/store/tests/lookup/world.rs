@@ -516,6 +516,7 @@ pub(crate) struct Ses {
     pub(crate) status: &'static str,
     pub(crate) found: u64,
     pub(crate) missing: u64,
+    pub(crate) remote_ids: u64,
     pub(crate) rejected: u32,
 }
 
@@ -538,6 +539,7 @@ impl Ses {
             status: "ok",
             found,
             missing: 0,
+            remote_ids: 0,
             rejected: 0,
         }
     }
@@ -555,14 +557,15 @@ pub(crate) async fn sessions(db: &TempDb, all: &[Ses]) {
     for s in all {
         let row = |ended: i64, status: &str, found: u64, rejected: u32| {
             format!(
-                "({}, {}, '{}', '{}', '{{}}', 100, 200, {}, {}, {found}, {}, map('kind', {rejected}), '{status}')",
+                "({}, {}, '{}', '{}', '{{}}', 100, 200, {}, {}, {found}, {}, {}, map('kind', {rejected}), '{status}')",
                 s.id,
                 s.relay,
                 s.access,
                 s.method,
                 ch_ms(s.started),
                 ch_ms(ended),
-                s.missing
+                s.missing,
+                s.remote_ids
             )
         };
         let mut rows = vec![row(0, "open", 0, 0)];
@@ -573,7 +576,7 @@ pub(crate) async fn sessions(db: &TempDb, all: &[Ses]) {
             db,
             &format!(
                 "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, \
-                 missing, rejected, status) VALUES {}",
+                 missing, remote_ids, rejected, status) VALUES {}",
                 rows.join(", ")
             ),
         )

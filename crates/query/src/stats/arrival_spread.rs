@@ -83,10 +83,10 @@ pub async fn arrival_spread(
             .rows("arrival spread by month and kind", &sql, &[])
             .await?;
         let key = |b: &Band| [b.month.into(), b.kind.into(), b.kb.into()];
-        let (rows, next) = frame.with_not_recorded(found, usize::MAX, key);
+        let (rows, next) = frame.with_unknown(&frame.not_recorded, found, usize::MAX, key);
 
         let item = |row| match row {
-            Row::NotRecorded(month) => Ok(ArrivalSpreadItem::NotRecorded(not_recorded(month))),
+            Row::Unknown(month) => Ok(ArrivalSpreadItem::NotRecorded(not_recorded(month))),
             Row::Counted(Band {
                 month,
                 kind,

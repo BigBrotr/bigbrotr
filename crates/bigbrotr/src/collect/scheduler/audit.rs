@@ -149,10 +149,26 @@ impl Audits {
         u64::MAX
     }
 
-    /// A session of the pass over `month` wrote nothing: the whole pass begins again in an hour.
-    pub(crate) fn again(&mut self, month: Partition, now: u64) {
-        let due = now.saturating_add(HOUR_S);
-        self.months.insert(month, Month { due, pass: None });
+    /// An audit of an earlier run that `started` then covered `w`, a part of a month: its pass goes on below. Called for
+    /// the oldest first, after `passed`. So a restart counts no part of a month twice in `sessions.compared`.
+    pub(crate) fn covered(&mut self, w: Window, started: u64, now: u64) {
+        let month = Partition::of(w.t_from);
+        let m = self.months.entry(month).or_default();
+        if started.saturating_add(period(month, now)) < m.due {
+            return;
+        }
+        // A pass goes down, so a part above the last one is of the next pass.
+        let of_pass = m.pass.filter(|(_, below)| w.t_to <= *below);
+        m.pass = Some((of_pass.map_or(started, |(at, _)| at), w.t_from));
+    }
+
+    /// The audit that covered `w` wrote nothing: its pass goes on from the top of `w`, in an hour.
+    pub(crate) fn again(&mut self, w: Window, now: u64) {
+        let m = self.months.entry(Partition::of(w.t_from)).or_default();
+        *m = Month {
+            due: now.saturating_add(HOUR_S),
+            pass: Some((m.pass.map_or(now, |(at, _)| at), w.t_to)),
+        };
     }
 
     /// The audit of `asked`, a part of one month, that ran from `started` to `now` ended with `end`.
@@ -192,7 +208,6 @@ mod tests {
             class: Class::Nip77,
             top: covered.last().map(|w| w.t_to),
             served: 0,
-            room: true,
             depth_limit: None,
             covered,
             revisited: None,
@@ -279,6 +294,49 @@ mod tests {
             whole,
             BTreeMap::from([(MONTHS[0], 2), (MONTHS[1], 2), (MONTHS[2], 0)])
         );
+    }
+
+    // Property: a pass goes on over a restart below its last part, also over a hole of the coverage, and its time is that of
+    // its first part; the parts of a pass that was given up, or that ended before the last whole one, count for nothing.
+    // An audit whose rows were not read is asked again from its own top, and what is above it is not. Source of truth:
+    // docs/spec/collect.md#audit-schedule, by hand.
+    #[test]
+    fn a_pass_goes_on_over_a_restart() {
+        let november = MONTHS[1];
+        let day = |n: u64| november + n * DAY_S;
+        let relay = relay(vec![window(november, day(10)), window(day(12), MONTHS[2])]);
+        let due = |a: &mut Audits, now| a.due(&relay, 0, |_| false, false, now);
+        let mut audits = Audits::default();
+        // A pass that was given up, then the one that runs.
+        for (w, started) in [
+            (window(day(5), day(10)), NOW - 9 * DAY_S),
+            (window(day(20), MONTHS[2]), NOW - 500),
+            (window(day(12), day(20)), NOW - 300),
+            (window(day(4), day(10)), NOW - 100),
+        ] {
+            audits.covered(w, started, NOW);
+        }
+        let rest = window(november, day(4));
+        assert_eq!(due(&mut audits, NOW), Some(rest));
+        // Its rows were not read, before or after the pass was seen to be whole.
+        for looked in [false, true] {
+            audits.ended(rest, (NOW, NOW + 10), End::Covered(rest));
+            if looked {
+                assert_eq!(due(&mut audits, NOW + 10), None);
+            }
+            audits.again(rest, NOW + 10);
+            assert_eq!(due(&mut audits, NOW + 10), None);
+            assert_eq!(due(&mut audits, NOW + 10 + HOUR_S), Some(rest));
+        }
+        audits.ended(rest, (NOW + HOUR_S, NOW + HOUR_S), End::Covered(rest));
+        assert_eq!(due(&mut audits, NOW + HOUR_S), None);
+
+        let mut audits = Audits::default();
+        audits.passed(Partition::of(november), NOW - DAY_S, NOW);
+        audits.covered(window(day(20), MONTHS[2]), NOW - 2 * DAY_S, NOW);
+        assert_eq!(due(&mut audits, NOW), None);
+        let next = NOW + 6 * DAY_S;
+        assert_eq!(due(&mut audits, next), Some(window(day(12), MONTHS[2])));
     }
 
     // Property: a session of history that covered a month down to its start counts as a pass of it, so the month waits a

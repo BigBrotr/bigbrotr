@@ -7,9 +7,9 @@ use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::prune::KindList;
 
-use super::neg::{ids_of, of_kind, verdicts, wanted_rows};
+use super::neg::{ids_of, of_kind, verdicts};
+use super::own::Own;
 use super::relays::set_state;
-use super::sweep::{Own, want};
 use super::*;
 
 const LONG: u16 = 30_023;
@@ -111,6 +111,20 @@ fn hex_of(e: &Event) -> String {
     hex::encode(e.id.0)
 }
 
+/// The rows of `refetch` that name `relay`.
+pub(super) async fn refetch_rows(db: &TempDb, relay: RelayId) -> i64 {
+    let rows = "SELECT count(*) FROM refetch WHERE $1 = ANY (relays)";
+    pg_count(db, rows, relay).await
+}
+
+/// A job asks the bodies of `events` of `relay`: their rows in `refetch`.
+pub(super) async fn ask(db: &TempDb, relay: RelayId, events: &[Event]) {
+    let ids: Vec<Vec<u8>> = events.iter().map(|e| e.id.0.to_vec()).collect();
+    let rows = "INSERT INTO refetch (job, id, relays) SELECT $1::int4, id, ARRAY[$1::int4] FROM unnest($2::bytea[]) AS id";
+    let relay = i32::try_from(relay.0).unwrap();
+    db.postgres().execute(rows, &[&relay, &ids]).await.unwrap();
+}
+
 /// A wiring in which nothing but the refetch has work.
 async fn refetch_only(db: &TempDb, relays: &[(RelayId, RelayUrl)]) -> Role {
     Role::start(db, relays, NO_HISTORY).await
@@ -186,7 +200,7 @@ async fn raise_then_refetch() {
     db.postgres().execute(done, &[]).await.unwrap();
     // The marked event and the other kind have no row: collect asks none for them.
     assert_eq!(step(&db).await, Step::Runs(Kind(LONG)));
-    let rows = "SELECT encode(id, 'hex') FROM wanted WHERE job IS NOT NULL";
+    let rows = "SELECT encode(id, 'hex') FROM refetch";
     let rows = db.postgres().query(rows, &[]).await.unwrap();
     let asked: BTreeSet<String> = rows.iter().map(|row| row.get(0)).collect();
     let of: Vec<Event> = served.iter().chain([gone, gone_too]).cloned().collect();
@@ -222,14 +236,13 @@ async fn raise_then_refetch() {
             .unwrap(),
         0
     );
-    let open = "SELECT count(*) FROM wanted WHERE relay >= $1";
+    let open = "SELECT count(*) FROM refetch WHERE $1 >= 0";
     assert_eq!(pg_count(&db, open, RelayId(0)).await, 0);
 }
 
 // Property: a cancel in the middle ends the job, leaves no row of it and keeps the bodies that came; no later step of
-// collect or of maintain asks or writes more. A row of a NIP-77 id beside them stays. Then a new refetch brings the
-// rest. The relay serves 500 ids a request, one request a step of the plan, so the cancel after the first answer finds
-// 700 ids open. Source of truth: the level of each stored row, `wanted`, `job` and the request log.
+// collect or of maintain asks or writes more. Then a new refetch brings the rest. The relay serves 500 ids a request, one request a step of the plan, so the cancel after the first answer finds
+// 700 ids open. Source of truth: the level of each stored row, `refetch`, `job` and the request log.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn cancel_stops() {
     let db = TempDb::new().await;
@@ -241,14 +254,7 @@ async fn cancel_stops() {
     raised(&db).await;
     command(&db, "30023", false).await;
     assert_eq!(step(&db).await, Step::Runs(Kind(LONG)));
-    assert_eq!(wanted_rows(&db, relay).await, 1_200);
-    // The row of a relay whose host is paused waits for the sweep.
-    let url = canonical("ws://paused.test").unwrap();
-    let paused = db.store().relay_id(&url, "operator").await.unwrap();
-    asks::write_class(&db, paused, Class::Live).await;
-    want(&db, paused, &of_kind(1, 1, NOV_1)).await;
-    let mut relays = own.relays.clone();
-    relays.push((paused, url.clone()));
+    assert_eq!(refetch_rows(&db, relay).await, 1_200);
 
     let full = || async {
         stored(&db)
@@ -259,17 +265,16 @@ async fn cancel_stops() {
     };
     let wiring = Wiring {
         every: Duration::from_secs(86_400),
-        paused: vec![url],
         ..Wiring::default()
     };
-    let mut role = Role::start_with(&db, &relays, NO_HISTORY, wiring).await;
+    let mut role = Role::start_with(&db, &own.relays, NO_HISTORY, wiring).await;
     while full().await == 0 {
         assert!(role.steps() < 100, "no richer row");
         role.step_and_epoch().await;
     }
     let doc = command(&db, "30000-30100", true).await;
     assert_eq!((doc.action, doc.kinds.len()), (Action::Cancelled, 1));
-    assert_eq!(wanted_rows(&db, relay).await, 0);
+    assert_eq!(refetch_rows(&db, relay).await, 0);
     let asked = || own.asked(0).iter().map(BTreeSet::len).sum::<usize>();
     let at_cancel = asked();
     for _ in 0..4 {
@@ -283,13 +288,7 @@ async fn cancel_stops() {
     let asked = asked();
     assert_eq!(asked, at_cancel);
     assert!((500..1_200).contains(&asked), "{asked} asked");
-    assert_eq!(
-        (
-            wanted_rows(&db, relay).await,
-            wanted_rows(&db, paused).await
-        ),
-        (0, 1)
-    );
+    assert_eq!(refetch_rows(&db, relay).await, 0);
 
     command(&db, "30023", false).await;
     let mut end = None;
@@ -307,7 +306,7 @@ async fn cancel_stops() {
 
 // Property: a stop of collect and of maintain in the middle loses nothing and leaves no wait: the rows stay, the next
 // start asks the ids whose body did not come, and the refetch ends with every event at `full` and its first insert day.
-// Race: the kill comes with a body request on its way. Source of truth: the stored rows and `wanted`.
+// Race: the kill comes with a body request on its way. Source of truth: the stored rows and `refetch`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_restart_goes_on() {
     let db = TempDb::new().await;
@@ -325,7 +324,7 @@ async fn a_restart_goes_on() {
         .until("a request", || async { !own.asked(0).is_empty() })
         .await;
     first.kill().await;
-    assert!(wanted_rows(&db, relay).await > 0);
+    assert!(refetch_rows(&db, relay).await > 0);
 
     let mut second = refetch_only(&db, &own.relays).await;
     assert_eq!(to_its_end(&mut second, &db).await, (700, 0, 0));
@@ -402,7 +401,7 @@ fn replay(relays: usize) -> Config {
 }
 
 // Property: an event that a prune removed after its row was written stays removed: its body writes no event row, and
-// its `wanted` row goes. One that a mark lowered meanwhile stays lowered. Race: both come between the page of maintain
+// its row in `refetch` goes. One that a mark lowered meanwhile stays lowered. Race: both come between the page of maintain
 // and the request of collect. Source of truth: the rows that this test deleted and lowered.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_prune_beside_it_brings_nothing_back() {
@@ -415,7 +414,7 @@ async fn a_prune_beside_it_brings_nothing_back() {
     raised(&db).await;
     command(&db, "30023", false).await;
     step(&db).await;
-    assert_eq!(wanted_rows(&db, relay).await, 3);
+    assert_eq!(refetch_rows(&db, relay).await, 3);
     db.lower(&events[1].id).await;
     let deleted = "DELETE FROM events WHERE id = unhex(?) SETTINGS lightweight_deletes_sync = 2";
     let deleted = db.clickhouse().query(deleted).bind(hex_of(&events[0]));
@@ -437,13 +436,13 @@ async fn a_prune_beside_it_brings_nothing_back() {
         levels.collect::<BTreeMap<_, _>>(),
         want.map(|(e, level)| (hex_of(e), level.to_owned())).into()
     );
-    assert_eq!(wanted_rows(&db, relay).await, 0);
+    assert_eq!(refetch_rows(&db, relay).await, 0);
 }
 
 // Property: no body of a refetch goes above the level of collect, and at credit 0 nothing is asked and no wait ends.
 // Restricted: collect runs with the kind at `lean`, as after a file that went back. The relay is asked once for the
 // event, the row stays `lean` with its first insert day, and the event counts as not served. Source of truth: the
-// request log, and `wanted` while the credit is 0, for longer on the plan's clock than an id waits for a relay.
+// request log, and `refetch` while the credit is 0, for longer on the plan's clock than an id waits for a relay.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn credit_and_level_of_collect_hold() {
     let db = TempDb::new().await;
@@ -463,7 +462,7 @@ async fn credit_and_level_of_collect_hold() {
     let mut role = Role::start_with(&db, &own.relays, NO_HISTORY, wiring).await;
     asks::steps_on(&mut role, 10).await;
     assert!(own.asked(0).is_empty());
-    assert_eq!(wanted_rows(&db, relay).await, 1);
+    assert_eq!(refetch_rows(&db, relay).await, 1);
 
     role.credit.set(CREDIT);
     assert_eq!(to_its_end(&mut role, &db).await, (0, 1, 0));
@@ -473,8 +472,8 @@ async fn credit_and_level_of_collect_hold() {
 }
 
 // Property: an id none of whose relays can be asked holds the job for an hour of the plan's clock and no longer: its
-// rows go, and it counts as not served. The rows of an id with a second relay go with the body from there. The first
-// relay is no active one any more, so it has no actor. Source of truth: `wanted` before and after that hour.
+// row goes, and it counts as not served. The row of an id with a second relay goes with the body from there. The first
+// relay is no active one any more, so it has no actor. Source of truth: `refetch` before and after that hour.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_relay_that_left_ends_the_wait() {
     let db = TempDb::new().await;
@@ -493,7 +492,7 @@ async fn a_relay_that_left_ends_the_wait() {
     step(&db).await;
     set_state(&db, left, "dormant").await;
     assert_eq!(
-        (wanted_rows(&db, left).await, wanted_rows(&db, up).await),
+        (refetch_rows(&db, left).await, refetch_rows(&db, up).await),
         (2, 1)
     );
     let wiring = Wiring {
@@ -506,7 +505,7 @@ async fn a_relay_that_left_ends_the_wait() {
         role.step_and_epoch().await;
     }
     role.until("the body from the second relay", || async {
-        (wanted_rows(&db, left).await, wanted_rows(&db, up).await) == (1, 0)
+        (refetch_rows(&db, left).await, refetch_rows(&db, up).await) == (1, 0)
     })
     .await;
     assert_eq!(step(&db).await, Step::Runs(Kind(LONG)));
@@ -514,7 +513,7 @@ async fn a_relay_that_left_ends_the_wait() {
         role.step_and_epoch().await;
     }
     role.until("the rows of the other id go", || async {
-        wanted_rows(&db, left).await == 0
+        refetch_rows(&db, left).await == 0
     })
     .await;
     assert_eq!(to_its_end(&mut role, &db).await, (1, 1, 0));
@@ -524,7 +523,7 @@ async fn a_relay_that_left_ends_the_wait() {
 // Property: the time at credit 0 is no part of the hour that an id waits for a relay, and it does not start that hour
 // again: with every third step at credit 0 the row stays for 3,000 s with credit, 4,200 s of the plan's clock, and goes
 // at 3,600 s with credit, so the job ends. The one relay of the event is dormant. Source of truth: the step of the
-// runner's line that drops the row, by the steps of the plan, 600 s each, and `wanted` after it.
+// runner's line that drops the row, by the steps of the plan, 600 s each, and `refetch` after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn credit_0_stops_the_hour_of_an_id() {
     let db = TempDb::new().await;
@@ -558,7 +557,7 @@ async fn credit_0_stops_the_hour_of_an_id() {
         of_it.map(|(step, ..)| *step).collect()
     };
     assert_eq!(dropped, [10]);
-    assert_eq!(wanted_rows(&db, left).await, 0);
+    assert_eq!(refetch_rows(&db, left).await, 0);
     assert_eq!(to_its_end(&mut role, &db).await, (0, 1, 0));
     role.stop().await;
 }

@@ -10,10 +10,10 @@ use std::process::{Command, Output, Stdio};
 use bigbrotr_store::testkit::fresh_name;
 use serde_json::{Value, json};
 
-use super::Removed;
 use super::generated::{BASE, BIN, SEEDS, mounts, this_build};
 use super::read;
 use super::stack::release_compose;
+use super::{Removed, cores};
 
 /// `docker run … init FLAGS --json` in the folder `dir` of the host: the exit code and the document.
 fn init(dir: &Path, flags: &[&str]) -> (i32, Value) {

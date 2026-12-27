@@ -147,7 +147,7 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
             Input::Wanted,
             "to fetch",
             Some(format!("{} known ids", n(doc.wanted))),
-            format!("no new NIP-77 list above {}", n(doc.wanted_max)),
+            format!("the memory holds {}", n(doc.wanted_max)),
         ),
         (
             Input::Disk,
