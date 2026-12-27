@@ -154,33 +154,51 @@ fn is_extension(word: &str) -> bool {
     })
 }
 
+/// What a search can read while the text index is built.
+pub(crate) struct BuiltPart {
+    /// The first second of the oldest month built, Unix seconds.
+    pub(crate) from: u64,
+    /// The share of the index that is built, 0 to 100.
+    pub(crate) progress: u8,
+}
+
 impl Query {
-    /// Nothing when the search of `f` can run, which is only with the whole index: `422 search-unavailable` with search
-    /// off, or when `f` names kinds and the index holds none of them, `503 search-building` before the end of the build.
-    /// It reads no event.
-    pub(crate) async fn can_search(&self, f: &Filter) -> Result<(), ReadError> {
-        match self.text_index().await? {
-            Some(TextIndex {
-                state: SearchSurface::Ready,
-                kinds,
-                ..
-            }) => {
-                if f.kinds.is_empty() || f.kinds.iter().any(|k| kinds.contains(Kind(*k))) {
-                    Ok(())
-                } else {
-                    Err(ReadError::SearchUnavailable(NoSearch::Kinds(kinds)))
-                }
+    /// The part of the range of `f` that a search can read now, when the index lacks months of it; `None`: all of it, as with
+    /// `ids` or `coordinates`, whose words are tested on the bodies. `422 search-unavailable` with search off, or when `f`
+    /// names kinds and the index holds none of them, `503 search-building` when no month of the range is built. It reads
+    /// no event.
+    pub(crate) async fn built_part(&self, f: &Filter) -> Result<Option<BuiltPart>, ReadError> {
+        let index = self.text_index().await?;
+        let Some(index) = index.filter(|index| index.state != SearchSurface::Disabled) else {
+            return Err(ReadError::SearchUnavailable(NoSearch::Off));
+        };
+        let holds = |k: &u16| index.kinds.contains(Kind(*k));
+        if !f.kinds.is_empty() && !f.kinds.iter().any(holds) {
+            return Err(ReadError::SearchUnavailable(NoSearch::Kinds(index.kinds)));
+        }
+        let is_by_id = !f.ids.is_empty() || !f.coordinates.is_empty();
+        if index.state == SearchSurface::Ready || is_by_id {
+            return Ok(None);
+        }
+        let progress = index.progress;
+        match index.from {
+            Some(from) if f.since >= Some(from) => Ok(None),
+            Some(from) if f.until.is_none_or(|until| until >= from) => {
+                Ok(Some(BuiltPart { from, progress }))
             }
-            Some(TextIndex {
-                state: SearchSurface::Building,
+            from => Err(ReadError::SearchBuilding { progress, from }),
+        }
+    }
+
+    /// Nothing when a search of `f` can read its whole range now, for an answer that has no place for a part: a count, and
+    /// the events that a relay serves.
+    pub(crate) async fn can_search(&self, f: &Filter) -> Result<(), ReadError> {
+        match self.built_part(f).await? {
+            None => Ok(()),
+            Some(BuiltPart { from, progress }) => Err(ReadError::SearchBuilding {
                 progress,
-                ..
-            }) => Err(ReadError::SearchBuilding { progress }),
-            Some(TextIndex {
-                state: SearchSurface::Disabled,
-                ..
-            })
-            | None => Err(ReadError::SearchUnavailable(NoSearch::Off)),
+                from: Some(from),
+            }),
         }
     }
 

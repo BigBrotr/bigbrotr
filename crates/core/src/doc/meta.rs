@@ -38,6 +38,9 @@ pub struct MetaDoc {
     pub search_kinds: Option<KindRuns>,
     /// The share of the text index that is built, 0 to 100; null unless `surfaces.search` is `building`.
     pub search_progress: Option<u8>,
+    /// While the text index is built: a search can read the events with a `created_at` from this time on, Unix seconds.
+    /// Null before the first month is built, and with the whole index.
+    pub search_from: Option<u64>,
     /// The time of the answer, Unix ms.
     pub as_of_ms: i64,
     pub links: Links,

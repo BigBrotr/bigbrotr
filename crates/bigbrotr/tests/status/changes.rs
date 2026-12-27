@@ -143,6 +143,20 @@ async fn no_longer_collected() {
         "{text}"
     );
     assert!(text.contains("no event of it is stored"), "{text}");
+
+    // The index of other kinds is built again; two of the six rows are of one event, and a merge makes them one.
+    f.write(
+        "bigbrotr.toml",
+        &format!("{TOML}\n[search]\nkinds = \"all\"\n"),
+    );
+    let (changes, _) = check(&mut command(&[]));
+    let told: Vec<(&Value, &Value)> = changes.iter().map(|c| (&c["key"], &c["effects"])).collect();
+    let [(key, effects)] = told[..] else {
+        panic!("{told:?}");
+    };
+    assert_eq!(*key, "search.kinds");
+    let text = effects[0]["text"].as_str().unwrap();
+    assert!(text.contains("about 1 min for "), "{text}");
 }
 
 /// Property: with PostgreSQL stopped the changes are named all the same, the check says that no role is compared, and

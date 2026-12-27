@@ -107,8 +107,9 @@ async fn every_read_without_a_token() {
 }
 
 // Property: a search, asked as a JSON body and as parameters, gives a reader without a token the events that hold its
-// words, the newest first, with how many match at most; its count and its page say the same. Before the end of the build
-// of the text index it gives none, and `/v1/meta` has the state and the kinds of the index. Source of truth:
+// words, the newest first, with how many match at most; its count and its page say the same. Before the first month of the
+// text index is built it gives none, and then the events of the months that are built, with the time from which on it
+// read, also in words on the page; `/v1/meta` has the state, that time and the kinds of the index. Source of truth:
 // docs/spec/api.md#search, applied by hand to the four texts written here.
 #[tokio::test]
 async fn a_search_without_a_token() {
@@ -125,9 +126,10 @@ async fn a_search_without_a_token() {
     );
     db.clickhouse().query(&events).execute().await.unwrap();
     let addr = open(&db).await;
-    let says = async |state: &str, progress: u8| {
-        let index =
-            json!({ "state": state, "progress": progress, "kinds": [[0, 65_535]], "stop": null });
+    let says = async |state: &str, progress: u8, from: Option<u64>| {
+        let index = json!({
+            "state": state, "progress": progress, "from": from, "kinds": [[0, 65_535]], "stop": null
+        });
         let row = format!(
             "INSERT INTO role_status (role, at, state, since, fields) \
              VALUES ('maintain', now(), 'running', now(), '{}') \
@@ -143,7 +145,7 @@ async fn a_search_without_a_token() {
     let body = r#"{"search": "fast relays", "limit": 1, "until": 4102444800}"#;
     let search = async || send(addr, "POST", "/v1/events/query", &[], body).await;
 
-    let meta = says("building", 41).await;
+    let meta = says("building", 41, None).await;
     assert_eq!(meta["search_progress"], 41);
     let refused = search().await;
     let doc = refused.json();
@@ -153,7 +155,26 @@ async fn a_search_without_a_token() {
     );
     assert_eq!(refused.header("retry-after"), Some("60"));
 
-    let meta = says("ready", 100).await;
+    let of_page = async || get(addr, "/events?search=fast%20relays").await;
+    let building = "The text index is being built, the newest months first.";
+    let meta = says("building", 60, Some(1_795_000_002)).await;
+    assert_eq!(meta["search_from"], 1_795_000_002);
+    let part = search().await.ok();
+    assert_eq!(part["items"].as_array().unwrap().len(), 1);
+    assert_eq!(part["items"][0]["event"]["id"], "03".repeat(32));
+    assert_eq!(
+        [
+            &part["searched_from"],
+            &part["matching_at_most"],
+            &part["next"]
+        ],
+        [&json!(1_795_000_002), &json!(1), &Value::Null]
+    );
+    let shown = of_page().await;
+    assert_eq!(shown.status, 200, "{}", shown.text());
+    assert!(shown.text().contains(building), "{}", shown.text());
+
+    let meta = says("ready", 100, None).await;
     assert_eq!(
         [
             &meta["search_analyzer"],
@@ -185,8 +206,9 @@ async fn a_search_without_a_token() {
     assert_eq!((ids(&rest), &rest["next"]), (vec![second], &Value::Null));
     let phrase = get(addr, "/v1/events/count?search=%22fast%20relays%22").await;
     assert_eq!(phrase.ok()["count"], 1);
-    let shown = get(addr, "/events?search=fast%20relays").await;
+    let shown = of_page().await;
     assert_eq!(shown.status, 200, "{}", shown.text());
+    assert!(!shown.text().contains(building), "{}", shown.text());
     let list = said(within(&tags(shown.text()), "list"));
     assert!(list.contains("2 events match"), "{list}");
 }

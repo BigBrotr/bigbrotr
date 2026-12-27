@@ -24,6 +24,12 @@ pub struct EventsDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u64")]
     pub matching_at_most: Option<u64>,
+    // docs/spec/api.md#search.
+    /// Unix seconds: the search read only the events with a `created_at` from this time on, and `matching_at_most` counts
+    /// these alone, because the index of the older months is not built yet. Absent when it read the whole range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub searched_from: Option<u64>,
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none, and for a filter with no
     /// `kinds`.
     pub skipped_kinds: Vec<u16>,

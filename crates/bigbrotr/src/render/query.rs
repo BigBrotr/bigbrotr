@@ -105,6 +105,13 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     } else if !doc.skipped_kinds.is_empty() {
         let _ = writeln!(s, "not stored: {}", skipped(&doc.skipped_kinds));
     }
+    if let Some(from) = doc.searched_from {
+        let from = created(from);
+        let _ = writeln!(
+            s,
+            "searched from {from} UTC on: the index of the older months is being built"
+        );
+    }
     if let Some(absent) = doc.not_found.as_deref().filter(|ids| !ids.is_empty()) {
         // A coordinate has a `:`, an id is hex.
         let addresses = absent.iter().filter(|name| name.contains(':')).count();

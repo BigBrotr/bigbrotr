@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{IndexStep, SearchSurface};
 use bigbrotr_core::{Kind, KindRuns};
 use bigbrotr_store::migrations::{Mode, migrate};
-use bigbrotr_store::ops::text_index::{MemoryErrors, TextIndex};
+use bigbrotr_store::ops::text_index::{Built, MemoryErrors, TextIndex};
 use bigbrotr_store::testkit::TempDb;
 
 async fn run(db: &TempDb, sql: &str) {
@@ -107,9 +107,15 @@ async fn search_index_states() {
     );
     let (partitions, rows) = index.left(None).await.unwrap();
     assert_eq!((partitions.len(), rows), (3, 6_000));
-    let after: Vec<_> = partitions[1..].to_vec();
-    let left = index.left(Some(&partitions[0].0)).await.unwrap();
-    assert_eq!(left, (after, 6_000));
+    let newest_first = partitions.windows(2).all(|two| two[0].0 > two[1].0);
+    assert!(newest_first, "{partitions:?}");
+    let first = Built::with(None, partitions[0].0.clone());
+    let left = index.left(Some(&first)).await.unwrap();
+    assert_eq!(left, (partitions[1..].to_vec(), 6_000));
+    // A month that came since the first one was built goes last.
+    let second = Built::with(None, partitions[1].0.clone());
+    let left = index.left(Some(&second)).await.unwrap();
+    assert_eq!(left.0, [partitions[2].clone(), partitions[0].clone()]);
     for (id, _) in &partitions {
         assert_eq!(state().await, SearchSurface::Building);
         index.build(id).await.unwrap();
@@ -122,6 +128,29 @@ async fn search_index_states() {
     assert_eq!(state().await, SearchSurface::Building);
     index.end().await.unwrap();
     assert_eq!(state().await, SearchSurface::Ready);
+}
+
+// Property: a build that has reached a partition says from which second on every month is built: the start of that month,
+// 2020-01-01 once only what is older or from 2040 on is left, and 0 at the end; a maintain that starts again goes on at
+// the same partition. Source of truth: the partitions of docs/spec/data.md#events, by hand.
+#[test]
+fn the_months_built_begin_at() {
+    let of = |ids: &[&str]| {
+        let all = ids
+            .iter()
+            .fold(None, |built, id| Some(Built::with(built, (*id).to_owned())));
+        all.unwrap()
+    };
+    for (ids, from, oldest) in [
+        (&["202705"][..], 1_809_129_600, "202705"),
+        (&["202705", "202704", "202703"], 1_803_859_200, "202703"),
+        (&["202705", "1"], 1_577_836_800, "202001"),
+        (&["202705", "1", "0"], 0, "0"),
+    ] {
+        assert_eq!(of(ids).from(), from, "{ids:?}");
+        assert_eq!(Built::until(from).oldest, oldest, "{ids:?}");
+        assert_eq!(Built::until(from).from(), from, "{ids:?}");
+    }
 }
 
 // Property: in an installation the index goes by the setting of `collect`, also beside a user of the operator whose name

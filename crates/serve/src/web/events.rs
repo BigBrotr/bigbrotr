@@ -391,7 +391,7 @@ fn note(search: SearchSurface) -> Option<Html> {
     match search {
         SearchSurface::Ready => None,
         SearchSurface::Building => Some(state::unknown(
-            "text index building: a search answers when it is complete",
+            "text index building, the newest months first: a search reads the months that are ready",
         )),
         SearchSurface::Disabled => Some(state::lens(Lens::Off, "search off on this installation")),
     }
@@ -741,6 +741,11 @@ impl<'a> EventsPage<'a> {
         } else {
             "Next page"
         }
+    }
+
+    /// The time from which on a search read the events, while its index is built.
+    fn searched_from(&self) -> Option<Html> {
+        self.list.searched_from.map(fmt::created_at)
     }
 
     /// How far a page read that ended at its budget: every event of the filter above it is on this page or before it.

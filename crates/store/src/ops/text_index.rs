@@ -13,7 +13,7 @@ use bigbrotr_core::doc::{IndexStep, SearchSurface, StopReason, TextIndexStop};
 use bigbrotr_core::{Kind, KindRuns};
 
 use crate::ops::compact;
-use crate::{Error, Store, ch_error, disk};
+use crate::{Error, Store, calendar, ch_error, disk};
 
 /// The setting of the table: a merge neither builds nor keeps the index.
 const ON_MERGE: &str = "exclude_materialize_skip_indexes_on_merge";
@@ -99,6 +99,50 @@ impl Reading {
     /// Parts can hold the column or the index, and nothing clears them yet.
     fn is_to_clear(&self) -> bool {
         self.clears == 0 && (self.bytes > 0 || !self.kinds.is_empty())
+    }
+}
+
+/// The partitions that have the index while it is built: all from `oldest` to `newest`. The ids of the partitions of
+/// `events` sort as their times: `0` holds what is before 2020, `1` what is from 2040 on, and a month is `YYYYMM`; but
+/// `1` is before the months, so it is built after them (docs/spec/data.md#events).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Built {
+    pub newest: String,
+    pub oldest: String,
+}
+
+impl Built {
+    /// `built` with the partition `id` too.
+    pub fn with(built: Option<Built>, id: String) -> Built {
+        match built {
+            None => Built {
+                newest: id.clone(),
+                oldest: id,
+            },
+            Some(built) => Built {
+                newest: built.newest.max(id.clone()),
+                oldest: built.oldest.min(id),
+            },
+        }
+    }
+
+    /// The first second from which on every month is built, Unix seconds.
+    pub fn from(&self) -> u64 {
+        // The partition of 2040 and later is built after the last month.
+        let of = |id: &str| id.parse().map_or(0, |v| calendar::partition_bounds(v).0);
+        match self.oldest.as_str() {
+            "1" => calendar::partition_bounds(0).1,
+            id => of(id),
+        }
+    }
+
+    /// What a build had reached that said `from` and whose maintain is gone: with no partition newer than its first one,
+    /// for a month that came since is small.
+    pub fn until(from: u64) -> Built {
+        Built {
+            newest: "9".to_owned(),
+            oldest: calendar::partition(from).to_string(),
+        }
     }
 }
 
@@ -297,25 +341,30 @@ impl<'a> TextIndex<'a> {
         }))
     }
 
-    /// The partitions of `events` after the partition `done`, in the order of the build, each with its rows, and the
-    /// rows of all.
-    pub async fn left(&self, done: Option<&str>) -> Result<(Vec<(String, u64)>, u64), Error> {
+    /// The partitions of `events` that `built` does not hold, in the order of the build, each with its rows, and the rows
+    /// of all: the newest month first, because a search asks for what is new. A partition that came since the first one
+    /// was built goes last: it is small, and a search reads it in full until then.
+    pub async fn left(&self, built: Option<&Built>) -> Result<(Vec<(String, u64)>, u64), Error> {
         let all: Vec<(String, u64)> = self
             .store
             .clickhouse()
             .query(
                 "SELECT partition_id, sum(rows) FROM system.parts \
                  WHERE database = currentDatabase() AND table = 'events' AND active \
-                 GROUP BY partition_id ORDER BY partition_id",
+                 GROUP BY partition_id ORDER BY partition_id DESC",
             )
             .fetch_all()
             .await
             .map_err(ch_error("read the partitions of the text index"))?;
         let rows = all.iter().map(|(_, rows)| rows).sum();
-        let left = all
+        let Some(built) = built else {
+            return Ok((all, rows));
+        };
+        let (newer, older): (Vec<_>, Vec<_>) = all
             .into_iter()
-            .filter(|(id, _)| done.is_none_or(|d| id.as_str() > d));
-        Ok((left.collect(), rows))
+            .filter(|(id, _)| *id < built.oldest || *id > built.newest)
+            .partition(|(id, _)| *id > built.newest);
+        Ok((older.into_iter().chain(newer).collect(), rows))
     }
 
     /// The free space that the build of the partition `id` misses now; `None` when there is room.

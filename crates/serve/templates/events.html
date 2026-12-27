@@ -35,6 +35,9 @@
   {%- else %}
   {{ table }}
   {%- endif %}
+  {%- if let Some(from) = self.searched_from() %}
+  <p class="cap">The text index is being built, the newest months first. This search read the events that were created from {{ from }} on; the older ones follow.</p>
+  {%- endif %}
   {%- if let Some(read_to) = self.read_to() %}
   <p class="cap">This page ends here, at the most that one request may read: every event of the filter that was created after {{ read_to }} is on this page or on one before it.</p>
   {%- endif %}

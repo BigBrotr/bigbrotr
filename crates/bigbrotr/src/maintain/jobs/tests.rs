@@ -3352,7 +3352,7 @@ async fn text_index_follows_the_key() {
     };
     let state = |state: &str, progress: u8| {
         let kinds = KindRuns::readable();
-        json!({ "state": state, "progress": progress, "kinds": kinds, "stop": null })
+        json!({ "state": state, "progress": progress, "from": null, "kinds": kinds, "stop": null })
     };
     let _lock = db.store().collect_lock().await.unwrap();
     let mut m = working(&db, no_target()).await;
@@ -3379,6 +3379,16 @@ async fn text_index_follows_the_key() {
     assert!(started.contains(&"text_index"), "{started:?}");
     assert_eq!(shown().await, state("building", 0), "the governor pauses");
     assert_eq!(bytes().await, 0);
+    // A maintain that starts again goes on after the months that the last one had built.
+    let mut half = state("building", 50);
+    half["from"] = json!(JUNE / 1_000);
+    let sql = format!(
+        "UPDATE role_status SET fields = jsonb_set(fields, '{{text_index}}', '{half}') WHERE role = 'maintain'"
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+    with_key(&mut m, Some(KindRuns::readable())).await;
+    let (_, now) = until_idle(&mut m, now).await;
+    assert_eq!(shown().await, half);
     let (_, now) = with_go_ahead(&db, until_idle(&mut m, now + MINUTE_MS)).await;
     assert_eq!(shown().await, state("ready", 100));
     assert!(bytes().await > 0);
