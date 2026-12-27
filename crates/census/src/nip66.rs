@@ -474,7 +474,7 @@ impl<'a> Results<'a> {
                 out.outcomes.push(ok("read"));
                 self.median(CheckKind::Read, "rtt-read", out);
             }
-            (_, Some(reason)) if reason.is_answer() && reason != CheckReason::Blocked => {
+            (_, Some(reason)) if reason.is_answer() => {
                 let time = time.as_deref().unwrap_or_default();
                 let failed = tag(["c", "read", "fail", time, &word(reason)]);
                 out.outcomes.push(failed);

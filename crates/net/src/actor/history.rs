@@ -31,8 +31,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
-    CheckedId, Control, Cost, Ctx, Deliveries, Fit, GOODBYE_WAIT, IdOutcome, LocalSet, Note,
-    Report, Running, delivery, report_ends, stop_signal, write,
+    CheckedId, Control, Cost, Ctx, Deliveries, Fit, GOODBYE_WAIT, HistoryAsks, IdOutcome, LocalSet,
+    Missed, Note, Report, Retry, Running, delivery, report_ends, stop_signal, write,
 };
 use crate::addr::{Kind, Reach, RequestSlot, Table};
 use crate::auth::{self, Nip42};
@@ -76,6 +76,8 @@ pub(super) enum Work {
         ids: Vec<EventId>,
         reply: oneshot::Sender<crate::probe::Probed>,
     },
+    /// `Handle::forget`.
+    Forget { revisit: bool },
 }
 
 /// The answer of collect to a `Report::Checkpoint`.
@@ -103,6 +105,10 @@ pub(super) struct History<R> {
     /// The reservation of the running NIP-77 session for the answers of its samples, until its spot checks take it
     /// (`sync`).
     samples: Standing,
+    /// What the last NIP-77 session of history, and the last revisit, left when it was stopped (`sync::Course`).
+    courses: [Option<sync::Course>; 2],
+    /// Collect did not know the NIP-77 session that runs: it holds no ids of it for a next one.
+    unanswered: bool,
     /// What the history socket received in the bucket that runs (`Report::Delivered`), shared with `report_ends`.
     delivered: Arc<watch::Sender<Deliveries>>,
     /// The NIP-42 state of the history socket: new with each dial.
@@ -132,6 +138,19 @@ struct Sub {
     id: String,
     used: bool,
     open: bool,
+}
+
+/// The body requests of one session: their counts, and their subscription.
+struct Bodies {
+    r: Running,
+    sub: Sub,
+}
+
+/// How a call of `History::bodies` ended.
+struct Asked {
+    of: Missed,
+    /// What stopped it; `None`: every request had its answer.
+    end: Option<Status>,
 }
 
 /// A history permit that a session holds beside the reservation of its request; `bytes` is 0 when it needs none. A
@@ -259,6 +278,25 @@ impl Answer {
     }
 }
 
+/// One walk that reached its end, before the end of its session.
+struct Walked {
+    s: Running,
+    status: Status,
+    ended: i64,
+}
+
+/// What the `AUTH` of the history socket gave.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Authenticated {
+    /// `OK true`.
+    Yes,
+    /// It did not go out: the clock of the host is wrong (`auth::Identity`).
+    Unsigned,
+    /// `stop` or credit 0 came before its `OK` was read.
+    Unread,
+    No,
+}
+
 impl<R: Resolve + Send + Sync + 'static> History<R> {
     pub(super) fn new(
         ctx: Ctx<R>,
@@ -281,6 +319,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             subs: 0,
             frame_limit: FRAME_START,
             samples: Standing::default(),
+            courses: [None, None],
+            unanswered: false,
             delivered: Arc::default(),
             nip42: Nip42::default(),
             held: Cost::default(),
@@ -320,8 +360,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     local,
                     note,
                 } => self.sync(w, session, local, note).await,
-                Work::Fetch { ids, session } => self.fetch(&ids, session).await,
+                Work::Fetch { ids, session } => self.fetch(ids, session).await,
                 Work::Probe { ids, reply } => self.probe(&ids, reply).await,
+                Work::Forget { revisit } => self.courses[usize::from(revisit)] = None,
+            }
+            // Here, for every work and however it ended: the next one reads anonymously, and has an `AUTH` of its own
+            // also after one that the relay did not take.
+            if self.nip42.sent() {
+                self.leave_auth().await;
             }
             // Between two items the actor holds no history permit, and collect has the deliveries of the item.
             self.credit(&None);
@@ -431,79 +477,109 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// (docs/spec/collect.md#auth), with `Shared::auth` and a challenge of the relay on the socket, the socket sends its
     /// one `AUTH`, and after its `OK true` the window is walked once more from its top, as a new session with the next
     /// id and `access = auth`: the refused session covers nothing, so its pages before the refusal count for no
-    /// session. No other `AUTH` and no other walk follow, whatever the second walk ends with. A socket that sent an
-    /// `AUTH` closes at the end of the window, so every later request reads anonymously on a new one. The walks
-    /// of a revisit ask no page after `revisit` requests together.
+    /// session. No other `AUTH` and no other walk follow, whatever the second walk ends with. The walks of a revisit ask
+    /// no page after `revisit` requests together.
     async fn window(&mut self, w: Window, session: SessionId, revisit: Option<u64>) {
-        let (status, asked) = self.walk(w, session, None, revisit).await;
-        if status == Status::RefusedAuth && self.authenticate().await && !self.stopping() {
-            let next = self.ctx.shared.ids.next().await;
-            let left = revisit.map(|pages| pages.saturating_sub(asked));
-            self.walk(w, next, Some(session), left).await;
+        let mut first = self.walk(w, session, None, revisit).await;
+        let left = revisit.map(|pages| pages.saturating_sub(first.s.cost.pages));
+        if first.status == Status::RefusedAuth {
+            first.s.retry = self.retry().await;
         }
-        if self.nip42.sent() {
-            self.close().await;
-            self.nip42 = Nip42::default();
+        let retry = first.s.retry;
+        self.ctx.end(first.s, first.status, first.ended).await;
+        if let Some(Retry::Auth(next)) = retry {
+            let second = self.walk(w, next, Some(session), left).await;
+            self.ctx.end(second.s, second.status, second.ended).await;
         }
+    }
+
+    /// Whether the window that the relay refused for AUTH is asked again: after the `AUTH` of the socket, or by a later
+    /// session.
+    async fn retry(&mut self) -> Option<Retry> {
+        match self.authenticate().await {
+            _ if self.stopping() => Some(Retry::Unread),
+            Authenticated::Yes => Some(Retry::Auth(self.ctx.shared.ids.next().await)),
+            Authenticated::Unsigned => Some(Retry::Clock),
+            Authenticated::Unread => Some(Retry::Unread),
+            Authenticated::No => None,
+        }
+    }
+
+    /// The socket that sent an `AUTH` closes: the next request reads anonymously on a new one.
+    async fn leave_auth(&mut self) {
+        self.close().await;
+        self.nip42 = Nip42::default();
     }
 
     /// The one `AUTH` of the history socket, which the walk that the relay refused for AUTH left open: with
     /// `Shared::auth` and a challenge of the relay on the socket. Whether the relay accepted it with `OK true` within
-    /// `auth::OK_WAIT`; every other frame is read past, and does not move that time. `OK false`, silence, the end of
-    /// the socket or `stop`: no.
-    async fn authenticate(&mut self) -> bool {
-        let Some(signer) = self.ctx.shared.auth.as_ref() else {
-            return false;
+    /// `auth::OK_WAIT`; every other frame is read past, and does not move that time. `OK false`, silence or the
+    /// end of the socket: no.
+    async fn authenticate(&mut self) -> Authenticated {
+        let Some(identity) = self.ctx.shared.auth.as_ref() else {
+            return Authenticated::No;
+        };
+        let Some(signer) = identity.signer() else {
+            return if self.nip42.can_answer() {
+                self.ctx.own.unsigned();
+                Authenticated::Unsigned
+            } else {
+                Authenticated::No
+            };
         };
         let Some(mut socket) = self.socket.take() else {
-            return false;
+            return Authenticated::No;
         };
         let now_ms = self.ctx.shared.clock.unix_ms();
         let Some(frame) = self.nip42.answer(signer, &self.ctx.url, now_ms) else {
             self.keep(socket);
-            return false;
+            return Authenticated::No;
         };
         if write(&mut socket, Message::text(frame)).await.is_err() {
-            return false;
+            return Authenticated::No;
         }
         let mut deadline = self.ctx.shared.clock.now() + auth::OK_WAIT;
-        // At credit 0 the `OK` is not read, so the relay accepted nothing.
         while self.nip42.waits() {
             match self.read(&mut socket, None, &mut None, &mut deadline).await {
                 Read::Text(..) => {}
                 Read::Silent => break,
-                Read::Closed | Read::Limit | Read::NoCredit | Read::Stopped | Read::Unsent(_) => {
-                    return false;
-                }
+                Read::NoCredit | Read::Stopped => return Authenticated::Unread,
+                Read::Closed | Read::Limit | Read::Unsent(_) => return Authenticated::No,
             }
         }
         self.keep(socket);
-        self.nip42.accepted()
+        if self.nip42.accepted() {
+            Authenticated::Yes
+        } else {
+            Authenticated::No
+        }
     }
 
-    /// One walk of window `w`: its session opens, the walk reads it page by page with its spot checks, and the session
-    /// ends with the status and the written window of the walk (docs/spec/collect.md#sessions); the asked window is in
-    /// the filter. `retries`: the anonymous session that the relay refused before the `AUTH` of this socket; `None`
-    /// walks anonymously. `revisit`: the requests with an `EOSE` after which no page of a revisit goes out, as at credit
-    /// 0; the row then asks no more than it covers. The status of the session, and its requests with an `EOSE`.
+    /// One walk of window `w`: its session opens, and the walk reads it page by page with its spot checks. The caller
+    /// ends the session with the status and the written window of the walk (docs/spec/collect.md#sessions); the asked
+    /// window is in the filter. `retries`: the anonymous session that the relay refused before the `AUTH` of this
+    /// socket; `None` walks anonymously. `revisit`: the requests with an `EOSE` after which no page of a revisit goes
+    /// out, as at credit 0; the row then asks no more than it covers.
     async fn walk(
         &mut self,
         w: Window,
         session: SessionId,
         retries: Option<SessionId>,
         revisit: Option<u64>,
-    ) -> (Status, u64) {
-        // A short list of the kept kinds of history is asked by name (docs/spec/config.md#filters). A relay that
-        // ignores `kinds` sends the others all the same: admission counts those of a kind at `skip` (rule 2), and a
-        // kept ephemeral kind, which history does not list, is a copy (`Walk::on_page`).
-        let kinds = self.ctx.history_kinds.asked();
+    ) -> Walked {
+        // A short list of the kept kinds of history is asked by name (docs/spec/config.md#filters), and so are the
+        // known kinds on a relay that refuses a filter with none (docs/spec/collect.md#class). A relay that ignores
+        // `kinds` sends the others all the same: admission counts those of a kind at `skip` (rule 2), and a kept
+        // ephemeral kind, which history does not list, is a copy (`Walk::on_page`).
+        let asks = self.ctx.history.now();
+        let kinds = asks.kinds();
         let mut s = self
             .open_window(
                 w,
                 (session, retries),
                 Method::Req,
-                kinds.clone(),
-                revisit.map(|_| Note::Revisit),
+                asks,
+                (revisit.map(|_| Note::Revisit), false),
             )
             .await;
         let mut walk = Walk::new(
@@ -648,25 +724,27 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if cuts && outcome.status == Status::NoCredit && !outcome.window.is_empty() {
             s.filter.since = Some(outcome.window.t_from);
         }
-        let asked = s.cost.pages;
-        self.ctx.end(s, outcome.status, ended).await;
-        (outcome.status, asked)
+        Walked {
+            s,
+            status: outcome.status,
+            ended,
+        }
     }
 
     /// The session of the history window `w` opens (docs/spec/collect.md#sessions), with `access = auth` when it
     /// `retries` a refused one, and its `note`. The asked window is in its filter, where `since` and `until`
-    /// are both included: `[t_from, t_to)` ends at `t_to` − 1, with the `kinds` asked, `None` for every kind; its row
-    /// notes the history kinds (`Kinds::history`). Its own window covers nothing until its end writes one.
+    /// are both included: `[t_from, t_to)` ends at `t_to` − 1, with the kinds of `asks`, which its row notes. Its own
+    /// window covers nothing until its end writes one.
     pub(super) async fn open_window(
         &mut self,
         w: Window,
         (session, retries): (SessionId, Option<SessionId>),
         method: Method,
-        kinds: Option<Arc<[bigbrotr_core::Kind]>>,
-        note: Option<Note>,
+        asks: HistoryAsks,
+        (note, resumes): (Option<Note>, bool),
     ) -> Running {
         let asked = Filter {
-            kinds,
+            kinds: asks.kinds(),
             since: Some(w.t_from),
             until: Some(w.t_to.saturating_sub(1)),
             limit: None,
@@ -677,8 +755,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             None => Access::Anon,
         };
         let mut s = self.ctx.running(session, access, method, asked, at);
+        (s.kinds, s.listed) = (asks.kinds, asks.listed);
         s.retries = retries;
         s.note = note;
+        s.resumes = resumes;
         s.asked = Some(false);
         s.cost = std::mem::take(&mut self.held);
         s.window = Window {
@@ -844,30 +924,49 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             }
         }
     }
+    /// A body fetch (`Handle::fetch`): its ids in requests of at most `Ctx::ids_per_request`, one after the other, then one
+    /// `Fetched`. After `stop` it reports nothing.
+    async fn fetch(&mut self, ids: Vec<EventId>, session: SessionId) {
+        let mut b = self.bodies_of(session, None);
+        let mut once = HashSet::with_capacity(ids.len());
+        let ids: Vec<EventId> = ids.into_iter().filter(|id| once.insert(*id)).collect();
+        let asked = self.bodies(ids, &mut b).await;
+        // Also a stop that comes during the `CLOSE`.
+        self.unsubscribe(&b.sub).await;
+        if self.stopping() {
+            return;
+        }
+        self.ctx
+            .report(Report::Fetched {
+                session,
+                relay: self.ctx.relay,
+                missed: asked.of.missed,
+                unsent: asked.of.unsent,
+                refused: asked.end == Some(Status::Refused),
+                budget: asked.end == Some(Status::NoCredit),
+                rejected: b.r.rejected,
+                violation: asked.end == Some(Status::Violation),
+            })
+            .await;
+    }
 
-    /// Bodies by id for `session`, one filter of at most 500 ids at a time on one subscription. The ids that an answer
-    /// with `EOSE` left, when it gave some of its ids, are asked again in a request of their own, until an answer gives
-    /// none of them (docs/spec/collect.md#class, "Limits from measurement"); every other id is asked once. The copies
-    /// are `req` copies of `session`; its row belongs to the NIP-77 session that asked for the ids, and the sweep has
-    /// none, so the fetch counts its rejects in a `Running` of its own and gives them in `Report::Fetched`; its bytes
-    /// count in no session (docs/spec/data.md#fetch-bytes). The fetch ends with that report: the ids that did not
-    /// come, those of a request that went out apart from the others. A request that does not go out or is refused ends
-    /// the fetch: the requests after it are unsent too. So does the credit 0: a request does not go out, and an answer
-    /// past its reservation ends there; the relay failed no attempt, so the ids that did not come are unsent, and the
-    /// report says `budget` (docs/spec/collect.md#nip77). So does the 1% rule, over the copies of the fetch that it
-    /// counts (docs/spec/collect.md#verification, "The 1% rule"): the report says `violation`. `stop` ends it with no
-    /// report.
-    async fn fetch(&mut self, ids: &[EventId], session: SessionId) {
+    /// The body requests of `session`, none sent yet. `asked`: as `Running::asked`.
+    fn bodies_of(&mut self, session: SessionId, asked: Option<bool>) -> Bodies {
         let at = self.ctx.shared.clock.unix_ms();
-        let mut s = self
+        let mut r = self
             .ctx
             .running(session, Access::Anon, Method::Req, Filter::default(), at);
-        s.bad = Some(HashMap::new());
-        let mut once = HashSet::with_capacity(ids.len());
-        let ids: Vec<EventId> = ids.iter().copied().filter(|id| once.insert(*id)).collect();
-        let mut sub = self.sub();
-        let (mut missed, mut unsent) = (Vec::new(), Vec::new());
-        let (mut refused, mut budget, mut violation) = (false, false, false);
+        r.bad = Some(HashMap::new());
+        r.asked = asked;
+        Bodies { r, sub: self.sub() }
+    }
+
+    /// Asks `ids`, each once in it, by id (docs/spec/collect.md#class, "Limits from measurement"). An answer with some of the
+    /// ids of its request and not all can be a cut, so the ids left are asked again, with no attempt more. It ends at a
+    /// refusal, a host pause, credit 0, the 1% rule, a lost socket and `stop`.
+    async fn bodies(&mut self, ids: Vec<EventId>, b: &mut Bodies) -> Asked {
+        let mut of = Missed::default();
+        let mut end = None;
         // The requests that did not go out yet.
         let mut requests: VecDeque<Vec<EventId>> = ids
             .chunks(self.ctx.ids_per_request())
@@ -877,8 +976,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             if self.paused() {
                 // A host pause that stops a request is a refusal (docs/spec/collect.md#backoff): nothing goes out,
                 // and the socket is not dialled.
-                refused = true;
-                unsent.extend(chunk);
+                end = Some(Status::Refused);
+                of.unsent.extend(chunk);
                 break;
             }
             let mut reserve = match self
@@ -886,23 +985,25 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 .await
             {
                 Ok(permit) => Some(permit),
-                Err(Answer::NoPermit) => {
-                    budget = true;
-                    unsent.extend(chunk);
+                Err(answer) => {
+                    // Else `stop`.
+                    end = Some(match answer {
+                        Answer::NoPermit => Status::NoCredit,
+                        _ => Status::Interrupted,
+                    });
+                    of.unsent.extend(chunk);
                     break;
                 }
-                // `stop`.
-                Err(_) => return,
             };
             let ids = chunk.clone();
-            s.past = chunk.len();
+            b.r.past = chunk.len();
             // The ids that nothing came for, and those that came as a kind at `skip`: collect says whether they came.
             let (mut left, mut skipped) = (chunk.clone(), Vec::new());
             let answer = self
                 .ask(
                     |sub| ClientMsg::ReqIds { sub, ids },
-                    &mut sub,
-                    &mut s,
+                    &mut b.sub,
+                    &mut b.r,
                     &mut reserve,
                     // An id not asked, or a body that fails verification, answers nothing.
                     |copy| match copy {
@@ -919,7 +1020,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     },
                 )
                 .await;
-            let large = chunk.len() - s.past;
+            let large = chunk.len() - b.r.past;
             if matches!(answer, Answer::Eose | Answer::Lost)
                 && (1..chunk.len()).contains(&left.len())
                 && left.len() > large
@@ -927,58 +1028,43 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 // Some of its ids and not all, and more are left than came too large: the relay can have cut the
                 // answer at its own limit, or ended the socket in it. Each such answer leaves fewer ids, so the
                 // requests end.
-                missed.extend(skipped);
+                of.missed.extend(skipped);
                 requests.push_front(left);
                 continue;
             }
             let rest = left.into_iter().chain(skipped);
-            match answer {
+            end = match answer {
                 // The relay answered the request: the next one goes on the same socket.
-                Answer::Eose | Answer::Closed(_) => missed.extend(rest),
+                Answer::Eose | Answer::Closed(_) => {
+                    of.missed.extend(rest);
+                    continue;
+                }
                 Answer::Lost => {
-                    missed.extend(rest);
-                    break;
+                    of.missed.extend(rest);
+                    Some(Status::Interrupted)
                 }
                 Answer::Violation => {
-                    violation = true;
-                    missed.extend(rest);
-                    break;
+                    of.missed.extend(rest);
+                    Some(Status::Violation)
                 }
                 Answer::Refused { .. } | Answer::Paused => {
-                    refused = true;
-                    unsent.extend(rest);
-                    break;
+                    of.unsent.extend(rest);
+                    Some(Status::Refused)
                 }
                 Answer::Unsent => {
-                    unsent.extend(rest);
-                    break;
+                    of.unsent.extend(rest);
+                    Some(Status::Interrupted)
                 }
                 // At credit 0 the answer past the reservation, or the permits that a dial gave back, did not come.
                 Answer::Budget | Answer::NoPermit => {
-                    budget = true;
-                    unsent.extend(rest);
-                    break;
+                    of.unsent.extend(rest);
+                    Some(Status::NoCredit)
                 }
-            }
+            };
+            break;
         }
-        unsent.extend(requests.into_iter().flatten());
-        // After `stop` the fetch reports nothing: also a stop that comes during the `CLOSE`.
-        self.unsubscribe(&sub).await;
-        if self.stopping() {
-            return;
-        }
-        self.ctx
-            .report(Report::Fetched {
-                session,
-                relay: self.ctx.relay,
-                missed,
-                unsent,
-                refused,
-                budget,
-                rejected: s.rejected,
-                violation,
-            })
-            .await;
+        of.unsent.extend(requests.into_iter().flatten());
+        Asked { of, end }
     }
 
     /// `stop`, the end of the `Handle`, or the end of collect.
@@ -1140,6 +1226,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         relay: self.ctx.relay,
                         session: s.id,
                         method: s.method,
+                        access: s.access,
                         raw: text.slice_ref(event),
                         recv_ms: at,
                         permit,
@@ -1539,7 +1626,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// (docs/spec/collect.md#scheduler, "Budget"; docs/spec/collect.md#spot-checks). A history session `s` that had its
     /// `Report::Asked` waits for no new connection (`redials`). `Err` as `dial`; `Unsent` also for that; `NoPermit` at
     /// credit 0, with the socket kept; `Lost` when `stop` comes before the permits are back, and when the socket that
-    /// sent its `AUTH` is gone: a new one reads anonymously, and the session of the walk has `access = auth`.
+    /// was authenticated is gone: a new one reads anonymously, and the session of the walk has `access = auth`.
     async fn open(
         &mut self,
         s: Option<&Running>,
@@ -1548,7 +1635,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if let Some(socket) = self.socket.take() {
             return Ok(socket);
         }
-        if self.nip42.sent() {
+        if self.nip42.may_be_in() {
             return Err(Answer::Lost);
         }
         if s.is_some_and(|s| s.asked == Some(true)) && !self.redials() {
@@ -1609,7 +1696,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     return Err(Answer::Refused { open: false });
                 }
                 tracing::debug!(relay_id = self.ctx.relay.0, reason = %e, "history dial failed");
-                self.ctx.dialled(Some(e.reason.reason()));
+                self.ctx.dialled(Some(e.reason));
                 Err(Answer::Unsent)
             }
         }

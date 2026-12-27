@@ -20,6 +20,7 @@ fn shown() -> RelayShown {
         relay: golden("relay"),
         now: Some(super::status::tests::relay_now()),
         collect: Some(super::status::tests::collect_now()),
+        auth: false,
     }
 }
 
@@ -48,6 +49,7 @@ const PIPE: Style = Style {
     color: false,
     quiet: false,
     detail: false,
+    cite: false,
     width: 80,
 };
 const TTY: Style = Style {
@@ -55,6 +57,7 @@ const TTY: Style = Style {
     color: false,
     quiet: false,
     detail: false,
+    cite: false,
     width: 80,
 };
 

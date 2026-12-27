@@ -67,12 +67,11 @@ pub(crate) const REACH: &str = "relay_reach";
 
 /// The working tables of the day pass (docs/spec/statistics.md#day-job, #day-tags), of the month step of
 /// `selective_absence` and of the ranking (#rank-steps), which each run makes new.
-pub(crate) const WORKING: [&str; 16] = [
+pub(crate) const WORKING: [&str; 15] = [
     "absence_pairs",
     "day_bodies",
     "day_events",
     "day_faults",
-    "day_known",
     "day_new",
     "day_pairs",
     "day_tags",

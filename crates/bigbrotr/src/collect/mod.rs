@@ -5,7 +5,7 @@
 //! and the admission metrics in the stage; the kind policy of v0.2 and the fingerprints of the
 //! map in the actors; the cursor check of the start repair; the net and store counts on the handles of the registry
 //! that `/metrics` serves; the byte pools of `Derived` under the governor's credit and live state, and the cold
-//! bytes of the writer (`flow`); the history plan, its sessions, the body fetch and the registry reads (`history`); the
+//! bytes of the writer (`flow`); the history plan, its sessions, the refetches and the registry reads (`history`); the
 //! bandwidth budget of history, and the relay status rows with the host pauses they share (`rows`); the stage summary
 //! that the governor row carries (`stages`); the ids of the spot checks (`spot`). v0.3: the schema lock in shared mode
 //! from start step 2, the pause for a migration announcement and the resume as after a start
@@ -23,6 +23,8 @@ pub(crate) mod history;
 mod lists;
 mod memory;
 pub(crate) mod metrics;
+pub(crate) mod reach;
+mod refetch;
 mod relays;
 mod removals;
 mod rows;
@@ -42,12 +44,12 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{ProblemType, Provenance};
-use bigbrotr_core::pace::OwnHosts;
 use bigbrotr_core::permit::Pool;
-use bigbrotr_core::url::{Network, RelayUrl};
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{KindPolicy, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Fingerprints, Ids, Limits, Shared, status as net_status};
 use bigbrotr_net::addr::{Clock, Part, Table, TokioClock};
+use bigbrotr_net::auth::Identity;
 use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::metrics::NetMetrics;
@@ -75,11 +77,13 @@ use crate::cli::{Failure, Out};
 use crate::config::kinds;
 use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
 use crate::host::{
-    ENGINES_RETRY, Resolver, Signals, Stopped, engine_addresses, no_address, test_build,
+    ENGINES_RETRY, Resolver, Signals, Stopped, engine_addresses, no_address, test_build, tor_proxy,
 };
+use crate::key::KeyFile;
 use crate::login::User;
 use crate::metrics::Handles;
 
+use reach::Reach;
 pub(crate) use scheduler::samples;
 
 /// The live reports, the history reports and the rows of the chain wait in channels of this many messages; a full
@@ -150,22 +154,24 @@ impl From<Error> for Ended {
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     crate::host::collect_starts();
     let seeds = Seeds::load();
+    let (start, mut keys) = match config::start(path, Service::Collect, seeds.clone(), out) {
+        Ok(started) => started,
+        Err(code) => return code,
+    };
     let Start {
-        mut config,
+        config,
         derived,
         loaded,
         ..
-    } = match config::start(path, Service::Collect, seeds.clone(), out) {
-        // This build answers no AUTH challenge (#756), so the identity key signs nothing here yet.
-        Ok((start, _)) => start,
-        Err(code) => return code,
-    };
+    } = start;
     if !config.collects() {
         tracing::info!("collect does not run: every kind is skip in [collect]");
         return 0;
     }
-    // The guard of this build has no Tor proxy (#756): a Tor relay would only fail at each dial.
-    config.networks.retain(|n| *n == Network::Clearnet);
+    let tor = match tor_proxy(&config) {
+        Ok(tor) => tor,
+        Err(failure) => return failure.print(out),
+    };
     let policy = config.kinds.policy().clone();
     // collect reads `relays` and `memory`, so the `else` never runs.
     let Some(derived) = derived else {
@@ -189,7 +195,6 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         Ok(ready) => ready,
         Err(code) => return code,
     };
-    let history_kinds = bigbrotr_core::policy::Kinds::history(&policy).asked();
     let admitting = (limits, policy);
     let since = derived.since.first_s();
     let setup = history::Setup {
@@ -208,12 +213,9 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         keep: config.keep.clone(),
         logged: logged(&config, since),
         provenance: config.provenance,
-        kinds: history_kinds,
+        auth: config.auth,
         every: history::READ_EVERY,
-        visit: bigbrotr_net::addr::VISIT,
-        slow: history::REQUEST_SLOW,
         clock: Arc::new(std::time::SystemTime::now),
-        wanted: config::WantedRows::of(derived.split.postgres),
     };
     let tally = stages::Tally::new(
         crate::date::now_ms(),
@@ -221,10 +223,18 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         (derived.split.collect, derived.collect_gap),
         loaded,
     );
+    let reach = Reach {
+        config: &config,
+        tor,
+        signer: keys
+            .take(KeyFile::Identity)
+            .filter(|_| config.auth)
+            .map(Arc::new),
+    };
     let ended = runtime.block_on(run(
         &ch,
         &pg,
-        (urls, &config.identity, &config.own_hosts),
+        (urls, reach),
         admitting,
         (&derived, config.disk_free_min),
         (setup, tally),
@@ -293,8 +303,7 @@ struct Inputs<'a> {
     ch: &'a str,
     pg: &'a str,
     urls: Vec<RelayUrl>,
-    identity: &'a config::Identity,
-    own_hosts: &'a OwnHosts,
+    reach: Reach<'a>,
     admitting: (Limits, Arc<KindPolicy>),
     pools: Pools,
     setup: history::Setup,
@@ -306,7 +315,7 @@ struct Inputs<'a> {
 async fn run(
     ch: &str,
     pg: &str,
-    (urls, identity, own_hosts): (Vec<RelayUrl>, &config::Identity, &OwnHosts),
+    (urls, reach): (Vec<RelayUrl>, Reach<'_>),
     (limits, policy): (Limits, KindPolicy),
     (derived, disk_free_min): (&config::Derived, config::DiskFreeMin),
     (setup, tally): (history::Setup, stages::Tally),
@@ -329,8 +338,7 @@ async fn run(
         ch,
         pg,
         urls,
-        identity,
-        own_hosts,
+        reach,
         admitting: (limits, Arc::new(policy)),
         pools,
         setup,
@@ -391,21 +399,18 @@ impl Inputs<'_> {
                 Coordination::connect(pg).await?,
                 Coordination::connect(pg).await?,
             );
-            // The second one asks PostgreSQL alone.
-            let of_stage = (
-                known_reads(ch, pg, &handles.store).await?,
-                connect(ch, pg).await?,
-            );
+            let of_stage = known_reads(ch, pg, &handles.store).await?;
             // After `start`, so only the holder of the collect lock writes the rows of the lists.
             let live_lists = lists::read(&started.store, &self.admitting.1).await?;
             // After `start` too: a prune that removes events pauses collect, so each one that ran since is there.
             let policy = admitting(&started.store, &self.admitting.1).await?;
             // After `start`: the engines answered, so a name of the Compose network has its address now.
             let engines = engines(ch, pg, &self.resolver).await?;
-            let of_record = (live_lists, policy);
-            Ok::<_, Ended>((started, of_governor, of_stage, engines, of_record))
+            let identity = self.reach.identity(pg, &tally).await?;
+            let beside = (live_lists, policy, identity);
+            Ok::<_, Ended>((started, of_governor, of_stage, engines, beside))
         };
-        let (started, (of_governor, of_rows, of_budget), of_stage, engines, of_record) = tokio::select! {
+        let (started, (of_governor, of_rows, of_budget), of_stage, engines, beside) = tokio::select! {
             begun = begun => begun?,
             how = signals.next() => {
                 tracing::info!(reason = how.signal(), "collect stopped before its start ended");
@@ -421,11 +426,18 @@ impl Inputs<'_> {
         } = started;
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(Recent::new(share.map_bytes)));
-        let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
-        let guard = self.identity.guard(engines);
+        let map_of_flow = Arc::clone(&map);
+        let guard = self.reach.config.guard(engines, self.reach.tor.clone());
+        let (live_lists, policy, identity) = beside;
         // Ends with this run of the role: a paused role writes no row.
         let mut listing = JoinSet::new();
-        let (live_lists, policy) = of_record;
+        let identity = identity.map(|(identity, keep)| {
+            listing.spawn(keep);
+            identity
+        });
+        if let Some(says) = self.reach.proxy_down(Arc::clone(&store), &self.setup) {
+            listing.spawn(says);
+        }
         let live_lists = live_lists.map(|l| {
             let (lists, now) = watch::channel(Arc::new(l));
             let (store, policy) = (Arc::clone(&store), Arc::clone(&self.admitting.1));
@@ -438,12 +450,12 @@ impl Inputs<'_> {
             Arc::new(StoreIds {
                 block: Mutex::new(writers.live.session_ids()),
             }),
-            ((self.admitting.0, policy), live_lists),
+            ((self.admitting.0, policy), live_lists, identity),
             admit::fingerprints(&map),
             (bandwidth, gap, provenance, lists),
             (Arc::new(TokioClock::default()), &handles.net),
         );
-        shared.table.own_hosts(self.own_hosts.clone());
+        shared.table.own_hosts(self.reach.config.own_hosts.clone());
         let verify = shared.verify.clone();
 
         let (sinks, inbox) = admit::Inbox::new(QUEUE);
@@ -465,10 +477,9 @@ impl Inputs<'_> {
             .with_provenance(self.setup.logged.provenance)
         });
         let chain_out = flow::ChainOut::of(&writers, share.cold_per_relay);
-        let keys = writers.bulk.wanted_keys();
         let (to_chains, items) = chain::queues(&writers);
-        // The governor's `neg`: new NIP-77 sessions wait for its first read of `wanted` (docs/spec/flow.md#neg).
-        let (neg, neg_rx) = watch::channel(governor::State::START.neg);
+        // The credit starts at 0; its rise wakes the history runner (docs/spec/flow.md#history-start).
+        let (wake, waked) = watch::channel(());
         let mut chain = tokio::spawn(chain::run(items, writers, acks, told));
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
@@ -479,18 +490,10 @@ impl Inputs<'_> {
         let board = rows::Board::counting(handles.collect.spot_checks.clone());
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
-        let (of_known, of_wanted) = of_stage;
-        let (want, announcers) = admit::wanted_of(of_wanted);
-        let (read, listed) = admit::reads_of(of_known, self.setup.logged.provenance);
+        let (read, listed) = admit::reads_of(of_stage, self.setup.logged.provenance);
         let admission = admit::Admission {
             read,
             listed,
-            want,
-            announcers,
-            bounds: admit::Bounds {
-                rows: self.setup.wanted,
-                neg: neg_rx.clone(),
-            },
             metrics: handles.admission.clone(),
             queue_max: fallback::BATCH,
             map,
@@ -504,7 +507,6 @@ impl Inputs<'_> {
             clock: Arc::new(chain::Wall),
             cold: chain_out.cold.clone(),
         };
-        let unserved = admission.metrics.unserved_ids.clone();
         tracing::info!(relays = gaps.len(), "collect starts");
         for (relay, from) in gaps {
             board.gap(relay, from);
@@ -538,10 +540,10 @@ impl Inputs<'_> {
         };
         let flow = tokio::spawn(
             governed_flow(
-                (governed, self.setup.wanted.total),
+                (governed, board.clone()),
                 Arc::clone(&actors),
                 shares.clone(),
-                (chain_out, neg),
+                (chain_out, wake),
                 (rows, refused_rx),
                 &handles.store,
                 summary,
@@ -583,13 +585,10 @@ impl Inputs<'_> {
                 lookup: lookup(guard, Arc::clone(&self.resolver)),
                 shares,
                 ids: Arc::clone(&shared.ids),
-                map: map_of_runner,
                 credit: pool.credit(),
                 table: shared.table.clone(),
-                unserved,
                 tally,
-                neg: neg_rx,
-                keys,
+                wake: waked,
                 acked,
             },
             self.setup.clone(),
@@ -639,7 +638,7 @@ impl Inputs<'_> {
                 Err(_) => (None, None),
             };
             let stopped = async {
-                // The runner next: it ends the sessions that wait on their wanted ids, and starts no actor after this.
+                // The runner next: it starts no actor after this.
                 let _ = runner_stop.send(());
                 joined(runner).await;
                 let actors =
@@ -911,13 +910,13 @@ pub(super) async fn admitting(
 /// the role (`config::Derived::collect_gap`; docs/spec/collect.md#limits, "New connections of the host"). With
 /// `samples` each NIP-77 session asks the samples of its spot checks, which provenance `off` has not
 /// (docs/spec/collect.md#nip77); `lists` has the room for the ids of its reconciliations (docs/spec/flow.md#neg-lists).
-/// `live_lists`: the kinds that live lists (docs/spec/collect.md#live-filter).
+/// `live_lists`: the kinds that live lists (docs/spec/collect.md#live-filter); `auth`: who answers a challenge.
 /// The role and the tests build it here.
 pub(super) fn shared<R>(
     resolver: Arc<R>,
     guard: Guard,
     ids: Arc<dyn Ids>,
-    ((limits, policy), live_lists): ((Limits, Arc<KindPolicy>), lists::Now),
+    ((limits, policy), live_lists, auth): ((Limits, Arc<KindPolicy>), lists::Now, Option<Identity>),
     fingerprints: Fingerprints,
     (bandwidth, gap, samples, lists): (Option<u64>, Duration, bool, ListRoom),
     (clock, net): (Arc<dyn Clock>, &NetMetrics),
@@ -946,23 +945,23 @@ pub(super) fn shared<R>(
         samples,
         evidence: true,
         asks: Asks::default(),
-        auth: None,
+        auth,
     }
 }
 
-/// The governor of the role over the credit of the pool of `summary`, with its limits and the bound on `wanted`, and its
-/// inputs: the cold bytes, the acknowledgements, the chain times and the chain in flight of the writer (`chain`). Its
-/// credit starts at 0 (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at
-/// each tick (docs/spec/flow.md#neg).
+/// The governor of the role over the credit of the pool of `summary`, with its limits, and its inputs: the cold bytes,
+/// the acknowledgements, the chain times and the chain in flight of the writer (`chain`), and the ids that wait for a
+/// body in the memory of history, by `board`. Its credit starts at 0 (docs/spec/flow.md#permits); a rise from 0 wakes
+/// the history runner on `wake`.
 /// `rows` writes the relay status rows of its tick and the pause of each relay that `refused` names, in a task of its
 /// own. It builds the `collect` part of the row at each tick from `summary` (docs/spec/flow.md#status). The bytes that
 /// the sockets received, as the counters of `summary` give them, go into its monthly transfer before each tick
 /// (docs/spec/flow.md#transfer).
 fn governed_flow(
-    (limits, wanted_max): (governor::Limits, u64),
+    (limits, board): (governor::Limits, rows::Board),
     actors: flow::Actors,
     shares: flow::Shares,
-    (chain, neg): (flow::ChainOut, watch::Sender<governor::Neg>),
+    (chain, wake): (flow::ChainOut, watch::Sender<()>),
     (rows, refused): (rows::Rows, mpsc::UnboundedReceiver<RelayId>),
     metrics: &StoreMetrics,
     summary: flow::Summary,
@@ -981,14 +980,23 @@ fn governed_flow(
         collect_rx,
         metrics.clone(),
     )
-    .with_wanted_max(wanted_max);
+    .with_wanted({
+        let account = summary.account.clone();
+        move || {
+            let ids = board.all_waiting();
+            governor::InMemory {
+                ids,
+                most: ids + account.ids_free(),
+            }
+        }
+    });
     let account = summary.account.clone();
     flow::Flow {
         governor,
         steer: flow::Steer::new(
             summary.pool.credit(),
             wanted,
-            neg,
+            wake,
             actors,
             shares,
             chain.cold_per_relay,
@@ -1201,7 +1209,7 @@ async fn look(ch: &str, pg: &str, metrics: &StoreMetrics) -> Result<Store, Error
     Ok(store.with_places(Places::COLLECT_TICKS))
 }
 
-/// `connect` for the known reads, which wait for no read of the history runner (docs/spec/collect.md#wanted-line).
+/// `connect` for the known reads, which wait for no read of the history runner (docs/spec/collect.md#nip77).
 async fn known_reads(ch: &str, pg: &str, metrics: &StoreMetrics) -> Result<Store, Error> {
     let store = connect(ch, pg).await?.with_metrics(metrics);
     Ok(store.with_places(Places::KNOWN_READS))
@@ -1616,7 +1624,7 @@ mod tests {
     }
 
     // Property: a known read waits for no read of the history runner, which can take minutes: with every place of the runner
-    // taken it answers. Source of truth: docs/spec/collect.md#wanted-line; the reads that take the places end with the
+    // taken it answers. Source of truth: docs/spec/collect.md#nip77; the reads that take the places end with the
     // test alone.
     #[tokio::test]
     async fn a_known_read_waits_for_no_read_of_the_runner() {
@@ -1650,12 +1658,9 @@ mod tests {
             keep: config.keep.clone(),
             logged: logged(config, derived.since.first_s()),
             provenance: true,
-            kinds: bigbrotr_core::policy::Kinds::history(config.kinds.policy()).asked(),
+            auth: config.auth,
             every: history::READ_EVERY,
-            visit: bigbrotr_net::addr::VISIT,
-            slow: history::REQUEST_SLOW,
             clock: Arc::new(SystemTime::now),
-            wanted: config::WantedRows::of(derived.split.postgres),
         }
     }
 
@@ -1751,8 +1756,11 @@ mod tests {
             ch: &ch,
             pg: &pg,
             urls: Vec::new(),
-            identity: &config::Identity::default(),
-            own_hosts: &OwnHosts::default(),
+            reach: Reach {
+                config: &config,
+                tor: None,
+                signer: None,
+            },
             admitting: (Limits::start(512 * 1024), Arc::clone(&kinds)),
             pools: (
                 (

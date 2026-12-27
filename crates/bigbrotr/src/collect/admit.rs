@@ -10,12 +10,13 @@
 //!
 //! The stage is the only writer of the map; the actors read the fingerprints of their copies from it
 //! (`fingerprints`, docs/spec/collect.md#verification, step 8). The need ids of a NIP-77 session become held
-//! `KnownId` values or `wanted` rows here (docs/spec/collect.md#nip77, "need"); the stage answers the samples of the
-//! session from what it holds, and at the end that its actor reports hands the held ids to the writer as `neg`
-//! sightings when the samples passed, else drops them (docs/spec/collect.md#spot-checks, `spot::Claims`).
+//! `KnownId` values here, or wait for their body in its open piece (docs/spec/collect.md#nip77, "Bodies"): the stage
+//! gives them to the actor one request at a time, and takes what came of each. It answers the samples of the session
+//! from what it holds, and at the end that its actor reports hands the held ids to the writer as `neg` sightings when
+//! the samples passed, else drops them (docs/spec/collect.md#spot-checks, `spot::Claims`). What a session leaves that a
+//! pause stopped stays in the hub, and the next session of the relay goes on with it (`Parked`).
 //!
-//! No report waits for PostgreSQL: the statements on `wanted` go one at a time through a line of their own beside the
-//! reports (`Step`, docs/spec/collect.md#wanted-line).
+//! No report waits for a read of the record: a need list waits for its known read in a line of its own (`NeedList`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -31,8 +32,8 @@ use bigbrotr_core::time::Partition;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
 use bigbrotr_net::actor::{
-    CheckedId, Fingerprints, IdOutcome, Judged, Report, Samples, SessionEnd, SessionOpen, Sinks,
-    Skipped, Took,
+    CheckedId, Fingerprints, IdOutcome, Judged, Missed, Next, Report, Retry, Samples, SessionEnd,
+    SessionOpen, Sinks, Skipped, Took,
 };
 use bigbrotr_net::addr;
 use bigbrotr_net::neg::ListPermit;
@@ -41,7 +42,6 @@ use bigbrotr_store::chain::{Clock, Item, Rows as ToChains};
 use bigbrotr_store::dedupe::fallback::{self, Key, Stored};
 use bigbrotr_store::dedupe::known;
 use bigbrotr_store::dedupe::{KnownId, Recent, Seen};
-use bigbrotr_store::governor::Neg;
 use bigbrotr_store::writer::{
     Ack, Change, CheckRow, Claim, ColdBytes, Lane, Lanes, SampleOutcome, SampleRow, SessionMethod,
     SessionRow, Stream,
@@ -55,11 +55,10 @@ use super::memory::{self, Account, Charge, Lists};
 use super::metrics::AdmitMetrics;
 use super::removals::{Audited, Proved};
 use super::rows::Board;
-use super::scheduler::unserved::{Sums, Tallies, Tally, WANTED_BYTES};
-use super::scheduler::{fetch, share};
-use super::spot::{self, AskedKinds, Claims, Named, Sampled, Stretch, Targets, Verdict};
+use super::scheduler::piece::{Knows, Piece};
+use super::scheduler::unserved::Excuses;
+use super::spot::{self, AskedKinds, Claims, Named, Sampled, Stretch, Targets};
 use super::stages::{self, Decided};
-use crate::config::WantedRows;
 use crate::metrics::{SpotKind, SpotResult};
 
 /// How often the stage moves W.
@@ -101,20 +100,6 @@ pub(super) type Listed =
 /// A mark of W on its way to a place on the channel of live (`Stage::mark`).
 type Marking = Pin<Box<dyn Future<Output = ()> + Send>>;
 
-/// One write of the `wanted` rows of NIP-77 need ids that `relay` announced and whose body is not in hand. It
-/// answers with the rows added once PostgreSQL holds them; the role's write tries again until then.
-pub(super) type Want =
-    Arc<dyn Fn(RelayId, Vec<EventId>) -> Pin<Box<dyn Future<Output = u64> + Send>> + Send + Sync>;
-
-/// One read of the relays that announced each id of the first list, and of those with a row of a refetch for each id of
-/// the second, as (id, relay) pairs. It answers once PostgreSQL answered; the role's read tries again until then.
-pub(super) type Announcers = Arc<
-    dyn Fn(Vec<EventId>, Vec<EventId>) -> Pin<Box<dyn Future<Output = Rows> + Send>> + Send + Sync,
->;
-
-/// The answer of `Announcers`: the rows of NIP-77 ids, then those of refetches.
-type Rows = (Vec<(EventId, RelayId)>, Vec<(EventId, RelayId)>);
-
 /// The dedupe map of the role. The stage is its only writer; the actors only read it, through `fingerprints`.
 pub(super) type SharedMap = Arc<RwLock<Recent>>;
 
@@ -129,12 +114,11 @@ pub(super) fn fingerprints(map: &SharedMap) -> Fingerprints {
 }
 
 /// What the stage gives the history runner of a history session that the runner named (`Hub::run`), in the order
-/// of the reports of its actor and after the rows of its need ids (`Stage::in_line`).
+/// of the reports of its actor.
 #[derive(Debug)]
 pub(super) enum Toward {
-    /// The end of a body request (`Report::Fetched`), less its counts, which the stage took.
+    /// The end of a body request of a refetch (`Report::Fetched`), less its counts, which the stage took.
     Fetched {
-        session: SessionId,
         relay: RelayId,
         missed: Vec<EventId>,
         unsent: Vec<EventId>,
@@ -143,7 +127,13 @@ pub(super) enum Toward {
         violation: bool,
     },
     /// The actor ended the session: the runner writes its final row (`Hub::end`).
-    End(SessionEnd),
+    End {
+        end: SessionEnd,
+        /// The relay did not serve too many of the ids that it listed, and had not done so since its last session
+        /// without: this one ends `interrupted`, and the relay is asked again after a while
+        /// (docs/spec/collect.md#nip77, "Unserved ids").
+        unserved: bool,
+    },
 }
 
 /// `session` of `relay` waits for the ids of the spot check of `stretch`, with permits for their answer in its hands.
@@ -169,37 +159,45 @@ pub(super) struct NegCheck {
     pub(super) reply: oneshot::Sender<Samples>,
 }
 
-/// A body whose `wanted` rows go: `server` served it, at `at_ms`; `None`: it was here when the sweep found the rows
-/// (`Hub::known`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Body {
-    id: EventId,
-    server: Option<RelayId>,
-    at_ms: i64,
-    /// A refetch asked it (`Hub::refetch`): only the rows of a refetch go, with no `neg` sighting, as no relay
-    /// announced the id in one of them.
-    refetch: bool,
+/// The longest pause of a host that a stopped session leaves its ids for, and how long they wait for the next session
+/// after it, in the time of the plan (start values): they cost memory that other relays need, and a relay that stays
+/// away longer compares its window again.
+pub(super) const PARKED: Duration = Duration::from_secs(3_600);
+
+/// What a NIP-77 session leaves whose end came before that of its piece (`SessionEnd::parked`): the next session of the
+/// relay of that kind goes on with it (docs/spec/collect.md#nip77, "An open piece").
+struct Parked {
+    relay: RelayId,
+    /// The session was a revisit.
+    revisit: bool,
+    /// The first step of the plan that found it, or the last one in a pause of its host.
+    since: Option<SystemTime>,
+    /// The session that the runner started to go on with it: it stays until that one opens.
+    next: Option<SessionId>,
+    claims: Claims,
+    /// What the claims take in RAM.
+    charge: Charge,
+    /// The start of the first session that compared a piece of it, Unix milliseconds.
+    started_ms: i64,
+    /// What the hub holds of its spot checks.
+    unproved: Option<u64>,
+    sampled: Option<Sampled>,
+    holes: Option<BTreeSet<Partition>>,
+    proved: Option<Proved>,
 }
 
-/// Deletes of `wanted` rows that the chain has and no acknowledged epoch is known to hold.
-struct Deletes {
-    /// The lane whose acknowledgement they wait for: first that of live, which can still have the body of an id, then
-    /// that of history, which holds them (`Stage::confirm`).
-    lane: Lane,
-    /// The W that the stage had sent before that wait: an acknowledged epoch of the lane whose W is above it ends the
-    /// wait, once their relays have no cold row in the lane received at or before `at_ms`.
+/// A body that a refetch asked, on its way to an acknowledged epoch: then its row goes.
+struct Refetched {
+    id: EventId,
+    relay: RelayId,
+    recv_ms: i64,
+    /// The last W that the stage sent before its copy.
     w_ms: i64,
-    at_ms: i64,
-    relays: BTreeSet<RelayId>,
-    ids: Vec<EventId>,
 }
 
 /// Where the stage and the history runner meet. The runner names its history sessions; the stage then gives it their
-/// reports (`Toward`) in place of writing their final row, and sends the ids that the runner attaches to a final row
-/// right after that row (docs/spec/collect.md#nip77). The Tallies of the runner's NEG sessions live here, under one lock, so
-/// that the stage gives a Tally its wanted ids before their `wanted` rows exist and each sighting as it hands it to
-/// the chain, and the runner each third failure, in the order in which they happen (docs/spec/collect.md#nip77,
-/// "Unserved ids"). Clones share the state.
+/// reports (`Toward`) in place of writing their final row. What an ended session leaves to the next one of its relay
+/// (`Parked`) is here, as the runner knows when the actor of a relay is gone. Clones share the state.
 #[derive(Clone)]
 pub(super) struct Hub {
     tx: mpsc::UnboundedSender<Toward>,
@@ -213,29 +211,19 @@ pub(super) struct Hub {
 struct HubState {
     /// The runner has ended (`Hub::close`).
     closed: bool,
-    /// The sessions of the sweep that ask the ids of a refetch (`Hub::refetch`).
+    /// The sessions, with no row of their own, that ask the ids of a refetch (`Hub::refetch`).
     refetches: HashSet<SessionId>,
-    /// The bodies that are in the chain or in the record and whose rows no delivery (`Delivery`) has taken yet: those
-    /// that a body fetch brought, and those of `Hub::known`.
-    came: VecDeque<Body>,
-    /// Each id whose rows go, from `came` until an acknowledged epoch holds its delete, with the number of bodies that
-    /// hold it: the sweep leaves its rows (`Hub::leaving`).
-    leaving: HashMap<EventId, u32>,
-    /// The bodies in `leaving` whose deletes the chain does not have yet: they wait for a batch or for PostgreSQL.
-    waiting: usize,
-    deletes: Vec<Deletes>,
-    /// The ids that left `leaving` while the sweep reads a page (`Hub::page`); `None`: it reads none.
-    left: Option<HashSet<EventId>>,
+    /// The bodies of a refetch that no acknowledged epoch is known to hold, and the ids whose row goes.
+    refetched: Vec<Refetched>,
+    stored: Vec<EventId>,
     sessions: HashSet<SessionId>,
     /// Those of the runner that their actor has not begun: no `SessionOpen` of them came.
     queued: HashSet<SessionId>,
-    /// The most ids that a NIP-77 session may want of each relay whose connections ended before its bodies came
-    /// (`Hub::narrow`).
-    rooms: HashMap<RelayId, u64>,
-    tallies: Tallies,
-    /// The void `wanted` rows of each NIP-77 session that failed its checks, with its relay, in id order, until the
-    /// runner takes its Tally (`Hub::void`).
-    void: HashMap<SessionId, (RelayId, Arc<[EventId]>)>,
+    /// The oldest first.
+    parked: Vec<Parked>,
+    /// The relay and the kind of each one that left before a session went on with it: its actor keeps a place that has
+    /// no ids here, until the runner tells it (`Hub::goes_on`, `Hub::expire`).
+    gone: Vec<(RelayId, bool)>,
     /// The top of the highest stretch of each history session whose ids were not read for its spot check
     /// (`Hub::unproved`), until its end takes it.
     unproved: HashMap<SessionId, u64>,
@@ -259,39 +247,14 @@ struct HubState {
 }
 
 impl HubState {
-    /// The rows of `ids` go: a delivery takes each of them once.
-    fn leaves<'a>(&mut self, ids: impl Iterator<Item = &'a EventId>) {
-        for id in ids {
-            *self.leaving.entry(*id).or_default() += 1;
-            self.waiting += 1;
-        }
-    }
-
-    /// The rows of `ids` stay: no delivery takes them.
-    fn stay<'a>(&mut self, ids: impl ExactSizeIterator<Item = &'a EventId>) {
-        self.waiting -= ids.len();
-        self.left(ids);
-    }
-
-    /// One body of each of `ids` holds its rows no more.
-    fn left<'a>(&mut self, ids: impl Iterator<Item = &'a EventId>) {
-        for id in ids {
-            if let Some(n) = self.leaving.get_mut(id) {
-                *n -= 1;
-                if *n == 0 {
-                    self.leaving.remove(id);
-                    if let Some(left) = self.left.as_mut() {
-                        left.insert(*id);
-                    }
-                }
-            }
-        }
-    }
-
-    /// The rows of `body` go with the next batch (`Stage::came_rows`).
-    fn comes(&mut self, body: Body) {
-        self.leaves(std::iter::once(&body.id));
-        self.came.push_back(body);
+    /// The oldest of `parked` that `of` holds for leaves, but none that a session goes on with; `false`: there is none.
+    fn leaves(&mut self, of: impl Fn(&Parked) -> bool) -> bool {
+        let at = self.parked.iter().position(|p| p.next.is_none() && of(p));
+        let Some(p) = at.map(|at| self.parked.remove(at)) else {
+            return false;
+        };
+        self.gone.push((p.relay, p.revisit));
+        true
     }
 }
 
@@ -326,16 +289,11 @@ impl Hub {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The runner started `session` of `relay`: its reports go to the runner from now on. `neg`: a NEG session, which
-    /// has its Tally, with the sums of the cut sessions right above it.
-    pub(super) fn run(&self, session: SessionId, relay: RelayId, neg: Option<Sums>) {
+    /// The runner started `session`: its reports go to the runner from now on.
+    pub(super) fn run(&self, session: SessionId) {
         let mut s = self.state();
         s.sessions.insert(session);
         s.queued.insert(session);
-        if let Some(above) = neg {
-            s.tallies
-                .start(session, relay, above, self.account.charge(Lists::Neg));
-        }
     }
 
     /// The runner runs `session`: its reports go to the runner.
@@ -353,87 +311,142 @@ impl Hub {
         self.state().queued.contains(&session)
     }
 
-    /// The ids that the NIP-77 session `session` may still want, by the memory of history
-    /// (docs/spec/flow.md#history-memory) and by what its relay can serve (`narrow`).
-    pub(super) fn for_wanted(&self, session: SessionId) -> u64 {
-        let (own, served) = {
-            let s = self.state();
-            let own = s.tallies.bytes(session);
-            let relay = s.tallies.relay(session);
-            let room = relay.and_then(|r| s.rooms.get(&r));
-            let left = |room: &u64| room.saturating_sub(own / WANTED_BYTES);
-            (own, room.map_or(u64::MAX, left))
-        };
-        self.account.for_wanted(own).min(served)
-    }
-
-    /// `relay` could be asked no more after `came` bodies of a NIP-77 session, which covers nothing: its next one wants
-    /// at most half as many, but `ROOM_LEAST` in any case (docs/spec/collect.md#nip77, "What the relay can serve").
-    pub(super) fn narrow(&self, relay: RelayId, came: u64) {
-        let room = (came / 2).max(ROOM_LEAST);
-        self.state().rooms.insert(relay, room);
-    }
-
-    /// Each body of a NIP-77 session of `relay` that its room cut came: the next one may want twice as many, and with
-    /// `most`, the part of the relay in `wanted`, this room binds no more.
-    pub(super) fn widen(&self, relay: RelayId, most: u64) {
+    /// What a session of `relay` left, of a revisit or of history, with what the hub holds of its spot checks. All of
+    /// them together stay in their room (`Account::most_parked`): the oldest leaves.
+    fn park(
+        &self,
+        (relay, revisit): (RelayId, bool),
+        (session, started_ms): (SessionId, i64),
+        (claims, charge): (Claims, Charge),
+    ) {
         let mut s = self.state();
-        if let Some(room) = s.rooms.get_mut(&relay) {
-            *room = room.saturating_mul(2);
-            if *room >= most {
-                s.rooms.remove(&relay);
+        if s.closed {
+            return;
+        }
+        let parked = Parked {
+            relay,
+            revisit,
+            since: None,
+            next: None,
+            claims,
+            charge,
+            started_ms,
+            unproved: s.unproved.remove(&session),
+            sampled: s.sampled.remove(&session),
+            holes: s.holes.remove(&session),
+            proved: s.proved.remove(&session),
+        };
+        s.parked.push(parked);
+        let most = self.account.most_parked();
+        while s.parked.iter().map(|p| p.charge.bytes()).sum::<u64>() > most && s.leaves(|_| true) {}
+    }
+
+    /// `session` of `relay` opens: what the last one of its kind left is its own when it `resumes`, else it goes.
+    fn unpark(
+        &self,
+        (relay, revisit): (RelayId, bool),
+        session: SessionId,
+        resumes: bool,
+    ) -> Option<(Claims, Charge, i64)> {
+        let mut s = self.state();
+        let of = |p: &Parked| (p.relay, p.revisit) == (relay, revisit);
+        let at = s.parked.iter().position(of)?;
+        let parked = s.parked.remove(at);
+        if !resumes {
+            return None;
+        }
+        s.unproved.extend(parked.unproved.map(|top| (session, top)));
+        s.sampled.extend(parked.sampled.map(|ids| (session, ids)));
+        s.holes.extend(parked.holes.map(|months| (session, months)));
+        s.proved.extend(parked.proved.map(|p| (session, p)));
+        Some((parked.claims, parked.charge, parked.started_ms))
+    }
+
+    /// The runner gives `session` to the actor of `relay`: what the last one of its kind left stays for it. Returns
+    /// those that left, which the actors must hear of before it.
+    pub(super) fn goes_on(
+        &self,
+        relay: RelayId,
+        revisit: bool,
+        session: SessionId,
+    ) -> Vec<(RelayId, bool)> {
+        let mut s = self.state();
+        let mut parked = s.parked.iter_mut();
+        if let Some(p) = parked.find(|p| (p.relay, p.revisit) == (relay, revisit)) {
+            p.next = Some(session);
+        }
+        std::mem::take(&mut s.gone)
+    }
+
+    /// The step of the plan at `now`: what a session left leaves when its relay is none that `stays`, and `PARKED` after
+    /// the last step at which it was `paused`. Returns as `goes_on`.
+    pub(super) fn expire(
+        &self,
+        now: SystemTime,
+        stays: impl Fn(RelayId) -> bool,
+        paused: impl Fn(RelayId) -> bool,
+    ) -> Vec<(RelayId, bool)> {
+        let mut s = self.state();
+        for p in &mut s.parked {
+            if p.since.is_none() || paused(p.relay) {
+                p.since = Some(now);
             }
         }
+        let over = |p: &Parked| {
+            let waited = p.since.and_then(|at| now.duration_since(at).ok());
+            waited.is_some_and(|w| w >= PARKED) || !stays(p.relay)
+        };
+        while s.leaves(over) {}
+        std::mem::take(&mut s.gone)
     }
 
-    /// `session` is the sweep session of a relay, with no row of its own: its fetch reports go to the runner.
-    pub(super) fn sweep(&self, session: SessionId) {
-        self.state().sessions.insert(session);
+    /// A session of `relay` that takes `bytes` at its start wants to start: a relay that waits stops no other one, so what
+    /// the sessions of the others left makes room for it, the oldest first. `back` comes back by itself soon. Nothing
+    /// leaves when that is not enough.
+    pub(super) fn make_room(&self, relay: RelayId, bytes: u64, back: u64) {
+        let mut s = self.state();
+        let lacks = || {
+            let lacks = self.account.lacks(Lists::Neg, bytes);
+            lacks.saturating_sub(back)
+        };
+        let other = |p: &Parked| p.relay != relay;
+        let others = s.parked.iter().filter(|p| p.next.is_none() && other(p));
+        if others.map(|p| p.charge.bytes()).sum::<u64>() < lacks() {
+            return;
+        }
+        while lacks() > 0 && s.leaves(other) {}
+    }
+
+    /// The actor of `relay` is gone, and with it the place where its sessions stopped.
+    pub(super) fn forget(&self, relay: RelayId) {
+        self.state().parked.retain(|p| p.relay != relay);
+    }
+
+    /// The ids that wait for a body in what the sessions of each relay left, and since when.
+    fn waiting(&self) -> Vec<(RelayId, usize, i64)> {
+        let s = self.state();
+        let of = s.parked.iter().filter_map(|p| {
+            let piece = p.claims.piece.as_ref()?;
+            Some((p.relay, piece.len(), piece.since_ms))
+        });
+        of.collect()
     }
 
     /// `session` asks one relay for the bodies of a refetch: ids that the store holds at a lower level
     /// (docs/spec/collect.md#refetch).
     pub(super) fn refetch(&self, session: SessionId) {
-        self.sweep(session);
-        self.state().refetches.insert(session);
+        let mut s = self.state();
+        s.sessions.insert(session);
+        s.refetches.insert(session);
     }
 
     pub(super) fn refetches(&self, session: SessionId) -> bool {
         self.state().refetches.contains(&session)
     }
 
-    /// The sweep reads a page of `wanted` from now on, until it asks `leaving`; `false`: `most` bodies or more wait for
-    /// PostgreSQL, and it reads none, so the ones that its pages find (`known`) do not grow the line without a bound.
-    pub(super) fn page(&self, most: usize) -> bool {
-        let mut s = self.state();
-        let may = s.waiting < most;
-        if may {
-            s.left = Some(HashSet::new());
-        }
-        may
-    }
-
-    /// The ids of the page `ids` whose rows go: their bodies wait for a batch or for PostgreSQL, or no acknowledged
-    /// epoch held their deletes when `page` was called, before the page was read (docs/spec/collect.md#sweep).
-    pub(super) fn leaving(&self, ids: &[EventId]) -> HashSet<EventId> {
-        let mut s = self.state();
-        let left = s.left.take().unwrap_or_default();
-        let goes = |id: &&EventId| s.leaving.contains_key(id) || left.contains(id);
-        ids.iter().filter(goes).copied().collect()
-    }
-
-    /// The sweep found rows of `ids`, whose bodies the map holds: each relay that announced one gets its `neg`
-    /// sighting, then its row goes, as with a body that comes (docs/spec/collect.md#sweep).
-    pub(super) fn known(&self, ids: Vec<EventId>, at_ms: i64) {
-        let mut s = self.state();
-        for id in ids {
-            s.comes(Body {
-                id,
-                server: None,
-                at_ms,
-                refetch: false,
-            });
-        }
+    /// The ids of a refetch whose body is in an acknowledged epoch, or that the record has no body of: their rows go.
+    pub(super) fn take_stored(&self) -> Vec<EventId> {
+        std::mem::take(&mut self.state().stored)
     }
 
     /// The runner gives the final row of `session` to the stage itself.
@@ -442,98 +455,23 @@ impl Hub {
         s.sessions.remove(&session);
         s.queued.remove(&session);
         s.holes.remove(&session);
-        s.tallies.take(session);
-    }
-
-    /// The Tally of the NEG session `session`, which leaves the hub: the runner ends the session with it. Its rows are
-    /// void no more: the runner deleted them, or it ends the session `interrupted`, whose rows stay claims of the
-    /// relay.
-    pub(super) fn tally(&self, session: SessionId) -> Option<Tally> {
-        let mut s = self.state();
-        s.void.remove(&session);
-        s.tallies.take(session)
-    }
-
-    /// The NEG session `session` of `relay` failed its checks, or a body request to its relay ends it `violation`: its
-    /// `wanted` rows are void, but for those that another session of the relay wanted too, which are that session's
-    /// claim. The runner deletes the void rows before the final row of the session (`void_rows`); until then a body of
-    /// one of them gives the relay no `neg` sighting, only the delete of that row (docs/spec/collect.md#spot-checks,
-    /// "What a failed check does"; #sessions, the status `violation`).
-    pub(super) fn void(&self, relay: RelayId, session: SessionId) {
-        let mut s = self.state();
-        let mut ids = s.tallies.own(session);
-        if !ids.is_empty() {
-            ids.sort_unstable();
-            s.void.insert(session, (relay, ids.into()));
+        // It never opened.
+        for p in s.parked.iter_mut().filter(|p| p.next == Some(session)) {
+            p.next = None;
         }
     }
 
-    /// The void rows of `session`: the runner deletes exactly these, so the stage and the runner read one list.
-    pub(super) fn void_rows(&self, session: SessionId) -> Option<Arc<[EventId]>> {
-        let s = self.state();
-        s.void.get(&session).map(|(_, ids)| Arc::clone(ids))
-    }
-
-    /// The void rows among `ids`, each with its relay.
-    fn voided(&self, ids: &[EventId]) -> HashSet<(RelayId, EventId)> {
-        let s = self.state();
-        s.void
-            .values()
-            .flat_map(|(relay, void)| {
-                ids.iter()
-                    .filter(|id| void.binary_search(id).is_ok())
-                    .map(|id| (*relay, *id))
-            })
-            .collect()
-    }
-
-    /// The NEG session `session` finished a piece, where the set of its relay holds `remote` ids that no other piece
-    /// counted, and wants `ids`, its need ids without a body, before their rows exist.
-    pub(super) fn wants(&self, session: SessionId, remote: u64, ids: &[EventId]) {
-        let mut s = self.state();
-        s.tallies.remote(session, remote);
-        s.tallies.wanted(session, ids);
-    }
-
-    /// The ids that `session` waits on: wanted, with no third failure and no sighting so far. When the runner reads the
-    /// end that the actor reported, their rows are on disk (`Stage::in_line`).
-    pub(super) fn open_ids(&self, session: SessionId) -> Vec<EventId> {
-        self.state().tallies.open(session)
-    }
-
-    /// The Tally of `session` holds `id` open.
-    pub(super) fn open_in(&self, session: SessionId, id: &EventId) -> bool {
-        self.state().tallies.open_in(session, id)
-    }
-
-    /// Each open NEG session that holds one of `ids` open, with its relay and that id.
-    pub(super) fn holding(&self, ids: &[EventId]) -> Vec<(SessionId, RelayId, EventId)> {
-        self.state().tallies.holding(ids)
-    }
-
-    /// The last attempt of each id failed for its NEG session.
-    pub(super) fn failed(&self, ids: &[(SessionId, EventId)]) {
-        if !ids.is_empty() {
-            self.state().tallies.failed(ids);
-        }
-    }
-
-    /// The runner has ended: the reports go the usual way. A NEG session that it started and its actor still runs
-    /// covers nothing then: its wanted ids are not fetched, so its final row ends `interrupted`
-    /// (docs/spec/collect.md#nip77).
+    /// The runner has ended: the reports go the usual way.
     pub(super) fn close(&self) {
         let mut s = self.state();
         s.closed = true;
-        s.tallies = Tallies::default();
-        s.void.clear();
+        s.parked.clear();
     }
 
-    /// Gives `t` to the runner when it runs `session`: else nobody waits for it. The end of a body request goes
-    /// also when its session has ended: the runner sent the request to a holder that it holds busy until that end, as
-    /// `Runner::stop_relay` ends a session of the stopped relay while its request is open at another relay.
+    /// Gives `t` to the runner when it runs `session`: else nobody waits for it.
     fn give(&self, session: SessionId, t: Toward) {
         let s = self.state();
-        if !s.closed && (s.sessions.contains(&session) || matches!(t, Toward::Fetched { .. })) {
+        if !s.closed && s.sessions.contains(&session) {
             // A runner that has ended reads nothing.
             let _ = self.tx.send(t);
         }
@@ -639,6 +577,11 @@ impl Hub {
         self.state().proved.remove(&session)
     }
 
+    /// The samples of the audit `session` passed, with this reconciliation.
+    pub(super) fn audited(&self, session: SessionId, audited: Audited) {
+        self.state().audited.insert(session, audited);
+    }
+
     /// The reconciliation of the audit `session`, once.
     pub(super) fn take_audited(&self, session: SessionId) -> Option<Audited> {
         self.state().audited.remove(&session)
@@ -658,20 +601,25 @@ impl Hub {
     }
 
     /// The end that the actor reported: `None` when it went to the runner, else the end to write. It is sent under the
-    /// lock, so every end of a runner that is not closed is in its channel when `close` returns (`Runner::run`).
-    fn ended(&self, mut e: SessionEnd) -> Option<SessionEnd> {
+    /// lock, so every end of a runner that is not closed is in its channel when `close` returns (`Runner::run`). With
+    /// it the session that asks the window again after an `AUTH` is one of the runner, before its actor opens it.
+    fn ended(&self, mut e: SessionEnd, unserved: bool) -> Option<SessionEnd> {
         let mut s = self.state();
         if !s.sessions.contains(&e.session) {
             return Some(e);
         }
         if !s.closed {
-            match self.tx.send(Toward::End(e)) {
+            if let Some(Retry::Auth(next)) = e.retry {
+                s.sessions.insert(next);
+                s.queued.insert(next);
+            }
+            match self.tx.send(Toward::End { end: e, unserved }) {
                 Ok(()) => return None,
                 Err(back) => {
-                    let Toward::End(back) = back.0 else {
+                    let Toward::End { end, .. } = back.0 else {
                         return None;
                     };
-                    e = back;
+                    e = end;
                 }
             }
         }
@@ -680,6 +628,16 @@ impl Hub {
         self.cut_unproved(&mut e);
         Some(interrupted(e))
     }
+}
+
+/// The end of a session that the runner takes no more, as it has ended. A NIP-77 one covers nothing: its actor can have got
+/// no ids for its samples, and nobody reads what an audit finds gone.
+fn interrupted(mut e: SessionEnd) -> SessionEnd {
+    if e.method == Method::Neg && (e.status == Status::Ok || !e.window.is_empty()) {
+        e.status = Status::Interrupted;
+        e.window.t_from = e.window.t_to;
+    }
+    e
 }
 
 /// The change of the live `pos` that the final row of a session carries: the gap start that its end leaves, NULL when
@@ -692,62 +650,14 @@ fn live_pos(gap_from_ms: Option<Option<i64>>) -> Change {
     }
 }
 
-/// A runner's session that the runner no longer ends: a NEG session covers nothing. One that failed a check ends
-/// `interrupted` too: the runner deletes none of its `wanted` rows, and a final row with the status of the failed
-/// check goes only after that delete (`Hub::void`).
-fn interrupted(mut e: SessionEnd) -> SessionEnd {
-    let unended = matches!(
-        e.status,
-        Status::Ok | Status::Inconsistent | Status::Violation
-    );
-    if e.method == Method::Neg && unended {
-        e.status = Status::Interrupted;
-        e.window = bigbrotr_core::Window {
-            t_from: e.window.t_to,
-            t_to: e.window.t_to,
-        };
-    }
-    e
-}
-
 fn count(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
-}
-
-/// The smallest room of a NIP-77 session (`Hub::narrow`, start value): fewer bodies than a relay that closes early gives
-/// on one connection, as its connections come back one at a time.
-const ROOM_LEAST: u64 = 50;
-/// A piece of one second is not cut: it is taken past the room of its session with up to this many ids without a body
-/// (docs/spec/collect.md#nip77, "Pieces"; start value: the densest second of the test corpus holds 2,180 events).
-const SECOND_MOST: u64 = 2_500;
-
-/// The bounds on what the need ids of the NIP-77 sessions add to `wanted` (docs/spec/collect.md#wanted-room).
-#[derive(Clone)]
-pub(super) struct Bounds {
-    /// The most rows of all relays, and of one beside none (`share::cap`), which is also the most need ids of all
-    /// sessions that wait for PostgreSQL in the stage.
-    pub(super) rows: WantedRows,
-    /// The governor's `neg`: at `hold` a session adds no row.
-    pub(super) neg: watch::Receiver<Neg>,
-}
-
-#[cfg(test)]
-impl Default for Bounds {
-    fn default() -> Bounds {
-        Bounds {
-            rows: WantedRows::of(u64::MAX),
-            neg: watch::channel(Neg::MayStart).1,
-        }
-    }
 }
 
 /// What the stage needs beside its channels.
 pub(super) struct Admission {
     pub(super) read: Read,
     pub(super) listed: Listed,
-    pub(super) want: Want,
-    pub(super) announcers: Announcers,
-    pub(super) bounds: Bounds,
     pub(super) metrics: AdmitMetrics,
     /// The copies that wait for a known read, that in flight included: `fallback::BATCH` in the role.
     pub(super) queue_max: usize,
@@ -796,7 +706,7 @@ pub(super) async fn retry<T, F: Future<Output = Result<T, bigbrotr_store::Error>
 
 /// The two known reads of the role, as the user of the store, each sent again until ClickHouse answers. They take the
 /// store whole: each asks PostgreSQL for a running import, and its one connection answers in the order asked, so a long
-/// read of the history runner or a `wanted` row that waits would hold every copy of history, and its bytes with it.
+/// read of the history runner would hold every copy of history, and its bytes with it.
 pub(super) fn reads_of(store: Store, provenance: Provenance) -> (Read, Listed) {
     let store = Arc::new(store);
     let of_listed = Arc::clone(&store);
@@ -824,31 +734,6 @@ pub(super) fn reads_of(store: Store, provenance: Provenance) -> (Read, Listed) {
 #[cfg(test)]
 pub(super) fn reads_at_start(store: Store) -> (Read, Listed) {
     reads_of(store, Provenance::All)
-}
-
-/// The `wanted` write and read of the role, each sent again until PostgreSQL answers. They take the store whole: its
-/// one PostgreSQL connection answers in the order asked, so a long read of the history runner on it would hold them.
-pub(super) fn wanted_of(store: Store) -> (Want, Announcers) {
-    let store = Arc::new(store);
-    let of_want = Arc::clone(&store);
-    let want: Want = Arc::new(move |relay: RelayId, ids: Vec<EventId>| {
-        let store = Arc::clone(&of_want);
-        Box::pin(async move {
-            let at = SystemTime::now();
-            let failed = "wanted rows not written; written again after the wait";
-            retry(ids.len(), failed, || store.want(relay, at, &ids)).await
-        })
-    });
-    let announcers: Announcers = Arc::new(move |ids: Vec<EventId>, refetched: Vec<EventId>| {
-        let store = Arc::clone(&store);
-        Box::pin(async move {
-            let failed = "announcers of bodies not read; read again after the wait";
-            let announced = retry(ids.len(), failed, || store.announcers(&ids)).await;
-            let rows = || store.refetched(&refetched);
-            (announced, retry(refetched.len(), failed, rows).await)
-        })
-    });
-    (want, announcers)
 }
 
 /// The chain has ended: only a panic ends it before the rows do.
@@ -897,7 +782,7 @@ pub(super) fn one_sink(sink: mpsc::Sender<Report>) -> Sinks {
 }
 
 /// Runs until every actor has ended and `stopping` has fired. Then the stage drains both channels, the queue of the
-/// known read and the line of PostgreSQL, sets W to the end of the last session, and closes the rows of the chain,
+/// known read and the line of the need lists, sets W to the end of the last session, and closes the rows of the chain,
 /// which commits the last epoch.
 ///
 /// Live comes first: a history report is read only when no live report waits. W speaks of live alone: every
@@ -922,7 +807,7 @@ pub(super) async fn stage(
     let mut own = Some(own);
     let (mut live_open, mut history_open) = (true, true);
     let mut read: Option<InFlight> = None;
-    let mut statement: Option<Statement> = None;
+    let mut list: Option<Listing> = None;
     let mut tick = tokio::time::interval(WATERMARK_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // The mark that waits for its place on the channel, and whether one is on its way.
@@ -936,13 +821,10 @@ pub(super) async fn stage(
                 Err(Closed) => return,
             }
         }
-        if statement.is_none() {
-            match s.next_statement().await {
-                Ok(next) => statement = next,
-                Err(Closed) => return,
-            }
+        if list.is_none() {
+            list = s.next_list();
         }
-        if !open && read.is_none() && statement.is_none() {
+        if !open && read.is_none() && list.is_none() {
             break;
         }
         let done = tokio::select! {
@@ -954,10 +836,11 @@ pub(super) async fn stage(
                 s.answered(found).await
             }
             // Before the reports, which can always wait: they would hold an answer for good.
-            answer = async { match statement.as_mut() { Some(s) => s.await, None => std::future::pending().await } },
-                if statement.is_some() => {
-                statement = None;
-                s.executed(answer).await
+            (of, found) = async { match list.as_mut() { Some(l) => l.await, None => std::future::pending().await } },
+                if list.is_some() => {
+                list = None;
+                s.listed(of, found);
+                Ok(())
             }
             // The rest after a read is over: the loop starts the next one.
             () = tokio::time::sleep_until(s.read_at), if read.is_none() && s.rests() => Ok(()),
@@ -1007,15 +890,12 @@ pub(super) async fn stage(
         }
     }
     // Every actor has ended, and with it every session: each row it read is above, so W is the end of the last
-    // session, and every session closes at W or before (docs/spec/collect.md#live, "Clean stop of collect"). The
-    // bodies that came last delete their rows before it.
+    // session, and every session closes at W or before (docs/spec/collect.md#live, "Clean stop of collect").
     // The `live` row of each bucket in progress: every actor reported its own at its end.
     let last = s.last_end_ms;
     let rest = s.evidence.as_mut().map(Evidence::rest);
-    s.came_rows();
-    if s.line_out().await.is_ok() && s.checks(rest).await.is_ok() && s.advance(last).await.is_ok() {
-        // The rows of the last final rows.
-        let _ = s.line_out().await;
+    if s.checks(rest).await.is_ok() {
+        let _ = s.advance(last).await;
     }
     if let Some(sessions) = s.tally.sessions(s.clock.now_ms(), true) {
         sessions.log();
@@ -1035,24 +915,8 @@ pub(super) fn acknowledged(
     metrics.count("new", new);
 }
 
-/// A step of the line of the stage on PostgreSQL (`Stage::line`). The steps go in order, one statement at a time, so a
-/// `wanted` row is on disk before a later step reads the announcers of its id, and nothing else in the stage waits.
-enum Step {
-    /// Need ids of a piece of `session` become `wanted` rows of `relay`.
-    Want {
-        session: SessionId,
-        relay: RelayId,
-        ids: Vec<EventId>,
-    },
-    /// The known read tells the ids of a need list, then the stage takes the piece (`Stage::need`).
-    Need(NeedList),
-    /// The announcers of bodies are read, then the rows go.
-    Rows(Delivery),
-    /// A report that the stage takes only after the steps before it (`Stage::in_line`).
-    Then(Box<Report>),
-}
-
-/// A `Report::Need` in the line.
+/// A `Report::Need` in the line: its known read tells which of its ids have a body, then the stage takes the piece
+/// (`Stage::need`).
 struct NeedList {
     session: SessionId,
     window: bigbrotr_core::Window,
@@ -1060,78 +924,22 @@ struct NeedList {
     local: u64,
     shared: Option<u64>,
     ids: Vec<EventId>,
+    /// The most ids without a body for which the session takes the piece.
+    most: u64,
     /// The room of the ids in the share of the lists, until the stage has taken them.
     _room: ListPermit,
     reply: oneshot::Sender<Took>,
 }
 
-/// The rows that go with bodies (`Stage::bodies`).
-#[derive(Default)]
-struct Delivery {
-    /// Each body with its name in the map, taken before PostgreSQL is read: the map can drop the id before the answer.
-    known: Vec<(Body, KnownId)>,
-    /// Ids that the map holds as skipped: only their `wanted` rows go.
-    skipped: Vec<EventId>,
-    /// The bodies that a refetch asked (`Body::refetch`).
-    refetched: Vec<EventId>,
-    /// The bodies that a session of this relay has: only its `wanted` rows go.
-    arrived: Option<(RelayId, Vec<EventId>)>,
-    /// The void rows among its ids, read just before the announcers (`Stage::bodies`).
-    void: HashSet<(RelayId, EventId)>,
-}
-
-impl Delivery {
-    /// The ids whose announcers it reads.
-    fn announced(&self) -> impl Iterator<Item = &EventId> {
-        self.known.iter().map(|(b, _)| &b.id).chain(&self.skipped)
-    }
-
-    /// The ids whose rows it reads.
-    fn asks(&self) -> impl Iterator<Item = &EventId> {
-        self.announced().chain(&self.refetched)
-    }
-
-    /// Every id of which it deletes a row: each holds one place in `HubState::leaving`.
-    fn leaving(&self) -> impl Iterator<Item = &EventId> {
-        self.asks()
-            .chain(self.arrived.iter().flat_map(|(_, ids)| ids))
-    }
-}
-
-/// The answer of a statement, with its step.
-enum Answer {
-    /// The rows of `n` need ids of `session` are on disk; `added` of them are new.
-    Written {
-        session: SessionId,
-        n: u64,
-        added: u64,
-    },
-    Announcers(Delivery, Rows),
-    /// The ids of the list that the known read found.
-    Listed(NeedList, Vec<KnownId>),
-}
-
-type Statement = Pin<Box<dyn Future<Output = Answer> + Send>>;
+/// The known read of a list, with the list.
+type Listing = Pin<Box<dyn Future<Output = (NeedList, Vec<KnownId>)> + Send>>;
 
 /// A copy that waits for a known read, with the permit of its bytes.
 struct Pending {
     copy: Admitted,
     permit: Permit,
-    /// A body fetch asked it, so its rows go: its id is in `HubState::leaving` while it waits. The end of its request
-    /// can reach the runner before the answer, and the sweep would ask the id again.
-    fetched: bool,
     /// A refetch asked it: the key read says whether it makes the stored row richer (`Stage::raise`).
     refetch: bool,
-}
-
-/// The body of `p`, whose rows go.
-fn body_of(p: &Pending) -> Body {
-    Body {
-        id: p.copy.event().id,
-        server: Some(p.copy.relay()),
-        at_ms: p.copy.recv_ms(),
-        refetch: p.refetch,
-    }
 }
 
 /// How the stage reached the verdict of a copy that it writes.
@@ -1161,26 +969,25 @@ impl By {
 /// What the stage keeps of a session from its open row to its final row.
 struct Open {
     relay: RelayId,
-    /// The stream of its rows. History: the session is of the runner, a walk, a NIP-77 session (its body fetch sends
-    /// `req` copies of it) or a sweep. Known when the stage meets it first: the runner can end it before its last
-    /// copies come, or their answers (`Hub::end`).
+    /// The stream of its rows. History: the session is of the runner, a walk, a NIP-77 session (its bodies are `req`
+    /// copies of it) or a refetch. Known when the stage meets it first: the runner can end it before its last copies
+    /// come, or their answers (`Hub::end`).
     stream: Stream,
-    /// Its row is open. Else a body made this entry: of the sweep, which has no row, or of a NIP-77 session whose final
-    /// row went before it came (docs/spec/flow.md#history-memory, "The hold"), as one whose relay has no connection left.
+    /// Its row is open. Else a body of a refetch made this entry, which has no row.
     opened: bool,
     access: Access,
     asked: Asked,
     /// The row at open of a history session that asked its relay nothing yet (`Report::Asked`).
     row: Option<SessionRow>,
+    /// The start of the session, or of the first one whose pieces it goes on with: what its relay got since can lack in
+    /// their lists (`Stretch::settled`).
     started_ms: i64,
     /// Copies of the session that wait for the known read: its final row waits for them.
     pending: u32,
     /// Copies that the actor admitted and the filter did not ask for.
     out_of_filter: u32,
-    /// The rejects of the body fetches of a NIP-77 session (`Report::Fetched`), which the stage counted when each
-    /// fetch ended: its final row carries them (docs/spec/collect.md#verification, "Where counters go").
-    fetched: BTreeMap<String, u32>,
-    /// The claims of a NIP-77 session: its held `neg` sightings and its have sample. `None` for any other session.
+    /// What a NIP-77 session holds until its end: its `neg` sightings, its open piece, its have sample. `None` for any
+    /// other session.
     claims: Option<Claims>,
     /// A walk of the runner: the `created_at` and the hash (`Stage::seeds`) of the id of each copy it returned since
     /// its last spot check, at most the pages between two checks (`net::walk::CHECK_EVERY`). `None` for any other
@@ -1189,8 +996,6 @@ struct Open {
     /// What `claims`, `walked` and `samples` take in RAM, but for the part of `walked` that the runner charged at the
     /// start (`memory::WALK`).
     charge: Charge,
-    /// The need ids of a NIP-77 session in the line.
-    lined: u64,
     /// The rows of its spot checks, which go out with its final row (docs/spec/data.md#samples).
     samples: Vec<SampleRow>,
     /// What it proves of the ids that its relay gave before, which goes out with its final row too.
@@ -1214,11 +1019,9 @@ impl Open {
             started_ms: 0,
             pending: 0,
             out_of_filter: 0,
-            fetched: BTreeMap::new(),
             claims: None,
             walked: None,
             charge: Charge::default(),
-            lined: 0,
             samples: Vec::new(),
             proved: None,
         }
@@ -1227,12 +1030,13 @@ impl Open {
     /// Its charge follows its lists.
     fn weigh(&mut self) {
         let walked = self.walked.as_ref().map_or(0, Vec::capacity);
-        let claims = self.claims.as_ref().map_or(0, Claims::len);
+        // The runner charged the first ids at the start of the session.
+        let claims = self.claims.as_ref().map_or(0, Claims::bytes);
         let bytes = |n: usize, each: u64| u64::try_from(n).unwrap_or(u64::MAX).saturating_mul(each);
         self.charge.set(
             bytes(walked, memory::WALKED)
                 .saturating_sub(memory::WALK)
-                .saturating_add(bytes(claims, memory::ANNOUNCED))
+                .saturating_add(claims.saturating_sub(memory::FIRST))
                 .saturating_add(bytes(self.samples.capacity(), memory::SAMPLE)),
         );
     }
@@ -1266,14 +1070,13 @@ struct Stage {
     cold: Lanes<watch::Receiver<ColdBytes>>,
     read: Read,
     listed: Listed,
-    want: Want,
-    announcers: Announcers,
-    bounds: Bounds,
-    /// What waits for PostgreSQL. At most `WantedRows::per_relay` need ids; a body for each `wanted` id that a session
-    /// or the sweep waits on; the ends of sessions and of body requests, one for each.
-    line: VecDeque<Step>,
-    /// The need ids in the line, with those of the statement in flight.
-    lined: u64,
+    /// The need lists that wait for their known read.
+    lists: VecDeque<NeedList>,
+    /// The ids that the sessions ask now, with the number of those.
+    flies: HashMap<EventId, u32>,
+    excuses: Excuses,
+    /// The relays whose last session of history, revisit or audit left too many ids unserved (`Toward::End`).
+    warned: HashSet<(RelayId, Option<Note>)>,
     metrics: AdmitMetrics,
     queue_max: usize,
     /// Copies for the next known read.
@@ -1315,11 +1118,10 @@ impl Stage {
             cold: admission.cold,
             read: admission.read,
             listed: admission.listed,
-            want: admission.want,
-            announcers: admission.announcers,
-            bounds: admission.bounds,
-            line: VecDeque::new(),
-            lined: 0,
+            lists: VecDeque::new(),
+            flies: HashMap::new(),
+            excuses: Excuses::default(),
+            warned: HashSet::new(),
             metrics: admission.metrics,
             queue_max: admission.queue_max,
             queue: Vec::new(),
@@ -1351,20 +1153,15 @@ impl Stage {
         Box::pin(async move { drop(own.send(Report::Mark { at_ms }).await) })
     }
 
-    /// A report as it comes from its channel: now, or later in the line (`in_line`).
     async fn take(&mut self, r: Report) -> Result<(), Closed> {
-        match self.in_line(r) {
-            Some(r) => self.report(r).await,
-            None => Ok(()),
-        }
-    }
-
-    async fn report(&mut self, r: Report) -> Result<(), Closed> {
         match r {
             // Its own, which the loop takes from the channel (`stage`).
             Report::Mark { .. } => Ok(()),
             Report::Copy { copy, permit } => self.copy(copy, permit).await,
-            Report::Skipped(k) => self.skipped(k).await,
+            Report::Skipped(k) => {
+                self.skipped(&k);
+                Ok(())
+            }
             Report::Need {
                 session,
                 window,
@@ -1372,19 +1169,30 @@ impl Stage {
                 local,
                 shared,
                 ids,
+                most,
                 room,
                 reply,
             } => {
-                self.line.push_back(Step::Need(NeedList {
+                self.lists.push_back(NeedList {
                     session,
                     window,
                     remote_ids,
                     local,
                     shared,
                     ids,
+                    most,
                     _room: room,
                     reply,
-                }));
+                });
+                Ok(())
+            }
+            Report::Bodies {
+                session,
+                asked,
+                compared,
+                reply,
+            } => {
+                self.bodies(session, asked, compared, reply);
                 Ok(())
             }
             // The answer to its `Need` counted it.
@@ -1399,20 +1207,12 @@ impl Stage {
                 rejected,
                 violation,
             } => {
-                // The verdicts of the fetch, once each: the metric, the day of the relay that served them, and the
-                // final row of the NIP-77 session that asked (docs/spec/collect.md#verification).
+                // The verdicts of a refetch, once each: the metric, and the day of the relay that served them.
                 self.count_rejects(&rejected);
                 self.board.rejected(relay, self.clock.now_ms(), &rejected);
-                if let Some(open) = self.sessions.get_mut(&session) {
-                    if open.opened {
-                        add_counts(&mut open.fetched, &rejected);
-                    } else {
-                        // No final row ends the entry that its copies made (`copy`).
-                        self.sessions.remove(&session);
-                    }
-                }
+                // No final row ends the entry that its copies made (`copy`).
+                self.sessions.remove(&session);
                 let t = Toward::Fetched {
-                    session,
                     relay,
                     missed,
                     unsent,
@@ -1450,7 +1250,6 @@ impl Stage {
             Report::Samples {
                 session,
                 window,
-                cut,
                 reply,
             } => {
                 // An actor opens each session before it reports on it; a dropped reply gives the actor no ids.
@@ -1458,7 +1257,6 @@ impl Stage {
                 if let Some(open) = self.sessions.get_mut(&session)
                     && let Some(claims) = open.claims.as_mut()
                 {
-                    claims.cut = cut;
                     let (sampled, have, named) = claims.samples();
                     let check = SpotCheck {
                         session,
@@ -1549,12 +1347,29 @@ impl Stage {
                     open.walked = Some(Vec::new());
                 }
                 if o.method == Method::Neg {
-                    let mut claims = Claims::new(seed, open.asked.kinds.clone());
-                    if let Some(hub) = self.hub.as_ref().filter(|_| open.asked.audit) {
-                        let charge = hub.account().charge(Lists::Neg);
-                        claims.audited = Some(Audited::new(charge, open.asked.kinds.clone()));
-                    }
-                    open.claims = Some(claims);
+                    let kinds = open.asked.kinds.clone();
+                    let is_audit = open.asked.note == Some(Note::Audit);
+                    let of = (o.relay, open.asked.note.is_some());
+                    let hub = self.hub.as_ref();
+                    let left = hub.filter(|_| !is_audit);
+                    open.claims = match left.and_then(|h| h.unpark(of, o.session, o.resumes)) {
+                        Some((claims, charge, started_ms)) => {
+                            open.charge = charge;
+                            open.started_ms = open.started_ms.min(started_ms);
+                            Some(claims)
+                        }
+                        // With no claims its first report ends it: the ids of its piece are not here.
+                        None if o.resumes => None,
+                        None => {
+                            let mut claims = Claims::new(seed, self.seeds.clone(), kinds.clone());
+                            if let Some(hub) = hub.filter(|_| is_audit) {
+                                let charge = hub.account().charge(Lists::Neg);
+                                claims.audited = Some(Audited::new(charge, kinds));
+                            }
+                            Some(claims)
+                        }
+                    };
+                    open.weigh();
                 }
                 let (session, asked) = (o.session, o.asked);
                 let row = self.open_row(o);
@@ -1590,16 +1405,10 @@ impl Stage {
                 if let Some(from) = e.gap_from_ms {
                     self.board.gap(e.relay, from);
                 }
-                // The ids of a check still held here: the actor got them, and no request of it went out.
-                if self.take_sampled(e.session).is_some() {
-                    self.tested(e.session);
-                }
-                if e.method == Method::Neg {
-                    self.verdict(&e).await?;
-                }
-                // A history session of the runner: it writes the final row when its wanted ids are done.
+                let unserved = e.method == Method::Neg && self.ended(&mut e).await?;
+                // A history session of the runner: it writes the final row.
                 let e = match &self.hub {
-                    Some(hub) => match hub.ended(e) {
+                    Some(hub) => match hub.ended(e, unserved) {
                         Some(e) => e,
                         None => return Ok(()),
                     },
@@ -1632,8 +1441,8 @@ impl Stage {
     async fn copy(&mut self, copy: Admitted, permit: Permit) -> Result<(), Closed> {
         let now = self.clock.now_ms();
         let session = copy.session();
-        // Each session that an actor opens has its entry before its first copy: with no entry this is a body of the
-        // runner's fetch (`Open::opened`).
+        // Each session that an actor opens has its entry before its first copy: with no entry this is a body of a
+        // refetch (`Open::opened`).
         let runner = self.hub.is_some();
         let open = self
             .sessions
@@ -1657,6 +1466,12 @@ impl Stage {
                 open.weigh();
             }
         }
+        // A body of the open piece: the relay holds the event.
+        if let Some(claims) = open.claims.as_mut().filter(|c| c.piece.is_some())
+            && let Some(audited) = &mut claims.audited
+        {
+            audited.holds(copy.event().created_at);
+        }
         if copy.method() == Method::Live {
             self.tally.live(copy.recv_ms());
         }
@@ -1670,7 +1485,6 @@ impl Stage {
         let p = Pending {
             copy,
             permit,
-            fetched: self.mark_fetched(session, &id),
             refetch,
         };
         self.metrics
@@ -1684,59 +1498,52 @@ impl Stage {
     }
 
     /// A copy of a stored kind at `skip`: its id enters the map as skipped when it is the SHA-256 of its content, so the
-    /// need split of a NIP-77 session counts it as present (docs/spec/collect.md#skipped-id). The
-    /// `wanted` rows of its id go as those of a body (`came`), with no sighting (`bodies`). Its permit drops here.
-    async fn skipped(&mut self, k: Skipped) -> Result<(), Closed> {
-        let fetched = self.mark_fetched(k.session, &k.event.id);
-        let (fresh, skips) = {
-            let mut map = write_map(&self.map);
-            let fresh = !map.skipped(&k.event.id);
-            (fresh, map.skip(&k.event))
-        };
-        if !skips {
-            if let Some(hub) = self.hub.as_ref().filter(|_| fetched) {
-                hub.state().stay([k.event.id].iter());
-            }
-            return Ok(());
+    /// need split of a NIP-77 session counts it as present (docs/spec/collect.md#skipped-id). Its permit drops here.
+    fn skipped(&mut self, k: &Skipped) {
+        if write_map(&self.map).skip(&k.event)
+            && let Some(hub) = self.hub.as_ref().filter(|h| h.refetches(k.session))
+        {
+            hub.state().stored.push(k.event.id);
         }
-        let body = Body {
-            id: k.event.id,
-            server: Some(k.relay),
-            at_ms: k.recv_ms,
-            refetch: false,
-        };
-        self.came(body, fetched, fresh);
-        Ok(())
     }
 
-    /// The need list `ids` of `window`, a piece of a NIP-77 session (docs/spec/collect.md#nip77, "Pieces"), whose relay
-    /// has `remote_ids` ids there. The stage takes it whole or not at all: each id whose body is stored or in an open
-    /// epoch, by the map or in `found`, is a `KnownId` that the session holds; a skipped id is present and gets
-    /// nothing; every other id becomes a `wanted` row of the session's relay, by the line. With more of those than the
-    /// session has room for, the piece is not taken, and nothing of it stays. `None`: no session of that name.
+    /// The need list of a piece of a NIP-77 session (docs/spec/collect.md#nip77, "Pieces"). The stage takes it whole or
+    /// not at all: each id whose body is stored or in an open epoch, by the map or in `found`, is a `KnownId` that the
+    /// session holds; a skipped id is present and gets nothing; every other id waits for its body in the piece. With
+    /// more of those than the memory of history has room for, or than the session wants, the piece is not taken, and
+    /// nothing of it stays. `None`: no session of that name.
     ///
-    /// The set of the relay in the piece counts each id once: not a known id outside the piece of its `created_at`, nor
-    /// one that the session wants already.
-    fn need(
-        &mut self,
-        session: SessionId,
-        window: bigbrotr_core::Window,
-        (remote_ids, local, shared): (u64, u64, Option<u64>),
-        (mut ids, found): (Vec<EventId>, Vec<KnownId>),
-    ) -> Option<Took> {
-        let room = self.room(session)?;
+    /// A second list of the open piece says which of its ids the relay lists now (`Next::Again`).
+    fn need(&mut self, list: &mut NeedList, found: Vec<KnownId>) -> Option<Took> {
+        let NeedList {
+            session,
+            window,
+            most,
+            local,
+            shared,
+            ..
+        } = *list;
         let now = self.clock.now_ms();
+        let room = self
+            .hub
+            .as_ref()
+            .map_or(u64::MAX, |h| h.account().of_piece());
         let open = self.sessions.get_mut(&session)?;
+        let claims = open.claims.as_mut()?;
+        let mut ids = std::mem::take(&mut list.ids);
         let named = ids.len();
         // A relay can name an id twice in one list too.
         ids.sort_unstable();
         ids.dedup();
-        if let Some(hub) = &self.hub {
-            let s = hub.state();
-            ids.retain(|id| !s.tallies.names(session, id));
+        let again = claims.piece.as_ref().is_some_and(|p| p.window == window);
+        if again {
+            if let Some(piece) = claims.piece.as_mut() {
+                piece.listed_again(&mut ids);
+            }
+            claims.not_asked(&mut ids);
         }
-        let mut again = count(named - ids.len());
-        let (mut known, mut wanted) = (Vec::new(), Vec::new());
+        let twice = count(named - ids.len());
+        let (mut known, mut wait) = (Vec::new(), Vec::new());
         {
             let map = read_map(&self.map);
             let found: HashMap<EventId, KnownId> = found.into_iter().map(|k| (k.id(), k)).collect();
@@ -1744,190 +1551,150 @@ impl Stage {
                 match map.known_id(&id).or_else(|| found.get(&id).copied()) {
                     Some(k) => known.push(k),
                     None if map.skipped(&id) => {}
-                    None => wanted.push(id),
+                    None => wait.push(id),
                 }
             }
         }
-        let n = count(wanted.len());
-        let second = window.t_to.saturating_sub(window.t_from) <= 1;
-        if n > room && !(second && room > 0 && n <= SECOND_MOST) {
-            return Some(Took {
-                taken: false,
-                wanted: n,
-                room,
-            });
-        }
-        let outside = known.iter().filter(|k| !window.contains(k.created_at()));
-        let outside = count(outside.count());
-        again = again.saturating_add(outside);
-        for k in &known {
-            // The relay holds the body: a `neg` copy for the seen-on-no-other share.
-            self.shares
-                .copy(open.relay, &k.id(), Method::Neg, None, now);
-        }
-        if let Some(claims) = open.claims.as_mut() {
+        let wanted = count(wait.len());
+        let taken = again || wanted <= room.min(most);
+        if again {
+            if let Some(piece) = claims.piece.as_mut() {
+                piece.add(wait);
+            }
+        } else if taken {
+            let outside = known.iter().filter(|k| !window.contains(k.created_at()));
+            let outside = count(outside.count());
+            for k in &known {
+                // The relay holds the body: a `neg` copy for the seen-on-no-other share.
+                self.shares
+                    .copy(open.relay, &k.id(), Method::Neg, None, now);
+            }
             claims.need(known, outside > 0);
+            // The set of the relay in the piece counts each id once: not a known id outside the piece of its
+            // `created_at`.
+            let remote = list
+                .remote_ids
+                .saturating_sub(twice)
+                .saturating_sub(outside);
+            claims.tally.remote(remote);
+            claims.piece = Some(Piece::new(window, remote, wait, now));
             if let Some(audited) = &mut claims.audited {
                 audited.compared = audited.compared.saturating_add(local);
                 shared.into_iter().for_each(|at| audited.holds(at));
             }
         }
         open.weigh();
-        // The Tally first: a third failure that deletes the new rows finds the ids in it
-        // (docs/spec/collect.md#nip77, "Unserved ids").
-        if let Some(hub) = &self.hub {
-            hub.wants(session, remote_ids.saturating_sub(again), &wanted);
-        }
-        if n > 0 {
-            open.lined += n;
-            self.lined += n;
-            self.line.push_back(Step::Want {
-                session,
-                relay: open.relay,
-                ids: wanted,
-            });
-        }
         Some(Took {
-            taken: true,
-            wanted: n,
-            room: room.saturating_sub(n),
+            taken,
+            wanted,
+            room,
         })
     }
 
-    /// The need ids without a body that `session` may still want: what is left of the part of its relay in `wanted`
-    /// (docs/spec/collect.md#wanted-room), of the line to PostgreSQL and of the memory of history; none while the
-    /// governor holds `wanted`. `None`: the stage does not know the session.
-    fn room(&self, session: SessionId) -> Option<u64> {
-        // An actor opens each session before it reports on it.
-        let open = self.sessions.get(&session)?;
-        if *self.bounds.neg.borrow() == Neg::Hold {
-            return Some(0);
-        }
-        let bounds = self.bounds.rows;
-        let own = self.board.wanted_rows(open.relay) + open.lined;
-        let others = (self.board.wanted_all() + self.lined).saturating_sub(own);
-        let line = bounds.per_relay.saturating_sub(self.lined);
-        let room = share::cap(bounds, others).saturating_sub(own).min(line);
-        Some(match &self.hub {
-            Some(hub) => room.min(hub.for_wanted(session)),
-            None => room,
-        })
-    }
-
-    /// `r` when the stage takes it now; `None` when it waits in the line. The end that the actor of a NIP-77 session
-    /// reports waits for the rows of its need ids, so the runner has them all, and for the bodies that came before it.
-    /// The end of a body request waits for the rows of its bodies: so the relay gets its next request only once
-    /// PostgreSQL took those of the last one.
-    fn in_line(&mut self, r: Report) -> Option<Report> {
-        let waits = match &r {
-            Report::SessionEnd(e) => self.claims(e.session).is_some_and(|c| c.waits()),
-            Report::Fetched { .. } => {
-                self.came_rows();
-                self.hub.is_some()
-            }
-            _ => false,
+    /// The known read of the next need list, of its ids that the map cannot tell. The caller has none in flight.
+    fn next_list(&mut self) -> Option<Listing> {
+        let list = self.lists.pop_front()?;
+        let left = {
+            let map = read_map(&self.map);
+            let told = |id: &EventId| map.known_id(id).is_some() || map.skipped(id);
+            list.ids.iter().filter(|id| !told(id)).copied().collect()
         };
-        if waits {
-            self.line.push_back(Step::Then(Box::new(r)));
-            return None;
-        }
-        Some(r)
+        self.listing = Some(self.tag());
+        let read = (self.listed)(left);
+        Some(Box::pin(async move { (list, read.await) }))
     }
 
-    /// Takes the steps at the head of the line that need no statement, then gives the statement of the next one; `None`
-    /// at the end of the line. The caller has no statement in flight.
-    async fn next_statement(&mut self) -> Result<Option<Statement>, Closed> {
-        while let Some(step) = self.line.pop_front() {
-            match step {
-                Step::Want {
-                    session,
-                    relay,
-                    ids,
-                } => {
-                    let n = u64::try_from(ids.len()).unwrap_or(u64::MAX);
-                    let write = (self.want)(relay, ids);
-                    return Ok(Some(Box::pin(async move {
-                        Answer::Written {
-                            session,
-                            n,
-                            added: write.await,
-                        }
-                    })));
+    /// The answer of the known read of `list`.
+    fn listed(&mut self, mut list: NeedList, found: Vec<KnownId>) {
+        self.listing = None;
+        // A dropped reply ends the session `interrupted`: one that the stage does not know.
+        if let Some(took) = self.need(&mut list, found) {
+            let _ = list.reply.send(took);
+        }
+    }
+
+    /// What came of the ids that `session` asked its relay, and what it does next with its piece
+    /// (docs/spec/collect.md#nip77, "Bodies"). The copies of the bodies came before this. A dropped reply ends the
+    /// session: one whose ids are not here.
+    fn bodies(
+        &mut self,
+        session: SessionId,
+        asked: Option<Missed>,
+        compared: bool,
+        reply: oneshot::Sender<Next>,
+    ) {
+        let now = self.clock.now_ms();
+        let Some(open) = self.sessions.get_mut(&session) else {
+            return;
+        };
+        let Some(claims) = open.claims.as_mut() else {
+            return;
+        };
+        let Some(piece) = claims.piece.as_mut() else {
+            // It is done: the actor lost the answer that said so.
+            let _ = reply.send(Next::Done);
+            return;
+        };
+        if let Some(Missed { missed, unsent }) = asked {
+            landed(&mut self.flies, piece.given());
+            let came = piece.came(&missed, &unsent);
+            self.tally.fetched(now, count(came.served));
+            if let Some(url) = self.board.url(open.relay) {
+                for id in &came.unserved {
+                    self.excuses.failed(url.host(), id);
                 }
-                Step::Need(list) => {
-                    let left = {
-                        let map = read_map(&self.map);
-                        let told = |id: &EventId| map.known_id(id).is_some() || map.skipped(id);
-                        list.ids.iter().filter(|id| !told(id)).copied().collect()
-                    };
-                    self.listing = Some(self.tag());
-                    let read = (self.listed)(left);
-                    return Ok(Some(Box::pin(
-                        async move { Answer::Listed(list, read.await) },
-                    )));
-                }
-                Step::Rows(mut d) => {
-                    if d.asks().next().is_none() {
-                        self.deliver(d, Rows::default()).await?;
-                        continue;
+            }
+        }
+        // The end of the session comes next.
+        if reply.is_closed() {
+            open.weigh();
+            return;
+        }
+        let (relay, window) = (open.relay, piece.window);
+        let (mut known, mut outside) = (Vec::new(), false);
+        let ids = {
+            let map = read_map(&self.map);
+            let flies = &self.flies;
+            piece.next(
+                |id| match () {
+                    () if map.skipped(id) => Knows::Skipped,
+                    () if map.known_id(id).is_some() => Knows::Body,
+                    () if flies.contains_key(id) => Knows::Flies,
+                    () => Knows::Nothing,
+                },
+                |id| {
+                    if let Some(k) = map.known_id(&id) {
+                        outside |= !window.contains(k.created_at());
+                        known.push(k);
                     }
-                    let ids: Vec<EventId> = d.announced().copied().collect();
-                    let refetched = d.refetched.iter().chain(&d.skipped).copied().collect();
-                    d.void = self.voided(&ids);
-                    let read = (self.announcers)(ids, refetched);
-                    return Ok(Some(Box::pin(async move {
-                        let rows = read.await;
-                        Answer::Announcers(d, rows)
-                    })));
-                }
-                Step::Then(r) => self.report(*r).await?,
+                },
+            )
+        };
+        let next = if !ids.is_empty() {
+            Next::Ask(ids.clone())
+        } else if !compared && piece.suspect() {
+            Next::Again
+        } else {
+            Next::Done
+        };
+        let done = next == Next::Done;
+        if reply.send(next).is_err() {
+            piece.back();
+        } else if done {
+            if let Some(piece) = claims.piece.take() {
+                claims.tally.unserved(piece.unserved());
             }
-        }
-        Ok(None)
-    }
-
-    /// The answer of the statement in flight.
-    async fn executed(&mut self, answer: Answer) -> Result<(), Closed> {
-        match answer {
-            Answer::Written { session, n, added } => {
-                self.lined = self.lined.saturating_sub(n);
-                if let Some(open) = self.sessions.get_mut(&session) {
-                    open.lined = open.lined.saturating_sub(n);
-                    self.board.wanted_added(open.relay, added);
-                }
-                Ok(())
+        } else {
+            for id in &ids {
+                *self.flies.entry(*id).or_default() += 1;
             }
-            Answer::Announcers(d, rows) => self.deliver(d, rows).await,
-            Answer::Listed(list, found) => {
-                self.listing = None;
-                let NeedList {
-                    session,
-                    window,
-                    remote_ids,
-                    local,
-                    shared,
-                    ids,
-                    reply,
-                    ..
-                } = list;
-                // A dropped reply ends the session `interrupted`: one that the stage does not know.
-                if let Some(took) =
-                    self.need(session, window, (remote_ids, local, shared), (ids, found))
-                {
-                    let _ = reply.send(took);
-                }
-                Ok(())
-            }
+            claims.asks(&ids);
         }
-    }
-
-    /// The line to its end.
-    async fn line_out(&mut self) -> Result<(), Closed> {
-        while let Some(statement) = self.next_statement().await? {
-            let answer = statement.await;
-            self.executed(answer).await?;
+        for k in &known {
+            self.shares.copy(relay, &k.id(), Method::Neg, None, now);
         }
-        Ok(())
+        claims.need(known, outside);
+        open.weigh();
     }
 
     /// The spot check of a stretch of `session`, with the ids that its walk returned in it. Those of the seconds
@@ -2028,11 +1795,7 @@ impl Stage {
                     failed,
                     result,
                 } => {
-                    let cut = claims.cut;
-                    let too_many = self.hub.as_ref().is_some_and(|hub| {
-                        let tallies = &mut hub.state().tallies;
-                        tallies.known(session, (known, asked), failed, cut)
-                    });
+                    let too_many = claims.tally.known(known, asked, failed);
                     if too_many {
                         judged = Judged::Violation;
                     }
@@ -2079,84 +1842,111 @@ impl Stage {
         }
     }
 
-    /// The end of a NIP-77 session as its actor reported it (`spot::Verdict`). Its `neg` sightings go to the writer
-    /// before its final row, so in the epoch of that row or an earlier one; then the rows of the bodies that came while
-    /// it waited go, after the sightings of those bodies. A session that failed its checks voids its `wanted` rows
-    /// first, so a body of one of them gives no sighting, now or until the runner has deleted the rows (`Hub::void`).
-    /// Nor does a body that the relay did not serve to the samples, whose row goes all the same.
-    /// The second end of a session of the runner, its final row, finds the verdict taken.
-    async fn verdict(&mut self, e: &SessionEnd) -> Result<(), Closed> {
+    /// The end of a NIP-77 session as its actor reported it. A session that a pause, credit 0 or a lost connection
+    /// stopped leaves what it holds to the next one (`Hub::park`); its row says nothing of the set of the relay, which
+    /// that one tells. Any other gives its `neg` sightings to the writer before its final row, so in the epoch of that
+    /// row or an earlier one, when its samples passed.
+    ///
+    /// An `ok` end is judged by its unserved ids first (docs/spec/collect.md#nip77, "Unserved ids"): too many of them
+    /// end it `interrupted` the first time, which this returns, and `violation` the next. Then one that did not reach
+    /// the end of its window becomes `no_credit`, with its stretch.
+    async fn ended(&mut self, e: &mut SessionEnd) -> Result<bool, Closed> {
         let Some(open) = self.sessions.get_mut(&e.session) else {
-            return Ok(());
+            return Ok(false);
         };
-        let Some((verdict, ended)) = open.claims.as_mut().and_then(|c| c.verdict(e.status)) else {
-            return Ok(());
+        // Its second end, from the runner, finds none.
+        let Some(mut claims) = open.claims.take() else {
+            return Ok(false);
         };
-        open.weigh();
-        if let Some(hub) = &self.hub {
-            if verdict == Verdict::Failed {
-                hub.void(e.relay, e.session);
+        if let Some(piece) = &claims.piece {
+            landed(&mut self.flies, piece.given());
+        }
+        if e.parked
+            && let Some(hub) = &self.hub
+        {
+            if let Some(piece) = claims.piece.as_mut() {
+                piece.back();
             }
-            // An id that the relay names and does not serve has not come back. No entry is made here: a session that asked
-            // nothing has no final row to take it.
-            if let Some(p) = hub.state().proved.get_mut(&e.session) {
-                p.back.retain(|(_, id)| !ended.unserved.contains(id));
-            }
-            if let Some(audited) = ended.audited {
-                hub.state().audited.insert(e.session, audited);
+            let mut charge = std::mem::take(&mut open.charge);
+            charge.set(claims.bytes());
+            open.charge = hub.account().charge(Lists::Neg);
+            open.weigh();
+            let of = (e.session, open.started_ms);
+            hub.park((e.relay, open.asked.note.is_some()), of, (claims, charge));
+            e.remote_ids = 0;
+            return Ok(false);
+        }
+        // The ids of a check still held here: the actor got them, and no request of it went out.
+        if self
+            .hub
+            .as_ref()
+            .and_then(|h| h.take_sampled(e.session))
+            .is_some()
+        {
+            claims.answered();
+        }
+        let url = self.board.url(e.relay);
+        let host = url.as_ref().map_or("", |u| u.host());
+        // No entry is made here: a session that asked nothing has no final row to take it.
+        if let Some(hub) = &self.hub
+            && let Some(p) = hub.state().proved.get_mut(&e.session)
+        {
+            claims.tally.served(&mut p.back);
+        }
+        let end = {
+            let map = read_map(&self.map);
+            let excused =
+                |id: &EventId| map.known_id(id).is_none() && self.excuses.elsewhere(host, id);
+            std::mem::take(&mut claims.tally).end(excused)
+        };
+        self.metrics.unserved_ids.inc_by(end.missing);
+        e.remote_ids = end.remote_ids;
+        e.missing = end.missing;
+        e.unserved = end.unserved;
+        let mut first = false;
+        if e.status == Status::Ok {
+            if end.too_many {
+                first = self.warned.insert((e.relay, open.asked.note));
+                e.status = match first {
+                    true => Status::Interrupted,
+                    false => Status::Violation,
+                };
+            } else {
+                if !e.window.is_empty() {
+                    self.warned.remove(&(e.relay, open.asked.note));
+                }
+                if e.window.t_from > e.asked_from {
+                    e.status = Status::NoCredit;
+                }
             }
         }
-        let arrived: Vec<EventId> = ended.arrived.iter().map(KnownId::id).collect();
-        let void = self.voided(&arrived);
-        let sighted: Vec<KnownId> = ended
-            .arrived
-            .into_iter()
-            .filter(|k| !void.contains(&(e.relay, k.id())) && !ended.unserved.contains(&k.id()))
-            .collect();
-        for id in ended.sightings.into_iter().chain(sighted) {
+        if !matches!(e.status, Status::Ok | Status::NoCredit) {
+            e.window.t_from = e.window.t_to;
+        }
+        let proved = match e.window.is_empty() {
+            false => Status::Ok,
+            true => e.status,
+        };
+        let (sightings, audited) = claims.ends(proved);
+        open.weigh();
+        if let (Some(hub), Some(audited)) = (&self.hub, audited) {
+            hub.audited(e.session, audited);
+        }
+        for id in sightings {
             let item = Item::Announced {
                 id,
                 relay: e.relay,
-                access: Access::Anon,
+                access: e.access,
                 recv_ms: e.ended_ms,
             };
             self.send(item).await?;
         }
-        if !arrived.is_empty() {
-            // A delivery, as the rows of every body that came: the sweep leaves these rows until an acknowledged epoch
-            // holds this delete.
-            if let Some(hub) = &self.hub {
-                hub.state().leaves(arrived.iter());
-            }
-            let d = Delivery {
-                arrived: Some((e.relay, arrived)),
-                ..Delivery::default()
-            };
-            self.deliver(d, Rows::default()).await?;
-        }
-        Ok(())
+        Ok(first)
     }
 
     /// The claims of the NIP-77 session `session`.
     fn claims(&mut self, session: SessionId) -> Option<&mut Claims> {
         self.sessions.get_mut(&session)?.claims.as_mut()
-    }
-
-    /// The void `wanted` rows among `ids`, each with its relay: a session of the relay failed its checks
-    /// (`Hub::void`).
-    fn voided(&self, ids: &[EventId]) -> HashSet<(RelayId, EventId)> {
-        self.hub.as_ref().map(|h| h.voided(ids)).unwrap_or_default()
-    }
-
-    /// The NIP-77 session of `relay` that wanted `id` and waits for its end; of two, the one that started first.
-    fn waiting(&mut self, relay: RelayId, id: &EventId) -> Option<&mut Open> {
-        let hub = self.hub.as_ref()?;
-        self.sessions
-            .iter_mut()
-            .filter(|(s, o)| o.relay == relay && hub.open_in(**s, id))
-            .filter(|(_, o)| o.claims.as_ref().is_some_and(Claims::waits))
-            .min_by_key(|(s, _)| **s)
-            .map(|(_, o)| o)
     }
 
     /// Gives `t` to the runner when it runs `session`; else nothing goes anywhere.
@@ -2242,10 +2032,10 @@ impl Stage {
                 self.raise(p, stored).await?;
             } else if known.contains(&p.copy.event().id) {
                 let seen = write_map(&self.map).stored(&p.copy);
-                self.send_copy(p, seen, None, true, By::Read).await?;
+                self.send_copy(p, seen, None, By::Read).await?;
             } else {
                 let seen = self.enter(&p);
-                self.send_copy(p, seen, None, true, By::Absent).await?;
+                self.send_copy(p, seen, None, By::Absent).await?;
             }
         }
         self.look_again().await
@@ -2253,7 +2043,7 @@ impl Stage {
 
     /// A body that a refetch asked, with what `events` holds of its id (docs/spec/collect.md#refetch): a richer body
     /// than the stored one goes with the stored `ins`, any other gives its sighting only. An id with no stored body, as
-    /// after a prune, writes nothing: only its rows go. The map gets no entry, as a refetch can ask every id of a kind.
+    /// after a prune, writes nothing: only its row goes. The map gets no entry, as a refetch can ask every id of a kind.
     async fn raise(&mut self, p: Pending, stored: Option<&Stored>) -> Result<(), Closed> {
         let e = p.copy.event();
         let seen = read_map(&self.map).lookup(&e.id);
@@ -2263,14 +2053,23 @@ impl Stage {
             _ if stored.is_some() => Seen::Known { sig8: None },
             _ => {
                 if let Some(hub) = &self.hub {
-                    hub.state().came.push_back(body_of(&p));
+                    hub.state().stored.push(p.copy.event().id);
                 }
-                self.came_full();
                 return Ok(());
             }
         };
         let ins = stored.and_then(|s| s.raised_by(p.copy.level()));
-        self.send_copy(p, seen, ins, false, By::Map).await
+        let refetched = Refetched {
+            id: p.copy.event().id,
+            relay: p.copy.relay(),
+            recv_ms: p.copy.recv_ms(),
+            w_ms: self.w_ms,
+        };
+        self.send_copy(p, seen, ins, By::Map).await?;
+        if let Some(hub) = &self.hub {
+            hub.state().refetched.push(refetched);
+        }
+        Ok(())
     }
 
     /// A copy that waits for a read: when the map tells its id now, it needs no read and goes to the chain; else it
@@ -2290,8 +2089,7 @@ impl Stage {
     /// of this verified signature when it had none) and goes to the chain.
     async fn write(&mut self, p: Pending, by: By) -> Result<(), Closed> {
         let seen = self.enter(&p);
-        let fresh = !matches!(seen, Seen::Known { .. });
-        self.send_copy(p, seen, None, fresh, by).await
+        self.send_copy(p, seen, None, by).await
     }
 
     /// The tag of an id that enters the map now.
@@ -2320,14 +2118,12 @@ impl Stage {
     /// The permit goes to the chain with the copy: it holds the bytes of the rows until their epoch is acknowledged,
     /// or until they are written when they wait in a cold buffer while the total holds (docs/spec/flow.md#cold-quota).
     ///
-    /// `raised`: the insert day of the poorer stored row that this body makes richer. `fresh`: the map did not know the
-    /// id when the copy came (`came`).
+    /// `raised`: the insert day of the poorer stored row that this body makes richer.
     async fn send_copy(
         &mut self,
         p: Pending,
         seen: Seen,
         raised: Option<u16>,
-        fresh: bool,
         by: By,
     ) -> Result<(), Closed> {
         let now = self.clock.now_ms();
@@ -2343,166 +2139,25 @@ impl Stage {
             now,
         );
         match how {
-            Decided::Map | Decided::Read => self.metrics.count("known", 1),
+            Decided::Map | Decided::Read => {
+                self.metrics.count("known", 1);
+                if self.flies.contains_key(&p.copy.event().id) {
+                    self.metrics.repeated_bytes.inc_by(p.permit.bytes());
+                }
+            }
             Decided::New => self.metrics.count("new", 1),
             // The chain decides it (`acknowledged`).
             Decided::Unsure => {}
         }
         // Before the copy goes: the W that covers it goes after it.
         self.tally.copy(now, p.copy.recv_ms(), how);
-        let body = body_of(&p);
         let item = match (raised, seen, by) {
             (Some(ins), ..) => Item::Raised(p.copy, ins, p.permit),
             // No read checked it: the chain reads whether `events` holds its body (docs/spec/collect.md#dedupe-map).
             (None, Seen::New, By::Unchecked) => Item::Copy(p.copy, Seen::Unsure, p.permit),
             (None, ..) => Item::Copy(p.copy, seen, p.permit),
         };
-        self.send(item).await?;
-        self.came(body, p.fetched, fresh);
-        Ok(())
-    }
-
-    /// The rows of a body whose copy went to the chain, or whose id became skipped (`Report::Skipped`), go now
-    /// (docs/spec/collect.md#nip77, "When a body arrives"): each other relay with a `wanted` row of it gets its `neg`
-    /// sighting, then the rows are deleted (`bodies`). A body that a body fetch asked, for a NEG session or for the
-    /// sweep, takes the next batch (`came_rows`), so its row leaves long before a session with many ids ends. Any other
-    /// body has rows only when it is `fresh` and an open NEG session waits on it.
-    fn came(&mut self, body: Body, fetched: bool, fresh: bool) {
-        let Some(hub) = &self.hub else {
-            return;
-        };
-        let mut s = hub.state();
-        if fetched {
-            s.came.push_back(body);
-            drop(s);
-            self.came_full();
-            return;
-        }
-        if fresh && s.tallies.is_open(&body.id) {
-            s.leaves(std::iter::once(&body.id));
-            drop(s);
-            self.rows(vec![body]);
-        }
-    }
-
-    /// Marks the rows of the body `id` of `session` as going (`HubState::leaving`) when a body fetch asked it; whether one
-    /// did. Before the map holds the id: the sweep takes the rows of an id that the map holds and that has no mark as
-    /// left over (`Runner::asks`), and the copy can wait long for room in the channel of the chain. A stage that stops
-    /// there ends its run, and the next run has a new hub, with no mark: it asks the ids whose rows are left.
-    fn mark_fetched(&self, session: SessionId, id: &EventId) -> bool {
-        let Some(hub) = self.hub.as_ref().filter(|_| self.fetches(session)) else {
-            return false;
-        };
-        hub.state().leaves(std::iter::once(id));
-        true
-    }
-
-    /// Whether the bodies of `session` are those that a body fetch asked: it is a NIP-77 session, also one whose final
-    /// row went before its last request came back, or one of the sweep (`Open::opened`).
-    fn fetches(&self, session: SessionId) -> bool {
-        let open = self.sessions.get(&session);
-        self.hub.is_some() && open.is_none_or(|o| !o.opened || o.claims.is_some())
-    }
-
-    /// `came_rows` once the bodies fill a batch.
-    fn came_full(&mut self) {
-        let came = self.hub.as_ref().map_or(0, |hub| hub.state().came.len());
-        if came >= fetch::IDS_PER_REQUEST {
-            self.came_rows();
-        }
-    }
-
-    /// Deletes the `wanted` rows of the bodies in `HubState::came`, in batches of the size of a request: one read of
-    /// the announcers for each. Their copies went to the chain before, so no row leaves before the sightings that
-    /// replace it.
-    fn came_rows(&mut self) {
-        while let Some(hub) = &self.hub {
-            let batch: Vec<Body> = {
-                let came = &mut hub.state().came;
-                let n = came.len().min(fetch::IDS_PER_REQUEST);
-                came.drain(..n).collect()
-            };
-            if batch.is_empty() {
-                return;
-            }
-            self.rows(batch);
-        }
-    }
-
-    /// Puts in the line the delivery of `bodies`, whose ids are in `HubState::leaving`. Bodies that come
-    /// one after another share one read of their announcers, up to the size of a request.
-    fn rows(&mut self, bodies: Vec<Body>) {
-        let Some(d) = self.delivery(bodies) else {
-            return;
-        };
-        if let Some(Step::Rows(last)) = self.line.back_mut()
-            && last.asks().chain(d.asks()).count() <= fetch::IDS_PER_REQUEST
-        {
-            last.known.extend(d.known);
-            last.skipped.extend(d.skipped);
-            last.refetched.extend(d.refetched);
-        } else {
-            self.line.push_back(Step::Rows(d));
-        }
-    }
-
-    /// The delivery of `bodies`, `None` with no row to send. A body that the map does not hold never
-    /// reached the chain, or its id left the map since: its rows stay, and are found again.
-    fn delivery(&self, bodies: Vec<Body>) -> Option<Delivery> {
-        let mut d = Delivery::default();
-        let mut lost = Vec::new();
-        {
-            let map = read_map(&self.map);
-            for b in bodies {
-                if b.refetch {
-                    d.refetched.push(b.id);
-                    continue;
-                }
-                match map.known_id(&b.id) {
-                    Some(k) => d.known.push((b, k)),
-                    None if map.skipped(&b.id) => d.skipped.push(b.id),
-                    None => lost.push(b.id),
-                }
-            }
-        }
-        if !lost.is_empty() {
-            self.hub.as_ref()?.state().stay(lost.iter());
-        }
-        let any = d.asks().next().is_some();
-        any.then_some(d)
-    }
-
-    /// Sends the rows of the bodies of `d` (`bodies`), which are `rows`. The sweep
-    /// leaves the rows of its ids until an acknowledged epoch holds the deletes (`confirm`).
-    async fn deliver(&mut self, d: Delivery, rows: Rows) -> Result<(), Closed> {
-        let ids: Vec<EventId> = d.leaving().copied().collect();
-        let items = self.bodies(d, rows);
-        let relays: BTreeSet<RelayId> = items
-            .iter()
-            .filter_map(|i| match i {
-                Item::Arrived(relay, _) => Some(*relay),
-                _ => None,
-            })
-            .collect();
-        for item in items {
-            self.send(item).await?;
-        }
-        if let Some(hub) = &self.hub {
-            let mut s = hub.state();
-            s.waiting -= ids.len();
-            if relays.is_empty() {
-                s.left(ids.iter());
-            } else {
-                s.deletes.push(Deletes {
-                    lane: Lane::Live,
-                    w_ms: self.w_ms,
-                    at_ms: self.clock.now_ms(),
-                    relays,
-                    ids,
-                });
-            }
-        }
-        Ok(())
+        self.send(item).await
     }
 
     fn done(&mut self, session: SessionId) {
@@ -2540,11 +2195,8 @@ impl Stage {
     /// is done, and the map may drop its ids (`Recent::turn`). The epoch number cannot tell this: an id that enters
     /// while an epoch is in flight goes into the next one, and the stage reads only the newest acknowledgement.
     ///
-    /// The same rule tells the `wanted` deletes that the stage sent, which wait in the writer for the cold rows of
-    /// their relay sent before them (docs/spec/flow.md#wanted-delete) and for a body of their ids that live has not
-    /// acknowledged (docs/spec/flow.md#lanes): so an epoch of live ends that wait, and one of history with a W sent
-    /// after it holds the deletes. From then on a row that is still there is one that the writer left or dropped, and
-    /// the sweep may take it (docs/spec/collect.md#sweep).
+    /// The same rule tells the bodies that a refetch asked, which go in the lane of history: their rows in `refetch` go
+    /// after it (docs/spec/collect.md#refetch).
     fn confirm(&mut self, lane: Lane, w_ms: i64) {
         let below = u64::try_from(w_ms).unwrap_or(0);
         let cold = self.cold.of(lane).borrow().clone();
@@ -2562,29 +2214,36 @@ impl Stage {
         // The half that leaves is freed with no lock on the map.
         let gone = write_map(&self.map).turn(open);
         drop(gone);
-        if let Some(hub) = &self.hub {
+        if let Some(hub) = self.hub.as_ref().filter(|_| lane == Lane::Bulk) {
             let mut s = hub.state();
-            let over = |d: &mut Deletes| {
-                d.lane == lane && d.w_ms < w_ms && d.relays.iter().all(|r| out(r, d.at_ms))
-            };
-            let mut done: Vec<Deletes> = s.deletes.extract_if(.., over).collect();
-            match lane {
-                Lane::Live => {
-                    for d in &mut done {
-                        (d.lane, d.w_ms) = (Lane::Bulk, self.w_ms);
-                    }
-                    s.deletes.append(&mut done);
-                }
-                Lane::Bulk => s.left(done.iter().flat_map(|d| &d.ids)),
-            }
+            let s = &mut *s;
+            let over = |r: &mut Refetched| r.w_ms < w_ms && out(&r.relay, r.recv_ms);
+            s.stored
+                .extend(s.refetched.extract_if(.., over).map(|r| r.id));
         }
     }
 
     async fn tick(&mut self, now: i64) -> Result<(), Closed> {
-        self.came_rows();
+        self.count_waiting();
         let due = self.evidence.as_mut().map(Evidence::due);
         self.checks(due).await?;
         self.advance(now - GRACE_MS).await
+    }
+
+    /// The ids that wait for a body, by relay, for the board, and since when the oldest open piece waits.
+    fn count_waiting(&self) {
+        let running = self.sessions.values().filter_map(|o| {
+            let piece = o.claims.as_ref()?.piece.as_ref()?;
+            Some((o.relay, piece.len(), piece.since_ms))
+        });
+        let parked = self.hub.as_ref().map(Hub::waiting).unwrap_or_default();
+        let (mut ids, mut since) = (HashMap::new(), None);
+        for (relay, n, at_ms) in running.chain(parked).filter(|(_, n, _)| *n > 0) {
+            *ids.entry(relay).or_default() += count(n);
+            since = Some(since.unwrap_or(at_ms).min(at_ms));
+        }
+        self.board.waiting(ids);
+        self.tally.waiting_since(since);
     }
 
     /// Sends each of `rows`, `checks` rows of collect's own sockets, into the open epoch.
@@ -2609,15 +2268,28 @@ impl Stage {
     /// Sends each held final row that W covers and whose session has no copy waiting; one that changes the live `pos` of
     /// its relay waits behind an earlier held one that does. That wait keeps the report order of the changes: the
     /// pause limit ends a live session in the past, so a later row can have the earlier `ended`
-    /// (docs/spec/flow.md#move-order).
+    /// (docs/spec/flow.md#move-order). A row of history waits for the copies of the sessions of its relay before it too:
+    /// it covers the pieces of those that it goes on for (`Parked`).
     async fn release(&mut self) -> Result<(), Closed> {
+        // The first session of history of each relay with a copy that waits.
+        let mut reading: HashMap<RelayId, SessionId> = HashMap::new();
+        for (id, o) in &self.sessions {
+            if o.stream == Stream::History && o.pending > 0 {
+                let first = reading.entry(o.relay).or_insert(*id);
+                *first = (*first).min(*id);
+            }
+        }
+        let reads = |id: SessionId, o: &Open| match o.stream {
+            Stream::History => reading.get(&o.relay).is_some_and(|first| *first <= id),
+            _ => o.pending > 0,
+        };
         let mut waiting = HashSet::new();
         let mut ready = Vec::new();
         for (row, pos) in std::mem::take(&mut self.held) {
             let moves = pos != Change::Keep;
             if !(moves && waiting.contains(&row.relay))
                 && row.ended_ms <= self.w_ms
-                && self.sessions.get(&row.id).is_none_or(|o| o.pending == 0)
+                && (self.sessions.get(&row.id)).is_none_or(|o| !reads(row.id, o))
             {
                 ready.push((row, pos));
             } else {
@@ -2653,79 +2325,6 @@ impl Stage {
         }
     }
 
-    /// The rows of the bodies that came for a session, or on another socket (docs/spec/collect.md#nip77): the relay
-    /// that served a body has its sighting from the copy, which went to the chain before; each other relay that
-    /// announced it gets a `neg` sighting; then the `wanted` rows of the body go. The sightings go first, so an epoch sealed
-    /// between them leaves an announcer with its sighting and its row, never with neither.
-    ///
-    /// `rows` are the `wanted` rows read since the body came, not when the runner asked for it: a NEG session of
-    /// another relay may have written its row of the id since. No row of it comes later: the map knew the body, so
-    /// `need` makes a later announcement a `KnownId` with no row, and the rows of an earlier one were before this
-    /// delivery in the line, so on disk before the read.
-    ///
-    /// A body of a kind at `skip` that the map holds as skipped has no sighting at all: only its rows go
-    /// (docs/spec/collect.md#skipped-id).
-    ///
-    /// An announcer whose row is void gets no sighting, only the delete (`Hub::void`). The void rows are read before
-    /// the announcers: a void that ends between the two reads had its rows deleted first, so a row that the read
-    /// after it returns is a claim written since, and a row that the runner deletes after the read is void at the
-    /// first. An announcer whose NEG session wanted the id and waits for its end gets its sighting, and loses its row,
-    /// with that end (`spot::Claims::hold`), so a relay that fails its samples gets no `neg` sighting from a body of
-    /// another relay.
-    ///
-    /// `refetched`: the rows of a refetch for the bodies that one asked and for the skipped ids. They go with no
-    /// sighting; those of a body that came another way stay, as only a refetch makes its row richer.
-    fn bodies(&mut self, d: Delivery, (rows, refetched): Rows) -> Vec<Item> {
-        let Delivery {
-            known,
-            skipped,
-            refetched: _,
-            arrived,
-            void,
-        } = d;
-        let now = self.clock.now_ms();
-        let mut holders: HashMap<EventId, Vec<RelayId>> = HashMap::new();
-        for (id, relay) in rows {
-            holders.entry(id).or_default().push(relay);
-        }
-        let mut items = Vec::new();
-        let mut deletes: BTreeMap<RelayId, Vec<EventId>> = BTreeMap::new();
-        for (b, known) in known {
-            for relay in holders.remove(&b.id).unwrap_or_default() {
-                if Some(relay) != b.server && !void.contains(&(relay, b.id)) {
-                    // It has the body too: a `neg` copy for the seen-on-no-other share, as a need id whose body is
-                    // known.
-                    self.shares.copy(relay, &b.id, Method::Neg, None, now);
-                    if let Some(open) = self.waiting(relay, &b.id) {
-                        if let Some(claims) = open.claims.as_mut() {
-                            claims.hold(known);
-                        }
-                        open.weigh();
-                        continue;
-                    }
-                    items.push(Item::Announced {
-                        id: known,
-                        relay,
-                        access: Access::Anon,
-                        recv_ms: b.at_ms,
-                    });
-                }
-                deletes.entry(relay).or_default().push(b.id);
-            }
-        }
-        for id in skipped {
-            for relay in holders.remove(&id).unwrap_or_default() {
-                deletes.entry(relay).or_default().push(id);
-            }
-        }
-        for (id, relay) in refetched {
-            deletes.entry(relay).or_default().push(id);
-        }
-        let deletes = deletes.into_iter().chain(arrived);
-        items.extend(deletes.map(|(relay, ids)| Item::Arrived(relay, ids)));
-        items
-    }
-
     /// The evidence state and the registry host of `relay`, when collect writes `checks` rows and the relay has a host.
     fn host(&mut self, relay: RelayId) -> Option<(&mut Evidence, u32)> {
         let host = self.board.host(relay)?;
@@ -2740,20 +2339,16 @@ impl Stage {
         }
     }
 
-    /// Sends `item`; a sighting that it holds then reaches the Tallies of its relay: the final row of a session
-    /// of that relay goes after it, so in its epoch or a later one (`unserved::Tallies::sighted`). With provenance
-    /// `off` a `neg` sighting or a sample is not sent: the writer keeps no relay link of any kind, and its chain ends
-    /// at such an item (docs/spec/config.md#provenance). The Tallies still get the sighting: the relay announced the
-    /// id and its body came, so the id is served all the same (docs/spec/collect.md#nip77, "Unserved ids").
+    /// Sends `item`. With provenance `off` a `neg` sighting or a sample is not sent: the writer keeps no relay link of any
+    /// kind, and its chain ends at such an item (docs/spec/config.md#provenance).
     async fn send(&self, item: Item) -> Result<(), Closed> {
-        let sighting = match &item {
+        let request = match &item {
             Item::Copy(a, ..) | Item::Raised(a, ..) => {
-                let e = a.event();
-                Some((a.relay(), e.id, e.created_at, e.kind, a.recv_ms()))
+                Some((a.relay(), a.event().kind, a.recv_ms()))
             }
             Item::Announced {
                 id, relay, recv_ms, ..
-            } => Some((*relay, id.id(), id.created_at(), id.kind(), *recv_ms)),
+            } => Some((*relay, id.kind(), *recv_ms)),
             _ => None,
         };
         let linked = matches!(
@@ -2763,13 +2358,12 @@ impl Stage {
         if self.provenance || !linked {
             self.chains.send(item).map_err(|_| Closed)?;
         }
-        if let (Some((relay, id, at, kind, recv_ms)), Some(hub)) = (sighting, &self.hub) {
+        if let Some((relay, _, recv_ms)) = request.filter(|(_, k, _)| REQUESTS.contains(&k.0))
+            && let Some(hub) = &self.hub
+        {
             let mut s = hub.state();
-            s.tallies.sighted(relay, &id, at);
-            if REQUESTS.contains(&kind.0) {
-                let newest = s.requested.entry(relay).or_insert(recv_ms);
-                *newest = recv_ms.max(*newest);
-            }
+            let newest = s.requested.entry(relay).or_insert(recv_ms);
+            *newest = recv_ms.max(*newest);
         }
         Ok(())
     }
@@ -2779,7 +2373,7 @@ impl Stage {
         Some(SessionRow {
             id: o.session,
             relay: o.relay,
-            access: Access::Anon,
+            access: o.access,
             method: session_method(o.method)?,
             filter: o.filter,
             t_from: 0,
@@ -2802,8 +2396,7 @@ impl Stage {
     }
 
     /// The final row: the actor's counts, less the copies that the stage found outside the filter, which count as
-    /// `out_of_filter` beside the actor's own, and with the rejects of its body fetches. The stage counted both in the
-    /// metric already.
+    /// `out_of_filter` beside the actor's own. The stage counted them in the metric already.
     fn final_row(&mut self, e: SessionEnd) -> Option<SessionRow> {
         // Targets whose request did not go out.
         let _ = self.hub.as_ref().and_then(|h| h.take_targets(e.session));
@@ -2821,14 +2414,11 @@ impl Stage {
         if dropped > 0 {
             *rejected.entry(OUT_OF_FILTER.to_owned()).or_default() += dropped;
         }
-        if let Some(o) = open {
-            add_counts(&mut rejected, &o.fetched);
-        }
         let missing_known = self.hub.as_ref().map(|h| h.take_missing(e.session));
         Some(SessionRow {
             id: e.session,
             relay: e.relay,
-            access: Access::Anon,
+            access: e.access,
             method: session_method(e.method)?,
             filter: e.filter,
             t_from: e.window.t_from,
@@ -2836,7 +2426,7 @@ impl Stage {
             started_ms: e.started_ms,
             ended_ms: e.ended_ms,
             found: e.found.saturating_sub(u64::from(dropped)),
-            // The unserved ids of a `neg` row, as `scheduler::unserved` ended it.
+            // The unserved ids of a `neg` row (`Stage::ended`).
             missing: e.missing,
             remote_ids: e.remote_ids,
             bytes: e.bytes,
@@ -2866,11 +2456,15 @@ impl Stage {
     }
 }
 
-/// Adds the counts of `more` to `to`, by reason.
-fn add_counts(to: &mut BTreeMap<String, u32>, more: &BTreeMap<String, u32>) {
-    for (reason, &n) in more {
-        let count = to.entry(reason.clone()).or_default();
-        *count = count.saturating_add(n);
+/// `ids` fly no more for one session.
+fn landed<'a>(flies: &mut HashMap<EventId, u32>, ids: impl Iterator<Item = &'a EventId>) {
+    for id in ids {
+        if let Some(n) = flies.get_mut(id) {
+            *n -= 1;
+            if *n == 0 {
+                flies.remove(id);
+            }
+        }
     }
 }
 
@@ -2885,6 +2479,14 @@ pub(super) fn write_map(map: &SharedMap) -> RwLockWriteGuard<'_, Recent> {
     map.write().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// What a session says in its `filter` that is no part of the history of its relay
+/// (docs/spec/collect.md#sessions, the keys `revisit` and `audit`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Note {
+    Revisit,
+    Audit,
+}
+
 /// The parts of a session's filter that an event matches or not (NIP-01): `since` and `until` both included, and
 /// `kinds`; and its note of the kinds that collect skips. The filter is the actor's own text; a member that is absent,
 /// or that this stage cannot read, asks for every event.
@@ -2893,8 +2495,7 @@ struct Asked {
     since: Option<u64>,
     until: Option<u64>,
     kinds: AskedKinds,
-    /// The session is an audit (docs/spec/collect.md#audit).
-    audit: bool,
+    note: Option<Note>,
 }
 
 impl Asked {
@@ -2902,22 +2503,36 @@ impl Asked {
         let Ok(serde_json::Value::Object(f)) = serde_json::from_str(filter) else {
             return Asked::default();
         };
-        let asked = f.get("kinds").and_then(|k| k.as_array()).map(|ks| {
-            ks.iter()
-                .filter_map(|k| u16::try_from(k.as_u64()?).ok())
-                .collect()
-        });
+        let runs = |key| -> Option<Vec<(u16, u16)>> {
+            f.get(key)
+                .and_then(|runs| serde_json::from_value(runs.clone()).ok())
+        };
+        // A history session that asks a list of the known kinds names their runs alone (`net::actor::HistoryAsks`).
+        let asked = match f.get("kinds").and_then(|k| k.as_array()) {
+            Some(ks) => Some(
+                ks.iter()
+                    .filter_map(|k| u16::try_from(k.as_u64()?).ok())
+                    .collect(),
+            ),
+            None => runs("kept").map(|runs| {
+                runs.into_iter()
+                    .flat_map(|(first, last)| first..=last)
+                    .collect()
+            }),
+        };
+        let is = |note: &str| f.get(note).and_then(serde_json::Value::as_bool) == Some(true);
         Asked {
             since: f.get("since").and_then(serde_json::Value::as_u64),
             until: f.get("until").and_then(serde_json::Value::as_u64),
             kinds: AskedKinds {
                 asked,
-                skipped: f
-                    .get("skipped")
-                    .and_then(|runs| serde_json::from_value(runs.clone()).ok())
-                    .unwrap_or_default(),
+                skipped: runs("skipped").unwrap_or_default(),
             },
-            audit: f.get("audit").and_then(serde_json::Value::as_bool) == Some(true),
+            note: match (is("audit"), is("revisit")) {
+                (true, _) => Some(Note::Audit),
+                (false, true) => Some(Note::Revisit),
+                (false, false) => None,
+            },
         }
     }
 

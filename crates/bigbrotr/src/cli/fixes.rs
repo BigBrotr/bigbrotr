@@ -50,20 +50,30 @@ const COMPOSE: [(&str, &[&str], &[&str]); 11] = [
     ("run", &["--rm"], &["-v"]),
 ];
 
-/// The services of the release `compose.yaml` (docs/spec/deploy.md#compose-yaml).
-const SERVICES: [&str; 11] = [
-    "clickhouse",
-    "postgres",
-    "migrate",
-    "collect",
-    "census",
-    "serve",
-    "maintain",
-    "reader",
-    "prometheus",
-    "caddy",
-    "cli",
-];
+/// The services of the release `compose.yaml` (docs/spec/deploy.md#compose-yaml): the keys under `services:` of the
+/// file, and that of each piece that a line `# join: <path>` puts there.
+static SERVICES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &str| std::fs::read_to_string(root.join(path)).unwrap();
+    let key = |line: &str| {
+        let name = line.split_once(':')?.0;
+        let is_key = name.starts_with(|c: char| c.is_ascii_lowercase());
+        is_key.then(|| name.to_owned())
+    };
+    let release = read("crates/bigbrotr/src/deploy/release.yaml");
+    let (_, services) = release.split_once("\nservices:\n").unwrap();
+    let mut found = Vec::new();
+    for line in services
+        .lines()
+        .map_while(|l| l.strip_prefix("  ").or(l.is_empty().then_some(l)))
+    {
+        match line.strip_prefix("# join: ") {
+            Some(piece) => found.extend(read(piece).lines().filter_map(key)),
+            None => found.extend(key(line)),
+        }
+    }
+    found
+});
 
 /// Literals that start with the name of this program or of Compose and go on as a sentence or a title, with the command
 /// that each names.
@@ -166,7 +176,7 @@ fn refused(command: &str) -> Option<String> {
                     if args.next().is_none() {
                         return Some(format!("{arg} has no value"));
                     }
-                } else if SERVICES.contains(arg) {
+                } else if SERVICES.iter().any(|s| s == arg) {
                     // After the service of `exec`: the command in the container.
                     if *sub == "exec" {
                         break;
@@ -301,6 +311,11 @@ fn literals(source: &str) -> Vec<String> {
 // of Compose in its reference, the services of docs/spec/deploy.md#compose-yaml.
 #[test]
 fn exist_where_printed() {
+    for service in ["clickhouse", "collect", "tor", "cli", "prometheus", "proxy"] {
+        let of = SERVICES.iter().filter(|s| *s == service).count();
+        assert_eq!(of, 1, "{service}: {:?}", *SERVICES);
+    }
+    assert!(refused("docker compose ps -a nginx").is_some());
     let mut files = Vec::new();
     for entry in std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("..")).unwrap() {
         let path = entry.unwrap().path();
@@ -412,6 +427,7 @@ fn rank_has_its_own_repair() {
     let no_run = ReadError::RankUnavailable {
         last: None,
         over: None,
+        first: None,
     };
     for problem in [none.problem(), no_run.problem()] {
         assert!(!problem.fix.is_empty());

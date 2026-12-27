@@ -5,7 +5,6 @@
 // Each test binary uses a part of this module.
 #![allow(dead_code)]
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -57,6 +56,7 @@ pub(crate) fn copy(e: &Event, relay: RelayId, recv_ms: i64) -> Admitted {
         relay,
         session: SessionId(1_000),
         method: Method::Req,
+        access: bigbrotr_core::Access::Anon,
         raw: raw.into(),
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
@@ -103,6 +103,7 @@ pub(crate) fn known_copy_at(e: &Event, relay: RelayId, recv_ms: i64, level: Leve
         relay,
         session: SessionId(1_000),
         method: Method::Req,
+        access: bigbrotr_core::Access::Anon,
         raw: raw.into(),
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
@@ -423,6 +424,7 @@ pub(crate) fn copy_at(e: &Event, relay: RelayId, level: Level) -> Admitted {
         relay,
         session: SessionId(1_000),
         method: Method::Req,
+        access: bigbrotr_core::Access::Anon,
         raw: raw.into(),
         recv_ms: 1_796_860_000_000,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
@@ -636,21 +638,6 @@ impl Run {
         self.chain.abort();
         let _ = self.chain.await;
     }
-}
-
-/// The `wanted` keys `(id, relay)` of `db`, the id as upper hex.
-pub(crate) async fn wanted_keys(db: &TempDb) -> BTreeSet<(String, u32)> {
-    db.postgres()
-        .query("SELECT id, relay FROM wanted", &[])
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|r| {
-            let id: Vec<u8> = r.get(0);
-            let relay: i32 = r.get(1);
-            (hex::encode_upper(id), u32::try_from(relay).unwrap())
-        })
-        .collect()
 }
 
 /// The copies of `cold_flush_and_session_order`: each of a new event of its month, received 1 ms after the one

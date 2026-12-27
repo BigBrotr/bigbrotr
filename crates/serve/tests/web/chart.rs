@@ -2135,7 +2135,7 @@ fn bands_table_twin() {
                     ("ok", _) => "cell-full",
                     (NEVER, _) => "hatchbox",
                     ("open", _) => "band-out",
-                    // the stretch of a NIP-77 session that the room of `wanted` cut
+                    // the stretch of a NIP-77 session whose visit ended before its window
                     ("no_credit", _) => "cell-half",
                     (_, "neg") => "cell-ring",
                     _ => "cell-half",
@@ -2238,6 +2238,7 @@ fn arrival(relay: &str, method: Method, delay_ms: i64) -> Arrival<'_> {
         relay,
         presence: "served",
         method,
+        way: method.as_str().to_owned(),
         first_seen_ms: 1_795_874_591_000 + delay_ms,
         delay_ms: (method == Method::Live).then_some(delay_ms),
     }

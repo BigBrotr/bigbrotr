@@ -8,9 +8,10 @@ use std::time::SystemTime;
 
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{EventId, Kind, RelayId, unix_ms};
+use bigbrotr_core::{Access, EventId, Kind, RelayId, unix_ms};
 use serde::Deserialize;
 
+use crate::writer::unseen;
 use crate::{Error, Store, ch_error};
 
 /// The requests of one statement: about 100 B of its text each, under the 256 KiB of `max_query_size`.
@@ -75,13 +76,15 @@ struct Addresses {
 /// `(created_at, id)`. `requests` and `targets` are arrays, so that the engine reads each once: it runs a subquery with
 /// a name again at each use. `marks` and the last two conditions of `HAVING` are the removal in force of
 /// docs/spec/data.md#presence at the first sighting `at` of the request: of two marks at one time, a sighting is after
-/// a removal and a removal after a `back`. The statement needs about 12 MB for each thread, and is not faster with one
-/// for each core of a host of 28 (measured: 1 M events, 10 M sightings), so it takes 4.
+/// a removal and a removal after a `back`. Mark 3 is a sighting behind AUTH: an anonymous horizon takes no event that
+/// has no other one. The statement needs about 12 MB for each thread, and is not faster with one for each core of a
+/// host of 28 (measured: 1 M events, 10 M sightings), so it takes 4.
 const TARGETS: &str = "
 WITH
   ? AS asked,
   ? AS addresses,
   ? AS restricted,
+  ? AS closed,
   (SELECT groupArray((author, until, at, vanish, ids, coordinates)) FROM (
      SELECT e.pubkey AS author, e.created_at AS until, any(q.at) AS at, e.kind = 62 AS vanish,
             if(vanish, [], argMax(e.tags, e.ver)) AS its_tags,
@@ -94,7 +97,7 @@ WITH
      WHERE e.kind IN (5, 62)
        AND (e.created_at, e.id) IN (SELECT a.1, toFixedString(unhex(a.2), 32) FROM (SELECT arrayJoin(asked) AS a))
      GROUP BY e.kind, e.pubkey, e.created_at, e.id)) AS requests,
-  (SELECT groupArray((toUnixTimestamp64Milli(at), t_from, t_min, skipped)) FROM retention WHERE relay IN addresses) AS horizons,
+  (SELECT groupArray((toUnixTimestamp64Milli(at), t_from, t_min, skipped, access = 'auth')) FROM retention WHERE relay IN addresses) AS horizons,
   by_id AS (
     SELECT DISTINCT r.1 AS author, r.3 AS at, arrayJoin(r.5) AS id, toFixedString(substring(id, 1, 8), 8) AS id8
     FROM (SELECT arrayJoin(requests) AS r)),
@@ -139,9 +142,11 @@ WITH
     WHERE e.created_at <= v.until),
   (SELECT groupArray((created_at, id, kind, at)) FROM named WHERE kind NOT IN restricted) AS targets,
   marks AS (
-    SELECT created_at, id, toUnixTimestamp64Milli(min(first_seen)) AS at, 2 AS mark FROM sightings
+    SELECT created_at, id, toUnixTimestamp64Milli(min(first_seen)) AS at,
+           if(endsWith(toString(method), '_auth'), 3, 2) AS mark
+    FROM sightings
     WHERE (created_at, id) IN (SELECT t.1, t.2 FROM (SELECT arrayJoin(targets) AS t))
-      AND relay IN addresses AND src = 0
+      AND relay IN addresses AND src = 0 AND NOT has(closed, toInt8(method))
     GROUP BY created_at, id, relay, method
     UNION ALL
     SELECT created_at, id, toUnixTimestamp64Milli(at), if(state = 'gone', 1, 0) FROM transitions
@@ -149,13 +154,14 @@ WITH
 SELECT id, any(kind) AS target_kind, created_at, sipHash64(id, toUInt64(?)) AS place
 FROM (
   SELECT t.created_at AS created_at, t.id AS id, t.at AS asked_at, t.kind AS kind, max((m.at, m.mark)) AS last,
-         arrayMax(h -> if(h.1 <= asked_at AND h.2 <= created_at AND created_at < h.3
+         countIf(m.mark = 2) > 0 AS open,
+         arrayMax(h -> if(h.1 <= asked_at AND h.2 <= created_at AND created_at < h.3 AND (h.5 OR open)
                           AND NOT arrayExists(k -> k.1 <= t.kind AND t.kind <= k.2, h.4), h.1, 0), horizons) AS horizon
   FROM (SELECT x.1 AS created_at, x.2 AS id, x.3 AS kind, x.4 AS at FROM (SELECT arrayJoin(targets) AS x)) AS t
   INNER JOIN marks AS m ON m.created_at = t.created_at AND m.id = t.id
   WHERE m.at <= t.at
   GROUP BY t.created_at, t.id, t.at, t.kind
-  HAVING countIf(m.mark = 2 AND m.at < asked_at) > 0 AND last.2 != 1 AND (horizon, 1) < last)
+  HAVING countIf(m.mark >= 2 AND m.at < asked_at) > 0 AND last.2 != 1 AND (horizon, 1) < last)
 GROUP BY created_at, id
 ORDER BY place, id LIMIT ?
 SETTINGS max_threads = 4";
@@ -165,7 +171,8 @@ impl Store {
     /// before `to` name, and that `relay` held at that first sighting: a sighting of the event there before it, and no
     /// removal in force then (docs/spec/data.md#presence). At most `limit`, in the order of a hash of the id under
     /// `seed`, so the cut is one that the relay cannot guess, as in `held_elsewhere`. The sightings are those that this
-    /// installation made (`src = 0`) on every address that the relay map counts as the relay.
+    /// installation made (`src = 0`) on every address that the relay map counts as the relay, and that a session of
+    /// `access` sees: one with no key would take what the relay gave behind AUTH alone for deleted.
     ///
     /// Only events of the author of the request: the event of an `e` tag, the versions of an `a` coordinate at or
     /// before the request, and, for a kind 62 that names an address of the relay or `ALL_RELAYS`, the events of the
@@ -181,8 +188,8 @@ impl Store {
         relay: RelayId,
         from: SystemTime,
         to: SystemTime,
-        limit: u32,
-        seed: u64,
+        (limit, seed): (u32, u64),
+        access: Access,
     ) -> Result<Vec<Target>, Error> {
         let (from_ms, to_ms) = (unix_ms(from), unix_ms(to));
         if from_ms >= to_ms {
@@ -202,6 +209,7 @@ impl Store {
                 .bind(some.iter().map(Request::asked).collect::<Vec<Asked>>())
                 .bind(&addresses.ids)
                 .bind(RESTRICTED.map(|k| k.0))
+                .bind(unseen(access))
                 .bind(seed)
                 .bind(limit)
                 .fetch_all()

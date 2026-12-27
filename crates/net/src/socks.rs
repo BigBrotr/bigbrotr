@@ -4,9 +4,13 @@
 //! a fault of the proxy is a local fault, never evidence about a relay (docs/spec/census.md#networks).
 
 use std::fmt;
+use std::sync::Arc;
+use std::time::Duration;
 
-use tokio::io::AsyncReadExt;
+use bigbrotr_core::retry;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
+use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_socks::Error;
 use tokio_socks::tcp::Socks5Stream;
@@ -18,6 +22,9 @@ use crate::dial::{DialError, tcp};
 const GREETING: u64 = 2;
 /// The longest name that a `CONNECT` can carry: its length is one byte (RFC 1928, 5).
 const NAME_MAX: usize = 255;
+/// The longest time between two tries of a proxy that is down (docs/spec/collect.md#tor, "Proxy down"): a try costs no
+/// relay anything.
+const TRY_MOST: Duration = Duration::from_secs(60);
 
 /// The SOCKS5 proxy of an overlay network: the value of `BIGBROTR_TOR_PROXY`, `socks5h://<host>:<port>`. It holds no
 /// secret: a URL with a user or a password is refused.
@@ -57,6 +64,115 @@ impl Proxy {
     }
 }
 
+impl Proxy {
+    /// Whether the proxy takes a connection and answers the greeting of `connect` as SOCKS5 within `wait`. It says
+    /// nothing of the network behind it (docs/spec/collect.md#tor, "What the proxy answers").
+    pub async fn answers(&self, wait: Duration) -> bool {
+        let greeted = async {
+            let mut stream = open(self).await?;
+            // Version 5, one method: no authentication (RFC 1928, 3).
+            stream.write_all(&[5, 1, 0]).await.ok()?;
+            let mut answer = [0; 2];
+            stream.read_exact(&mut answer).await.ok()?;
+            Some(answer == [5, 0])
+        };
+        matches!(tokio::time::timeout(wait, greeted).await, Ok(Some(true)))
+    }
+}
+
+/// The way to the relays of an overlay network: its proxy, and whether that works. Every clone says the same, so the
+/// dial of one relay tells all of them.
+#[derive(Clone, Debug)]
+pub(crate) struct Route {
+    proxy: Proxy,
+    down: Arc<watch::Sender<Option<Down>>>,
+}
+
+/// A proxy whose last dial failed by its own fault (`DialError::ProxyUnreachable`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Down {
+    /// The tries that failed in a row, and the one that is out.
+    tries: u32,
+    next: Instant,
+}
+
+impl Down {
+    fn after(tries: u32) -> Self {
+        let wait = retry::failure(tries, Duration::ZERO, 0).min(TRY_MOST);
+        Self {
+            tries,
+            next: Instant::now() + wait,
+        }
+    }
+}
+
+impl Route {
+    pub(crate) fn new(proxy: Proxy) -> Self {
+        let down = Arc::new(watch::Sender::new(None));
+        Self { proxy, down }
+    }
+
+    /// `connect` through the proxy, whose fault or answer every clone hears.
+    pub(crate) async fn connect(
+        &self,
+        host: &str,
+        port: u16,
+        deadline: Instant,
+    ) -> Result<TcpStream, DialError> {
+        if host.len() > NAME_MAX {
+            return Err(DialError::Unreachable);
+        }
+        let asked = connect(&self.proxy, host, port, deadline).await;
+        self.down.send_if_modified(|down| {
+            if !matches!(asked, Err(DialError::ProxyUnreachable)) {
+                return down.take().is_some();
+            }
+            // One of several dials that were out together counts.
+            let is_new = down.is_none_or(|d| d.next <= Instant::now());
+            if is_new {
+                *down = Some(Down::after(down.map_or(0, |d| d.tries) + 1));
+            }
+            is_new
+        });
+        asked
+    }
+
+    pub(crate) fn is_down(&self) -> bool {
+        self.down.borrow().is_some()
+    }
+
+    /// The proxy is down, and no try of it is due.
+    pub(crate) fn waits(&self) -> bool {
+        self.down.borrow().is_some_and(|d| d.next > Instant::now())
+    }
+
+    /// Ends when the proxy works again, for every relay at once, or when it is the turn of this one to try it: one
+    /// relay at a time, so thousands that wait make one connection.
+    pub(crate) async fn turn(&self) {
+        let mut heard = self.down.subscribe();
+        loop {
+            let Some(down) = *heard.borrow_and_update() else {
+                return;
+            };
+            tokio::select! {
+                // The sender is in `self`.
+                _ = heard.changed() => continue,
+                () = tokio::time::sleep_until(down.next) => {}
+            }
+            let mine = self.down.send_if_modified(|now| {
+                let mine = *now == Some(down);
+                if mine {
+                    *now = Some(Down::after(down.tries + 1));
+                }
+                mine
+            });
+            if mine {
+                return;
+            }
+        }
+    }
+}
+
 /// Why a proxy URL is refused. It never holds the URL, which can hold a password.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BadProxy {
@@ -83,17 +199,14 @@ impl fmt::Display for BadProxy {
 impl core::error::Error for BadProxy {}
 
 /// A connection to `host`:`port` through `proxy`, before `deadline`. The failures are those of docs/spec/collect.md#tor,
-/// "What the proxy answers"; a name longer than `NAME_MAX` is `Unreachable`.
+/// "What the proxy answers".
 // Not a parser: `host` is the host of a `RelayUrl`.
-pub(crate) async fn connect(
+async fn connect(
     proxy: &Proxy,
     host: &str,
     port: u16,
     deadline: Instant,
 ) -> Result<TcpStream, DialError> {
-    if host.len() > NAME_MAX {
-        return Err(DialError::Unreachable);
-    }
     let mut stream = tokio::time::timeout_at(deadline, open(proxy))
         .await
         .ok()
@@ -110,7 +223,7 @@ pub(crate) async fn connect(
     let answered = u64::MAX - socket.reader().limit();
     match answer {
         Ok(Ok(())) => Ok(stream),
-        Ok(Err(e)) => Err(reason(&e)),
+        Ok(Err(e)) => Err(reason(&e, answered > GREETING)),
         // Only the `CONNECT` waits: the proxy tries the relay.
         Err(_) if answered == GREETING => Err(DialError::Timeout),
         Err(_) => Err(DialError::ProxyUnreachable),
@@ -131,13 +244,19 @@ async fn open(proxy: &Proxy) -> Option<TcpStream> {
     None
 }
 
-/// The reason of a `CONNECT` that failed (RFC 1928, 6): the replies "connection refused", "host unreachable" and "TTL
-/// expired" are about the relay, and so is "general failure": a Tor that works gives it for an onion service that ends
-/// the stream, and any Tor for a name with a wrong checksum. Every other reply or answer is a fault of the proxy.
-fn reason(e: &Error) -> DialError {
+/// The reason of a `CONNECT` that failed (RFC 1928, 6), `replied`: after the greeting. The replies "connection refused",
+/// "host unreachable" and "TTL expired" are about the relay, and so are the ones that a Tor that works gives for one
+/// onion service: "general failure" and "not allowed", as the service ends the stream with a reason of its choice, and
+/// the codes of its option `ExtendedErrors`, which no RFC names. As a fault of the proxy (`Route`) one of them would
+/// hold every other relay. Every other reply or answer is a fault of the proxy.
+fn reason(e: &Error, replied: bool) -> DialError {
     match e {
         Error::ConnectionRefused => DialError::PortClosed,
-        Error::HostUnreachable | Error::GeneralSocksServerFailure => DialError::Unreachable,
+        Error::HostUnreachable
+        | Error::GeneralSocksServerFailure
+        | Error::ConnectionNotAllowedByRuleset => DialError::Unreachable,
+        // The code of tokio-socks for a method and for a reply that it does not know.
+        Error::UnknownAuthMethod if replied => DialError::Unreachable,
         Error::TtlExpired => DialError::Timeout,
         _ => DialError::ProxyUnreachable,
     }

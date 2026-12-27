@@ -1,11 +1,10 @@
 //! The NIP-77 history of collect end to end, as tests: the plan picks a window, the actor reconciles it with a replay
-//! relay and fetches the wanted bodies, the `Tally` ends the session, and the admission stage and the chain write it
-//! with the grants of the SQL user `collect`. The role wires these steps with its runner; here `Harness` wires them,
-//! and only the parts that a test names; the tests of `scheduler` use it too. Not here: the `wanted` rows and the
-//! local set of each window.
+//! relay and asks the bodies of its pieces, and the admission stage and the chain write it with the grants of the SQL
+//! user `collect`. The role wires these steps with its runner; here `Harness` wires them, and only the parts that a test
+//! names; the tests of `scheduler` use it too. Not here: the local set of each window.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
@@ -31,7 +30,6 @@ use bigbrotr_store::coverage::Held;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::testkit::{self, Chains, TempDb};
 use bigbrotr_store::writer::{Ack, Lanes};
-use prometheus_client::metrics::counter::Counter;
 use prometheus_client::registry::Registry;
 use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -41,11 +39,9 @@ use super::admit::{self, Admission, Inbox, one_sink};
 use super::flow::changed;
 use super::metrics;
 use super::rows::Board;
-use super::scheduler::fetch::{self, Fetch, Wanted};
 use super::scheduler::plan::{self, Inputs};
 use super::scheduler::range::Range;
 use super::scheduler::samples;
-use super::scheduler::unserved::Tally;
 use super::scheduler::ways::Ways;
 use crate::date::now_ms;
 
@@ -57,8 +53,6 @@ const DEC_1: u64 = 1_701_388_800;
 const OCT_15: u64 = 1_697_328_000;
 /// A wait on the engines or the relay that passes this is a failure, never a pass.
 const DEADLINE: Duration = Duration::from_secs(60);
-/// The free connections of the body fetch (docs/spec/collect.md#nip77).
-const FETCH_SLOTS: usize = 16;
 
 /// Every name is the loopback address of the replay relay.
 struct Loopback;
@@ -117,6 +111,7 @@ fn copy(e: &Event, relay: RelayId, session: SessionId, pool: &Pool) -> Report {
         relay,
         session,
         method: Method::Req,
+        access: bigbrotr_core::Access::Anon,
         raw: e.to_json().into(),
         recv_ms: now_ms(),
         permit: pool.try_take(PoolKind::History, 1).unwrap(),
@@ -129,8 +124,7 @@ fn copy(e: &Event, relay: RelayId, session: SessionId, pool: &Pool) -> Report {
 }
 
 /// The history of collect as the role wires it, with the steps that the test names: the chain of the writer, the
-/// admission stage and its metrics as the SQL user `collect`, the actors of the test on one report channel, and the
-/// body fetch of the NIP-77 sessions.
+/// admission stage and its metrics as the SQL user `collect`, and the actors of the test on one report channel.
 pub(super) struct Harness<'a> {
     db: &'a TempDb,
     ids: Arc<StoreIds>,
@@ -139,13 +133,10 @@ pub(super) struct Harness<'a> {
     /// The store as the user `collect`: the reads of the role.
     store: Arc<Store>,
     registry: Registry,
-    unserved_ids: Counter,
     flow: Flow,
     sink: mpsc::Sender<Report>,
-    actors: BTreeSet<RelayId>,
     /// The dedupe map of the stage, whose fingerprints the actors read.
     map: admit::SharedMap,
-    fetch: Fetch,
     stopping: oneshot::Sender<()>,
     stage: JoinHandle<()>,
     chain: JoinHandle<Result<(), bigbrotr_store::Error>>,
@@ -167,14 +158,10 @@ impl<'a> Harness<'a> {
         let mut registry = Registry::default();
         let store = Arc::new(db.store_as("collect").await);
         let map = admit::SharedMap::default();
-        let (want, announcers) = admit::wanted_of(db.store_as("collect").await);
         let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
         let admission = Admission {
             read,
             listed,
-            want,
-            announcers,
-            bounds: admit::Bounds::default(),
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
@@ -188,7 +175,6 @@ impl<'a> Harness<'a> {
             clock: Arc::new(chain::Wall),
             cold,
         };
-        let unserved_ids = admission.metrics.unserved_ids.clone();
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
@@ -206,15 +192,12 @@ impl<'a> Harness<'a> {
             stage_tx: stage_tx.clone(),
             store,
             registry,
-            unserved_ids,
             flow: Flow {
                 reports,
                 stage: stage_tx,
             },
             sink,
-            actors: BTreeSet::new(),
             map,
-            fetch: Fetch::default(),
             stopping,
             stage,
             chain,
@@ -230,7 +213,6 @@ impl<'a> Harness<'a> {
         let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
         let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
         pool.credit().set(64 << 20);
-        self.actors.insert(relay);
         actor::spawn(
             relay,
             url,
@@ -241,7 +223,12 @@ impl<'a> Harness<'a> {
                 table: Table::new(Arc::clone(&clock), &NetMetrics::default()),
                 clock,
                 ids: self.ids.clone(),
-                limits: Limits::start(512 << 10),
+                // A month is one piece: with its events in a few hours of it, the requests of many pieces wait for the
+                // pace of the host, a minute at a time.
+                limits: Limits {
+                    piece_first: u64::MAX,
+                    ..Limits::start(512 << 10)
+                },
                 lists: bigbrotr_net::neg::ListRoom::of_rest(1 << 30),
                 policy: Arc::new(KindPolicy::all(Level::Full)),
                 live_lists: None,
@@ -261,148 +248,32 @@ impl<'a> Harness<'a> {
     /// The written windows of the closed history sessions of `relay`, as the role reads them.
     pub(super) async fn covered(&self, relay: RelayId) -> Vec<bigbrotr_core::Window> {
         let coverage = self.store.coverage(SystemTime::now()).await.unwrap();
-        coverage.of(relay, []).covered
+        coverage.of(relay, []).covered(None)
     }
 
-    /// One NIP-77 session of `relay` on `window`, to its final row: the reconciliation, the fetch of each need id
-    /// that has no body (`fetch::Fetch`), and its end by the `Tally`. Returns its status and its need ids.
+    /// One NIP-77 session of `relay` on `window` with the bodies of its pieces, to its final row. Returns its status and
+    /// its need ids.
     pub(super) async fn nip77(
         &mut self,
         handle: &actor::Handle,
-        relay: RelayId,
         window: bigbrotr_core::Window,
     ) -> (Status, Vec<EventId>) {
         let session = self.session_id().await;
         handle.history(window, Class::Nip77, session, None);
-        let mut tally = Tally::default();
         let mut need = Vec::new();
-        let reconciled = loop {
+        let end = loop {
             match self.flow.next().await {
-                Report::Need {
-                    session: s,
-                    remote_ids,
-                    ids,
-                    reply,
-                    ..
-                } if s == session => {
-                    tally.remote(remote_ids);
-                    let _ = reply.send(actor::Took {
-                        taken: true,
-                        wanted: u64::try_from(ids.len()).unwrap(),
-                        room: u64::MAX,
-                    });
-                    need.extend(ids);
-                }
                 Report::SessionEnd(e) if e.session == session => break e,
-                other => self.flow.pass(other).await,
-            }
-        };
-        assert_eq!(reconciled.status, Status::Ok);
-
-        // A need id without a body is wanted; the body store says which have one.
-        let stored = ids_of(
-            self.db
-                .clickhouse_as("collect")
-                .query("SELECT lower(hex(id)) FROM events WHERE created_at >= ? AND created_at < ?")
-                .bind(window.t_from)
-                .bind(window.t_to)
-                .fetch_all()
-                .await
-                .unwrap(),
-        );
-        let wanted: Vec<Wanted> = need
-            .iter()
-            .filter(|id| !stored.contains(id))
-            .map(|id| Wanted {
-                id: *id,
-                holders: vec![relay],
-                attempts: 0,
-            })
-            .collect();
-        for w in &wanted {
-            tally.wanted(w.id);
-        }
-        self.fetch.add(session, relay, &wanted);
-
-        let mut fetched = HashSet::new();
-        let ended = loop {
-            let mut ways = Ways::open(FETCH_SLOTS, self.actors.iter().copied());
-            let step = self.fetch.step(&BTreeMap::new(), &mut ways, FETCH_SLOTS);
-            for (s, id) in step.failed {
-                if s == session {
-                    tally.failed(id);
-                }
-            }
-            if let Some((_, end)) = step.ended.iter().find(|(s, _)| *s == session) {
-                break *end;
-            }
-            let [request] = step.requests.as_slice() else {
-                panic!("want one request to the one relay: {:?}", step.requests);
-            };
-            handle.fetch(request.ids.clone(), session);
-            loop {
-                match self.flow.next().await {
-                    Report::Copy { copy, permit } if copy.session() == session => {
-                        fetched.insert(copy.event().id);
-                        self.flow.pass(Report::Copy { copy, permit }).await;
+                other => {
+                    if let Report::Need { ids, .. } = &other {
+                        need.extend(ids);
                     }
-                    Report::Fetched {
-                        session: s,
-                        missed,
-                        unsent,
-                        ..
-                    } if s == session => {
-                        let why = fetch::End::Interrupted;
-                        self.fetch.report(request.no, &missed, &unsent, why);
-                        break;
-                    }
-                    other => self.flow.pass(other).await,
+                    self.flow.pass(other).await;
                 }
             }
         };
-        assert_eq!(ended, fetch::End::Done);
-
-        // Each body that came has its sighting on the relay in an acknowledged epoch.
-        let ch = self.db.clickhouse_as("collect");
-        let sightings = || async {
-            ids_of(
-                ch.query("SELECT lower(hex(id)) FROM sightings WHERE relay = ?")
-                    .bind(relay.0)
-                    .fetch_all()
-                    .await
-                    .unwrap(),
-            )
-        };
-        until(
-            &mut self.acks,
-            "the sightings of the fetched bodies",
-            || async {
-                let sighted = sightings().await;
-                fetched.iter().all(|id| sighted.contains(id))
-            },
-        )
-        .await;
-        for id in sightings().await {
-            tally.sighted(id, 0);
-        }
-
-        let end = tally.end(
-            reconciled.status,
-            reconciled.window,
-            window.t_from,
-            &self.unserved_ids,
-        );
         let status = end.status;
-        self.end(SessionEnd {
-            status: end.status,
-            window: end.window,
-            missing: end.missing,
-            unserved: end.unserved,
-            found: reconciled.found + u64::try_from(fetched.len()).unwrap(),
-            ended_ms: now_ms(),
-            ..reconciled
-        })
-        .await;
+        self.end(end).await;
         (status, need)
     }
 
@@ -495,14 +366,13 @@ impl<'a> Harness<'a> {
     }
 }
 
-// Property: an id that a NIP-77 relay announces and never serves no longer stops its history. The relay
+// Property: an id that a NIP-77 relay announces and never serves stops its history nowhere. The relay
 // (`Hostile::Advertise`) announces 1 id of the 10,000 of its newest month (2023-11) that it never serves, and holds an
-// older month (2023-10). Through `plan::next`, `Handle::history`, `Handle::fetch` with `fetch::Fetch`, the `Tally`
-// and the store writer, as the SQL user `collect` with its grants: the first session covers 2023-11 `ok` with
-// `missing` 1 and that id in `unserved`, the second covers 2023-10 `ok` with `missing` 0, and then the plan asks no
-// more history of the relay; `bb_collect_unserved_ids_total` reads 1. The bodies of the 9,999 served ids of the newest
-// month are stored before, from another relay, so only the unserved id is wanted there; every id of the older month
-// is wanted and served.
+// older month (2023-10). Through `plan::next`, `Handle::history`, the stage and the store writer, as the SQL user
+// `collect` with its grants: the first session covers 2023-11 `ok` with `missing` 1 and that id in `unserved`, the
+// second covers 2023-10 `ok` with `missing` 0, and then the plan asks no more history of the relay;
+// `bb_collect_unserved_ids_total` reads 1. The bodies of the 9,999 served ids of the newest month are stored before, from
+// another relay, so the session asks only the unserved id there; every id of the older month is asked and served.
 // The clock of the plan is 10 minutes past the end of 2023-11, the first second at which a NIP-77 session asks that
 // month whole (docs/spec/collect.md#settled-top).
 // Source of truth: the calendar months written out above; the unserved id is the one need id that is not in the
@@ -556,6 +426,7 @@ async fn unserved_id_covers_window() {
             started_ms: now_ms(),
             retries: None,
             asked: true,
+            resumes: false,
         }))
         .await
         .unwrap();
@@ -582,7 +453,6 @@ async fn unserved_id_covers_window() {
             class: Class::Nip77,
             top: None,
             served: 0,
-            room: true,
             depth_limit: None,
             covered,
             revisited: None,
@@ -596,7 +466,6 @@ async fn unserved_id_covers_window() {
         busy: HashSet::new(),
         credit: 1,
         ways: Ways::open(1, [relay]),
-        nip77: true,
     };
 
     // The need ids of each session, in order.
@@ -607,7 +476,7 @@ async fn unserved_id_covers_window() {
             panic!("the plan asks no history of the relay");
         };
         assert_eq!(class, Class::Nip77);
-        let (status, need) = run.nip77(&handle, relay, window).await;
+        let (status, need) = run.nip77(&handle, window).await;
         assert_eq!(status, Status::Ok);
         needs.push(need);
     }
@@ -653,7 +522,7 @@ async fn unserved_id_covers_window() {
             (OCT_1, NOV_1, "ok".into(), 0, String::new()),
         ]
     );
-    // Every body of the older month came by the fetch.
+    // Every body of the older month came.
     let older_stored: u64 = db
         .clickhouse()
         .query("SELECT count() FROM events FINAL WHERE created_at >= ? AND created_at < ?")

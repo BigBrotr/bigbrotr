@@ -64,7 +64,6 @@ pub(crate) use changes::{Changes, RemovedKey, changes};
 #[cfg(test)]
 pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
-pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
     AS_THE_LARGEST, Collect, Connections, Cores, Cpus, DiskFreeMin, HISTORY_FLOOR, Layout,
     MESSAGE_POOL, POOL_FLOOR, Part, Parts, QuietHour, SOCKET, Split, WORKING_MEMORY, best_list,
@@ -552,7 +551,7 @@ pub(crate) struct Finding {
     /// `relay-state`, `machine-memory`, `keep-floor`, `keep-size`, `secret-key`, `contact`, `nip05`,
     /// `directory`, `geohash`, `geo-places`, `network`, `publish-relays`, `key-file`, `key-separation`, `vantage`,
     /// `rank-seeds`, `service-key`, `not-own-relay`, `access`, `origin`, `proxy-address`, `surface`,
-    /// `relay-url`, `own-host`.
+    /// `relay-url`, `own-host`, `tor-proxy`.
     pub(crate) rule: String,
     /// What is wrong and how to repair it.
     pub(crate) message: String,

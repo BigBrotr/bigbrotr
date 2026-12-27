@@ -12,8 +12,8 @@
 //! How each criterion of census.md#seeds is read, in the window [FROM, TO):
 //! - answered: of the census rounds (`checks` rows of a round whose `rounds.status` is `ok`; a row of collect has
 //!   round 0, which is no round) with an `open` of status `ok` or `fail`, those whose `read` answered as the life cycle
-//!   says (census.md#health-evidence: `ok`, an AUTH challenge, or a `CLOSED` prefix other than `rate-limited`), at
-//!   least 90%. A `refused` answer (census.md#refused) and a `read` of status `unknown` are no attempt.
+//!   says (census.md#health-evidence: `ok`, an AUTH challenge, or a `CLOSED` prefix other than `rate-limited` and
+//!   `blocked`), at least 90%. A `refused` answer (census.md#refused) and a `read` of status `unknown` are no attempt.
 //! - history sessions: of the `req` and `neg` sessions that started in the window, at least one ended `ok` and none
 //!   `violation` or `inconsistent`.
 //! - a verified event: a sighting of this installation (`src` 0) first seen in the last 7 days of the window, or in
@@ -55,8 +55,8 @@ const WEEK_S: u64 = 7 * 86_400;
 /// event it served (collect.md#nip77, data.md#presence); `import` rows have a `src` other than 0.
 const SERVED: &str = "'live', 'req', 'live_auth', 'req_auth'";
 /// The `read` reasons that come from a `CLOSED` prefix and answer NIP-01 (census.md#check-result): every relay
-/// answer but `rate-limited`, which is `refused`.
-const CLOSED_ANSWERS: &str = "'auth-required', 'payment-required', 'pow', 'restricted', 'blocked', 'invalid', \
+/// answer but `rate-limited` and `blocked`, which are `refused`.
+const CLOSED_ANSWERS: &str = "'auth-required', 'payment-required', 'pow', 'restricted', 'invalid', \
                               'unsupported', 'duplicate', 'mute', 'error'";
 /// The kind groups of docs/spec/data.md#kind-group-ids, each with its condition on `kind`. `encrypted` is the group of
 /// the kind registry, which an installation stores at the level of that group; ephemeral kinds are in none.
@@ -331,7 +331,7 @@ pub(crate) async fn build(
          LEFT JOIN (SELECT relay, round, \
                            toUInt8(max(status = 'ok' OR auth_challenge = 1 \
                                        OR (status = 'fail' AND reason IN ({CLOSED_ANSWERS})))) AS answered, \
-                           toUInt8(max(status = 'unknown' OR (status = 'fail' AND reason = 'rate-limited'))) AS void \
+                           toUInt8(max(status = 'unknown' OR (status = 'fail' AND reason IN ('rate-limited', 'blocked')))) AS void \
                     FROM checks WHERE type = 'read' \
                       AND at >= toDateTime64({{f:UInt64}}, 3, 'UTC') \
                     GROUP BY relay, round) AS r ON o.relay = r.relay AND o.round = r.round \
@@ -632,9 +632,8 @@ fn ratio(a: u64, b: u64) -> f64 {
 
 /// The working tables of the jobs (docs/spec/statistics.md#working-new), with their `_slice`, `_next` and `_part`: they hold the
 /// rows of the last run, not of the record, so they are no part of its bytes per event.
-const WORKING: [&str; 18] = [
+const WORKING: [&str; 17] = [
     "day_bodies",
-    "day_known",
     "day_pairs",
     "day_events",
     "day_new",

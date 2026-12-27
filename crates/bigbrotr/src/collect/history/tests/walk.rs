@@ -7,6 +7,8 @@ use super::*;
 /// 2026-12-15 12:00 and 2026-12-01 00:00: 84 months from the bottom of the calendar ones.
 const DEC_15_2026: u64 = 1_797_336_000;
 const DEC_2026: u64 = 1_796_083_200;
+/// 2025-10-01 00:00, 15 months below the end of the month of `DEC_15_2026`.
+const OCT_2025: u64 = 1_759_276_800;
 /// 2022-02-01, 2022-03-01, 2022-04-01, 2024-07-01 and 2024-08-01 00:00.
 const FEB_2022: u64 = 1_643_673_600;
 const MAR_2022: u64 = 1_646_092_800;
@@ -16,7 +18,7 @@ const AUG_2024: u64 = 1_722_470_400;
 
 /// Each closed session of history of `relay` that is no revisit, in order: its status, the window that it asked and the
 /// one that it covers.
-async fn sessions(db: &TempDb, relay: RelayId) -> Vec<(String, (u64, u64), (u64, u64))> {
+pub(super) async fn sessions(db: &TempDb, relay: RelayId) -> Vec<(String, (u64, u64), (u64, u64))> {
     let rows: Vec<(String, u64, u64, u64, u64)> = db
         .clickhouse()
         .query(
@@ -141,6 +143,55 @@ async fn empty_months_are_asked_together() {
     }
 }
 
+// walk::ranges_behind_a_login. Property: a relay that refuses each request before its AUTH is done in ranges as long as
+// those of an open one: each range is asked with no key, refused, and asked once more as it is with `access = auth`;
+// the refusal shortens no range and starts no wait. The history starts 15 months back, as each range behind a login
+// takes a new connection of the budget of the relay. Source of truth: docs/spec/collect.md#ranges and #auth; the months
+// counted by hand; `sessions FINAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ranges_behind_a_login() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(21, OCT_2025 + 10 * 86_400),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::AuthReadOwn],
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let r = relays[0].0;
+    write_class_at(&db, r, Class::Paged, DEC_15_2026).await;
+    let signer = bigbrotr_core::sign::Signer::from_secret([200; 32]).unwrap();
+    let (_offset, offset) = watch::channel(Some(0));
+    let wiring = Wiring {
+        first_step: (DEC_15_2026 - START_S).div_ceil(STEP_S),
+        auth: Some(Identity::new(Arc::new(signer), offset)),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, OCT_2025, wiring).await;
+    role.until("the relay down to 2025-10", || async {
+        let rows = sessions(&db, r).await;
+        rows.iter().any(|(s, _, w)| s == "ok" && w.0 == OCT_2025)
+    })
+    .await;
+    role.stop().await;
+    let mut lengths = Vec::new();
+    for pair in sessions(&db, r).await.chunks(2) {
+        let [(refused, first, nothing), (ok, again, covered)] = pair else {
+            panic!("{pair:?}");
+        };
+        assert_eq!((refused.as_str(), ok.as_str()), ("refused_auth", "ok"));
+        assert_eq!((first, first), (again, covered));
+        assert_eq!(nothing.0, nothing.1);
+        let (t_from, t_to) = *first;
+        lengths.push(Window { t_from, t_to }.months().count());
+    }
+    assert_eq!(lengths, [1, 2, 4, 8]);
+}
+
 // walk::range_falls_back_to_a_month. Property: a full month after many empty ones is read whole, no event lost and none
 // asked for beside the pages of its range, and the next range is one month again. The month 2022-03 holds 1,200 events
 // on 4 days, above the page of 500 of the walk and above the largest set of the NIP-77 relay (1,000), the last second
@@ -188,7 +239,7 @@ async fn range_falls_back_to_a_month() {
 
 // walk::range_ends_where_our_set_ends. Property: a relay with nothing makes no list longer than one session may hold,
 // however much we have of it: it gave 4,000 events of 2023-11 and as many of 2023-10 before, and has none now. A
-// session with the least memory has a set of 6,250 ids (`memory::FIRST`), so the range of these two months ends inside
+// session with the least memory has a set of 6,400 ids (`memory::FIRST`), so the range of these two months ends inside
 // 2023-10, at the newest second below which ours do not fit, and the next one is one month, the rest of 2023-10.
 // Hostile: the relay lists nothing. Restricted: no memory for the lists of the sessions but the first bytes of each.
 // Source of truth: docs/spec/collect.md#ranges ("Our own list"), docs/spec/flow.md#history-memory (rule 4); the events
@@ -217,7 +268,7 @@ async fn range_ends_where_our_set_ends() {
             .filter(|e| (t..DEC_1).contains(&e.created_at))
             .count()
     };
-    assert!(below(from) <= 6_250 && below(from - 1) > 6_250, "{asked:?}");
+    assert!(below(from) <= 6_400 && below(from - 1) > 6_400, "{asked:?}");
     let aug = HISTORY[2];
     assert_eq!(asked[2..], [(OCT_1, from), (aug, OCT_1), (bottom, aug)]);
 }

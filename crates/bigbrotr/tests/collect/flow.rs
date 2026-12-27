@@ -176,6 +176,7 @@ pub(super) async fn probed(db: &TempDb, urls: &[String], classes: &[Class]) -> V
             .await
             .unwrap();
         let probe = Probe {
+            history_filter: None,
             class: Some(match class {
                 Class::Paged => bigbrotr_core::Class::Paged,
                 Class::Nip77(_) => bigbrotr_core::Class::Nip77,
@@ -270,11 +271,10 @@ async fn idle_reads_zero(c: &Collect, addr: SocketAddr) {
 // use: so the idle reading of `message` comes after a use, never at 0 by construction. Once each relay has ended its
 // history and the record holds a sighting of all 81 events and a `live` one of the 21, the replay `Handle` is
 // dropped: then `bb_store_cold_bytes` reaches 0 and each of `live`, `history` and `message` reads 0 bytes. Race: every
-// scrape of the run, taken while the relays send, has no pool above its size. Restricted: the NIP-77 sets and their
-// wanted rows hold history permits until their checks pass (item 4). Hostile: the frame of `BIG` bytes. Source of
+// scrape of the run, taken while the relays send, has no pool above its size. Restricted: the NIP-77 sessions hold
+// history permits until their checks pass (item 4). Hostile: the frame of `BIG` bytes. Source of
 // truth: the 81 ids given to the replay relays, the large one by its id; the session rows of the record; the spec rule
-// that a leaked permit never returns, so one idle reading sees every leak of the run. At the end no `wanted` row
-// stays: every body came, and its rows go with it (docs/spec/collect.md#nip77).
+// that a leaked permit never returns, so one idle reading sees every leak of the run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn pools_return_to_zero_when_idle() {
     let db = TempDb::new().await;
@@ -337,14 +337,6 @@ async fn pools_return_to_zero_when_idle() {
     idle_reads_zero(&c, addr).await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
-    // Every body came, so no announcement waits for one (#1614).
-    let wanted: i64 = db
-        .postgres()
-        .query_one("SELECT count(*) FROM wanted", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(wanted, 0);
 }
 
 /// The sizes that `bigbrotr config check --json` plans for the file of `env`: (live, history cap, message pool).
@@ -518,7 +510,7 @@ async fn statuses(db: &TempDb, relay: u32) -> Vec<String> {
 // announces them and serves none (`Hostile::AdvertisePopular`), whose session ends `ok` with `missing` after 3 failed
 // fetches of each (fewer than 10: no `violation`); a paged relay that writes 4 bytes a second (`Hostile::Slow`), whose
 // session is open when the test drops the servers; and a NIP-77 relay with 10 events of its own that refuses each
-// request by ids (`Refusal::RateLimitedIds`), whose fetch of its wanted ids is refused, so its session ends `refused`.
+// request by ids (`Refusal::RateLimitedIds`), so its session ends `refused` at its first body request.
 // Hostile: the refusal, the announced ids that are never served, the slow relay. Restricted: a full address. Race: the
 // stop of the relays while a request is out and while 2 dials wait. Source of truth: the pool's own count on
 // `/metrics` (`bb_permits_bytes{pool="history"}`) and the bytes that the session of each relay holds

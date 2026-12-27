@@ -1224,7 +1224,8 @@ fn v04_tree() {
         "coverage --network clearnet,tor --state active,blocked --method neg --status refused_auth",
         "stats events --since 2026-11-28 --until 2026-11-30 --kinds 1,6 --kinds 65535 --period day \
          --as-of 2026-12-09 --limit 3 --cursor abc",
-        "stats events --month 2026-11 --period month",
+        "stats events --month 2026-11 --period month --cite",
+        "stats events --since all --until 2026-11",
         "stats events --since 2026-11-30 --until 2026-11",
         "stats replication --month 2026-11 --kinds 1 --count-by seen_at_any_time --as-of 2026-12-09 --limit 3 \
          --cursor abc",
@@ -1298,7 +1299,7 @@ fn v04_tree() {
         "stats events --month 2026-13",
         "stats events --month 2026-11 --month 2026-12",
         "stats events --since 2026-02-30",
-        "stats events --since all",
+        "stats events --until all",
         "stats events --until 1795874591",
         "stats events --kinds=",
         "stats events --kinds 1,",
@@ -2180,7 +2181,7 @@ fn role_on_a_terminal_says_so() {
 }
 
 /// Property: `relay check` refuses before any dial what a retry cannot change, exit 2 with a problem document: a URL
-/// that the URL rules refuse, a number with no registry to look it up in, an overlay relay (clearnet only before v0.5),
+/// that the URL rules refuse, a number with no registry to look it up in, a Tor relay with no "tor" in `networks`,
 /// a missing engine URL (the dial guard refuses the engine addresses, so it needs them); and no byte of the input
 /// reaches the output as a control byte. Source of truth: docs/spec/cli.md#exit-codes (2),
 /// docs/spec/census.md#url-rules and #dial-guard (step 8).

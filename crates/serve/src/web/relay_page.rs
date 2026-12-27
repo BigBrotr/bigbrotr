@@ -13,7 +13,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{relay_lines, shell_word};
-use bigbrotr_query::stats::{self, Range, RelayAsk, When};
+use bigbrotr_query::stats::{self, Range, RelayAsk, Since, When};
 use bigbrotr_query::{ReadError, missing};
 use serde::Deserialize;
 
@@ -169,7 +169,8 @@ pub(super) async fn relay(
 /// The statistics of a relay that the summary reads: of the last 30 days, so that they do not count the overlap of every
 /// month. The reach has a window of its own.
 pub(super) async fn of_30_days(of: &Of<'_>) -> Result<Option<StatsRelayDoc>, Problem> {
-    let since = When::parse(&since_30_days(of.now_ms)).ok();
+    let since = When::parse(&since_30_days(of.now_ms));
+    let since = since.map_or(Since::Recent, Since::At);
     statistics(of, Range { since, until: None }).await
 }
 

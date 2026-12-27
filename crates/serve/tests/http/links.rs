@@ -157,6 +157,10 @@ async fn any_value_repeats() {
         ("/v1/coverage?by=month&month=2026-11", "/v1/coverage?by=month&since=2026-11-01&until=2026-11-30".to_owned()),
         ("/v1/stats/authors?period=day", "/v1/stats/authors".to_owned()),
         (
+            "/v1/stats/events?since=all&until=2026-12&as_of=2026-12-09",
+            "/v1/stats/events?since=all&until=2026-12&as_of=2026-12-09".to_owned(),
+        ),
+        (
             "/v1/stats/replication?month=2026-11&compare=previous&as_of=2026-12-09",
             "/v1/stats/replication?month=2026-11&compare=previous&as_of=2026-12-09".to_owned(),
         ),

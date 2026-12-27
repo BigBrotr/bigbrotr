@@ -218,7 +218,7 @@ pub async fn rounds<R: Resolve + Sync>(
             sound = probe.passed();
             probed = std::mem::take(&mut probe.rows);
             probed.extend(tor.rows);
-            tor_works = tor.works;
+            let tor_worked = std::mem::replace(&mut tor_works, tor.works);
             clock.until(finished.saturating_add(EVIDENCE_WAIT_MS)).await;
             let mut checked = checked?;
             let rows = &mut checked.rows;
@@ -255,6 +255,7 @@ pub async fn rounds<R: Resolve + Sync>(
             if let Some(lost) = probe.lost() {
                 judge.without(net, lost, &mut found).await;
             }
+            tor_works |= judge.without_silent_tor(tor_worked, tor.proved, &mut found);
             let decision = judge.decide(&span, &found);
             let tally = decision.tally;
             let unknown = !probe.passed() || canary::guard(tally);

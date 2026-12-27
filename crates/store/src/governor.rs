@@ -18,7 +18,7 @@ use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
 use crate::metrics::{LaneLabel, StoreMetrics, TableLabel};
 use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
-use crate::pg::rows::{governor as row, marked_day, wanted};
+use crate::pg::rows::{governor as row, marked_day, refetch};
 use crate::transfer::{MonthCount, Received};
 use crate::writer::Lane;
 use crate::{Error, Store, calendar, ch_error};
@@ -34,10 +34,6 @@ const MERGE_HOT: f64 = 0.9;
 const MERGE_CALM: f64 = 0.7;
 const CHAIN_HOT: f64 = 0.5;
 const CHAIN_CALM: f64 = 0.25;
-/// The highest bound on the rows of `wanted`, about 10 min of body fetch (docs/spec/flow.md, the limits table row 11):
-/// above the bound no new NIP-77 session starts (`Neg::Hold`). collect takes a lower one from a small PostgreSQL share
-/// (`Governor::with_wanted_max`).
-pub const WANTED_MAX: u64 = 5_000_000;
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
 pub(crate) const ROW_FRESH: Duration = Duration::from_secs(30);
 /// L reads the median of the chain times of this many epochs of the bulk lane, the last ones: 1 min. Fewer have no
@@ -64,26 +60,18 @@ pub struct Signals {
     pub rejected_inserts: u64,
     /// The lowest free space of the disks of the storage policies, bytes.
     pub disk_free: u64,
-    /// The rows of `wanted`.
-    pub wanted: u64,
 }
 
-/// Whether new NIP-77 sessions may start (docs/spec/flow.md#governor): `Hold` while `wanted` is above its bound. The
-/// bound holds only the work that adds `wanted` rows: the body fetch that lowers them takes the credit as before.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Neg {
-    MayStart,
-    Hold,
+/// The ids of history that wait for their body in the memory of collect (docs/spec/flow.md#history-memory).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InMemory {
+    pub ids: u64,
+    /// The most that this memory holds now, those ids among them.
+    pub most: u64,
 }
 
-impl Neg {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Neg::MayStart => "may_start",
-            Neg::Hold => "hold",
-        }
-    }
-}
+/// Collect says it at each tick.
+type Wanted = Box<dyn Fn() -> InMemory + Send + Sync>;
 
 /// What the governor sets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,18 +81,15 @@ pub struct State {
     pub live: Live,
     pub bulk: Bulk,
     pub disk: Disk,
-    pub neg: Neg,
 }
 
 impl State {
-    /// After every start: credit 0, every live subscription read, bulk work waits for a calm tick, new NIP-77 sessions
-    /// wait for the first read of `wanted`.
+    /// After every start: credit 0, every live subscription read, bulk work waits for a calm tick.
     pub const START: State = State {
         credit: 0,
         live: Live::Reading,
         bulk: Bulk::Pause,
         disk: Disk::None,
-        neg: Neg::Hold,
     };
 
     fn with_credit(self, credit: u64) -> State {
@@ -160,15 +145,7 @@ fn calm(s: &Signals) -> bool {
 }
 
 /// The rule of docs/spec/flow.md#governor, in its order of evaluation, and the branch it took.
-fn rule(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> (State, Rule) {
-    // `wanted` holds new NIP-77 work and never the credit: the body fetch that lowers `wanted` takes history credit,
-    // so a credit of 0 for a high `wanted` would stop history for good.
-    let neg = if s.wanted > wanted_max {
-        Neg::Hold
-    } else {
-        Neg::MayStart
-    };
-    let now = &State { neg, ..*now };
+fn rule(s: &Signals, now: &State, max: u64, g: &Guards) -> (State, Rule) {
     let disk = g.disk(s.disk_free, now.disk);
     if disk == Disk::Collection {
         let next = State {
@@ -176,7 +153,6 @@ fn rule(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> (Sta
             live: Live::Closed,
             bulk: Bulk::Stop,
             disk,
-            ..*now
         };
         return (next, Rule::CollectionGuard);
     }
@@ -225,10 +201,9 @@ fn rule(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> (Sta
     (now, Rule::DeadBand)
 }
 
-/// The next state from the signals of one tick, the state now, the history cap `max` and the bound on `wanted`
-/// (docs/spec/flow.md#governor).
-pub fn decide(s: &Signals, now: &State, max: u64, wanted_max: u64, g: &Guards) -> State {
-    rule(s, now, max, wanted_max, g).0
+/// The next state from the signals of one tick, the state now and the history cap `max` (docs/spec/flow.md#governor).
+pub fn decide(s: &Signals, now: &State, max: u64, g: &Guards) -> State {
+    rule(s, now, max, g).0
 }
 
 const DAY_SPENT: &str = "day quota of transfer_per_month used, credit 0 until 00:00 UTC";
@@ -239,19 +214,14 @@ pub struct Step {
     pub state: State,
     /// The reason of the change; `None` when the state did not change.
     pub reason: Option<String>,
+    /// What the rule says of these signals, also when the state did not change; empty: nothing.
+    pub why: String,
 }
 
 /// `decide`, then the rule of the monthly transfer: `day_spent`, history used the day's quota, sets the credit to 0
 /// (docs/spec/flow.md#transfer).
-pub fn step(
-    s: &Signals,
-    now: &State,
-    max: u64,
-    wanted_max: u64,
-    g: &Guards,
-    day_spent: bool,
-) -> Step {
-    let (mut next, rule) = rule(s, now, max, wanted_max, g);
+pub fn step(s: &Signals, now: &State, max: u64, g: &Guards, day_spent: bool) -> Step {
+    let (mut next, rule) = rule(s, now, max, g);
     let cut = day_spent && next.credit > 0;
     if cut {
         next.credit = 0;
@@ -296,21 +266,14 @@ pub fn step(
         Rule::Halve => why.push(format!("halve: {}", hot(s).join(", "))),
         Rule::CreditUp => why.push(format!("+5% (calm: {})", signals())),
     }
-    if next.neg != now.neg {
-        why.push(match next.neg {
-            Neg::Hold => format!("wanted {} > {wanted_max}: no new NIP-77 session", s.wanted),
-            Neg::MayStart => format!(
-                "wanted {} <= {wanted_max}: NIP-77 sessions may start",
-                s.wanted
-            ),
-        });
-    }
     if cut {
         why.push(DAY_SPENT.to_owned());
     }
+    let why = why.join("; ");
     Step {
         state: next,
-        reason: (next != *now).then(|| why.join("; ")),
+        reason: (next != *now).then(|| why.clone()),
+        why,
     }
 }
 
@@ -321,7 +284,7 @@ fn decides(said: Option<&State>, next: &State, max: u64) -> bool {
         return true;
     };
     let moved = u128::from(said.credit.abs_diff(next.credit)) * 10;
-    (said.live, said.bulk, said.disk, said.neg) != (next.live, next.bulk, next.disk, next.neg)
+    (said.live, said.bulk, said.disk) != (next.live, next.bulk, next.disk)
         || (moved > 0 && moved >= u128::from(max))
 }
 
@@ -373,7 +336,8 @@ struct Reading {
     delayed: u64,
     rejected: u64,
     volume: Volume,
-    wanted: i64,
+    /// The rows of `refetch`.
+    refetch: u64,
     /// The insert days marked for a locator rebuild.
     marked: usize,
 }
@@ -382,22 +346,12 @@ struct Reading {
 /// engine that takes the read and never answers holds it no longer: half a tick, where the read takes some ms.
 const READ_MAX: Duration = Duration::from_secs(5);
 
-/// `recount`: `wanted` is counted by its rows, not by the counts beside it (the first read of collect's governor).
-async fn read(store: &Store, recount: bool) -> Result<Reading, Error> {
+async fn read(store: &Store) -> Result<Reading, Error> {
     let at = "read the governor signals";
     let engine = tokio::time::timeout(READ_MAX, read_engine(store, at)).await;
     let (partitions, (merge_tasks, merge_size, uptime, delayed, rejected), volume) =
         engine.unwrap_or_else(|_| Err(ch_error(at)(clickhouse::error::Error::TimedOut)))?;
-    let wanted = store
-        .postgres_run(Again::Always, |pg| async move {
-            if recount {
-                wanted::recount(pg).await?;
-            } else {
-                wanted::fold(pg).await?;
-            }
-            wanted::count(pg).await
-        })
-        .await?;
+    let refetch = store.postgres_run(Again::Always, refetch::count).await?;
     let marked = store
         .postgres_run(Again::Always, marked_day::list)
         .await?
@@ -410,7 +364,7 @@ async fn read(store: &Store, recount: bool) -> Result<Reading, Error> {
         delayed,
         rejected,
         volume,
-        wanted,
+        refetch: u64::try_from(refetch).unwrap_or(0),
         marked,
     })
 }
@@ -612,11 +566,10 @@ impl ChainTimes {
 pub struct Governor {
     credit: Credit,
     limits: Limits,
-    /// The governor of the tick of a job (`alone`): at a `disk_free_min` of 0 its row keeps the value it has (`tick`),
-    /// and it takes the counts of `wanted` as they are.
+    /// The governor of the tick of a job (`alone`): at a `disk_free_min` of 0 its row keeps the value it has (`tick`).
     job: bool,
-    /// The bound on `wanted`: `WANTED_MAX`, or that of `with_wanted_max`; in the tick of a job that of the row.
-    wanted_max: u64,
+    /// What waits in the memory of collect; nothing in the tick of a job.
+    wanted: Wanted,
     /// The sockets count the bytes they receive; the governor takes them at each tick.
     received: Received,
     /// The count of the month; `None` until the first tick reads it from the row.
@@ -635,8 +588,8 @@ pub struct Governor {
     /// Since when the credit is 0; `None` while it is not, and for a governor with no history pool.
     zero_since: Option<SystemTime>,
     /// The last signals and sizes read; a tick that cannot read the engines writes these. `None` before the first
-    /// read: no row is written then, as the row would give an unread disk and `wanted` as facts.
-    last: Option<(Signals, Sizes)>,
+    /// read: no row is written then, as the row would give an unread disk and no refetch as facts.
+    last: Option<(Signals, Sizes, u64)>,
     // docs/spec/flow.md#status.
     /// The `collect` part of the row: the summary that collect builds at its own tick.
     collect: watch::Receiver<serde_json::Value>,
@@ -667,7 +620,7 @@ impl Governor {
             credit,
             limits,
             job: false,
-            wanted_max: WANTED_MAX,
+            wanted: Box::new(InMemory::default),
             received,
             month: None,
             chain_times,
@@ -686,8 +639,7 @@ impl Governor {
 
     /// The governor of the tick of a job while no session holds the collect lock (`go_ahead`): no writer feeds it, so
     /// L is 0; no collect feeds it, so its row keeps the `collect` part; and with no history pool its cap and credit
-    /// are 0. Its tick starts from `State::START`, as the first tick of collect's governor, but takes the counts of
-    /// `wanted` as they are: each block of the job has such a tick, and a count of the rows reads the whole table.
+    /// are 0. Its tick starts from `State::START`, as the first tick of collect's governor.
     fn alone(disk_free_min: DiskFreeMin) -> Governor {
         let limits = Limits {
             max: 0,
@@ -709,18 +661,17 @@ impl Governor {
         }
     }
 
-    /// The governor whose bound on `wanted` is `rows`: collect gives the one of its PostgreSQL share
-    /// (docs/spec/flow.md#wanted-share).
-    pub fn with_wanted_max(self, rows: u64) -> Governor {
+    /// The governor of collect, which says with `wanted` what waits in its memory at each tick.
+    pub fn with_wanted(self, wanted: impl Fn() -> InMemory + Send + Sync + 'static) -> Governor {
         Governor {
-            wanted_max: rows,
+            wanted: Box::new(wanted),
             ..self
         }
     }
 
     /// One tick at `at`: read, decide, set the credit, write the row and the metrics. An engine that
-    /// cannot be read halves the credit and holds new NIP-77 sessions: no signal is no proof of calm. Before the first
-    /// read no row is written: an old or absent row is no go-ahead. The count of the month comes from the row at the
+    /// cannot be read halves the credit: no signal is no proof of calm. Before the first read no row is written: an old
+    /// or absent row is no go-ahead. The count of the month comes from the row at the
     /// first tick, so a restart keeps the bytes used; until that read succeeds no tick decides. The error is the one of
     /// a row read or upsert.
     ///
@@ -739,7 +690,7 @@ impl Governor {
 
     async fn tick_of(&mut self, store: &Store, at: SystemTime) -> Result<State, Error> {
         let cap = self.limits.transfer_per_month;
-        let mut kept_free_min = None;
+        let (mut kept_free_min, mut kept_most) = (None, None);
         let month = match self.month {
             Some(m) => m,
             None => {
@@ -750,16 +701,13 @@ impl Governor {
                         live: r.live,
                         bulk: r.bulk,
                         disk: r.guard,
-                        ..State::START
                     });
                 }
                 let stages = row.map(|r| r.stages).unwrap_or_default();
                 if self.job {
                     kept_free_min = stages["store"]["disk_free_min_bytes"].as_u64();
-                    // The bound of the last collect: a job knows no PostgreSQL share.
-                    if let Some(rows) = stages["store"]["wanted_max"].as_u64() {
-                        self.wanted_max = rows;
-                    }
+                    // What the memory of the last collect held: a job has none.
+                    kept_most = stages["store"]["wanted_max"].as_u64();
                 }
                 serde_json::from_value(stages["transfer"].clone())
                     .unwrap_or_else(|_| MonthCount::start(at))
@@ -780,10 +728,7 @@ impl Governor {
         };
         // The first read of the counters is only the base of the next difference.
         let based = self.counters.is_some();
-        // The first read of collect's governor counts the rows of `wanted`: a restore leaves other counts beside them
-        // (`wanted::recount`).
-        let recount = !self.job && !based;
-        let (next, reason, read) = match read(store, recount).await {
+        let (next, reason, read) = match read(store).await {
             Ok(r) => {
                 let s = self.signals(&r, chain);
                 let mut sizes = Sizes::of(self.limits.disk_free_min, r.volume, &r.partitions, at);
@@ -791,17 +736,17 @@ impl Governor {
                 if sizes.disk_free_min_bytes == 0 {
                     sizes.disk_free_min_bytes = kept_free_min.unwrap_or(0);
                 }
-                let step = step(&s, &self.state, max, self.wanted_max, &guards, spent);
-                (step.state, step.reason, Some((s, sizes)))
+                let step = step(&s, &self.state, max, &guards, spent);
+                // The state of a start lets nothing start, so a first tick that finds a limit passed changes nothing: its
+                // row names that limit all the same.
+                let first = Some(step.why).filter(|why| self.last.is_none() && !why.is_empty());
+                let reason = step.reason.or(first);
+                (step.state, reason, Some((s, sizes, r.refetch)))
             }
             Err(e) => {
                 self.metrics.engines.looked(Err::<(), _>(e.line()));
                 tracing::warn!(error = %e, "governor: the engines cannot be read");
-                // No read is no proof that `wanted` is under its bound either.
-                let mut next = State {
-                    neg: Neg::Hold,
-                    ..self.state.halved(max)
-                };
+                let mut next = self.state.halved(max);
                 if spent {
                     next.credit = 0;
                 }
@@ -818,18 +763,12 @@ impl Governor {
                         live = next.live.as_str(),
                         bulk = next.bulk.as_str(),
                         disk = next.disk.as_str(),
-                        neg = next.neg.as_str(),
                         %reason,
                         "governor"
                     )
                 };
             }
-            // The row has no `neg`, and a job starts no NIP-77 session.
-            let said = self.said.map(|s| match self.job {
-                true => State { neg: next.neg, ..s },
-                false => s,
-            });
-            if decides(said.as_ref(), &next, max) {
+            if decides(self.said.as_ref(), &next, max) {
                 line!(info);
                 self.said = Some(next);
             } else {
@@ -845,14 +784,14 @@ impl Governor {
         let tick_counts = read
             .as_ref()
             .filter(|_| based)
-            .map(|(s, _)| (s.delayed_inserts, s.rejected_inserts));
+            .map(|(s, ..)| (s.delayed_inserts, s.rejected_inserts));
         if known {
             self.last = read;
         }
         self.metrics
             .governor_credit_ratio
             .set(ratio(next.credit, max));
-        let Some((s, sizes)) = &self.last else {
+        let Some((s, sizes, refetch)) = &self.last else {
             return Ok(next);
         };
         let Counters {
@@ -862,8 +801,13 @@ impl Governor {
             "transfer": month,
             "store": sizes,
         });
-        // `status` judges `wanted` against the bound of this tick (docs/spec/flow.md#status).
-        stages["store"]["wanted_max"] = self.wanted_max.into();
+        // The ids that wait in both places: `status` judges them against what the memory holds now
+        // (docs/spec/flow.md#status).
+        let waits = (self.wanted)();
+        let wanted = refetch.saturating_add(waits.ids);
+        let most = kept_most.unwrap_or(refetch.saturating_add(waits.most));
+        stages["store"]["wanted_max"] = most.into();
+        self.metrics.wanted_ids.set(int(wanted));
         if let Some((delayed_tick, rejected_tick)) = tick_counts {
             stages["store"]["delayed_inserts"] = delayed_tick.into();
             stages["store"]["rejected_inserts"] = rejected_tick.into();
@@ -899,7 +843,7 @@ impl Governor {
             delayed: int(delayed),
             rejected: int(rejected),
             disk_free: int(s.disk_free),
-            wanted: int(s.wanted),
+            wanted: int(wanted),
             reason: self.reason.clone(),
             stages,
         };
@@ -946,7 +890,6 @@ impl Governor {
         let parts = per_table.values().copied().max().unwrap_or(0);
         let merges = u64::try_from(r.merge_tasks).unwrap_or(0);
         let size = u64::try_from(r.merge_size).unwrap_or(0);
-        let wanted = u64::try_from(r.wanted).unwrap_or(0);
         let s = Signals {
             parts,
             merge_pool: ratio(merges, size),
@@ -954,7 +897,6 @@ impl Governor {
             delayed_inserts: delayed,
             rejected_inserts: rejected,
             disk_free: r.volume.free,
-            wanted,
         };
         let m = &self.metrics;
         m.parts_max.clear();
@@ -968,7 +910,6 @@ impl Governor {
         m.merge_pool_ratio.set(s.merge_pool);
         m.inserts_delayed_total.inc_by(delayed);
         m.inserts_rejected_total.inc_by(rejected);
-        m.wanted_rows.set(r.wanted);
         m.days_marked
             .set(i64::try_from(r.marked).unwrap_or(i64::MAX));
         s
@@ -1163,7 +1104,7 @@ impl Counters {
 
 #[cfg(test)]
 mod logs {
-    use super::{Bulk, Disk, Live, Neg, State, decides};
+    use super::{Bulk, Disk, Live, State, decides};
 
     // Property: of 60 ticks whose credit wobbles by less than 10 points, and of which one changes `bulk`, two lines are
     // at `info`: the first and that of the change. Each other decision gives one too, and the credit at 10 points and
@@ -1176,7 +1117,6 @@ mod logs {
             live: Live::Reading,
             bulk: Bulk::MayStart,
             disk: Disk::None,
-            neg: Neg::MayStart,
         };
         let mut said = None;
         let mut lines = Vec::new();
@@ -1195,10 +1135,9 @@ mod logs {
 
         let news = |next: State, max| decides(Some(&base), &next, max);
         assert!(!news(base, MAX));
-        let mut other = [base; 3];
+        let mut other = [base; 2];
         other[0].live = Live::Closed;
         other[1].disk = Disk::History;
-        other[2].neg = Neg::Hold;
         for next in other {
             assert!(news(next, MAX), "{next:?}");
         }
