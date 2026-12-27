@@ -8,18 +8,19 @@ use crate::web::fmt;
 /// The periods of a chart at most, by day and by month. An author can write any date, so two events can be a century
 /// apart, and a period with no event takes a place too. The days are a year and the month before it, each with up to
 /// `DAY_BYTES` of the page (docs/spec/web.md#speed).
-const MOST_DAYS: u16 = 400;
+pub(super) const MOST_DAYS: u16 = 400;
 const DAY_BYTES: usize = 155;
 const MOST_MONTHS: i64 = 120;
-/// A chart with more periods has one form: the page has no bytes for two (docs/spec/web.md#speed).
+/// A chart with more periods has one form, and so has one beside a long filter: the page has no bytes for two
+/// (docs/spec/web.md#speed).
 const TWO_FORMS: usize = 60;
 
 /// The parameters over so many bytes are long: a filter of hundreds of kinds. Then no link of the row over the chart has
 /// them, and "Cite, download, query" has them for the document of the chart alone.
 const LONG: usize = 600;
-/// How often the page of a long request writes its parameters at most, and the bytes that it has for them beside
-/// `MOST_DAYS`: the rest is taken from the days.
-const COPIES: usize = 11;
+/// The bytes that the page of a long request takes for each one of its parameters, which it writes nine times at most,
+/// some with a space after each comma, and the bytes that it has for them beside `MOST_DAYS`: the rest is taken from the days.
+const COPIES: usize = 12;
 const FREE: usize = 11_000;
 
 pub(super) fn is_long(own: &Address) -> bool {
@@ -46,7 +47,7 @@ pub(super) struct OverTime {
     pub unit: &'static str,
     /// The first and the last day of the request, days since 1970-01-01.
     pub span: (i64, i64),
-    /// The days that there is room for.
+    /// The periods that there is room for: fewer than `MOST_DAYS` where a long filter takes it.
     pub most_days: u16,
     /// The periods that have a value, by their first day, the oldest first.
     pub values: Vec<(i64, Value)>,
@@ -92,10 +93,11 @@ impl OverTime {
             None => to.min(cut),
         };
         let end = self.place(end);
+        let most = i64::from(self.most_days);
         let most = if self.is_by_month {
-            MOST_MONTHS
+            MOST_MONTHS.min(most)
         } else {
-            i64::from(self.most_days)
+            most
         };
         let least = end + 1 - most;
         let early = self
@@ -126,7 +128,7 @@ impl OverTime {
         let frame = Frame {
             id: "over-time",
             what: &format!("{} by {by}", self.what),
-            is_narrow: values.len() > TWO_FORMS,
+            is_narrow: values.len() > TWO_FORMS || self.most_days < MOST_DAYS,
         };
         (chart::columns(&frame, &plot, &values), self.earlier(most))
     }

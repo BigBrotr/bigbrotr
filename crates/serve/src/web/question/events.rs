@@ -18,7 +18,7 @@ use bigbrotr_query::stats::{
     self, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, When, insert_day,
 };
 
-use super::over_time::{OverTime, is_long, most_days};
+use super::over_time::{MOST_DAYS, OverTime, is_long, most_days};
 use super::{Counted, Field, Question, TIMES, silent};
 use crate::http::Problem;
 use crate::http::api::stats::{paging, range};
@@ -58,7 +58,7 @@ struct Asked {
     ask: EventsAsk,
     /// Days since 1970-01-01.
     today: i64,
-    /// The days of the chart at most.
+    /// The days or months of the chart at most.
     days: u16,
 }
 
@@ -115,11 +115,12 @@ pub(in crate::web) async fn events(
         as_of: p.one("as_of", insert_day),
         without_disk: true,
     };
-    let days = most_days(&own);
     let mut of_page = p.page();
     if !own.has("limit") {
-        of_page.limit = days;
+        // also for a long filter: the document starts at the oldest day, and the chart takes its last ones
+        of_page.limit = MOST_DAYS;
     }
+    let days = most_days(&own);
     let asked = Asked {
         own,
         ask,
@@ -683,7 +684,7 @@ impl Asked {
     /// The address of the document of the chart.
     fn document(&self) -> String {
         let period = if self.is_by_month() { "month" } else { "day" };
-        let limit = self.days.to_string();
+        let limit = MOST_DAYS.to_string();
         let limit = self.given("limit").unwrap_or(&limit);
         let with = [
             ("by", "all"),

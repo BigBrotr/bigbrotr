@@ -499,6 +499,11 @@ async fn a_question_ends_where_its_numbers_do() {
     }
 }
 
+/// The document has a next page, and the chart ends with this one.
+fn text_has_next(page: &[Tag]) -> bool {
+    words(within(page, "over-time")).contains("The periods after it")
+}
+
 // Property (`web::a_question_with_absurd_dates_is_one_page`): two events that are a century apart by their dates, or a
 // year of days, make no page over its budget, and what the chart has no room for is one link away. Source of truth: the
 // rows written here; 400 days or 120 months at most, and the 100 KB of docs/spec/web.md#speed.
@@ -511,7 +516,7 @@ async fn a_question_with_absurd_dates_is_one_page() {
         ),
         format!(
             "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
-             SELECT 18600 + number, 1, {D}, 1500000 + number, 60, 0 FROM numbers(2196)"
+             SELECT 18600 + number, arrayJoin([1, 10000]), {D}, 1500000 + number, 60, 0 FROM numbers(2196)"
         ),
     ])
     .await;
@@ -524,7 +529,12 @@ async fn a_question_with_absurd_dates_is_one_page() {
     let many = kinds(1..=100);
     // a filter that every link would take over the budget, up to the most that the document takes
     let (long, longer) = (kinds(1..=300), kinds(1..=600));
-    let longest = kinds(10_000..=10_999).replace("2025-12", "2020-12");
+    let longest = kinds(10_000..=10_999);
+    // two months of days beside it, which have two forms with a short filter, and every month of the record
+    let of_two = longest.replace("2025-12", "2026-10-11");
+    let of_all = longest.replace("2025-12", "all&period=month");
+    // more days than the document has on a page: the way to the earlier ones and to the later ones
+    let of_six = longest.replace("2025-12", "2020-12");
     let page = asked(addr, &format!("/stats/events?{many}"), OPS).await;
     let text = words(within(&tags(page.text()), "main"));
     assert!(
@@ -534,8 +544,11 @@ async fn a_question_with_absurd_dates_is_one_page() {
     for (query, most, early) in [
         (many.as_str(), 400, ""),
         (&long, 400, ""),
-        (&longer, 400, ""),
-        (&longest, 400, ""),
+        (&longer, 292, "back 292 days at most. Earlier ones"),
+        (&longest, 31, "back 31 days at most. Earlier ones"),
+        (&of_two, 31, "back 31 days at most. Earlier ones"),
+        (&of_all, 31, "back 31 months at most. Earlier ones"),
+        (&of_six, 31, "back 31 days at most. Earlier ones"),
         (
             "since=1970-01&kinds=9999",
             400,
@@ -561,13 +574,18 @@ async fn a_question_with_absurd_dates_is_one_page() {
         assert_eq!(page.status, 200, "{query}");
         let bytes = page.text().len();
         let of = tags(page.text());
-        let periods = rows(&of, "nums-over-time").len();
-        assert!(periods <= most, "{query}: {periods}");
+        let periods = rows(&of, "nums-over-time");
+        assert!(periods.len() <= most, "{query}: {}", periods.len());
+        // the last ones: up to the day of the numbers, where one page of the document has them all
+        if !text_has_next(&of) && !query.contains("until") {
+            let last = &periods.last().unwrap()[0];
+            assert!("2026-12-09".starts_with(last.as_str()), "{query}: {last}");
+        }
         let text = words(within(&of, "over-time"));
         assert!(text.contains(early), "{query}: {text}");
         assert_eq!(text.contains("Earlier ones"), !early.is_empty());
-        // room for what an installation of its own adds around the chart; the longest filter has the kinds of 7 KB eight times
-        let most = if query == longest { 97_000 } else { 90_000 };
+        // room for what an installation of its own adds around the chart
+        let most = if query.len() > 5_000 { 95_000 } else { 91_000 };
         assert!(bytes < most, "{query}: {bytes}");
     }
     // back to the first event, one page after the other
