@@ -49,22 +49,16 @@ const ANY_TEXT: [&str; 7] = [
 /// The page of a list, in the form that its request asks for.
 pub struct List<T> {
     doc: T,
-    /// The start of the name of the file, and what it answers.
+    /// The installation in the name of the file, and what it answers.
     file: Option<(String, AsFile)>,
 }
 
 impl<T> List<T> {
     /// `doc`, the answer of the installation `source` to the request of `page`.
     pub fn of(page: Page, source: &Source, doc: T) -> List<T> {
-        let named = |asked: AsFile| {
-            (
-                format!("bigbrotr-{}-{}", source.slug(), asked.said()),
-                asked,
-            )
-        };
         List {
             doc,
-            file: page.file.map(named),
+            file: page.file.map(|asked| (source.slug(), asked)),
         }
     }
 }
@@ -72,13 +66,15 @@ impl<T> List<T> {
 impl AsFile {
     /// The question and its filter, in the characters of a file name: a month or both ends of a range alone, every other
     /// parameter behind its name. Where that says less than was asked, a part of the hash of the filter stands at the end,
-    /// so two filters never have one name with no sign of it.
-    fn said(&self) -> String {
+    /// so two filters never have one name with no sign of it. `recent`: the start of the answer to a request that named
+    /// none, which is said as if it had.
+    fn said(&self, recent: Option<&str>) -> String {
         let question = self.path.rsplit('/').next().unwrap_or_default();
         let given = self.given.iter();
         let mut given: Vec<(&str, String)> = given
             .filter(|(name, _)| !APART.contains(&name.as_str()))
             .map(|(name, value)| (name.as_str(), shown(name, value)))
+            .chain(recent.map(|start| ("since", start.to_owned())))
             .collect();
         given.sort();
         let of = |name: &str| given.iter().find(|(n, _)| *n == name).map(|(_, v)| v);
@@ -146,17 +142,17 @@ fn shown(name: &str, value: &str) -> String {
 
 impl<T: Serialize + Named> IntoResponse for List<T> {
     fn into_response(self) -> Response {
-        let Some((name, asked)) = &self.file else {
+        let Some((source, asked)) = &self.file else {
             return Document(self.doc).into_response();
         };
-        written(&self.doc, name, asked).unwrap_or_else(|_| Problem::internal().into_response())
+        written(&self.doc, source, asked).unwrap_or_else(|_| Problem::internal().into_response())
     }
 }
 
 /// `doc` as a file, with the headers of its JSON: its tag, and the time or the cut of its numbers.
 fn written<T: Serialize + Named>(
     doc: &T,
-    name: &str,
+    source: &str,
     asked: &AsFile,
 ) -> serde_json::Result<Response> {
     let items = csv::Items::of(doc)?;
@@ -167,6 +163,11 @@ fn written<T: Serialize + Named>(
     let now = now.map(|ms| created_day(ms / 1000));
     let as_of = page["cut"]["as_of"].as_str().map(str::to_owned).or(now);
     let as_of = as_of.map(|day| format!("-as-of-{day}")).unwrap_or_default();
+    let range = &page["range"];
+    let recent = range["since"]
+        .as_str()
+        .filter(|_| !range["wider"].is_null());
+    let said = asked.said(recent);
     let next = page["next"]
         .as_str()
         .map(|next| format!("<{}>; rel=\"next\"", asked.next(next)));
@@ -175,7 +176,7 @@ fn written<T: Serialize + Named>(
     *response.body_mut() = Body::from(body);
     let headers = response.headers_mut();
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(openapi::CSV));
-    let file = format!("attachment; filename=\"{name}{as_of}.csv\"");
+    let file = format!("attachment; filename=\"bigbrotr-{source}-{said}{as_of}.csv\"");
     // each character of the two is of the name of a file or of a path
     headers.extend(
         HeaderValue::try_from(file)

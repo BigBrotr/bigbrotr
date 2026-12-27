@@ -165,7 +165,7 @@ config/                                           example bigbrotr.toml, kinds.t
 tests/load/, tests/acceptance/                    load test (run), crash drill (crash-drill); held-out release checks, the oracles, run vX.Y
 gates/                                            studies that inform the layout before the v1.0 freeze (gates/density/run); the seed and CDN range builder (gates/seeds/); the project tool of the test corpus (gates/corpus/)
 compose.yaml                                      the development engines of the tests and the gate
-docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md; guide/ (the user pages of the project site), blog/ (its posts)
+docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md; guide/ (the user pages of the project site), blog/ (its posts, from the first one on)
 tools/                                            gate, hooks/pre-push, longrun, status, merge-train, promote, next, tick, profile, signs, publish-issues
 ```
 
@@ -919,6 +919,7 @@ The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz
 | `time_value` | core | no panic at any request time; the first instant of a value is never after its last one; a span keeps its number and its unit, a day and a month their text | v0.3 |
 | `link_text` | core | no panic; the path of a document (`links.self`) is no longer than a request may be, has only the characters of a URL, and reads back as the names and the values that it was written with | v0.10 |
 | `software_name` | core | no panic; the name of a stated software is a part of its text, blank only for a blank one; a text that is no URL is its own name; the name of a name is itself | v0.10 |
+| `near_name` | core | no panic; the name that a mistyped word is answered with is one of the names that were offered, and a word that is one of them has itself | v0.10 |
 | `slug_text` | core | no panic; a name or a filter in the name of a file has only `a-z0-9-`, never two `-` together or one at an end, and is no longer than its limit | v0.10 |
 | `folder_text` | core | no panic; the name of a level is one of the four; a signature of a manifest holds for the bytes, the key and the signature as they were made, and for none with one bit changed | v0.4 |
 | `stats_command` | core | no panic; the command that repeats or widens an answer of the statistics is its question, the arguments as they were given, then the day | v0.4 |

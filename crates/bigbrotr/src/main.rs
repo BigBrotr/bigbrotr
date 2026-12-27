@@ -155,7 +155,9 @@ fn suggest_command(e: &mut clap::Error) {
             .find_subcommand(word)
             .map(|_| format!("a command of this name exists: 'bigbrotr {word}'"))
             .or_else(|| read::no_question(e).map(|refused| refused.problem.detail)),
-        _ if e.kind() == ErrorKind::InvalidSubcommand => commands_of_group(e),
+        _ if e.kind() == ErrorKind::InvalidSubcommand => {
+            relay_of_group(e).or_else(|| commands_of_group(e))
+        }
         _ => None,
     };
     if let Some(tip) = tip {
@@ -164,6 +166,19 @@ fn suggest_command(e: &mut clap::Error) {
             ContextValue::StyledStrs(vec![tip.into()]),
         );
     }
+}
+
+/// `bigbrotr relay wss://nos.lol`, as `bigbrotr event <id>` is written: the command that shows the relay.
+fn relay_of_group(e: &clap::Error) -> Option<String> {
+    let of = |kind| match e.get(kind) {
+        Some(ContextValue::String(word)) => Some(word.clone()),
+        Some(ContextValue::StyledStr(text)) => Some(text.to_string()),
+        _ => None,
+    };
+    of(ContextKind::Usage).filter(|usage| usage.contains("bigbrotr relay "))?;
+    let relay = bigbrotr_core::url::reference(&of(ContextKind::InvalidSubcommand)?).ok()?;
+    let relay = bigbrotr_core::shell_word(relay.as_str());
+    Some(format!("one relay: 'bigbrotr relay show {relay}'"))
 }
 
 /// The commands of the group in the usage line of `e`, "Usage: bigbrotr schema [OPTIONS] <COMMAND>"; `None` for a word
@@ -660,6 +675,7 @@ fn backup_list(from: Option<&str>, page: &Page, facts: &Facts, out: &Out) -> u8 
     with_store(User::Admin, out, async |store| {
         out.pages(
             page,
+            |_| "no backup is complete".to_owned(),
             async |cursor| {
                 let page = Page {
                     cursor: cursor.map(str::to_owned),

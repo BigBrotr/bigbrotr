@@ -555,16 +555,16 @@ Release: v0.3
 
 <a id="wrapper"></a>**The wrapper.** `config env` writes `./bigbrotr` into the install folder (mode 0755; `init` runs `config env`): a shell script (`crates/bigbrotr/src/deploy/bigbrotr.sh`) that needs `sh`, the core utilities and `docker`, so every command of [cli.md](cli.md) works with no binary on the host, from any folder (cron and a systemd timer call it by its path) and through a link in `/usr/local/bin`, and prints nothing but the answer.
 
-A new container for each command costs 1.3 to 2.3 s, and 3 to 6 s on a host with load (measured, Docker 29.10.1 and Compose v5.8.1); `docker exec` in one that runs costs 0.1 s. So the wrapper decides where a command runs, by one list that the binary gives (`caller::READS`), which `config env` writes into it:
+A new container for each command costs 1.3 to 2.3 s, and 3 to 6 s on a host with load (measured, Docker 29.10.1 and Compose v5.8.1); `docker exec` in one that runs costs 0.1 s. So the wrapper decides where a command runs, by one list that the binary gives (`caller::OWN`), which `config env` writes into it:
 
 | The command | Where it runs |
 |---|---|
-| `status`, `sql`, `query`, `event`, `author`, `kinds`, `stats`, `rank`, `coverage`, `meta`, `relay list`, `relay show`, `relay normalize`, `schema`, `completions`; `health`; `--version` and the `--help` of every command | the service `reader`, by `docker exec` |
-| every other one: it writes, or it needs a secret of `admin` or a file of the install folder (`config check` reads your edit) | a container of its own, `docker compose run --rm cli` |
+| `status`, `sql`, `query`, `event`, `author`, `kinds`, `stats`, `rank`, `coverage`, `meta`, `relay list`, `relay show`, `relay normalize`, `schema`, `completions`; `health`; `--version` and the `--help` of every command; a word that is no command, which has its error at once | the service `reader`, by `docker exec` |
+| a command of the list: it writes, or it needs a secret of `admin` or a file of the install folder (`config check` reads your edit) | a container of its own, `docker compose run --rm cli` |
 | one of the first row with `-c`, `--out` or `--watch`, and `rank --from` | a container of its own: it needs a file, runs until Ctrl-C, or reads the whole graph into its memory, `memory` / 16 at most, more than `reader` has |
 | one of the first row while `reader` does not run, or while a file that `config env` reads or wrote is another one now (`sha256sum -c deploy/made`, and the presence of the files that count by their name) | a container of its own, which sees the install folder as it is now |
 
-A command that the wrapper cannot place has a container of its own; a wrong choice for the service `reader` writes nothing, because that service cannot.
+A wrong choice for the service `reader` writes nothing, because that service cannot.
 
 **What the wrapper started ends with it.** Ctrl-C, a `kill` and a terminal that closes end the command with exit 130, 143 and 129. For a container of its own the wrapper sends SIGINT, waits for the end of the command, at most 120 s (ClickHouse needs up to 97 s to cancel a backup, measured), and removes that container by its full name, `<project>-cli-run-<pid>-<time>`, and nothing else. A read in the service `reader` gets no terminal: with one, the program in the container does not see that its caller is gone, and runs on (measured). It gets a stdin that is open as long as the wrapper is there, and ends when that closes, so also after `kill -9` of the wrapper and of all that it started; ClickHouse ends its statement with it. One read lasts 3,600 s at most, the longest that a statement of `reader` can ask for. The wrapper gives the terminal by variables: which streams are one, its width and its locale. For `doctor` it gives the version of the Compose plugin too, which no container sees. So a pipe gets the pipe form and a terminal the marks, the colours and the width of [cli.md#output](cli.md#output), as with a terminal of its own.
 

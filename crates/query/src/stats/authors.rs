@@ -151,7 +151,7 @@ pub async fn authors(
         },
         range: frame.range(),
         one_time_keys,
-        items: frame.known(q, items.collect(), ("items", &[]), &mut missing),
+        items: frame.known(q, items.collect(), ("items", &[]), &mut missing)?,
         coverage: coverage.months,
         missing,
         complete: frame.complete(),

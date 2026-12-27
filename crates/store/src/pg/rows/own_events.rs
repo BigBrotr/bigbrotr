@@ -406,6 +406,52 @@ pub async fn counts(c: &impl GenericClient, now: SystemTime) -> Result<Counts, E
     })
 }
 
+/// The sends of the NIP-66 publication to one relay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelaySends {
+    pub relay_url: String,
+    /// Answered `OK true`.
+    pub taken: u64,
+    /// Tried, and the relay does not have the event.
+    pub refused: u64,
+    /// Not tried yet.
+    pub untried: u64,
+    /// The last answer to the most of `refused`.
+    pub answer: Option<String>,
+    /// The first next try of `refused`.
+    pub next_try_at: Option<SystemTime>,
+}
+
+/// The `RelaySends` at `now` of each relay that has one, the most refused first. A send waits by the rule of `counts`.
+pub async fn by_relay(c: &impl GenericClient, now: SystemTime) -> Result<Vec<RelaySends>, Error> {
+    let at = "count the sends of the own events by relay";
+    c.query(
+        "WITH s AS (SELECT s.*, s.sent_at IS NULL AND (e.send_until IS NULL OR e.send_until > $1) AS waits \
+                    FROM own_event_send s JOIN own_events e ON e.id = s.event WHERE e.publication = $2) \
+         SELECT relay_url, count(*) FILTER (WHERE sent_at IS NOT NULL), \
+           count(*) FILTER (WHERE waits AND attempts > 0) AS refused, count(*) FILTER (WHERE waits AND attempts = 0), \
+           mode() WITHIN GROUP (ORDER BY answer) FILTER (WHERE waits AND attempts > 0), \
+           min(next_try_at) FILTER (WHERE waits AND attempts > 0) \
+         FROM s GROUP BY relay_url ORDER BY refused DESC, relay_url COLLATE \"C\"",
+        &[&now, &Publication::Nip66.as_str()],
+    )
+    .await
+    .map_err(pg_error(at))?
+    .iter()
+    .map(|r| {
+        let n = |i| get::<i64>(r, i, at).map(|n| u64::try_from(n).unwrap_or(0));
+        Ok(RelaySends {
+            relay_url: get(r, 0, at)?,
+            taken: n(1)?,
+            refused: n(2)?,
+            untried: n(3)?,
+            answer: get(r, 4, at)?,
+            next_try_at: get(r, 5, at)?,
+        })
+    })
+    .collect()
+}
+
 /// Records one try of the send of event `id` to `relay_url` with the last `answer`. False when the send is not there:
 /// a newer event took the address while the try ran. The count stops at the largest `smallint`: a send with no end
 /// tries again every 30 minutes for years.

@@ -13,7 +13,7 @@ $ bigbrotr doctor
   census      last round ended 2027-05-18 07:35 UTC
   data        about 857,204,118 events
               8,301,557,004 sightings up to 2027-05-17
-              their relays and times not yet: after the next closed day
+              their relays and times not yet: after the next count
 ✓ invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
               events without sighting 0

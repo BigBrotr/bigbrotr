@@ -4,9 +4,9 @@ use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
     DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindsDoc, NoHolderLeftDoc,
-    OverlapDoc, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
-    SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
-    Zaps, ZapsDoc,
+    OverlapDoc, Period, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc,
+    SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
+    StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_query::ReadError;
@@ -418,6 +418,7 @@ pub(crate) fn references() -> Vec<Reference> {
     });
     // 11 h 20 min before the first count
     let count = FirstCount {
+        period: Period::Day,
         at_ms: Some(1_794_789_000_000),
         in_s: 40_800,
         meanwhile: "bigbrotr query '{}' --count --by kind".into(),
@@ -1448,7 +1449,7 @@ fn headlines_in_words() {
             .collect::<Vec<_>>(),
         [
             "missing    delay: not recorded",
-            "           the number of authors: not yet: after the next closed day",
+            "           the number of authors: not yet: after the next count",
             "complete   to 2026-12-09",
             "more       bigbrotr stats <question>"
         ]
@@ -1457,7 +1458,7 @@ fn headlines_in_words() {
         stats::no_answer(&index),
         [
             "missing\tdelay: not recorded",
-            "missing\tthe number of authors: not yet: after the next closed day"
+            "missing\tthe number of authors: not yet: after the next count"
         ]
     );
     let piped = stats::index(&index, &PIPE);
@@ -1530,6 +1531,40 @@ fn cite_is_whole() {
             Some(&format!("cite\t{cite}"))
         );
     }
+}
+
+// Property: the lines of a pipe for stderr are those of one answer, whatever its pages: how far it is complete once, of the
+// last page, with the lines after it; each other line of any page once, before it. Source of truth: docs/spec/cli.md#stats,
+// the lines written here.
+#[test]
+fn notes_of_a_walk() {
+    let page = |month: &str, low: &str| -> Vec<String> {
+        let low = (!low.is_empty()).then(|| format!("coverage\tlow: few of the relays in {low}"));
+        let ends = [
+            format!("complete\tto 2026-12-09\t{month} covered"),
+            "all\tbigbrotr stats events --since all".to_owned(),
+            "cite\tas asked".to_owned(),
+        ];
+        let kept = "kept\t2026-01: kept".to_owned();
+        [kept].into_iter().chain(low).chain(ends).collect()
+    };
+    let mut said = Vec::new();
+    for (month, low) in [
+        ("2026-02", "2026-02"),
+        ("2026-05", ""),
+        ("2026-07", "2026-06"),
+    ] {
+        stats::notes_of_walk(&mut said, page(month, low));
+    }
+    let want = [
+        "kept\t2026-01: kept",
+        "coverage\tlow: few of the relays in 2026-02",
+        "coverage\tlow: few of the relays in 2026-06",
+        "complete\tto 2026-12-09\t2026-07 covered",
+        "all\tbigbrotr stats events --since all",
+        "cite\tas asked",
+    ];
+    assert_eq!(said, want);
 }
 
 // Property: a pipe has the rows alone, bare and tab-separated, a page after another too; what stands under them on a
@@ -1693,6 +1728,14 @@ fn bars_of_a_walk_are_of_one_table() {
     };
     let text = walk(&[of(&[8_000, 4_000]), of(&[400, 300]), of(&[200])], &WIDE);
     assert_eq!(bars(&text), [20, 10, 1, 1, 1], "{text}");
+    for width in [60, 71, 72] {
+        let text = page(&of(&[8_000, 4_000]), &Style { width, ..TTY });
+        // the sentences under the table are written for 80 columns
+        let table = text.lines().take_while(|line| !line.is_empty());
+        let longest = table.map(|line| line.chars().count()).max();
+        assert!(longest <= Some(width), "{longest:?} of {width}\n{text}");
+        assert_eq!(text.contains("  KIND  "), width == 72, "{text}");
+    }
     let rows = text.lines().filter(|line| line.contains("5c83da77"));
     let ends: Vec<usize> = rows.map(|line| line.chars().count()).collect();
     assert_eq!(ends.len(), 5, "{text}");
@@ -1709,6 +1752,26 @@ fn bars_of_a_walk_are_of_one_table() {
             doc["items"] = items.collect();
         })
     };
+    // a first page that has the largest first by chance is no ranking: the next one has a larger number
+    let more = |events: &[u64], link: &str| {
+        let mut doc = of(events);
+        doc.page.next = Some("eyJrIjpb".to_owned());
+        doc.page.links.self_ = Some(link.to_owned());
+        doc
+    };
+    let text = walk(
+        &[more(&[100, 50], "/v1/stats/events"), of(&[400, 200])],
+        &WIDE,
+    );
+    assert!(bars(&text).is_empty(), "{text}");
+    let text = walk(
+        &[
+            more(&[400, 200], "/v1/stats/events?month=2026-11&sort=events"),
+            of(&[100, 50]),
+        ],
+        &WIDE,
+    );
+    assert_eq!(bars(&text), [20, 10, 5, 3], "{text}");
     let text = walk(&[of(&[5, 900, 7]), of(&[90, 4])], &WIDE);
     assert!(bars(&text).is_empty(), "{text}");
     assert_eq!(text.matches("short text note").count(), 5, "{text}");

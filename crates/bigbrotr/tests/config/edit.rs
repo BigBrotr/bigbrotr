@@ -166,7 +166,7 @@ fn change_block_renders() {
     for line in text.lines() {
         assert!(line.chars().count() <= 80, "{line}");
     }
-    let (shown, _) = text.split_once("\nfilters ").unwrap();
+    let (shown, _) = text.split_once("\nmemory ").unwrap();
     let shown = format!("$ bigbrotr config check\n{shown}\n");
     let of_spec = spec("config.md");
     let of_spec = of_spec.split("Example, a change;").nth(1).unwrap();

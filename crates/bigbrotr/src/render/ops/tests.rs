@@ -770,7 +770,7 @@ error:\tinvariants.cursors_beyond_acknowledged\t41 cursors claim live events tha
 lost rows after they were acknowledged, or a restore was partial
 fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr reconcile: repairs this from the record and deletes nothing; \
 then bigbrotr doctor shows 0
-fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor --report > report.json: if it comes \
+more\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor --report > report.json: if it comes \
 back after reconcile, open an issue and attach the file
 warning:\tprune\tprune in progress: months 2024-11 → 2024-12, step 2 of 3
 fix\tprune\tthe next start of maintain finishes it; bigbrotr prune finishes it before its own action
