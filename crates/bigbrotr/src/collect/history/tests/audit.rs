@@ -321,7 +321,7 @@ async fn horizon_hole_return() {
 }
 
 // Property: an audit that its visit ends is whole, and the next one goes on below it: the audits of a month lie end to end
-// down to its bottom, each `ok`, with `compared` the local ids in its own window; an id that the relay lost gets its
+// down to its bottom, each `ok`, also over a restart in the middle, with `compared` the local ids in its own window; an id that the relay lost gets its
 // `gone` row from the audit whose window holds it, or is in the horizon of that audit when it is older than all that the
 // relay has there. The bodies that the audit itself got count as held: the relay gets 60 old events after history covered
 // the month, and nothing asks it for them before the audit. Hostile: a visit of 0, so each audit has one piece.
@@ -347,17 +347,30 @@ async fn a_visit_leaves_the_rest_of_the_month() {
     let r = relays[0].0;
     let known: Vec<(&Event, RelayId)> = held.iter().chain(&lost).map(|e| (e, r)).collect();
     given(&db, &known).await;
-    let wiring = Wiring {
+    let wiring = || Wiring {
         visit: Duration::ZERO,
         piece_first: 20,
         ..on_the_plan()
     };
-    let mut role = Role::start_with(&db, &relays, DEC_1, wiring).await;
+    let mut role = Role::start_with(&db, &relays, DEC_1, wiring()).await;
     covered(&mut role, &db, r, DEC_1).await;
     for e in &late {
         net.publish(0, e.clone());
     }
     role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    let first_step = role.steps();
+    role.stop().await;
+    let mut role = Role::start_with(
+        &db,
+        &relays,
+        DEC_1,
+        Wiring {
+            first_step,
+            ..wiring()
+        },
+    )
+    .await;
     role.until("the audits of the month", || async {
         audits(&db, r).await.iter().any(|a| a.covered.0 == DEC_1)
     })
@@ -365,6 +378,8 @@ async fn a_visit_leaves_the_rest_of_the_month() {
     role.stop().await;
 
     let mut audits = audits(&db, r).await;
+    // The stop can end one, which covers nothing.
+    audits.retain(|a| a.covered.0 < a.covered.1);
     let bottom = audits.iter().position(|a| a.covered.0 == DEC_1).unwrap();
     audits.truncate(bottom + 1);
     assert!(audits.len() > 1, "{audits:?}");

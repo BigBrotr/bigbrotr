@@ -392,6 +392,32 @@ impl Store {
         Ok(rows.into_iter().map(row).collect())
     }
 
+    /// The audits that ended `ok` at or after `since` and stopped above each of `bottoms`, the oldest first: the relay, the
+    /// window that each covered and its start, in Unix seconds. They are the parts of the passes that did not end.
+    pub async fn audited_parts(
+        &self,
+        since: SystemTime,
+        bottoms: &[u64],
+    ) -> Result<Vec<(RelayId, Window, u64)>, Error> {
+        let rows: Vec<(u32, u64, u64, u32)> = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT relay, t_from, t_to, toUnixTimestamp(started) FROM sessions FINAL \
+                 WHERE method = 'neg' AND status = 'ok' AND t_from < t_to \
+                   AND ended >= fromUnixTimestamp64Milli(?) AND {AUDIT} AND NOT has(CAST(? AS Array(UInt64)), t_from) \
+                 ORDER BY sessions.started, id"
+            ))
+            .bind(unix_ms(since))
+            .bind(bottoms)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the parts of the last audits"))?;
+        let row = |(relay, t_from, t_to, started)| {
+            (RelayId(relay), Window { t_from, t_to }, u64::from(started))
+        };
+        Ok(rows.into_iter().map(row).collect())
+    }
+
     /// The partitions whose events a prune took by whole months, and the partition below which one took events by their
     /// kind, 0 for none (docs/spec/data.md#prune): history does not ask these seconds again, and a comparison of ids there
     /// would bring back what went.

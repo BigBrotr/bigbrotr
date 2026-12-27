@@ -233,8 +233,6 @@ struct Run {
 /// An `ok` audit whose rows of what is gone are read: its final row waits for them.
 struct Closing {
     end: SessionEnd,
-    /// A second of the month that it asked.
-    month: u64,
     read: JoinHandle<()>,
 }
 
@@ -1397,6 +1395,10 @@ impl Runner {
                     let audits = of_relay.entry(relay).or_default();
                     audits.passed(Partition::of(bottom), started, clock);
                 }
+                for (relay, part, started) in store.audited_parts(from, &bottoms).await? {
+                    let audits = of_relay.entry(relay).or_default();
+                    audits.covered(part, started, clock);
+                }
                 of_relay
             }
         };
@@ -1985,7 +1987,7 @@ impl Runner {
             self.failed.insert(run.relay, ended);
         }
         match audited.filter(|_| status == Status::Ok) {
-            Some(audited) => self.gone(session, e, run.range, audited),
+            Some(audited) => self.gone(session, e, audited),
             None => self.close(session, e).await,
         }
         if e_is_neg(run.class) {
@@ -2015,8 +2017,8 @@ impl Runner {
     }
 
     /// The final row of the audit `session` waits for the read of what it proves gone, on a task of its own: the ids of a
-    /// month can be many. `asked`: its window.
-    fn gone(&mut self, session: SessionId, end: SessionEnd, asked: Window, audited: Audited) {
+    /// month can be many.
+    fn gone(&mut self, session: SessionId, end: SessionEnd, audited: Audited) {
         let (store, reads) = (Arc::clone(&self.parts.store), Arc::clone(&self.gone_reads));
         let (relay, access) = (end.relay, end.access);
         let (window, done) = (end.window, self.gone_tx.clone());
@@ -2037,18 +2039,12 @@ impl Runner {
             // A runner that has ended reads nothing.
             let _ = done.send((session, proved));
         });
-        let month = asked.t_from;
-        self.closing.insert(session, Closing { end, month, read });
+        self.closing.insert(session, Closing { end, read });
     }
 
     /// What the audit `session` proves is read, and its final row goes; `None`: it was not, and the session covers nothing.
     async fn proved(&mut self, session: SessionId, proved: Option<Proved>) {
-        let Some(Closing {
-            mut end,
-            month,
-            read,
-        }) = self.closing.remove(&session)
-        else {
+        let Some(Closing { mut end, read }) = self.closing.remove(&session) else {
             return;
         };
         match proved {
@@ -2059,12 +2055,12 @@ impl Runner {
             }),
             None => {
                 read.abort();
-                end.status = Status::Interrupted;
-                end.window.t_from = end.window.t_to;
                 let audits = self.audits.as_mut();
                 if let Some(audits) = audits.and_then(|p| p.of_relay.get_mut(&end.relay)) {
-                    audits.again(Partition::of(month), unix_s((self.setup.clock)()));
+                    audits.again(end.window, unix_s((self.setup.clock)()));
                 }
+                end.status = Status::Interrupted;
+                end.window.t_from = end.window.t_to;
             }
         }
         self.close(session, end).await;
