@@ -60,8 +60,8 @@ use tokio::sync::Mutex;
 use crate::error::date;
 
 pub use bigbrotr_store::lookup::{
-    CheckFilter, Collect, EventRelayFilter, FirstRelays, RelayFilter, Relays, Requires, Scope,
-    SessionFilter, Socket, Sort,
+    CheckFilter, Collect, EventRelayFilter, FirstRelays, RelayFilter, Relays, Scope, SessionFilter,
+    Socket, Sort,
 };
 pub use bigbrotr_store::reading::{RowCount, in_a_slot};
 pub use count::Number;
