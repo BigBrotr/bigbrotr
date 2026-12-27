@@ -450,6 +450,15 @@ impl Checks {
         }
     }
 
+    /// No session goes on with them: the ids that went out and got no verdict are not checkable.
+    fn leaves(&mut self, at: i64) {
+        for ids in self.requests.iter_mut().filter(|ids| ids.asked) {
+            let left = std::mem::take(&mut ids.need);
+            let left = left.into_iter().chain(std::mem::take(&mut ids.once));
+            self.outcomes.add(left, IdOutcome::NotCheckable, at);
+        }
+    }
+
     /// The need ids that collect names after its sample, `most` a request.
     fn more(&mut self, need: &[EventId], most: usize) {
         self.requests
@@ -1485,9 +1494,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     break Err(Status::Violation);
                 }
                 Err(status) => {
-                    // The next session of the relay has them, but after `stop`.
-                    if self.stopping() {
-                        self.checked(session, std::mem::take(outcomes)).await;
+                    // The next session of the relay has them, but after `stop` and after an audit (`Handle::audit`).
+                    if self.stopping() || s.note == Some(Note::Audit) {
+                        checks.leaves(b.r.sent_ms);
+                        self.checked(session, std::mem::take(&mut checks.outcomes))
+                            .await;
                     }
                     break Err(status);
                 }
@@ -1622,6 +1633,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     // The 1% rule ends an answer whose bodies failed the verification: those ids were not served.
                     let need = std::mem::take(&mut ids.need);
                     checks.outcomes.add(need, IdOutcome::NotServed, at);
+                    let once = std::mem::take(&mut ids.once);
+                    checks.outcomes.add(once, IdOutcome::NotCheckable, at);
                     return Err(Status::Violation);
                 }
                 Some(status) => return Err(status),

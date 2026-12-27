@@ -769,6 +769,54 @@ async fn host_pause_stops_the_samples() {
     assert!(asked(&net).is_empty());
 }
 
+/// An audit that the relay refuses in its checks: no next session goes on with them, so collect gets what came of each id
+/// that went out before the end. A need id that the relay lacks, asked a second time and refused then, is not checkable,
+/// and so is a have id of the refused request; the have ids of the first request are not served. Source of truth:
+/// docs/spec/data.md#samples ("One row per id asked per session"); the ids that the relay got.
+#[tokio::test(start_paused = true)]
+async fn a_refused_audit_gives_what_came() {
+    let corpus = synthetic(10);
+    let seen: Vec<&Event> = corpus.iter().collect();
+    // 41 have ids are one more than the first request takes.
+    let have: Vec<EventId> = (1..=41).map(|n| made_up(n).1).collect();
+    let need = made_up(0xa1).1;
+    for (need, refused_at) in [(vec![need], 1), (Vec::new(), 1), (vec![need], 0)] {
+        let requests = AtomicUsize::new(0);
+        let play = Play {
+            up: Box::new(move |text| {
+                if !(text.starts_with(r#"["REQ""#) && text.contains(r#""ids""#)) {
+                    return Up::Pass(text.to_owned());
+                }
+                let sub = text.split('"').nth(3).unwrap();
+                match requests.fetch_add(1, Ordering::SeqCst) == refused_at {
+                    true => Up::Answer(format!(r#"["CLOSED","{sub}","rate-limited: slow down"]"#)),
+                    false => Up::Pass(text.to_owned()),
+                }
+            }),
+            ..Play::pass()
+        };
+        let (_net, _tap, mut run) = relay(&corpus, None, play).await;
+        run.actor.audit(W, SessionId(101), local(&seen));
+        let (_, reply) = to_samples(&mut run, SessionId(101)).await;
+        let given = Samples {
+            need: need.clone(),
+            have: have.clone(),
+            ..Samples::default()
+        };
+        reply.send(given).unwrap();
+        let (came, end) = outcomes(&mut run, SessionId(101)).await;
+        assert_eq!((end.status, end.parked), (Status::Refused, false));
+        let first = [&need[..], &have[..40]].concat();
+        let want = match (refused_at, need.is_empty()) {
+            (0, _) => [Vec::new(), first],
+            (_, false) => [have[..40].to_vec(), need],
+            (_, true) => [have[..40].to_vec(), have[40..].to_vec()],
+        };
+        let [none, lost] = want.map(|ids| set(&ids));
+        assert_eq!(came, Some([BTreeSet::new(), none, lost]), "{refused_at}");
+    }
+}
+
 /// `stop` while the session waits for collect: it ends `interrupted` at that instant, covering nothing, and every
 /// permit returns.
 #[tokio::test(start_paused = true)]
@@ -805,13 +853,21 @@ async fn forged_sample_copies_are_violation() {
     let (_net, _tap, mut run) = relay(&corpus, Some(Hostile::ForgedCopy), Play::pass()).await;
     let need: Vec<&Event> = corpus.iter().take(20).collect();
     let seen: Vec<&Event> = corpus.iter().skip(20).collect();
+    let have = made_up(0xa1).1;
     let given = Samples {
         need: ids(&need),
+        have: vec![have],
         ..Samples::default()
     };
-    let (copies, end) = sampled(&mut run, SessionId(101), local(&seen), given).await;
+    run.actor
+        .history(W, Class::Nip77, SessionId(101), Some(local(&seen)));
+    let (_, reply) = to_samples(&mut run, SessionId(101)).await;
+    reply.send(given).unwrap();
+    let (came, end) = outcomes(&mut run, SessionId(101)).await;
     assert_eq!(end.status, Status::Violation);
-    assert!(!copies.is_empty());
+    let [served, _, not_checkable] = came.unwrap();
+    assert!(!served.is_empty());
+    assert_eq!(not_checkable, set(&[have]));
     assert!(
         end.rejected.get("bad_sig").copied().unwrap_or(0) >= 10,
         "{end:?}"

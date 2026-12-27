@@ -229,7 +229,7 @@ pub struct SessionEnd {
     /// Why a live session ended `interrupted`, a name of ours and never text of the relay; `None` for every other end.
     pub cause: Option<String>,
     /// `neg`: a refusal, credit 0 or a lost socket ended it, and the actor keeps its place in the window until
-    /// `Handle::forget`. The next NIP-77 session of its kind, history, revisit or audit, goes on from there
+    /// `Handle::forget`. The next NIP-77 session of its kind, history or revisit, goes on from there
     /// (docs/spec/collect.md#nip77, "An open piece").
     pub parked: bool,
 }
