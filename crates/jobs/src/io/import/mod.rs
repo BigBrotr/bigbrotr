@@ -879,12 +879,14 @@ impl<'s> Work<'s> {
     /// The turn of the next block, with the go-ahead of the governor. The load of the block is inside it: a file of
     /// sightings is read beside the events of the record, and no prune may take one of them before the write. The wait for
     /// the go-ahead has no bound under a disk guard: each try is a turn of its own, so the run gives way to each prune,
-    /// which is the way out of a full disk (docs/spec/flow.md#disk).
-    async fn turn(&self) -> Result<Turn<'s>, Stop> {
+    /// which is the way out of a full disk (docs/spec/flow.md#disk). What a prune removed by name is read inside the turn
+    /// too, so the block brings none of it back (docs/spec/data.md#stays-removed).
+    async fn turn(&mut self) -> Result<Turn<'s>, Stop> {
         let (job, writer) = (self.run.job, self.writer);
         loop {
             let turn = writer.turn().await?;
             if governor::go_ahead(job.store, job.disk_free_min).await == Bulk::MayStart {
+                self.admission.leaves_out(job.store.removed().await?);
                 return Ok(turn);
             }
             drop(turn);
