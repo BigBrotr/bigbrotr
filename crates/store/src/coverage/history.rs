@@ -38,6 +38,8 @@ pub struct Closed {
     /// The events that it received.
     pub found: u64,
     pub bytes: u64,
+    /// The ids that the relay listed by NIP-77 and did not serve.
+    pub missing: u64,
 }
 
 impl Closed {
@@ -96,12 +98,14 @@ pub struct Refused {
 /// What the closed sessions of one relay say of its history.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct History {
-    /// The written windows of its history sessions and revisits, sorted, each run that overlaps or touches as one:
-    /// history does not ask them again.
-    pub covered: Vec<Window>,
+    /// The written windows of its history sessions and revisits that lack no id, sorted, each run that overlaps or
+    /// touches as one.
+    whole: Vec<Window>,
+    /// The written windows of the others, sorted, each with the start of its last session, Unix milliseconds.
+    lacking: Vec<(Window, i64)>,
     /// By `status` and `top`.
     pub refused: Vec<Refused>,
-    /// The asked windows of its live recoveries that `covered` does not hold yet: history asks them
+    /// The asked windows of its live recoveries that `whole` does not hold yet: history asks them
     /// (docs/spec/collect.md#recovery-windows). Sorted, each once.
     pub recovered: Vec<Window>,
     /// The highest top that a revisit covered.
@@ -117,10 +121,24 @@ impl History {
         self.first.map(|(_, _, top)| top)
     }
 
+    /// The windows that history does not ask again, when the last probe of the relay was at `probed_at`, Unix
+    /// milliseconds: the written ones, but for that of a session before the probe whose relay did not serve every id
+    /// that it listed there. It is asked once more, as a window that the relay refused
+    /// (docs/spec/collect.md#history-asks).
+    pub fn covered(&self, probed_at: Option<i64>) -> Vec<Window> {
+        let mut covered = self.whole.clone();
+        for (w, started_ms) in &self.lacking {
+            if probed_at.is_none_or(|p| *started_ms >= p) {
+                cover(&mut covered, *w);
+            }
+        }
+        covered
+    }
+
     /// Takes one session more. The order of the sessions changes nothing, and neither does a session that comes twice.
     fn add(&mut self, s: &Closed) {
         if s.history() {
-            cover(&mut self.covered, s.window);
+            self.cover(s);
             if s.revisit {
                 let top = (!s.window.is_empty()).then_some(s.window.t_to);
                 self.revisited = self.revisited.max(top);
@@ -135,11 +153,28 @@ impl History {
         {
             self.recovered.insert(at, w);
         }
-        let covered = &self.covered;
-        self.recovered.retain(|w| {
-            let at = covered.partition_point(|c| c.t_to < w.t_to);
-            covered.get(at).is_none_or(|c| c.t_from > w.t_from)
-        });
+        let whole = &self.whole;
+        self.recovered.retain(|w| !holds(whole, w));
+    }
+
+    /// The written window of `s`: whole, or lacking the ids that its relay did not serve. A lacking window that a whole
+    /// one holds, or a later lacking one, says nothing more.
+    fn cover(&mut self, s: &Closed) {
+        if s.missing == 0 {
+            cover(&mut self.whole, s.window);
+        } else if !s.window.is_empty() {
+            let new = (s.window, s.started_ms);
+            let says = |a: &(Window, i64), b: &(Window, i64)| {
+                a.0.t_from <= b.0.t_from && b.0.t_to <= a.0.t_to && a.1 >= b.1
+            };
+            if !self.lacking.iter().any(|old| says(old, &new)) {
+                self.lacking.retain(|old| !says(&new, old));
+                let at = self.lacking.partition_point(|(w, _)| key(w) < key(&new.0));
+                self.lacking.insert(at, new);
+            }
+        }
+        let whole = &self.whole;
+        self.lacking.retain(|(w, _)| !holds(whole, w));
     }
 
     /// A refused range of several months says nothing of the months: history asks the newest of them alone, and that
@@ -175,6 +210,12 @@ impl History {
 
 fn key(w: &Window) -> (u64, u64) {
     (w.t_from, w.t_to)
+}
+
+/// One of `covered`, which is sorted with no two windows that touch, holds `w`.
+fn holds(covered: &[Window], w: &Window) -> bool {
+    let at = covered.partition_point(|c| c.t_to < w.t_to);
+    covered.get(at).is_some_and(|c| c.t_from <= w.t_from)
 }
 
 /// Adds `w` to `covered`, which is sorted with no two windows that touch, and keeps it so.
@@ -319,6 +360,7 @@ pub(crate) struct Row {
     pub(crate) ended_ms: i64,
     pub(crate) found: u64,
     pub(crate) bytes: u64,
+    pub(crate) missing: u64,
 }
 
 /// What a `Row` has of the `filter` of its session.
@@ -357,6 +399,7 @@ impl Row {
             ended_ms: self.ended_ms,
             found: self.found,
             bytes: self.bytes,
+            missing: self.missing,
         })
     }
 }
@@ -374,7 +417,7 @@ impl Store {
                    if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
                      JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL) AS since, \
                    t_from, t_to, toUnixTimestamp64Milli(started) AS started_ms, \
-                   toUnixTimestamp64Milli(ended) AS ended_ms, found, bytes \
+                   toUnixTimestamp64Milli(ended) AS ended_ms, found, bytes, missing \
                  FROM sessions FINAL WHERE status != 'open' AND (method != 'live' OR ended_ms >= ?)"
             ))
             .bind(oldest_ms)

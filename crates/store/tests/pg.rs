@@ -18,9 +18,9 @@ use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self as gov, ChainTimes, Governor, Limits};
 use bigbrotr_store::metrics::{LaneLabel, StoreMetrics};
 use bigbrotr_store::pg::Probe;
+use bigbrotr_store::pg::rows::refetch;
 use bigbrotr_store::pg::rows::relay_status::Tick;
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State as RoleState};
-use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::Lane;
@@ -34,17 +34,6 @@ const DAY_START: u64 = 1_796_774_400;
 
 fn t(secs: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(secs)
-}
-
-/// The `n`-th id: distinct for each `n`, and in byte order the same as `n`.
-fn id(n: u32) -> EventId {
-    let mut id = [0x5a; 32];
-    id[..4].copy_from_slice(&n.to_be_bytes());
-    EventId(id)
-}
-
-fn ids(range: std::ops::Range<u32>) -> Vec<EventId> {
-    range.map(id).collect()
 }
 
 /// `n` relays in the registry of `db`.
@@ -61,26 +50,24 @@ fn key(relay: RelayId) -> i32 {
     i32::try_from(relay.0).unwrap()
 }
 
-/// The `wanted` rows of `relay`: id → (time, attempts).
-async fn rows(db: &TempDb, relay: RelayId) -> BTreeMap<[u8; 32], (SystemTime, i16)> {
-    db.postgres()
-        .query(
-            "SELECT id, at, attempts FROM wanted WHERE relay = $1",
-            &[&key(relay)],
-        )
-        .await
-        .unwrap()
-        .iter()
+/// Every row of `refetch`, by SQL of this test: the job, the first byte of the id and the relays.
+async fn refetch_of(db: &TempDb) -> Vec<(i64, u8, Vec<i32>)> {
+    let sql = "SELECT job, get_byte(id, 0), relays FROM refetch ORDER BY job, id";
+    let rows = db.postgres().query(sql, &[]).await.unwrap();
+    rows.iter()
         .map(|r| {
-            let id: Vec<u8> = r.get(0);
-            (id.try_into().unwrap(), (r.get(1), r.get(2)))
+            let first: i32 = r.get(1);
+            (r.get(0), u8::try_from(first).unwrap(), r.get(2))
         })
         .collect()
 }
 
-/// The rows that `ids` should give: each id once, with time `at` and no attempt.
-fn expected(ids: &[EventId], at: SystemTime) -> BTreeMap<[u8; 32], (SystemTime, i16)> {
-    ids.iter().map(|id| (id.0, (at, 0))).collect()
+/// The row of the id `n` with `relays`.
+fn asks(n: u8, relays: &[i32]) -> refetch::Row {
+    refetch::Row {
+        id: [n; 32],
+        relays: relays.to_vec(),
+    }
 }
 
 /// Waits until a backend of this database other than the test's own waits on a lock, a door call that the open
@@ -113,723 +100,6 @@ async fn until_blocked<T: std::fmt::Debug>(
             blocked = waiting => if let Some(pid) = blocked { return pid },
         }
     }
-}
-
-/// Ends the backend `pid`, as a killed process ends its connection.
-async fn end_backend(db: &TempDb, pid: i32) {
-    let ended: bool = db
-        .postgres()
-        .query_one("SELECT pg_terminate_backend($1)", &[&pid])
-        .await
-        .unwrap()
-        .get(0);
-    assert!(ended, "backend {pid} was not there");
-}
-
-// Property: one row per new (id, relay), with the time of the call and no attempt; an id named twice in a call, in
-// two statements of one call, or again in a later call is one row, and a pair that has a row keeps its time and its
-// attempts; the same id from another relay is its own row; the result counts the rows added.
-// Source of truth: docs/spec/data.md#postgresql (`wanted`, its key (id, relay)) and the rows read here with SQL.
-#[tokio::test]
-async fn want_inserts_rows() {
-    let db = TempDb::postgres_only().await;
-    let store = db.store();
-    let r = relays(&db, 2).await;
-    let (a, b) = (r[0], r[1]);
-
-    assert_eq!(store.want(a, t(DAY_START), &[]).await.unwrap(), 0);
-    assert_eq!(rows(&db, a).await, expected(&[], t(DAY_START)));
-
-    // Ids 1 and 2 named twice in one call.
-    let first = [id(1), id(2), id(1), id(3), id(2)];
-    assert_eq!(store.want(a, t(DAY_START), &first).await.unwrap(), 3);
-    assert_eq!(rows(&db, a).await, expected(&ids(1..4), t(DAY_START)));
-
-    // Id 1 failed one fetch: a later announcement keeps its time and its attempt.
-    let failed = wanted::Key {
-        id: id(1).0,
-        relay: key(a),
-    };
-    wanted::set_attempts(db.postgres(), &[(failed, 1)])
-        .await
-        .unwrap();
-    assert_eq!(
-        store
-            .want(a, t(DAY_START + 60), &[id(1), id(3), id(4)])
-            .await
-            .unwrap(),
-        1
-    );
-    let mut want = expected(&ids(1..4), t(DAY_START));
-    want.insert(id(1).0, (t(DAY_START), 1));
-    want.insert(id(4).0, (t(DAY_START + 60), 0));
-    assert_eq!(rows(&db, a).await, want);
-
-    // The same ids from relay b are rows of b; the rows of a stay.
-    assert_eq!(
-        store.want(b, t(DAY_START + 90), &ids(1..5)).await.unwrap(),
-        4
-    );
-    assert_eq!(rows(&db, b).await, expected(&ids(1..5), t(DAY_START + 90)));
-    assert_eq!(rows(&db, a).await, want);
-
-    // A call of 25,000 ids, more than one statement, that names every id twice: the second half repeats the first, so
-    // each id is again in another statement than its first copy.
-    let many: Vec<EventId> = ids(100..12_600).into_iter().cycle().take(25_000).collect();
-    assert_eq!(
-        store.want(b, t(DAY_START + 120), &many).await.unwrap(),
-        12_500
-    );
-    let mut want_b = expected(&ids(1..5), t(DAY_START + 90));
-    want_b.extend(expected(&ids(100..12_600), t(DAY_START + 120)));
-    assert_eq!(rows(&db, b).await, want_b);
-}
-
-// Property: an id of a relay that is not in the registry, or a relay id that is no PostgreSQL integer, is refused and
-// writes no row, also of the other ids of the call.
-// Source of truth: the reference `wanted.relay REFERENCES relay(id)` of docs/spec/data.md#postgresql.
-#[tokio::test]
-async fn want_refuses_a_relay_outside_the_registry() {
-    let db = TempDb::postgres_only().await;
-    let store = db.store();
-    let a = relays(&db, 1).await[0];
-    let unknown = RelayId(a.0 + 1);
-
-    let e = store
-        .want(unknown, t(DAY_START), &ids(0..3))
-        .await
-        .unwrap_err();
-    assert!(matches!(e, Error::Postgres { .. }), "{e}");
-    let e = store
-        .want(RelayId(u32::MAX), t(DAY_START), &ids(0..3))
-        .await
-        .unwrap_err();
-    assert!(matches!(e, Error::NoRelay { relay: u32::MAX }), "{e}");
-    let n: i64 = db
-        .postgres()
-        .query_one("SELECT count(*) FROM wanted", &[])
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(n, 0);
-}
-
-// Property: the store cuts no announced id: a call that takes a relay above 1,000,000 rows, the largest cap, adds every
-// new pair, and the count of the relay, by which the plan starts its NIP-77 sessions, shows them all. The cap is of the
-// caller, which marks the session that it cuts. Source of truth: docs/spec/collect.md#wanted-room, #limits ("Ids
-// without body"); the rows by SQL.
-#[tokio::test]
-async fn want_above_the_relay_cap_keeps_every_id() {
-    const CAP: u32 = 1_000_000;
-    let db = TempDb::postgres_only().await;
-    let a = relays(&db, 1).await[0];
-    let all = ids(0..CAP + 1_000);
-    assert_eq!(
-        db.store().want(a, t(DAY_START), &all).await.unwrap(),
-        u64::from(CAP + 1_000)
-    );
-    let (n, distinct): (i64, i64) = {
-        let r = db
-            .postgres()
-            .query_one(
-                "SELECT count(*), count(DISTINCT id) FROM wanted WHERE relay = $1",
-                &[&key(a)],
-            )
-            .await
-            .unwrap();
-        (r.get(0), r.get(1))
-    };
-    assert_eq!(
-        (n, distinct),
-        (i64::from(CAP + 1_000), i64::from(CAP + 1_000))
-    );
-    assert_eq!(
-        wanted::count_relay(db.postgres(), key(a)).await.unwrap(),
-        i64::from(CAP + 1_000)
-    );
-    assert_eq!(
-        db.store().wanted_count(a).await.unwrap(),
-        u64::from(CAP + 1_000)
-    );
-}
-
-// Property: two sessions that name the same ids at once, on two connections, write each pair once: the later call
-// waits for the earlier one, adds only the ids that it did not write, and the two results add up to the distinct
-// ids. When the earlier one never commits (its process died), the later call writes them all: no id is lost.
-// Source of truth: the key (id, relay) of docs/spec/data.md#postgresql, and the sets of ids named here.
-#[tokio::test]
-async fn want_races_on_the_same_ids() {
-    let db = TempDb::postgres_only().await;
-    let a = relays(&db, 1).await[0];
-    let other = db.store_as("collect").await;
-
-    for commit in [true, false] {
-        let at = t(DAY_START);
-        // Two calls: in one simple query, BEGIN would take the DELETE into the open transaction.
-        let pg = db.postgres();
-        pg.execute("DELETE FROM wanted", &[]).await.unwrap();
-        pg.batch_execute("BEGIN").await.unwrap();
-        // The first call is held in an open transaction: the state of a statement still in progress.
-        assert_eq!(db.store().want(a, at, &ids(0..6)).await.unwrap(), 6);
-        let second = ids(3..9);
-        let mut call = pin!(other.want(a, at, &second));
-        until_blocked(&db, &mut call).await;
-        let end = if commit { "COMMIT" } else { "ROLLBACK" };
-        db.postgres().batch_execute(end).await.unwrap();
-        let added = call.await.unwrap();
-        if commit {
-            assert_eq!(added, 3);
-            assert_eq!(rows(&db, a).await, expected(&ids(0..9), at));
-        } else {
-            assert_eq!(added, 6);
-            assert_eq!(rows(&db, a).await, expected(&second, at));
-        }
-    }
-}
-
-// Property: collect killed during a call, or after it and before the rows are used, loses no announced id and
-// writes none twice: after a restart the same call again adds exactly the ids that are not rows yet, and the rows
-// that were written keep their time and attempts.
-// Source of truth: the rule of docs/spec/collect.md#nip77 "the pending sighting, on disk, so a crash does not lose
-// the announcement", and the ids named here.
-#[tokio::test]
-async fn want_survives_a_kill() {
-    let db = TempDb::postgres_only().await;
-    let a = relays(&db, 1).await[0];
-    let all = ids(0..25_000);
-
-    // A kill during the call: an open transaction of the test holds the last id, so the call waits on its last
-    // statement, and its backend is ended there, as a killed process ends its connection. The database takes no new
-    // connection meanwhile: the store would run the statement again on one (`Again::Always`), and the call of a
-    // killed process ends there.
-    let held = id(24_999);
-    db.postgres().batch_execute("BEGIN").await.unwrap();
-    db.postgres()
-        .execute(
-            "INSERT INTO wanted (id, relay, at) VALUES ($1, $2, $3)",
-            &[&&held.0[..], &key(a), &t(DAY_START)],
-        )
-        .await
-        .unwrap();
-    {
-        let killed = db.store_as("collect").await;
-        let mut call = pin!(killed.want(a, t(DAY_START), &all));
-        let pid = until_blocked(&db, &mut call).await;
-        db.allow_connections(false).await;
-        end_backend(&db, pid).await;
-        assert!(call.await.is_err());
-        db.allow_connections(true).await;
-    }
-    db.postgres().batch_execute("ROLLBACK").await.unwrap();
-    // The statements before the one of the held id are kept: a call of 25,000 ids has more than one.
-    let before = rows(&db, a).await;
-    assert!(!before.is_empty() && before.len() < all.len());
-    let full = expected(&all, t(DAY_START));
-    assert!(before.iter().all(|(id, row)| full.get(id) == Some(row)));
-
-    // The restart: the same announcement adds the rest, and an attempt counted before it stays.
-    let failed = wanted::Key {
-        id: *before.keys().next().unwrap(),
-        relay: key(a),
-    };
-    wanted::set_attempts(db.postgres(), &[(failed, 1)])
-        .await
-        .unwrap();
-    let restarted = db.store_as("collect").await;
-    let added = restarted.want(a, t(DAY_START + 60), &all).await.unwrap();
-    assert_eq!(added, u64::try_from(all.len() - before.len()).unwrap());
-    let mut want = expected(&all, t(DAY_START + 60));
-    for (n, id) in before.keys().enumerate() {
-        want.insert(*id, (t(DAY_START), i16::from(n == 0)));
-    }
-    assert_eq!(rows(&db, a).await, want);
-
-    // A kill after the call, before any row is used: the next process finds every row and adds none.
-    drop(restarted);
-    let next: Store = db.store_as("collect").await;
-    assert_eq!(next.want(a, t(DAY_START + 120), &all).await.unwrap(), 0);
-    assert_eq!(rows(&db, a).await, want);
-}
-
-// Property: the door works in a second store of the database and asks nothing of ClickHouse; PostgreSQL has one role,
-// so the engine refuses the door only by a refusal of the table, and then no row of the call is written.
-// Source of truth: docs/spec/code.md#isolation (the one PostgreSQL role) and the rows read here with SQL.
-#[tokio::test]
-async fn want_as_collect_and_refused() {
-    let db = TempDb::postgres_only().await;
-    let a = relays(&db, 1).await[0];
-    let collect = db.store_as("collect").await;
-    assert_eq!(collect.want(a, t(DAY_START), &ids(0..3)).await.unwrap(), 3);
-    assert_eq!(rows(&db, a).await, expected(&ids(0..3), t(DAY_START)));
-
-    db.refuse_insert_postgres("wanted").await;
-    let e = collect.want(a, t(DAY_START), &ids(3..6)).await.unwrap_err();
-    assert!(matches!(e, Error::Postgres { .. }), "{e}");
-    assert_eq!(rows(&db, a).await, expected(&ids(0..3), t(DAY_START)));
-    db.allow_insert_postgres("wanted").await;
-    assert_eq!(collect.want(a, t(DAY_START), &ids(0..6)).await.unwrap(), 3);
-}
-
-/// The `wanted` rows of `relay` by SQL.
-async fn wanted_rows(db: &TempDb, relay: RelayId) -> u64 {
-    let n: i64 = db
-        .postgres()
-        .query_one(
-            "SELECT count(*) FROM wanted WHERE relay = $1",
-            &[&key(relay)],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    u64::try_from(n).unwrap()
-}
-
-// Property: `Store::wanted_count` is the number of `wanted` rows of the relay, as a second store reads it: 0 for
-// a relay with none, for a relay that is not in the registry, and again after its last row left; the rows of another
-// relay never count; an id dropped at its third failed fetch leaves the count. A count while another connection
-// adds or deletes rows in an open transaction reads the committed rows only, and the change after its commit; a
-// relay id outside the key range is refused as no relay. Source of truth: the rows read here with SQL, and the key
-// (id, relay) of docs/spec/data.md#postgresql.
-#[tokio::test]
-async fn wanted_count_counts_the_rows_of_the_relay() {
-    let db = TempDb::postgres_only().await;
-    let r = relays(&db, 2).await;
-    let (a, b) = (r[0], r[1]);
-    let collect = db.store_as("collect").await;
-    let check = async |relay: RelayId| {
-        let n = collect.wanted_count(relay).await.unwrap();
-        assert_eq!(n, wanted_rows(&db, relay).await, "relay {relay:?}");
-        n
-    };
-    assert_eq!(check(a).await, 0);
-    assert_eq!(collect.wanted_count(RelayId(999_999)).await.unwrap(), 0);
-    assert!(matches!(
-        collect.wanted_count(RelayId(u32::MAX)).await,
-        Err(Error::NoRelay { .. })
-    ));
-
-    collect.want(a, t(DAY_START), &ids(0..5)).await.unwrap();
-    collect.want(b, t(DAY_START), &ids(3..10)).await.unwrap();
-    assert_eq!((check(a).await, check(b).await), (5, 7));
-
-    // An id of a at its third failed fetch leaves; b, whose relay was not asked, keeps its row of the same id.
-    for _ in 0..wanted::ATTEMPTS {
-        collect.fetch_failed(&[id(3)], &[(id(3), b)]).await.unwrap();
-    }
-    assert_eq!((check(a).await, check(b).await), (4, 7));
-
-    // Another writer adds and deletes rows in a transaction that is still open: the count is the committed rows.
-    let other = connect(&db).await;
-    other.batch_execute("BEGIN").await.unwrap();
-    other
-        .execute(
-            "INSERT INTO wanted (id, relay, at) SELECT id, $2, $3 FROM unnest($1::bytea[]) AS u(id)",
-            &[&ids(100..110).iter().map(|i| &i.0[..]).collect::<Vec<_>>(), &key(a), &t(DAY_START)],
-        )
-        .await
-        .unwrap();
-    other
-        .execute("DELETE FROM wanted WHERE relay = $1", &[&key(b)])
-        .await
-        .unwrap();
-    assert_eq!(collect.wanted_count(a).await.unwrap(), 4);
-    assert_eq!(collect.wanted_count(b).await.unwrap(), 7);
-    other.batch_execute("COMMIT").await.unwrap();
-    assert_eq!((check(a).await, check(b).await), (14, 0));
-}
-
-// Property: the rows of a refetch take no room of the NIP-77 ids: no count of `wanted` has them, before and after a
-// recount, and the reads of the NIP-77 rows (`wanted_after`, `announcers`) skip them, while `refetch_rows` and
-// `refetched` read them alone. An id that a relay announced keeps its row beside a refetch, and one that a relay
-// announces later takes the place of the row of a refetch, with its count. `drop_refetch` and the end of a job delete
-// the rows of refetches only; the third failed fetch deletes a row of either. Source of truth: the rows by SQL.
-#[tokio::test]
-async fn refetch_rows_stand_apart() {
-    let db = TempDb::postgres_only().await;
-    let r = relays(&db, 2).await;
-    let (a, b) = (r[0], r[1]);
-    let collect = db.store_as("collect").await;
-    let of = |relay: RelayId, n: std::ops::Range<u32>| -> Vec<wanted::Key> {
-        let keys = ids(n).into_iter();
-        keys.map(|id| wanted::Key {
-            id: id.0,
-            relay: key(relay),
-        })
-        .collect()
-    };
-    collect.want(a, t(DAY_START), &ids(0..2)).await.unwrap();
-    let keys: Vec<wanted::Key> = of(a, 0..5).into_iter().chain(of(b, 0..5)).collect();
-    let added = wanted::insert_refetch(db.postgres(), 7, t(DAY_START), &keys)
-        .await
-        .unwrap();
-    assert_eq!(added, 8, "the two announced ids of a keep their rows");
-    let counts = async || {
-        let counts = (
-            collect.wanted_count(a).await.unwrap(),
-            collect.wanted_count(b).await.unwrap(),
-        );
-        let sql = "SELECT count(*) FROM wanted WHERE job IS NULL";
-        let rows: i64 = db.postgres().query_one(sql, &[]).await.unwrap().get(0);
-        assert_eq!(wanted::count(db.postgres()).await.unwrap(), rows);
-        counts
-    };
-    assert_eq!(counts().await, (2, 0));
-    wanted::recount(db.postgres()).await.unwrap();
-    assert_eq!(counts().await, (2, 0));
-    let read =
-        |rows: Vec<wanted::Wanted>| -> Vec<wanted::Key> { rows.iter().map(|w| w.key).collect() };
-    assert_eq!(
-        read(collect.wanted_after(None, 100).await.unwrap()),
-        of(a, 0..2)
-    );
-    assert_eq!(
-        collect.announcers(&ids(0..5)).await.unwrap(),
-        [(id(0), a), (id(1), a)]
-    );
-    assert_eq!(
-        collect.refetched(&ids(0..3)).await.unwrap(),
-        [(id(0), b), (id(1), b), (id(2), a), (id(2), b)]
-    );
-    assert_eq!(read(collect.refetch_rows().await.unwrap()).len(), 8);
-
-    assert_eq!(collect.want(b, t(DAY_START), &ids(4..6)).await.unwrap(), 2);
-    assert_eq!(counts().await, (2, 2));
-    assert_eq!(collect.drop_refetch(&ids(0..3)).await.unwrap(), 4);
-    assert_eq!(counts().await, (2, 2));
-    for _ in 0..wanted::ATTEMPTS {
-        collect.fetch_failed(&[id(3), id(0)], &[]).await.unwrap();
-    }
-    assert_eq!(counts().await, (1, 2));
-    assert_eq!(read(collect.refetch_rows().await.unwrap()), of(a, 4..5));
-    assert_eq!(wanted::count_refetch(db.postgres(), 7).await.unwrap(), 1);
-    assert_eq!(wanted::delete_refetch(db.postgres(), 7).await.unwrap(), 1);
-    assert_eq!(
-        (wanted_rows(&db, a).await, wanted_rows(&db, b).await),
-        (1, 2)
-    );
-}
-
-/// The `wanted` rows of 32-byte ids, by SQL: key → (time, attempts).
-async fn wanted_by_key(db: &TempDb) -> BTreeMap<wanted::Key, (SystemTime, i16)> {
-    db.postgres()
-        .query(
-            "SELECT id, relay, at, attempts FROM wanted WHERE length(id) = 32",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| {
-            let id: Vec<u8> = r.get(0);
-            let k = wanted::Key {
-                id: id.try_into().unwrap(),
-                relay: r.get(1),
-            };
-            (k, (r.get(2), r.get(3)))
-        })
-        .collect()
-}
-
-// Property: `Store::wanted(relay, ids)` gives the rows of `relay` whose id is in `ids`, each once, in id order, with
-// their time and attempts, also when the relay has 1,000,000 rows: 10 of its ids give their 10 rows. An id with a row
-// of another relay only, an id with no row, an id named twice and an empty list add no row; 25,000 ids named twice,
-// over the ends of the statements, give their rows once each, in id order; a relay id outside the key range is refused
-// as no relay. Source of truth: the rows that the test wrote by SQL, each value a function of its id, and the key
-// (id, relay) of docs/spec/data.md#postgresql.
-#[tokio::test]
-async fn wanted_gives_the_rows_of_given_ids() {
-    let db = TempDb::postgres_only().await;
-    let r = relays(&db, 2).await;
-    let (a, b) = (r[0], r[1]);
-    let collect = db.store_as("collect").await;
-    // `id(n)` for n in 0..1,000,000: its 4 bytes of n (big-endian, as `int4send`), then the 28 bytes after them.
-    db.postgres()
-        .execute(
-            "INSERT INTO wanted (id, relay, at, attempts) \
-             SELECT int4send(n) || $1::bytea, $2, $3::timestamptz + n * interval '1 second', (n % 3)::smallint \
-             FROM generate_series(0, 999999) AS n",
-            &[&&id(0).0[4..], &key(a), &t(DAY_START)],
-        )
-        .await
-        .unwrap();
-    assert_eq!(wanted_rows(&db, a).await, 1_000_000);
-    collect
-        .want(b, t(DAY_START), &[id(2_000_000)])
-        .await
-        .unwrap();
-    let row = |n: u32| {
-        (
-            id(n).0,
-            key(a),
-            t(DAY_START + u64::from(n)),
-            i16::try_from(n % 3).unwrap(),
-        )
-    };
-    let read = async |ids: &[EventId]| -> Vec<([u8; 32], i32, SystemTime, i16)> {
-        collect
-            .wanted(a, ids)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|w| (w.key.id, w.key.relay, w.at, w.attempts))
-            .collect()
-    };
-
-    let ten = [
-        999_999, 0, 17, 123_456, 500_000, 777_777, 31, 64_000, 250_001, 999_998,
-    ];
-    let mut asked: Vec<EventId> = ten.iter().map(|&n| id(n)).collect();
-    // Of b only, of no relay, and 17 again.
-    asked.extend([id(2_000_000), id(3_000_000), id(17)]);
-    let mut want: Vec<u32> = ten.to_vec();
-    want.sort_unstable();
-    assert_eq!(
-        read(&asked).await,
-        want.iter().map(|&n| row(n)).collect::<Vec<_>>()
-    );
-    assert_eq!(read(&[]).await, []);
-    assert_eq!(read(&[id(2_000_000)]).await, []);
-
-    // Six statements of ids, given from the last, each twice; with id 1 the two names of an id straddle the ends of
-    // the statements.
-    let mut many: Vec<EventId> = (0..25_000).rev().map(|n| id(n * 40)).collect();
-    many.extend(many.clone());
-    many.push(id(1));
-    let mut want: Vec<u32> = (0..25_000).map(|n| n * 40).collect();
-    want.insert(1, 1);
-    assert_eq!(
-        read(&many).await,
-        want.iter().map(|&n| row(n)).collect::<Vec<_>>()
-    );
-    assert!(matches!(
-        collect.wanted(RelayId(u32::MAX), &asked).await,
-        Err(Error::NoRelay { .. })
-    ));
-}
-
-// Property: the pages of `Store::wanted_after` from `None` give each row once, in (id, relay) order, none longer than
-// its limit, with the time and attempts of the row. Between two pages a second writer adds and deletes rows before
-// and after the last row read: a row present at the first and the last read comes exactly once, a row deleted before
-// the pages reach it never comes, and a row added after the last row read comes. A page read while another writer
-// holds an open transaction gives the committed rows: a row that it deleted still comes, one that it added does not.
-// Ids of 31 and 33 bytes never come and hold no page back: 9 of them in a row, more than a page, between the rows of
-// id(4) and id(5), so a statement reads only such rows; the page with them still has 7 rows, up to id(6). A limit of 0
-// gives no row. Source of truth: the rows by SQL, and the key order of docs/spec/data.md#postgresql.
-#[tokio::test]
-async fn wanted_after_pages_each_row_once() {
-    let db = TempDb::postgres_only().await;
-    let r = relays(&db, 3).await;
-    let collect = db.store_as("collect").await;
-    collect.want(r[0], t(DAY_START), &ids(0..30)).await.unwrap();
-    collect
-        .want(r[1], t(DAY_START + 1), &ids(10..40))
-        .await
-        .unwrap();
-    collect
-        .want(r[2], t(DAY_START + 2), &ids(20..25))
-        .await
-        .unwrap();
-    let failed = wanted::Key {
-        id: id(12).0,
-        relay: key(r[1]),
-    };
-    wanted::set_attempts(db.postgres(), &[(failed, 1)])
-        .await
-        .unwrap();
-    // 9 odd ids in a row, more than a page of 7: 4 of 33 bytes after id(4), then 5 of 31 bytes before id(5).
-    for k in 0..9u8 {
-        let mut odd = if k < 4 {
-            id(4).0.to_vec()
-        } else {
-            id(5).0[..30].to_vec()
-        };
-        odd.push(k);
-        db.postgres()
-            .execute(
-                "INSERT INTO wanted (id, relay, at) VALUES ($1, $2, $3)",
-                &[&odd, &key(r[0]), &t(DAY_START)],
-            )
-            .await
-            .unwrap();
-    }
-    assert_eq!(collect.wanted_after(None, 0).await.unwrap(), []);
-
-    let first = wanted_by_key(&db).await;
-    let k = |n: u32, relay: usize| wanted::Key {
-        id: id(n).0,
-        relay: key(r[relay]),
-    };
-    let other = connect(&db).await;
-    let (mut seen, mut after, mut pages) = (Vec::new(), None, 0);
-    let (mut added, mut gone_ahead) = (Vec::new(), Vec::new());
-    loop {
-        let page = collect.wanted_after(after, 7).await.unwrap();
-        assert!(page.len() <= 7, "page {pages}: {}", page.len());
-        if pages == 0 {
-            let keys: Vec<wanted::Key> = page.iter().map(|w| w.key).collect();
-            assert_eq!(keys, (0..7).map(|n| k(n, 0)).collect::<Vec<_>>());
-        }
-        let Some(last) = page.last().map(|w| w.key) else {
-            break;
-        };
-        after = Some(last);
-        seen.extend(page);
-        pages += 1;
-        match pages {
-            // Before and after the last row read: one row added and one deleted on each side.
-            1 => {
-                for (n, relay, at) in [(1, 2, DAY_START + 9), (35, 2, DAY_START + 9)] {
-                    collect.want(r[relay], t(at), &[id(n)]).await.unwrap();
-                }
-                added.push(k(35, 2));
-                other
-                    .execute(
-                        "DELETE FROM wanted WHERE (id, relay) IN (($1, $2), ($3, $4))",
-                        &[&&id(0).0[..], &key(r[0]), &&id(30).0[..], &key(r[1])],
-                    )
-                    .await
-                    .unwrap();
-                gone_ahead.push(k(30, 1));
-            }
-            // An open transaction deletes the next row and adds one just after the last row read.
-            2 => {
-                let next = first.range(last..).nth(1).map(|(k, _)| *k).unwrap();
-                let mut between = last;
-                between.id[31] = 0x5b;
-                other.batch_execute("BEGIN").await.unwrap();
-                other
-                    .execute(
-                        "DELETE FROM wanted WHERE id = $1 AND relay = $2",
-                        &[&&next.id[..], &next.relay],
-                    )
-                    .await
-                    .unwrap();
-                other
-                    .execute(
-                        "INSERT INTO wanted (id, relay, at) VALUES ($1, $2, $3)",
-                        &[&&between.id[..], &between.relay, &t(DAY_START)],
-                    )
-                    .await
-                    .unwrap();
-                let open = collect.wanted_after(after, 7).await.unwrap();
-                assert_eq!(open.first().map(|w| w.key), Some(next));
-                assert!(open.iter().all(|w| w.key != between), "{open:?}");
-                other.batch_execute("ROLLBACK").await.unwrap();
-            }
-            _ => {}
-        }
-    }
-    let last = wanted_by_key(&db).await;
-    let keys: Vec<wanted::Key> = seen.iter().map(|w| w.key).collect();
-    assert!(keys.windows(2).all(|p| p[0] < p[1]), "{keys:?}");
-    for w in &seen {
-        let stored = first.get(&w.key).or_else(|| last.get(&w.key));
-        assert_eq!(stored, Some(&(w.at, w.attempts)), "{:?}", w.key);
-    }
-    for key in first.keys().filter(|key| last.contains_key(key)) {
-        assert!(keys.contains(key), "{key:?} present at both reads");
-    }
-    for key in &gone_ahead {
-        assert!(
-            !keys.contains(key),
-            "{key:?} deleted before the pages reached it"
-        );
-    }
-    for key in &added {
-        assert!(keys.contains(key), "{key:?} added after the last row read");
-    }
-    assert!(keys.contains(&k(12, 1)));
-}
-
-/// The plan of PostgreSQL for the last statement of the connection named `name`: its text as `pg_stat_activity` shows
-/// it, which the client sent, planned again with `params`, the values that the client bound to it.
-async fn plan_of_last(
-    db: &TempDb,
-    name: &str,
-    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-) -> String {
-    let text: String = db
-        .postgres()
-        .query_one(
-            "SELECT query FROM pg_stat_activity WHERE datname = current_database() AND application_name = $1 \
-             ORDER BY query_start DESC NULLS LAST LIMIT 1",
-            &[&name],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    let plan = db
-        .postgres()
-        .query(&format!("EXPLAIN {text}"), params)
-        .await
-        .unwrap_or_else(|e| panic!("EXPLAIN {text}: {e}"));
-    let lines: Vec<String> = plan.iter().map(|r| r.get(0)).collect();
-    lines.join("\n")
-}
-
-// Property: each statement that `Store::wanted_after` sends reads its page on the primary key of `wanted`: PostgreSQL
-// plans it as an index scan of `wanted_pkey` under the LIMIT, with no Seq Scan and no Sort, for the first page and for
-// a page after a key. The table holds 100,000 rows in random key order with fresh statistics, so a page of 8,000 (the
-// page of the sweep of collect) is 8% of it, and a statement that the planner cannot run on the key order is planned
-// as a scan of the whole table and a sort: so it was with the test of the id length in the statement (#1931; 5.27 M
-// rows: 423 MB read and up to 887 ms a page). The two pages are the first 16,000 keys.
-// Source of truth: the plan of PostgreSQL (`EXPLAIN`) for the text that `pg_stat_activity` shows for the connection
-// of the store, with the values of the call; the keys by SQL.
-#[tokio::test]
-async fn wanted_after_reads_on_the_primary_key() {
-    const PAGE: u32 = 8_000;
-    let db = TempDb::postgres_only().await;
-    let r: Vec<i32> = relays(&db, 20).await.into_iter().map(key).collect();
-    db.postgres()
-        .execute(
-            "INSERT INTO wanted (id, relay, at) \
-             SELECT sha256(int4send(n)), ($1::integer[])[n % 20 + 1], now() FROM generate_series(0, 99999) AS n",
-            &[&r],
-        )
-        .await
-        .unwrap();
-    db.postgres()
-        .batch_execute("VACUUM ANALYZE wanted")
-        .await
-        .unwrap();
-    let store = db.store_on("collect", &pg_url_as(&db, "pages")).await;
-    let limit = i64::from(PAGE);
-    let by_key = |plan: &str| {
-        assert!(
-            plan.contains("Index Scan using wanted_pkey on wanted"),
-            "{plan}"
-        );
-        assert!(
-            !plan.contains("Seq Scan") && !plan.contains("Sort"),
-            "{plan}"
-        );
-    };
-
-    let first = store.wanted_after(None, PAGE).await.unwrap();
-    by_key(&plan_of_last(&db, "pages", &[&limit]).await);
-    let last = first.last().unwrap().key;
-    let second = store.wanted_after(Some(last), PAGE).await.unwrap();
-    by_key(&plan_of_last(&db, "pages", &[&&last.id[..], &last.relay, &limit]).await);
-
-    let keys: Vec<wanted::Key> = first.iter().chain(&second).map(|w| w.key).collect();
-    let by_sql: Vec<wanted::Key> = db
-        .postgres()
-        .query(
-            "SELECT id, relay FROM wanted ORDER BY id, relay LIMIT $1",
-            &[&(2 * limit)],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| {
-            let id: Vec<u8> = r.get(0);
-            wanted::Key {
-                id: id.try_into().unwrap(),
-                relay: r.get(1),
-            }
-        })
-        .collect();
-    assert_eq!(keys, by_sql);
 }
 
 /// A connection of its own to the PostgreSQL database of `db`: another process.
@@ -1422,676 +692,6 @@ async fn probe_fields_read_and_write() {
     assert!(matches!(e, Error::NoRelay { relay: u32::MAX }), "{e}");
 }
 
-/// The attempts of each `wanted` row of `id`, by relay, by SQL.
-async fn attempts(db: &TempDb, id: EventId) -> BTreeMap<i32, i16> {
-    db.postgres()
-        .query(
-            "SELECT relay, attempts FROM wanted WHERE id = $1",
-            &[&&id.0[..]],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| (r.get(0), r.get(1)))
-        .collect()
-}
-
-// Property: the rows of given ids of a relay as stored; the announcers of given ids, in (id, relay) order; one failed
-// fetch counts on every key of the id, and at the third every key of the id leaves, also one that a relay added after
-// the first failure, and the id is returned once. A row left with an odd value (attempts at the end of `smallint`, an
-// id of 31 or 33 bytes that starts as a wanted id) breaks no call, is read by none, and never leaves with a wanted id.
-// Source of truth: the rows by SQL and docs/spec/collect.md#nip77 ("The third failure is a fact of the id ... it
-// deletes every wanted row of the id").
-#[tokio::test]
-async fn wanted_doors() {
-    let db = TempDb::postgres_only().await;
-    let r = relays(&db, 3).await;
-    let (a, b, c) = (r[0], r[1], r[2]);
-    let collect = db.store_as("collect").await;
-    collect.want(a, t(DAY_START), &ids(1..4)).await.unwrap();
-    collect.want(b, t(DAY_START + 1), &ids(2..4)).await.unwrap();
-    for len in [31, 33] {
-        let mut odd = vec![0u8; len];
-        odd[..31].copy_from_slice(&id(2).0[..31]);
-        db.postgres()
-            .execute(
-                "INSERT INTO wanted (id, relay, at, attempts) VALUES ($1, $2, $3, 2)",
-                &[&odd, &key(a), &t(DAY_START)],
-            )
-            .await
-            .unwrap();
-    }
-
-    let rows_b: Vec<([u8; 32], SystemTime, i16)> = collect
-        .wanted(b, &ids(1..4))
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|w| (w.key.id, w.at, w.attempts))
-        .collect();
-    assert_eq!(
-        rows_b,
-        [
-            (id(2).0, t(DAY_START + 1), 0),
-            (id(3).0, t(DAY_START + 1), 0)
-        ]
-    );
-    // The relay with the odd rows: the read of the id that they start as gives its one row of 32 bytes.
-    let rows_a: Vec<([u8; 32], i16)> = collect
-        .wanted(a, &[id(2)])
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|w| (w.key.id, w.attempts))
-        .collect();
-    assert_eq!(rows_a, [(id(2).0, 0)]);
-    assert_eq!(
-        collect
-            .announcers(&[id(3), id(2), id(9), id(2)])
-            .await
-            .unwrap(),
-        [(id(2), a), (id(2), b), (id(3), a), (id(3), b)]
-    );
-
-    assert_eq!(collect.fetch_failed(&[id(2)], &[]).await.unwrap(), []);
-    assert_eq!(
-        attempts(&db, id(2)).await,
-        BTreeMap::from([(key(a), 1), (key(b), 1)])
-    );
-    // A relay announces the id after its first failure.
-    collect.want(c, t(DAY_START + 2), &[id(2)]).await.unwrap();
-    assert_eq!(
-        collect.fetch_failed(&[id(2), id(9)], &[]).await.unwrap(),
-        []
-    );
-    assert_eq!(
-        attempts(&db, id(2)).await,
-        BTreeMap::from([(key(a), 2), (key(b), 2), (key(c), 1)])
-    );
-    assert_eq!(
-        collect.fetch_failed(&[id(2), id(2)], &[]).await.unwrap(),
-        [id(2)]
-    );
-    assert_eq!(attempts(&db, id(2)).await, BTreeMap::new());
-    assert_eq!(collect.announcers(&[id(2)]).await.unwrap(), []);
-    // The odd rows stay; id 3 counted nothing.
-    let odd: i64 = db
-        .postgres()
-        .query_one(
-            "SELECT count(*) FROM wanted WHERE length(id) <> 32 AND attempts = 2",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(odd, 2);
-    assert_eq!(
-        attempts(&db, id(3)).await,
-        BTreeMap::from([(key(a), 0), (key(b), 0)])
-    );
-
-    // Attempts at both ends of `smallint`, written by hand: the row at the top leaves with every key of its id.
-    collect.want(a, t(DAY_START), &[id(7)]).await.unwrap();
-    collect.want(b, t(DAY_START), &[id(7)]).await.unwrap();
-    db.postgres()
-        .execute(
-            "UPDATE wanted SET attempts = CASE WHEN relay = $2 THEN 32767 ELSE -32768 END WHERE id = $1",
-            &[&&id(7).0[..], &key(a)],
-        )
-        .await
-        .unwrap();
-    assert_eq!(collect.fetch_failed(&[id(7)], &[]).await.unwrap(), [id(7)]);
-    assert_eq!(attempts(&db, id(7)).await, BTreeMap::new());
-    assert_eq!(collect.fetch_failed(&[], &[]).await.unwrap(), []);
-}
-
-// Property: at the third failure of an id the row of a relay with an open session that was never asked for it stays,
-// with one attempt left, whatever its count was; every other row of the id leaves. Its next failure is the third again,
-// and with nobody left to keep it goes too. A pair to keep changes nothing before the third failure, for an id that did
-// not fail, and when it names no row. Source of truth: docs/spec/collect.md#nip77 ("Unserved ids"), the rows by SQL.
-#[tokio::test]
-async fn third_failure_keeps_the_rows_of_the_unasked() {
-    let db = TempDb::postgres_only().await;
-    let r = relays(&db, 3).await;
-    let (a, b, c) = (r[0], r[1], r[2]);
-    let collect = db.store_as("collect").await;
-    for (relay, of) in [(a, 1..3), (b, 1..3), (c, 1..2)] {
-        collect.want(relay, t(DAY_START), &ids(of)).await.unwrap();
-    }
-    let keep = [(id(1), a), (id(2), a), (id(1), RelayId(999_999))];
-    for n in 1..3 {
-        assert_eq!(collect.fetch_failed(&[id(1)], &keep).await.unwrap(), []);
-        let all = [a, b, c].map(|r| (key(r), n));
-        assert_eq!(attempts(&db, id(1)).await, BTreeMap::from(all));
-    }
-    // A session of a relay that announces the id now: its row has no failure yet.
-    db.postgres()
-        .execute(
-            "UPDATE wanted SET attempts = 0 WHERE id = $1 AND relay = $2",
-            &[&&id(1).0[..], &key(a)],
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        collect.fetch_failed(&[id(1)], &keep).await.unwrap(),
-        [id(1)]
-    );
-    assert_eq!(attempts(&db, id(1)).await, BTreeMap::from([(key(a), 2)]));
-    let both = BTreeMap::from([(key(a), 0), (key(b), 0)]);
-    assert_eq!(attempts(&db, id(2)).await, both);
-    assert_eq!(collect.fetch_failed(&[id(1)], &[]).await.unwrap(), [id(1)]);
-    assert_eq!(attempts(&db, id(1)).await, BTreeMap::new());
-}
-
-/// Waits until `n` backends of this database other than the test's own wait on a lock, polling both calls so that
-/// neither can end first unseen. No sleep: each round is one query.
-async fn until_waiting<A: std::fmt::Debug, B: std::fmt::Debug>(
-    db: &TempDb,
-    n: i64,
-    one: &mut std::pin::Pin<&mut impl Future<Output = A>>,
-    two: &mut std::pin::Pin<&mut impl Future<Output = B>>,
-) {
-    loop {
-        let waiting = async {
-            let pg = db.postgres();
-            pg.query_one("SELECT pg_stat_clear_snapshot()", &[])
-                .await
-                .unwrap();
-            pg.query_one(
-                "SELECT count(*) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid() \
-                 AND wait_event_type = 'Lock'",
-                &[&db.name()],
-            )
-            .await
-            .unwrap()
-            .get::<_, i64>(0)
-        };
-        tokio::select! {
-            r = one.as_mut() => panic!("a call ended before it waited: {r:?}"),
-            r = two.as_mut() => panic!("a call ended before it waited: {r:?}"),
-            w = waiting => if w >= n { return },
-        }
-    }
-}
-
-// Property: two processes that count a failed fetch of the same id at once count 2: two calls that wait on the same
-// rows, from 0 attempts, leave 2; from 1, the second call counts the third failure, so the id leaves and exactly one
-// call returns it. A call dropped while it waits counts nothing, and the next call of the same store counts once.
-// Source of truth: the rows by SQL, and the count of calls made here.
-#[tokio::test]
-async fn fetch_failed_races_and_cancel() {
-    let db = TempDb::postgres_only().await;
-    let a = relays(&db, 1).await[0];
-    let (one, two) = (db.store_as("collect").await, db.store_as("collect").await);
-    assert_eq!(one.want(a, t(DAY_START), &ids(1..4)).await.unwrap(), 3);
-    db.postgres()
-        .execute(
-            "UPDATE wanted SET attempts = 1 WHERE id = $1",
-            &[&&id(2).0[..]],
-        )
-        .await
-        .unwrap();
-
-    for (n, before) in [(1, 0), (2, 1)] {
-        // The test holds the row, so both calls wait on it and then run one after the other on what the first left.
-        let pg = db.postgres();
-        pg.batch_execute("BEGIN").await.unwrap();
-        pg.execute(
-            "SELECT 1 FROM wanted WHERE id = $1 FOR UPDATE",
-            &[&&id(n).0[..]],
-        )
-        .await
-        .unwrap();
-        let first = [id(n)];
-        let mut x = pin!(one.fetch_failed(&first, &[]));
-        let mut y = pin!(two.fetch_failed(&first, &[]));
-        until_waiting(&db, 2, &mut x, &mut y).await;
-        pg.batch_execute("COMMIT").await.unwrap();
-        let (x, y) = tokio::join!(x, y);
-        let mut gone = x.unwrap();
-        gone.extend(y.unwrap());
-        if before == 0 {
-            assert_eq!(gone, []);
-            assert_eq!(attempts(&db, id(n)).await, BTreeMap::from([(key(a), 2)]));
-        } else {
-            assert_eq!(gone, [id(n)]);
-            assert_eq!(attempts(&db, id(n)).await, BTreeMap::new());
-        }
-    }
-
-    // A cancel while the call waits on the row: the transaction ends with its connection.
-    let pg = db.postgres();
-    pg.batch_execute("BEGIN").await.unwrap();
-    pg.execute(
-        "SELECT 1 FROM wanted WHERE id = $1 FOR UPDATE",
-        &[&&id(3).0[..]],
-    )
-    .await
-    .unwrap();
-    {
-        let third = [id(3)];
-        let mut call = pin!(one.fetch_failed(&third, &[]));
-        until_blocked(&db, &mut call).await;
-    }
-    pg.batch_execute("ROLLBACK").await.unwrap();
-    assert_eq!(one.fetch_failed(&[id(3)], &[]).await.unwrap(), []);
-    assert_eq!(attempts(&db, id(3)).await, BTreeMap::from([(key(a), 1)]));
-}
-
-/// Writes the `wanted` row (id, relay) of each id of `ids` by SQL, at `DAY_START` with no attempt.
-async fn put_rows(db: &TempDb, relay: RelayId, ids: &[EventId]) {
-    let ids: Vec<&[u8]> = ids.iter().map(|i| &i.0[..]).collect();
-    db.postgres()
-        .execute(
-            "INSERT INTO wanted (id, relay, at) SELECT id, $2, $3 FROM unnest($1::bytea[]) AS u(id)",
-            &[&ids, &key(relay), &t(DAY_START)],
-        )
-        .await
-        .unwrap();
-}
-
-fn k(id: EventId, relay: RelayId) -> wanted::Key {
-    wanted::Key {
-        id: id.0,
-        relay: key(relay),
-    }
-}
-
-/// The key of each `wanted` row by SQL, in (id, relay) order.
-async fn keys(db: &TempDb) -> Vec<wanted::Key> {
-    wanted_by_key(db).await.into_keys().collect()
-}
-
-/// Counts the DELETE statements on `wanted` from now on, also one that deletes no row: a statement trigger of the
-/// test adds one to the one row of `deletes` at each. Read with `deletes`.
-async fn count_deletes(db: &TempDb) {
-    db.postgres()
-        .batch_execute(
-            "CREATE TABLE deletes (n bigint NOT NULL); INSERT INTO deletes VALUES (0); \
-             CREATE FUNCTION count_delete() RETURNS trigger LANGUAGE plpgsql AS \
-             $$BEGIN UPDATE deletes SET n = n + 1; RETURN NULL; END$$; \
-             CREATE TRIGGER count_delete AFTER DELETE ON wanted FOR EACH STATEMENT EXECUTE FUNCTION count_delete()",
-        )
-        .await
-        .unwrap();
-}
-
-async fn deletes(db: &TempDb) -> i64 {
-    db.postgres()
-        .query_one("SELECT n FROM deletes", &[])
-        .await
-        .unwrap()
-        .get(0)
-}
-
-// Property: `Store::unwant(relay, ids)` deletes exactly the rows (id, relay) of the named ids and returns how many: a
-// row of another relay with a named id stays, an id with no row deletes nothing, and the same call again deletes
-// nothing. 1,200 ids that have rows, named in reverse order and twice, delete their 1,200 rows once in three
-// statements (each id once, 500 keys a statement), and the same ids of another relay keep their rows. A relay id
-// outside the key range is refused as no relay, deletes nothing and sends no statement. Source of truth: the rows
-// that the test wrote and read with SQL, the statements counted by a trigger of the test, the key (id, relay) of
-// docs/spec/data.md#postgresql, and the 500 keys a statement of docs/spec/flow.md#wanted-delete.
-#[tokio::test]
-async fn unwant_deletes_only_named_rows() {
-    let db = TempDb::postgres_only().await;
-    let r = relays(&db, 2).await;
-    let (relay, b) = (r[0], r[1]);
-    let collect = db.store_as("collect").await;
-    let (x, y, z, w) = (id(1), id(2), id(3), id(4));
-    put_rows(&db, relay, &[x, y, z]).await;
-    put_rows(&db, b, &[x]).await;
-    count_deletes(&db).await;
-
-    assert_eq!(collect.unwant(relay, &[x, z, w]).await.unwrap(), 2);
-    assert_eq!(keys(&db).await, [k(x, b), k(y, relay)]);
-    assert_eq!(collect.unwant(relay, &[x, z, w]).await.unwrap(), 0);
-    assert_eq!(keys(&db).await, [k(x, b), k(y, relay)]);
-    assert_eq!(deletes(&db).await, 2);
-
-    let many = ids(1_000..2_200);
-    put_rows(&db, relay, &many).await;
-    put_rows(&db, b, &many).await;
-    let mut named: Vec<EventId> = many.iter().rev().copied().collect();
-    named.extend_from_slice(&many);
-    assert_eq!(collect.unwant(relay, &named).await.unwrap(), 1_200);
-    assert_eq!(deletes(&db).await, 2 + 3);
-    let mut left: Vec<wanted::Key> = many.iter().map(|&i| k(i, b)).collect();
-    left.extend([k(x, b), k(y, relay)]);
-    left.sort_unstable();
-    assert_eq!(keys(&db).await, left);
-
-    let e = collect
-        .unwant(RelayId(u32::MAX), &[x, y])
-        .await
-        .unwrap_err();
-    assert!(matches!(e, Error::NoRelay { relay: u32::MAX }), "{e}");
-    assert_eq!(keys(&db).await, left);
-    assert_eq!(deletes(&db).await, 2 + 3);
-}
-
-// Property: a call sends at most 500 keys in a statement, in id order whatever the order of the call, and commits each
-// statement alone: 1,200 ids named in reverse order, with a row trigger that refuses the delete of the 1,101st id in
-// id order, fail the call; the rows of the 1,000 lowest ids (the first two statements) are gone and the 200 highest
-// (the third) stay; the same call again deletes those 200. An empty list deletes nothing and sends no statement: it
-// returns 0 while a statement trigger refuses every DELETE of the table, which a list of one id meets. A list of
-// 1,000,000 ids, the cap of a relay, of which 1,000 have a row, deletes those 1,000 and no row of another relay, in
-// 2,000 statements, counted by a trigger of the test.
-// Source of truth: docs/spec/flow.md#wanted-delete (statements of 500 keys, each in key order), #1923, Design (no
-// transaction over two statements; a call again deletes what is left), and the rows by SQL.
-#[tokio::test]
-async fn unwant_statements_empty_and_huge() {
-    let db = TempDb::postgres_only().await;
-    let r = relays(&db, 2).await;
-    let (relay, b) = (r[0], r[1]);
-    let collect = db.store_as("collect").await;
-    let pg = db.postgres();
-
-    let all = ids(0..1_200);
-    put_rows(&db, relay, &all).await;
-    let refused: String = id(1_100)
-        .0
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    pg.batch_execute(&format!(
-        "CREATE FUNCTION refuse_one() RETURNS trigger LANGUAGE plpgsql AS \
-         $$BEGIN IF OLD.id = '\\x{refused}'::bytea THEN RAISE EXCEPTION 'delete refused by the test'; END IF; \
-         RETURN OLD; END$$; \
-         CREATE TRIGGER refuse_one BEFORE DELETE ON wanted FOR EACH ROW EXECUTE FUNCTION refuse_one()"
-    ))
-    .await
-    .unwrap();
-    let named: Vec<EventId> = all.iter().rev().copied().collect();
-    let e = collect.unwant(relay, &named).await.unwrap_err();
-    assert!(matches!(e, Error::Postgres { .. }), "{e}");
-    let third: Vec<wanted::Key> = ids(1_000..1_200).into_iter().map(|i| k(i, relay)).collect();
-    assert_eq!(keys(&db).await, third);
-    pg.batch_execute("DROP TRIGGER refuse_one ON wanted")
-        .await
-        .unwrap();
-    assert_eq!(collect.unwant(relay, &named).await.unwrap(), 200);
-    assert_eq!(keys(&db).await, []);
-
-    put_rows(&db, relay, &ids(0..3)).await;
-    pg.batch_execute(
-        "CREATE FUNCTION refuse_all() RETURNS trigger LANGUAGE plpgsql AS \
-         $$BEGIN RAISE EXCEPTION 'delete refused by the test'; END$$; \
-         CREATE TRIGGER refuse_all BEFORE DELETE ON wanted FOR EACH STATEMENT EXECUTE FUNCTION refuse_all()",
-    )
-    .await
-    .unwrap();
-    assert_eq!(collect.unwant(relay, &[]).await.unwrap(), 0);
-    let e = collect.unwant(relay, &[id(9)]).await.unwrap_err();
-    assert!(matches!(e, Error::Postgres { .. }), "{e}");
-    pg.batch_execute("DROP TRIGGER refuse_all ON wanted")
-        .await
-        .unwrap();
-    assert_eq!(keys(&db).await.len(), 3);
-
-    pg.execute("DELETE FROM wanted", &[]).await.unwrap();
-    let held: Vec<EventId> = (0..1_000).map(|n| id(n * 1_000)).collect();
-    put_rows(&db, relay, &held).await;
-    put_rows(&db, b, &held).await;
-    count_deletes(&db).await;
-    assert_eq!(
-        collect.unwant(relay, &ids(0..1_000_000)).await.unwrap(),
-        1_000
-    );
-    assert_eq!(deletes(&db).await, 2_000);
-    let kept: Vec<wanted::Key> = held.iter().map(|&i| k(i, b)).collect();
-    assert_eq!(keys(&db).await, kept);
-}
-
-// Property: a call stopped between two statements keeps the statements that committed, and the same call again
-// deletes the rest, each row once. The test holds the first key of the second statement, so the call waits there.
-// A drop of the call (its task ends): the statement already sent runs to its end in the backend, before the next
-// statement of the same store, so the call again deletes only the 200 rows of the third statement. A kill of the
-// process (its connection ends, and the database takes no new one meanwhile, so the store cannot send the statement
-// again): the rows of the first statement (the 500 lowest ids) are gone and the other 700 stay; the call again of a new
-// store deletes those 700. No row of another relay goes. Source of truth: #1923, Design (no transaction over two
-// statements; a call again deletes what is left), docs/spec/flow.md#wanted-delete (500 keys a statement), and the rows
-// by SQL.
-#[tokio::test]
-async fn unwant_stopped_between_statements() {
-    let db = TempDb::postgres_only().await;
-    let r = relays(&db, 2).await;
-    let (relay, b) = (r[0], r[1]);
-    let all = ids(0..1_200);
-    put_rows(&db, b, &all).await;
-    let others: Vec<wanted::Key> = all.iter().map(|&i| k(i, b)).collect();
-    let pg = db.postgres();
-    let hold = async || {
-        pg.batch_execute("BEGIN").await.unwrap();
-        pg.execute(
-            "SELECT 1 FROM wanted WHERE id = $1 AND relay = $2 FOR UPDATE",
-            &[&&id(500).0[..], &key(relay)],
-        )
-        .await
-        .unwrap();
-    };
-
-    put_rows(&db, relay, &all).await;
-    let stopped = db.store_as("collect").await;
-    hold().await;
-    {
-        let mut call = pin!(stopped.unwant(relay, &all));
-        until_blocked(&db, &mut call).await;
-    }
-    pg.batch_execute("COMMIT").await.unwrap();
-    assert_eq!(stopped.unwant(relay, &all).await.unwrap(), 200);
-    assert_eq!(keys(&db).await, others);
-
-    put_rows(&db, relay, &all).await;
-    hold().await;
-    {
-        let killed = db.store_as("collect").await;
-        let mut call = pin!(killed.unwant(relay, &all));
-        let pid = until_blocked(&db, &mut call).await;
-        db.allow_connections(false).await;
-        end_backend(&db, pid).await;
-        assert!(call.await.is_err());
-        db.allow_connections(true).await;
-    }
-    pg.batch_execute("ROLLBACK").await.unwrap();
-    let mut left: Vec<wanted::Key> = ids(500..1_200).into_iter().map(|i| k(i, relay)).collect();
-    left.extend_from_slice(&others);
-    left.sort_unstable();
-    assert_eq!(keys(&db).await, left);
-    let restarted = db.store_as("collect").await;
-    assert_eq!(restarted.unwant(relay, &all).await.unwrap(), 700);
-    assert_eq!(keys(&db).await, others);
-}
-
-// Property: a statement that PostgreSQL ends with a deadlock (40P01) runs again, 3 runs in all: after 2 such ends the
-// third run deletes each row once and the call returns `Ok`; a third such end is the error of the call, and the rows
-// stay. Any other error ends the call at its first run. A statement trigger of the test ends the first runs with the
-// code that the test chose, and a sequence, which no rollback takes back, counts the runs. Source of truth: the runs
-// counted by the sequence, the rows by SQL, and the rule of the door: PostgreSQL rolls a statement ended by 40P01 back
-// whole, so a run again deletes each row once.
-#[tokio::test]
-async fn unwant_deadlock_runs_again() {
-    let db = TempDb::postgres_only().await;
-    let relay = relays(&db, 1).await[0];
-    let collect = db.store_as("collect").await;
-    let pg = db.postgres();
-    pg.batch_execute(
-        "CREATE SEQUENCE runs; CREATE TABLE ends (n bigint NOT NULL, code text NOT NULL); \
-         CREATE FUNCTION end_run() RETURNS trigger LANGUAGE plpgsql AS \
-         $$DECLARE e ends; BEGIN SELECT * INTO e FROM ends; \
-         IF nextval('runs') <= e.n THEN RAISE EXCEPTION 'ended by the test' USING ERRCODE = e.code; END IF; \
-         RETURN NULL; END$$; \
-         CREATE TRIGGER end_run BEFORE DELETE ON wanted FOR EACH STATEMENT EXECUTE FUNCTION end_run()",
-    )
-    .await
-    .unwrap();
-    // (ends, their code) -> (the result of the call, the runs)
-    let case = async |ends: i64, code: &str| {
-        pg.execute("DELETE FROM ends", &[]).await.unwrap();
-        pg.execute("INSERT INTO ends VALUES ($1, $2)", &[&ends, &code])
-            .await
-            .unwrap();
-        pg.batch_execute("ALTER SEQUENCE runs RESTART")
-            .await
-            .unwrap();
-        put_rows(&db, relay, &ids(0..3)).await;
-        let result = collect.unwant(relay, &ids(0..3)).await;
-        let row = pg
-            .query_one("SELECT last_value, is_called FROM runs", &[])
-            .await
-            .unwrap();
-        let runs: i64 = if row.get(1) { row.get(0) } else { 0 };
-        (result, runs)
-    };
-
-    let (result, runs) = case(0, "40P01").await;
-    assert_eq!((result.unwrap(), runs), (3, 1));
-    let (result, runs) = case(2, "40P01").await;
-    assert_eq!((result.unwrap(), runs), (3, 3));
-    assert_eq!(keys(&db).await, []);
-    let (result, runs) = case(3, "40P01").await;
-    let e = result.unwrap_err();
-    assert!(deadlock(&e), "{e}");
-    assert_eq!(runs, 3);
-    assert_eq!(keys(&db).await.len(), 3);
-    pg.execute("DELETE FROM wanted WHERE relay = $1", &[&key(relay)])
-        .await
-        .unwrap();
-    let (result, runs) = case(3, "P0001").await;
-    let e = result.unwrap_err();
-    assert!(matches!(e, Error::Postgres { .. }) && !deadlock(&e), "{e}");
-    assert_eq!(runs, 1);
-    assert_eq!(keys(&db).await.len(), 3);
-}
-
-/// Whether `e` is the end of a statement by the deadlock check of PostgreSQL.
-fn deadlock(e: &Error) -> bool {
-    matches!(e, Error::Postgres { source, .. }
-        if source.code() == Some(&tokio_postgres::error::SqlState::T_R_DEADLOCK_DETECTED))
-}
-
-// Property: the delete of a failed session, raced by the next session of its relay and by an epoch transaction on the
-// same keys, loses no row that the next session wrote and leaves no row of the failed session. A `want` of a key while
-// the call's statement holds its row waits for it and then writes its own row, with its own time. An epoch
-// transaction that deletes a key of the call first: the call waits for it and deletes the key only when the epoch
-// rolled back, so each row counts once, in the epoch or in the call. An epoch transaction that holds a key of the call
-// and then deletes a lower one while the call's statement holds it: PostgreSQL ends one of the two (40P01), or none
-// when the statement takes the keys in another order; the call runs an ended statement again and returns `Ok`
-// whichever it is, no row of the failed session is left, and each row counted once. The row of another relay with the
-// same id stays.
-// Source of truth: the rows by SQL, the key (id, relay) of docs/spec/data.md#postgresql,
-// docs/spec/collect.md#spot-checks (a failed session's `wanted` rows are deleted), and #1923, Design (a call again
-// deletes what is left).
-#[tokio::test]
-async fn unwant_races_want_and_the_epoch() {
-    let db = TempDb::postgres_only().await;
-    let r = relays(&db, 2).await;
-    let (relay, b) = (r[0], r[1]);
-    let (failed, next) = (db.store_as("collect").await, db.store_as("collect").await);
-    let pg = db.postgres();
-
-    // The next session wants id 1 while the call's statement holds its row: the test holds id 3, the last key.
-    put_rows(&db, relay, &ids(0..4)).await;
-    put_rows(&db, b, &[id(1)]).await;
-    pg.batch_execute("BEGIN").await.unwrap();
-    pg.execute(
-        "SELECT 1 FROM wanted WHERE id = $1 AND relay = $2 FOR UPDATE",
-        &[&&id(3).0[..], &key(relay)],
-    )
-    .await
-    .unwrap();
-    let named = ids(0..4);
-    let mut call = pin!(failed.unwant(relay, &named));
-    until_blocked(&db, &mut call).await;
-    let again = [id(1)];
-    let mut want = pin!(next.want(relay, t(DAY_START + 60), &again));
-    until_waiting(&db, 2, &mut call, &mut want).await;
-    pg.batch_execute("COMMIT").await.unwrap();
-    let (call, want) = tokio::join!(call, want);
-    assert_eq!((call.unwrap(), want.unwrap()), (4, 1));
-    assert_eq!(
-        wanted_by_key(&db).await,
-        BTreeMap::from([
-            (k(id(1), relay), (t(DAY_START + 60), 0)),
-            (k(id(1), b), (t(DAY_START), 0)),
-        ])
-    );
-
-    // An epoch transaction deletes id 1 of the relay first, and commits or rolls back.
-    for commit in [true, false] {
-        pg.execute("DELETE FROM wanted WHERE relay = $1", &[&key(relay)])
-            .await
-            .unwrap();
-        put_rows(&db, relay, &ids(0..3)).await;
-        pg.batch_execute("BEGIN").await.unwrap();
-        assert_eq!(wanted::delete_in(pg, &[k(id(1), relay)]).await.unwrap(), 1);
-        let named = ids(0..3);
-        let mut call = pin!(failed.unwant(relay, &named));
-        until_blocked(&db, &mut call).await;
-        pg.batch_execute(if commit { "COMMIT" } else { "ROLLBACK" })
-            .await
-            .unwrap();
-        assert_eq!(call.await.unwrap(), if commit { 2 } else { 3 });
-        assert_eq!(keys(&db).await, [k(id(1), b)]);
-    }
-
-    // An epoch transaction holds id 2 and then deletes id 1, which the call's statement holds while it waits on id 2.
-    put_rows(&db, relay, &ids(1..3)).await;
-    pg.batch_execute("BEGIN").await.unwrap();
-    assert_eq!(wanted::delete_in(pg, &[k(id(2), relay)]).await.unwrap(), 1);
-    let named = ids(1..3);
-    let mut call = pin!(failed.unwant(relay, &named));
-    until_blocked(&db, &mut call).await;
-    // The epoch's delete alone is awaited: PostgreSQL breaks a deadlock in the backends, and the end of the call's
-    // statement waits in its future until the test polls it again, after the epoch transaction ended.
-    let one = [k(id(1), relay)];
-    // (rows of the call, rows of the epoch)
-    let counted = match wanted::delete_in(pg, &one).await {
-        Ok(n) => {
-            pg.batch_execute("COMMIT").await.unwrap();
-            (call.await.unwrap(), 1 + n)
-        }
-        Err(e) => {
-            assert!(deadlock(&e), "{e}");
-            pg.batch_execute("ROLLBACK").await.unwrap();
-            (call.await.unwrap(), 0)
-        }
-    };
-    assert_eq!(counted.0 + counted.1, 2, "{counted:?}");
-    assert_eq!(keys(&db).await, [k(id(1), b)]);
-}
-
-// Property: the SQL user `reader` has no way to the door: PostgreSQL has one role, `bigbrotr`, and none for a reader of
-// SQL, so a store as the reader of the test in ClickHouse and as `reader` in PostgreSQL, with the password of the
-// engine URL, gets no PostgreSQL connection (a refused login, SQLSTATE class 28), and no row goes. This checks the
-// login, not the door: the door itself has no grant to check. The store of collect deletes the same rows. Source of
-// truth: docs/spec/code.md#isolation ("PostgreSQL has one role"), docs/spec/data.md, "Who can know the token"
-// ("PostgreSQL has no user for a reader of SQL"), and the rows by SQL.
-#[tokio::test]
-async fn unwant_refused_to_the_reader() {
-    let db = TempDb::new().await;
-    let relay = relays(&db, 1).await[0];
-    put_rows(&db, relay, &ids(0..3)).await;
-    let url = db.postgres_url();
-    let sep = if url.contains("://") { '&' } else { ' ' };
-    let Err(e) = Store::connect(
-        &ch_url(&db, Some(&db.reader().await)),
-        &format!("{url}{sep}user=reader"),
-    )
-    .await
-    else {
-        panic!("a store as reader got a PostgreSQL connection");
-    };
-    assert!(
-        matches!(&e, Error::Postgres { source, .. }
-            if source.code().is_some_and(|c| c.code().starts_with("28"))),
-        "{e}"
-    );
-    assert_eq!(keys(&db).await.len(), 3);
-    let collect = db.store_as("collect").await;
-    assert_eq!(collect.unwant(relay, &ids(0..3)).await.unwrap(), 3);
-    assert_eq!(keys(&db).await, []);
-}
-
 // Property: whether a collect holds the collect lock of this database: false with none, also while a collect holds
 // the lock of another database and while another key is held; true while another connection holds it; false after
 // that connection ends. Source of truth: the holder taken and dropped here, and a blocking `pg_advisory_lock` of the
@@ -2242,7 +842,7 @@ async fn reopens_after_terminate() {
     end_backends(&db).await;
     assert_eq!(store.w_ms().await.unwrap(), None);
     end_backends(&db).await;
-    assert_eq!(store.want(a, at, &ids(0..3)).await.unwrap(), 3);
+    assert_eq!(store.relay_id(&url, "operator").await.unwrap(), a);
     end_backends(&db).await;
     assert_eq!(
         store.relays().await.unwrap(),
@@ -2260,18 +860,9 @@ async fn reopens_after_terminate() {
     end_backends(&db).await;
     assert_eq!(store.probes(&[a]).await.unwrap()[0].probe, probe);
     end_backends(&db).await;
-    assert_eq!(store.wanted(a, &ids(0..3)).await.unwrap().len(), 3);
+    assert_eq!(store.refetch_rows().await.unwrap(), []);
     end_backends(&db).await;
-    assert_eq!(store.wanted_after(None, 2).await.unwrap().len(), 2);
-    end_backends(&db).await;
-    assert_eq!(store.announcers(&ids(0..3)).await.unwrap().len(), 3);
-    end_backends(&db).await;
-    assert_eq!(store.fetch_failed(&[id(0)], &[]).await.unwrap(), []);
-    assert_eq!(
-        rows(&db, a).await[&id(0).0],
-        (at, 1),
-        "one failed fetch counts once"
-    );
+    assert_eq!(store.end_refetch(&[EventId([1; 32])]).await.unwrap(), 0);
     end_backends(&db).await;
     assert!(!store.collect_locked().await.unwrap());
     end_backends(&db).await;
@@ -2360,7 +951,7 @@ async fn reopens_after_terminate() {
 
 // Property: calls in flight on the connection of a store when its backend ends all succeed, and the store opens one
 // new connection for all of them, 20 times: 32 reads and idempotent writes at once each time, the end among them.
-// Source of truth: `pg_stat_activity` (the backends of the store that started after the end), the `wanted` rows.
+// Source of truth: `pg_stat_activity` (the backends of the store that started after the end).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn calls_in_flight_share_one_new_connection() {
     let db = TempDb::postgres_only().await;
@@ -2377,7 +968,14 @@ async fn calls_in_flight_share_one_new_connection() {
                         .await
                         .map(|r| u64::try_from(r.len()).unwrap())
                 } else {
-                    store.want(a, t(DAY_START), &[id(round * 32 + i)]).await
+                    let probe = Probe {
+                        class: None,
+                        probed_at: Some(t(DAY_START + u64::from(round * 32 + i))),
+                        auth_required: Some(false),
+                        broad_filters_refused: None,
+                        history_filter: None,
+                    };
+                    store.write_probe(a, t(DAY_START), &probe).await.map(|()| 1)
                 }
             });
         }
@@ -2389,7 +987,12 @@ async fn calls_in_flight_share_one_new_connection() {
         assert!(!store.collect_locked().await.unwrap());
         assert_eq!(opened_since(&db, "race", since).await, 1, "round {round}");
     }
-    assert_eq!(rows(&db, a).await.len(), 20 * 16);
+    assert!(
+        store.probes(&[a]).await.unwrap()[0]
+            .probe
+            .probed_at
+            .is_some()
+    );
 }
 
 /// What the proxy of a test does with a new connection and with the answers of PostgreSQL.
@@ -2688,7 +1291,8 @@ async fn lock_never_taken_again_and_postgres_down() {
             e => panic!("hung {hung}: {e}"),
         };
         down(store.relays().await.unwrap_err());
-        down(store.want(a, at, &ids(0..1)).await.unwrap_err());
+        let url = canonical("wss://down.example.com").unwrap();
+        down(store.relay_id(&url, "operator").await.unwrap_err());
         down(store.collect_locked().await.unwrap_err());
         down(c.snapshot(10).await.unwrap_err());
         down(c.count_connection(a, at).await.unwrap_err());
@@ -2705,7 +1309,7 @@ async fn lock_never_taken_again_and_postgres_down() {
     ));
     db.allow_connections(true).await;
     assert_eq!(store.relays().await.unwrap().len(), 1);
-    assert_eq!(store.want(a, at, &ids(0..1)).await.unwrap(), 1);
+    assert_eq!(store.refetch_rows().await.unwrap(), []);
     c.snapshot(10).await.unwrap();
     c.count_connection(a, at).await.unwrap();
     assert_eq!(conns(&db, a).await, (1, 1), "only the count that succeeded");
@@ -2716,7 +1320,7 @@ async fn lock_never_taken_again_and_postgres_down() {
 // the `Error::Timeout` of that connect, so no call waits for a connect timeout of each call before it. Then PostgreSQL
 // answers again and each kind of call succeeds: a timeout counted earlier stops no later call. Race: 3 calls on each
 // of the 3 connections at once on a multi-thread runtime: the shared, pipelined one of the store (`relays`), the one
-// of its transactions (`fetch_failed`, one call at a time) and the one of the `Coordination` (`count_connection`, one
+// of its transactions (`relay_id`, one call at a time) and the one of the `Coordination` (`count_connection`, one
 // call at a time). Source of truth: the connections that the proxy takes while it hangs; the elapsed time of each call
 // is only in the message (a wall-clock assertion is not allowed in the gate).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2738,11 +1342,10 @@ async fn hung_server_one_connect_for_the_calls_that_wait() {
                 let start = std::time::Instant::now();
                 let e = match i % 3 {
                     0 => store.relays().await.map(drop).unwrap_err(),
-                    1 => store
-                        .fetch_failed(&[id(1)], &[])
-                        .await
-                        .map(drop)
-                        .unwrap_err(),
+                    1 => {
+                        let url = canonical("wss://hung.example.com").unwrap();
+                        store.relay_id(&url, "operator").await.unwrap_err()
+                    }
                     _ => c.count_connection(a, at).await.unwrap_err(),
                 };
                 (i, e, start.elapsed())
@@ -2766,7 +1369,8 @@ async fn hung_server_one_connect_for_the_calls_that_wait() {
 
     proxy.set(Fault::Pass);
     assert_eq!(store.relays().await.unwrap().len(), 1);
-    assert_eq!(store.fetch_failed(&[id(1)], &[]).await.unwrap(), []);
+    let url = canonical("wss://hung.example.com").unwrap();
+    store.relay_id(&url, "operator").await.unwrap();
     c.count_connection(a, at).await.unwrap();
     assert_eq!(conns(&db, a).await, (1, 1), "only the count that succeeded");
 }
@@ -2894,4 +1498,50 @@ async fn governor_row_carries_the_commit_limit() {
     limit(Lane::Live).set(5.0);
     g.tick(db.store(), t(DAY_START + 10)).await.unwrap();
     assert_eq!(store_part().await["commit_limit_ms"], 21_042);
+}
+
+// Property: `refetch` keeps one row an id of a job, with its relays in the order given. A read gives every row, the
+// oldest job first; an ended id leaves in every job, an unknown one and one named twice change nothing; the end of a job
+// takes its rows alone. An id twice in one job is an error that writes nothing, and a row written by hand whose id is no
+// event id is not read. Source of truth: the rows by SQL of this test.
+#[tokio::test]
+async fn refetch_rows_by_job() {
+    let db = TempDb::postgres_only().await;
+    let (pg, store) = (db.postgres(), db.store());
+    assert_eq!(store.refetch_rows().await.unwrap(), []);
+    let later = [asks(3, &[7]), asks(1, &[9, 2, 5])];
+    assert_eq!(refetch::insert(pg, 12, &later).await.unwrap(), 2);
+    let first = [asks(2, &[4, 1]), asks(1, &[8])];
+    assert_eq!(refetch::insert(pg, 5, &first).await.unwrap(), 2);
+    let rows = [
+        (5, 1, vec![8]),
+        (5, 2, vec![4, 1]),
+        (12, 1, vec![9, 2, 5]),
+        (12, 3, vec![7]),
+    ];
+    assert_eq!(refetch_of(&db).await, rows);
+    let again = refetch::insert(pg, 5, &[asks(6, &[1]), asks(2, &[1])]).await;
+    assert!(again.is_err());
+    assert_eq!(refetch_of(&db).await, rows);
+    pg.execute("INSERT INTO refetch VALUES (5, '\\x0909', ARRAY[1])", &[])
+        .await
+        .unwrap();
+    let read = [
+        asks(1, &[8]),
+        asks(2, &[4, 1]),
+        asks(1, &[9, 2, 5]),
+        asks(3, &[7]),
+    ];
+    assert_eq!(store.refetch_rows().await.unwrap(), read);
+    let of_job = [
+        refetch::count_job(pg, 5).await,
+        refetch::count_job(pg, 7).await,
+    ];
+    assert_eq!(of_job.map(Result::unwrap), [3, 0]);
+    assert_eq!(refetch::count(pg).await.unwrap(), 5);
+
+    let ended = [1, 1, 4].map(|n| EventId([n; 32]));
+    assert_eq!(store.end_refetch(&ended).await.unwrap(), 2);
+    assert_eq!(refetch::delete_job(pg, 5).await.unwrap(), 2);
+    assert_eq!(refetch_of(&db).await, [(12, 3, vec![7])]);
 }

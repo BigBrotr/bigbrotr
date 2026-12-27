@@ -3,7 +3,9 @@
 
 use bigbrotr_core::doc::{CollectStatus, Lag, Memory, Verdict, every_key_required};
 use bigbrotr_query::ReadError;
-use bigbrotr_query::status::stages::{CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above};
+use bigbrotr_query::status::stages::{
+    CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above, wanted_full,
+};
 use bigbrotr_query::status::{MonthBytes, MonthsRow, PartitionBytes, PartitionName, View};
 use bigbrotr_store::ops::prune::Month;
 use bigbrotr_store::writer::Lane;
@@ -48,8 +50,8 @@ pub(crate) struct CollectDoc {
 }
 format_word!(CollectFormat, "bigbrotr.status.collect/1");
 
-/// The limits that the stages are compared with: those of the configuration, and the bound on `wanted` that the governor
-/// of the row ran with.
+/// The limits that the stages are compared with: those of the configuration, and what the memory of history held at the
+/// tick of the governor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct StageLimits {
@@ -61,7 +63,7 @@ pub(crate) struct StageLimits {
     pub(crate) cold_quota_bytes: u64,
     /// The most new connections in a second.
     pub(crate) new_connections_per_s: u64,
-    /// The most ids that wait for their body.
+    /// The most ids that wait for their body, by the memory that history has for them now.
     pub(crate) wanted_max: u64,
 }
 
@@ -115,9 +117,9 @@ pub(crate) struct HistoryDoc {
     pub(crate) epoch_s: f64,
     /// Null when the tick did not measure them.
     pub(crate) delayed_inserts: Option<u64>,
-    /// Ids announced by NIP-77 whose body is still missing.
+    /// The ids that wait for their body: of the NIP-77 sessions, and of the refetches.
     pub(crate) wanted: u64,
-    /// Above it no new NIP-77 session starts.
+    /// The most of them that the memory of history holds now.
     pub(crate) wanted_max: u64,
     /// The free space of the file system, in bytes.
     pub(crate) disk_free_bytes: u64,
@@ -141,7 +143,7 @@ pub(crate) enum Input {
     Merges,
     Chain,
     Delayed,
-    /// It holds the new NIP-77 sessions, not the credit.
+    /// It holds the NIP-77 lists, not the credit.
     Wanted,
     Disk,
     // docs/spec/flow.md#cold-quota.
@@ -324,7 +326,7 @@ impl Parts for View {
             (Input::Merges, above(g.merges, MERGES_HOT)),
             (Input::Chain, above(g.chain, CHAIN_HOT)),
             (Input::Delayed, g.delayed.is_some_and(|d| d > 0)),
-            (Input::Wanted, g.wanted > g.wanted_max),
+            (Input::Wanted, wanted_full(g.wanted, g.wanted_max)),
             (Input::Disk, g.guard != "none"),
             (Input::Cold, self.inputs().is_some_and(|i| i.cold_holds)),
             (Input::Memory, c.is_some_and(|c| c.history.memory_hold)),

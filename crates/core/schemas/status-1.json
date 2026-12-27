@@ -919,7 +919,7 @@
         },
         "wanted": {
           "title": "Wanted",
-          "description": "Ids announced by NIP-77 whose body is still missing.",
+          "description": "The ids that wait for their body: those of the open NIP-77 lists, and those that a refetch asks again.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

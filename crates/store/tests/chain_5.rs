@@ -9,7 +9,6 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{Event, Level, RelayId};
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::dedupe::Seen;
-use bigbrotr_store::pg::rows::wanted;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{Ack, Change, Lane, Lanes, SessionMethod, SessionRow, Stream};
 use sha2::{Digest, Sha256};
@@ -17,7 +16,6 @@ use sha2::{Digest, Sha256};
 use chain_common::*;
 
 mod chain {
-    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use bigbrotr_store::chain::{self, Inputs, Item, Rows};
@@ -470,49 +468,6 @@ mod chain {
             assert_eq!(ids, [10 * n + 1, 10 * n + 3], "{lane:?}");
         }
         both.kill().await;
-    }
-
-    // Property: the `wanted` row of a body that came live leaves with an epoch of the bulk lane only after the body is
-    // acknowledged: a run killed before that loses neither, so the body is asked again. A delete of another id does not
-    // wait. At a close the bulk lane waits for the body and deletes the row. Source of truth: the `wanted` and `events`
-    // rows by SQL; docs/spec/collect.md#nip77 (a `wanted` row is the only trace of an announced body that is not
-    // stored).
-    #[tokio::test]
-    async fn wanted_row_outlives_its_body_in_the_live_lane() {
-        let db = TempDb::without_fsync().await;
-        let relay = relays(&db, 1).await[0];
-        let events = synthetic(2);
-        let key = |e: &Event| (hex::encode_upper(e.id.0), relay.0);
-        let at = std::time::SystemTime::UNIX_EPOCH;
-        let ids: Vec<_> = events.iter().map(|e| e.id.0).collect();
-        wanted::insert(db.postgres(), relay.0.try_into().unwrap(), at, &ids)
-            .await
-            .unwrap();
-        let deletes = |e: &Event| Item::Arrived(relay, vec![e.id]);
-        let of_live = |seen| {
-            let body = copy(&events[0], relay, SEAL_MS);
-            Item::Copy(body, seen, permit_of(Lane::Live))
-        };
-
-        let mut both = Both::start(db.writers().await, SEAL_MS);
-        both.send(deletes(&events[1]));
-        both.epoch(Lane::Bulk).await;
-        assert_eq!(wanted_keys(&db).await, [key(&events[0])].into());
-        both.send(of_live(Seen::New));
-        both.send(deletes(&events[0]));
-        both.epoch(Lane::Bulk).await;
-        assert_eq!(wanted_keys(&db).await, [key(&events[0])].into());
-        both.kill().await;
-        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 0);
-
-        let both = Both::start(db.writers().await, SEAL_MS + 50_000);
-        both.send(of_live(Seen::Unsure));
-        both.send(deletes(&events[0]));
-        drop(both.rows);
-        both.run.await.unwrap().unwrap();
-        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1);
-        assert_eq!(wanted_keys(&db).await, BTreeSet::new());
-        assert_eq!(broken(&db).await, []);
     }
 
     // Property: the rows of 30 old months that have waited 300 s go out at the same pace in both lanes, 2 parts a

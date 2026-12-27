@@ -5696,10 +5696,61 @@ fn relay_reach_rows() {
 }
 
 /// Property: a sum of receipts has its median: `null` exactly when no receipt counts, never `0` and never above the
-/// sum; a target twice in a month is refused; an empty period has no share, and the kind at `skip` no list. Source of
-/// truth: statistics.md#zap-month and the bullets of api.md#res-stats, by hand.
+/// sum; a target twice in a month is refused; an empty period has no share, and the kind at `skip` no list. A month with
+/// no number has unknown receipts, stands alone in its month, and each number is `null` with its word: never a `0`, one of
+/// them alone, or a word that is not there. Source of truth: statistics.md#zap-month and the bullets of api.md#res-stats,
+/// by hand.
 #[test]
 fn zaps_rows() {
+    let numbers = [
+        "receipts",
+        "msat",
+        "p50_msat",
+        "invalid",
+        "repeated",
+        "implausible",
+        "self",
+        "receiver_signed",
+    ];
+    let unknown = |edit: &dyn Fn(&mut Value)| {
+        golden_with("stats.zaps", |d| {
+            let item = &mut d["items"][0];
+            (item["month"], item["unknown"]) = (json!("2026-10"), json!(2));
+            item["target"] = Value::Null;
+            for number in numbers {
+                (item[number], item["missing"][number]) = (Value::Null, json!("not_measured"));
+            }
+            edit(item);
+        })
+    };
+    let (doc, back) = unknown(&|_| ());
+    assert_eq!(back, Ok(doc.clone()));
+    assert_eq!(schema_errors("stats.zaps", &doc), Vec::<String>::new());
+    for number in numbers {
+        let zero = if ["self", "receiver_signed"].contains(&number) {
+            json!({ "count": 0, "msat": 0 })
+        } else {
+            json!(0)
+        };
+        assert!(
+            unknown(&|item| item[number] = zero.clone()).1.is_err(),
+            "{number}: 0"
+        );
+        let silent = unknown(&|item| {
+            item["missing"].as_object_mut().unwrap().remove(number);
+        });
+        assert!(silent.1.is_err(), "{number}: no word");
+    }
+    let wrong: [&dyn Fn(&mut Value); 3] = [
+        &|item| item["unknown"] = json!(0),
+        &|item| item["missing"]["msat"] = json!("not_recorded"),
+        // the other items are of this month
+        &|item| item["month"] = json!("2026-11"),
+    ];
+    for edit in wrong {
+        let (doc, back) = unknown(edit);
+        assert!(back.is_err(), "{}", doc["items"][0]);
+    }
     let zaps = |receipts: u64, msat: u64, median: Value| {
         golden_with("stats.zaps", |d| {
             let item = &mut d["items"][0];

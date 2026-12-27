@@ -78,20 +78,10 @@ impl Pool {
 }
 
 /// What a check asks of a session.
-struct Asks<'a, F> {
+struct Asks<'a> {
     relay: RelayId,
     stretch: &'a Stretch,
-    /// The session named the id since: a wanted one whose body another relay gave.
-    claimed: F,
     seed: u64,
-}
-
-impl<F: Fn(&EventId) -> bool> Asks<'_, F> {
-    /// Leaves in `held` the ids that the session says the relay does not have.
-    fn absent(&self, held: &mut Vec<Held>) {
-        self.stretch.absent(held);
-        held.retain(|h| !(self.claimed)(&h.id));
-    }
 }
 
 /// `window` starts in the last days before `now_ms`.
@@ -112,13 +102,11 @@ impl Elsewhere {
     }
 
     /// At most `SAMPLE` ids of each month of `window`, or of all of it when it starts in the last days, that other relays
-    /// gave and `relay` did not, the most replicated first, none of them named by the session (`claimed`,
-    /// `Stretch::absent`).
+    /// gave and `relay` did not, the most replicated first, none of them named by the session (`Stretch::absent`).
     pub(super) async fn sample(
         &mut self,
         relay: RelayId,
         (stretch, window): (&Stretch, Window),
-        claimed: impl Fn(&EventId) -> bool,
         (seed, now_ms): (u64, i64),
     ) -> Result<Vec<Known>, bigbrotr_store::Error> {
         /// The candidates of one sample, and those that its relay did not give. `cut`: the record can hold more.
@@ -131,7 +119,6 @@ impl Elsewhere {
         let asks = Asks {
             relay,
             stretch,
-            claimed,
             seed,
         };
         let recent = recent(window, now_ms);
@@ -161,7 +148,7 @@ impl Elsewhere {
         }
         let of = |(window, mut held, cut): (Window, Vec<Held>, bool)| {
             held.retain(|h| window.contains(h.created_at));
-            asks.absent(&mut held);
+            stretch.absent(&mut held);
             Of {
                 window,
                 cut,
@@ -208,7 +195,7 @@ impl Elsewhere {
     /// day is asked the others.
     async fn read_on(
         &self,
-        asks: &Asks<'_, impl Fn(&EventId) -> bool>,
+        asks: &Asks<'_>,
         window: Window,
         sample: &mut Vec<Known>,
     ) -> Result<(), bigbrotr_store::Error> {
@@ -230,7 +217,7 @@ impl Elsewhere {
     /// for as many more, and for more again while fewer than a sample are left of a cut answer.
     async fn near(
         &self,
-        asks: &Asks<'_, impl Fn(&EventId) -> bool>,
+        asks: &Asks<'_>,
         window: Window,
     ) -> Result<Vec<Held>, bigbrotr_store::Error> {
         let mut limit = (asks.stretch.named.within(window)).saturating_add(SAMPLE);
@@ -241,7 +228,7 @@ impl Elsewhere {
                 .held_elsewhere(asks.relay, window, most, asks.seed);
             let mut held = read.await?;
             let whole = held.len() < limit;
-            asks.absent(&mut held);
+            asks.stretch.absent(&mut held);
             if whole || held.len() >= SAMPLE {
                 return Ok(held);
             }

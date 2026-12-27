@@ -1,0 +1,11 @@
+$ bigbrotr stats zaps --month 2026-11 --target-type p
+Receipt amounts (unverified):
+- a receipt is a claim of its publisher: it proves no payment
+- the 10 largest signers signed 87 % of all receipts that count in the period
+
+MONTH    TYPE      TARGET         RECEIPTS  SATS       MEDIAN  INVALID  REPEATED  IMPLAUSIBLE  SELF
+2026-11  receiver  npub1wj6…emf6    18,204  9,402,331     100       41        12            2     3
+2026-11  receiver  npub1sg6…f63m     7,402  1,204,119      50        3         0            0     0
+2026-11  receiver  npub180c…h6w6         0          0       —        7         0            1     0
+
+complete   to 2026-12-09

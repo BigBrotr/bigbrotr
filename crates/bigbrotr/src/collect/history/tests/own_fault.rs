@@ -51,7 +51,7 @@ async fn ends(
     };
     assert!(end.window.is_empty(), "{end:?}");
     let status = end.status;
-    runner.ended(end).await;
+    runner.ended(end, false).await;
     status
 }
 

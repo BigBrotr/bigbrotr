@@ -82,11 +82,11 @@ pub async fn no_holder_left(
     );
     let found: Vec<Holders> = r.rows("events with no holder left", &sql, &[]).await?;
     let key = |h: &Holders| [h.month.into(), h.kind.into()];
-    let (rows, next) = frame.with_not_recorded(found, usize::MAX, key);
+    let (rows, next) = frame.with_unknown(&frame.not_recorded, found, usize::MAX, key);
 
     let mut runs = BTreeMap::new();
     let item = |row: Row<Holders>| match row {
-        Row::NotRecorded(month) => Ok(NoHolderLeftItem::NotRecorded(not_recorded(month))),
+        Row::Unknown(month) => Ok(NoHolderLeftItem::NotRecorded(not_recorded(month))),
         Row::Counted(h) => {
             runs.insert(h.month, h.run);
             NoHolderLeft::try_from(NoHolderLeftFields {

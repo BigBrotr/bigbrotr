@@ -32,7 +32,7 @@ impl Runner {
         if held.is_some_and(|u| self.parts.table.paused(u).is_some()) {
             return Some(Wait::Host);
         }
-        if self.probing.contains(&relay) || self.asked.get(&relay).is_some_and(|a| a.late) {
+        if self.probing.contains(&relay) {
             return Some(Wait::Asked);
         }
         let later = u64::try_from(now_ms).unwrap_or(0);
@@ -42,22 +42,20 @@ impl Runner {
         (!can).then_some(Wait::Connection)
     }
 
-    /// What `relay` waits for once the plan gave its sessions out: `runs` are the relays with one, `waits` what
-    /// `wait_of` said before, and `lists` whether a NIP-77 session may start.
+    /// What `relay` waits for once the plan gave its sessions out: `runs` are the relays with one, and `waits` what
+    /// `wait_of` said before.
     pub(super) fn wait(
         &self,
         relay: RelayId,
         runs: &HashSet<RelayId>,
         waits: &HashMap<RelayId, Wait>,
         class: Option<Class>,
-        lists: bool,
     ) -> Wait {
         if self.coming.contains_key(&relay) || runs.contains(&relay) {
             return Wait::Asked;
         }
         waits.get(&relay).copied().unwrap_or_else(|| {
-            let full = class.is_some_and(|c| self.lacks.contains(&c));
-            if full || (class == Some(Class::Nip77) && !lists) {
+            if class.is_some_and(|c| self.lacks.contains(&c)) {
                 Wait::Memory
             } else {
                 Wait::Place

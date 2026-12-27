@@ -70,9 +70,8 @@ pub(super) struct Board {
     /// The registry host id of each relay: the `host` of its `checks` rows (`evidence`). A relay row with no host has
     /// none here, and its connections give no row (`Epoch::push_check` refuses host 0).
     hosts: Arc<RwLock<HashMap<RelayId, u32>>>,
-    /// The `wanted` rows of each relay as the runner counted them at its last plan step, with those that the stage
-    /// added since.
-    wanted: Arc<Mutex<HashMap<RelayId, u64>>>,
+    /// The ids that wait for a body (`relay_status.wanted`).
+    wanted: Arc<Mutex<Wanted>>,
     /// The relays with no live place and why, as the runner last placed them.
     revisit: Arc<Mutex<BTreeMap<RelayId, relays::Reason>>>,
     /// The start of the oldest live gap of each relay that no recovery answered, as its actors reported it, else as the
@@ -94,6 +93,22 @@ pub(super) struct Board {
     judged: Arc<Mutex<HashMap<RelayId, After>>>,
     /// Held by each write of the tick columns.
     writes: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// The ids that wait for a body, by relay.
+#[derive(Clone, Default)]
+struct Wanted {
+    /// Those of the open pieces of NIP-77 sessions, which the stage holds.
+    pieces: HashMap<RelayId, u64>,
+    /// The rows of `refetch`, as the runner read them at its last plan step.
+    refetches: HashMap<RelayId, u64>,
+}
+
+impl Wanted {
+    fn of(&self, relay: &RelayId) -> u64 {
+        let of = |m: &HashMap<RelayId, u64>| m.get(relay).copied().unwrap_or(0);
+        of(&self.pieces) + of(&self.refetches)
+    }
 }
 
 /// The counts of each relay in its latest UTC day: the columns `invalid` and `spot_checks_day`
@@ -280,39 +295,23 @@ impl Board {
         self.revisit_of().clone_from(placed);
     }
 
-    fn wanted_of(&self) -> MutexGuard<'_, HashMap<RelayId, u64>> {
+    fn wanted(&self) -> MutexGuard<'_, Wanted> {
         self.wanted.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The runner counted `rows` `wanted` rows of `relay`.
-    pub(super) fn wanted(&self, relay: RelayId, rows: u64) {
-        self.wanted_of().insert(relay, rows);
+    /// The ids in the open pieces of each relay.
+    pub(super) fn waiting(&self, pieces: HashMap<RelayId, u64>) {
+        self.wanted().pieces = pieces;
     }
 
-    /// The stage added `rows` `wanted` rows of `relay`.
-    pub(super) fn wanted_added(&self, relay: RelayId, rows: u64) {
-        *self.wanted_of().entry(relay).or_default() += rows;
+    /// The rows of `refetch` of each relay.
+    pub(super) fn refetches(&self, rows: HashMap<RelayId, u64>) {
+        self.wanted().refetches = rows;
     }
 
-    /// Of the relays not in `relays`, only those with rows stay counted.
-    pub(super) fn wanted_only(&self, relays: &BTreeSet<RelayId>) {
-        self.wanted_of()
-            .retain(|r, rows| *rows > 0 || relays.contains(r));
-    }
-
-    /// The relays whose rows are counted.
-    pub(super) fn wanted_relays(&self) -> Vec<RelayId> {
-        self.wanted_of().keys().copied().collect()
-    }
-
-    /// The `wanted` rows of `relay`; 0 before the first count.
-    pub(super) fn wanted_rows(&self, relay: RelayId) -> u64 {
-        self.wanted_of().get(&relay).copied().unwrap_or(0)
-    }
-
-    /// The `wanted` rows of every relay that the runner counts.
-    pub(super) fn wanted_all(&self) -> u64 {
-        self.wanted_of().values().sum()
+    /// The ids in the open pieces of all relays.
+    pub(super) fn all_waiting(&self) -> u64 {
+        self.wanted().pieces.values().sum()
     }
 
     /// The actor of `relay` ended with `last`: the next tick writes it, so the row of a removed relay shows how it
@@ -641,7 +640,7 @@ impl Rows {
         let cold = Lanes::each(|lane| self.cold.of(lane).borrow().clone());
         let cold_of = |relay| cold.both().iter().filter_map(|c| c.relays.get(relay)).sum();
         let shares = self.shares.of(unix_ms(at));
-        let wanted = self.board.wanted_of().clone();
+        let wanted = self.board.wanted().clone();
         let revisit = self.board.revisit_of().clone();
         let mut invalid = self.board.invalid_on(at);
         let mut spots = self.board.spots_on(at);
@@ -656,7 +655,7 @@ impl Rows {
                     invalid: invalid.remove(relay),
                     spots: spots.remove(relay),
                     judged: judged.get(relay).copied(),
-                    wanted: wanted.get(relay).copied(),
+                    wanted: wanted.of(relay),
                     revisit: revisit.get(relay).copied(),
                     no_other: shares
                         .as_ref()
@@ -923,8 +922,8 @@ fn shares_left(
 
 /// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
 /// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
-/// the depth limit after failed sessions (`None`: no change, the row keeps its values), the `wanted` rows that the
-/// runner counted (`None`: not counted, the row keeps its value), why it has no live place (`None`: it has one, NULL)
+/// the depth limit after failed sessions (`None`: no change, the row keeps its values), the ids that
+/// wait for a body, why it has no live place (`None`: it has one, NULL)
 /// and the seen-on-no-other share (`None`: no running actor, or under the floor of the sample, NULL).
 struct Ours {
     cold: u64,
@@ -932,7 +931,7 @@ struct Ours {
     invalid: Option<serde_json::Value>,
     spots: Option<serde_json::Value>,
     judged: Option<After>,
-    wanted: Option<u64>,
+    wanted: u64,
     revisit: Option<relays::Reason>,
     no_other: Option<f64>,
 }
@@ -992,8 +991,9 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
         });
         t.depth_limit = after.depth_limit.map(int);
     }
-    if let Some(w) = ours.wanted {
-        t.wanted = Some(i32::try_from(w).unwrap_or(i32::MAX));
+    // Empty for a relay that no NIP-77 session and no refetch asked.
+    if ours.wanted > 0 || t.wanted.is_some() || t.class == Some(relay_status::Class::Nip77) {
+        t.wanted = Some(i32::try_from(ours.wanted).unwrap_or(i32::MAX));
     }
     t.seen_on_no_other = ours.no_other.map(real);
     let reason = ours.revisit.filter(|_| s.socket == Socket::Revisit);
@@ -1271,7 +1271,7 @@ pub(super) mod tests {
                 invalid: None,
                 spots: None,
                 judged: None,
-                wanted: None,
+                wanted: 0,
                 revisit: None,
                 no_other: None,
             };
@@ -1290,7 +1290,7 @@ pub(super) mod tests {
                 (
                     Some(relay_status::Class::Nip77),
                     Some(1_700_000_000),
-                    Some(12),
+                    Some(0),
                     Some(5),
                     None
                 )
@@ -1396,7 +1396,7 @@ pub(super) mod tests {
         assert_eq!(shares(&ended), [None, Some(0.0)]);
         assert_eq!(ended[0].row.tick.outcome_reason.as_deref(), Some("timeout"));
 
-        // The row as the earlier process left it, with a probe field and the wanted rows.
+        // The row as the earlier process left it, with a probe field and the ids without a body.
         let mut row = of_before[0].row.tick.clone();
         (row.class, row.wanted) = (Some(relay_status::Class::Nip77), Some(12));
         relay_status::upsert_changed(db.postgres(), s(3), std::slice::from_ref(&row))
@@ -1652,7 +1652,7 @@ pub(super) mod tests {
                 invalid: None,
                 spots: None,
                 judged: None,
-                wanted: None,
+                wanted: 0,
                 revisit: reason,
                 no_other: None,
             };
@@ -1701,7 +1701,7 @@ pub(super) mod tests {
                 invalid: None,
                 spots: Some(serde_json::json!({"walk": {"failed": 1}})),
                 judged: Some(After { class, depth_limit }),
-                wanted: None,
+                wanted: 0,
                 revisit: None,
                 no_other: None,
             };

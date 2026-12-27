@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, EventId, RelayId, unix_ms};
+use bigbrotr_core::{Access, RelayId, unix_ms};
 use futures_util::StreamExt;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -57,8 +57,6 @@ pub enum Item {
     /// other row): the final row and that change wait together for the cold rows of the relay received before
     /// the row ended, and go into one epoch (docs/spec/flow.md#cold-wait).
     Session(SessionRow, Stream, Change),
-    /// The bodies of the `wanted` rows `(id, relay)` of these ids arrived: the rows go.
-    Arrived(RelayId, Vec<EventId>),
     /// A `checks` row of one of collect's own connections (`Epoch::push_check`): into the open epoch.
     /// Boxed: a row is about ten times the size of the other items.
     Check(Box<CheckRow>),
@@ -172,11 +170,9 @@ pub async fn run(
 /// The chain of the lane of `writer`: runs until `items` ends, then writes every cold, waiting and held row in the
 /// epochs that follow, commits the last one and returns the writer. A failed commit is sent again with growing waits,
 /// and the open epoch takes rows meanwhile until it is full: a slow chain costs delay in its lane alone, and its
-/// producer waits only at the bound of one epoch. The end does not wait for the `wanted` keys that the writer holds for
-/// later epochs: their rows stay (docs/spec/flow.md#wanted-delete). The writer publishes the seal time of the epoch in
-/// flight from its take to its acknowledgement (`Writer::chain_running`). `told` gets what each epoch tells once it is
-/// acknowledged, before its `Ack`: with no reader of it history would not see its own sessions, so every chain says
-/// where it goes. `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)`
+/// producer waits only at the bound of one epoch. The writer publishes the seal time of the epoch in flight from its take
+/// to its acknowledgement (`Writer::chain_running`). `told` gets what each epoch tells once it is acknowledged, before
+/// its `Ack`: with no reader of it history would not see its own sessions, so every chain says where it goes. `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)`
 /// when a take of the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role,
 /// #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced`, `Item::Sample`, `Item::Transition` or
 /// `Item::Retention` to a writer with provenance `off`, a bug of the producer, ends the run at once, as a kill would:
@@ -268,7 +264,6 @@ pub async fn lane(
                         cold.announced(&mut open, id, relay, access, recv_ms, now);
                     }
                     Some(Item::Session(s, _, pos)) => cold.session(&mut open, s, pos),
-                    Some(Item::Arrived(relay, ids)) => cold.arrived(&mut open, relay, ids),
                     // A refused row is a fault of collect: the chain logs it and goes on.
                     Some(Item::Check(c)) => if let Err(e) = open.push_check(*c) {
                         tracing::error!(error = %e, "a checks row of collect refused");

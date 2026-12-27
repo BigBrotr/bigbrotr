@@ -9,30 +9,27 @@
 //! - `samples`: the ids of each spot check, never of a kind of the restricted set, and the class after a run of
 //!   failed sessions (docs/spec/collect.md#spot-checks, #restricted).
 //! - `ends`: when history ends (docs/spec/flow.md#history-days).
-//! - `fetch`: which relay each wanted body is asked of, when an id has failed, and when a session that waits on its
-//!   wanted ids ends (docs/spec/collect.md#nip77).
-//! - `unserved`: how a NIP-77 session ends by the ids that its relay announced and never served
+//! - `piece`: which ids of its open piece a NIP-77 session asks next, and which its relay does not serve
+//!   (docs/spec/collect.md#nip77, "Bodies").
+//! - `unserved`: what the ids that its relay listed and never served make of the end of a NIP-77 session
 //!   (docs/spec/collect.md#nip77, "Unserved ids").
 //! - `revisit`: when a relay is asked again for its recent window, by which window, and the part of the request budget
 //!   of its host that the daily walks take (docs/spec/collect.md#recent-walk).
 //! - `audit`: when the set of a NIP-77 relay is compared again with ours in a month that history covered
 //!   (docs/spec/collect.md#audit).
 //! - `registry`: the actors that a read of the registry stops (docs/spec/collect.md#relays).
-//! - `share`: how many `wanted` rows a relay may have, and whether it may start a NIP-77 session
-//!   (docs/spec/flow.md#wanted-share).
 //! - `ways`: which relays can get work now, and what each new work takes of the history pool and of the connections of
 //!   the hour (docs/spec/collect.md#limits, "History sockets").
 
 pub(crate) mod audit;
 pub(crate) mod ends;
-pub(crate) mod fetch;
 pub(crate) mod ladder;
+pub(crate) mod piece;
 pub(crate) mod plan;
 pub(crate) mod range;
 pub(crate) mod registry;
 pub(crate) mod revisit;
 pub(crate) mod samples;
-pub(crate) mod share;
 pub(crate) mod unserved;
 pub(crate) mod ways;
 
