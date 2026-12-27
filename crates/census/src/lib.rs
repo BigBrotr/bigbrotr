@@ -6,9 +6,9 @@
 //! is `canary`, the judgement of a round `judge`, its way to the store `epochs`; the alias test is `alias`, and its
 //! step 1 `catch_all`; `discover` finds the URLs of new relays; a NIP-11 document is read by `nip11`, and `documents`
 //! chooses the versions of it that are stored; a certificate is read by `certificates`, and `places` looks the
-//! addresses up in the databases of the user; the document of `status census` is `status`, the lines of a relay that
-//! refuses `refusal`; the `bb_census_*` metrics are `metrics`; the NIP-66 events are built by `nip66`, and `own` signs
-//! and sends the own events, while `offset` finds the clock of this host right. `installation` is the value that keeps
+//! addresses up in the databases of the user; the document of `status census` is `status`; the `bb_census_*` metrics are
+//! `metrics`; the NIP-66 events are built by `nip66`, and `own` signs and sends the own events, while `offset` finds
+//! the clock of this host right. `installation` is the value that keeps
 //! two installations apart.
 
 pub mod alias;
@@ -31,7 +31,6 @@ pub mod own;
 pub mod part;
 pub mod places;
 pub mod probe;
-pub mod refusal;
 pub mod status;
 pub mod validate;
 

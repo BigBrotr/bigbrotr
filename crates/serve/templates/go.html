@@ -51,7 +51,7 @@
 <section class="block" id="next" aria-labelledby="h-next">
   <div class="head"><h2 id="h-next">Ways forward</h2></div>
   <ul class="marks">
-  {% if let Some(known) = self.known(url) %}{% call b::line() %}<a href="{{ known }}">The known relays with this host</a>: a relay can stand here with another path or port.{% endcall %}{% endif %}
+  {% call b::line() %}<a href="{{ self.known(url) }}">The known relays with this host</a>: a relay can stand here with another path or port.{% endcall %}
   {% call b::line() %}To collect this relay, the operator of this installation adds it on the host. This page changes nothing.{% endcall %}
   </ul>
   <p class="ways">On the host:<code>{{ self.command("add", url) }}</code></p>
