@@ -2069,7 +2069,7 @@ async fn remove(
         statistics::copy(store, lock, months, seen).await?;
     }
     if let Some(import) = run.form.import() {
-        import::cut_off(store, lock, import).await?;
+        import::cut_off(store, lock, run.id, import).await?;
     }
     for step in run.step + 1..=3 {
         if step == 1 && !run.form.has_keys() {

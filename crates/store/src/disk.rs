@@ -239,6 +239,21 @@ pub async fn partitions(store: &Store) -> Result<Vec<PartitionSize>, Error> {
         .collect())
 }
 
+/// The bytes of the tables that are built from the record: no backup has them, and a restore builds them again. Without
+/// those of a step (`table_bytes`).
+pub(crate) async fn rebuilt_bytes(store: &Store) -> Result<u64, Error> {
+    store
+        .clickhouse()
+        .query(
+            "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = currentDatabase() AND table IN \
+               (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'derived' \
+                AND NOT match(name, '_(next|part|slice)$'))",
+        )
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the size of the tables that a restore builds again"))
+}
+
 /// The engine refusal of `disk_free_min`: a size or `"auto"` sets `min_free_disk_bytes_to_perform_insert`, a percent
 /// `min_free_disk_ratio_to_perform_insert`; the other is 0, because the engine refuses below the larger of the two.
 #[derive(Clone, Copy, Debug, PartialEq)]

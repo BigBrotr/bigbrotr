@@ -798,6 +798,58 @@ async fn refuses_non_empty() {
     clean(&target).await;
 }
 
+// Property (docs/spec/deploy.md#restore-room): a backup that takes more than the free space of ClickHouse is refused with
+// exit 2 by the plan and by the restore, with both sizes and the command for a larger disk, and nothing is written: the
+// same engines take the backup later. One that fits, on a disk with too little for the tables that are built again, has
+// the number of what is missing in its plan, and restores. Source of truth: `system.disks`, the size of the tables with
+// the policy `derived` in `system.parts` of A, and the sizes that the test writes into the manifest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_disk_with_no_room() {
+    let a = TempDb::new().await;
+    record(&a, &synthetic_at(20, NOV + 1_000)).await;
+    clean_stop(&a).await;
+    let target = target(&a).await;
+    let id = run(a.store(), &target, plan(start())).await.unwrap().id;
+    let m = manifest(&target, &id).await;
+    let sql = "SELECT sum(bytes_on_disk) FROM system.parts WHERE database = currentDatabase() AND active \
+               AND table IN (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'derived')";
+    let derived: u64 = a.clickhouse().query(sql).fetch_one().await.unwrap();
+    assert!(derived > 0 && m.rebuilt_bytes > 0);
+    let sql = "SELECT max(total_space) FROM system.disks";
+    let disk: u64 = a.clickhouse().query(sql).fetch_one().await.unwrap();
+    let write = async |m: &Manifest| {
+        let json = serde_json::to_vec(m).unwrap();
+        let path = format!("backups/{id}/BACKUP.json");
+        target.put(&path, json).await.unwrap();
+    };
+
+    let b = TempDb::unmigrated().await;
+    let mut large = m.clone();
+    large.tables[0].bytes = 2 * disk;
+    write(&large).await;
+    let of_plan = restore::plan(b.store(), &target, &id, None).await;
+    let of_run = onto(&b, &target, &id).await;
+    for e in [of_plan.unwrap_err(), of_run.unwrap_err()] {
+        let said = e.to_string();
+        assert_eq!(e.exit_code(), 2, "{said}");
+        assert!(
+            matches!(&e, Error::RestoreRefused { fix, .. }
+            if fix.contains("BIGBROTR_DATA") && fix.contains(&format!("--confirm={id}"))),
+            "{e:?}"
+        );
+        assert!(said.contains("the disk of ClickHouse has"), "{said}");
+    }
+
+    let mut built = m.clone();
+    built.rebuilt_bytes = 2 * disk;
+    write(&built).await;
+    let shown = restore::plan(b.store(), &target, &id, None).await.unwrap();
+    assert!(shown.ok && shown.room.missing_bytes > disk, "{shown:?}");
+    assert_eq!(shown.room.rebuilt_bytes, 2 * disk);
+    assert!(onto(&b, &target, &id).await.unwrap().ok);
+    clean(&target).await;
+}
+
 // Property (docs/spec/data.md#write-chain "After a restore"): an event in the backup with no sighting, as one written
 // after `sightings` was copied and before `events`: restore removes it with its transition, counts it in
 // `orphans_removed`, and marks its insert day for each of the four locators. The events that have no sighting by design
