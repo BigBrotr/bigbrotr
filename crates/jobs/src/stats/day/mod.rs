@@ -170,7 +170,7 @@ pub async fn run(
     if !session.try_lock(JOB).await? || !session.try_lock(LOCK).await? {
         return Ok(None);
     }
-    let report = days(job, &session, now, limits, None).await?;
+    let report = days(job, &session, now, limits, &[]).await?;
     // The end of the session frees the lock too, but some moments after the return: a run right after this one would
     // still meet it.
     session.unlock(LOCK).await?;
@@ -204,27 +204,20 @@ async fn tables(
     Ok(tables)
 }
 
-/// The tables that a rebuild writes or reads, and the insert day to which it brings those that it writes.
-pub(super) struct Held<'a> {
-    pub(super) tables: &'a [&'static str],
-    pub(super) day: Day,
-}
-
 /// The work of `run`, under the job lock of the working tables. A rebuild holds that lock for hours, so it calls this
-/// between two of its months with what it has `held`: the other tables get one pass. None of them goes past a day of which
-/// a headline still waits for the rebuild: it reads tables that stand at one day.
+/// between two of its months with the tables `held` that it writes or reads: the other ones get one pass. None of them goes
+/// past a day of which a headline still waits for one of `held`, because a headline reads tables that stand at its day.
 pub(super) async fn days(
     job: Job<'_>,
     session: &Session,
     now: SystemTime,
     limits: Limits,
-    held: Option<Held<'_>>,
+    held: &[&str],
 ) -> Result<Report, Error> {
     level_raise::mark(job, session).await?;
-    let of_rebuild = held.as_ref().map_or(&[][..], |held| held.tables);
-    let mut tables = tables(job, session, now, of_rebuild).await?;
+    let mut tables = tables(job, session, now, held).await?;
     let mut log = Mark::read(session).await?;
-    if held.as_ref().is_some_and(|held| held.day == log.day()) && log.waits_for(of_rebuild) {
+    if log.waits_for(held) {
         tables.end_at(log.day());
     }
     let mut report = Report {
@@ -287,7 +280,7 @@ pub(super) async fn days(
         report
             .failed
             .extend(deletion_log::write(job, session).await.err());
-        if held.is_some() {
+        if !held.is_empty() {
             break;
         }
         // One pass, but for a table that is left out: it is the oldest one in the next run again, so the other tables

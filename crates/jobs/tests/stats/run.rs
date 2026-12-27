@@ -154,7 +154,7 @@ async fn slice_over_the_limit_is_cut() {
     let rig = Rig::new().await;
     heavy(
         &rig,
-        60_000,
+        120_000,
         &format!("{T} + 3600 * (number % 3)"),
         "number % 2 + 1",
     )
@@ -176,7 +176,7 @@ async fn slice_over_the_limit_is_cut() {
     assert_eq!(slice(&first.query), Slice::new(T, T + 3 * 3_600 - 1));
     let done: Vec<&Sent> = rest.iter().filter(|s| s.code == 0).collect();
     assert!(rest.iter().all(Sent::whole_or_cut), "{rest:?}");
-    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 120_000);
+    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 240_000);
     let slices: Vec<Slice> = done.iter().map(|s| slice(&s.query)).collect();
     apart(&slices);
     assert!(
@@ -228,6 +228,15 @@ async fn one_second_is_cut_by_id() {
 async fn a_statement_that_does_not_fit_is_cut() {
     let rig = Rig::new().await;
     crowd(&rig, 200_000, T).await;
+    // Events with many references, so that the statements under test take more than the copy of the bodies does.
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
+         SELECT [1, 5][number % 2 + 1] AS kind, toFixedString(unhex(hex(sipHash128('many', number))), 32), {T} + number % {DAY}, \
+                toFixedString(unhex(hex(sipHash128('many of', number))), 32), \
+                arrayMap(i -> [if(kind = 1, 'q', 'e'), lower(hex(SHA256(toString(number * 400 + i))))], range(400)), \
+                '', 0, 'full', {D} FROM numbers(2000)"
+    ))
+    .await;
     // The lists of more authors: no part is smaller than one author, and one has half of the relays above.
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
@@ -247,9 +256,9 @@ async fn a_statement_that_does_not_fit_is_cut() {
     };
     for table in ["cited_day", "deletion", "write_relay_span"] {
         let whole = made(table, &limited(&rig, "max_memory_usage = 0").await).await;
-        // `cited_day` keeps 1,000 events for each of three kinds of reference.
+        // `cited_day` keeps 1,000 events by all references, the replies, the quotes and the reactions.
         assert!(
-            table != "cited_day" || whole[0].starts_with("3000 "),
+            table != "cited_day" || whole[0].starts_with("4000 "),
             "{whole:?}"
         );
         // With three quarters of what the largest statement took, and no spill.
