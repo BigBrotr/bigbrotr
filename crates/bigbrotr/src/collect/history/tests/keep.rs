@@ -5,14 +5,15 @@ use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::prune::statistics;
 
-use super::asks::{steps_on, walk_reqs, write_class};
+use super::asks::{covered_by, steps_on, walk_reqs, write_class};
+use super::audit::{audits, on_the_plan};
+use super::samples::fronted;
 use super::*;
 
 /// 2023-07-01, 2023-08-01 and 2023-09-01, 00:00.
 const JUL_1: u64 = 1_688_169_600;
 const AUG_1: u64 = 1_690_848_000;
 const SEP_1: u64 = 1_693_526_400;
-const OCT_1: u64 = 1_696_118_400;
 
 fn months(n: u32) -> Keep {
     Keep {
@@ -197,4 +198,42 @@ async fn no_plan_before_the_bottom_is_read() {
     role.stop().await;
     let asked = walked();
     assert!(asked.iter().all(|(since, _)| *since >= SEP_1), "{asked:?}");
+}
+
+// Property: audits and the bottom of `keep` hold together: once no revisit is due, each month from the first one that
+// `keep` keeps on is audited, and no audit asks a second below it, though the record covers an older month and `since` is
+// older. Walks covered every month, so all are due at once, the newest first. Source of truth:
+// docs/spec/collect.md#audit-schedule, #history-asks; `sessions FINAL`; the months by hand, `keep = "4 months"` on
+// 2023-12-05.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn audits_stay_above_the_bottom() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: one_a_month(),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let by_pages = (START_S, SessionMethod::Req);
+    covered_by(&db, 1, r, &[(JUL_1, START_S)], by_pages).await;
+    let wiring = Wiring {
+        keep: months(4),
+        ..on_the_plan()
+    };
+    let mut role = Role::start_with(&db, &relays, JUL_1, wiring).await;
+    role.until("an audit of the first kept month", || async {
+        (audits(&db, r).await.iter()).any(|a| a.covered.0 == AUG_1)
+    })
+    .await;
+    steps_on(&mut role, 8).await;
+    role.stop().await;
+    let of: BTreeSet<u64> = (audits(&db, r).await.iter()).map(|a| a.covered.0).collect();
+    let months = [AUG_1, SEP_1, OCT_1, NOV_1, DEC_1];
+    assert_eq!(of, BTreeSet::from(months));
 }

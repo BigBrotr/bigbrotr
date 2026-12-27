@@ -389,12 +389,14 @@ fn rewrite_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
     };
     lines.extend(what.iter().map(|&line| vec![line.to_owned()]));
     if doc.kinds.is_empty() {
-        let (one, whose) = match doc.event {
-            Some(_) => ("event", "this event can"),
-            None => ("author", "events of this author can"),
+        let away: &[&str] = match doc.event {
+            Some(_) => &["no copy of a relay or of an import brings it back"],
+            None => &[
+                "no copy of a relay or of an import brings one back;",
+                "what the author dates later is collected as before",
+            ],
         };
-        lines.push(vec![format!("bigbrotr.toml has no filter for one {one}:")]);
-        lines.push(vec![format!("{whose} arrive again from relays")]);
+        lines.extend(away.iter().map(|&line| vec![line.to_owned()]));
     }
     s.row("plan", &lines);
     let mut frees = compacted(doc, style);

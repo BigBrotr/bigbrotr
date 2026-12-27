@@ -1138,9 +1138,17 @@ async fn fetch_at_credit_0_is_no_credit() {
 /// 2024-01-01 00:00 UTC: after the plan's clock.
 pub(super) const JAN_1: u64 = 1_704_067_200;
 
-/// A `neg` row of `relay` that covers `[t_from, JAN_1)`, in the epoch `n`, so the plan asks nothing of it there.
+/// A `neg` row of `relay` that covers `[t_from, JAN_1)`, in the epoch `n`, so the plan asks nothing of it there, and no
+/// audit of a month of it is due: the session compared them all.
 pub(super) async fn covered_from(db: &TempDb, n: u64, relay: RelayId, t_from: u64) {
-    covered_at(db, n, relay, &[(t_from, JAN_1)], JAN_1).await;
+    covered_by(
+        db,
+        n,
+        relay,
+        &[(t_from, JAN_1)],
+        (JAN_1, SessionMethod::Neg),
+    )
+    .await;
 }
 
 /// A `neg` row of `relay` for each window of `covered`, in the epoch `n`, all started at `started`: the end of the
@@ -1152,6 +1160,17 @@ pub(super) async fn covered_at(
     covered: &[(u64, u64)],
     started: u64,
 ) {
+    covered_by(db, n, relay, covered, (started, SessionMethod::Neg)).await;
+}
+
+/// The rows of `covered_at` by `method`: after a walk every month of them is due for an audit.
+pub(super) async fn covered_by(
+    db: &TempDb,
+    n: u64,
+    relay: RelayId,
+    covered: &[(u64, u64)],
+    (started, method): (u64, SessionMethod),
+) {
     let start_ms = i64::try_from(START_S * 1000).unwrap();
     let started_ms = i64::try_from(started * 1000).unwrap();
     let mut epoch = testkit::epoch(n);
@@ -1160,7 +1179,7 @@ pub(super) async fn covered_at(
             id: SessionId(id),
             relay,
             access: bigbrotr_core::Access::Anon,
-            method: SessionMethod::Neg,
+            method,
             filter: "{}".into(),
             t_from,
             t_to,

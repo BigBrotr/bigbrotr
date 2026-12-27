@@ -97,7 +97,8 @@ data goes to the person who runs the installation: the project has none.
 | waiting (rate limit) | your relay asked for a pause |
 | refuses this installation | your relay has refused it for 7 days; it says nothing about others |
 | down, unreachable from this installation | no answer from there; others may reach you |
-| `violation`, `inconsistent` | an answer contradicted another one, for example an id in the list of NIP-77 that is then not served |
+| `violation` | your relay sent false data: ids or signatures that are wrong, or a list of NIP-77 with many ids that it then does not serve |
+| `inconsistent` | two answers do not agree: this window is not proven. For example your relay served by id an event that it had left out of its list |
 
 If one of these is wrong, [tell the project](https://github.com/BigBrotr/bigbrotr/issues), with the name of the relay and
 the hour.

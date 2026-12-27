@@ -562,12 +562,17 @@
         {
           "name": "t_min",
           "type": "UBIGINT",
-          "meaning": "The horizon: the relay held no event with created_at in [t_from, t_min)."
+          "meaning": "The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for."
         },
         {
           "name": "gone_events",
           "type": "UBIGINT",
           "meaning": "Known events of the relay in [t_from, t_min): gone since the horizon before."
+        },
+        {
+          "name": "kinds_skipped",
+          "type": "STRUCT(first USMALLINT, last USMALLINT)[]",
+          "meaning": "Kinds that the audit did not ask for, as runs (first, last), both included: the horizon says nothing of them."
         }
       ]
     },
@@ -1180,7 +1185,7 @@
         {
           "name": "observed_at",
           "type": "TIMESTAMP WITH TIME ZONE",
-          "meaning": "End of the audit session that found the change, UTC milliseconds."
+          "meaning": "End of the session that found the change, UTC milliseconds."
         },
         {
           "name": "session",
@@ -1193,17 +1198,17 @@
   "files": [
     {
       "path": "README.md",
-      "bytes": 6461,
+      "bytes": 6462,
       "rows": null,
       "created_at": null,
-      "sha256": "7f669c2eac0d0ce764f6e6e22a18dce6fb794e40a5324316d73489ae1ac87027"
+      "sha256": "4b01760ec320fe11c4c9b5d86b1d17d86878880dc4872c981bc1ed3f76fcb089"
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 20624,
+      "bytes": 20833,
       "rows": null,
       "created_at": null,
-      "sha256": "7ede5acd5b3a580dad46a6e475d79abec2bb0a419bdb996c8f42d0139ede34d7"
+      "sha256": "6cb4d37a2ebf6dec8d09e593b16e21eb1e8a8660c4d57e832f6e8124c680e763"
     },
     {
       "path": "checks/part-0000.parquet",
@@ -1268,10 +1273,10 @@
     },
     {
       "path": "retention/part-0000.parquet",
-      "bytes": 3215,
+      "bytes": 4149,
       "rows": 2,
       "created_at": null,
-      "sha256": "2c6dbba5ae8d68702d5d13c470a8cacab0099d872d4f708761ba60e5e1c774d0"
+      "sha256": "599a705739be57fe56d5fbcaeaf71ebdd953b6f250e32e63025709b1cbc1e3ee"
     },
     {
       "path": "samples/part-0000.parquet",
@@ -1378,10 +1383,10 @@
     },
     {
       "path": "stats/replication/part-0000.parquet",
-      "bytes": 3681,
+      "bytes": 3690,
       "rows": 14,
       "created_at": null,
-      "sha256": "127a2098c915ec813bcf76b05a9ebac2c7216ebc00393e9184a2520eeda65344"
+      "sha256": "30a0b5bd9419b845aa64aab667178db72bc5086fc1f12e7a192cbbc79c640829"
     },
     {
       "path": "stats/restricted_served/part-0000.parquet",
@@ -1399,10 +1404,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 21622,
+      "bytes": 21647,
       "rows": null,
       "created_at": null,
-      "sha256": "a40a1e906c6544957870d37d16394c3b7f6f69d5d32511f5fe3488b84469cdba"
+      "sha256": "94b4881c022bd828186252b7251c38b90b03cec909f0d0813968065bfdbbcd4c"
     }
   ]
 }

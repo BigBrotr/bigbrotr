@@ -1268,7 +1268,7 @@ The rewriting forms delete rows with a lightweight delete, or with `--marked` wr
 - `--before M` while history asks for months before M by `since`, or by a duration in `keep` that begins later (move `since` forward first);
 - `--provenance --before M` while `provenance = "all"` and history asks for months before M.
 
-The file has no author or id filter, so events removed with `--author` or `--id` can arrive again from relays; `prune` says so before it asks. `--marked` is refused by no value of the file.
+The file has no author or id filter. What `--author` or `--id` removed stays away all the same: no copy of a relay and no import brings it back ([data.md#stays-removed](data.md#stays-removed)), and `prune` says so before it asks. `--marked` is refused by no value of the file.
 
 <a id="marked"></a>**Marked events.** An event is marked when its author deleted it (a kind 5) or vanished (a kind 62 with `ALL_RELAYS`), or when its `expiration` passed. A mark is an observation beside the event: the event stays at the level of its kind, and every surface serves it as it is stored. `--marked --to lean|meta` is the one way to take the content of marked events out ([data.md#marked-level](data.md#marked-level)).
 
