@@ -1042,39 +1042,51 @@ pub(crate) async fn ten_years() -> TempDb {
     db
 }
 
-// Property (`web::the_largest_address_has_its_budget`): no address of a question page is over 100 KB, on ten years with six
-// kinds, each month beside that of a year before; a table that has no room for every period has the newest 24, and names
-// the file that has them all; and the answer is that of the last closed month also where the document of the chart does not
-// go so far. Source of truth: docs/spec/web.md#speed, and the documents over the same socket.
+// Property (`web::the_largest_address_has_its_budget`): no address of a question page is over 100 KB, on ten years with one
+// to six kinds, each month beside that of a year before: fewer kinds are not always fewer bytes, because a figure with
+// fewer periods has the words of each one under the pointer. A table that has no room for every period has the newest 24,
+// and names the file that has them all; and the answer is that of the last closed month also where the document of the
+// chart does not go so far. Source of truth: docs/spec/web.md#speed, and the documents over the same socket.
 #[tokio::test]
 async fn the_largest_address_has_its_budget() {
     let db = ten_years().await;
     let addr = open(&db).await;
-    let six = "kinds=1,3,6,7,10002,30023";
-    let targets = [
-        format!("/stats/events?period=month&since=all&compare=year&{six}"),
-        format!("/stats/events?{six}&compare=year"),
-        format!("/stats/events?{six}&since=2025-11&compare=year"),
-        "/stats/events?since=2025-11&compare=year".to_owned(),
-        "/stats/events?since=2025-11".to_owned(),
-        "/stats/events?period=month&since=all&compare=year".to_owned(),
-        "/stats/authors?period=day&since=2025-11&compare=year".to_owned(),
-        "/stats/authors?period=week&since=all&compare=year".to_owned(),
-        "/stats/authors?period=month&since=all&compare=year".to_owned(),
-        "/stats/authors?period=month&since=all".to_owned(),
-        format!("/stats/author-volume?since=all&compare=year&{six}"),
-        "/stats/author-volume?since=all&compare=year".to_owned(),
-        format!("/stats/replication?since=all&compare=year&{six}"),
-        format!("/stats/replication?since=all&{six}"),
-        "/stats/replication?since=all&compare=year".to_owned(),
-        format!("/stats/delay?since=all&{six}"),
-        // five kinds have the most small charts that a pointer can still ask
-        "/stats/delay?since=all&kinds=1,3,6,7,10002".to_owned(),
-        "/stats/deletions?since=all&compare=year".to_owned(),
-        "/stats/summary?since=all".to_owned(),
-        "/stats/summary".to_owned(),
-        "/stats".to_owned(),
-    ];
+    let kinds = ["1", "3", "6", "7", "10002", "30023"];
+    let mut targets = [
+        "/stats/events?since=2025-11&compare=year",
+        "/stats/events?since=2025-11",
+        "/stats/events?period=month&since=all&compare=year",
+        "/stats/authors?period=day&since=2025-11&compare=year",
+        "/stats/authors?period=week&since=all&compare=year",
+        "/stats/authors?period=month&since=all&compare=year",
+        "/stats/authors?period=month&since=all",
+        "/stats/author-volume?since=all&compare=year",
+        "/stats/replication?since=all&compare=year",
+        "/stats/deletions?since=all&compare=year",
+        "/stats/summary?since=all",
+        "/stats/summary",
+        "/stats",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for most in 1..=kinds.len() {
+        let kinds = kinds[..most].join(",");
+        let of = [
+            "/stats/events?period=month&since=all&compare=year",
+            "/stats/events?period=month&since=all",
+            "/stats/events?since=2025-11&compare=year",
+            "/stats/events?since=2025-11",
+            "/stats/events?compare=year",
+            "/stats/events?",
+            "/stats/author-volume?since=all&compare=year",
+            "/stats/author-volume?since=all",
+            "/stats/replication?since=all&compare=year",
+            "/stats/replication?since=all",
+            "/stats/delay?since=all",
+        ];
+        let of = of.map(|target| format!("{target}&kinds={kinds}").replace("?&", "?"));
+        targets.extend(of);
+    }
     let mut over = Vec::new();
     for target in &targets {
         let answer = asked(addr, target, OPS).await;
@@ -1125,7 +1137,8 @@ async fn the_largest_address_has_its_budget() {
     assert_eq!(rows(&before, "months")[0].len(), 1 + 24);
 
     // the document of the chart ends years before the month of the answer
-    let delay = page(addr, &format!("/stats/delay?since=all&{six}")).await;
+    let six = kinds.join(",");
+    let delay = page(addr, &format!("/stats/delay?since=all&kinds={six}")).await;
     let doc = document(addr, &delay, 0).await;
     assert!(
         doc["items"]
