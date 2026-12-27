@@ -1185,10 +1185,10 @@ async fn sighted(
 // around each stored time: across both overflow partitions and several months, for a relay with none (`None`), one
 // with only imported sightings and own sightings of restricted kinds (`None`), one whose newer sightings are above
 // `until` (the answer goes back), and with a newer imported sighting (`src` 1), a newer own sighting of each
-// restricted kind, a newer one behind AUTH and a newer sighting of another relay beside it, which are never the answer. The stores of the
-// roles `collect` and `census`, with their real grants, read the same answer. Source of truth: a fold over the copies
-// the test gave the writer (`newest_of`), docs/spec/collect.md#class, step 4 ("the newest known id of that relay"),
-// and docs/spec/collect.md#restricted, rule 1 (no spot check samples them, "not in the probe").
+// restricted kind, a newer one behind AUTH and a newer sighting of another relay beside it, which are never the answer.
+// The stores of the roles `collect` and `census`, with their real grants, read the same answer. Source of truth: a fold
+// over the copies the test gave the writer (`newest_of`), docs/spec/collect.md#class, step 4 ("the newest known id of
+// that relay"), and docs/spec/collect.md#restricted, rule 1 (no spot check samples them, "not in the probe").
 #[tokio::test]
 async fn newest_id_is_the_newest_own_sighting() {
     let db = TempDb::without_fsync().await;

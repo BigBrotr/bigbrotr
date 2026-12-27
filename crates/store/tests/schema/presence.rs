@@ -266,9 +266,9 @@ async fn presence_view_cases() {
     );
 }
 
-// Property: a sighting behind AUTH answers `served` or `announced`, and its proof says `access: auth`, only while no reader
-// without a key got the event from that relay: relay h gives E1 behind AUTH alone; relay a gave it so 1 h before its
-// anonymous live copy, and the proof stays that copy. Source of truth: docs/spec/data.md#presence and the sightings
+// Property: a sighting behind AUTH answers `served` or `announced`, and its proof says `access: auth`, only while no
+// reader without a key got the event from that relay: relay h gives E1 behind AUTH alone; relay a gave it so 1 h before
+// its anonymous live copy, and the proof stays that copy. Source of truth: docs/spec/data.md#presence and the sightings
 // written here.
 #[tokio::test]
 async fn a_proof_behind_auth_is_the_last_one() {

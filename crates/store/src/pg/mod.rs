@@ -224,9 +224,9 @@ impl Store {
             .await
     }
 
-    /// What collect stored of each relay of `relays` that has a `relay_status` row, in relay order: the probe fields and
-    /// the depth limit (docs/spec/collect.md#class), and where its failure ladder stands (docs/spec/collect.md#backoff).
-    /// A relay with no row has never been probed.
+    /// What collect stored of each relay of `relays` that has a `relay_status` row, in relay order: the probe fields
+    /// and the depth limit (docs/spec/collect.md#class), and where its failure ladder stands
+    /// (docs/spec/collect.md#backoff). A relay with no row has never been probed.
     pub async fn probes(&self, relays: &[RelayId]) -> Result<Vec<Probed>, Error> {
         let at = "read the probe fields";
         let keys = &relays

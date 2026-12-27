@@ -443,11 +443,11 @@ mod auth {
         }
     }
 
-    /// Property: while the clock of the host is off by more than 60 s, a relay that asks for AUTH gets no `AUTH`. Its live
-    /// session ends `refused_auth` and the relay stays on the failure ladder, with no wait for a probe, and its window
-    /// says that it is asked again (`Retry::Clock`, the key `retry`). At 60 s off both are answered. A relay that sent no
-    /// challenge gets no `AUTH` with any clock, so its refusal is the last word. Source of truth: the frames;
-    /// `core::sign::may_sign`; docs/spec/collect.md#auth and #backoff, rule 8.
+    /// Property: while the clock of the host is off by more than 60 s, a relay that asks for AUTH gets no `AUTH`. Its
+    /// live session ends `refused_auth` and the relay stays on the failure ladder, with no wait for a probe, and its
+    /// window says that it is asked again (`Retry::Clock`, the key `retry`). At 60 s off both are answered. A relay
+    /// that sent no challenge gets no `AUTH` with any clock, so its refusal is the last word. Source of truth: the
+    /// frames; `core::sign::may_sign`; docs/spec/collect.md#auth and #backoff, rule 8.
     #[tokio::test(start_paused = true)]
     async fn clock_off_signs_nothing() {
         for (offset_s, signs) in [(61, false), (-61, false), (60, true), (-60, true)] {

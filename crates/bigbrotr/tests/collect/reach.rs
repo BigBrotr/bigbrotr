@@ -1,5 +1,6 @@
-//! How collect reaches a relay that asks for a login and one on Tor, as a process (docs/spec/collect.md#auth, #tor). Sources
-//! of truth: the frames and the counters of the replay relay, the SOCKS5 server of the tests, and the record read with SQL.
+//! How collect reaches a relay that asks for a login and one on Tor, as a process (docs/spec/collect.md#auth, #tor).
+//! Sources of truth: the frames and the counters of the replay relay, the SOCKS5 server of the tests, and the record
+//! read with SQL.
 
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -117,11 +118,12 @@ fn own(kind: u16, n: u64) -> Vec<Event> {
 }
 
 // Property: with `auth = "on"` a relay that refuses the live `REQ` gets one `AUTH` of the identity key and the request
-// again as a session of its own: the first ends `refused_auth`, the second has `access = auth`, and the direct message that
-// the relay gives to its author alone has one sighting, `live_auth`. The anonymous side does not have it: the history session
-// of that time, which no login opened, ends `ok` without it and claims no absence, another message of the author, which no
-// login showed, is not in the record, and the one sighting that `event` shows of the message names its access. The secret key is in no log line and no document. Source of truth: the replay mode `AuthorOnly`,
-// which checks the `AUTH`; docs/spec/collect.md#auth, #restricted; docs/spec/data.md#presence.
+// again as a session of its own: the first ends `refused_auth`, the second has `access = auth`, and the direct message
+// that the relay gives to its author alone has one sighting, `live_auth`. The anonymous side does not have it: the
+// history session of that time, which no login opened, ends `ok` without it and claims no absence, another message of
+// the author, which no login showed, is not in the record, and the one sighting that `event` shows of the message names
+// its access. The secret key is in no log line and no document. Source of truth: the replay mode `AuthorOnly`, which
+// checks the `AUTH`; docs/spec/collect.md#auth, #restricted; docs/spec/data.md#presence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auth_session_apart() {
     let db = record::database().await;
@@ -199,9 +201,9 @@ async fn auth_session_apart() {
     assert!(!shown.contains(SECRET), "the secret key is shown");
 }
 
-// Property: with `auth = "off"` the same relay gets one live `REQ`, one session `refused_auth` and no `AUTH`, and collect
-// goes on: `relay show` says that the relay asks for a login, and what the setting would do. Restricted: the relay refuses
-// each of the filters of live. Source of truth: the frames at the relay; docs/spec/census.md#sentence.
+// Property: with `auth = "off"` the same relay gets one live `REQ`, one session `refused_auth` and no `AUTH`, and
+// collect goes on: `relay show` says that the relay asks for a login, and what the setting would do. Restricted: the
+// relay refuses each of the filters of live. Source of truth: the frames at the relay; docs/spec/census.md#sentence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auth_off_refused() {
     let db = record::database().await;
@@ -248,9 +250,9 @@ async fn census_says(db: &TempDb, offset_s: i64) {
     db.postgres().execute(sql, &[&offset_s]).await.unwrap();
 }
 
-// Property: while the census finds the clock of the host 61 s off, a relay that asks for a login gets no `AUTH`, the row of
-// collect holds the offset, and the relay does not wait for its probe: once the clock is right it is read with the
-// identity key, and the row holds none. Source of truth: the frames at the relay; docs/spec/collect.md#auth.
+// Property: while the census finds the clock of the host 61 s off, a relay that asks for a login gets no `AUTH`, the
+// row of collect holds the offset, and the relay does not wait for its probe: once the clock is right it is read with
+// the identity key, and the row holds none. Source of truth: the frames at the relay; docs/spec/collect.md#auth.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn clock_off_signs_nothing_and_says_so() {
     let db = TempDb::new().await;
@@ -307,9 +309,10 @@ fn on_tor(db: &TempDb, urls: &[String], since: &str, port: u16) -> Vec<(&'static
     env
 }
 
-// Property: collect starts with a Tor proxy that does not listen: a clearnet relay gets its session, and both Tor relays wait
-// with the reason `tor: proxy not reachable`, with no session and no row of a check but `unknown`, which counts for nothing; the start says how many wait. Once the proxy listens they connect by themselves. Source of truth: the port that
-// nothing listens on, then the SOCKS5 server of the tests; docs/spec/collect.md#tor ("Proxy down").
+// Property: collect starts with a Tor proxy that does not listen: a clearnet relay gets its session, and both Tor
+// relays wait with the reason `tor: proxy not reachable`, with no session and no row of a check but `unknown`, which
+// counts for nothing; the start says how many wait. Once the proxy listens they connect by themselves. Source of truth:
+// the port that nothing listens on, then the SOCKS5 server of the tests; docs/spec/collect.md#tor ("Proxy down").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn tor_proxy_down() {
     let db = TempDb::new().await;

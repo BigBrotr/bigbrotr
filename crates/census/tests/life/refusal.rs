@@ -116,7 +116,8 @@ async fn run_rules() {
 
 // Property: a relay that closes each filter with no kinds with `blocked:` stays `up` for 30 days, with and without a
 // collect that reads it, and has no run of refusals and no pause: the census asks with kinds. Source of truth: the
-// policy of the replay mode `RefuseOpen`, the log and `refused_since` read with SQL; docs/spec/census.md#checks (`read`).
+// policy of the replay mode `RefuseOpen`, the log and `refused_since` read with SQL; docs/spec/census.md#checks
+// (`read`).
 #[tokio::test]
 async fn blocked_open_filter_is_an_answer() {
     let mut w = World::new().await;
@@ -146,8 +147,9 @@ async fn blocked_open_filter_is_an_answer() {
 
 // Property: a relay that closes the `read` of the census with `blocked:`, a filter that names kinds, refuses this
 // installation: its health stays as it was, each refusal pauses its host and counts under `blocked`, and after 7 days
-// it reads "refuses this installation" with that word, and its host waits 24 h. An answer ends the run. Source of truth: the
-// answers of the tap, the health and the pause read with SQL, the `REQ`s that came; docs/spec/census.md#refusals.
+// it reads "refuses this installation" with that word, and its host waits 24 h. An answer ends the run. Source of
+// truth: the answers of the tap, the health and the pause read with SQL, the `REQ`s that came;
+// docs/spec/census.md#refusals.
 #[tokio::test]
 async fn blocked_read_refuses_this_installation() {
     let mut w = World::new().await;

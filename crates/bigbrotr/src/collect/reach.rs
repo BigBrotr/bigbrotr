@@ -1,5 +1,5 @@
-//! How collect reaches the relays: the guard of its dials, the proxy of the Tor relays (docs/spec/collect.md#tor) and the
-//! key that answers an AUTH challenge (docs/spec/collect.md#auth), with the offset of the clock that lets it sign.
+//! How collect reaches the relays: the guard of its dials, the proxy of the Tor relays (docs/spec/collect.md#tor) and
+//! the key that answers an AUTH challenge (docs/spec/collect.md#auth), with the offset of the clock that lets it sign.
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -66,8 +66,8 @@ impl Reach<'_> {
         Ok(Some((Identity::new(Arc::clone(signer), now), keep)))
     }
 
-    /// Says at the start of the role that the proxy does not answer, with the number of the relays that wait for it. Each
-    /// of them dials again by itself.
+    /// Says at the start of the role that the proxy does not answer, with the number of the relays that wait for it.
+    /// Each of them dials again by itself.
     pub(super) fn proxy_down(
         &self,
         store: Arc<Store>,

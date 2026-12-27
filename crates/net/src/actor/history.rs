@@ -531,9 +531,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// One walk of window `w`: its session opens, and the walk reads it page by page with its spot checks. The caller
     /// ends the session with the status and the written window of the walk (docs/spec/collect.md#sessions); the asked
-    /// window is in the filter. `retries`: the anonymous session that the relay refused before the `AUTH` of this socket; `None`
-    /// walks anonymously. `revisit`: the requests with an `EOSE` after which no page of a revisit goes out, as at credit
-    /// 0; the row then asks no more than it covers.
+    /// window is in the filter. `retries`: the anonymous session that the relay refused before the `AUTH` of this
+    /// socket; `None` walks anonymously. `revisit`: the requests with an `EOSE` after which no page of a revisit goes
+    /// out, as at credit 0; the row then asks no more than it covers.
     async fn walk(
         &mut self,
         w: Window,
@@ -541,10 +541,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         retries: Option<SessionId>,
         revisit: Option<u64>,
     ) -> Walked {
-        // A short list of the kept kinds of history is asked by name (docs/spec/config.md#filters), and so are the known
-        // kinds on a relay that refuses a filter with none (docs/spec/collect.md#class). A relay that
-        // ignores `kinds` sends the others all the same: admission counts those of a kind at `skip` (rule 2), and a
-        // kept ephemeral kind, which history does not list, is a copy (`Walk::on_page`).
+        // A short list of the kept kinds of history is asked by name (docs/spec/config.md#filters), and so are the
+        // known kinds on a relay that refuses a filter with none (docs/spec/collect.md#class). A relay that ignores
+        // `kinds` sends the others all the same: admission counts those of a kind at `skip` (rule 2), and a kept
+        // ephemeral kind, which history does not list, is a copy (`Walk::on_page`).
         let asks = self.ctx.history.now();
         let kinds = asks.kinds();
         let mut s = self
@@ -684,7 +684,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// The session of the history window `w` opens (docs/spec/collect.md#sessions), with `access = auth` when it
     /// `retries` a refused one, and the note of a `revisit`. The asked window is in its filter, where `since` and `until`
-    /// are both included: `[t_from, t_to)` ends at `t_to` − 1, with the kinds of `asks`, which its row notes. Its own window covers nothing until its end writes one.
+    /// are both included: `[t_from, t_to)` ends at `t_to` − 1, with the kinds of `asks`, which its row notes. Its own
+    /// window covers nothing until its end writes one.
     pub(super) async fn open_window(
         &mut self,
         w: Window,

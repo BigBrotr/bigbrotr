@@ -2442,7 +2442,8 @@ impl Runner {
             "history session ends"
         );
         let retry = e.retry;
-        // The clock of the host kept the `AUTH` from going out: the window waits as after a failure, and is asked again.
+        // The clock of the host kept the `AUTH` from going out: the window waits as after a failure, and is asked
+        // again.
         let status = match retry {
             Some(Retry::Clock) => Status::Interrupted,
             _ => e.status,

@@ -114,11 +114,12 @@ async fn tor_proxy_down_is_monitor() {
     );
 }
 
-// Property: the connections of collect to Tor relays that end in silence count only in a round in which Tor worked: over
-// 30 min in which the proxy finds no relay no Tor relay changes health, though collect dials each three times a round. Then
-// Tor is back and one relay is gone: with the connection of collect to another one as the proof, 3 failed rounds make it
-// `down`, a check of the census and twice three connections of collect; those of the round in which Tor came back are none. Source of truth: docs/spec/census.md#canary
-// ("Tor") and #health-evidence (`down` after 3 failed rounds); the replies of RFC 1928.
+// Property: the connections of collect to Tor relays that end in silence count only in a round in which Tor worked:
+// over 30 min in which the proxy finds no relay no Tor relay changes health, though collect dials each three times a
+// round. Then Tor is back and one relay is gone: with the connection of collect to another one as the proof, 3 failed
+// rounds make it `down`, a check of the census and twice three connections of collect; those of the round in which Tor
+// came back are none. Source of truth: docs/spec/census.md#canary ("Tor") and #health-evidence (`down` after 3 failed
+// rounds); the replies of RFC 1928.
 #[tokio::test]
 async fn silent_tor_of_collect_is_no_failure() {
     let net = Server::spawn(replay(1, Vec::new())).await.unwrap();

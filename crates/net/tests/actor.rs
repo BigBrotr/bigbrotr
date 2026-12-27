@@ -1086,10 +1086,10 @@ mod actor {
     }
 
     /// Rows "`CLOSED` with `auth-required:` or `restricted:`", "`CLOSED` with `rate-limited:`", "other `CLOSED`,
-    /// socket closed": the status of each, and what follows. Each costs the socket. A relay that refuses this reader gets
-    /// no other connection (`live::auth_required_waits_for_probe`), any other `CLOSED` a new one on the failure ladder.
-    /// `rate-limited:` keeps the socket
-    /// and subscribes again after the larger of 60 s and the relay's value (±20%), with the recovery `REQ`.
+    /// socket closed": the status of each, and what follows. Each costs the socket. A relay that refuses this reader
+    /// gets no other connection (`live::auth_required_waits_for_probe`), any other `CLOSED` a new one on the failure
+    /// ladder. `rate-limited:` keeps the socket and subscribes again after the larger of 60 s and the relay's value
+    /// (±20%), with the recovery `REQ`.
     #[tokio::test(start_paused = true)]
     async fn closed_text_sets_status() {
         for (text, status) in [
@@ -3345,9 +3345,9 @@ mod actor {
     /// recovery `interrupted` at the same instant; a relay that drops the socket mid-gap ends the recovery so too. The
     /// gap start survives: the next connection asks the gap from the same `since`. A recovery whose `EOSE` came in the
     /// same wake, before the `CLOSED` and while no live session ran, moves the gap start to its own request time
-    /// (docs/spec/collect.md#live, "Recovery after a gap"). A relay that refuses this reader gets no next connection: the
-    /// final row of its live session leaves the gap start to the one after a probe. Source of truth: the frames written
-    /// here by hand and the `REQ`s the relay reads.
+    /// (docs/spec/collect.md#live, "Recovery after a gap"). A relay that refuses this reader gets no next connection:
+    /// the final row of its live session leaves the gap start to the one after a probe. Source of truth: the frames
+    /// written here by hand and the `REQ`s the relay reads.
     #[tokio::test(start_paused = true)]
     async fn live_closed_ends_the_recovery() {
         let w = BASE_MS - 3_600_000;

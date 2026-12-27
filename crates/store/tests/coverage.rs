@@ -381,14 +381,14 @@ fn cases() -> Vec<Row> {
 }
 
 // Property: per relay, the union of the written windows of the closed history sessions, the tops that `refused_age`,
-// `refused_auth` or `refused_size` ended, each with its newest start, but for a refusal whose window is asked again with a
-// key (`"retry":true`), the top of the first history session with an
-// answer, and the bytes of the sessions that ended in the 24 h up to the read and to 2 s after it,
-// equal the fold of the same rows: with open, empty-window and replaced rows, a live session that ended and one that
-// runs, a `refused_auth` live recovery, a session that ended 24 h and 1 s before the read, and odd values (two sums
-// past `u64::MAX`, `t_from` above `t_to`, a `t_to` of `u64::MAX`, a start before 1970, an end after the read, relay
-// `u32::MAX`). Read as the user `collect`, with its real grants. Source of truth: the fold above, from
-// docs/spec/collect.md#history-asks, #auth, #sessions and rule 3, and docs/spec/data.md#sessions.
+// `refused_auth` or `refused_size` ended, each with its newest start, but for a refusal whose window is asked again
+// with a key (`"retry":true`), the top of the first history session with an answer, and the bytes of the sessions that
+// ended in the 24 h up to the read and to 2 s after it, equal the fold of the same rows: with open, empty-window and
+// replaced rows, a live session that ended and one that runs, a `refused_auth` live recovery, a session that ended 24 h
+// and 1 s before the read, and odd values (two sums past `u64::MAX`, `t_from` above `t_to`, a `t_to` of `u64::MAX`, a
+// start before 1970, an end after the read, relay `u32::MAX`). Read as the user `collect`, with its real grants. Source
+// of truth: the fold above, from docs/spec/collect.md#history-asks, #auth, #sessions and rule 3, and
+// docs/spec/data.md#sessions.
 #[tokio::test]
 async fn reads_sessions() {
     let db = TempDb::new().await;

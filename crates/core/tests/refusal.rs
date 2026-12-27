@@ -139,11 +139,11 @@ fn closed_text_table() {
     }
 }
 
-/// Property: in the answer to a request that any reader may send (the live `REQ`, the `read` of the census) `blocked:` is a
-/// refusal of this reader, a flat no with the key `blocked` and no value of its own; every other prefix keeps the class
-/// that it has in any answer, `rate-limited:` a refusal and the rest none. Three answers never change by waiting:
-/// `auth-required:`, `restricted:` and `blocked:`. Source of truth: docs/spec/collect.md#backoff, the refused row and rule 8,
-/// copied here by hand, one line per prefix.
+/// Property: in the answer to a request that any reader may send (the live `REQ`, the `read` of the census) `blocked:`
+/// is a refusal of this reader, a flat no with the key `blocked` and no value of its own; every other prefix keeps the
+/// class that it has in any answer, `rate-limited:` a refusal and the rest none. Three answers never change by waiting:
+/// `auth-required:`, `restricted:` and `blocked:`. Source of truth: docs/spec/collect.md#backoff, the refused row and
+/// rule 8, copied here by hand, one line per prefix.
 #[test]
 fn closed_prefixes() {
     use Refusal::{ClosedBlocked, ClosedRateLimited};

@@ -110,8 +110,8 @@ impl Refusal {
         }
     }
 
-    /// The part of the relay's own value (`Pause::next`) that a pause obeys: up to 24 h; a `NOTICE` and `blocked:` carry
-    /// none.
+    /// The part of the relay's own value (`Pause::next`) that a pause obeys: up to 24 h; a `NOTICE` and `blocked:`
+    /// carry none.
     pub fn obeyed_s(self, own_value_s: Option<u32>) -> u32 {
         match self {
             Refusal::Http(_) | Refusal::ClosedRateLimited => {
@@ -185,8 +185,8 @@ impl Closed {
         }
     }
 
-    /// An answer that does not change by waiting (docs/spec/collect.md#backoff, rule 8): the relay refuses this reader, or
-    /// this filter from it.
+    /// An answer that does not change by waiting (docs/spec/collect.md#backoff, rule 8): the relay refuses this reader,
+    /// or this filter from it.
     pub fn is_fixed(self) -> bool {
         matches!(
             self,

@@ -2099,12 +2099,13 @@ fn kept(list: &KindList) -> String {
     Kinds::Kept(stored.collect()).note()
 }
 
-/// Property: a relay that refuses a filter with no kinds (`CLOSED` and `NEG-ERR` with `blocked:`) is asked with the known
-/// kinds for the rest of the probe, so it gets its class by that filter: NIP-77, or `paged`. Then each history session,
-/// a page of a walk or a NIP-77 one, asks these kinds and gets its events; its row names the list and the stored kinds
-/// of it, so its coverage holds for those alone. The relay refuses one request in all, the one of the probe, also after
-/// a restart whose actor starts from the stored filter; and the walk of a relay that takes the open filter asks every kind.
-/// Source of truth: the replay relay and its log; docs/spec/collect.md#class, "The second filter".
+/// Property: a relay that refuses a filter with no kinds (`CLOSED` and `NEG-ERR` with `blocked:`) is asked with the
+/// known kinds for the rest of the probe, so it gets its class by that filter: NIP-77, or `paged`. Then each history
+/// session, a page of a walk or a NIP-77 one, asks these kinds and gets its events; its row names the list and the
+/// stored kinds of it, so its coverage holds for those alone. The relay refuses one request in all, the one of the
+/// probe, also after a restart whose actor starts from the stored filter; and the walk of a relay that takes the open
+/// filter asks every kind. Source of truth: the replay relay and its log; docs/spec/collect.md#class, "The second
+/// filter".
 #[tokio::test(start_paused = true)]
 async fn open_filter_refused_asks_with_kinds() {
     let corpus = old_events(30);
@@ -2184,9 +2185,10 @@ async fn open_filter_refused_asks_with_kinds() {
     }
 }
 
-/// Property: a relay that serves live and NIP-77 to anyone and older events only after a login is `paged` with a key, as
-/// only a walk answers its challenge: step 3 is refused, the `AUTH` goes out, and steps 1 and 3 pass behind it. With no
-/// key it stays `nip77`, by its step 2. Source of truth: the refusals of the tap and its log; docs/spec/collect.md#class.
+/// Property: a relay that serves live and NIP-77 to anyone and older events only after a login is `paged` with a key,
+/// as only a walk answers its challenge: step 3 is refused, the `AUTH` goes out, and steps 1 and 3 pass behind it. With
+/// no key it stays `nip77`, by its step 2. Source of truth: the refusals of the tap and its log;
+/// docs/spec/collect.md#class.
 #[tokio::test(start_paused = true)]
 async fn history_behind_a_login_is_paged() {
     let mut cfg = config(old_events(30), 0, vec![Hostile::AuthorOnly]);

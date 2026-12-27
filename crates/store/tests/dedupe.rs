@@ -866,9 +866,9 @@ async fn local_set_excludes_removed() {
 
 // Property (#2513): the read of the ids of one relay gets from ClickHouse the rows of that relay with `src = 0` and no
 // other, and gives each id once, in `created_at` then id order, also an id with rows of more than one method and one in
-// two parts not merged. An id that the relay gave only behind AUTH is none of them. A relay with imports and such ids alone,
-// and a range with no row, give an empty set. The reads run as the user `collect`. Source of truth: `result_rows` of each read in
-// `system.query_log` against the rows counted by SQL; the ids by SQL.
+// two parts not merged. An id that the relay gave only behind AUTH is none of them. A relay with imports and such ids
+// alone, and a range with no row, give an empty set. The reads run as the user `collect`. Source of truth:
+// `result_rows` of each read in `system.query_log` against the rows counted by SQL; the ids by SQL.
 #[tokio::test]
 async fn relay_ids_reads_the_rows_of_one_relay() {
     const FROM: u64 = 1_796_688_000;

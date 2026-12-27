@@ -403,9 +403,9 @@ struct Done {
 }
 
 /// Property: with `"tor"` in `networks` and an active Tor relay, a proxy that does not answer is one warning of the key
-/// `collect.networks` that counts the relays; there is none once something listens there, with no Tor relay, or with a file
-/// that names clearnet alone. Source of truth: the registry written here, a port where nothing listens, then a listener;
-/// docs/spec/config.md#config-check.
+/// `collect.networks` that counts the relays; there is none once something listens there, with no Tor relay, or with a
+/// file that names clearnet alone. Source of truth: the registry written here, a port where nothing listens, then a
+/// listener; docs/spec/config.md#config-check.
 #[test]
 fn a_tor_proxy_that_is_down_is_a_warning() {
     let runtime = tokio::runtime::Runtime::new().unwrap();

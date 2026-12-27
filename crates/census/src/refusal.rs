@@ -170,8 +170,8 @@ mod tests {
 
     // Property: each refusal line equals the line of the specification byte for byte; a run whose last answer is HTTP
     // 403 after another refusal does not say "one connection a day", which it does not get; no run has no line, a run
-    // with no pause in force names none, and a header of the relay goes through the inert form of the surface. Source of truth: the `refused` lines of
-    // docs/spec/census.md#reading, read from the file.
+    // with no pause in force names none, and a header of the relay goes through the inert form of the surface. Source
+    // of truth: the `refused` lines of docs/spec/census.md#reading, read from the file.
     #[test]
     fn refused_lines() {
         let spec = lines("refused");

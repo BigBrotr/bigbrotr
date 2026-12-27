@@ -348,8 +348,8 @@ impl Judge {
     }
 
     /// Takes the silent connections of collect to Tor relays out of `found`, when nothing shows that Tor worked in the
-    /// whole round (docs/spec/census.md#canary, "Tor"): it did not at the start (`worked`), or no Tor relay gave another
-    /// result, to the census (`proved`) or to collect. Returns whether one gave one to collect.
+    /// whole round (docs/spec/census.md#canary, "Tor"): it did not at the start (`worked`), or no Tor relay gave
+    /// another result, to the census (`proved`) or to collect. Returns whether one gave one to collect.
     pub(crate) fn without_silent_tor(
         &self,
         worked: bool,

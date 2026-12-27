@@ -1503,8 +1503,8 @@ fn a_prune_names_the_daily_statistics() {
 }
 
 // Property: the lines of the census name a clock that is off by more than 60 s, ahead or behind, with the offset, and
-// one whose offset is not known; at 60 s they say nothing of the clock. Those of collect name the one that keeps it from
-// answering a login. Source of truth: docs/spec/nip66.md#enable ("The clock"), docs/spec/collect.md#auth.
+// one whose offset is not known; at 60 s they say nothing of the clock. Those of collect name the one that keeps it
+// from answering a login. Source of truth: docs/spec/nip66.md#enable ("The clock"), docs/spec/collect.md#auth.
 #[test]
 fn clock_stop_named() {
     let clock = |offset_s: Option<i64>| {

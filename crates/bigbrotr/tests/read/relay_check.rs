@@ -462,10 +462,10 @@ fn of(doc: &Value, key: &str) -> Vec<Value> {
     steps.iter().map(|s| s[key].clone()).collect()
 }
 
-// Property: a relay that refuses a filter with no kinds is asked the known ones, once for the refused step and then for each
-// next one, and gets the class of its answers. A relay that asks for a login is asked with the identity key when
-// `auth = "on"`: it is `paged`, and its steps say `auth`; with `"off"` it has no class but `live`. The secret key is in no
-// output. Source of truth: the replay modes `RefuseOpen` and `AuthReadOwn`, which checks the `AUTH`, and
+// Property: a relay that refuses a filter with no kinds is asked the known ones, once for the refused step and then for
+// each next one, and gets the class of its answers. A relay that asks for a login is asked with the identity key when
+// `auth = "on"`: it is `paged`, and its steps say `auth`; with `"off"` it has no class but `live`. The secret key is in
+// no output. Source of truth: the replay modes `RefuseOpen` and `AuthReadOwn`, which checks the `AUTH`, and
 // docs/spec/collect.md#class, "The second filter".
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refused_steps_are_asked_again() {
@@ -513,9 +513,9 @@ async fn refused_steps_are_asked_again() {
     }
 }
 
-// Property: a Tor relay is checked over the proxy when `networks` has `"tor"`. Without it the command dials nothing, ends
-// with exit 2 and says which line turns it on; with a proxy that is down it ends with exit 1 and names the proxy, not the
-// relay, as the cause. Source of truth: the port that nothing listens on, then the SOCKS5 server of the tests;
+// Property: a Tor relay is checked over the proxy when `networks` has `"tor"`. Without it the command dials nothing,
+// ends with exit 2 and says which line turns it on; with a proxy that is down it ends with exit 1 and names the proxy,
+// not the relay, as the cause. Source of truth: the port that nothing listens on, then the SOCKS5 server of the tests;
 // docs/spec/collect.md#tor.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tor_relay_goes_through_the_proxy() {

@@ -1045,9 +1045,10 @@ mod tests {
     }
 
     // Property: the `read` row of each way a read ends says "answered" exactly for the answers of the outcome table:
-    // `EOSE`, an `EVENT`, a `CLOSED` with a prefix other than `rate-limited:` and `blocked:` (also an unknown prefix), and
-    // an `AUTH` challenge; not a `CLOSED` with one of the two, a refused `NOTICE`, silence, a broken socket, a paused read or a read
-    // after a failed `open`. Source of truth: the outcome table of docs/spec/census.md#health-evidence ("answered").
+    // `EOSE`, an `EVENT`, a `CLOSED` with a prefix other than `rate-limited:` and `blocked:` (also an unknown prefix),
+    // and an `AUTH` challenge; not a `CLOSED` with one of the two, a refused `NOTICE`, silence, a broken socket, a
+    // paused read or a read after a failed `open`. Source of truth: the outcome table of
+    // docs/spec/census.md#health-evidence ("answered").
     #[test]
     fn answered_rows() {
         let row = |end, auth_challenge| {

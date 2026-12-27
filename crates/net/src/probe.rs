@@ -115,8 +115,8 @@ pub struct Form {
 pub enum End {
     /// `EOSE`; at step 1 also the end of its 30 s once an event came.
     Eose,
-    /// `CLOSED`; `access`: its prefix is `auth-required:` or `restricted:`; `blocked`: it is `blocked:`. Its text is relay
-    /// data and is not kept.
+    /// `CLOSED`; `access`: its prefix is `auth-required:` or `restricted:`; `blocked`: it is `blocked:`. Its text is
+    /// relay data and is not kept.
     Closed { access: bool, blocked: bool },
     /// No end came: silence, the socket closed, a message above the limit.
     Lost,

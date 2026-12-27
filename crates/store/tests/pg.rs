@@ -1239,11 +1239,12 @@ fn without_probe(
     row
 }
 
-// Property: one call reads the probe fields, the page and the depth limit of given relays as stored, also extreme values, with
-// the wait of a socket on the failure ladder, and leaves out a relay with no row; one call writes the fields of one relay, clears its page and its depth limit and keeps every
-// other column (the whole row by SQL before and after), also while another connection counts on the same row; a
-// relay with no row gets the row of `Tick::new` with them. Source of truth: the rows by SQL, and `Tick::new` with the
-// meaning of docs/spec/collect.md#class ("A new probe clears the depth limit") and #page.
+// Property: one call reads the probe fields, the page and the depth limit of given relays as stored, also extreme
+// values, with the wait of a socket on the failure ladder, and leaves out a relay with no row; one call writes the
+// fields of one relay, clears its page and its depth limit and keeps every other column (the whole row by SQL before
+// and after), also while another connection counts on the same row; a relay with no row gets the row of `Tick::new`
+// with them. Source of truth: the rows by SQL, and `Tick::new` with the meaning of docs/spec/collect.md#class ("A new
+// probe clears the depth limit") and #page.
 #[tokio::test]
 async fn probe_fields_read_and_write() {
     use bigbrotr_core::Class;

@@ -951,8 +951,8 @@ pub struct Stored {
     /// `relay_status.broad_filters_refused` of the last probe: the actor keeps no live socket until a probe clears it
     /// (docs/spec/collect.md#class).
     pub broad_filters_refused: bool,
-    /// The relay refuses to be read by this installation (`relay_status.auth_required`, with no key to answer with): the
-    /// actor keeps no live socket until step 1 of a probe passes (docs/spec/collect.md#backoff, rule 8).
+    /// The relay refuses to be read by this installation (`relay_status.auth_required`, with no key to answer with):
+    /// the actor keeps no live socket until step 1 of a probe passes (docs/spec/collect.md#backoff, rule 8).
     pub shut: bool,
     /// `relay_status.history_filter`: the filter that the relay took at its last probe.
     pub history_filter: Option<ReqFilter>,

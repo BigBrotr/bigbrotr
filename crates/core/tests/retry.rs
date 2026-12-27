@@ -90,9 +90,9 @@ fn spread_is_twenty_percent() {
     }
 }
 
-/// Property: the length of a run of which only the count of failures is known, as after a restart of collect: the sum of its
-/// waits by the ladder without spread, and 24 h at most, from which every wait is 6 h. Source of truth: the ladder of
-/// docs/spec/collect.md#backoff, summed here by hand: 2, 4, … 512 s, then 15 min up to 1 h, then 1 h.
+/// Property: the length of a run of which only the count of failures is known, as after a restart of collect: the sum
+/// of its waits by the ladder without spread, and 24 h at most, from which every wait is 6 h. Source of truth: the
+/// ladder of docs/spec/collect.md#backoff, summed here by hand: 2, 4, … 512 s, then 15 min up to 1 h, then 1 h.
 #[test]
 fn a_run_known_by_its_count() {
     let hour = H;

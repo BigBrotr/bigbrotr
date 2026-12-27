@@ -707,9 +707,10 @@ async fn missing_known_counts_all() {
 // the walk hold the 4 and the 3: each sample asks the 3 only. The other 4 and the event of kind 1 are held elsewhere:
 // that sample asks the event alone, and `bb.presence` answers none of the 4 `absent` on either relay, while it answers
 // the event `absent` (the control: both windows are covered). Restricted: the sessions are anonymous, and the relays
-// keep the 8 from them; with a key the relays (`Hostile::AuthReadOwn`) refuse each anonymous request, so the sessions that
-// cover the windows have `access = auth`, and the relays keep the 8 from that key too, which is no party of them. Oracles: the request log of each replay relay, `sessions FINAL` and `bb.presence`, read with
-// SQL of this test; the kinds of docs/spec/collect.md#restricted written out here, not the constant of `core`.
+// keep the 8 from them; with a key the relays (`Hostile::AuthReadOwn`) refuse each anonymous request, so the sessions
+// that cover the windows have `access = auth`, and the relays keep the 8 from that key too, which is no party of them.
+// Oracles: the request log of each replay relay, `sessions FINAL` and `bb.presence`, read with SQL of this test; the
+// kinds of docs/spec/collect.md#restricted written out here, not the constant of `core`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restricted_never_sampled() {
     Box::pin(never_sampled(Hostile::AuthorOnly, None)).await;

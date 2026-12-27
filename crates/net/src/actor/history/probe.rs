@@ -1,13 +1,13 @@
 //! The class probe on the history socket (docs/spec/collect.md#class): steps 1 to 4, each one request under the host
 //! ceiling, then `crate::probe::classify`. A `CLOSED` of step 1 or 3 that no wait changes asks the step again with the
-//! next filter, and with `Shared::auth` once more after an `AUTH`. Like every history request, each step goes out only with
-//! the permit for the worst case of its answer (docs/spec/flow.md#permits, item 3). A refusal of any step goes the
-//! refusal path of every request (`Ctx::refused`: the host pause, `Report::Refused`) and ends the probe with no
-//! result, so a refusal is never read as a class; so does anything that keeps a step from going out or from being
-//! read: a pause of the host, no history credit, a dial that fails, `stop`. A step that went out and got silence, a
-//! closed socket, a message above the limit or a wrong answer did not pass; so did a step whose send failed, which
-//! did not go out. The result gives each step that went out, with its answer and its time. The answers are a
-//! measurement: no copy goes to collect and no session row is written.
+//! next filter, and with `Shared::auth` once more after an `AUTH`. Like every history request, each step goes out only
+//! with the permit for the worst case of its answer (docs/spec/flow.md#permits, item 3). A refusal of any step goes the
+//! refusal path of every request (`Ctx::refused`: the host pause, `Report::Refused`) and ends the probe with no result,
+//! so a refusal is never read as a class; so does anything that keeps a step from going out or from being read: a pause
+//! of the host, no history credit, a dial that fails, `stop`. A step that went out and got silence, a closed socket, a
+//! message above the limit or a wrong answer did not pass; so did a step whose send failed, which did not go out. The
+//! result gives each step that went out, with its answer and its time. The answers are a measurement: no copy goes to
+//! collect and no session row is written.
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
@@ -148,9 +148,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         Ok((steps, stored))
     }
 
-    /// Steps 1 and 3 once more after the `AUTH` of the socket, when the relay refused the last step for it. Steps 2 and 4
-    /// are for the anonymous reader: a NIP-77 session answers no challenge (docs/spec/collect.md#auth). As `live`; `None`:
-    /// the last step was not refused so, or the relay does not take the key.
+    /// Steps 1 and 3 once more after the `AUTH` of the socket, when the relay refused the last step for it. Steps 2 and
+    /// 4 are for the anonymous reader: a NIP-77 session answers no challenge (docs/spec/collect.md#auth). As `live`;
+    /// `None`: the last step was not refused so, or the relay does not take the key.
     async fn behind_auth(
         &mut self,
         now: u64,
@@ -173,9 +173,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         Ok(stored)
     }
 
-    /// Step 1 by the first filter of `tries` that the relay does not refuse for good; `tries` starts there after it, and
-    /// at the last one when the relay refuses each. Whether the relay answered with a page of its store, when its answer
-    /// tells.
+    /// Step 1 by the first filter of `tries` that the relay does not refuse for good; `tries` starts there after it,
+    /// and at the last one when the relay refuses each. Whether the relay answered with a page of its store, when its
+    /// answer tells.
     async fn live(
         &mut self,
         tries: &mut &'static [ReqFilter],

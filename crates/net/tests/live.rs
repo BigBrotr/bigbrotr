@@ -748,10 +748,10 @@ mod live {
         }
     }
 
-    /// Property: with a key, a relay that takes the `AUTH` and answers `restricted:` to the authenticated live `REQ` gets
-    /// that one and no new live `REQ` until its next probe. Each start asks once again, as the relay can have admitted
-    /// the key meanwhile, so the stored flag does not hold the actor then. Source of truth: the replay relay, which
-    /// checks the `AUTH`, and the frames at the tap; docs/spec/collect.md#backoff, rule 8.
+    /// Property: with a key, a relay that takes the `AUTH` and answers `restricted:` to the authenticated live `REQ`
+    /// gets that one and no new live `REQ` until its next probe. Each start asks once again, as the relay can have
+    /// admitted the key meanwhile, so the stored flag does not hold the actor then. Source of truth: the replay relay,
+    /// which checks the `AUTH`, and the frames at the tap; docs/spec/collect.md#backoff, rule 8.
     #[tokio::test(start_paused = true)]
     async fn auth_refused_waits_for_probe() {
         let net = replay(config(fixtures::synthetic(3), 0, vec![Hostile::AuthRead])).await;
@@ -798,10 +798,10 @@ mod live {
         run.stop(Stop::Clean).await;
     }
 
-    /// Property: a relay whose name has no address fails for 2 h; the actor of the next start of collect dials it at the
-    /// stored `next_attempt`, not at once, and its next wait is the hourly one: 1 h, ± 20%. A time that is further away than
-    /// the longest wait, as after a step of the clock, counts as that wait. Source of truth: the times of the lookups;
-    /// docs/spec/collect.md#backoff, the failure ladder.
+    /// Property: a relay whose name has no address fails for 2 h; the actor of the next start of collect dials it at
+    /// the stored `next_attempt`, not at once, and its next wait is the hourly one: 1 h, ± 20%. A time that is further
+    /// away than the longest wait, as after a step of the clock, counts as that wait. Source of truth: the times of the
+    /// lookups; docs/spec/collect.md#backoff, the failure ladder.
     #[tokio::test(start_paused = true)]
     async fn ladder_survives_restart() {
         let hour = Duration::from_secs(3_600);
@@ -848,10 +848,10 @@ mod live {
     }
 
     /// Property: `CLOSED blocked:` to the last filter of a live `REQ` that lists kinds refuses this installation: the
-    /// host pause of 60 s, one refusal with the key `blocked`, a session status `refused`, and no failure of the ladder;
-    /// after the pause the subscription comes back once the relay serves. A relay whose `REQ` lists no kinds refused the
-    /// filter: no pause, no refusal, and no other `REQ` until a probe. Source of truth: the reports, the times and the
-    /// frames; docs/spec/collect.md#backoff, rule 8.
+    /// host pause of 60 s, one refusal with the key `blocked`, a session status `refused`, and no failure of the
+    /// ladder; after the pause the subscription comes back once the relay serves. A relay whose `REQ` lists no kinds
+    /// refused the filter: no pause, no refusal, and no other `REQ` until a probe. Source of truth: the reports, the
+    /// times and the frames; docs/spec/collect.md#backoff, rule 8.
     #[tokio::test(start_paused = true)]
     async fn blocked_is_refused() {
         const NO: &str = "blocked: your address is not welcome";
