@@ -2832,6 +2832,48 @@ async fn deletion_targets_by_access() {
     }
 }
 
+// Property: a target counts as served by the last answer that says it, of this relay, of this claim and of a `created_at`
+// in the window. Source of truth: the answers and the list by hand; docs/spec/collect.md#spot-checks ("Deleted
+// targets").
+#[tokio::test]
+async fn served_targets_by_the_last_answer() {
+    let db = TempDb::new().await;
+    write_relays(&db).await;
+    let answer = |n: u32, at: u64, relay: u32, asked: u64, claim: &str, outcome: &str| {
+        let (id, session) = (hex::encode(event_id(n)), asked);
+        format!(
+            "({relay}, {session}, unhex('{id}'), {at}, 1, '{claim}', '{outcome}', toDateTime64({asked}, 3), 20000)"
+        )
+    };
+    let target = |n, at, asked, outcome| answer(n, at, ASKED, asked, "deleted_target", outcome);
+    let rows = [
+        // 1: served. 2: served and then not. 3: not served and then served. 4: served, and the last request had no answer.
+        target(1, WROTE, 100, "served"),
+        target(2, WROTE, 100, "served"),
+        target(2, WROTE, 200, "not_served"),
+        target(3, WROTE, 100, "not_served"),
+        target(3, WROTE, 200, "served"),
+        target(4, WROTE, 100, "served"),
+        target(4, WROTE, 200, "not_checkable"),
+        // 5: no answer. 6: served as another claim. 7: served by another relay.
+        target(5, WROTE, 100, "not_checkable"),
+        answer(6, WROTE, ASKED, 100, "known", "served"),
+        answer(7, WROTE, OTHER_B, 100, "deleted_target", "served"),
+        // The first second of the window, the second before it, the last one, and the one after it.
+        target(8, WROTE - 10, 100, "served"),
+        target(9, WROTE - 11, 100, "served"),
+        target(10, WROTE + 9, 100, "served"),
+        target(11, WROTE + 10, 100, "served"),
+    ];
+    let sql = format!("INSERT INTO samples VALUES {}", rows.join(", "));
+    db.clickhouse().query(&sql).execute().await.unwrap();
+    let store = db.store_as("collect").await;
+    let window = (WROTE - 10, WROTE + 10);
+    let got = store.served_targets(RelayId(ASKED), window).await.unwrap();
+    let got: BTreeSet<[u8; 32]> = got.into_iter().map(|id| id.0).collect();
+    assert_eq!(got, [1, 3, 4, 8, 10].map(event_id).into());
+}
+
 // Property: a target that the relay had lost before it gave the request is not one that it held then: a removal in force
 // at the first sighting of the request leaves the target out, a `gone` row or a horizon, also at that same time, unless
 // a `back` row or a sighting by another method came after it; a removal after the request leaves it in, for the check

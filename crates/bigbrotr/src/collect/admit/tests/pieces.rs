@@ -849,8 +849,9 @@ async fn settled_by_the_first_session() {
 }
 
 // Property: an audit proves nothing gone of a target of a deletion request that its relay served by id in the same session,
-// and holds it as an event that the relay has; one that the relay did not answer for is not proven gone either; one that
-// it did not serve is. Source of truth: docs/spec/data.md#silence, by hand.
+// and holds it as an event that the relay has; one that the relay did not answer for is not proven gone either, nor one
+// that it served to an earlier session and that this one did not ask; one that it did not serve is. Source of truth:
+// docs/spec/collect.md#spot-checks ("Deleted targets"), by hand.
 #[tokio::test]
 async fn a_served_target_is_not_gone() {
     let map: SharedMap = Arc::default();
@@ -862,7 +863,7 @@ async fn a_served_target_is_not_gone() {
     assert!(s.take(audit).await.is_ok());
     let have = Report::Have {
         session: SessionId(n),
-        ids: vec![(made_up(1), 77), (made_up(2), 78), (made_up(3), 79)],
+        ids: (1..=4).map(|i| (made_up(i), 76 + u64::from(i))).collect(),
         room: bigbrotr_net::neg::ListPermit::default(),
     };
     assert!(s.take(have).await.is_ok());
@@ -878,7 +879,13 @@ async fn a_served_target_is_not_gone() {
     )]);
     hub.targets(
         SessionId(n),
-        crate::collect::spot::Targets { sampled, to_ms: 1 },
+        crate::collect::spot::Targets {
+            sampled,
+            to_ms: Some(1),
+            served: HashSet::from([made_up(4)]),
+            missed: HashSet::new(),
+            lost: HashSet::new(),
+        },
     );
     let came = |i: u8, outcome| CheckedId {
         id: made_up(i),

@@ -100,7 +100,7 @@ use super::scheduler::plan::{self, Inputs, Start};
 use super::scheduler::range::{self, Ranges};
 use super::scheduler::registry;
 use super::scheduler::revisit;
-use super::scheduler::samples::{self, After, Known};
+use super::scheduler::samples::{self, After, Known, Reservoir};
 use super::scheduler::ways::Ways;
 use super::spot::{self, Sampled};
 use super::stages;
@@ -2391,12 +2391,34 @@ struct Checker {
     pools: Elsewhere,
 }
 
+/// What a spot check asks, and what its session says of the targets of deletion requests.
+#[derive(Debug, Default)]
+struct Asks {
+    /// The sample of the have ids, or of the missing known ids of a walk.
+    known: Vec<Known>,
+    elsewhere: Vec<Known>,
+    /// The targets that the relay served by id before and that its lists leave out now.
+    again: Vec<Known>,
+    /// Every target of the window that the relay served by id before.
+    served: HashSet<EventId>,
+}
+
+/// The targets of new deletion requests that a session asks.
+#[derive(Debug, Default)]
+struct Due {
+    ids: Vec<Known>,
+    /// The first sighting of the last request that they are of; `None`: not read.
+    to_ms: Option<i64>,
+    /// Those that the relay lost, as the record says.
+    lost: HashSet<EventId>,
+}
+
 impl Checker {
     /// Runs until the runner ends it.
     async fn run(mut self, mut checks: mpsc::UnboundedReceiver<SpotCheck>) {
         while let Some(check) = checks.recv().await {
-            let (mut known, mut elsewhere) = match self.ids(&check).await {
-                Ok(ids) => ids,
+            let mut asks = match self.ids(&check).await {
+                Ok(asks) => asks,
                 Err(e) => {
                     // Nothing tested proves nothing: the session covers no part of this stretch or below it. It goes
                     // on, as no answer fails the check but a served id.
@@ -2405,19 +2427,17 @@ impl Checker {
                     let why =
                         "ids of a spot check not read; the session covers nothing from here down";
                     tracing::warn!(error = %e, session = check.session.0, top, "{why}");
-                    (Vec::new(), Vec::new())
+                    Asks::default()
                 }
             };
-            let named = check.of_neg.as_ref().map(|n| n.sampled.ids(SpotKind::Need));
-            if self.provenance
-                && let Err(e) = self
-                    .targets(
-                        &check,
-                        (&named.unwrap_or_default(), &mut known, &mut elsewhere),
-                    )
-                    .await
-            {
-                tracing::warn!(error = %e, session = check.session.0, "targets of deletion requests not read; a later session asks them");
+            if self.provenance {
+                self.targets(&check, &mut asks).await;
+            }
+            let Asks {
+                known, elsewhere, ..
+            } = asks;
+            if check.of_neg.is_some() && !known.is_empty() {
+                self.hub.proves(check.session, |p| p.checked = true);
             }
             let SpotCheck {
                 session,
@@ -2452,86 +2472,153 @@ impl Checker {
         }
     }
 
-    /// The targets that the session of `check` asks after its checks, once a session: of the deletion requests that the
-    /// relay gave first at least `TARGET_AFTER_S` before its start and since the last ones asked, at most a sample at
-    /// random (docs/spec/collect.md#spot-checks). The need sample `named` keeps its ids; a target leaves the two others.
-    async fn targets(
-        &mut self,
-        check: &SpotCheck,
-        (named, known, elsewhere): (&[EventId], &mut Vec<Known>, &mut Vec<Known>),
-    ) -> Result<(), bigbrotr_store::Error> {
+    /// The targets that the session of `check` asks after its checks, once a session and at most a sample
+    /// (docs/spec/collect.md#spot-checks, "Deleted targets"): those that are due, then those of `asks.again`, at random. The
+    /// others are of no other sample either.
+    async fn targets(&mut self, check: &SpotCheck, asks: &mut Asks) {
         let (session, relay) = (check.session, check.relay);
         if self
             .targets
             .get(&relay)
             .is_none_or(|(of, _)| *of != session)
         {
-            let started = check.stretch.started.saturating_sub(TARGET_AFTER_S);
-            let to_ms = i64::try_from(started.saturating_mul(1_000)).unwrap_or(i64::MAX);
-            let (asked, newest) = self.hub.targets_since(relay);
-            let from_ms = match asked {
-                Some(at) => at,
-                None => {
-                    let last = self.store.last_ok(relay, check.stretch.started).await?;
-                    let oldest = started.saturating_sub(TARGETS_BACK_S);
-                    let last = last.map_or(oldest, |at| at.saturating_sub(TARGET_AFTER_S));
-                    i64::try_from(last.max(oldest).saturating_mul(1_000)).unwrap_or(i64::MAX)
+            let due = match self.due(check).await {
+                Ok(due) => due,
+                Err(e) => {
+                    tracing::warn!(error = %e, session = session.0, "targets of deletion requests not read; a later session asks them");
+                    Due::default()
                 }
             };
-            // The read costs the sightings of its days: none for a relay that gave no request since the last one.
-            let none = from_ms >= self.since_ms && newest.is_none_or(|at| at <= from_ms);
-            let ids: Vec<Known> = if none || from_ms >= to_ms {
-                Vec::new()
-            } else {
-                let at =
-                    |ms: i64| UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0));
-                let seed = self.spread.hash_one(("targets", session.0));
-                let most = u32::try_from(samples::SAMPLE + named.len()).unwrap_or(u32::MAX);
-                let targets = (self.store)
-                    .deletion_targets(relay, at(from_ms), at(to_ms), (most, seed), check.access)
-                    .await?;
-                (targets.into_iter())
-                    .filter(|t| !named.contains(&t.id))
-                    .take(samples::SAMPLE)
-                    .map(|t| Known {
-                        id: t.id,
-                        kind: t.kind,
-                        created_at: t.created_at,
-                    })
-                    .collect()
-            };
-            if ids.is_empty() {
+            let Due {
+                mut ids,
+                mut to_ms,
+                lost,
+            } = due;
+            if ids.is_empty()
+                && let Some(to_ms) = to_ms.take()
+            {
                 self.hub.targeted(relay, to_ms);
-            } else {
-                let asked: Vec<EventId> = ids.iter().map(|k| k.id).collect();
-                self.targets
-                    .insert(relay, (session, asked.iter().copied().collect()));
-                let sampled = Sampled(vec![(SpotKind::DeletedTarget, ids)]);
-                self.hub.targets(session, spot::Targets { sampled, to_ms });
-                if let Some(h) = read_actors(&self.actors).get(&relay) {
-                    h.targets(session, asked);
+            }
+            let of_due: HashSet<EventId> = ids.iter().map(|k| k.id).collect();
+            let seed = self.spread.hash_one(("again", session.0));
+            let mut rest = Reservoir::of(samples::SAMPLE.saturating_sub(ids.len()), seed);
+            let again = asks.again.iter().filter(|k| !of_due.contains(&k.id));
+            again.for_each(|k| rest.offer(*k));
+            ids.extend(rest.ids());
+            let asked: HashSet<EventId> = ids.iter().map(|k| k.id).collect();
+            if !asked.is_empty() || !asks.served.is_empty() {
+                let missed = asks.known.iter().chain(&asks.again).map(|k| k.id);
+                let targets = spot::Targets {
+                    sampled: Sampled(vec![(SpotKind::DeletedTarget, ids)]),
+                    to_ms,
+                    served: std::mem::take(&mut asks.served),
+                    missed: match check.of_neg {
+                        Some(_) => HashSet::new(),
+                        None => missed.filter(|id| asked.contains(id)).collect(),
+                    },
+                    lost,
+                };
+                let named = targets.sampled.ids(SpotKind::DeletedTarget);
+                self.hub.targets(session, targets);
+                if !named.is_empty()
+                    && let Some(h) = read_actors(&self.actors).get(&relay)
+                {
+                    h.targets(session, named);
                 }
+            }
+            if !asked.is_empty() {
+                self.targets.insert(relay, (session, asked));
             }
         }
         if let Some((of, ids)) = self.targets.get(&relay)
             && *of == session
         {
-            known.retain(|k| !ids.contains(&k.id));
-            elsewhere.retain(|k| !ids.contains(&k.id));
+            asks.known.retain(|k| !ids.contains(&k.id));
+            asks.elsewhere.retain(|k| !ids.contains(&k.id));
         }
-        Ok(())
+    }
+
+    /// The targets of the deletion requests that the relay of `check` gave first at least `TARGET_AFTER_S` before the start
+    /// of the session and since the last ones asked, at most a sample at random. The need sample keeps its ids.
+    async fn due(&self, check: &SpotCheck) -> Result<Due, bigbrotr_store::Error> {
+        let (relay, access) = (check.relay, check.access);
+        let started = check.stretch.started.saturating_sub(TARGET_AFTER_S);
+        let to_ms = i64::try_from(started.saturating_mul(1_000)).unwrap_or(i64::MAX);
+        let (asked, newest) = self.hub.targets_since(relay);
+        let from_ms = match asked {
+            Some(at) => at,
+            None => {
+                let last = self.store.last_ok(relay, check.stretch.started).await?;
+                let oldest = started.saturating_sub(TARGETS_BACK_S);
+                let last = last.map_or(oldest, |at| at.saturating_sub(TARGET_AFTER_S));
+                i64::try_from(last.max(oldest).saturating_mul(1_000)).unwrap_or(i64::MAX)
+            }
+        };
+        let mut due = Due {
+            to_ms: Some(to_ms),
+            ..Due::default()
+        };
+        // The read costs the sightings of its days: none for a relay that gave no request since the last one.
+        let none = from_ms >= self.since_ms && newest.is_none_or(|at| at <= from_ms);
+        if none || from_ms >= to_ms {
+            return Ok(due);
+        }
+        let named = check.of_neg.as_ref();
+        let named = named.map_or_else(Vec::new, |n| n.sampled.ids(SpotKind::Need));
+        let at = |ms: i64| UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0));
+        let seed = self.spread.hash_one(("targets", check.session.0));
+        let most = u32::try_from(samples::SAMPLE + named.len()).unwrap_or(u32::MAX);
+        let targets = (self.store)
+            .deletion_targets(relay, at(from_ms), at(to_ms), (most, seed), access)
+            .await?;
+        let targets = targets.into_iter().filter(|t| !named.contains(&t.id));
+        let targets = targets.take(samples::SAMPLE).map(|t| Known {
+            id: t.id,
+            kind: t.kind,
+            created_at: t.created_at,
+        });
+        due.ids = targets.collect();
+        let seconds: BTreeSet<u64> = due.ids.iter().map(|k| k.created_at).collect();
+        if let (Some(first), Some(last)) = (seconds.first(), seconds.last()) {
+            let range = (*first, last.saturating_add(1));
+            let lost = dedupe::lost_ids(&self.store, (relay, access), range, || seconds.clone());
+            due.lost = lost.await?.into_iter().map(|(_, id)| id).collect();
+        }
+        Ok(due)
+    }
+
+    /// Takes out of `gone`, ids that a list of the session of `check` leaves out, the targets of deletion requests that the
+    /// relay served by id before, `served`, and gives those that it can ask again.
+    async fn again(
+        &self,
+        check: &SpotCheck,
+        gone: &mut Vec<Known>,
+        served: &HashSet<EventId>,
+    ) -> Result<Vec<Known>, bigbrotr_store::Error> {
+        let mut again: Vec<Known> = gone.extract_if(.., |k| served.contains(&k.id)).collect();
+        let stretch = &check.stretch;
+        if check.of_neg.is_none() {
+            again.retain(|k| samples::checked(k.kind) && stretch.claims(k.created_at, k.kind));
+            return Ok(again);
+        }
+        // A list has the newest version alone, so the absence of another one says nothing of it.
+        again.retain(|k| stretch.kinds.claimed(k.kind));
+        let versions = again.iter().filter(|k| k.kind.has_versions());
+        let versions: Vec<(u64, EventId)> = versions.map(|k| (k.created_at, k.id)).collect();
+        if !versions.is_empty() {
+            let newest = self.store.newest_versions(&versions).await?;
+            again.retain(|k| !k.kind.has_versions() || newest.contains(&k.id));
+        }
+        Ok(again)
     }
 
     /// The ids of a spot check: of a walk a sample of the missing known ids of its stretch, from a read of the known
     /// ids of the stretch at the check (`relay_set`), so a walk holds none of them between two checks; of a NIP-77 session
     /// a sample of its have ids; and of each session the ids held elsewhere. None with provenance `off`, which keeps no
     /// relay's ids.
-    async fn ids(
-        &mut self,
-        check: &SpotCheck,
-    ) -> Result<(Vec<Known>, Vec<Known>), bigbrotr_store::Error> {
+    async fn ids(&mut self, check: &SpotCheck) -> Result<Asks, bigbrotr_store::Error> {
         if !self.provenance {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(Asks::default());
         }
         let window = check.stretch.settled();
         let seed = self.spread.hash_one((check.session.0, window.t_from));
@@ -2555,13 +2642,18 @@ impl Checker {
             kind,
             created_at,
         });
-        let gone = gone.collect();
+        let mut gone: Vec<Known> = gone.collect();
+        let served = if gone.is_empty() {
+            HashSet::new()
+        } else {
+            let range = (check.stretch.window.t_from, check.stretch.window.t_to);
+            let mut served = self.store.served_targets(check.relay, range).await?;
+            self.hub.serves(check.relay, &mut served);
+            served
+        };
+        let again = self.again(check, &mut gone, &served).await?;
         let known = if of_neg.is_some() {
-            let known = spot::have_sample(gone, &check.stretch.kinds, seed);
-            if !known.is_empty() {
-                self.hub.proves(check.session, |p| p.checked = true);
-            }
-            known
+            spot::have_sample(gone, &check.stretch.kinds, seed)
         } else {
             let (count, known) = spot::missing_known(gone, &check.stretch, seed);
             self.hub.missing_known(check.session, count);
@@ -2571,15 +2663,20 @@ impl Checker {
         if !back.is_empty() {
             self.hub.proves(check.session, |p| p.back.extend(back));
         }
-        if window.is_empty() {
-            return Ok((known, Vec::new()));
-        }
-        let stretch = (&check.stretch, window);
-        let elsewhere = self
-            .pools
-            .sample(check.relay, stretch, (seed, now_ms()))
-            .await?;
-        Ok((known, elsewhere))
+        let elsewhere = if window.is_empty() {
+            Vec::new()
+        } else {
+            let stretch = (&check.stretch, window);
+            self.pools
+                .sample(check.relay, stretch, (seed, now_ms()))
+                .await?
+        };
+        Ok(Asks {
+            known,
+            elsewhere,
+            again,
+            served,
+        })
     }
 
     /// The ids that the session of `check` got or that its relay named, and that the record says the relay lost: they are

@@ -164,6 +164,10 @@ pub(super) struct NegCheck {
 /// away longer compares its window again.
 pub(super) const PARKED: Duration = Duration::from_secs(3_600);
 
+/// The answers of a relay for the targets of deletion requests stay this long in RAM (start value): far longer than an
+/// epoch takes to its commit.
+const ANSWERED_MS: i64 = 600_000;
+
 /// What a NIP-77 session leaves whose end came before that of its piece (`SessionEnd::parked`): the next session of the
 /// relay of that kind goes on with it (docs/spec/collect.md#nip77, "An open piece").
 struct Parked {
@@ -244,6 +248,9 @@ struct HubState {
     sampled: HashMap<SessionId, Sampled>,
     /// The targets of each session that its actor has, until they are answered or the session ends.
     targets: HashMap<SessionId, Targets>,
+    /// What each relay did with the targets that it was asked for in the last `ANSWERED_MS` of its answers, the newest
+    /// last: when, and whether it served the id.
+    answered: HashMap<RelayId, Vec<(i64, EventId, bool)>>,
     /// Of each relay, the first sighting of a deletion request, Unix milliseconds, up to which a session asked the targets
     /// (`Hub::targets_since`).
     targeted: HashMap<RelayId, i64>,
@@ -589,6 +596,29 @@ impl Hub {
         let mut s = self.state();
         let to = s.targeted.entry(relay).or_insert(to_ms);
         *to = to_ms.max(*to);
+    }
+
+    /// What `came` of the targets that `relay` was asked for.
+    fn answered(&self, relay: RelayId, came: &[CheckedId]) {
+        let told = came.iter().filter(|c| c.outcome != IdOutcome::NotCheckable);
+        let told = told.map(|c| (c.asked_ms, c.id, c.outcome == IdOutcome::Served));
+        let mut s = self.state();
+        let answers = s.answered.entry(relay).or_default();
+        answers.extend(told);
+        let newest = answers.iter().map(|a| a.0).max().unwrap_or(0);
+        answers.retain(|(at, ..)| newest.saturating_sub(*at) < ANSWERED_MS);
+    }
+
+    /// Corrects `served`, the targets that `relay` served by id as the record says, by its answers that the record can
+    /// lack: their rows wait for the end of the session and for its epoch, and the next session starts at once.
+    pub(super) fn serves(&self, relay: RelayId, served: &mut HashSet<EventId>) {
+        for (_, id, is_served) in self.state().answered.get(&relay).into_iter().flatten() {
+            if *is_served {
+                served.insert(*id);
+            } else {
+                served.remove(id);
+            }
+        }
     }
 
     /// The targets that `session` asks after its checks, said before its actor gets them.
@@ -1852,21 +1882,37 @@ impl Stage {
         }
     }
 
-    /// What `came` of the targets that `session` asked: one row each, and no claim of the session. An audit proves nothing
-    /// gone of one that the relay served.
+    /// What `came` of the targets that `session` asked: one row each, and no claim of the session. The relay holds one that
+    /// it served, also when the record says that it lost it; one that its lists leave out and that it did not serve is gone.
     fn targets(&mut self, session: SessionId, came: &[CheckedId]) {
-        let targets = self.hub.as_ref().and_then(|h| h.take_targets(session));
-        let (Some(targets), Some(open)) = (targets, self.sessions.get_mut(&session)) else {
+        let Some(hub) = &self.hub else {
             return;
         };
-        open.samples
-            .extend(targets.sampled.rows(open.relay, session, came));
-        if let Some(audited) = open.claims.as_mut().and_then(|c| c.audited.as_mut()) {
-            audited.targets(&targets.sampled, came);
-        }
+        let (Some(targets), Some(open)) =
+            (hub.take_targets(session), self.sessions.get_mut(&session))
+        else {
+            return;
+        };
+        let rows = targets.sampled.rows(open.relay, session, came);
+        let of = |outcome, ids: &HashSet<EventId>| -> Vec<(u64, EventId)> {
+            let of = rows.iter().filter(|r| r.outcome == outcome);
+            let of = of.filter(|r| ids.contains(&r.id));
+            of.map(|r| (r.created_at, r.id)).collect()
+        };
+        let back = of(SampleOutcome::Served, &targets.lost);
+        let gone = of(SampleOutcome::NotServed, &targets.missed);
+        let audited = open.claims.as_mut().and_then(|c| c.audited.as_mut());
+        let is_gone = audited.is_some_and(|audited| audited.targets(&targets, came));
+        hub.proves(session, |p| {
+            p.back.extend(back);
+            p.gone.extend(gone);
+            p.checked |= is_gone;
+        });
+        open.samples.extend(rows);
         open.weigh();
-        if let Some(hub) = &self.hub {
-            hub.targeted(open.relay, targets.to_ms);
+        hub.answered(open.relay, came);
+        if let Some(to_ms) = targets.to_ms {
+            hub.targeted(open.relay, to_ms);
         }
         for c in came {
             let result = match c.outcome {
@@ -1922,6 +1968,12 @@ impl Stage {
             .is_some()
         {
             claims.answered();
+        }
+        // Its targets had no answer.
+        if let Some(audited) = &mut claims.audited
+            && let Some(targets) = self.hub.as_ref().and_then(|h| h.take_targets(e.session))
+        {
+            audited.targets(&targets, &[]);
         }
         let url = self.board.url(e.relay);
         let host = url.as_ref().map_or("", |u| u.host());

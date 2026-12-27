@@ -488,6 +488,7 @@ Rules:
 - **Holes.** An id of the local set at or above `t_min` that the relay no longer holds gets one `gone` row when its silence proves the absence ([#silence](#silence)): not a version of which the record holds a newer one, nor one whose body the record does not hold.
 - **Returns.** An id with a removal in force that an `ok` session of either method gets, or that its relay names and serves, gets one `back` row, beside its sighting, also when that method had not given it before. When the relay gave the id again before the session looked, by a method that had not given it before, that sighting is the proof of the return: no removal is in force any more, and the session writes no `back` row for it. A session with no key looks only at what the relay gave with no login: for an id that came back behind a login alone it writes the row when it gets the id too. No session writes one for an id of a `restricted` kind, which has no removal.
 - **Known ids that a walk misses.** A known id of the relay that a `req` walk did not return, and that the spot check then asks by id and finds not served, gets one `gone` row when the session ends `ok`, on paged relays too ([collect.md#spot-checks](collect.md#spot-checks)).
+- **Targets of deletion requests.** A relay can leave a deleted event out of its lists and serve it still by id. So of a target that a session asks for, or that the relay served before, the lists prove nothing: it is gone when the relay does not serve it by id to that session. One that the relay serves while a removal of it is in force gets a `back` row ([collect.md#spot-checks](collect.md#spot-checks), "Deleted targets").
 - An event of a kind in the `restricted` set is never `gone`, in any session ([#silence](#silence)).
 - The oldest event observed on a relay does not prove when the relay started to serve it, and a `gone` or a horizon does not prove when it stopped. Both are bounds.
 - A `gone` row is not a loss. A relay may drop an older version, a deleted, vanished or expired event, and events past its retention. The statistics job classes every `gone` row and every `retention` row by removal cause; only the cause `unexplained` is called loss ([statistics.md#removal-causes](statistics.md#removal-causes)).
@@ -523,7 +524,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 | `known` | the relay served it before: a sighting of the id on that relay exists | NIP-77 have ids; the missing known ids of a REQ walk |
 | `announced` | the relay announced it: a NIP-77 need id | NIP-77 need ids |
 | `elsewhere` | another relay holds it, and this relay never served or announced it | ids held elsewhere, after a REQ walk or a reconciliation |
-| `deleted_target` | the relay held it, and later served a deletion request of its author that names it | the check of deleted targets (v0.8), at least 1 h after the request's first sighting on the relay |
+| `deleted_target` | the relay held it, and later served a deletion request of its author that names it | the check of deleted targets (v0.8), at least 1 h after the request's first sighting on the relay, and again while the relay serves the target and leaves it out of its lists |
 
 | `outcome` | What the relay did with the request |
 |---|---|

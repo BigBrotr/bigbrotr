@@ -15,7 +15,8 @@ use bigbrotr_store::writer::{Retention, SessionRow, Transition};
 use bigbrotr_store::{Error, Store};
 
 use super::memory::Charge;
-use super::spot::{AskedKinds, Sampled};
+use super::scheduler::samples::Known;
+use super::spot::{AskedKinds, Targets};
 
 /// An id of a have list: `created_at` and the id.
 const HAVE_ID: u64 = 40;
@@ -84,21 +85,26 @@ impl Audited {
         }
     }
 
-    /// What `came` of the targets of deletion requests that it asked by id, which are in no sample of its have ids. The
-    /// relay holds one that it served, whatever its list says, and nothing tells of one that it did not answer for.
-    pub(super) fn targets(&mut self, sampled: &Sampled, came: &[CheckedId]) {
-        let kept = came.iter().filter(|c| c.outcome != IdOutcome::NotServed);
-        let kept: HashMap<EventId, IdOutcome> = kept.map(|c| (c.id, c.outcome)).collect();
-        let mut served = Vec::new();
+    /// What `came` of the targets of deletion requests, which are in no sample of its have ids: its list says nothing of
+    /// them. The relay holds one that it served, one that it did not serve is gone, and nothing tells of the others.
+    /// Returns whether it proves one gone.
+    pub(super) fn targets(&mut self, targets: &Targets, came: &[CheckedId]) -> bool {
+        let came: HashMap<EventId, IdOutcome> = came.iter().map(|c| (c.id, c.outcome)).collect();
+        let asked: HashMap<EventId, &Known> = targets.sampled.all().map(|k| (k.id, k)).collect();
+        let (mut held, mut is_gone): (Vec<&Known>, bool) = (Vec::new(), false);
         self.have.retain(|(_, id)| {
-            let outcome = kept.get(id);
-            served.extend(outcome.filter(|o| **o == IdOutcome::Served).map(|_| *id));
-            outcome.is_none()
+            let of = asked.get(id);
+            if of.is_none() && !targets.served.contains(id) {
+                return true;
+            }
+            let outcome = came.get(id);
+            held.extend(of.filter(|_| outcome == Some(&IdOutcome::Served)));
+            let gone = outcome == Some(&IdOutcome::NotServed);
+            is_gone |= gone;
+            gone
         });
-        let known = sampled.0.iter().flat_map(|(_, ids)| ids);
-        for k in known.filter(|k| served.contains(&k.id)) {
-            self.needs(k.kind, k.created_at);
-        }
+        held.iter().for_each(|k| self.needs(k.kind, k.created_at));
+        is_gone
     }
 
     /// The ids of its have list are read, in order: what they prove is a second list.
@@ -135,8 +141,9 @@ pub(super) struct Horizon {
 #[derive(Debug, Default)]
 pub(super) struct Proved {
     pub(super) compared: u64,
-    /// Its relay did not serve by id some ids of its have list. With none asked, a list of versions alone
-    /// (`spot::have_sample`), nothing tells a lost id from one that the relay leaves out of its set.
+    /// Its relay did not serve by id some ids of its have list, of the sample or targets of a deletion request. With none
+    /// asked, a list of versions alone (`spot::have_sample`), nothing tells a lost id from one that the relay leaves out
+    /// of its set.
     pub(super) checked: bool,
     pub(super) gone: Vec<(u64, EventId)>,
     pub(super) back: Vec<(u64, EventId)>,

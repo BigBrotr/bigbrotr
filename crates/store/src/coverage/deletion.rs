@@ -62,6 +62,11 @@ struct TargetRow {
     place: u64,
 }
 
+#[derive(clickhouse::Row, Deserialize)]
+struct IdRow {
+    id: [u8; 32],
+}
+
 /// The addresses that the relay map counts as one relay, and their URLs.
 pub(super) struct Addresses {
     ids: Vec<u32>,
@@ -226,6 +231,31 @@ impl Store {
         }
         let limit = usize::try_from(limit).unwrap_or(usize::MAX);
         Ok(found.into_values().take(limit).collect())
+    }
+
+    /// The targets of deletion requests with a `created_at` in `[from, to)` that `relay` served by id at the last check
+    /// that it answered. Some relays leave a deleted event out of their lists and serve it still, so of such a target only
+    /// a new check tells whether it is gone (docs/spec/collect.md#spot-checks, "Deleted targets").
+    pub async fn served_targets(
+        &self,
+        relay: RelayId,
+        (from, to): (u64, u64),
+    ) -> Result<HashSet<EventId>, Error> {
+        let rows: Vec<IdRow> = self
+            .clickhouse()
+            .query(
+                "SELECT id FROM samples \
+                 WHERE relay = ? AND claim = 'deleted_target' AND outcome != 'not_checkable' \
+                   AND created_at >= ? AND created_at < ? \
+                 GROUP BY id HAVING argMax(outcome, asked_at) = 'served'",
+            )
+            .bind(relay.0)
+            .bind(from)
+            .bind(to)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the deleted events that a relay serves"))?;
+        Ok(rows.into_iter().map(|row| EventId(row.id)).collect())
     }
 
     /// The addresses of the relay that the loaded relay map counts `relay` as (docs/spec/data.md#canonical). The map is
