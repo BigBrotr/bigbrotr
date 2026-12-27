@@ -68,7 +68,10 @@ async fn an_empty_list_says_so() {
     }
 
     record::sighting(&db, &e, 1, now - HOUR).await;
-    let shown = terminal(&["event", &e.id, "--relays"], &env);
+    let (code, shown) = terminal::run(&["event", &e.id, "--relays"], "", |command| {
+        command.envs(env.iter().map(|(k, v)| (*k, v)));
+    });
+    assert_eq!(code, Some(0), "{shown}");
     let first = "served 1, announced 0, absent 0, unknown 2 (not asked 2); --presence unknown for the others";
     let words: Vec<&str> = shown.split_whitespace().collect();
     assert!(words.join(" ").starts_with(first), "{shown}");
