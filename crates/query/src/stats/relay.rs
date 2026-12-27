@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
     ArrivalDelay, Cost, DayEvents, Denominator, GoneByCause, KindMonth, Missing, MissingWord,
-    MonthCoverage, NoParams, Question, RelayMeaning, RelayOverlap, Removals, SeenOnNoOther,
+    MonthCoverage, NoParams, Period, Question, RelayMeaning, RelayOverlap, Removals, SeenOnNoOther,
     StatsRelayDoc, StatsRelayFormat, YesNoUnknown, share,
 };
 use bigbrotr_core::url::RelayUrl;
@@ -46,14 +46,13 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
     let r = Reads::new(q, budget);
     let relay = canonical(r, &ask.url).await?;
     let (id, url) = &relay;
-    let mut filter = Filter::default();
+    let mut filter = Filter::new(Period::Month);
     // the canonical relay of an open URL can have a secret path
     let shown = q.shown(url);
     filter.object(&shown);
     filter.range(&ask.range);
     let start = Start::Object(ask.as_of);
-    let asked = (filter, &ask.range);
-    let mut frame: Frame<0> = Frame::open(r, Question::Relay, asked, &TABLES, start).await?;
+    let mut frame: Frame<0> = Frame::open(r, Question::Relay, filter, &TABLES, start).await?;
     frame.is_collected = is_collected(r, *id).await?;
     let mut missing = Missing::default();
 
@@ -67,7 +66,9 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
     missing
         .0
         .extend(word.map(|word| ("since".to_owned(), word)));
-    let (from, to) = ask.range.days(frame.day);
+    // a day of the last ones: twelve months of days are no list to read
+    let days = ask.range.with_its_start(Period::Day, frame.day);
+    let (from, to) = days.days(frame.day);
     let sql = format!(
         "SELECT toUInt16(day), sum(n) AS events FROM bigbrotr.relay_day FINAL WHERE relay = {id} AND ins <= {} \
          AND day BETWEEN toDate({from}) AND toDate({to}){} GROUP BY day HAVING events > 0 ORDER BY day",
@@ -194,6 +195,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         format: StatsRelayFormat::V1,
         meaning: RelayMeaning::Sentence,
         params: NoParams {},
+        range: frame.range(),
         relay: url.clone(),
         since,
         days,

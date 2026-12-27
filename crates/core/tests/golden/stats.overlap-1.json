@@ -5,6 +5,11 @@
     "group_containment": 0.99,
     "group_min_shared": 10000
   },
+  "range": {
+    "since": "2026-11",
+    "until": "2026-11",
+    "wider": null
+  },
   "groups": {
     "group_containment": 0.99,
     "group_min_shared": 10000,

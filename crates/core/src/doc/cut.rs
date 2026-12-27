@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::problem::Instead;
+use crate::time::{age, at_second};
 
 /// What a statistics answer was computed from: with the same cut, the same request gives the same number.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -126,6 +127,12 @@ impl Question {
         }
     }
 
+    /// `bigbrotr stats <word> <args> --as-of <as_of>`.
+    pub fn command(self, args: &str, as_of: Option<&str>) -> String {
+        let command = joined(&format!("bigbrotr stats {}", self.word()), args);
+        as_of.map_or(command.clone(), |day| format!("{command} --as-of {day}"))
+    }
+
     /// Whether an answer at an earlier insert day is exact: false for the questions that keep only their last state
     /// ("Where it is not" of docs/spec/api.md#cut), which answer `as_of` with `422`. `relay` takes `as_of`: with one
     /// before the current cut, its parts from such tables are null with `not_kept_per_insert_day`.
@@ -222,17 +229,13 @@ impl Cut {
             Some(first) => format!("insert days {first} to {}", self.as_of),
             None => format!("insert day {}", self.as_of),
         };
-        let repeat = if cited.question.per_insert_day() {
-            format!(" --as-of {}", self.as_of)
-        } else {
-            String::new()
-        };
-        let command = joined(&format!("bigbrotr stats {word}"), cited.args);
+        let as_of = cited.question.per_insert_day().then_some(&*self.as_of);
+        let command = cited.question.command(cited.args, as_of);
         self.line(
             &joined(word, cited.filter),
             &days,
             cited.denominator,
-            &format!("{command}{repeat}"),
+            &command,
         )
     }
 
@@ -304,6 +307,54 @@ pub fn thousands(n: u64) -> String {
         out.push(c);
     }
     out
+}
+
+// docs/spec/web.md#first-day.
+/// An installation with no counted day: when its first numbers by day are there, and what answers until then.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct FirstCount {
+    /// 00:30 UTC after the first day. Null once that day has ended, also after a restore: the days are being counted now.
+    pub at_ms: Option<i64>,
+    /// The seconds to that time, or until it is worth to ask again.
+    pub in_s: u32,
+    /// The command that counts what is stored now.
+    pub meanwhile: String,
+}
+
+impl FirstCount {
+    /// From the midnight UTC that ends a day to the time at which its numbers are there: it is closed at 00:15.
+    pub const AFTER_MIDNIGHT_MS: i64 = 30 * 60_000;
+
+    /// `2026-11-16 00:30 UTC, in 11 h 20 min`; `None` while the day is being counted.
+    pub fn at(&self) -> Option<String> {
+        let at = at_second(self.at_ms?).replace(":00 UTC", " UTC");
+        Some(format!("{at}, in {}", age(u64::from(self.in_s) * 1000)))
+    }
+
+    /// The clause that every surface says.
+    pub fn when(&self) -> String {
+        match self.at() {
+            Some(at) => format!("the first full day is counted at {at}"),
+            None => {
+                "the days that ended are being counted now, and a month is counted after its end"
+                    .to_owned()
+            }
+        }
+    }
+}
+
+/// The periods of a statistics answer, by their first day: an answer of days or weeks has two days here, `2026-11-28`,
+/// one of months two months, `2026-11`. A request can write an end in the other form, and gets it back as written.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AnswerRange {
+    /// Null: from the first period that there is.
+    pub since: Option<String>,
+    /// The last period, itself in the answer: the one of the request, else that of the last insert day of the answer.
+    pub until: String,
+    /// The request named no start, so the answer has the last 30 days, or the last 12 months of a question by week or
+    /// month: the command that gives every period of the same insert day, as `since=all` does over HTTP. Null when a start
+    /// was named.
+    pub wider: Option<String>,
 }
 
 /// How complete the tables of a statistics answer are (docs/spec/api.md#res-stats).

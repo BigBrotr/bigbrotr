@@ -444,6 +444,7 @@ mod tests {
         color: false,
         quiet: false,
         detail: false,
+        cite: false,
         width: 80,
     };
 

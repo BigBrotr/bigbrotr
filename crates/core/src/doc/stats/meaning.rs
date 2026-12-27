@@ -203,7 +203,7 @@ meanings! {
             field: Some("events"),
             headline: Some((Headline::EventsMonth, &[("by", "all"), ("period", "month")])),
         });
-    ReplicationMeaning = "replication", Spread, Published, "What share is on one relay only?",
+    ReplicationMeaning = "replication", Spread, Published, "How many notes are on one relay?",
         "Published events by kind and month of created_at, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays.",
         Some(Built {
             question: Question::Replication(CountBy::SeenAtAnyTime),
