@@ -75,7 +75,17 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
             (can_lack && !written.is_empty()).then_some(MissingWord::NotRecorded)
         }
     };
-    let can_be_empty = |(_, _, source): &&(_, _, Source)| cause(source, source.kinds).is_some();
+    // the same of what a question needs beside its kinds: the references and the targets are in the tags of their events,
+    // and an event has 7 days to arrive on other relays
+    let lacks = |question: Question| match question {
+        Question::Cited => cited::unknown(q, &periods, done("cited_day"), Reference::Any),
+        Question::DeletionCompliance => deletion_compliance::unknown(q, &periods),
+        Question::ArrivalSpread => first_spread.map(|_| MissingWord::NotYet),
+        _ => None,
+    };
+    let can_be_empty = |(_, built, source): &&(_, &Built, Source)| {
+        cause(source, source.kinds).is_some() || lacks(built.question).is_some()
+    };
     let mut can_have = Vec::new();
     for (_, built, source) in of.iter().filter(can_be_empty) {
         let newest = source.tables.newest(built.question, written, done);
@@ -97,21 +107,14 @@ async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
         let newest = source.tables.newest(built.question, &written, done);
         let newest = needed.all(|table| done(table) > 0).then_some(newest);
         let of_census = source.tables.origin == Origin::Census;
-        // the references and the targets are in the tags of their events
-        let unread = match built.question {
-            Question::Cited => cited::unknown(q, &periods, done("cited_day"), Reference::Any),
-            Question::DeletionCompliance => deletion_compliance::unknown(q, &periods),
-            Question::ArrivalSpread => first_spread.map(|_| MissingWord::NotYet),
-            _ => None,
-        };
-        let why = if newest.is_none() {
-            Some(MissingWord::NotYet)
-        } else if unread.is_some() {
-            unread
-        } else if with_items.contains(word) && !of_census {
-            None
-        } else {
-            cause(source, source.kinds)
+        let (cause_of_kinds, lacks) = (cause(source, source.kinds), lacks(built.question));
+        let has_items = with_items.contains(word) && !of_census;
+        let why = match built.question {
+            _ if newest.is_none() => Some(MissingWord::NotYet),
+            Question::Cited if lacks.is_some() => lacks,
+            _ if has_items => None,
+            Question::ArrivalSpread => cause_of_kinds.or(lacks),
+            _ => lacks.or(cause_of_kinds),
         };
         let now = now(&log, built);
         // The number of a question that cannot be answered is missing with it.

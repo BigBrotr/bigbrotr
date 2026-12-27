@@ -122,8 +122,10 @@ pub async fn deletion_compliance(
         let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
         let items = items.map_err(broken(VIEW))?;
         let mut missing = Missing::default();
-        // a request with no tags names no target, and with none stored there is none, whatever its kind
-        let items = match unknown(q, &r.periods().await?) {
+        // a request with no tags names no target, and with none stored there is none, whatever its kind: that none is
+        // found says nothing then, and the targets of the other requests stand
+        let unknown = unknown(q, &r.periods().await?).filter(|_| items.is_empty());
+        let items = match unknown {
             Some(word) => {
                 missing.0.push(("items".to_owned(), word));
                 None

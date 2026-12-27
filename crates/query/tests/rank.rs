@@ -136,7 +136,7 @@ async fn list_document() {
     let expected = json!({
         "format": "bigbrotr.rank/1", "run": 7, "as_of": "2026-12-09", "seeds": [seed], "algorithm": 1, "nodes": 12,
         "listed": 12, "dangling": 0, "edges": 13, "aged_lists": 2, "passes": 41, "converged": true, "floor": 5,
-        "max_score": 0.3, "next": null, "plan": "rank", "links": { "self": "/v1/rank" }
+        "max_score": 0.3, "missing": {}, "next": null, "plan": "rank", "links": { "self": "/v1/rank" }
     });
     assert_eq!(head, expected);
 
