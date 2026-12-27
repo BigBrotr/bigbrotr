@@ -23,5 +23,8 @@
     "collected": 1482,
     "known": 21604
   },
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": {
+    "self": "/v1/relays/count?scope=known&by=network"
+  }
 }

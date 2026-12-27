@@ -63,5 +63,9 @@
   "cost": {
     "rows": 51542,
     "ms": 178
+  },
+  "links": {
+    "self": "/v1/stats/overlap?month=2026-11&limit=1",
+    "methods": "/docs/methods#overlap"
   }
 }

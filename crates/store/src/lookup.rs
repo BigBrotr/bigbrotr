@@ -55,7 +55,7 @@ pub use page::{EventRelayFilter, FirstRelays};
 pub use pages::{CheckFilter, SessionFilter};
 pub use registry::{Collect, Relays, silent};
 pub use relay::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, silent_word};
-pub use relays::{RelayFilter, Requires, Sort, collected_relays};
+pub use relays::{RelayFilter, Requires, Socket, Sort, collected_relays};
 
 /// Why a lookup gives no document. Exit codes of docs/spec/cli.md#exit-codes.
 #[derive(Debug)]
@@ -233,6 +233,7 @@ async fn head_in(
     mut hooks: Hooks<'_, ()>,
 ) -> Result<Head, LookupError> {
     let reads = Reads::of(door).await?;
+    let asked_ms = at_ms;
     let (at_ms, before) = reads.start(at_ms, now_ms).await?;
     hooks.reached(|()| true).await;
     let (body, plan, versions) = match input {
@@ -248,7 +249,7 @@ async fn head_in(
     };
     Ok(Head {
         d: event::d_tag(&body).to_owned(),
-        doc: reads.bare(body).await?,
+        doc: reads.bare(body, asked_ms).await?,
         plan,
         versions,
         at_ms,
@@ -281,7 +282,7 @@ pub async fn event_scan(store: &Store, id: &EventId, since: u64) -> Result<Found
     let reads = Reads::of(store.into()).await?;
     let body = reads.scan(id, since).await?;
     let d = event::d_tag(&body).to_owned();
-    let mut doc = reads.bare(body).await?;
+    let mut doc = reads.bare(body, None).await?;
     (doc.versions, doc.marks.replaced) = reads.coordinate(&doc.event, &d).await?;
     let word = match doc.provenance {
         Provenance::Off => MissingWord::NotRecorded,
@@ -329,11 +330,17 @@ pub async fn event_relays(
     let door = door.into();
     door.within(async {
         let reads = Reads::of(door).await?;
-        let place = page::place(&head.doc.event.id, filter, at, after, now_ms)?;
+        let id = &head.doc.event.id;
+        let link = page::link(id, filter, at).page(limit, after);
+        let place = page::place(id, filter, at, after, now_ms)?;
         let [at] = place.at;
         let at_ms = at.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
         let at_ms = reads.at(at_ms, now_ms).await?;
-        page::relays(&reads, head, at_ms, filter, &place, limit).await
+        let doc = page::relays(&reads, head, at_ms, filter, &place, limit).await?;
+        Ok(EventRelaysDoc {
+            links: link.into(),
+            ..doc
+        })
     })
     .await
 }

@@ -87,5 +87,9 @@
   "cost": {
     "rows": 39887,
     "ms": 63
+  },
+  "links": {
+    "self": "/v1/stats/zaps?month=2026-11&target_type=p&as_of=2026-12-09",
+    "methods": "/docs/methods#zaps"
   }
 }

@@ -18,7 +18,7 @@ use crate::recorded::{AUTHOR, D, id, world};
 use crate::world::{R, registry};
 
 /// The path of a route over the fixture, with the parameters that it needs.
-fn filled(path: &str) -> String {
+pub(crate) fn filled(path: &str) -> String {
     let path = path
         .replace("{relay}", "wss/r1.example")
         .replace("{id}", &id(1))
@@ -26,6 +26,8 @@ fn filled(path: &str) -> String {
     match path.as_str() {
         "/v1/resolve" => format!("{path}?q={AUTHOR}"),
         "/v1/events/count" => format!("{path}?kinds=1"),
+        // with no end the document has that of the minute
+        "/v1/events" => format!("{path}?until=4102444800"),
         _ => path,
     }
 }

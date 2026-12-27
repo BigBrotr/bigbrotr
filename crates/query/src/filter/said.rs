@@ -1,13 +1,15 @@
-//! A filter as the `cite` line of its count says it (docs/spec/api.md#cut): in words, and as the command that asks the
-//! same.
+//! A filter as its answers say it: in the `cite` line of its count (docs/spec/api.md#cut) in words and as the command
+//! that asks the same, and as the path of the request in `links.self` (#documents).
 
-use bigbrotr_core::doc::GroupBy;
+use bigbrotr_core::doc::{GroupBy, Link, Links};
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::nip19::{self, Input};
-use bigbrotr_core::time::Date;
+use bigbrotr_core::time::{Date, End, Time};
 use bigbrotr_core::{shell_word, visible_json};
+use serde_json::Value;
 
-use super::Filter;
+use super::{Bound, EventSort, Filter};
+use crate::Cursor;
 
 /// The longest filter that a line repeats, in bytes of its JSON.
 const REPEATED: usize = 1_000;
@@ -85,6 +87,54 @@ impl Filter {
             since.unwrap_or_default(),
             until.unwrap_or_default()
         ))
+    }
+
+    /// The path of the page of this filter after the cursor `after`.
+    pub(crate) fn link(&self, after: Option<&Cursor>) -> Links {
+        let mut link = self.parameters("/v1/events");
+        if self.sort != EventSort::default() {
+            link = link.with("sort", self.sort.as_str());
+        }
+        if self.with_relays {
+            link = link.with("with", "relays");
+        }
+        let after = after.map(ToString::to_string);
+        link.page(self.limit.into(), after.as_deref()).into()
+    }
+
+    /// The path of the count of this filter in the groups of `by`.
+    pub(crate) fn link_of_count(&self, by: Option<GroupBy>) -> Links {
+        let link = self.parameters("/v1/events/count");
+        let by = by.into_iter();
+        by.fold(link, |link, by| link.word("by", &by)).into()
+    }
+
+    /// `path` with the fields that select events, as the parameters that `of_parameters` reads.
+    fn parameters(&self, path: &str) -> Link {
+        let of = |link: Link, (name, value): (&String, &Value)| match value {
+            // a coordinate and the value of a tag can hold a comma
+            Value::Array(values) if name == "coordinates" || name.starts_with('#') => {
+                let values = values.iter().filter_map(Value::as_str);
+                values.fold(link, |link, value| link.with(name, value))
+            }
+            Value::Array(values) => {
+                let text = |value: &Value| value.as_str().map_or(value.to_string(), str::to_owned);
+                link.with(name, &values.iter().map(text).collect::<Vec<_>>().join(","))
+            }
+            Value::String(text) => link.with(name, text),
+            instant => {
+                let end = match name.as_str() {
+                    // the clock, in milliseconds
+                    since if since == Bound::ArrivedSince.as_str() => Some(End::First),
+                    until if until == Bound::ArrivedUntil.as_str() => Some(End::Last),
+                    _ => None,
+                };
+                let ms = instant.as_u64().map(Time::At);
+                let on_the_clock = ms.zip(end).map(|(at, end)| at.written(end));
+                link.with(name, &on_the_clock.unwrap_or_else(|| instant.to_string()))
+            }
+        };
+        self.map().iter().fold(Link::to(path), of)
     }
 
     /// `bigbrotr query '{"kinds":[1]}' --count`; the hash of the filter in the place of one that is too long for a line,
