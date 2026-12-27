@@ -6,7 +6,7 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{CountError, Page, add_up};
+use super::{CountError, FirstCount, Page, add_up};
 use crate::Method;
 use crate::session::Status;
 
@@ -21,6 +21,8 @@ pub struct CoverageDoc {
     pub items: CoverageItems,
     /// The last insert day that the job of the coverage tables finished, `YYYY-MM-DD`; null before the first one.
     pub complete_to: Option<String>,
+    /// Null once a day is counted.
+    pub first_count: Option<FirstCount>,
     #[serde(flatten)]
     pub page: Page,
 }

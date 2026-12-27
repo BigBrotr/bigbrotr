@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use bigbrotr_core::doc::{
-    MIN_CHECKS, Missing, MissingWord, Network, Question, REACH_DAYS, Reach, RelayReach,
+    MIN_CHECKS, Missing, MissingWord, Network, Period, Question, REACH_DAYS, Reach, RelayReach,
     RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning, RelayReachParams,
     share,
 };
@@ -12,7 +12,7 @@ use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row;
 use serde::Deserialize;
 
-use super::ask::{Filter, Paging, Range};
+use super::ask::{Filter, Paging};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, canonical};
 use super::months::broken;
 use super::place::{ADDRESSES, Place, of_relays, place_of, urls};
@@ -135,7 +135,7 @@ pub async fn relay_reach(
         if !(1..=MAX_REACH_DAYS.into()).contains(&ask.days) {
             return Err(bad("days", "not a number of days from 1 to 366"));
         }
-        let mut filter = Filter::default();
+        let mut filter = Filter::new(Period::Month);
         filter.read("days", &ask.days, &REACH_DAYS);
         filter.read("min_checks", &ask.min_checks, &MIN_CHECKS);
         if let Some(network) = ask.network {
@@ -146,10 +146,9 @@ pub async fn relay_reach(
         }
 
         let r = Reads::new(q, budget).with_fix(&["fewer days", USE_SQL]);
-        let asked = (filter, &Range::default());
         let start = Start::Page(ask.as_of, page);
         let mut frame: Frame<2> =
-            Frame::open(r, Question::RelayReach, asked, &TABLES, start).await?;
+            Frame::open(r, Question::RelayReach, filter, &TABLES, start).await?;
         let days = Days {
             last: frame.day,
             count: ask.days,

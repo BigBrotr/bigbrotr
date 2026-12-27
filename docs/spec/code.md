@@ -922,6 +922,7 @@ The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz
 | `software_name` | core | no panic; the name of a stated software is a part of its text, blank only for a blank one; a text that is no URL is its own name; the name of a name is itself | v0.10 |
 | `slug_text` | core | no panic; a name or a filter in the name of a file has only `a-z0-9-`, never two `-` together or one at an end, and is no longer than its limit | v0.10 |
 | `folder_text` | core | no panic; the name of a level is one of the four; a signature of a manifest holds for the bytes, the key and the signature as they were made, and for none with one bit changed | v0.4 |
+| `stats_command` | core | no panic; the command that repeats or widens an answer of the statistics is its question, the arguments as they were given, then the day | v0.4 |
 | `parquet_pages` | jobs | no panic; the walk over the pages of a foreign Parquet file ends, with the same answer from a reader that gives one byte at a time | v0.4 |
 | `filter_json` | query | no panic; every accepted JSON filter becomes a `Filter` inside the limits | v0.4 |
 | `cursor` | query | no panic; a forged cursor never changes the filter | v0.4 |

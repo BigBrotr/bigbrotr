@@ -3,15 +3,43 @@
 
 use std::path::Path;
 
+use bigbrotr_core::time::age;
 use serde_json::Value;
 
 use super::pages::{self, Env};
 use super::record::{self, Ev, HOUR, hex_of};
 use super::{bigbrotr_in, text};
 
-/// The exit code of `args --json`, its document without the instants and the cost of the read, and its warnings about
-/// the file.
-fn read(dir: &Path, args: &[&str], env: &Env) -> (Option<i32>, Value, Vec<String>) {
+/// What `args --json` gave.
+struct Read {
+    exit: Option<i32>,
+    /// Without the instants and the cost of the read, and without `wait`.
+    doc: Value,
+    /// The seconds to the first counted day, in a document that has them.
+    wait: Option<u64>,
+    /// The warnings about the file.
+    said: Vec<String>,
+}
+
+/// Takes the wait to the first counted day out of `doc`, from each field that says it: it follows the clock.
+fn wait_of(doc: &mut Value) -> Option<u64> {
+    let first = doc.get_mut("first_count")?.as_object_mut()?;
+    let wait = first.remove("in_s").unwrap().as_u64().unwrap();
+    let has_hour = first["at_ms"].is_i64();
+    let in_words = age(wait * 1_000);
+    if let Some(retry) = doc.as_object_mut().unwrap().remove("retry_after_s") {
+        assert_eq!(retry, wait);
+        let detail = doc["detail"].as_str().unwrap();
+        assert_eq!(detail.contains(&in_words), has_hour, "{detail}: {in_words}");
+        doc["detail"] = detail.replace(&in_words, "").into();
+        for step in doc["fix"].as_array_mut().unwrap() {
+            *step = step.as_str().unwrap().replace(&in_words, "").into();
+        }
+    }
+    Some(wait)
+}
+
+fn read(dir: &Path, args: &[&str], env: &Env) -> Read {
     fn still(doc: &mut Value) {
         match doc {
             Value::Object(keys) => {
@@ -27,10 +55,16 @@ fn read(dir: &Path, args: &[&str], env: &Env) -> (Option<i32>, Value, Vec<String
     let out = bigbrotr_in(dir, &[args, &["--json"]].concat(), env, "");
     let mut doc = serde_json::from_slice(&out.stdout)
         .unwrap_or_else(|e| panic!("{args:?}: {e}: {}{}", text(&out.stdout), text(&out.stderr)));
+    let wait = wait_of(&mut doc);
     still(&mut doc);
     let said = text(&out.stderr);
     let of_file = said.lines().filter(|l| l.contains("the file has an error"));
-    (out.status.code(), doc, of_file.map(str::to_owned).collect())
+    Read {
+        exit: out.status.code(),
+        doc,
+        wait,
+        said: of_file.map(str::to_owned).collect(),
+    }
 }
 
 // Property (#2774): `query`, `stats`, `author`, `event`, `coverage`, `rank`, `meta`, `relay list` and `relay show` answer
@@ -87,9 +121,17 @@ async fn no_read_stops_at_the_file() {
         &["relay", "list"],
         &["relay", "show", "wss://r001.example"],
     ] {
-        let (code, doc, said) = read(Path::new("."), args, &good);
-        assert_eq!(said, Vec::<String>::new(), "{args:?}");
-        assert!(code.is_some_and(|c| c != 2), "{args:?}: {doc}");
+        let first = read(Path::new("."), args, &good);
+        assert_eq!(first.said, Vec::<String>::new(), "{args:?}");
+        assert!(
+            first.exit.is_some_and(|c| c != 2),
+            "{args:?}: {}",
+            first.doc
+        );
+        // no day is counted here
+        let waits = ["stats", "coverage", "rank"].contains(&args[0]) && first.exit != Some(4);
+        assert_eq!(first.wait.is_some(), waits, "{args:?}: {}", first.doc);
+        let mut wait = first.wait;
         for ((dir, env), by, error) in [
             (&small, "its other keys", "is below the"),
             (
@@ -98,18 +140,28 @@ async fn no_read_stops_at_the_file() {
                 "expected",
             ),
         ] {
-            let (exit, other, said) = read(dir, args, env);
-            assert_eq!((exit, &other), (code, &doc), "{args:?}: {by}");
-            let [said] = &said[..] else {
-                panic!("{args:?}: {said:?}");
+            let other = read(dir, args, env);
+            assert_eq!(
+                (other.exit, &other.doc),
+                (first.exit, &first.doc),
+                "{args:?}: {by}"
+            );
+            assert!(
+                other.wait.is_some() == waits && other.wait <= wait,
+                "{args:?}: {:?} after {wait:?}",
+                other.wait
+            );
+            wait = other.wait;
+            let [said] = &other.said[..] else {
+                panic!("{args:?}: {:?}", other.said);
             };
             assert!(
                 said.contains(by) && said.contains(error),
                 "{args:?}: {said}"
             );
         }
-        let (exit, _, said) = read(&alone.0, args, &alone.1);
-        assert_eq!(exit, code, "{args:?}");
+        let Read { exit, said, .. } = read(&alone.0, args, &alone.1);
+        assert_eq!(exit, first.exit, "{args:?}");
         assert!(
             said.len() == 1 && said[0].contains("the defaults"),
             "{args:?}: {said:?}"
@@ -119,7 +171,7 @@ async fn no_read_stops_at_the_file() {
         &["kinds"][..],
         &["prune", "--before", "2020-01", "--dry-run"],
     ] {
-        let (exit, _, _) = read(&small.0, args, &small.1);
-        assert_eq!(exit, Some(2), "{args:?}");
+        let refused = read(&small.0, args, &small.1);
+        assert_eq!(refused.exit, Some(2), "{args:?}");
     }
 }

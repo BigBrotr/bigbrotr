@@ -1,6 +1,9 @@
 //! The cut of a folder: the last insert day that is closed and whose statistics have ended, the relay map that the
 //! relay URLs follow, and the prune actions that end before its first read (docs/spec/data.md#export).
 
+use bigbrotr_core::doc::FirstCount;
+use bigbrotr_core::time::at_second;
+
 use super::stats;
 use crate::io::Error;
 use crate::io::time::date;
@@ -44,7 +47,10 @@ pub(super) async fn last_day(job: Job<'_>, after: Option<u16>) -> Result<u16, Er
     match closed.into_iter().next().flatten() {
         Some(day) if day >= first => Ok(day),
         _ => {
-            let (day, next) = (date(first.into()), date(u64::from(first) + 1));
+            let day = date(first.into());
+            let midnight = (i64::from(first) + 1) * 86_400_000;
+            let counted =
+                at_second(midnight + FirstCount::AFTER_MIDNIGHT_MS).replace(":00 UTC", " UTC");
             let what = match after {
                 Some(after) => format!(
                     "no insert day after {} can be exported yet",
@@ -54,7 +60,7 @@ pub(super) async fn last_day(job: Job<'_>, after: Option<u16>) -> Result<u16, Er
             };
             Err(Error::Refused {
                 reason: format!(
-                    "{what}: the first, {day}, after its statistics job, from 00:15 UTC of {next}"
+                    "{what}: the first, {day}, is counted from {counted} on"
                 ),
                 fix: "maintain closes an insert day when its statistics job ends: let maintain run, and export again \
                       after that time"

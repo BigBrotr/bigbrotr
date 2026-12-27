@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, Serializer};
 
-use crate::doc::{Citation, Complete, Missing, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, Missing, StatsPage};
 
 // In the order of the list of docs/spec/statistics.md#headline-log.
 /// A number that the job writes down after each closed insert day. An open list.
@@ -146,6 +146,7 @@ pub struct StatsSummaryDoc {
     pub format: StatsSummaryFormat,
     pub meaning: SummaryMeaning,
     pub params: SummaryParams,
+    pub range: AnswerRange,
     /// What moved behind the newest numbers, whatever the parameters: the newest first, `[]` when nothing passes.
     pub changes: Vec<Change>,
     /// The names of the log that are no headline of this build, whatever the parameters: a newer or an older build wrote
@@ -168,11 +169,6 @@ pub struct StatsSummaryDoc {
 pub struct SummaryParams {
     /// Null: every headline.
     pub name: Option<Vec<Headline>>,
-    /// The first `start` that was asked for, a day or a month; null for none. A headline of all time has no period, so an
-    /// answer with `since` or `until` leaves it out.
-    pub since: Option<String>,
-    /// The last `start` that was asked for, a day or a month; null for none.
-    pub until: Option<String>,
     /// A value that moved by this part of itself or more is `revised`.
     pub revised_share: f64,
     /// A share of covered relays that is lower than that of the month before by more than this is `coverage_fell`.
