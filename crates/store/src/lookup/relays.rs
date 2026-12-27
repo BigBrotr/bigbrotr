@@ -22,7 +22,7 @@ use super::choice::Choice;
 use super::collection::Collections;
 use super::cursor::RelayPlace;
 use super::evidence::{self, Facts};
-use super::registry::{self, Collect, Registered};
+use super::registry::{self, Collect, Log, Registered};
 use super::relay::relay_path;
 use super::{Door, LookupError, Reads, cursor};
 use crate::Error;
@@ -241,7 +241,7 @@ fn any<T: PartialEq>(set: &[T], v: &T) -> bool {
 /// The collected relays whose URL is no secret (docs/spec/census.md#url-rules, R11), by URL.
 pub async fn collected_relays(door: Door<'_>, collect: &Collect) -> Result<Vec<RelayUrl>, Error> {
     let now_ms = unix_ms(SystemTime::now());
-    let registry = registry::all(door.store, &collect.relays, now_ms).await?;
+    let registry = registry::all(door.store, &collect.relays, now_ms, Log::LeftOut).await?;
     let mut relays: Vec<RelayUrl> = registry
         .iter()
         .filter(|r| r.is_collected(collect))
@@ -262,22 +262,38 @@ struct Matching {
     as_of_ms: i64,
 }
 
+/// What the items of the relays that match are for.
+#[derive(Clone, Copy)]
+enum For<'a> {
+    /// A list, which shows them.
+    Items(Option<&'a Collections>),
+    /// A count, by the country of each one or not: without what only an item shows, its log and its statistics.
+    Count { by_country: bool },
+}
+
 async fn matching(
     door: Door<'_>,
     collect: &Collect,
     filter: &RelayFilter,
     now_ms: i64,
-    collections: Option<&Collections>,
+    what: For<'_>,
 ) -> Result<Matching, LookupError> {
     let reads = Reads::of(door).await?;
-    let registry = registry::all(door.store, &collect.relays, now_ms).await?;
+    let (log, collections, has_countries) = match what {
+        For::Items(collections) => (Log::Read, collections, true),
+        For::Count { by_country } => (Log::LeftOut, None, by_country || !filter.country.is_empty()),
+    };
+    let registry = registry::all(door.store, &collect.relays, now_ms, log).await?;
     let candidates = registry::candidates(door.store).await?;
     let facts: HashMap<u32, Facts> = evidence::facts(&reads, None, now_ms)
         .await?
         .into_iter()
         .map(|f| (f.relay, f))
         .collect();
-    let countries = evidence::countries(&reads).await?;
+    let countries = match has_countries {
+        true => evidence::countries(&reads).await?,
+        false => HashMap::new(),
+    };
     let as_of_ms = reads.as_of().await?;
     let opens = opens(&registry, &facts);
     let counts = counts(collect, &registry, &opens, candidates, now_ms);
@@ -318,7 +334,7 @@ pub(super) async fn relays(
         link.page(limit, after)
     });
     let after: Option<Key> = after.map(|c| cursor::key(c, &hash)).transpose()?;
-    let found = matching(door, collect, filter, now_ms, collections).await?;
+    let found = matching(door, collect, filter, now_ms, For::Items(collections)).await?;
     let matching = count(found.relays.len());
     let mut items: Vec<(Key, RelayItem)> = found
         .relays
@@ -354,7 +370,9 @@ pub(super) async fn relay_counts(
     by: RelaysBy,
     now_ms: i64,
 ) -> Result<RelayCountsDoc, LookupError> {
-    let found = matching(door, collect, filter, now_ms, None).await?;
+    let by_country = by == RelaysBy::Country;
+    let of = For::Count { by_country };
+    let found = matching(door, collect, filter, now_ms, of).await?;
     let mut of: HashMap<Option<String>, Vec<RelayId>> = HashMap::new();
     for (id, i) in &found.relays {
         let value = match by {

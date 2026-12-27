@@ -45,6 +45,7 @@ use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
 use crate::pg::rows::derived::Derived;
+use crate::pg::rows::role_status;
 use crate::pg::rows::{installation, job, marked_day, seen};
 use crate::{Engine, Error, Store, ch_error, count, interrupt, pg_error};
 
@@ -870,6 +871,7 @@ async fn load_postgres(
         pg.batch_execute(NIP85_AFTER)
             .await
             .map_err(pg_error("date the NIP-85 events after the restore"))?;
+        role_status::without_ranking(pg).await?;
         // The installation that wrote the backup can still run: its target is not the one of this record until a person
         // says so.
         installation::renew(pg).await?;

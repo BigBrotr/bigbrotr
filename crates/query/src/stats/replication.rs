@@ -15,7 +15,7 @@ use super::ask::{Filter, Paging, Range, first_day, kinds};
 use super::compare::{Comparison, Value, ends, is_one_of};
 use super::events::{Which, of_kinds};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, kept_months, of_months_and_kinds};
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -85,7 +85,7 @@ pub async fn replication(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<ReplicationDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let kinds = kinds(&ask.kinds)?;
         let mut filter = Filter::default();
