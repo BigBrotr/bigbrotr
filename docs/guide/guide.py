@@ -268,10 +268,15 @@ def check(guide, root=ROOT, binary=None):
 # ---------- the references, generated from the binary ----------
 
 
+class NoCommand(SystemExit):
+    """The binary refused a command as one that it does not have, or with other arguments (exit 2)."""
+
+
 def run(binary, *args):
     r = subprocess.run([str(binary), *args], capture_output=True, text=True, env=clean_env(), timeout=HELP_TIMEOUT)
     if r.returncode != 0:
-        raise SystemExit("build: bigbrotr %s exited %d: %s" % (" ".join(args), r.returncode, r.stderr.strip()))
+        kind = NoCommand if r.returncode == 2 else SystemExit
+        raise kind("build: bigbrotr %s exited %d: %s" % (" ".join(args), r.returncode, r.stderr.strip()))
     return r.stdout
 
 
@@ -432,8 +437,13 @@ def reference_changes(binary, before, work):
     head = "# API changes\n\n"
     if before is None:
         return head + "No earlier tag exists: this is the first version with an API.\n"
+    try:
+        older = api(before)
+    except NoCommand:
+        # The binary of a tag stays as it is: it lacks what a later version asks.
+        return head + ("The version before this one has no command that prints its API as this one reads it, so the two "
+                       "are not compared.\n")
     files = [work / "api-before.json", work / "api.json"]
-    older = api(before)
     for file, document in zip(files, (older, api(binary))):
         file.write_text(json.dumps(document), encoding="utf-8")
     text = run(binary, "schema", "changes", *map(str, files))

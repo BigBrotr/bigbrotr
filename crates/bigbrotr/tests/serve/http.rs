@@ -186,6 +186,23 @@ async fn csv_equals_cli() {
 async fn with_and_compare() {
     let db = record::database().await;
     let both = Both::new(&db).await;
+    // two months for each question that `world` has no row of
+    let day = record::now_ms() / 86_400_000 - 1;
+    for row in [
+        format!(
+            "kind_day VALUES ('2026-10-10', 5, {day}, 1, 9, 0), ('2026-11-10', 5, {day}, 2, 18, 0)"
+        ),
+        format!("replication VALUES (202610, 1, 2, {day}, 3), (202611, 1, 2, {day}, 5)"),
+        format!(
+            "active_authors VALUES ('month', '2026-10-01', 4, {day}), ('month', '2026-11-01', 6, {day})"
+        ),
+        format!(
+            "author_volume_month VALUES ('2026-10-01', 'all', 0, '', 0, 2, 3, 2, [2, 1], {day}), \
+             ('2026-11-01', 'all', 0, '', 0, 2, 5, 2, [3, 2], {day})"
+        ),
+    ] {
+        record::ch(&db, &format!("INSERT INTO {row}")).await;
+    }
     let doc = |path: &str| {
         let (status, _, body) = both.got(path);
         assert_eq!(status, 200, "{path}: {body}");
@@ -219,9 +236,9 @@ async fn with_and_compare() {
     for (question, more) in [
         ("events", "by=all&period=month"),
         ("replication", "month=2026-11"),
-        ("authors", "period=month"),
-        ("author-volume", "by=all"),
-        ("deletions", ""),
+        ("authors", "period=month&month=2026-11"),
+        ("author-volume", "by=all&month=2026-11"),
+        ("deletions", "month=2026-11"),
     ] {
         for compare in ["previous", "year"] {
             let flags = more.split('&').filter_map(|pair| pair.split_once('='));
@@ -231,11 +248,11 @@ async fn with_and_compare() {
             args.extend(flags.iter().map(String::as_str));
             let shown = settled(&both.shown(&args));
             let path = format!("/v1/stats/{question}?compare={compare}&{more}");
-            assert_eq!(doc(path.trim_end_matches('&')), shown, "{path}");
+            assert_eq!(doc(&path), shown, "{path}");
             let shown = parsed(&shown);
             assert_eq!(shown["params"]["compare"], compare, "{path}");
             let of_each = shown["items"].as_array().unwrap().iter();
-            assert!(of_each.clone().count() > 0, "{path}");
+            assert!(of_each.clone().count() > 0, "{path}: {shown}");
             for item in of_each {
                 assert!(item.get("compared").is_some(), "{path}: {item}");
             }

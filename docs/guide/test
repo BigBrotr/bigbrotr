@@ -490,6 +490,7 @@ class Build(unittest.TestCase):
         with mock.patch.dict(os.environ, GH_TOKEN="a token"):
             site = guide.build(self.tmp / "older-site", self.fake(), [("v0.10.0", older)], MDBOOK, root=repo)
         self.assertTrue((site / "docs/dev/reference/schemas.html").is_file())
+        self.assertIn("so the two are not compared", (site / "docs/dev/reference/changes.html").read_text())
         got = json.loads((site / "docs/0.10/index.html").read_text())
         self.assertNotIn("GH_TOKEN", got["variables"])
         self.assertEqual(got["guide"], got["root"] + "/docs/guide/guide.py")
