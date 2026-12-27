@@ -1813,7 +1813,8 @@ GRANT SELECT ON bigbrotr.events, SELECT ON bigbrotr.sightings, SELECT ON bigbrot
     SELECT ON bigbrotr.relay_list, SELECT ON bigbrotr.one_time_kinds, SELECT ON bb.event,
     SELECT ON bigbrotr.nip11_facts, SELECT ON bb.session, SELECT ON bigbrotr.stored_facts,
     SELECT ON bigbrotr.session_span, SELECT ON bigbrotr.relay_list_stats, SELECT ON bigbrotr.relay_removal_month,
-    SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day
+    SELECT ON bigbrotr.relay_first, SELECT ON bigbrotr.restricted_served, SELECT ON bigbrotr.check_day,
+    SELECT ON bigbrotr.zap_month, SELECT ON bigbrotr.zap_signer_month
   TO reader_public;
 GRANT dictGet ON bigbrotr.canon TO reader_public;
 

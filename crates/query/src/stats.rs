@@ -27,6 +27,7 @@ mod relay_reach;
 mod replication;
 mod selective_absence;
 mod spot_checks;
+mod zaps;
 
 pub use arrival_spread::{ArrivalSpreadAsk, arrival_spread};
 pub use ask::{Paging, Range, When, day_number, insert_day};
@@ -48,6 +49,7 @@ pub use relay_reach::{MAX_REACH_DAYS, RelayReachAsk, relay_reach};
 pub use replication::{ReplicationAsk, replication};
 pub use selective_absence::{SelectiveAbsenceAsk, selective_absence};
 pub use spot_checks::{SpotCheckSort, SpotChecksAsk, spot_checks};
+pub use zaps::{Zapped, ZapsAsk, zaps};
 
 /// The tables that the job of a day fills for these questions: with one of them behind, the statistics of the last day
 /// are not complete.
@@ -62,6 +64,7 @@ pub(crate) fn daily_tables() -> Vec<&'static str> {
         &relay::TABLES,
         &replication::SEEN,
         &spot_checks::TABLES,
+        &zaps::TABLES,
     ];
     // not the log of the requests: it waits for an index while the counts of the day are there, and says what these two hold
     let tables = of.iter().flat_map(|t| t.needed.iter().chain(t.daily));

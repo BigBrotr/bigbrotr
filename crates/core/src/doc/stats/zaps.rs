@@ -1,6 +1,6 @@
-//! `bigbrotr.stats.zaps/1`: the amounts that zap receipts state, per month and receiver, zapped event or stated sender
-//! (`zap_month`, `zap_signer_month`, docs/spec/statistics.md#zap-month). A receipt is a claim of its publisher:
-//! `verified` is `false` in every answer.
+//! `bigbrotr.stats.zaps/1`: the amounts that zap receipts state, per month, and per receiver, zapped event or stated
+//! sender when a request names one (`zap_month`, `zap_signer_month`, docs/spec/statistics.md#zap-month). A receipt is a
+//! claim of its publisher: `verified` is `false` in every answer.
 
 use std::ops::Deref;
 
@@ -8,9 +8,12 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{AnalyticsError, Items, NoParams, PageItem, ZapsMeaning};
+use crate::doc::page::costed;
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(ZapsFormat, "bigbrotr.stats.zaps/1");
+
+costed!(ZapsDoc: 0.page.cost);
 
 /// A page of receipt amounts, as given; `ZapsDoc::try_from` checks each median against its receipts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -19,13 +22,13 @@ pub struct ZapsDocFields {
     pub meaning: ZapsMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
-    /// The share of the receipts of the whole period that the 10 largest signers signed, whatever the target; null
-    /// when the period has no receipt.
+    /// The share of the receipts of the whole period, whatever the target, that the 10 largest signers signed; null
+    /// when no receipt of the period counts.
     pub top10_signer_share: Option<f64>,
     /// Always false: no receipt proves a payment.
     pub verified: Unverified,
     /// Null with its word in `missing` when kind 9735 is stored at `skip` (`not_collected`) or `meta`
-    /// (`not_measured`).
+    /// (`not_measured`), and `not_measured` too when it has no item and the period has `unknown` receipts.
     pub items: Option<Items<Zaps>>,
     pub missing: Missing,
     #[serde(flatten)]
@@ -59,17 +62,27 @@ impl TryFrom<ZapsDocFields> for ZapsDoc {
     type Error = AnalyticsError;
 
     fn try_from(f: ZapsDocFields) -> Result<ZapsDoc, AnalyticsError> {
-        for item in f.items.iter().flat_map(|items| items.iter()) {
-            let fits = match item.p50_msat {
+        let items = || f.items.iter().flat_map(|items| items.iter());
+        let is_of_months = items().next().is_some_and(|item| item.target.is_none());
+        for item in items() {
+            let has_its_median = match item.p50_msat {
                 None => item.receipts == 0 && item.msat == 0,
                 Some(median) => item.receipts > 0 && median <= item.msat,
             };
-            if !fits {
-                return Err(AnalyticsError {
-                    row: format!("{} {}", item.month, item.target),
-                    rule: "p50_msat is null when no receipt counts, and at most msat otherwise",
-                });
-            }
+            let is_of_the_list =
+                item.target.is_none() == is_of_months && item.target_type.is_none() == is_of_months;
+            let rule = if !has_its_median {
+                "p50_msat is null when no receipt counts, and at most msat otherwise"
+            } else if !is_of_the_list {
+                "every item has a target and its type, or none has"
+            } else {
+                continue;
+            };
+            let target = item.target.as_deref().unwrap_or("every receipt");
+            return Err(AnalyticsError {
+                row: format!("{} {target}", item.month),
+                rule,
+            });
         }
         Ok(ZapsDoc(f))
     }
@@ -120,15 +133,28 @@ pub enum ZapTarget {
     Sender,
 }
 
-/// The receipts of one month for one target. Only `receipts`, `msat` and `p50_msat` count amounts; the other
-/// classes are apart and in no sum.
+impl ZapTarget {
+    /// The name of the tag that a receipt has it in.
+    pub fn word(self) -> &'static str {
+        match self {
+            ZapTarget::Receiver => "p",
+            ZapTarget::Event => "e",
+            ZapTarget::Sender => "P",
+        }
+    }
+}
+
+/// The receipts of one month, or those of the month that name one target. Only `receipts`, `msat` and `p50_msat` count
+/// amounts; the other classes are apart and in no sum. A receipt names a receiver, and often an event and a sender, so the
+/// items of two target types count it twice.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Zaps {
     /// `YYYY-MM` of `created_at` of the receipt.
     pub month: String,
-    pub target_type: ZapTarget,
-    /// Hex, lower case.
-    pub target: String,
+    /// Null when the item is of every receipt of the month.
+    pub target_type: Option<ZapTarget>,
+    /// Hex, lower case; null when the item is of every receipt of the month.
+    pub target: Option<String>,
     /// The receipts whose amount is counted.
     pub receipts: u64,
     /// The sum of the amounts that the receipts state, in millisatoshi.
@@ -147,12 +173,15 @@ pub struct Zaps {
     pub own: ZapClass,
     /// The receiver signed the receipt.
     pub receiver_signed: ZapClass,
+    /// The receipts of the month, whoever they name, that are stored without their tags: what they state is not known,
+    /// and they are in no other number.
+    pub unknown: u64,
 }
 
 impl PageItem for Zaps {
-    type Key = (ZapTarget, String);
+    type Key = (Option<ZapTarget>, Option<String>);
 
-    fn key(&self) -> (&str, Option<(ZapTarget, String)>) {
+    fn key(&self) -> (&str, Option<Self::Key>) {
         (&self.month, Some((self.target_type, self.target.clone())))
     }
 }

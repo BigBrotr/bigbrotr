@@ -14,7 +14,7 @@ use super::frame::{Origin, Reads, Tables, first_off, runs, states, written};
 use super::headline::Log;
 use super::{
     arrival_spread, author_volume, authors, cited, delay, deletion_compliance, deletions, events,
-    no_holder_left, overlap, relay, relay_reach, replication, selective_absence, spot_checks,
+    no_holder_left, overlap, relay, relay_reach, replication, selective_absence, spot_checks, zaps,
 };
 use crate::error::date;
 use crate::kept::Rests;
@@ -88,6 +88,7 @@ async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
         // its references are in the tags of their events
         let unread = match built.question {
             Question::Cited => cited::unknown(q, Reference::Any),
+            Question::Zaps => cited::unknown(q, Reference::Zap),
             _ => None,
         };
         let why = if newest.is_none() {
@@ -217,7 +218,11 @@ impl Source {
                 by_month(&selective_absence::TABLES, "bigbrotr.selective_absence")
             }
             Question::RelayReach => of(&relay_reach::TABLES, "bigbrotr.relay_reach"),
-            Question::Zaps | Question::Summary => return None,
+            Question::Zaps => Source {
+                kinds: Reference::Zap.kinds(),
+                ..of(&zaps::TABLES, "bigbrotr.zap_signer_month")
+            },
+            Question::Summary => return None,
         })
     }
 }

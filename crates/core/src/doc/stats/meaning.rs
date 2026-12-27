@@ -114,6 +114,15 @@ const fn any(name: &'static str) -> Param {
     }
 }
 
+/// A filter that takes these words.
+const fn one_of(name: &'static str, values: &'static [&'static str]) -> Param {
+    Param {
+        name,
+        default: None,
+        values: Some(values),
+    }
+}
+
 const BY: Param = words("by", "kind", &["kind", "nip", "family", "all"]);
 const SORT: Param = words("sort", "start", &["start", "events"]);
 
@@ -372,6 +381,15 @@ meanings! {
             headline: None,
         });
     ZapsMeaning = "zaps", Money, Published, "How much do zap receipts state?",
-        "\"Receipt amounts (unverified)\": the amounts that published kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender.",
-        None;
+        "\"Receipt amounts (unverified)\": the amounts that published kind 9735 zap receipts state, per month and, when asked, per receiver, zapped event or stated sender. A receipt is a claim of its publisher.",
+        Some(Built {
+            question: Question::Zaps,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Month],
+            params: &[one_of("target_type", &["p", "e", "P"]), any("target")],
+            denominator: None,
+            views: &["bb.zap_month", "bb.zap_signer_month"],
+            field: None,
+            headline: None,
+        });
 }

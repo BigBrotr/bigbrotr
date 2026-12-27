@@ -1,15 +1,19 @@
 //! `zap_invoice`, `zap_month` and `zap_signer_month`: what the zap receipts (kind 9735) state, each invoice once. No
 //! receipt proves a payment (docs/spec/statistics.md#zap-month).
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashSet};
 
 use bigbrotr_core::PubKey;
+use bigbrotr_core::doc::ZapTarget;
 use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::rebuild::{self, Removed, Report, Said};
+use bigbrotr_query::stats::{self, Paging, Range, Zapped, ZapsAsk};
 use bigbrotr_store::ops::prune::{self, Action};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+use crate::query::{ANSWER, query};
 use crate::rebuild::prune_before;
 use crate::rig::{D, DAY, Ev, Numbers, ONE, Rig, T, after, hex32};
 use crate::run::{limited, memory, sent};
@@ -126,20 +130,26 @@ struct Written {
     targets: Vec<(&'static str, String)>,
 }
 
-/// The rows of the two tables, counted from the receipts one by one: an invoice counts at its first valid receipt, by
-/// insert day, then `created_at`, then id.
-fn direct(written: &[Written]) -> (Vec<String>, Vec<String>) {
+/// The receipts with their class, the repeats among them: an invoice counts at its first valid receipt, by insert day,
+/// then `created_at`, then id.
+fn classified(written: &[Written]) -> Vec<(&Written, &'static str)> {
     let mut order: Vec<&Written> = written.iter().collect();
     order.sort_by_key(|w| (w.ev.ins, w.ev.at, w.ev.id.clone()));
     let mut counted = HashSet::new();
+    let class = |w: &Written| match w.class {
+        "invalid" | "unknown" => w.class,
+        class if counted.insert(w.invoice.clone()) => class,
+        _ => "repeated",
+    };
+    let classes: Vec<&'static str> = order.iter().copied().map(class).collect();
+    order.into_iter().zip(classes).collect()
+}
+
+/// The rows of the two tables, counted from the receipts one by one.
+fn direct(written: &[Written]) -> (Vec<String>, Vec<String>) {
     let mut months: BTreeMap<_, (Vec<u64>, [u64; 8])> = BTreeMap::new();
     let mut signers: BTreeMap<_, [u64; 7]> = BTreeMap::new();
-    for w in order {
-        let class = match w.class {
-            "invalid" | "unknown" => w.class,
-            class if counted.insert(&w.invoice) => class,
-            _ => "repeated",
-        };
+    for (w, class) in classified(written) {
         let month = month_of(w.ev.at);
         let signer = signers
             .entry((month, w.ev.author.clone(), w.ev.ins))
@@ -196,6 +206,67 @@ fn direct(written: &[Written]) -> (Vec<String>, Vec<String>) {
         )
     });
     (months.collect(), signers.collect())
+}
+
+/// The items of `stats zaps` over `receipts`, counted one by one: of each month whole, or of each target of a type of
+/// `types` that `target` takes.
+fn items(
+    receipts: &[(&Written, &'static str)],
+    types: Option<&[&str]>,
+    target: Option<&str>,
+) -> Value {
+    let unknown = |month: u32| {
+        let of = receipts.iter().filter(|(w, _)| month_of(w.ev.at) == month);
+        of.filter(|(_, class)| *class == "unknown").count()
+    };
+    let mut groups: BTreeMap<_, Vec<(&str, u64)>> = BTreeMap::new();
+    for (w, class) in receipts {
+        let month = month_of(w.ev.at);
+        let Some(types) = types else {
+            groups
+                .entry((month, 0, None))
+                .or_default()
+                .push((class, w.msat));
+            continue;
+        };
+        for (kind, named) in &w.targets {
+            if types.contains(kind) && target.is_none_or(|t| t == named) {
+                let place = ["p", "e", "P"].iter().position(|k| k == kind).unwrap();
+                let group = groups.entry((month, place, Some(named.clone())));
+                group.or_default().push((class, w.msat));
+            }
+        }
+    }
+    let mut items: Vec<_> = groups
+        .into_iter()
+        .map(|((month, place, target), of)| {
+            let amounts = |class: &str| -> Vec<u64> {
+                let of = of.iter().filter(|(c, _)| *c == class);
+                of.map(|(_, msat)| *msat).collect()
+            };
+            let class = |class: &str| json!({"count": amounts(class).len(), "msat": amounts(class).iter().sum::<u64>()});
+            let mut counted = amounts("counts");
+            counted.sort_unstable();
+            let msat: u64 = counted.iter().sum();
+            let item = json!({
+                "month": format!("{}-{:02}", month / 100, month % 100),
+                "target_type": target.as_ref().map(|_| ["p", "e", "P"][place]),
+                "target": target,
+                "receipts": counted.len(),
+                "msat": msat,
+                "p50_msat": counted.len().checked_sub(1).map(|last| counted[last / 2]),
+                "invalid": amounts("invalid").len(),
+                "repeated": amounts("repeated").len(),
+                "implausible": amounts("implausible").len(),
+                "self": class("self"),
+                "receiver_signed": class("receiver_signed"),
+                "unknown": unknown(month),
+            });
+            ((month, place, Reverse(msat), target), item)
+        })
+        .collect();
+    items.sort_by(|(a, _), (b, _)| a.cmp(b));
+    items.into_iter().map(|(_, item)| item).collect()
 }
 
 /// The two lists have the same rows, or the test shows those that only one of them has.
@@ -411,6 +482,76 @@ async fn zap_month_equals_direct() {
     rig.run(D + 2).await;
     same(&rig.read(MONTHS).await, &months, "three days in one pass");
     same(&rig.read(SIGNERS).await, &signers, "three days in one pass");
+}
+
+// Property (`stats::zaps_document`): `stats zaps` over the tables that the job filled says what the receipts say, at the
+// end of each insert day: for each month whole, for each target of a type and for one key and one event, `receipts`,
+// `msat` and the median hold only the receipts that count, each other class has its own count, and those stored without
+// tags are `unknown`. The months whole have each receipt once, also one that names nobody. `verified` is false. Source of
+// truth: the receipts written here, counted one by one.
+#[tokio::test]
+async fn zaps_document() {
+    let written = receipts();
+    let rig = new_rig().await;
+    let events: Vec<Ev> = written.iter().map(|w| w.ev.clone()).collect();
+    rig.write(&events).await;
+    rig.run(D + 2).await;
+    let q = query(&rig).await;
+
+    let of = classified(&written);
+    let target = |class: &str, kind: &str| {
+        let named = of.iter().filter(|(_, c)| *c == class);
+        let mut named = named.flat_map(|(w, _)| &w.targets);
+        named.find(|(k, _)| *k == kind).unwrap().1.clone()
+    };
+    let (key, event) = (target("self", "p"), target("counts", "e"));
+    let id = |hex: &str| Zapped::parse(hex).unwrap();
+    let asks = [
+        (None, None, None),
+        (Some(ZapTarget::Receiver), None, Some(vec!["p"])),
+        (Some(ZapTarget::Event), None, Some(vec!["e"])),
+        (Some(ZapTarget::Sender), None, Some(vec!["P"])),
+        (None, Some(&key), Some(vec!["p", "e", "P"])),
+        (Some(ZapTarget::Sender), Some(&key), Some(vec!["P"])),
+        (None, Some(&event), Some(vec!["p", "e", "P"])),
+    ];
+    for day in [D, D + 1, D + 2] {
+        let receipts: Vec<_> = of
+            .iter()
+            .filter(|(w, _)| w.ev.ins <= day)
+            .copied()
+            .collect();
+        for (target_type, target, types) in &asks {
+            let ask = ZapsAsk {
+                range: Range::default(),
+                target_type: *target_type,
+                target: target.map(|hex| id(hex)),
+                as_of: Some(u16::try_from(day).unwrap()),
+            };
+            let page = Paging {
+                limit: 500,
+                after: None,
+            };
+            let doc = stats::zaps(&q, &ask, page, ANSWER).await.unwrap();
+            let doc = serde_json::to_value(doc).unwrap();
+            let want = items(&receipts, types.as_deref(), target.map(String::as_str));
+            assert!(want.as_array().unwrap().len() > 1, "{ask:?}");
+            assert_eq!(doc["items"], want, "{ask:?}");
+            assert_eq!(
+                (&doc["verified"], &doc["next"]),
+                (&json!(false), &Value::Null)
+            );
+        }
+        let whole = items(&receipts, None, None);
+        let whole = whole.as_array().unwrap().iter();
+        let counts = ["receipts", "invalid", "repeated", "implausible", "unknown"];
+        let each = whole.map(|i| {
+            let of = counts.iter().map(|c| &i[c]);
+            let of = of.chain([&i["self"]["count"], &i["receiver_signed"]["count"]]);
+            of.map(|n| n.as_u64().unwrap()).sum::<u64>()
+        });
+        assert_eq!(usize::try_from(each.sum::<u64>()).unwrap(), receipts.len());
+    }
 }
 
 // Property: of two receipts of one invoice on both sides of a month end, the one that came on the earlier insert day

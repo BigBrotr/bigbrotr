@@ -2798,7 +2798,7 @@ Release: v0.10
 <a id="zap-month"></a>
 ### zap_month
 
-"Receipt amounts (unverified)": the amounts that published kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender. A receipt is a claim of the receipt's publisher; BigBrotr does not fetch the receiver's LNURL server, so it cannot show that the receiver's wallet signed it, and it does not check the signature of the embedded zap request. Every surface says so.
+"Receipt amounts (unverified)": the amounts that published kind 9735 zap receipts state, per month and, when asked, per receiver, zapped event or stated sender. A receipt is a claim of its publisher: BigBrotr does not fetch the receiver's LNURL server, so it cannot show that the receiver's wallet signed it, and it does not check the signature of the embedded zap request. Every surface says so.
 
 **Which receipts count.** A receipt counts when all of these hold, checked in SQL:
 

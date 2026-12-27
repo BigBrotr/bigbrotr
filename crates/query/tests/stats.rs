@@ -12,6 +12,8 @@ mod stats_index;
 mod stats_reach;
 #[path = "stats/summary.rs"]
 mod stats_summary;
+#[path = "stats/zaps.rs"]
+mod stats_zaps;
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -25,6 +27,7 @@ use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
     DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
     RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Sort, SpotChecksAsk, SummaryAsk, When,
+    Zapped, ZapsAsk,
 };
 use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
 use bigbrotr_store::migrations::Target;
@@ -53,7 +56,7 @@ const DORMANT: &str = "wss://dormant.example.com";
 
 /// The tables that the job of an insert day fills, `relay_reach` by the days of the census, and those of the job of a
 /// month.
-const DAILY: [&str; 16] = [
+const DAILY: [&str; 18] = [
     "kind_day",
     "cited_day",
     "seen_day",
@@ -70,6 +73,8 @@ const DAILY: [&str; 16] = [
     "arrival_spread",
     "id_checks",
     "relay_reach",
+    "zap_month",
+    "zap_signer_month",
 ];
 const MONTHLY: [&str; 10] = [
     "overlap",
@@ -319,6 +324,7 @@ async fn world() -> TempDb {
     volume_rows(&db).await;
     stats_analytics::fill(&db).await;
     stats_reach::fill(&db).await;
+    stats_zaps::fill(&db).await;
     insert(
         &db,
         "deletion_log",
@@ -648,6 +654,10 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
     let network = flags
         .remove("--network")
         .map(|word| serde_json::from_value(json!(word)).unwrap());
+    let target_type = flags
+        .remove("--target-type")
+        .map(|word| serde_json::from_value(json!(word)).unwrap());
+    let target = flags.remove("--target").map(|t| Zapped::parse(t).unwrap());
     assert!(flags.is_empty(), "{command}: {flags:?}");
     let answer = match question.as_str() {
         "events" => {
@@ -771,6 +781,15 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             };
             serde_json::to_value(stats::relay_reach(q, &ask, page, ANSWER).await?)
         }
+        "zaps" => {
+            let ask = ZapsAsk {
+                range,
+                target_type,
+                target,
+                as_of,
+            };
+            serde_json::to_value(stats::zaps(q, &ask, page, ANSWER).await?)
+        }
         "overlap" => {
             overlap.as_of = as_of;
             serde_json::to_value(stats::overlap(q, &overlap, page, ANSWER).await?)
@@ -798,7 +817,7 @@ async fn whole(db: &TempDb, q: &Query, command: &str) -> Value {
 }
 
 /// A command of each question, and of its filters.
-const COMMANDS: [&str; 45] = [
+const COMMANDS: [&str; 48] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11",
     "events --period day",
@@ -844,6 +863,9 @@ const COMMANDS: [&str; 45] = [
     "relay-reach",
     "relay-reach --days 2 --min-checks 3 --relay wss://old.example.com",
     "relay-reach --network clearnet",
+    "zaps",
+    "zaps --month 2026-11 --target-type p",
+    "zaps --since 2026-10 --target npub1kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcs8xte2t",
 ];
 
 /// The first command of `COMMANDS` of the questions on what the relays give and keep.
