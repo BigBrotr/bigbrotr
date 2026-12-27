@@ -146,8 +146,8 @@ impl Route {
         self.down.borrow().is_some_and(|d| d.next > Instant::now())
     }
 
-    /// Ends when the proxy works again, for every relay at once, or when it is the turn of this one to try it: one relay
-    /// at a time, so thousands that wait make one connection.
+    /// Ends when the proxy works again, for every relay at once, or when it is the turn of this one to try it: one
+    /// relay at a time, so thousands that wait make one connection.
     pub(crate) async fn turn(&self) {
         let mut heard = self.down.subscribe();
         loop {

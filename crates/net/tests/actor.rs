@@ -1087,8 +1087,8 @@ mod actor {
     /// Rows "`CLOSED` with `auth-required:` or `restricted:`", "`CLOSED` with `rate-limited:`", "other `CLOSED`,
     /// socket closed": the status of each, and what follows, on a relay that had taken the live `REQ` (one that never
     /// took it: `live::auth_required_waits_for_probe`). Each costs the socket: a new connection on the failure ladder.
-    /// `rate-limited:` keeps the socket and subscribes again after the larger of 60 s and the relay's value (±20%), with
-    /// the recovery `REQ`.
+    /// `rate-limited:` keeps the socket and subscribes again after the larger of 60 s and the relay's value (±20%),
+    /// with the recovery `REQ`.
     #[tokio::test(start_paused = true)]
     async fn closed_text_sets_status() {
         for (text, status) in [

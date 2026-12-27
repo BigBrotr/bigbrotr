@@ -55,8 +55,8 @@ impl Own {
         clock.then_some(OwnFault::Clock)
     }
 
-    /// Whether a fault that holds now keeps the relay from being asked. A proxy that is down is tried again from time to
-    /// time, by whoever asks a relay then.
+    /// Whether a fault that holds now keeps the relay from being asked. A proxy that is down is tried again from time
+    /// to time, by whoever asks a relay then.
     pub(super) fn holds(&self) -> bool {
         match self.fault() {
             Some(OwnFault::Proxy) => self.route.as_ref().is_some_and(Route::waits),

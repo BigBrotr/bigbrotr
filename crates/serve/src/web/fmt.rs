@@ -13,8 +13,8 @@ use bigbrotr_core::{Access, is_hidden};
 
 use super::html::Html;
 
-/// How a sighting came: its method, with `auth` when the relay gave the event only after a login. `relay show` and `event`
-/// say it in the same words.
+/// How a sighting came: its method, with `auth` when the relay gave the event only after a login, as `bigbrotr event`
+/// says it.
 pub(super) fn way(seen: &RelaySighting) -> String {
     let method = seen.method.as_str();
     match seen.access {

@@ -1220,8 +1220,8 @@ impl Runner {
         });
     }
 
-    /// How history can reach `relay` now, with its host; `None`: it has no actor. Nothing dials a relay that is down, and
-    /// nothing asks one that a fault of this installation holds (docs/spec/collect.md#own-fault).
+    /// How history can reach `relay` now, with its host; `None`: it has no actor. Nothing dials a relay that is down,
+    /// and nothing asks one that a fault of this installation holds (docs/spec/collect.md#own-fault).
     fn reach(&self, relay: RelayId) -> Option<(Reach, String)> {
         if !read_actors(&self.parts.actors).contains_key(&relay) {
             return None;
@@ -1328,8 +1328,8 @@ impl Runner {
         self.setup.sockets.split(relays).history
     }
 
-    /// The probe fields of the running relays; probes each relay with no class, an old probe, a run of NIP-77 errors, or
-    /// with a key the class `live` of an earlier run (docs/spec/collect.md#class).
+    /// The probe fields of the running relays; probes each relay with no class, an old probe, a run of NIP-77 errors,
+    /// or with a key the class `live` of an earlier run (docs/spec/collect.md#class).
     async fn probes(
         &mut self,
         now: SystemTime,
@@ -1356,8 +1356,8 @@ impl Runner {
                 .and_then(|p| p.probe.probed_at)
                 .is_none_or(|at| now.duration_since(at).is_ok_and(|d| d >= probe::AGAIN));
             let class = p.and_then(|p| p.probe.class);
-            // A class that says that the relay gives no history can come from a run with no key, or from before the relay
-            // let the key read: with one it holds for a run, as the answer to live (`Stored::shut`).
+            // A class that says that the relay gives no history can come from a run with no key, or from before the
+            // relay let the key read: with one it holds for a run, as the answer to live (`Stored::shut`).
             let unasked =
                 self.setup.auth && class == Some(Class::Live) && !self.classed.contains(&relay);
             if class.is_some() && !unasked {

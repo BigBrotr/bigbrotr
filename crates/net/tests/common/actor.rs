@@ -663,8 +663,9 @@ fn spawn_evidence_parts(at: SocketAddr, parts: Parts) -> Run {
     )
 }
 
-/// The actor of the Tor relay `ws://<onion>`, dialled by `guard`, which reports its evidence. The resolver answers the name
-/// with the address of the relay itself, `at`: an actor that asks it connects, and `Run::lookups` shows the lookup.
+/// The actor of the Tor relay `ws://<onion>`, dialled by `guard`, which reports its evidence. The resolver answers the
+/// name with the address of the relay itself, `at`: an actor that asks it connects, and `Run::lookups` shows the
+/// lookup.
 pub(crate) fn spawn_onion(onion: &str, guard: Guard, at: SocketAddr) -> Run {
     spawn_shared(
         Some(at),

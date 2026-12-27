@@ -448,8 +448,9 @@ mod auth {
     /// Property: while the clock of the host is off by more than 60 s, a relay that asks for AUTH gets no `AUTH`. Its
     /// live session ends `refused_auth`, with no failure of the relay and no wait for a probe: it gets no connection
     /// more until the clock is right, and then one at once. Its window says that it is asked again (`Retry::Clock`, the
-    /// key `retry`). At 60 s off both are answered. A relay that sent no challenge gets no `AUTH` with any clock, so its
-    /// refusal is the last word. Source of truth: the frames; `core::sign::may_sign`; docs/spec/collect.md#own-fault.
+    /// key `retry`). At 60 s off both are answered. A relay that sent no challenge gets no `AUTH` with any clock, so
+    /// its refusal is the last word. Source of truth: the frames; `core::sign::may_sign`;
+    /// docs/spec/collect.md#own-fault.
     #[tokio::test(start_paused = true)]
     async fn clock_off_signs_nothing() {
         for (offset_s, signs) in [(61, false), (-61, false), (60, true), (-60, true)] {
@@ -524,9 +525,9 @@ mod auth {
         assert!(!end.filter.contains("retry"), "{}", end.filter);
     }
 
-    /// Property: an `OK` that nobody reads, as the credit fell to 0, is no refusal of the key: the probe gives no result,
-    /// and the row of the window says that it is asked again. Source of truth: the frames of a relay that takes the key;
-    /// docs/spec/collect.md#own-fault.
+    /// Property: an `OK` that nobody reads, as the credit fell to 0, is no refusal of the key: the probe gives no
+    /// result, and the row of the window says that it is asked again. Source of truth: the frames of a relay that takes
+    /// the key; docs/spec/collect.md#own-fault.
     #[tokio::test(start_paused = true)]
     async fn an_ok_left_unread_is_no_refusal() {
         for probes in [true, false] {

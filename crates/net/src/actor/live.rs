@@ -55,9 +55,9 @@ const RECOVERY_AHEAD_S: u64 = 900;
 /// start values.
 const LIVE_DROPS: usize = 2;
 const LIVE_DROPS_SPAN: Duration = Duration::from_secs(3_600);
-/// The fixed refusals of a filter that the relay had taken, in `LATE_REFUSALS_SPAN`, after which the next connection asks
-/// it again; the next one counts as a filter that the relay does not take, or a relay that takes a `REQ` only to close it
-/// would get a new connection for each (docs/spec/collect.md#live-filter, start values).
+/// The fixed refusals of a filter that the relay had taken, in `LATE_REFUSALS_SPAN`, after which the next connection
+/// asks it again; the next one counts as a filter that the relay does not take, or a relay that takes a `REQ` only to
+/// close it would get a new connection for each (docs/spec/collect.md#live-filter, start values).
 const LATE_REFUSALS: usize = 2;
 const LATE_REFUSALS_SPAN: Duration = Duration::from_secs(86_400);
 /// The no-thrash rule (docs/spec/collect.md#live, rule 3): a relay whose live subscription passed the pause limit

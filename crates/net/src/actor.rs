@@ -721,8 +721,8 @@ pub struct Shared<R> {
     /// (docs/spec/collect.md#auth): the identity key with `[collect] auth = "on"`. `None`: no actor ever sends
     /// `AUTH`. With a key, a history window that the relay refused is walked once more as a new session, with the next
     /// id of `ids`, `access = auth` and `SessionOpen::retries`: its checkpoints and its end come as those of the window
-    /// that collect asked. A probe asks its steps 1 and 3 once more behind it. A NIP-77 session and a body fetch answer no
-    /// challenge: no `CLOSED` ends one of them `refused_auth`.
+    /// that collect asked. A probe asks its steps 1 and 3 once more behind it. A NIP-77 session and a body fetch answer
+    /// no challenge: no `CLOSED` ends one of them `refused_auth`.
     pub auth: Option<Identity>,
 }
 
@@ -932,8 +932,8 @@ impl Handle {
         self.snapshot()
     }
 
-    /// The fault of this installation that holds now between it and the relay: what fails meanwhile is no failure of the
-    /// relay (docs/spec/collect.md#own-fault).
+    /// The fault of this installation that holds now between it and the relay: what fails meanwhile is no failure of
+    /// the relay (docs/spec/collect.md#own-fault).
     pub fn own_fault(&self) -> Option<OwnFault> {
         self.own.fault()
     }

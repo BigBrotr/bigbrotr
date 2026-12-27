@@ -613,9 +613,9 @@ mod socks {
     }
 
     /// Property: while the proxy fails every `CONNECT` by its own fault, the relays behind it try it one at a time, 2 s
-    /// doubling up to a minute, for as long as it lasts; none of them has a session, an outcome or a failure of its own.
-    /// Once it works, both connect within the wait of one. Source of truth: the connections that the proxy counted, at
-    /// the times of the paused clock; docs/spec/collect.md#tor ("Proxy down").
+    /// doubling up to a minute, for as long as it lasts; none of them has a session, an outcome or a failure of its
+    /// own. Once it works, both connect within the wait of one. Source of truth: the connections that the proxy
+    /// counted, at the times of the paused clock; docs/spec/collect.md#tor ("Proxy down").
     #[tokio::test(start_paused = true)]
     async fn a_proxy_that_is_down_is_no_failure_of_the_relay() {
         let net = replay(config(synthetic(1), 1, Vec::new())).await;

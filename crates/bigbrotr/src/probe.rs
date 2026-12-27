@@ -1785,8 +1785,9 @@ pub(crate) mod tests {
         assert!(start.elapsed() < Duration::from_secs(1) + super::STOP_WAIT);
     }
 
-    // Property: a relay that asks for a login gives no class while the clock of this host is wrong, and the problem names
-    // the clock and not the relay. Source of truth: `AuthRead` of the replay relay; docs/spec/collect.md#own-fault.
+    // Property: a relay that asks for a login gives no class while the clock of this host is wrong, and the problem
+    // names the clock and not the relay. Source of truth: `AuthRead` of the replay relay;
+    // docs/spec/collect.md#own-fault.
     #[tokio::test(start_paused = true)]
     async fn a_wrong_clock_is_named() {
         let hostile = Some(Hostile::AuthRead);

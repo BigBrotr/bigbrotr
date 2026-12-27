@@ -11,8 +11,8 @@ const NOVEMBER: Window = Window {
     t_to: DEC_1,
 };
 
-/// How a session of history ends that gets nothing of `relay`, and whether the relay waits after it and after a probe with
-/// no result.
+/// How a session of history ends that gets nothing of `relay`, and whether the relay waits after it and after a probe
+/// with no result.
 async fn fails(
     runner: &mut Runner,
     reports: &mut mpsc::Receiver<Report>,
@@ -40,8 +40,8 @@ async fn fails(
     (status, sessions)
 }
 
-// Property: a relay behind a proxy that is down waits for nothing of its own, while one that refuses the connection itself
-// waits after a session and after a probe. Source of truth: the port that nothing listens on, for both.
+// Property: a relay behind a proxy that is down waits for nothing of its own, while one that refuses the connection
+// itself waits after a session and after a probe. Source of truth: the port that nothing listens on, for both.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_proxy_that_is_down_moves_no_ladder() {
     let db = TempDb::new().await;
@@ -69,9 +69,9 @@ async fn a_proxy_that_is_down_moves_no_ladder() {
     }
 }
 
-// Property: while the clock of the host is wrong, a relay that asks for a login gets nothing more of history and no wait of
-// its own; once the clock is right it can be asked at once. Source of truth: `AuthRead` of the replay relay, which serves
-// no request before an `AUTH`; the offset that this test sets.
+// Property: while the clock of the host is wrong, a relay that asks for a login gets nothing more of history and no
+// wait of its own; once the clock is right it can be asked at once. Source of truth: `AuthRead` of the replay relay,
+// which serves no request before an `AUTH`; the offset that this test sets.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_wrong_clock_moves_no_ladder() {
     let db = TempDb::new().await;

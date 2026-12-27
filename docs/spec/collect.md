@@ -251,7 +251,7 @@ This wait is beside the ladder of the live loop, with its own counts: the two sh
 
 - What the fault hid is not kept: a probe that it stopped gives no class, and the relay keeps the one that it had. The same holds for an `OK` that a stop or credit 0 left unread.
 - It moves no wait of the relay: not the failure ladder, not the history wait, not the wait of the probes and the body requests, and no run of NIP-77 errors. A window that it left with no answer is as one never asked.
-- While it lasts, the relay is asked nothing: no live connection, no session, no probe, no body request. Only the tries of the proxy go out.
+- While it lasts, history asks the relay nothing: no session, no probe, no body request. Live opens no new connection when the fault stopped it; a live session that the relay serves with no login goes on. Only the tries of the proxy go out.
 - Once it is over, live asks again at once and history at its next plan step.
 
 A login that is switched off is the third case. A class that says that the relay gives no history can be the answer to a reader with no key. So with `auth = "on"` the class `live` of an earlier run does not hold: the relay is probed once in each run, as its live `REQ` goes out once with the key at each start (rule 8). Tests: `own_fault::a_proxy_that_is_down_moves_no_ladder`, `own_fault::a_wrong_clock_moves_no_ladder`, `reach::history_starts_with_the_login`, `probe::no_class_while_the_clock_is_wrong`.

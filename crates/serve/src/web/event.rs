@@ -1286,9 +1286,9 @@ mod tests {
         assert_eq!(since(&relays.items, audit_ms + 1), [0, 0, 1]);
     }
 
-    // Property: each place of the pages that says how a relay gave the event says that it gave it only after a login: the
-    // table, the numbers of the chart, the line of a declared relay and the list of the relays. Source of truth: the
-    // golden sighting with its `access` changed here; docs/spec/api.md#res-event-relays.
+    // Property: each place of the pages that says how a relay gave the event says that it gave it only after a login:
+    // the table, the numbers of the chart, the line of a declared relay and the list of the relays. Source of truth:
+    // the golden sighting with its `access` changed here; docs/spec/api.md#res-event-relays.
     #[test]
     fn a_copy_from_behind_a_login_says_so() {
         let relays = include_str!("../../../core/tests/golden/event_relays-1.json");

@@ -916,9 +916,9 @@ mod live {
         }
     }
 
-    /// Property: a relay that takes each live `REQ` only to close it with a fixed refusal gets no connection for each of
-    /// them for ever: the known kinds three times in a day, then each other filter once, then nothing before a probe.
-    /// Source of truth: the `REQ`s that the listener read; docs/spec/collect.md#live-filter.
+    /// Property: a relay that takes each live `REQ` only to close it with a fixed refusal gets no connection for each
+    /// of them for ever: the known kinds three times in a day, then each other filter once, then nothing before a
+    /// probe. Source of truth: the `REQ`s that the listener read; docs/spec/collect.md#live-filter.
     #[tokio::test(start_paused = true)]
     async fn a_list_taken_only_to_be_closed_ends() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
