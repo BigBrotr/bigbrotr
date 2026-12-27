@@ -1540,17 +1540,17 @@ async fn an_ended_round_waits_for_no_turn() {
 /// The clock of a table on which no dial may wait for a new connection: a sleep of 1 min or more is a `LongWait`. Each
 /// shorter one (the pace, the gap between two starts on a host) ends at once and moves the monotonic time only. The wall
 /// clock is the census clock, so a connection comes back only when the test says: a host whose last one went at the time
-/// of the clock has its next in 1 min, a relay in 5.
+/// of the clock has its next in 1 min, a relay in 5. The monotonic time also moves by 1 ms at each read: a wait for the
+/// requests that a host gets in a minute begins after the request that it waits for, so it is no `LongWait`.
 struct Strict {
     census: Manual,
-    waited_ms: AtomicU64,
+    passed_ms: AtomicU64,
 }
 
 impl Clock for Strict {
     fn now(&self) -> Duration {
-        let ms =
-            u64::try_from(self.census.now() - T0).unwrap() + self.waited_ms.load(Ordering::SeqCst);
-        Duration::from_millis(ms)
+        let of_census = u64::try_from(self.census.now() - T0).unwrap();
+        Duration::from_millis(of_census + self.passed_ms.fetch_add(1, Ordering::SeqCst))
     }
 
     fn unix_ms(&self) -> i64 {
@@ -1562,7 +1562,7 @@ impl Clock for Strict {
             return Box::pin(LongWait::default());
         }
         let ms = u64::try_from(wait.as_millis()).unwrap().max(1);
-        self.waited_ms.fetch_add(ms, Ordering::SeqCst);
+        self.passed_ms.fetch_add(ms, Ordering::SeqCst);
         Box::pin(async {})
     }
 }
@@ -1571,7 +1571,7 @@ impl Clock for Strict {
 async fn strict<R>(db: &TempDb, resolver: R, census: &Manual) -> (Net<R>, Arc<dyn Clock>) {
     let clock: Arc<dyn Clock> = Arc::new(Strict {
         census: census.clone(),
-        waited_ms: AtomicU64::new(0),
+        passed_ms: AtomicU64::new(0),
     });
     let net = Net::new(
         Guard::default(),
