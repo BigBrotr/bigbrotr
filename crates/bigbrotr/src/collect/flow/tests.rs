@@ -1122,9 +1122,8 @@ impl Role {
         wiring: Wiring,
     ) -> Role {
         let store = Arc::new(db.store_on("collect", pg).await);
-        let hot = watch::channel(wiring.hot).1;
         let inputs = |lane| store_chain::Inputs {
-            hot: hot.clone(),
+            hot: wiring.hot,
             cold_quota: wiring.cold_quota,
             clock: Arc::clone(wiring.clock.of(lane)),
         };
@@ -2172,13 +2171,7 @@ async fn status_rows_tick() {
     .unwrap();
     let relays = relays(&db, &net, 2).await;
     // Only the months of now are hot: the history rows of the corpus wait as cold rows of their relay.
-    let mut role = Role::start(
-        &db,
-        Counter::from(0),
-        calm(),
-        Hot::History(std::collections::BTreeSet::new()),
-    )
-    .await;
+    let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Recent).await;
     for (relay, url) in &relays {
         role.spawn(*relay, url);
         role.live(*relay, Status::Open).await;
@@ -2439,7 +2432,7 @@ async fn status_rows_pinned_and_invalid() {
     let relays = relays(&db, &net, 2).await;
     let (quiet, bad) = (relays[0].0, relays[1].0);
     let wiring = || Wiring {
-        hot: Hot::History(BTreeSet::new()),
+        hot: Hot::Recent,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         cold_per_relay: config::COLD_PER_RELAY,
         clock: wall(),

@@ -23,6 +23,8 @@ use bigbrotr_core::RelayId;
 use bigbrotr_core::asks::Asked;
 use bigbrotr_core::pace::{Conns, HOST_CONNS, Pace, RELAY_CONNS};
 use bigbrotr_core::unix_ms;
+use schemars::JsonSchema;
+use serde::Deserialize;
 use tokio_postgres::types::ToSql;
 use tokio_postgres::{GenericClient, Row};
 
@@ -31,6 +33,8 @@ use crate::{Error, pg_error};
 
 text_enum! {
     /// The socket state of docs/spec/collect.md#backoff.
+    #[derive(Deserialize, JsonSchema)]
+    #[serde(rename_all = "lowercase")]
     Socket {
         Probe = "probe",
         Connected = "connected",

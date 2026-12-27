@@ -105,6 +105,17 @@ struct HeldRow {
     copies: u32,
 }
 
+impl From<HeldRow> for Held {
+    fn from(r: HeldRow) -> Held {
+        Held {
+            id: EventId(r.id),
+            kind: Kind(r.held_kind),
+            created_at: r.created_at,
+            copies: r.copies,
+        }
+    }
+}
+
 /// One row of the statement of `kinds`, with `held_kind` as in [`HeldRow`].
 #[derive(clickhouse::Row, Deserialize)]
 struct KindRow {
@@ -255,15 +266,38 @@ impl Store {
             .fetch_all()
             .await
             .map_err(ch_error("read the ids held elsewhere"))?;
-        Ok(rows
-            .into_iter()
-            .map(|r| Held {
-                id: EventId(r.id),
-                kind: Kind(r.held_kind),
-                created_at: r.created_at,
-                copies: r.copies,
-            })
-            .collect())
+        Ok(rows.into_iter().map(Held::from).collect())
+    }
+
+    /// The ids of `held_elsewhere` for no relay in particular: of the ids of `window` that this installation got from
+    /// any relay, the `most` most replicated of each stretch of `every_s` seconds. The statement holds `most` ids of a
+    /// stretch at a time, whatever the window.
+    pub async fn most_held(
+        &self,
+        window: Window,
+        (most, every_s): (usize, u64),
+        seed: u64,
+    ) -> Result<Vec<Held>, Error> {
+        let rows: Vec<HeldRow> = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT best.3 AS id, best.4 AS held_kind, best.5 AS created_at, toUInt32(-best.1) AS copies FROM ( \
+                   SELECT arrayJoin(groupArraySorted({most})( \
+                     (-toInt64(n), sipHash64(id, toUInt64(?)), id, held_kind, created_at))) AS best \
+                   FROM (SELECT id, any(kind) AS held_kind, created_at, uniqExact(relay) AS n FROM sightings \
+                     WHERE created_at >= ? AND created_at < ? AND src = 0 AND {CHECKED} GROUP BY created_at, id \
+                     SETTINGS optimize_aggregation_in_order = 1) \
+                   GROUP BY intDiv(created_at, ?))",
+            ))
+            .bind(seed)
+            .bind(window.t_from)
+            .bind(window.t_to)
+            .bind(RESTRICTED.map(|k| k.0))
+            .bind(every_s)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the most replicated ids"))?;
+        Ok(rows.into_iter().map(Held::from).collect())
     }
 
     /// Those of `ids`, each with its `created_at`, that `relay` gave this installation (`src = 0`) at `by_ms` or before,
@@ -403,9 +437,9 @@ impl Store {
     /// what history has received (docs/spec/data.md#sessions). No revisit counts: it asks again what live or history
     /// brought. A month is the partition of rule 2 of
     /// docs/spec/collect.md#scheduler, as `events` names it: 0 before 2020, 1 from 2040, else `YYYYMM` of the UTC
-    /// month. A session counts in the month of `t_to − 1`, the top second that it asked: that is the month of `t_from`
-    /// for a window that covers a second, as a history window lies in one month, and the month asked for a session that
-    /// covered nothing, whose final row sets `t_from = t_to`, the start of the next month when it asked a whole month.
+    /// month. A session counts in the month of `t_to − 1`, the top second that it asked, also when it covered nothing:
+    /// its final row then sets `t_from = t_to`. So a range of several months counts in its newest one, and its answer was
+    /// one page or one list (docs/spec/collect.md#ranges).
     /// `FINAL`: an open row and its final row count once. One statement over all of `sessions`, as `covered`.
     pub async fn history_sums(
         &self,

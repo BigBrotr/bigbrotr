@@ -4,6 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::Links;
 use crate::kinds::{Family, LINES, Mark};
 use crate::policy::{KindClass, KindPolicy};
 use crate::{Kind, Level};
@@ -18,6 +19,7 @@ pub struct KindsDoc {
     pub items: Vec<KindItem>,
     /// The time of the request.
     pub as_of_ms: i64,
+    pub links: Links,
 }
 
 /// One kind, or the kinds of one line of the registry with one class and one storage level.

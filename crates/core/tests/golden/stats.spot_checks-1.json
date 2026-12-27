@@ -62,5 +62,9 @@
   "cost": {
     "rows": 66823,
     "ms": 191
+  },
+  "links": {
+    "self": "/v1/stats/spot-checks?month=2026-11&as_of=2026-12-09",
+    "methods": "/docs/methods#spot-checks"
   }
 }

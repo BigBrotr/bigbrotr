@@ -29,7 +29,7 @@ pub struct Closed {
     pub revisit: bool,
     /// Refused for AUTH, and asked again (`retry` of its `filter`): the refusal stops nothing.
     pub retry: bool,
-    /// `since` of its `filter`, which only the window of a recovery needs.
+    /// `since` of its `filter`: the bottom of the window that it asked.
     pub since: Option<u64>,
     /// The written window: exactly what the session covers.
     pub window: Window,
@@ -135,12 +135,19 @@ impl History {
         });
     }
 
+    /// A refused range of several months says nothing of the months: history asks the newest of them alone, and that
+    /// answer counts (docs/spec/collect.md#ranges).
     fn refuse(&mut self, s: &Closed) {
-        let refused = matches!(
+        let asked = Window {
+            t_from: s.since.unwrap_or(s.window.t_from),
+            t_to: s.window.t_to,
+        };
+        if !matches!(
             s.status,
             Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
-        );
-        if !refused || s.retry {
+        ) || s.retry
+            || asked.spans_months()
+        {
             return;
         }
         let refused = Refused {

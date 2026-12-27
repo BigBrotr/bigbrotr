@@ -87,6 +87,7 @@
   },
   "missing": {},
   "links": {
-    "relays": "/v1/events/9d2dc522…f06b/relays"
+    "self": "/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b",
+    "relays": "/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/relays"
   }
 }

@@ -78,6 +78,9 @@ pub(crate) fn problem(p: &ProblemDoc, style: &Style) -> String {
             }
         }
     }
+    if let Some(wait) = p.retry_after_s {
+        let _ = writeln!(s, "retry in {}", form::span(u64::from(wait) * 1_000));
+    }
     if !p.fix.is_empty() {
         s.push_str("ways forward:\n");
     }

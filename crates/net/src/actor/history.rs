@@ -31,7 +31,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
-    CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, HistoryAsks, IdOutcome, LocalSet,
+    CheckedId, Control, Cost, Ctx, Deliveries, Fit, GOODBYE_WAIT, HistoryAsks, IdOutcome, LocalSet,
     Report, Retry, Running, delivery, report_ends, stop_signal, write,
 };
 use crate::addr::{Kind, Reach, RequestSlot, Table};
@@ -558,6 +558,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if self.ctx.status.borrow().page.is_none() {
             walk = walk.up_to(self.ctx.at_most(self.ctx.shared.limits.page_max));
         }
+        if revisit.is_none() {
+            walk = walk.by_month();
+        }
         let mut sub = self.sub();
         // The reservation of the last page. What its answer did not use is held to the next request of the walk: a
         // spot check reads its answer from it (docs/spec/flow.md#permits, item 3).
@@ -573,9 +576,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         continue;
                     }
                     let cut = revisit.is_some_and(|pages| s.cost.pages >= pages);
-                    if cut || self.ctx.pool.credit().get() == 0 {
+                    if cut {
+                        walk.on_last_page();
+                        cuts = true;
+                        continue;
+                    }
+                    if self.ctx.pool.credit().get() == 0 {
                         walk.on_no_credit();
-                        cuts |= cut;
                         continue;
                     }
                     drop(reserve.take());
@@ -671,7 +678,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             }
         }
         s.window = outcome.window;
+        if outcome.whole {
+            s.fit = Fit::Whole;
+        }
         s.saturated = outcome.saturated;
+        s.filter.since = Some(outcome.asked.t_from);
         if cuts && outcome.status == Status::NoCredit && !outcome.window.is_empty() {
             s.filter.since = Some(outcome.window.t_from);
         }
@@ -1273,8 +1284,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// Whether the relay has a new connection left for history. A request that found its socket closed, and the next request
-    /// of a session whose socket ended, go out only on such a one: the wait for the next one would hold the session, its
-    /// window and its month till then (docs/spec/collect.md#history-reach).
+    /// of a session whose socket ended, go out only on such a one: the wait for the next one would hold the session
+    /// and its window till then (docs/spec/collect.md#history-reach).
     fn redials(&self) -> bool {
         self.ctx.shared.table.reach(&self.ctx.url) != Reach::Wait
     }

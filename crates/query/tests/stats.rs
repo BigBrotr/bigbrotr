@@ -2523,27 +2523,27 @@ async fn as_of_not_kept() {
         ("overlap --as-of 2026-12-08", "13"),
         (
             "author-volume --as-of 2026-12-08",
-            "/docs/methods#author-volume-month",
+            "\"/docs/methods#author-volume\"",
         ),
         (
             "replication --count-by content_groups --as-of 2026-12-08",
-            "/docs/methods#replication-month",
+            "\"/docs/methods#replication\"",
         ),
         (
             "deletion-compliance --as-of 2026-12-08",
-            "/docs/methods#deletion-compliance",
+            "\"/docs/methods#deletion-compliance\"",
         ),
         (
             "no-holder-left --as-of 2026-12-09",
-            "/docs/methods#no-holder-left",
+            "\"/docs/methods#no-holder-left\"",
         ),
         (
             "selective-absence --as-of 2026-12-08",
-            "/docs/methods#selective-absence",
+            "\"/docs/methods#selective-absence\"",
         ),
         (
             "relay-reach --as-of 2026-12-08",
-            "/docs/methods#relay-reach",
+            "\"/docs/methods#relay-reach\"",
         ),
     ] {
         let answer = ask(&db, &q, command, WHOLE).await;

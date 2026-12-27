@@ -19,6 +19,8 @@ mod file_errors;
 mod meta;
 #[path = "read/pages.rs"]
 mod pages;
+#[path = "read/problem.rs"]
+mod problem;
 #[path = "read/query.rs"]
 mod query;
 #[path = "read/rank.rs"]

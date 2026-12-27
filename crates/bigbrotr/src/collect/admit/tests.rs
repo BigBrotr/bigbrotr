@@ -8,7 +8,7 @@ use bigbrotr_core::policy::Selector;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Check, admit};
 use bigbrotr_core::{Kind, KindPolicy, Level, Received, Window};
-use bigbrotr_net::actor::{self, IdOutcome, Ids, Limits, Shared, Stop};
+use bigbrotr_net::actor::{self, Fit, IdOutcome, Ids, Limits, Shared, Stop};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::metrics::NetMetrics;
@@ -60,6 +60,8 @@ fn end_with(
         access: Access::Anon,
         method,
         filter: "{}".into(),
+        asked_from: 0,
+        fit: Fit::Whole,
         window: Window { t_from: 0, t_to: 0 },
         started_ms: started,
         ended_ms: ended,
@@ -595,6 +597,7 @@ async fn neg_session(s: &mut Stage, hub: &Hub, n: u64, relay: RelayId) {
     let samples = Report::Samples {
         session: SessionId(n),
         window: ALL,
+        cut: false,
         reply,
     };
     assert!(s.report(samples).await.is_ok());
@@ -2603,6 +2606,7 @@ async fn need_split() {
     let samples = Report::Samples {
         session: SessionId(3),
         window: ALL,
+        cut: false,
         reply,
     };
     assert!(s.report(samples).await.is_ok());

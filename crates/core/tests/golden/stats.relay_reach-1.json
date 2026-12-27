@@ -96,5 +96,9 @@
   "cost": {
     "rows": 65972,
     "ms": 168
+  },
+  "links": {
+    "self": "/v1/stats/relay-reach?network=clearnet",
+    "methods": "/docs/methods#relay-reach"
   }
 }
