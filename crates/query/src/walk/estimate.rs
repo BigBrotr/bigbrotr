@@ -15,8 +15,8 @@ use crate::{ReadError, TooBroad};
 /// The most rows of a way in which its events are counted before the first slice, at most a sixteenth of the budget.
 const FEW: u64 = 131_072;
 
-/// The parts in which a read by keys can meet its rows (start value). It takes at most a granule of each for each key,
-/// and far less where keys are neighbours, so it is within this also while the merges are behind.
+/// The parts in which a read by keys is taken to meet its rows (start value). It takes at most a granule of each for each
+/// key, and far less where keys are neighbours. A month whose merges are far behind has more (`makes_again`).
 const PARTS: u64 = 16;
 
 /// The settings of a count from the text index alone. The profile `bb_public` has them for the user who may set none
@@ -86,9 +86,9 @@ impl Reads<'_> {
     }
 
     /// Whether a read by keys, which take `rows` rows of one part (`of_keys`), needs no estimate: that would cost as much as
-    /// the read. `max_rows_to_read` ends one that meets more parts than `PARTS`.
+    /// the read. `max_rows_to_read` ends one that meets many more parts than `PARTS`, and none is small after it.
     pub(super) fn is_small(&self, rows: u64) -> bool {
-        self.has_room(rows.saturating_mul(PARTS))
+        !self.estimates_all && self.has_room(rows.saturating_mul(PARTS))
     }
 
     /// Lets `reads` by keys, which take `rows` rows of one part, through, as `is_small` or by their estimates, which are no

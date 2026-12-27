@@ -157,7 +157,7 @@ impl Reading {
     /// long as the request may, then the request ends as busy.
     #[must_use]
     pub fn within(self, left: Duration) -> Reading {
-        Reading(self.0.with_patience(left))
+        Reading(self.0.for_reads(left))
     }
 
     /// The client for a statement of `reader` with the limits of its request (docs/spec/api.md#budget): the time `left`,

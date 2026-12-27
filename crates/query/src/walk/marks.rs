@@ -307,7 +307,10 @@ impl Reads<'_> {
         }
         // the rows and the time that the other reads left are for the estimates and for the reads
         let kept = std::mem::take(&mut self.kept);
-        let beside = self.beside_of(f, rows).await;
+        let mut beside = self.beside_of(f, rows).await;
+        if beside.as_ref().is_err_and(|e| self.makes_again(e)) {
+            beside = self.beside_of(f, rows).await;
+        }
         self.kept = kept;
         beside
     }

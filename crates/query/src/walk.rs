@@ -819,7 +819,7 @@ fn end_of((at, id): &Group) -> Key {
     }
 }
 
-/// The reads of one request on one path, with the rows its estimates have taken from the budget.
+/// The reads of one request on one path, with the rows that they have taken from the budget.
 pub(crate) struct Reads<'q> {
     q: &'q Query,
     /// The core that was asked: `q` is its core of `reader` while a part is read that only a party gets.
@@ -831,6 +831,8 @@ pub(crate) struct Reads<'q> {
     budget: Budget,
     /// The rows of the reads so far: the estimates of the ranges, and what the engine read by keys.
     spent: u64,
+    /// Whether each read by keys has its estimate, since the engine refused one of a few keys (`makes_again`).
+    estimates_all: bool,
     /// The rows and the time of the budget that the other reads of a page leave for the marks of its items.
     kept: (u64, Duration),
     /// The position that a walk by `created_at` has reached: each event of the filter up to it was given or is none.
@@ -951,6 +953,7 @@ impl<'q> Reads<'q> {
             first: None,
             budget,
             spent: 0,
+            estimates_all: false,
             kept: (0, Duration::ZERO),
             at: None,
             held: 0,
@@ -1293,19 +1296,22 @@ impl<'q> Reads<'q> {
                     // A body costs more than the row that leads to it, so of the rows of a longer statement only those
                     // are decided that the page lacks.
                     let of = decided..decided + whole_groups(&groups[decided..], part, Group::eq);
-                    let of = (batch.part(of.clone()), &groups[of]);
-                    let read = self.decide(f, way, after, index.as_ref(), of);
+                    let of = (&batch.part(of.clone()), &groups[of]);
+                    let mut read = self.decide(f, way, after, index.as_ref(), of).await;
+                    if read.as_ref().is_err_and(|e| self.makes_again(e)) {
+                        read = self.decide(f, way, after, index.as_ref(), of).await;
+                    }
                     let Decided {
                         rows,
                         last,
                         n: read,
                         is_cut,
-                    } = read.await?;
+                    } = read?;
                     have += rows.len();
                     part = want.map_or(BATCH, |want| {
                         // an eighth more, for a row that gives no event
                         let lacks = want.saturating_sub(have);
-                        let more = lacks + lacks / 8 + 1;
+                        let more = lacks.saturating_add(lacks / 8 + 1);
                         match rows.len() * 2 < read {
                             true => more.max((read * 2).min(BATCH)),
                             false => more,
@@ -1468,7 +1474,7 @@ impl<'q> Reads<'q> {
         way: &Way,
         after: Option<Key>,
         index: Option<&Look>,
-        (batch, groups): (Batch, &[Group]),
+        (batch, groups): (&Batch, &[Group]),
     ) -> Result<Decided<T>, ReadError> {
         let relay = self.relay.clone();
         let room = self.room();
@@ -1698,7 +1704,7 @@ impl<'q> Reads<'q> {
     /// The current version of each coordinate of `f`: the versions of
     /// each (kind, pubkey) from the key of `events`, the arrival of each version of an asked coordinate from the key
     /// of `sightings`, then the winner of each coordinate (docs/spec/data.md#current-state, future rule included). A
-    /// few statements for any number of coordinates, each estimated and bounded as every read of the path.
+    /// few statements for any number of coordinates, each bounded as every read of the path.
     async fn current_versions(&mut self, f: &Filter) -> Result<Vec<Current>, ReadError> {
         if let Some(current) = &self.current {
             return Ok(current.clone());
@@ -1766,7 +1772,7 @@ impl<'q> Reads<'q> {
     }
 
     /// The bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`, in page order, up to the
-    /// bytes of the page (`full`), read after the estimate of each statement.
+    /// bytes of the page (`full`).
     async fn bodies<T: Item>(
         &mut self,
         f: &Filter,
@@ -1965,6 +1971,20 @@ impl<'q> Reads<'q> {
         let (rows, read) = self.fetch_as(sql, f, READ).await?;
         self.spent = self.spent.saturating_add(read);
         Ok(rows)
+    }
+
+    /// Whether the reads that `e` ended are made again. The engine counted more rows for a few keys than they are taken
+    /// for (`is_small`), as in a month whose merges are far behind: from now on each read by keys has its estimate, which
+    /// cuts the rows to those that fit.
+    fn makes_again(&mut self, e: &ReadError) -> bool {
+        let is_over = matches!(
+            e,
+            ReadError::QueryTooBroad {
+                cause: TooBroad::RowLimit(Some(_)),
+                ..
+            }
+        );
+        is_over && !std::mem::replace(&mut self.estimates_all, true)
     }
 
     /// The rows of `sql`, as the user of the query core, under the limits of the budget, and those that the engine read for

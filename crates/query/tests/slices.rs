@@ -8,10 +8,11 @@ mod common;
 
 use bigbrotr_query::plan::Table;
 use bigbrotr_query::{Budget, Cursor, Filter, Newest, Plan, Query, ReadError};
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::{
-    A1, ALL, ANSWER, INS, Read, Reads, T0, bodies, budget, database, direct, estimated, filter,
-    ids_of, merge, next_of, now, path_of, query, rebuild, rows, run, too_broad,
+    A1, ALL, ANSWER, INS, Read, Reads, T0, arrive, bodies, budget, database, direct, estimated,
+    filter, ids_of, merge, next_of, now, path_of, query, rebuild, rows, run, too_broad,
 };
 
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -491,6 +492,48 @@ async fn a_page_reads_the_bodies_that_it_lacks() {
     assert!(of_bodies.len() <= 30, "{}", of_bodies.len());
     let all = reads.so_far(&db).await;
     assert!(rows(&all) <= rows_of_budget, "{all:?}");
+}
+
+// Property: a page of few events has its events where the merges of their month are so far behind that the engine refuses
+// their bodies in one read: it is as long as the budget allows, newest first and by arrival, and the pages of a walk are
+// the whole range. Source of truth: docs/spec/api.md#read-paths ("A few keys need no estimate"), and a direct query over
+// `events` and `by_arrival`.
+#[tokio::test]
+async fn a_month_of_many_parts_has_its_pages() {
+    let db = database().await;
+    run(&db, "SYSTEM STOP MERGES events").await;
+    // 2026-11-01 00:00:00 UTC; a body has a granule of its own in nearly each part
+    let month = 1_793_491_200;
+    for part in 0..45 {
+        let author = format!("SHA256(toString(cityHash64(number, {part})))");
+        let at = format!("{month} + cityHash64(number, {part}, 7) % 2500000");
+        let salt = format!("{part}-");
+        bodies(&db, &salt, 25_000, ["1", &author, &at, "[]"]).await;
+    }
+    rebuild(&db, &[Locator::ByTime]).await;
+    let of_arrivals = "startsWith(id, unhex('0000'))";
+    arrive(&db, &format!("{T0}000"), of_arrivals).await;
+    let q = query(&db).await;
+    // 11 bodies are about 400,000 rows, and 180,000 with 16 parts
+    let small = budget(300_000);
+
+    let (since, until) = (month + 1_249_950, month + 1_250_000);
+    let f = filter(&format!(
+        r#"{{"kinds": [1], "since": {since}, "until": {until}, "limit": 10}}"#
+    ));
+    let of_time = format!("created_at BETWEEN {since} AND {until}");
+    let (got, _) = walk(&q, &f, small).await;
+    let whole = direct(&db, &of_time).await;
+    assert!(whole.len() > 10, "{}", whole.len());
+    assert_eq!(got, whole);
+
+    let f = filter(r#"{"sort": "arrived_ms", "limit": 10}"#);
+    let page = q.events(&f, Newest::OfAnyDate, None, small).await.unwrap();
+    let mut of_epoch = direct(&db, of_arrivals).await;
+    of_epoch.sort();
+    let got = ids_of(&page);
+    assert!(!got.is_empty() && of_epoch.len() > 10);
+    assert_eq!(got, of_epoch[..got.len()]);
 }
 
 // Property: the statements of a request are few whatever its range: at most seven slices reach back 8 years, a sparse

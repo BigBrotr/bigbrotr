@@ -342,7 +342,11 @@ impl Reads<'_> {
                 let mut rest = rows.as_slice();
                 while !rest.is_empty() {
                     let now = &rest[..whole_groups(rest, batch, is_one)];
-                    let n = self.decide_arrivals(&c, page, now, want, out).await?;
+                    let mut read = self.decide_arrivals(&c, page, now, want, out).await;
+                    if read.as_ref().is_err_and(|e| self.makes_again(e)) {
+                        read = self.decide_arrivals(&c, page, now, want, out).await;
+                    }
+                    let n = read?;
                     if n == 0 {
                         return Ok(());
                     }
