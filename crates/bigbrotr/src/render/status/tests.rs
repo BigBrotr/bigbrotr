@@ -10,6 +10,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
 use bigbrotr_store::pg::rows::job::TargetRoom;
+use bigbrotr_store::pg::rows::seen::Seen;
 use serde_json::{Value, json};
 
 use super::super::census::{self, tests::example as census_doc};
@@ -1714,6 +1715,43 @@ fn no_collect_is_to_run() {
             }
         }
     }
+}
+
+// Property: with `provenance = "off"` no sighting is written, so the line of the stored events names no number of relays, and
+// never "0 relays"; with the number recorded it does. Source of truth: docs/spec/config.md#provenance, the row written here.
+#[test]
+fn stored_with_no_relay_written_down() {
+    let of = |provenance: bool, relays: i32| {
+        let mut keys = derived();
+        keys.provenance = provenance;
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        rows.seen = Some(Seen {
+            events: 38_151,
+            relays,
+            since: at(NOW - 3_600_000),
+            ins: i32::try_from(NOW / 86_400_000).unwrap(),
+            events_ins: 38_151,
+            events_before: 0,
+        });
+        rows.stored = Some(38_151);
+        let doc = build(&rows, &keys.limits(), NOW).unwrap().doc;
+        (status(&doc, &PIPE), doc.seen.unwrap().relays)
+    };
+    let (text, relays) = of(false, 0);
+    assert_eq!(relays, None);
+    let stored = lines_of(&text, "stored\t");
+    assert!(
+        !stored.is_empty() && !stored.concat().contains("relay"),
+        "{text}"
+    );
+    let (text, relays) = of(true, 5);
+    assert_eq!(relays, Some(5));
+    assert!(
+        lines_of(&text, "stored\t")
+            .concat()
+            .contains("events on 5 relays"),
+        "{text}"
+    );
 }
 
 // Property: a record of one relay and one event reads as one, and an empty registry as none, not as an unread value.
