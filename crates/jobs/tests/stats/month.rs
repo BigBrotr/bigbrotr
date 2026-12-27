@@ -3,11 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use bigbrotr_core::unix_ms;
 use bigbrotr_jobs::stats::monthly::{self, Reads, Run, Table};
 use bigbrotr_jobs::stats::rebuild;
 use bigbrotr_jobs::stats::run::Session;
-use bigbrotr_store::canon::{self, Change};
 
 use crate::deletions::{Audit, Check, Gone, relays, say};
 use crate::monthly::{TABLE, rig as step_rig};
@@ -277,22 +275,16 @@ async fn one_read_for_all() {
     assert_eq!(every().await, together);
 }
 
-// Property: a reload of the relay map rebuilds the four tables, both of one step in one run, and each month that ended
-// has the rows of a fresh run with the new map. Source of truth: the fresh runs, and the relay that the new map folds.
+// Property: after a reload of the relay map each month that the changed address touches runs again for the four tables,
+// both of one step in one run, and has the rows of a fresh run with the new map. Source of truth: the fresh runs, and
+// the relay that the new map folds.
 #[tokio::test]
-async fn rebuild_runs_every_month() {
+async fn another_map_runs_its_months() {
     let rig = answered().await;
     let before = rows_of(&rig).await;
     let relays =
         "SELECT groupUniqArray(relay) FROM (SELECT relay FROM selective_absence ORDER BY relay)";
-    let change = Change {
-        relay: 14,
-        canonical: 13,
-        since_ms: 0,
-    };
-    canon::reload(rig.db.store(), &[change], "operator", unix_ms(after(D + 2)))
-        .await
-        .unwrap();
+    rig.map(&[(14, 13)], 8).await;
     let report = rebuild::trigger(rig.job(), after(D + 2), ONE)
         .await
         .unwrap()
@@ -302,6 +294,8 @@ async fn rebuild_runs_every_month() {
     for table in TABLES {
         assert_eq!(ended.iter().filter(|t| **t == table).count(), 1, "{table}");
     }
+    assert_eq!(rows_of(&rig).await, before);
+    crate::rebuild::months(&rig).await;
     let rebuilt = rows_of(&rig).await;
     assert_ne!(rebuilt["selective_absence"], before["selective_absence"]);
     assert!(!rig.read(relays).await[0].contains("14"));
