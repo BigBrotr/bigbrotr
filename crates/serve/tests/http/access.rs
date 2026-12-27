@@ -1053,10 +1053,16 @@ async fn xff_used_from_trusted_proxy() {
     assert!(has_a_try(addr, file, "2001:db8:1:3::3").await);
 }
 
-/// One relay, and `rows` look-ups of the country of one address. The relay list aggregates every look-up, of any age, in
-/// one statement whose filter drops none of these, so each page reads them all again.
+/// One relay, and `rows` look-ups of the country of one address that has one. The relay list aggregates every look-up,
+/// of any age, in one statement whose filter drops none of these, so each page reads them all again.
 pub(crate) async fn checked(db: &TempDb, rows: u64) {
     world::registry(db, &[R::active(1, "wss://a.example.com", 1, "up")]).await;
+    // with no place in `ip_info` the engine reads no look-up
+    run(
+        db,
+        "INSERT INTO ip_info (ip, edition, country, cdn) VALUES (toIPv6('198.51.100.1'), '2026-11', 'US', '')",
+    )
+    .await;
     run(
         db,
         &format!(
