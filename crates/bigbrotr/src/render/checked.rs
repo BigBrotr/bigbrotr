@@ -76,7 +76,7 @@ pub(crate) fn reason(token: &str) -> String {
         "no-database" => "no address database is set",
         "not-applicable" => "it means nothing for this relay",
         "dependency" => "a check before it failed",
-        "monitor" => "the network of this host failed",
+        "monitor" => "this side can be at fault",
         _ => return token.replace('-', " "),
     }
     .to_owned()

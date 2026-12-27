@@ -1,10 +1,10 @@
 $ bigbrotr relay check ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion
 ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion · relay 17
            tor
-  open     ! not known: the network of this host failed: timeout · 30 s
+  open     ! not known: this side can be at fault: timeout · 30 s
   read     not run: a check before it failed
   write    not run: write_probe = false
-  nip11    ! not known: the network of this host failed · 30 s
+  nip11    ! not known: this side can be at fault · 30 s
   http     not run: a check before it failed
   dns      not run: it means nothing for this relay
   ssl      not run: it means nothing for this relay
