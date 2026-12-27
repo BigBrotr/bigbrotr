@@ -181,20 +181,15 @@ pub(super) fn gone(removals: Option<&Removals>) -> Html {
     })
 }
 
-/// The part of the wanted past that history sessions covered, and its oldest month.
-pub(super) fn history(history: Option<&History>) -> Option<Html> {
-    let Some(history) = history else {
-        return Some(state::unknown("not asked"));
-    };
-    let share = history.covered_share.map(fmt::share)?;
-    let from = history.t_from.map(bigbrotr_core::time::created_day);
-    Some(match from {
-        Some(day) => {
-            let month = day.get(..7).unwrap_or(&day);
-            based(share, with("from {}", fmt::said(month)), None)
-        }
-        None => share,
-    })
+/// How far back history has read the relay, and whether it goes on.
+pub(super) fn history(history: Option<&History>) -> Html {
+    let reach = history.map(|h| h.reach).unwrap_or_default();
+    let (read, next) = reach.words();
+    if reach.t_from.is_none() && next.is_none() {
+        return state::unknown(&read);
+    }
+    let read = fmt::said(&read);
+    next.map_or(read.clone(), |next| based(read, fmt::said(&next), None))
 }
 
 pub(super) fn not_audited() -> Html {

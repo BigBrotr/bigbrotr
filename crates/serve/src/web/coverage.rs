@@ -26,6 +26,7 @@ use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::relay;
+use super::relay_cells as cells;
 use super::state::{self, Lens};
 use crate::http::api::coverage::filter;
 use crate::http::params::{self, Params};
@@ -161,11 +162,13 @@ fn so_far(status: &StatusDoc) -> Option<String> {
     if relays.history == 0 {
         return Some("No relay is asked for its past yet.".to_owned());
     }
-    Some(format!(
-        "This installation has asked {} of {} for all that it wants of the past so far. It asks the others in turn.",
-        fmt::count(relays.history_done.into()),
-        fmt::counted(relays.history, "relay")
-    ))
+    let goes_on = if relays.history_done < relays.history {
+        " This installation asks the others in turn."
+    } else {
+        ""
+    };
+    let words = relays.history_words(fmt::count);
+    Some(format!("The past: {words}.{goes_on}"))
 }
 
 /// The numbers of the months, the newest first: the table of their chart.
@@ -321,6 +324,8 @@ struct Relay {
     relay: Html,
     method: &'static str,
     band: Html,
+    /// Of a method, the share that it covered of the time that it was asked for; of a relay, how far back it is, with that
+    /// share when a part is missing.
     covered: Option<Html>,
     stopped: Html,
 }
@@ -403,6 +408,7 @@ pub(super) fn relays(
         band: Band<'a>,
         relay: &'a RelayCoverage,
         method: &'static str,
+        history: Option<String>,
         windows: &'a [Window],
         covered: Option<f64>,
         refused: u64,
@@ -412,8 +418,9 @@ pub(super) fn relays(
             band: Band::of_relay(relay),
             relay,
             method: "",
+            history: Some(relay.history.to_string()),
             windows: &relay.windows,
-            covered: relay.covered_share,
+            covered: relay.covered_of_asked,
             refused: relay.refused,
         }
     }
@@ -423,12 +430,13 @@ pub(super) fn relays(
                 None,
                 of.method,
                 &of.windows,
-                of.covered_share.unwrap_or_default(),
+                of.covered_of_asked.unwrap_or_default(),
             ),
             relay,
             method: of.method.as_str(),
+            history: None,
             windows: &of.windows,
-            covered: of.covered_share,
+            covered: of.covered_of_asked,
             refused: of.refused,
         })
     }
@@ -469,7 +477,19 @@ pub(super) fn relays(
         relay,
         method: row.method,
         band,
-        covered: row.covered.map(fmt::share),
+        covered: match &row.history {
+            None => row.covered.map(fmt::share),
+            Some(history) => {
+                let missing = row.covered.filter(|share| *share < 1.0);
+                let missing =
+                    missing.map(|share| cells::with("{} of the asked time", fmt::share(share)));
+                let history = fmt::said(history);
+                Some(match missing {
+                    Some(missing) => cells::based(history, missing, None),
+                    None => history,
+                })
+            }
+        },
         stopped,
     });
     Html::of(&Bands {
@@ -669,7 +689,7 @@ impl CoveragePage {
 /// The windows of the first relay of the list by the method that covered the most of it: the view takes one of each.
 fn sql(item: &RelayCoverage) -> Option<String> {
     let is_text = item.relay.contains(['\'', '\\', '…']);
-    let share = |of: &MethodCoverage| of.covered_share.unwrap_or_default();
+    let share = |of: &MethodCoverage| of.covered_of_asked.unwrap_or_default();
     let most = item.methods.iter();
     let most = most.max_by(|a, b| share(a).total_cmp(&share(b)));
     let of = most.filter(|_| !is_text);
@@ -706,8 +726,9 @@ fn method(complete_to: Option<&str>, from: Option<u64>) -> Vec<Html> {
     );
     if let Some(from) = from {
         lines.push(format!(
-            "Each band runs from {}, and a thin line marks each new year. Covered: the share of the asked time with an \
-             ok session.",
+            "Each band runs from {}, and a thin line marks each new year. Covered: the share of the time asked for so \
+             far with an ok session; 100 % says that no asked part is missing, not that all of the past is asked. All of \
+             it is all that the relay gave: a relay can drop old events and not say so.",
             created_day(from)
         ));
     }

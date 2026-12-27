@@ -392,7 +392,7 @@ fn named(item: &RelayCoverage) -> String {
 // Property: an item joins the rows of every method and access of a relay, and has those of each method inside, `neg` first;
 // a relay that one method read whole is covered, whatever came of the other one. A second is `ok` when a row covers it,
 // `saturated` when it is only a hole, and else has the status of the sessions that asked it in vain; the share counts
-// the `ok` time from the start that history asks for to the end of the last closed day. The filters and the pages take
+// the `ok` time over the time of all windows, up to the end of the last closed day. The filters and the pages take
 // the items by relay; with a method an item is what that one gave. Source of truth: the windows by hand from the rows
 // written here.
 #[tokio::test]
@@ -460,7 +460,7 @@ async fn one_row_per_relay() {
     };
     // the whole range by one method: no word of what the other one missed
     assert_eq!(
-        (one.relay.as_str(), one.covered_share, one.refused),
+        (one.relay.as_str(), one.covered_of_asked, one.refused),
         ("wss://r1.example", Some(1.0), 2)
     );
     assert_eq!(windows(&one.windows), [(start(99), END, "ok")]);
@@ -478,16 +478,16 @@ async fn one_row_per_relay() {
             (start(90), start(70), "refused_age"),
         ]
     );
-    // 49 days less a second, of 100
+    // 49 days less a second, of the 89 that a session asked for
     let days = |n: u32| f64::from(n) * 86_400.0;
-    assert_eq!(req.covered_share, Some((days(49) - 1.0) / days(100)));
+    assert_eq!(req.covered_of_asked, Some((days(49) - 1.0) / days(89)));
     assert_eq!((neg.method, neg.refused), (Method::Neg, 0));
     assert_eq!(windows(&neg.windows), windows(&one.windows));
     assert_eq!(
-        (neg.covered_share, five.covered_share),
-        (Some(1.0), Some(0.5))
+        (neg.covered_of_asked, five.covered_of_asked),
+        (Some(1.0), Some(1.0))
     );
-    assert_eq!((two.covered_share, two.refused), (Some(0.0), 1));
+    assert_eq!((two.covered_of_asked, two.refused), (Some(0.0), 1));
     assert_eq!(doc.page.next, None);
 
     let one = async |f: CoverageFilter| -> Vec<String> {
@@ -584,7 +584,7 @@ async fn one_row_per_relay() {
         windows(&req.windows).last(),
         Some(&(start(59), start(50), "interrupted"))
     );
-    assert_eq!(req.covered_share, Some((days(41) - 1.0) / days(50)));
+    assert_eq!(req.covered_of_asked, Some((days(41) - 1.0) / days(50)));
 
     // pages of one item, which a filter by status may leave out between two others
     let ok = CoverageFilter {
@@ -667,6 +667,6 @@ async fn day_closes_beside_the_page() {
     let doc = page(&q, By::Relay, &CoverageFilter::default(), 10, None).await;
     for item in items(&doc) {
         assert_eq!(windows(&item.windows), [(NOVEMBER * DAY, END, "ok")]);
-        assert_eq!(item.covered_share, Some(1.0));
+        assert_eq!(item.covered_of_asked, Some(1.0));
     }
 }

@@ -402,19 +402,17 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     }
     s.row("received", &received(style, &doc.received));
     if let Some(h) = doc.collection.as_ref().and_then(|c| c.history.as_ref()) {
-        s.row(
-            "history",
-            &[
-                vec![
-                    format!("from {}", or_dash(h.t_from, |t| day(secs_ms(t)))),
-                    format!(
-                        "{} of the window covered",
-                        or_dash(h.covered_share, percent)
-                    ),
-                ],
-                vec![format!("last history session {}", word(&h.last_status))],
-            ],
-        );
+        let (read, next) = h.reach.words();
+        let last = h.last_status.as_ref();
+        let last = last.map(|status| vec![format!("last history session {}", word(status))]);
+        let facts: Vec<Vec<String>> = [
+            Some([Some(read), next].into_iter().flatten().collect()),
+            last,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        s.row("history", &facts);
     }
     s.row("checks", &latest(style, doc));
     let l = &doc.latency;

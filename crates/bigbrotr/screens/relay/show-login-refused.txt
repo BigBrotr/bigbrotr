@@ -18,7 +18,7 @@ live        socket connected · sockets live 1, history 1
             asks the known kinds
             0.4 % of the new events of the last 24 h came from no other relay
 received    1 session is open, not counted yet
-history     from 2021-01-01 · 98.0 % of the window covered
+history     back to 2021-01, but for 3 d · still asking
             last history session ok
 checks      14:05 UTC · open 187 ms ok · v4
             dns 18 · tcp 61 · tls 72 · upgrade 54

@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::asks::Asks;
+use bigbrotr_core::doc::HistoryState;
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -91,6 +92,8 @@ pub(super) struct Board {
     spot_checks: Family<SpotLabel, Counter>,
     /// The class and the depth limit that the runner found and no tick has written yet.
     judged: Arc<Mutex<HashMap<RelayId, After>>>,
+    /// Whether history goes on with each relay, as the runner's last plan said it.
+    history: Arc<Mutex<BTreeMap<RelayId, HistoryState>>>,
     /// Held by each write of the tick columns.
     writes: Arc<tokio::sync::Mutex<()>>,
 }
@@ -293,6 +296,15 @@ impl Board {
     /// The runner gave `placed` no live place.
     pub(super) fn revisit(&self, placed: &BTreeMap<RelayId, relays::Reason>) {
         self.revisit_of().clone_from(placed);
+    }
+
+    fn history_of(&self) -> MutexGuard<'_, BTreeMap<RelayId, HistoryState>> {
+        self.history.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the plan says of the history of each relay that it knows.
+    pub(super) fn history(&self, states: BTreeMap<RelayId, HistoryState>) {
+        *self.history_of() = states;
     }
 
     fn wanted(&self) -> MutexGuard<'_, Wanted> {
@@ -642,6 +654,7 @@ impl Rows {
         let shares = self.shares.of(unix_ms(at));
         let wanted = self.board.wanted().clone();
         let revisit = self.board.revisit_of().clone();
+        let history = self.board.history_of().clone();
         let mut invalid = self.board.invalid_on(at);
         let mut spots = self.board.spots_on(at);
         let judged = self.board.judgements().clone();
@@ -657,6 +670,7 @@ impl Rows {
                     judged: judged.get(relay).copied(),
                     wanted: wanted.of(relay),
                     revisit: revisit.get(relay).copied(),
+                    history: history.get(relay).copied(),
                     no_other: shares
                         .as_ref()
                         .filter(|_| running.contains(relay))
@@ -669,7 +683,7 @@ impl Rows {
         let (asked, later) = (self.asks.take().into_iter())
             .partition::<HashMap<_, _>, _>(|(relay, _)| snapshots.contains_key(relay));
         self.asks.give_back(later);
-        let left = shares_left(&rows, &snapshots);
+        let left = values_left(&rows, &snapshots);
         let written = (self.coordination).tick_relay_status(at, &ticks, &left, &asked);
         if let Err(e) = written.await {
             tracing::warn!(error = %e, "relay status rows not written; the next tick writes them");
@@ -898,21 +912,23 @@ impl Writing {
     }
 }
 
-/// Only a running actor has a share: nothing renews the share of another relay, which would count as the one of now
-/// once the relay is `active` again. A relay that left while collect was down has a row and no snapshot: its share
-/// goes, and the row keeps its `at`, the time that its other values are of (`Board::seed`).
-fn shares_left(
+/// Only a running actor has a share and a history that goes on: nothing renews those of another relay, which would count
+/// as the ones of now once the relay is `active` again. A relay that left while collect was down has a row and no
+/// snapshot: both values go, and the row keeps its `at`, the time that its other values are of (`Board::seed`).
+fn values_left(
     rows: &HashMap<i32, &Listed>,
     snapshots: &BTreeMap<RelayId, Status>,
 ) -> Vec<(SystemTime, Tick)> {
     let left = rows.values().filter(|l| {
         let relay = u32::try_from(l.row.tick.relay);
-        l.row.tick.seen_on_no_other.is_some()
+        let tick = &l.row.tick;
+        (tick.seen_on_no_other.is_some() || tick.history.is_some())
             && !relay.is_ok_and(|r| snapshots.contains_key(&RelayId(r)))
     });
     left.map(|l| {
         let tick = Tick {
             seen_on_no_other: None,
+            history: None,
             ..l.row.tick.clone()
         };
         (l.row.at, tick)
@@ -923,8 +939,8 @@ fn shares_left(
 /// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
 /// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
 /// the depth limit after failed sessions (`None`: no change, the row keeps its values), the ids that
-/// wait for a body, why it has no live place (`None`: it has one, NULL)
-/// and the seen-on-no-other share (`None`: no running actor, or under the floor of the sample, NULL).
+/// wait for a body, why it has no live place (`None`: it has one, NULL), whether history goes on (`None`: no plan has
+/// said it, the row keeps its value) and the seen-on-no-other share (`None`: no running actor, or under the floor of the sample, NULL).
 struct Ours {
     cold: u64,
     pinned: Option<i64>,
@@ -933,6 +949,7 @@ struct Ours {
     judged: Option<After>,
     wanted: u64,
     revisit: Option<relays::Reason>,
+    history: Option<HistoryState>,
     no_other: Option<f64>,
 }
 
@@ -994,6 +1011,9 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     // Empty for a relay that no NIP-77 session and no refetch asked.
     if ours.wanted > 0 || t.wanted.is_some() || t.class == Some(relay_status::Class::Nip77) {
         t.wanted = Some(i32::try_from(ours.wanted).unwrap_or(i32::MAX));
+    }
+    if ours.history.is_some() {
+        t.history = ours.history;
     }
     t.seen_on_no_other = ours.no_other.map(real);
     let reason = ours.revisit.filter(|_| s.socket == Socket::Revisit);
@@ -1273,6 +1293,7 @@ pub(super) mod tests {
                 judged: None,
                 wanted: 0,
                 revisit: None,
+                history: None,
                 no_other: None,
             };
             let t = tick(7, Some(&base), &s, ours);
@@ -1654,6 +1675,7 @@ pub(super) mod tests {
                 judged: None,
                 wanted: 0,
                 revisit: reason,
+                history: None,
                 no_other: None,
             };
             tick(7, None, &snapshot(socket, Outcome::Answered), ours).revisit_reason
@@ -1703,6 +1725,7 @@ pub(super) mod tests {
                 judged: Some(After { class, depth_limit }),
                 wanted: 0,
                 revisit: None,
+                history: None,
                 no_other: None,
             };
             let t = tick(7, Some(&base), &no_attempt, ours);

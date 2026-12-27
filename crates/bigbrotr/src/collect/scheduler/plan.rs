@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
+use bigbrotr_core::doc::HistoryState;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, RelayId, Window};
 use bigbrotr_store::alias::Registry;
@@ -169,6 +170,37 @@ pub(crate) fn months(relay: &Relay, inputs: &Inputs) -> Months {
     }
 }
 
+/// Whether history goes on with `relay`, by the same rule as `left`, whose answer `is_left` gives.
+pub(crate) fn state(relay: &Relay, inputs: &Inputs, is_left: bool) -> HistoryState {
+    if is_left {
+        HistoryState::Asking
+    } else if relay.walks_history && relay.class != Class::Live {
+        bottom(relay, inputs).1
+    } else {
+        HistoryState::NotAsked
+    }
+}
+
+/// The first second that history asks `relay`, and what a relay that is asked down to there is: `done` at the one of
+/// `since`, else stopped by the depth limit or by the highest top of a refused window that stops history.
+fn bottom(relay: &Relay, inputs: &Inputs) -> (u64, HistoryState) {
+    let refused = relay.refused.iter().filter(|r| stops(r, relay));
+    let refused = refused.map(|r| {
+        let state = match r.status {
+            Status::RefusedAuth => HistoryState::RefusedAuth,
+            Status::RefusedSize => HistoryState::RefusedSize,
+            _ => HistoryState::RefusedAge,
+        };
+        (r.top, state)
+    });
+    let depth = relay.depth_limit.map(|t| (t, HistoryState::DepthLimit));
+    // of two at one second the last one counts, and `since` leaves nothing older to ask
+    (refused.chain(depth))
+        .chain([(inputs.since, HistoryState::Done)])
+        .max_by_key(|(t, _)| *t)
+        .unwrap_or((inputs.since, HistoryState::Done))
+}
+
 /// What history asks `relay`, asked or not: its range and each of its recovery windows, sorted, each run that overlaps
 /// or touches as one. The range goes from `top`, the start of its first history session, down to `since`, the depth
 /// limit and the highest top of a refused window that stops history; a recovery window is clipped to the same bottom
@@ -180,14 +212,7 @@ fn asks(relay: &Relay, inputs: &Inputs) -> Vec<Window> {
     if !relay.walks_history {
         return Vec::new();
     }
-    let stop = relay
-        .refused
-        .iter()
-        .filter(|r| stops(r, relay))
-        .map(|r| r.top)
-        .max()
-        .unwrap_or(0);
-    let bottom = inputs.since.max(relay.depth_limit.unwrap_or(0)).max(stop);
+    let (bottom, _) = bottom(relay, inputs);
     let newest = newest(relay.class, inputs.clock);
     let range = Window {
         t_from: bottom,
@@ -289,6 +314,7 @@ fn gaps(asked: &[Window], covered: &[Window]) -> Vec<Window> {
 mod tests {
     use std::collections::{BTreeSet, HashMap, HashSet};
 
+    use bigbrotr_core::doc::HistoryState;
     use bigbrotr_core::session::Status;
     use bigbrotr_core::{Class, RelayId, Window};
     use bigbrotr_net::actor::Fit;
@@ -301,7 +327,7 @@ mod tests {
 
     use super::super::range::{End, Range, Ranges};
     use super::{
-        Inputs, Months, Refused, Relay, Start, Ways, left, months, next, walked_by_reference,
+        Inputs, Months, Refused, Relay, Start, Ways, left, months, next, state, walked_by_reference,
     };
 
     const DAY: u64 = 86_400;
@@ -1480,6 +1506,114 @@ mod tests {
             r.covered[1].t_from = DEC + DAY;
             assert_eq!(left_with(&r), None);
         }
+    }
+
+    // Property: the state of a relay is `asking` exactly while `left` gives a window, also with one session `ok` over the
+    // newest month and with a hole above a refusal; else it names what the walk came down to: the bottom of `since`, or
+    // what stopped it above that. A relay that history does not ask is never `done`. Source of truth:
+    // docs/spec/collect.md#history-asks and docs/spec/api.md#history; the windows by hand.
+    #[test]
+    fn state_says_why_nothing_is_left() {
+        use HistoryState as S;
+        let refused = |status, top| Refused {
+            status,
+            top,
+            started_ms: 5,
+        };
+        // read from `from` to now
+        let read = |from: u64| Relay {
+            top: Some(NOW),
+            covered: vec![w(from, NOW)],
+            ..relay(1, Class::Paged, 0)
+        };
+        let stopped = |from, status| Relay {
+            refused: vec![refused(status, from)],
+            ..read(from)
+        };
+        let of = |since, r: &Relay| {
+            let input = Inputs {
+                since,
+                ..inputs(vec![r.clone()])
+            };
+            let left = left(r, &input);
+            let state = state(r, &input, left.is_some());
+            assert_eq!(state == S::Asking, left.is_some(), "{r:?}");
+            state
+        };
+        for (name, since, relay, want) in [
+            ("never asked", 0, relay(1, Class::Paged, 0), S::Asking),
+            ("the newest month", 0, read(DEC), S::Asking),
+            ("all of it", 0, read(0), S::Done),
+            ("down to `since`", NOV, read(NOV), S::Done),
+            ("by age", 0, stopped(NOV, Status::RefusedAge), S::RefusedAge),
+            (
+                "behind a login",
+                0,
+                stopped(NOV, Status::RefusedAuth),
+                S::RefusedAuth,
+            ),
+            (
+                "by size, with the flag",
+                0,
+                Relay {
+                    broad_filters: true,
+                    ..stopped(NOV, Status::RefusedSize)
+                },
+                S::RefusedSize,
+            ),
+            (
+                "by size, by the other method",
+                0,
+                stopped(NOV, Status::RefusedSize),
+                S::Asking,
+            ),
+            (
+                "a depth limit",
+                0,
+                Relay {
+                    depth_limit: Some(NOV),
+                    ..read(NOV)
+                },
+                S::DepthLimit,
+            ),
+            (
+                "refused at `since`",
+                NOV,
+                stopped(NOV, Status::RefusedAge),
+                S::Done,
+            ),
+            (
+                "a hole above the refusal",
+                0,
+                Relay {
+                    covered: vec![w(NOV, NOV + DAY), w(DEC, NOW)],
+                    ..stopped(NOV, Status::RefusedAge)
+                },
+                S::Asking,
+            ),
+            (
+                "a login that a new probe asks again",
+                0,
+                Relay {
+                    probed_at: Some(6),
+                    ..stopped(NOV, Status::RefusedAuth)
+                },
+                S::Asking,
+            ),
+            (
+                "another URL of its endpoint is asked",
+                0,
+                Relay {
+                    walks_history: false,
+                    ..relay(1, Class::Paged, 0)
+                },
+                S::NotAsked,
+            ),
+        ] {
+            assert_eq!(of(since, &relay), want, "{name}");
+        }
+        let live = relay(1, Class::Live, 0);
+        assert_eq!(state(&live, &inputs(Vec::new()), false), S::NotAsked);
     }
 
     // Property: hostile refused windows keep the rules of `check_step` and the stops: a refused top above the clock,

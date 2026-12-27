@@ -1,7 +1,7 @@
 $ bigbrotr coverage
-RELAY                                                         COVERED  REFUSED
-wss://relay.nostr.bg                                           84.7 %        0
+RELAY                 HISTORY                        COVERED OF ASKED  REFUSED
+wss://relay.nostr.bg  back to 2023-07, still asking            84.7 %        0
   2024-01-01 to 2026-12-01 ok, 2023-07-01 to 2024-01-01 interrupted
-wss://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…        —        3
+wss://aaaaaaaaaaaaa…  back to 2023-07, still asking                 —        3
 
 complete to 2026-12-09

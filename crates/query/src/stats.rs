@@ -34,7 +34,7 @@ pub use ask::{Paging, Range, Since, When, day_number, insert_day};
 pub use author_volume::{AuthorVolumeAsk, author_volume};
 pub use authors::{AuthorsAsk, authors};
 pub use cited::{CitedAsk, cited};
-pub(crate) use collection::{Asked, collections};
+pub(crate) use collection::{Asked, collections, reaches};
 pub use delay::{DelayAsk, delay};
 pub use deletion_compliance::{DeletionComplianceAsk, deletion_compliance};
 pub use deletions::{DeletionsAsk, deletions};

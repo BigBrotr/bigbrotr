@@ -63,7 +63,7 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{Limitation, RelayState};
+use bigbrotr_core::doc::{HistoryState, Limitation, RelayState};
 use bigbrotr_core::permit::Credit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Partition;
@@ -568,10 +568,14 @@ impl Runner {
         };
         self.judge(&mut probes).await;
         self.expire(&probes);
-        if let Some(since) = self.bottom().await
-            && let Err(e) = self.plan(now, since, &probes).await
-        {
-            tracing::warn!(error = %e, "the plan did not run in this step");
+        if let Some(since) = self.bottom().await {
+            if let Err(e) = self.plan(now, since, &probes).await {
+                tracing::warn!(error = %e, "the plan did not run in this step");
+            }
+        } else if self.setup.since.is_none() {
+            let actors = read_actors(&self.parts.actors);
+            let states = actors.keys().map(|r| (*r, HistoryState::NotAsked));
+            self.parts.board.history(states.collect());
         }
         self.refetch().await;
     }
@@ -1435,6 +1439,9 @@ impl Runner {
             .iter()
             .filter_map(|r| Some((r.id, plan::left(r, &inputs)?)))
             .collect();
+        let states = (inputs.relays.iter().chain(&live))
+            .map(|r| (r.id, plan::state(r, &inputs, left.contains_key(&r.id))));
+        self.parts.board.history(states.collect());
         let holding = left
             .keys()
             .filter_map(|r| held_hosts.get(r).cloned())

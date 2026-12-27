@@ -13,8 +13,8 @@ use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::history::{way_on, why_no_faster};
 use super::{
-    LABEL, NO_COLLECT, Next, collected, last_tick, memory_high, memory_use, reads_nothing,
-    relay_facts, runs, state_mark,
+    LABEL, NO_COLLECT, Next, last_tick, memory_high, memory_use, reads_nothing, relay_facts, runs,
+    state_mark,
 };
 use crate::cli::Style;
 use crate::config::size;
@@ -84,7 +84,7 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
     if let Some(waits) = reads_nothing(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
         return waits;
     }
-    if c.relays.live == 0 && collected(&c.relays) > 0 {
+    if c.relays.live == 0 && c.relays.collected() > 0 {
         let why = "No relay is read live now, so no new event comes in.";
         return (
             why.to_owned(),

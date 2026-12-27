@@ -11,7 +11,7 @@ mod world;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    Collection, DayEvents, History, Missing, MissingWord, RelayDoc, RelayItem,
+    Collection, DayEvents, HistoryReach, HistoryState, Missing, MissingWord, RelayDoc, RelayItem,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_query::stats::{self, Paging, RelayReachAsk};
@@ -47,8 +47,9 @@ const UNMEASURED: [(&str, MissingWord); 4] = [
     ("reach", MissingWord::NotYet),
 ];
 
-/// The seconds that the sessions of C covered: 20 days without one saturated second.
-const COVERED_C: u64 = 20 * DAY - 1;
+/// The seconds that nothing read of C, from `SINCE` to the end of its live session on day 51: its sessions covered 20
+/// days without one saturated second.
+const UNCOVERED_C: u64 = 31 * DAY + 1;
 
 async fn insert(db: &TempDb, table: &str, columns: &str, rows: &[&str]) {
     let rows = format!("({})", rows.join("), ("));
@@ -280,18 +281,6 @@ fn missing(of: &[(&str, MissingWord)]) -> Value {
     ))
 }
 
-/// Asserts that `history` says that `covered_s` seconds of the window from `since` to now are covered; `before`: the
-/// second at which the test asked for it.
-fn covers(history: &History, covered_s: u64, since: u64, before: u64) {
-    #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
-    let share = |now: u64| covered_s as f64 / (now - since) as f64;
-    let (got, most, least) = (history.covered_share.unwrap(), share(before), share(now()));
-    assert!(
-        (least..=most).contains(&got),
-        "{got} is not in {least} to {most}"
-    );
-}
-
 // Property: with the default sort the relays with more events of the 30 days that end with the last closed insert day
 // come first, the page is cut after the sort, and its cursor goes on where it ended; a relay that is not collected has
 // null and "not collected" in place of a 0, and comes last, as an alias does. Source of truth: the rows of
@@ -358,7 +347,6 @@ fn listed(relays: &[&str], runs: bool) -> Collect {
 async fn relay_list_v04_fields() {
     let db = installation().await;
     let q = query(&db).await;
-    let before = now();
     for item in list(&q).await {
         let doc = relay(&q, &item.url).await;
         assert_eq!(doc.collected, item.collected, "{}", item.url);
@@ -373,8 +361,7 @@ async fn relay_list_v04_fields() {
         assert_eq!(item.seen_on_no_other, of.seen_on_no_other, "{}", item.url);
         let [in_list, in_doc] = [&item.history, &of.history].map(|h| {
             let h = h.as_ref()?;
-            covers(h, if item.url == C { COVERED_C } else { 0 }, SINCE, before);
-            Some((h.t_from, h.last_status))
+            Some((h.reach, h.last_status))
         });
         assert_eq!(in_list, in_doc, "{}", item.url);
     }
@@ -388,8 +375,13 @@ async fn relay_list_v04_fields() {
     assert_eq!((c.events_30d, c.days), (Some(9), Some(days.to_vec())));
     assert_eq!(c.complete_to.as_deref(), Some("2026-12-09"));
     let history = c.history.unwrap();
-    assert_eq!(history.t_from, Some(SINCE));
-    assert_eq!(history.last_status, Status::Interrupted);
+    let reach = HistoryReach {
+        t_from: Some(SINCE),
+        uncovered_s: Some(UNCOVERED_C),
+        ..HistoryReach::default()
+    };
+    assert_eq!(history.reach, reach);
+    assert_eq!(history.last_status, Some(Status::Interrupted));
     let alone = |events: u64, share: f64, [yes, no, unknown]: [u64; 3]| {
         json!({"month": "2026-11", "as_of": "2026-12-08", "events": events, "share": share,
                "declared": {"yes": yes, "no": no, "unknown": unknown}})
@@ -407,8 +399,8 @@ async fn relay_list_v04_fields() {
     }
     let history = a.history.unwrap();
     assert_eq!(
-        (history.t_from, history.last_status),
-        (None, Status::RefusedAuth)
+        (history.reach, history.last_status),
+        (HistoryReach::default(), Some(Status::RefusedAuth))
     );
     let b = collection(&q, B).await;
     assert_eq!(
@@ -417,40 +409,55 @@ async fn relay_list_v04_fields() {
     );
 }
 
-// Property: the window of `covered_share` starts at `since` of the last start of collect; with "all" at the oldest
-// `created_at` that a session of the relay asked, also one that covered nothing, and with "none" there is no share, and
-// the rest of the history stays. A revisit of the recent window asks and covers as any other session; its status says
-// nothing, and it alone is no history. Source of truth: docs/spec/api.md#res-relays and the sessions of `installation`;
-// the wall clock before and after each answer bounds its share.
+/// What collect says of the relays, at its tick `at_ms`.
+async fn said(db: &TempDb, states: &[(u32, &str)], at_ms: i64, more: &str) {
+    let mut sql = format!(
+        "INSERT INTO governor (id, at, credit, cap, live, bulk, guard, delayed, rejected, disk_free, wanted, reason, stages) \
+         VALUES (1, now(), 0, 0, 'reading', 'may_start', 'none', 0, 0, 0, 0, '', '{{\"collect\": {{\"at_ms\": {at_ms}{more}}}}}') \
+         ON CONFLICT (id) DO UPDATE SET stages = EXCLUDED.stages, guard = 'none';"
+    );
+    for (relay, state) in states {
+        sql.push_str(&format!(
+            "INSERT INTO relay_status (relay, at, socket, attempts, history) \
+             VALUES ({relay}, now(), 'connected', 0, '{state}') \
+             ON CONFLICT (relay) DO UPDATE SET history = EXCLUDED.history;"
+        ));
+    }
+    db.postgres().batch_execute(&sql).await.unwrap();
+}
+
+// Property: how far back a relay is comes from what its sessions covered and live read, whatever they asked and whatever
+// `since` is; a session that covered nothing changes only the status, and a revisit covers as any other session, but its
+// status says nothing and it alone is no history. Collect says whether it goes on: with no row there is no word; a state
+// stands with the time of the tick, and `asking` is `stopped` once collect stopped or was killed, or the disk holds
+// history. Up to now counts as read only for two days. Source of truth: docs/spec/api.md#res-relay, the sessions of
+// `installation`, and the wall clock before and after each answer.
 #[tokio::test]
-async fn history_window() {
+async fn history_reach() {
     let db = installation().await;
     let q = query(&db).await;
-    let history = async |of| collection(&q, of).await.history.unwrap();
-
-    // a later start: what was covered before it is not in the window, and is still the oldest
-    configure(&db, D - 20, SINCE + 9 * DAY, "all").await;
-    let before = now();
-    let c = history(C).await;
-    covers(&c, 11 * DAY, SINCE + 9 * DAY, before);
-    assert_eq!(c.t_from, Some(SINCE));
-
-    configure(&db, D - 19, 0, "all").await;
-    let early = asked(SINCE - DAY, SINCE);
+    let history = async |of| collection(&q, of).await.history;
     let at = NOVEMBER + 21 * DAY;
+    let early = asked(SINCE - DAY, SINCE);
+    let nothing = (SINCE, SINCE);
     session(
         &db,
         (8, 3, "neg"),
         &early,
-        (SINCE, SINCE),
+        nothing,
         (at, at + 1),
         "violation",
     )
     .await;
-    let before = now();
-    let c = history(C).await;
-    covers(&c, COVERED_C, SINCE - DAY, before);
-    assert_eq!((c.t_from, c.last_status), (Some(SINCE), Status::Violation));
+    configure(&db, D - 20, SINCE + 9 * DAY, "all").await;
+    let c = history(C).await.unwrap();
+    assert_eq!(c.last_status, Some(Status::Violation));
+    let of_c = |uncovered_s| HistoryReach {
+        t_from: Some(SINCE),
+        uncovered_s: Some(uncovered_s),
+        ..HistoryReach::default()
+    };
+    assert_eq!(c.reach, of_c(UNCOVERED_C));
 
     // of C and of B, which history never asked: one day more, of a window that starts before all others
     let day = (SINCE + 20 * DAY, SINCE + 21 * DAY);
@@ -460,15 +467,82 @@ async fn history_window() {
         let session = (id, relay, "req");
         self::session(&db, session, &filter, day, (at + 2, at + 3), "interrupted").await;
     }
-    let before = now();
-    let c = history(C).await;
-    covers(&c, COVERED_C + DAY, SINCE - 2 * DAY, before);
-    assert_eq!((c.t_from, c.last_status), (Some(SINCE), Status::Violation));
-    assert_eq!(collection(&q, B).await.history, None);
+    let c = history(C).await.unwrap();
+    assert_eq!(
+        (c.reach, c.last_status),
+        (of_c(UNCOVERED_C - DAY), Some(Status::Violation))
+    );
+    assert_eq!(history(B).await, None);
 
-    configure(&db, D - 18, u64::MAX, "all").await;
-    let c = history(C).await;
-    assert_eq!((c.covered_share, c.t_from), (None, Some(SINCE)));
+    insert(
+        &db,
+        "relay_span",
+        "relay, first_ca, last_ca",
+        &["3, 77, 88"],
+    )
+    .await;
+    let ms = |s: u64| i64::try_from(s * 1000).unwrap();
+    let tick = ms(now());
+    said(&db, &[(2, "asking"), (3, "asking")], tick, "").await;
+    let before = now();
+    let c = history(C).await.unwrap().reach;
+    // the last thing read is weeks old, so the time to now is not read
+    let to_now = |now: u64| now - (at + 8) + UNCOVERED_C - DAY;
+    let unread = c.uncovered_s.unwrap();
+    assert!(
+        (to_now(before)..=to_now(now())).contains(&unread),
+        "{unread}"
+    );
+    let want = HistoryReach {
+        state: Some(HistoryState::Asking),
+        state_ms: Some(tick),
+        oldest_event: Some(77),
+        ..of_c(unread)
+    };
+    assert_eq!(c, want);
+    let b = history(B).await.unwrap();
+    let of_b = HistoryReach {
+        state: Some(HistoryState::Asking),
+        state_ms: Some(tick),
+        ..HistoryReach::default()
+    };
+    // the revisit alone covered a day of it
+    assert_eq!((b.reach.state, b.last_status), (of_b.state, None));
+    assert_eq!(b.reach.t_from, Some(day.0));
+    // no session at all
+    said(&db, &[(1, "not_asked")], tick, "").await;
+    assert_eq!(
+        history(A).await.unwrap().reach.state,
+        Some(HistoryState::NotAsked)
+    );
+
+    let read_to = ms(at + 2 * DAY);
+    for (tick, more, guard, want) in [
+        (read_to, "", "none", HistoryState::Stopped),
+        (tick, ", \"stopped\": true", "none", HistoryState::Stopped),
+        (tick, "", "history", HistoryState::Stopped),
+        (tick, "", "none", HistoryState::Asking),
+    ] {
+        said(&db, &[], tick, more).await;
+        let guard = format!("UPDATE governor SET guard = '{guard}'");
+        db.postgres().batch_execute(&guard).await.unwrap();
+        let c = history(C).await.unwrap().reach;
+        assert_eq!(
+            (c.state, c.state_ms),
+            (Some(want), Some(tick)),
+            "{tick} {more} {guard}"
+        );
+        if tick == read_to {
+            // nothing is known of the time after the last tick
+            assert_eq!(c.uncovered_s, Some(UNCOVERED_C - DAY));
+        }
+    }
+    said(&db, &[(3, "done")], read_to, "").await;
+    let c = history(C).await.unwrap().reach;
+    assert_eq!(
+        (c.state, c.state_ms),
+        (Some(HistoryState::Done), Some(read_to))
+    );
 }
 
 // Property: a month whose covered relays have 0.7 of the events of the months before has low coverage on the object of

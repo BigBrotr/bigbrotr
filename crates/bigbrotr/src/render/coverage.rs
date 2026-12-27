@@ -59,8 +59,8 @@ pub(crate) fn coverage(doc: &CoverageDoc, style: &Style, listing: &mut Listing) 
                 rows.extend(one.methods.iter().map(|of| method(of, style)));
             }
             let columns = Columns {
-                header: &["RELAY", "COVERED", "REFUSED"],
-                right: &[1, 2],
+                header: &["RELAY", "HISTORY", "COVERED OF ASKED", "REFUSED"],
+                right: &[2, 3],
                 from: &[],
                 cut: Some(0),
             };
@@ -137,8 +137,8 @@ fn month(m: &MonthRelays, style: &Style) -> Vec<String> {
 
 fn relay(r: &RelayCoverage, style: &Style) -> Vec<String> {
     line(
-        inert(&r.relay),
-        (r.covered_share, r.refused),
+        [inert(&r.relay), r.history.to_string()],
+        (r.covered_of_asked, r.refused),
         &r.windows,
         style,
     )
@@ -147,17 +147,19 @@ fn relay(r: &RelayCoverage, style: &Style) -> Vec<String> {
 /// What one method gave, under the row of its relay.
 fn method(of: &MethodCoverage, style: &Style) -> Vec<String> {
     let name = format!("  by {}", word(&of.method));
-    line(name, (of.covered_share, of.refused), &of.windows, style)
+    let of_method = (of.covered_of_asked, of.refused);
+    line([name, String::new()], of_method, &of.windows, style)
 }
 
 fn line(
-    name: String,
+    [name, history]: [String; 2],
     (covered, refused): (Option<f64>, u64),
     windows: &[Window],
     style: &Style,
 ) -> Vec<String> {
     let mut row = vec![
         name,
+        history,
         or_dash(covered, |share| {
             if style.tty {
                 percent(share)

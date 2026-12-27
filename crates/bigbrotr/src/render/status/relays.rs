@@ -8,8 +8,7 @@ use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
 use super::{
-    LABEL, NO_COLLECT, Next, collected, last_tick, reads_nothing, relay_facts,
-    relays as relay_count, runs,
+    LABEL, NO_COLLECT, Next, last_tick, reads_nothing, relay_facts, relays as relay_count, runs,
 };
 use crate::cli::Style;
 use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit, Spent};
@@ -108,7 +107,7 @@ fn answer(doc: &RelaysDoc, style: &Style) -> (String, Next) {
         };
         return (format!("{why}{old}"), next);
     }
-    let all = collected(of);
+    let all = of.collected();
     let live = u64::from(of.live);
     if all == 0 {
         return (

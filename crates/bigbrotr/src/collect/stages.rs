@@ -260,6 +260,8 @@ pub(super) struct Progress {
     pub(super) relays: BTreeSet<RelayId>,
     /// Those of them with a second left to ask (`plan::left`).
     pub(super) left: BTreeMap<RelayId, Wait>,
+    /// How many of those of `left` had a session of history.
+    pub(super) begun: usize,
     /// The hosts that hold one of those: by their refusal pause, or with no new connection left for it.
     pub(super) holding: BTreeSet<String>,
     pub(super) months: Months,
@@ -727,6 +729,7 @@ impl Tally {
                 refusing: s.refusing,
                 history: count(t.run.history.relays.len()),
                 history_done: count(t.run.history.relays.len() - t.run.history.left.len()),
+                history_begun: count(t.run.history.begun),
             },
             ingest: Ingest {
                 events_per_s: float(new) / per_s,
@@ -1258,6 +1261,7 @@ mod tests {
         t.history(Progress {
             relays: BTreeSet::from([RelayId(1), RelayId(2)]),
             left: BTreeMap::from([(RelayId(2), Wait::Host)]),
+            begun: 1,
             holding: BTreeSet::from(["a.example".to_owned()]),
             months: Months { all: 85, done: 3 },
             received: Some(Received {
@@ -1288,6 +1292,7 @@ mod tests {
         assert_eq!(c.lag.live_p95_s, 1.95);
         assert_eq!((c.history.months, c.history.months_done), (0, 0));
         assert_eq!((c.relays.history, c.relays.history_done), (0, 0));
+        assert_eq!(c.relays.history_begun, 0);
         assert_eq!(c.stages.hosts.holding, 0);
         assert_eq!(c.history.waits, HistoryWaits::default());
         assert_eq!(

@@ -110,7 +110,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
         "at_ms": at_ms, "since_ms": at_ms - 3_600_000,
         "no_other": { "since_ms": at_ms - 3_600_000, "enough": true },
         "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 155, "paused": 9,
-                    "refusing": 3, "history": 1812, "history_done": 1211 },
+                    "refusing": 3, "history": 1812, "history_done": 1211, "history_begun": 598 },
         "ingest": { "events_per_s": 34.7, "received_per_s": 336.0, "dedupe_hit_share": 0.996,
                     "repeated_bodies_share": 0.0002 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.9 },
@@ -338,6 +338,7 @@ async fn stale_collect() {
 
     let mut done_above = part(NOW);
     done_above["relays"]["history_done"] = json!(1813);
+    done_above["relays"]["history_begun"] = json!(0);
     let mut no_relays = part(NOW);
     no_relays.as_object_mut().unwrap().remove("relays");
     let mut negative = part(NOW);

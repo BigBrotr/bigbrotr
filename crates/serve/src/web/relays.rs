@@ -434,17 +434,15 @@ fn record(c: &mut Columns<'_>) {
         None,
         |item| item.collected.then(|| cells::gone(item.removals.as_ref())),
     );
-    let about = "History covered: the part of the wanted past that history sessions covered, and the oldest month. It says \
-                 nothing about the events that the relay has.";
+    let about = "History: how far back the past of the relay is read, by the date of the events, and whether it goes on. \
+                 All of it is all that the relay gave: a relay can drop old events and not say so.";
     c.push(
         "history",
-        ("history covered", one_line("History covered"), "num", about),
+        ("history", one_line("History"), "num", about),
         None,
         |item| {
-            if !item.collected {
-                return None;
-            }
-            cells::history(item.history.as_ref())
+            item.collected
+                .then(|| cells::history(item.history.as_ref()))
         },
     );
 }

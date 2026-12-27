@@ -10,8 +10,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    ArrivedFirst, CheckStatus, Cost, DeclaredBy, DmWithoutAuth, GoneByCause, Health, Links,
-    Missing, Network, RelayAccess, RelayKeeps, RelayState, RelayWrites, SelfLink,
+    ArrivedFirst, CheckStatus, Cost, DeclaredBy, DmWithoutAuth, GoneByCause, Health, HistoryReach,
+    Links, Missing, Network, RelayAccess, RelayKeeps, RelayState, RelayWrites, SelfLink,
     every_key_required, present,
 };
 use crate::num::float;
@@ -346,13 +346,10 @@ impl TryFrom<RemovalFields> for Removals {
 /// The relay's `req` and `neg` sessions in short.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct History {
-    /// The oldest `created_at` that a closed session covered; null with none.
-    pub t_from: Option<u64>,
-    /// The part of the window from `[collect] since` to now that closed sessions covered; null when `since` asks for no
-    /// history.
-    pub covered_share: Option<f64>,
-    /// The status of the latest closed history session.
-    pub last_status: Status,
+    #[serde(flatten)]
+    pub reach: HistoryReach,
+    /// The status of the latest closed history session; null with none.
+    pub last_status: Option<Status>,
 }
 
 /// The relay's item of `/v1/stats/relay-reach` with the default read parameters.
@@ -1174,7 +1171,7 @@ pub struct Collection {
     /// The events of the last complete month that came from the relay first; null also for a relay that delivered none
     /// live.
     pub arrived_first: Option<ArrivedFirst>,
-    /// Null for a relay that was never asked.
+    /// Null for a relay that was never asked, while collect has said nothing of it.
     pub history: Option<History>,
     /// New (event, relay) pairs per `created_at` day, the 30 days up to `complete_to`; a day with none is absent.
     pub days: Option<Vec<DayEvents>>,

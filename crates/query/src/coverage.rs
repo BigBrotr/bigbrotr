@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    Cost, CoverageDoc, CoverageFormat, CoverageItems, Link, MethodCoverage, MonthRelayCounts,
-    MonthRelays, Network, Page, ProblemField, RelayCoverage, RelayState, Sought, Window,
+    Cost, CoverageDoc, CoverageFormat, CoverageItems, HistoryReach, Link, MethodCoverage,
+    MonthRelayCounts, MonthRelays, Network, Page, ProblemField, RelayCoverage, RelayState, Sought,
+    Window, share,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
@@ -23,7 +24,8 @@ use crate::doors::{Rest, USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
 use crate::kept::Rests;
-use crate::windows::{Range, covered, covered_share, cut, second, union, without};
+use crate::stats::reaches;
+use crate::windows::{Range, covered, cut, second, seconds, union, without};
 use crate::{Budget, Query, ReadError};
 
 pub(crate) const DAY_S: u64 = 86_400;
@@ -211,7 +213,14 @@ impl Query {
             let read = Box::pin(self.closed_coverage(by, f, limit, after, budget));
             let asked = (by, f, limit, after);
             let read = self.kept(asked, Rests::OnClosedDays, budget, read);
-            let (items, next, complete_to) = read.await?;
+            let (mut items, relays, next, complete_to) = read.await?;
+            if let CoverageItems::Relays(items) = &mut items {
+                // how far history is changes all day
+                let now = Box::pin(reaches(self, &relays, rest)).await?;
+                for (item, relay) in items.iter_mut().zip(&relays) {
+                    item.history = now.get(relay).copied().unwrap_or_default();
+                }
+            }
             // the wait to the first counted day is of now, so no kept answer has it
             let first_count = match complete_to {
                 Some(_) => None,
@@ -238,7 +247,8 @@ impl Query {
         .await
     }
 
-    /// The items of `coverage`, its `next`, and the day up to which they are.
+    /// The items of `coverage`, with the numbers of their relays and no `history`, its `next`, and the day up to which
+    /// they are.
     async fn closed_coverage(
         &self,
         by: By,
@@ -246,7 +256,7 @@ impl Query {
         limit: usize,
         after: Option<&str>,
         budget: Budget,
-    ) -> Result<(CoverageItems, Option<String>, Option<String>), ReadError> {
+    ) -> Result<(CoverageItems, Vec<u32>, Option<String>, Option<String>), ReadError> {
         let (rest, fields) = (Rest::of(budget), f.fields(by));
         let broad = |e| match &f.relay {
             Some(url) => of_relay(e, url, budget, vec![USE_SQL.to_owned()]),
@@ -257,12 +267,15 @@ impl Query {
             .await
             .map_err(broad)?
             .ok();
+        let mut relays = Vec::new();
         let (items, next) = match (by, day) {
             (By::Relay, day) => {
                 let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
                 let read = self.by_relay(f, limit, after, day, rest);
                 let read = rest.within(read).await.map_err(broad);
-                let (items, next) = self.known(read).await?;
+                let (found, next) = self.known(read).await?;
+                let (ids, items) = found.into_iter().unzip();
+                relays = ids;
                 let next = next.map(|key| cursor::next(&key, &fields));
                 (CoverageItems::Relays(items), next)
             }
@@ -284,10 +297,12 @@ impl Query {
             }
         };
         // what is kept has no path that these callers may not see
-        Ok((self.give(items), next, day.map(|day| date(day.into()))))
+        let complete_to = day.map(|day| date(day.into()));
+        Ok((self.give(items), relays, next, complete_to))
     }
 
-    /// The items by relay after the place `after`, and the place of the last one when more follow.
+    /// The items by relay after the place `after`, each with the number of its relay, and the place of the last one when
+    /// more follow.
     async fn by_relay(
         &self,
         f: &CoverageFilter,
@@ -295,7 +310,7 @@ impl Query {
         after: Option<RelayPlace>,
         day: Option<u16>,
         rest: Rest,
-    ) -> Result<(Vec<RelayCoverage>, Option<RelayPlace>), LookupError> {
+    ) -> Result<(Vec<(u32, RelayCoverage)>, Option<RelayPlace>), LookupError> {
         let mut cond = vec!["true".to_owned()];
         if let Some(url) = &f.relay {
             let (relay, _) = self.canonical(url, rest).await?;
@@ -342,8 +357,6 @@ impl Query {
             .filter(|(place, _)| after.as_ref().is_none_or(|after| place > after))
             .collect();
         found.sort_by(|(a, _), (b, _)| a.cmp(b));
-        let asked = self.door(rest).asked_at(day).await?;
-        let since = asked.map_or(u64::MAX, |asked| asked.since);
         // The end of the last closed day: nothing after it is asked for yet.
         let end = (u64::from(day) + 1) * DAY_S;
         let end = f.until.map_or(end, |until| end.min(until + 1));
@@ -371,7 +384,7 @@ impl Query {
                 let windows = Windows::of(of, range)?;
                 Ok(MethodCoverage {
                     method,
-                    covered_share: covered_share(&windows.ok, since, oldest(of), range),
+                    covered_of_asked: windows.covered_of_asked(),
                     windows: windows.list,
                     refused: 0,
                 })
@@ -380,7 +393,8 @@ impl Query {
             ids.insert(*relay, items.len());
             items.push(RelayCoverage {
                 relay: url.clone(),
-                covered_share: covered_share(&windows.ok, since, oldest(rows), range),
+                history: HistoryReach::default(),
+                covered_of_asked: windows.covered_of_asked(),
                 windows: windows.list,
                 refused: 0,
                 methods: methods.collect::<Result<_, LookupError>>()?,
@@ -396,7 +410,11 @@ impl Query {
                 item.refused += n;
             }
         }
-        Ok((items, next))
+        // in the order of the items, not of the numbers
+        let mut numbers: Vec<(usize, u32)> = ids.into_iter().map(|(id, i)| (i, id)).collect();
+        numbers.sort_unstable();
+        let numbers = numbers.into_iter().map(|(_, id)| id);
+        Ok((numbers.zip(items).collect(), next))
     }
 
     /// The sessions of each of `relays` and each method that ended with a refusal of the document, up to the insert day
@@ -551,8 +569,6 @@ impl Query {
 
 /// The windows of some rows of one relay: those of a method over every access, or all of them.
 struct Windows {
-    /// The time that some session covered, sorted, with no two windows that touch.
-    ok: Vec<Range>,
     list: Vec<Window>,
 }
 
@@ -569,7 +585,7 @@ impl Windows {
             let left = without(&[(*from, *to)], &done);
             by_status.entry(status).or_default().extend(left);
         }
-        by_status.insert(Status::Ok.as_str(), ok.clone());
+        by_status.insert(Status::Ok.as_str(), ok);
         let mut list = Vec::new();
         for (word, windows) in by_status {
             let status = Status::ALL.into_iter().find(|s| s.as_str() == word);
@@ -585,13 +601,14 @@ impl Windows {
             }));
         }
         list.sort_by_key(|w| (std::cmp::Reverse((w.t_from, w.t_to)), w.status.as_str()));
-        Ok(Windows { ok, list })
+        Ok(Windows { list })
     }
-}
 
-/// The oldest `created_at` that a session of `rows` asked or covered.
-fn oldest(rows: &[Spans]) -> u64 {
-    let spans = rows.iter().flat_map(|row| row.spans.iter().map(|w| w.0));
-    let failed = rows.iter().flat_map(|row| row.failed.iter().map(|w| w.0));
-    spans.chain(failed).min().unwrap_or(u64::MAX)
+    /// The time that some session covered over the time that some session asked for; `None`: none asked.
+    fn covered_of_asked(&self) -> Option<f64> {
+        let of = |w: &Window| (w.t_from, w.t_to);
+        let ok = self.list.iter().filter(|w| w.status == Status::Ok);
+        let ok = seconds(&union(ok.map(of)));
+        share(ok, seconds(&union(self.list.iter().map(of))))
+    }
 }

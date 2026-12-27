@@ -293,6 +293,14 @@ impl Collect {
             ));
             r.history_done = r.history;
         }
+        let left = r.history - r.history_done;
+        if r.history_begun > left {
+            wrong.push(format!(
+                "relays.history_begun {} is above the {left} relays with history left",
+                r.history_begun
+            ));
+            r.history_begun = left;
+        }
         let (ingest, lag, stages) = (&mut self.ingest, &mut self.lag, &mut self.stages);
         let shares = [
             (

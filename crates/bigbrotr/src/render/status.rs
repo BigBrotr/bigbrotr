@@ -479,7 +479,7 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
 /// `1,642 of 1,812 relays answer · 158 do not connect now · 9 wait`. Whether a relay is down is the word of the census.
 /// Every other count is a part of the one total; one of 0 is left out.
 pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
-    let all = collected(r);
+    let all = r.collected();
     if all == 0 {
         return vec!["no relay is read yet".to_owned()];
     }
@@ -524,22 +524,6 @@ pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
         .map(|(n, one, many)| counted(style, n.into(), one, many)),
     );
     facts
-}
-
-/// Every relay that collect has an actor for: the one total of the screens.
-pub(super) fn collected(r: &CollectRelays) -> u64 {
-    [
-        r.live,
-        r.beyond_live_budget,
-        r.connecting,
-        r.spent,
-        r.backoff,
-        r.paused,
-        r.refusing,
-    ]
-    .iter()
-    .map(|n| u64::from(*n))
-    .sum()
 }
 
 /// The end of a value that the rule `name` judges: ` for 2 min, an alert after 5 min !` until it fires, then the mark
@@ -880,22 +864,9 @@ pub(super) fn days_left(c: &CollectStatus) -> Option<String> {
     })
 }
 
-/// The relays whose history is done, and those that history does not ask.
+/// `0 of 698 relays done, 357 begun`.
 pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
-    let r = &c.relays;
-    if r.history == 0 {
-        return vec!["no relay to ask".to_owned()];
-    }
-    let mut facts = vec![format!(
-        "{} of {} done",
-        count(style, r.history_done.into()),
-        relays(style, r.history.into())
-    )];
-    let other = collected(r).saturating_sub(r.history.into());
-    if other > 0 {
-        facts.push(format!("{} not asked", count(style, other)));
-    }
-    facts
+    vec![c.relays.history_words(|n| count(style, n))]
 }
 
 /// `0.4 of 1.5TB this month`, and with `!` the day the cap is reached before the month ends.

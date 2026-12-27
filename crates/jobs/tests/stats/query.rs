@@ -1,7 +1,6 @@
 //! The documents of the query core over the tables that the jobs filled, against the record that the jobs read.
 
 use std::collections::BTreeSet;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{CoverageItems, DayEvents, RelayItem, Source, YesNoUnknown};
 use bigbrotr_core::session::Status;
@@ -20,7 +19,7 @@ use serde_json::{Value, json};
 
 use bigbrotr_jobs::stats::monthly::Run;
 
-use crate::coverage::{SINCE, Walk, config, on, sessions, walks};
+use crate::coverage::{Walk, config, on, sessions, walks};
 use crate::month::{TABLES, answered};
 use crate::overlap::{self, MONTH, monthly_rows};
 use crate::rebuild::{asked, days_and_months, prune_before};
@@ -178,13 +177,6 @@ pub(crate) async fn query(rig: &Rig) -> Query {
     .unwrap()
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
-
 // Property: with three insert days closed and the job of November run, the `collection` of each collected relay equals
 // the record: the events of the 30 days and of each of them, a pair once whatever the addresses and the days that saw
 // it; those of November on no other relay, by what their author declared, with their share and the denominators of the
@@ -212,7 +204,6 @@ async fn relay_collection() {
         .unwrap();
 
     let q = query(&rig).await;
-    let before = now();
     let list = q
         .relays(&RelayFilter::default(), 500, None, ANSWER)
         .await
@@ -284,20 +275,17 @@ async fn relay_collection() {
         for history in [got.history, of_list.history].into_iter().flatten() {
             let written = |w: &&Walk| (w.written.0..w.written.1).step_by(3_600);
             let hours: BTreeSet<u64> = of.iter().flat_map(written).collect();
-            assert_eq!(history.t_from, hours.first().copied(), "{url}");
-            let covered = u32::try_from(hours.range(SINCE..).count()).unwrap();
-            let part = |now: u64| {
-                let window = u32::try_from(now - SINCE).unwrap();
-                f64::from(covered * 3_600) / f64::from(window)
-            };
-            let share = history.covered_share.unwrap();
-            let (most, least) = (part(before), part(now()));
-            assert!(
-                (least..=most).contains(&share),
-                "{url}: {share} is not in {least} to {most}"
+            assert_eq!(history.reach.t_from, hours.first().copied(), "{url}");
+            let ends = hours.first().zip(hours.last());
+            let missed = ends.map(|(first, last)| (last - first) / 3_600 + 1 - hours.len() as u64);
+            assert_eq!(
+                history.reach.uncovered_s,
+                missed.map(|n| n * 3_600),
+                "{url}"
             );
             let last = of.iter().max_by_key(|w| w.day).unwrap();
-            assert_eq!(history.last_status.as_str(), last.status, "{url}");
+            let last_status = history.last_status.map(Status::as_str);
+            assert_eq!(last_status, Some(last.status), "{url}");
         }
     }
     // by hand, from `events`: A has 5 of the window, B 1,003, 1,004, 1,007 and 1,010, the relay 5 1,004, 1,005 and 1,009
@@ -313,11 +301,10 @@ fn seconds(from: u64, to: u64) -> f64 {
 }
 
 // Property: the `history` of a relay and its coverage say the same of the same sessions: the first second covered, the
-// seconds covered, and where the asked time starts. A month that `keep` removed is covered by nothing; a saturated
+// seconds covered, and the part of the asked time that they are. A month that `keep` removed is covered by nothing; a saturated
 // second is not covered; what a revisit and the other address of the relay covered is, also from before the first
-// window of history: with `since = "all"` the time starts at the first second asked or covered, so the part is never
-// more than the whole. A relay with revisits alone has windows and no history. Source of truth: the windows by hand, and
-// the wall clock before and after the answer.
+// window of history. The asked time is that of the windows, whatever `since` is. A relay with revisits alone has windows
+// and no history. Source of truth: the windows by hand.
 #[tokio::test]
 async fn history_equals_coverage() {
     const OCTOBER: u64 = NOVEMBER - 31 * DAY;
@@ -360,18 +347,18 @@ async fn history_equals_coverage() {
     rig.run(D).await;
     let q = query(&rig).await;
 
-    // the first second covered, the seconds covered, and the start of the asked time with "all"
+    // the first second covered, the seconds covered, those asked, and those between the first and the last that are not
+    // covered
     let by_hand = [
-        (B, NOVEMBER, 30 * DAY, NOVEMBER),
-        (FIVE, NOVEMBER, 10 * DAY - 1, early),
-        (SIX, late - 2 * DAY, 2 * DAY, late - 2 * DAY),
-        (A, NOVEMBER, 4 * DAY, NOVEMBER),
-        (NEVER, late - 2 * DAY, 2 * DAY, late - 2 * DAY),
+        (B, NOVEMBER, 30 * DAY, 30 * DAY, 0),
+        (FIVE, NOVEMBER, 10 * DAY - 1, 51 * DAY, 1),
+        (SIX, late - 2 * DAY, 2 * DAY, 2 * DAY, 0),
+        (A, NOVEMBER, 4 * DAY, 4 * DAY, 0),
+        (NEVER, late - 2 * DAY, 2 * DAY, 2 * DAY, 0),
     ];
     for since in [OCTOBER, 0] {
         config(&rig, T + DAY - 1, since, r#"{"default":"full"}"#).await;
-        for (url, first, covered, asked) in by_hand {
-            let start = if since == 0 { asked } else { since };
+        for (url, first, covered, asked, missed) in by_hand {
             let url = canonical(url).unwrap();
             let filter = CoverageFilter {
                 relay: Some(url.clone()),
@@ -387,24 +374,17 @@ async fn history_equals_coverage() {
             assert_eq!(windows.iter().map(|w| w.0).min(), Some(first), "{url:?}");
             let sum: u64 = windows.iter().map(|w| w.1 - w.0).sum();
             assert_eq!(sum, covered, "{url:?}");
-            let share = |now: u64| seconds(0, covered) / seconds(start, now);
-            let got = items[0].covered_share.unwrap();
-            assert!((got - share(T + DAY)).abs() < 1e-12, "{url:?}: {got}");
+            let share = seconds(0, covered) / seconds(0, asked);
+            assert_eq!(items[0].covered_of_asked, Some(share), "{url:?}");
 
-            let before = now();
             let history = q.relay(&url, ANSWER).await.unwrap().collection.unwrap();
             if url == canonical(NEVER).unwrap() {
                 assert_eq!(history.history, None);
                 continue;
             }
             let history = history.history.unwrap();
-            assert_eq!(history.t_from, Some(first), "{url:?}");
-            let got = history.covered_share.unwrap();
-            let (least, most) = (share(now()), share(before));
-            assert!(
-                (least..=most).contains(&got) && got <= 1.0,
-                "{url:?}: {got} is not in {least} to {most}"
-            );
+            let reach = (history.reach.t_from, history.reach.uncovered_s);
+            assert_eq!(reach, (Some(first), Some(missed)), "{url:?}");
         }
     }
 }

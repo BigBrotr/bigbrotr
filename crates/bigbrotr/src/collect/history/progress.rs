@@ -91,18 +91,23 @@ impl Runner {
                 })
             })
             .collect();
+        // the reference of its endpoint walks the history of a relay that walks none
+        let asked = || inputs.relays.iter().filter(|r| r.walks_history);
         let span = since_ms.map(|s| Duration::from_millis(now_ms.abs_diff(s)));
         let received = coverage.map(|c| c.received());
         Progress {
-            relays: inputs.relays.iter().map(|r| r.id).collect(),
+            relays: asked().map(|r| r.id).collect(),
             left: BTreeMap::new(),
+            begun: asked()
+                .filter(|r| r.top.is_some() && left.contains_key(&r.id))
+                .count(),
             holding,
             months,
             received: received.map(|r| Received {
                 events: r.events,
                 bytes: r.bytes,
             }),
-            reached: reached(inputs.relays.iter().map(|r| left.get(&r.id))),
+            reached: reached(asked().map(|r| left.get(&r.id))),
             ends: span.and_then(|span| ends(&relays, span)),
         }
     }

@@ -370,9 +370,10 @@ pub(crate) fn window(text: &str) -> String {
     }
 }
 
-/// A ratio 0 to 1 as a percent with one decimal: `98.0 %`.
+/// A ratio 0 to 1 as a percent with one decimal: `98.0 %`; under 1 at most `99.9 %`, so it never reads as the whole.
 pub(crate) fn percent(ratio: f64) -> String {
-    format!("{:.1} %", ratio * 100.0)
+    let v = ratio * 100.0;
+    format!("{:.1} %", if ratio < 1.0 { v.min(99.9) } else { v })
 }
 
 /// A share of a counted whole where a tenth says nothing: `16 %`.

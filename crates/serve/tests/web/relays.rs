@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 
 use bigbrotr_core::Level;
 use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_core::time::created_month;
 use bigbrotr_serve::{http, web};
 use serde_json::Value;
 
@@ -69,7 +70,7 @@ async fn relay_list_fields() {
         "events seen, 30 d",
         "on no other relay",
         "gone with no cause",
-        "history covered",
+        "history",
         "last check",
     ];
     assert_eq!(labels(&list), columns);
@@ -116,10 +117,10 @@ async fn relay_list_fields() {
         assert_eq!(item["removals"], Value::Null);
         assert_eq!(cell(row, "gone with no cause"), "not audited");
         match &item["history"] {
-            Value::Null => assert_eq!(cell(row, "history covered"), "not asked"),
+            Value::Null => assert_eq!(cell(row, "history"), "not asked"),
             history => {
-                let share = percent(history["covered_share"].as_f64().unwrap());
-                assert!(cell(row, "history covered").starts_with(&share));
+                let from = created_month(history["t_from"].as_u64().unwrap());
+                assert!(cell(row, "history").starts_with(&format!("back to {from}")));
             }
         }
         let check = cell(row, "last check");

@@ -9,7 +9,7 @@ census    {ok}●{/} running   last check 12 min ago
 maintain  {ok}●{/} idle      next: backup in 2 h 10 min {dim}·{/} verify in 2 h 40 min
 stored    about 857 M events on 1,688 relays {dim}·{/} today 1.2 M {dim}·{/} yesterday 3.0 M
           8.30 billion sightings up to 2027-05-17
-history   1,211 of 1,812 relays done {dim}·{/} about 9 days left
+history   1,211 of 1,812 relays done, 598 begun {dim}·{/} about 9 days left
 disk      412 GB used {dim}·{/} 3.19 TB free {dim}·{/} about 6 years left
 backup    s3 {dim}·{/} last ok 3 h ago {dim}·{/} last proven 12 d ago
 alerts    none {dim}·{/} ended in the last 24 h: none

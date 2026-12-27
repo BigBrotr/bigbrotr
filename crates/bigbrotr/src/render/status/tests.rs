@@ -55,7 +55,7 @@ fn first_start() -> StatusDoc {
     let collect = &mut roles["collect"];
     collect["relays"] = json!({
         "live": 412, "beyond_live_budget": 0, "connecting": 1380, "first_dial": 1380, "first_dial_s": 93, "spent": 20, "backoff": 0, "paused": 0, "refusing": 0,
-        "history": 1812, "history_done": 0
+        "history": 1812, "history_done": 0, "history_begun": 0
     });
     collect["ingest"]["events_per_s"] = json!(61.2);
     for key in ["days_left", "end"] {
@@ -571,7 +571,7 @@ pub(in crate::render) fn out_of_live() -> RelaysDoc {
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW, "verdict": Verdict::ok(),
         "collects": true, "collect": "running", "heartbeat_age_s": 4, "held_by": null,
         "relays": { "live": 1804, "beyond_live_budget": 2, "connecting": 0, "first_dial": 0, "first_dial_s": null, "spent": 1, "backoff": 2, "paused": 1, "refusing": 2,
-                    "history": 1812, "history_done": 1211 },
+                    "history": 1812, "history_done": 1211, "history_begun": 598 },
         "revisit": [
             { "relay": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
             { "relay": "wss://shared.example.net", "relay_id": 1802, "reason": "address_cap" }
@@ -1860,7 +1860,7 @@ fn a_record_of_one_relay() {
     for line in [
         "\ncollect   ● running   1 of 1 relay answer\n",
         "\nstored    1 event on 1 relay · ",
-        "\nhistory   0 of 1 relay done\n",
+        "\nhistory   0 of 1 relay done, 0 begun\n",
     ] {
         assert!(text.contains(line), "{line:?}: {text}");
     }
@@ -1871,7 +1871,10 @@ fn a_record_of_one_relay() {
         text.contains("\ncollect   ● running   no relay is read yet\n"),
         "{text}"
     );
-    assert!(text.contains("\nhistory   no relay to ask\n"), "{text}");
+    assert!(
+        text.contains("\nhistory   no relay is asked for its past\n"),
+        "{text}"
+    );
 
     let mut none = census_doc();
     let r = &mut none.registry;

@@ -144,6 +144,8 @@ async fn first_hour_has_numbers() {
     let since = status["seen"]["since_ms"].as_i64().unwrap();
     let since = bigbrotr_core::time::created(u64::try_from(since / 1000).unwrap());
     let read = &status["roles"]["collect"]["relays"];
+    // 18 with a live socket, one that connects and one that waits
+    let collected = 20;
     for reader in ["visitor", "operator"] {
         let home = match reader {
             "visitor" => get(addr, "/").await,
@@ -165,9 +167,10 @@ async fn first_hour_has_numbers() {
             "kind 1 (short text note) 2".to_owned(),
             "kind 0 (user metadata) 1".to_owned(),
             format!(
-                "The past: {} of {} relays are done",
+                "The past: {} of {} relays done, {} begun",
                 count(&read["history_done"]),
-                count(&read["history"])
+                collected,
+                count(&read["history_begun"])
             ),
             "not yet numbers of the network".to_owned(),
         ] {
@@ -184,9 +187,9 @@ async fn first_hour_has_numbers() {
     let coverage = tags(coverage.text());
     let text = words(&coverage);
     let done = format!(
-        "has asked {} of {} relays for all that it wants of the past so far",
+        "The past: {} of {collected} relays done, {} begun. This installation asks the others in turn.",
         count(&read["history_done"]),
-        count(&read["history"])
+        count(&read["history_begun"])
     );
     assert!(text.contains(&done), "{text}");
     assert!(

@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::asks::{Asked, Asks};
+use bigbrotr_core::doc::HistoryState;
 use bigbrotr_core::refusal::{RateWord, Refusal};
 use bigbrotr_store::Error;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Held, Journal, PART, Sample};
@@ -420,6 +421,31 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         silence_closes: Some(1),
         seen_on_no_other: Some(0.125),
         revisit_reason: Some(RevisitReason::AddressCap),
+        history: Some(HistoryState::RefusedAuth),
+    }
+}
+
+// Property: the row takes each state of the history that collect can say, and gives it back; the one that a reader makes
+// of `asking`, `stopped`, is no value of a row. Source of truth: the enum of the documents.
+#[tokio::test]
+async fn history_states_of_a_row() {
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    let (_, r) = host(&db, "history.example", 1).await;
+    for state in HistoryState::ALL {
+        let tick = Tick {
+            history: Some(state),
+            ..Tick::new(r[0])
+        };
+        let written =
+            relay_status::upsert_changed(pg, t(DAY_START), std::slice::from_ref(&tick)).await;
+        if state == HistoryState::Stopped {
+            assert!(written.is_err(), "{state:?}");
+            continue;
+        }
+        assert_eq!(written.unwrap(), 1, "{state:?}");
+        let read = relay_status::read(pg, r[0]).await.unwrap().unwrap();
+        assert_eq!(read.tick.history, Some(state));
     }
 }
 

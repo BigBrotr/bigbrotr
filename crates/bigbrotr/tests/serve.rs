@@ -25,6 +25,8 @@ mod conformance;
 mod doors;
 #[path = "serve/first_row.rs"]
 mod first_row;
+#[path = "serve/history.rs"]
+mod history;
 #[path = "serve/http.rs"]
 mod http;
 #[path = "serve/nip85.rs"]

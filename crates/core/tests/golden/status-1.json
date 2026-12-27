@@ -49,7 +49,8 @@
         "paused": 9,
         "refusing": 3,
         "history": 1812,
-        "history_done": 1211
+        "history_done": 1211,
+        "history_begun": 598
       },
       "ingest": {
         "events_per_s": 0.0,

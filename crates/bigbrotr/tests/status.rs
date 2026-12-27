@@ -79,7 +79,7 @@ fn part(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 600_000,
         "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 1, "paused": 0,
-                    "refusing": 0, "history": 19, "history_done": 0 },
+                    "refusing": 0, "history": 19, "history_done": 0, "history_begun": 7 },
         "ingest": { "events_per_s": 6.4, "received_per_s": 43.1, "dedupe_hit_share": 0.997,
                     "repeated_bodies_share": 0.0125 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
@@ -807,7 +807,7 @@ async fn works_without_clickhouse() {
         // 18 live, 1 connecting, 1 in backoff.
         assert!(text.contains("\t18 of 20 relays answer\t"), "{text}");
         assert!(
-            text.contains("\nhistory\t0 of 19 relays done\t1 not asked\n"),
+            text.contains("\nhistory\t0 of 20 relays done, 7 begun\n"),
             "{text}"
         );
         let json: Value =
@@ -816,7 +816,7 @@ async fn works_without_clickhouse() {
         assert_eq!(json["roles"]["collect"]["since_ms"], stopped - 600_000);
         for (part, first) in [
             ("collect", "collect\tstale\t"),
-            ("history", "history\t0 of 19 relays done"),
+            ("history", "history\t0 of 20 relays done, 7 begun"),
             ("disk", "disk\t212 GB free of 500 GB"),
         ] {
             let text = stdout(&bigbrotr(&["status", part], &env));

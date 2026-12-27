@@ -180,12 +180,19 @@ fn text_renders_from_document() {
     same("stats zaps", &golden::<ZapsDoc>("stats.zaps"), page);
 }
 
+/// How far back history is on a relay whose oldest event is of 2021-03.
+fn reach(state: &str, t_from: u64) -> Value {
+    json!({ "state": state, "state_ms": 1_796_812_930_000_i64, "t_from": t_from, "uncovered_s": 0,
+            "oldest_event": 1_614_556_800 })
+}
+
 fn by_relay() -> CoverageDoc {
     changed("coverage", |doc| {
         let window = |from: u64, to: u64, status: &str| json!({ "t_from": from, "t_to": to, "status": status });
         let of = |relay: &str, method: &str, share: Value, refused: u64, windows: Value| {
-            json!({ "relay": relay, "covered_share": share, "windows": windows, "refused": refused,
-                    "methods": [{ "method": method, "covered_share": share, "windows": windows, "refused": refused }] })
+            json!({ "relay": relay, "history": reach("asking", 1_688_169_600), "covered_of_asked": share,
+                    "windows": windows, "refused": refused,
+                    "methods": [{ "method": method, "covered_of_asked": share, "windows": windows, "refused": refused }] })
         };
         let windows = json!([
             window(1_704_067_200, 1_796_083_200, "ok"),
@@ -204,10 +211,10 @@ fn of_one_relay() -> CoverageDoc {
     changed("coverage", |doc| {
         let window = |status: &str| json!([{ "t_from": 1_704_067_200, "t_to": 1_796_860_800, "status": status }]);
         doc["items"] = json!([{
-            "relay": "wss://relay.nostr.bg", "covered_share": 1.0, "windows": window("ok"), "refused": 4,
+            "relay": "wss://relay.nostr.bg", "history": reach("done", 0), "covered_of_asked": 1.0, "windows": window("ok"), "refused": 4,
             "methods": [
-                { "method": "neg", "covered_share": 0.0, "windows": window("refused"), "refused": 4 },
-                { "method": "req", "covered_share": 1.0, "windows": window("ok"), "refused": 0 },
+                { "method": "neg", "covered_of_asked": 0.0, "windows": window("refused"), "refused": 4 },
+                { "method": "req", "covered_of_asked": 1.0, "windows": window("ok"), "refused": 0 },
             ],
         }]);
     })

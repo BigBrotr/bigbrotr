@@ -27,7 +27,7 @@ received    18,446,744,073,709,551,615 in the sessions that ended in the last 24
             18,446,744,073,709,551,615 in all that ended · 9,104,331 announced
             0 rejected
             1 session is open, not counted yet
-history     from 2021-01-01 · 98.0 % of the window covered
+history     back to 2021-01, but for 3 d · still asking
             last history session ok
 checks      14:05 UTC
             open 187 ms ok timeout: a reason of many words a reason of many

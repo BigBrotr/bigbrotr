@@ -62,7 +62,7 @@ impl Surfaces {
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {out}{err}"))
     }
 
-    fn served(&self, path: &str) -> String {
+    pub(super) fn served(&self, path: &str) -> String {
         let bearer = format!("Authorization: Bearer {}", ops());
         page(self.addr, path, &[&bearer]).2
     }

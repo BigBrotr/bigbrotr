@@ -95,7 +95,7 @@ async fn walked(role: &mut Role, db: &TempDb, relay: RelayId) {
 
 // history::catch_all_reference_walks. Property: with `relays = "discovered"`, after step 1 of the census found the host
 // catch-all, only the reference of the endpoint, its root, has history `sessions` rows, each path keeps its live
-// session, and `relays.history_done` counts the paths as done. The root set `dormant`: the older of the two paths walks
+// session, and `relays.history` counts no path, whose past nobody asks of it. The root set `dormant`: the older of the two paths walks
 // what its own sessions do not cover, the other still not. The row turned to "routes by path": the other path walks
 // too. Sources of truth: docs/spec/collect.md#one-walk, docs/spec/census.md#alias-test ("The reference of an
 // endpoint"); `sessions FINAL` and the `endpoint` row by SQL.
@@ -119,7 +119,7 @@ async fn catch_all_reference_walks() {
     assert_eq!(session_rows(&db, a).await, (0, 1));
     assert_eq!(session_rows(&db, b).await, (0, 1));
     let (history, done, _) = stages::summary(&role);
-    assert_eq!((history, done), (3, 3));
+    assert_eq!((history, done), (1, 1));
 
     let state = "UPDATE relay SET state = 'dormant' WHERE id = $1";
     let id = i32::try_from(root.0).unwrap();

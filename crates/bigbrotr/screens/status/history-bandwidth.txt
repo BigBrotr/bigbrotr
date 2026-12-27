@@ -1,6 +1,6 @@
 $ bigbrotr status history
 History is as fast as your limit allows: bandwidth, 5MB/s. Nothing to do.
-history   1,211 of 1,812 relays done
+history   1,211 of 1,812 relays done, 598 begun
           since all · 98,204 of 152,208 months done
           half of the relays are done down to 2024-03-01
 end       about 6 days left · bandwidth sets the end

@@ -158,8 +158,8 @@ pub(super) fn facts(
         false,
     );
     let history = collection.map(|c| cells::history(c.history.as_ref()));
-    let history = of_record(history.flatten(), "collection.history");
-    fact("Holds", "History covered".to_owned(), history, false);
+    let history = of_record(history, "collection.history");
+    fact("Holds", "History".to_owned(), history, false);
 
     let software = nip11.and_then(software);
     fact("Software", "Software".to_owned(), software, false);

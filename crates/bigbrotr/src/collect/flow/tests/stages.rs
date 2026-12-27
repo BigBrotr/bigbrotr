@@ -191,6 +191,7 @@ async fn relay_counts_from_rows() {
             paused: of("refused"),
             refusing: of("refusing"),
             history: 0,
+            history_begun: 0,
             history_done: 0,
         },
         "{rows:?}"
