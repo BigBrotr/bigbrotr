@@ -59,6 +59,9 @@ const OF_DAY: &str = "multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toY
 const OF_MONTH: &str = "multiIf(month < 202001, 0, month >= 204001, 1, month)";
 const OF_DATE: &str = "multiIf(month < '2020-01-01', 0, month >= '2040-01-01', 1, toYYYYMM(month))";
 
+/// Of the `created_at` of a list.
+const OF_LIST: &str = "multiIf(t_from < 1577836800, 0, t_from >= 2208988800, 1, toYYYYMM(toDateTime(least(t_from, 4294967295))))";
+
 /// Of the receipt that counts for an invoice.
 const OF_RECEIPT: &str =
     "multiIf(first.2 < 1577836800, 0, first.2 >= 2208988800, 1, toYYYYMM(toDateTime(first.2)))";
@@ -70,13 +73,15 @@ const TOGETHER: [&str; 3] = ["zap_invoice", "zap_month", "zap_signer_month"];
 
 /// Every statistics table that keeps the rows of a removed month. The steps of `crates/jobs` say the same, and a test
 /// there compares the two.
-pub const TABLES: [Kept; 27] = [
+pub const TABLES: [Kept; 28] = [
     kept("kind_day", OF_DAY, Of::Events, true),
     kept("relay_day", OF_DAY, Of::Sightings, true),
     kept("relay_kind_month", OF_MONTH, Of::Sightings, true),
     kept("replication", OF_MONTH, Of::Sightings, true),
     kept("id_checks", "month", Of::Samples, true),
     kept("author_day", OF_DAY, Of::Events, false),
+    // The month of a list, which holds also in the months after it.
+    kept("write_relay_span", OF_LIST, Of::Events, true),
     kept("arrival_spread", OF_MONTH, Of::Sightings, true),
     kept(
         "relay_removal_month",

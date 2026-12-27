@@ -16,9 +16,13 @@ pub struct Cut {
     /// The last insert day included, `YYYY-MM-DD`.
     pub as_of: String,
     pub source: Source,
-    /// The version of the relay map that the tables were built with, and the oldest one while a table or a month of an
-    /// answer still counts by it; for the reach of the relays the newest one.
+    /// The version of the relay map that the tables count by, the oldest one of them; for the reach of the relays the
+    /// newest one.
     pub canon: u32,
+    /// The months of the answer, `YYYY-MM`, that still count by an older map than `canon`: each runs again within 30 days.
+    /// The key is absent when there is none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub canon_old_months: Vec<String>,
     /// The map version of the rows of removed months that a rebuild carried over; null when no removed month is
     /// kept.
     pub canon_removed: Option<u32>,
@@ -221,7 +225,7 @@ pub struct Cited<'a> {
 impl Cut {
     /// The one `cite` format of docs/spec/api.md#cut:
     /// `<source> · bigbrotr <version> · <question> <filter> · as of insert day <as_of> · map <canon>[ (removed months
-    /// <canon_removed>)] · imports <list or none> · config <config_hash> · schema <schema> · <denominator> · <the CLI
+    /// <canon_removed>; <n> months by an older one)] · imports <list or none> · config <config_hash> · schema <schema> · <denominator> · <the CLI
     /// command that repeats the answer>`. The command ends with `--as-of <as_of>` only for a question kept per
     /// insert day, as any other gets `422 cut-not-kept` for it.
     pub fn cite(&self, cited: &Cited<'_>) -> String {
@@ -255,10 +259,17 @@ impl Cut {
     }
 
     fn line(&self, asked: &str, at: &str, denominator: Denominator<'_>, command: &str) -> String {
-        let removed = self
-            .canon_removed
-            .map(|v| format!(" (removed months {v})"))
-            .unwrap_or_default();
+        let old = match self.canon_old_months.len() {
+            0 => None,
+            1 => Some("1 month by an older one".to_owned()),
+            n => Some(format!("{n} months by an older one")),
+        };
+        let removed = self.canon_removed.map(|v| format!("removed months {v}"));
+        let others: Vec<String> = removed.into_iter().chain(old).collect();
+        let others = match others.is_empty() {
+            true => String::new(),
+            false => format!(" ({})", others.join("; ")),
+        };
         let imports = if self.imports.is_empty() {
             "none".to_owned()
         } else {
@@ -276,7 +287,7 @@ impl Cut {
             Denominator::Params(pairs) => pairs.to_owned(),
         };
         format!(
-            "{source} · bigbrotr {software} · {asked} · as of {at} · map {canon}{removed} · imports {imports} · \
+            "{source} · bigbrotr {software} · {asked} · as of {at} · map {canon}{others} · imports {imports} · \
              config {config} · schema {schema} · {denominator} · {command}",
             source = self.source,
             software = self.software,

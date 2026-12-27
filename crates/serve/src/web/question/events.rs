@@ -39,6 +39,8 @@ const JSON: &str = "/v1/stats/events";
 const EVERY: &str = "all";
 /// The rows of the list of what the answer is made of; the document has them all.
 const PARTS: usize = 8;
+/// The kinds or families of a filter that the words of the page name; the form has them all.
+const NAMED: usize = 8;
 
 const HOW: [&str; 4] = [
     "An event counts once, however many relays had it, in the day and the month that its author wrote in it \
@@ -302,6 +304,13 @@ impl Asked {
         match words.len() {
             0 => None,
             1 => Some(format!("{one} {}", words.join(", "))),
+            n if n > NAMED => {
+                let first = words.get(..NAMED)?.join(", ");
+                Some(format!(
+                    "{many} {first} and {} more",
+                    fmt::count(u64::try_from(n - NAMED).unwrap_or_default())
+                ))
+            }
             _ => Some(format!("{many} {}", words.join(", "))),
         }
     }

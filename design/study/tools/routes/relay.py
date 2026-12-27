@@ -199,33 +199,6 @@ def damus_answer(open_words=None, reach=True, health=None):
             f"{n(DAMUS['events_30d'])} events seen in 30 days{SEP}declared by {n(DECLARED_BY)} authors")
 
 
-def reach_fig(url):
-    share, measured, unk, refused = reach_of(url)
-    return ("Reachable, 30 d", a("/stats/relay-reach", W.pct(share)),
-            f"of {hours(measured)} measured" + (f"{SEP}{hours(refused)} refused" if refused else "") + f"{SEP}{hours(unk)} unknown")
-
-
-def success_fig(ok=SUCCESS7[0], attempted=SUCCESS7[1], limited=SUCCESS7[2], refused=SUCCESS7[3], unknown=SUCCESS7[4]):
-    """The first figure before reach has data: the open success of 7 days, with its counts."""
-    left = SEP.join(f"{n(v)} {w}" for v, w in ((limited, "limited"), (refused, "refused"), (unknown, "unknown")) if v)
-    return ("Open success, 7 days", f'{n(ok)} <span class="unit">of</span> {n(attempted)}',
-            "rounds attempted" + (f"{SEP}left out: {left}" if left else ""))
-
-
-def keeps_fig():
-    return ("Keeps", q(KEEPS_D, "d"), f"measured{SEP}declares {q(90, 'd')} for kinds {d(1)} and {d(7)}")
-
-
-def figures(open_sub=None, reach=True, success=None):
-    """The four figures of a collected relay: is it reachable, how fast from here, what it gave, what it keeps."""
-    return W.provisional("q-119") + W.figs([
-        reach_fig(S.RELAY) if reach else (success or success_fig()),
-        ("Open, median 24 h", q(88, "ms"), open_sub or f"read {q(131, 'ms')}"),
-        ("Events seen, 30 d", a(f"/events?relay={S.RELAY}&since=2026-11-09", W.big(DAMUS["events_30d"])), f"complete to {W.day(S.COMPLETE_TO)}"),
-        keeps_fig(),
-    ], "The relay in four numbers")
-
-
 WRITES = "writes accepted, stored and kept: the write probe read its event back after 24 h"
 
 
@@ -513,15 +486,19 @@ def sessions_block():
                                     "WHERE relay_url = 'wss://relay.damus.io' AND started >= now() - INTERVAL 7 DAY\nGROUP BY method, status;"))
 
 
+def fact_row(sheet, *beside):
+    """The fact sheet, and beside it the blocks of this relay alone."""
+    return W.grid('<div class="stack c-7">' + sheet + "</div>", '<div class="stack c-5">' + "".join(beside) + "</div>")
+
+
 def summary_blocks(health="relay-health-damus", success=None, operator=None, reach=True, extra=""):
-    """The Summary of a collected relay: the fact sheet beside its health and its events, then what only this relay
-    gave, and the block for the operator of the relay. extra: a block of a later release, after the health (the
-    reach of 30 days, v0.10)."""
+    """The Summary of a collected relay: its health and its events over the whole width, then the facts beside what only
+    this relay gave and the block for the operator of the relay. extra: a block of a later release, after the health
+    (the reach of 30 days, v0.10)."""
     # before reach has data the open success of 7 days is the first figure of the page: the health block does not say it again
     success = success if (success is not None or reach) else ""
-    return W.grid('<div class="stack c-5">' + factsheet(reach=reach) + soh_block() + "</div>",
-                  '<div class="stack c-7">' + health_block(health, success=success) + extra + seen_block() + "</div>",
-                  operator or operator_block())
+    return (W.grid(health_block(health, success=success), extra, seen_block())
+            + fact_row(factsheet(reach=reach), soh_block(), operator or operator_block()))
 
 
 DESCRIPTION = "up · reachable 99.9 % of 696 h measured in 30 days · 31.4 M events seen in 30 days. As of 2026-12-09."
@@ -531,9 +508,9 @@ DESCRIPTION_BEFORE = "up · open 88 ms (median, 24 h) · 31.4 M events seen in 3
 def summary():
     made = [JSON, "/v1/stats/relays/wss/relay.damus.io", "/v1/meta"]
     body = (header(S.RELAY, damus_facts(), JSON, [LIMITED], answer=damus_answer())
-            + figures() + tabs("summary") + summary_blocks())
+            + tabs("summary") + summary_blocks())
     before = (header(S.RELAY, damus_facts(), JSON, [LIMITED], answer=damus_answer(reach=False))
-              + figures(reach=False) + tabs("summary") + summary_blocks(reach=False))
+              + tabs("summary") + summary_blocks(reach=False))
     return [W.Page("relay.html", BASE, "Relay relay.damus.io", body, place="Relays", json=made, operator=False, public=True,
                    cli="bigbrotr relay show wss://relay.damus.io", state="an anonymous reader, a healthy collected relay",
                    share_title=share_title(S.RELAY), description=DESCRIPTION),
@@ -567,7 +544,7 @@ def checks_view():
     cols = [C("Check", "key"), C("Status", "state", r=True), C("Round", "val"), C("Reason", "val"), C("Duration", "num", k="duration"),
             C("At", "time", k="at"), C("Reason text", "words", k="text")]
     body = (header(S.RELAY, damus_facts(), f"{JSON}/-/checks", answer=damus_answer())
-            + figures() + tabs("checks") + W.grid(latest_checks())
+            + tabs("checks") + W.grid(latest_checks())
             + W.filters([("check", [("all", f"{BASE}?view=checks", True, None)] + [(t, f"{BASE}?view=checks&type={t}", False, None) for t in
                                     ("open", "read", "write", "nip11", "http", "dns", "ssl", "net", "geo", "live")]),
                          ("since", [("24 h", f"{BASE}?view=checks&since=1796726537", True, None), ("7 d", f"{BASE}?view=checks&since=1796208137", False, None),
@@ -589,7 +566,7 @@ def collection_view():
     """The tab Collection: what this installation has from the relay. Removals by cause, the arrival delay, the
     history coverage; from v0.8 the three analytics blocks stand after Removals."""
     body = (header(S.RELAY, damus_facts(), f"/v1/stats/relays/wss/relay.damus.io", answer=damus_answer())
-            + figures() + tabs("collection") + W.grid(removals_block(), delay_block(), history_block()))
+            + tabs("collection") + W.grid(removals_block(), delay_block(), history_block()))
     return W.Page("relay-collection.html", f"{BASE}?view=collection", "Collection of relay.damus.io", body, place="Relays",
                   json=["/v1/stats/relays/wss/relay.damus.io", f"/v1/coverage?relay={S.RELAY}"], operator=False, public=True,
                   cli="bigbrotr stats relay wss://relay.damus.io", share_title=share_title(S.RELAY, "collection"),
@@ -611,7 +588,7 @@ def sessions_view():
     cols = [C("Session", "key"), C("Status", "state", r=True), C("Method", "val"), C("Access", "val"), C("Window", "words", k="window"),
             C("Ran", "words", k="ran"), C("Found", "num"), C("Missing", "num")]
     body = (header(S.RELAY, damus_facts(), f"{JSON}/-/sessions", answer=damus_answer())
-            + figures() + tabs("sessions") + W.grid(sessions_block())
+            + tabs("sessions") + W.grid(sessions_block())
             + W.filters([("method", [("all", f"{BASE}?view=sessions", True, None)] + [(m, f"{BASE}?view=sessions&method={m}", False, None) for m in ("live", "req", "neg")]),
                          ("status", [("all", f"{BASE}?view=sessions", True, None)] + [(s, f"{BASE}?view=sessions&status={s}", False, None) for s in MEANING])])
             + W.block("list", "Sessions, newest first",
@@ -666,7 +643,7 @@ def docs_view():
     drows = [[f"<code>{k}</code>", cv(o), cv(nw)] for k, o, nw in diff]
     dcols = [C("Field", "key"), C("Before, a83b…c2f4", "words", k="before"), C("Now, 4f1c…77d0", "words", k="now")]
     body = (header(S.RELAY, damus_facts(), f"{JSON}/-/nip11", answer=damus_answer())
-            + figures() + tabs("docs")
+            + tabs("docs")
             + W.grid(nip11_block(span=12),
                 W.block("doc", "The current document",
                         W.say(f"As the relay serves it at <code>https://relay.damus.io</code> with "
@@ -761,12 +738,6 @@ def refused():
     answer = (f"Reachable {W.pct(share)} of {hours(measured)} in 30 days, before it refused{SEP}no open check answered in 24 h{SEP}"
               f"{n(BG_ROW['events_30d'])} events seen in 30 days, all before {W.day('2026-12-02')}{SEP}"
               f"declared by {n(S.DIRECTORY[BG]['declared_by'])} authors")
-    figs = W.provisional("q-119") + W.figs([
-        reach_fig(BG),
-        ("Open, median 24 h", W.unknown("no ok open check"), f"the {n(4)} attempts of 24 h were refused: HTTP {d(429)}, no Retry-After"),
-        ("Events seen, 30 d", n(BG_ROW["events_30d"]), f"all before {W.day('2026-12-02')}"),
-        ("Keeps", W.unknown("no limit seen"), "measured: the oldest event asked for was returned; declares no retention"),
-    ], "The relay in four numbers")
     sheet = W.provisional("q-119", "I7") + W.block("sheet", "Fact sheet", W.factsheet([
         ("Reach", [f"reachable {W.pct(share)} of {hours(measured)} measured{SEP}{hours(ref)} refused{SEP}{hours(unk)} unknown",
                    f"open {q(118, 'ms')}{SEP}read {q(171, 'ms')} (medians of 30 days, before the refusals)",
@@ -791,11 +762,11 @@ def refused():
                   span=5, source=W.src(["bb.seen_on_no_other", "bb.coverage_month"], json=f"/v1/stats/relays/wss/relay.nostr.bg?since={S.MONTH}&until={S.MONTH}",
                                        sql=f"SELECT declared, events\nFROM bb.seen_on_no_other\nWHERE relay_url = '{BG}' AND month = '2026-11-01';"))
     body = (header(BG, facts, BG_JSON, words, answer=answer)
-            + figs + tabs("summary", BG_PATH)
+            + tabs("summary", BG_PATH)
             # the block of this state leads; then the order of every relay page
-            + W.grid(refused_gaps(), '<div class="stack c-5">' + sheet + soh + "</div>",
-                     '<div class="stack c-7">' + health_block("relay-health-bg", url=BG, success=f"Open success, 7 days: {n(0)} of {n(26)} "
-                     f"rounds attempted; {n(26)} refused; the other rounds were skipped while the host was paused.") + bg_seen() + "</div>", op))
+            + W.grid(refused_gaps(), health_block("relay-health-bg", url=BG, success=f"Open success, 7 days: {n(0)} of {n(26)} "
+                     f"rounds attempted; {n(26)} refused; the other rounds were skipped while the host was paused."), bg_seen())
+            + fact_row(sheet, soh, op))
     return W.Page("relay-refused.html", BG_PATH, "Relay relay.nostr.bg", body, place="Relays", json=BG_JSON, operator=False, public=True,
                   cli=f"bigbrotr relay show {BG}", state="a relay that refuses this installation", share_title=share_title(BG))
 
@@ -887,26 +858,21 @@ def dormant():
                  ["nip11", W.lens("check_status", "fail"), at, why, "relay"],
                  ["dns", W.lens("check_status", "fail"), at, f'{d("dns")}: no A or AAAA record',
                   '<span class="muted">shared by the host</span>']]
-    nums = W.figs([
-        ("Last answered round", W.day("2026-11-05"), f"at {d('13:30:02Z')}; {d('dormant')} 7 days later, {W.day('2026-11-12')}"),
-        ("Re-check", f'{n(1)} <span class="unit">a day</span>', "one answered round makes it active"),
-    ], "From the census")
     answer = (f"No round answered since {W.at('2026-11-05 13:30Z')}{SEP}dormant since {W.day('2026-11-12')}{SEP}"
               "checked again once a day; one answered round makes it active")
     op = operator_block(DORMANT, DORMANT_JSON, span=12,
                         last24=f"{n(0)} sockets{SEP}{n(1)} re-check: open, nip11, dns and ssl together{SEP}{n(0)} events received")
     body = (header(DORMANT, facts, DORMANT_JSON, answer=answer)
-            + nums + tabs("summary", DORMANT_PATH)
-            + W.grid('<div class="stack c-5">' + dormant_sheet() + "</div>",
-                     '<div class="stack c-7">' + health_block("relay-health-dormant", url=DORMANT, success=f"Open success, 7 days: {n(0)} of "
-                     f"{n(7)} rounds attempted.") + dormant_seen() + "</div>",
-                     dormant_record(),
+            + tabs("summary", DORMANT_PATH)
+            + W.grid(health_block("relay-health-dormant", url=DORMANT, success=f"Open success, 7 days: {n(0)} of "
+                     f"{n(7)} rounds attempted."), dormant_seen())
+            + fact_row(dormant_sheet(), op)
+            + W.grid(dormant_record(),
                      W.block("checks", "Re-checks, newest first", W.table(CHECK_COLS, [[d(r[0])] + r[1:] for r in rows], form="list",
                                                                             size="mid", dense=True),
                              aside="once a day", span=12,
                              source=W.src([], json=f"{DORMANT_JSON}/-/checks?since={1796812937 - 7 * 86400}",
-                                          words="the <code>checks</code> rows: no view", pg=True)),
-                     op))
+                                          words="the <code>checks</code> rows: no view", pg=True))))
     return W.Page("relay-dormant.html", DORMANT_PATH, "Relay relay.nostrich.de", body, place="Relays", json=DORMANT_JSON,
                   operator=False, public=True, cli=f"bigbrotr relay show {DORMANT}", state="a dormant relay: down for 7 days",
                   share_title=share_title(DORMANT))
@@ -921,7 +887,7 @@ def stale():
                     ways=["bigbrotr status census", "docker compose ps census"])
     body = (header(S.RELAY, facts, JSON, [LIMITED], notes=note,
                    answer=damus_answer(f"open {q(88, 'ms')} (median, 24 h; last measured {d('08:38Z')})"))
-            + figures(open_sub=f"last measured {d('08:38Z')}") + tabs("summary")
+            + tabs("summary")
             + summary_blocks(success=f"Open success, 7 days: {n(328)} of {n(332)} rounds attempted; {n(2)} limited, {n(0)} refused, "
                                      f"{n(2)} unknown are left out."))
     return W.Page("relay-stale.html", BASE, "Relay relay.damus.io", body, place="Relays", json=JSON, operator=False, public=True,
@@ -948,12 +914,6 @@ def not_collected():
                     "round checks it. That is “not collected” and “not measured by this installation”, never “empty” "
                     "or “down”.",
                     ways=[f'[collect] relays: add "{KNOWN}"', "bigbrotr config check", "bigbrotr config env && docker compose up -d"])
-    nums = W.figs([
-        ("Reachable, 30 d", W.unknown(nm), "no census round checks it"),
-        ("Open, median 24 h", W.unknown(nm), "no census round checks it"),
-        ("Events seen, 30 d", W.unknown(nc), "outside the list"),
-        ("Keeps", W.unknown(nc), "outside the list"),
-    ], "The relay in four numbers")
     rows = [[w, W.unknown(nc if rec else nm)] for w, rec in [
         ("Fact sheet: reach, access, software", False), ("Health, 30 days", False), ("Checks", False), ("Documents", False),
         ("Events seen, 30 days", True), ("On no other relay", True), ("Removals by cause", True), ("History coverage", True),
@@ -967,7 +927,7 @@ def not_collected():
     op = operator_block(KNOWN, KNOWN_JSON, span=12, last24=f"{n(0)} sockets{SEP}{n(0)} checks{SEP}{n(0)} events received: "
                         "the relay is outside the list, so this installation sends it nothing")
     body = (header(KNOWN, facts, KNOWN_JSON, notes=note)
-            + nums + tabs("summary", KNOWN_PATH)
+            + tabs("summary", KNOWN_PATH)
             + W.grid(blocks, op))
     return W.Page("relay-not-collected.html", KNOWN_PATH, "Relay mlzqqphw…te63hyzr.onion", body, place="Relays", json=KNOWN_JSON,
                   operator=False, public=True,
@@ -983,12 +943,6 @@ def monitor_only():
              "<b>not collected</b>: this installation runs only the census", f'known since {W.day("2024-03-11")}']
     share, measured, _, _ = reach_of(S.RELAY)
     nc = W.unknown("not collected")
-    figs = W.figs([
-        reach_fig(S.RELAY),
-        ("Open, median 24 h", q(88, "ms"), f"read {q(131, 'ms')}"),
-        ("Events seen, 30 d", nc, "this installation runs only the census"),
-        ("Keeps", nc, f"not measured{SEP}declares {q(90, 'd')} for kinds {d(1)} and {d(7)}"),
-    ], "The relay in four numbers")
     record = W.notice("note", "Events seen, on no other relay, removals, history: not collected",
                       "<code>collection.roles</code> is <code>[\"census\"]</code> in <code>/v1/meta</code>: this installation "
                       "asks no relay for events, so it has no sightings, sessions or audits. The census checks every relay.",
@@ -997,10 +951,10 @@ def monitor_only():
               "open to read and write")
     op = operator_block(last24=f"{n(0)} sockets{SEP}{n(47)} checks{SEP}{n(0)} events received: the census asks for one event a round")
     body = (header(S.RELAY, facts, JSON, notes=record, answer=answer)
-            + figs + tabs("summary")
-            + W.grid('<div class="stack c-5">' + factsheet(census_only=True) + "</div>",
-                     '<div class="stack c-7">' + health_block("relay-health-damus-census", success=f"Open success, 7 days: {n(333)} of "
-                     f"{n(336)} rounds attempted; {n(3)} unknown are left out.") + "</div>", op))
+            + tabs("summary")
+            + W.grid(health_block("relay-health-damus-census", success=f"Open success, 7 days: {n(333)} of "
+                     f"{n(336)} rounds attempted; {n(3)} unknown are left out."))
+            + fact_row(factsheet(census_only=True), op))
     return W.Page("relay-monitor-only.html", BASE, "Relay relay.damus.io", body, place="Relays", json=JSON,
                   cli="bigbrotr relay show wss://relay.damus.io", state="monitor only: the census, no collection", share_title=share_title(S.RELAY),
                   disabled=W.MONITOR_OFF)

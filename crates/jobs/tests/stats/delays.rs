@@ -51,12 +51,13 @@ SELECT kind, toYYYYMM(toDateTime(least(at, 4294967295))) AS month,
        day, count()
 FROM first GROUP BY kind, month, b, l, day ORDER BY ALL";
 
-const LAGS: &str = "SELECT relay, month, b, ins, n FROM relay_lag FINAL ORDER BY ALL";
+pub(crate) const LAGS: &str = "SELECT relay, month, b, ins, n FROM relay_lag FINAL ORDER BY ALL";
 
 /// The definition over the record, where relay 3 is an alias of 1, and 4 a pseudo relay: of each pair that arrived live
 /// on its first insert day, the milliseconds after the first live arrival of the event up to that day, when the
-/// author's last list up to `created_at` names an address of the relay with no marker or `write`.
-const LAGS_DIRECT: &str = "\
+/// author's last list up to `created_at` among those stored up to that day names an address of the relay with no marker
+/// or `write`.
+pub(crate) const LAGS_DIRECT: &str = "\
 WITH
 seen AS (SELECT created_at AS at, id, if(relay = 3, 1, relay) AS relay, ins, toUnixTimestamp64Milli(first_seen) AS ms,
                 src = 0 AND method IN ('live', 'live_auth') AS live
@@ -68,15 +69,15 @@ came AS (SELECT pair.at AS at, pair.id AS id, pair.relay AS relay, pair.day AS d
 lag AS (SELECT came.at AS at, came.id AS id, came.relay AS relay, came.day AS day, any(came.ms) - min(seen.ms) AS lag
         FROM came INNER JOIN seen ON seen.at = came.at AND seen.id = came.id
         WHERE seen.live AND seen.ins <= came.day GROUP BY at, id, relay, day),
-held AS (SELECT e.id AS id, argMax(list.tags, (list.created_at, bitNot(list.id))) AS tags
-         FROM events AS e INNER JOIN events AS list ON list.pubkey = e.pubkey
-         WHERE list.kind = 10002 AND list.created_at <= e.created_at GROUP BY id),
-named AS (SELECT DISTINCT held.id AS id, if(relays.id = 3, 1, relays.id) AS relay
-          FROM (SELECT id, arrayJoin(tags) AS tag FROM held) AS held INNER JOIN relays ON relays.url = held.tag[2]
+held AS (SELECT lag.id AS id, lag.day AS day, argMax(list.tags, (list.created_at, bitNot(list.id))) AS tags
+         FROM lag INNER JOIN events AS e ON e.id = lag.id INNER JOIN events AS list ON list.pubkey = e.pubkey
+         WHERE list.kind = 10002 AND list.created_at <= e.created_at AND list.ins <= lag.day GROUP BY id, day),
+named AS (SELECT DISTINCT held.id AS id, held.day AS day, if(relays.id = 3, 1, relays.id) AS relay
+          FROM (SELECT id, day, arrayJoin(tags) AS tag FROM held) AS held INNER JOIN relays ON relays.url = held.tag[2]
           WHERE held.tag[1] = 'r' AND held.tag[3] IN ('', 'write'))
 SELECT lag.relay AS relay, toYYYYMM(toDateTime(least(lag.at, 4294967295))) AS month,
        if(lag.lag = 0, 0, length(trimLeft(bin(toUInt64(lag.lag)), '0'))) AS b, lag.day AS day, count()
-FROM lag INNER JOIN named ON named.id = lag.id AND named.relay = lag.relay
+FROM lag INNER JOIN named ON named.id = lag.id AND named.day = lag.day AND named.relay = lag.relay
 GROUP BY relay, month, b, day ORDER BY ALL";
 
 /// The rows that a test adds to the record, written at once.
@@ -484,7 +485,8 @@ pub(crate) fn list(rows: &mut Rows, author: u8, at: u64, ins: i32, entries: &[(&
 // names the relay for writes: 0 for the first one and for one of the same millisecond, the powers of two and their
 // neighbours below 1 s and above it. A list that names two addresses of a relay counts it once. No row for a `read`
 // relay, one with a marker that NIP-65 does not know, a relay of a later list only, one that the list in force at
-// `created_at` names no more, an author with no list or a later one only, and for a pair that came by a request, an
+// `created_at` names no more, an author with no list or a later one only, a list that came on a day after the pair, also
+// in a rebuild, and for a pair that came by a request, an
 // import or on a day before its live copy, whose times are no arrival either. A live copy of a later day, with an
 // earlier time too, changes no row of the day before. A second run of the days and a rebuild write the same rows.
 // Source of truth: the rows by hand, and the direct query.
@@ -564,11 +566,14 @@ async fn relay_lag_declared_only() {
     rows.copies(&alone, D + 1, &[(5, "live", x + day), (1, "live", x + day)]);
     rows.copies(&later, D + 1, &[(1, "live", x)]);
     rows.event(1, 1, T + 9, D + 1, &[(1, "live", x + day)]);
+    // They hold for the pairs of `D`, and none of these counts by them.
+    list(&mut rows, 1, T - 5 * DAY, D + 1, &[(A, ""), (B, "")]);
+    list(&mut rows, 2, T - DAY, D + 1, &[(A, "")]);
+    rows.event(2, 1, T + 2, D + 1, &[(1, "live", x + day)]);
     rows.write(&rig).await;
     rig.run(D + 1).await;
-    // The new event and T + 8 on the relay 1, and T + 7 on the relay 5 a day after its first arrival.
-    expected.insert(1, row(1, 202_612, 0, D + 1, 2));
-    expected.push(row(5, 202_612, 27, D + 1, 1));
+    // The two new events and T + 8 on the relay 1; the list in force names the relay 5 no more, so T + 7 does not count.
+    expected.insert(1, row(1, 202_612, 0, D + 1, 3));
     assert_eq!(rig.read(LAGS).await, expected);
     assert_eq!(rig.read(LAGS_DIRECT).await, expected);
     runs_again(&rig, "relay_lag", LAGS, D + 1, 20).await;
@@ -637,9 +642,9 @@ async fn at_the_end_of_a_month() {
 // count. Property (a stated limit): a burst of 10 events of October and 10 of November is `sync` in both months, also
 // after the next day ran. In a rebuild the 10 of November, which are no burst alone, are `unclassified`: the record cannot
 // say that there were more. Property (a stated limit): the pairs of an author whose one list is of October count in October
-// and in December. From the next insert day on that author declares no relay, so a new pair is in no row, and a rebuild
-// has none of December; the pair of an author with a list of November stays. Source of truth: the rows by hand, one kind
-// per case, and docs/spec/statistics.md#delay-first and #relay-lag.
+// and in December. The lists of a removed month still hold: a new pair of that author counts by them, and a rebuild has
+// the same rows. Source of truth: the rows by hand, one kind per case, and docs/spec/statistics.md#delay-first,
+// #relay-lag and #write-relay-span.
 #[tokio::test]
 async fn a_removed_month() {
     let rig = rig(&BOTH_STEPS, D + 1).await;
@@ -715,30 +720,29 @@ async fn a_removed_month() {
             ("3 202612 17 unclassified", next, 2),
         ])
     };
-    let lags = |december: u32| {
-        lines(&[
-            ("1 202610 0", D, 1),
-            ("1 202610 7", D, 1),
-            ("1 202612 0", next, 1),
-            ("1 202612 2", next, 1),
-            ("1 202612 7", D, december),
-            ("5 202610 0", D, 1),
-            ("5 202610 1", D, 1),
-            ("5 202612 0", D, december),
-        ])
-    };
+    let lags = lines(&[
+        ("1 202610 0", D, 1),
+        ("1 202610 7", D, 1),
+        ("1 202612 0", next, 2),
+        ("1 202612 2", next, 1),
+        ("1 202612 7", D, 2),
+        ("5 202610 0", D, 1),
+        ("5 202610 1", D, 1),
+        ("5 202612 0", D, 2),
+    ]);
     assert_eq!(rig.read(DELAYS).await, delays("sync"));
-    assert_eq!(rig.read(LAGS).await, lags(2));
+    assert_eq!(rig.read(LAGS).await, lags);
     rebuilt(&rig, &["delay_first", "relay_lag"], next).await;
     assert_eq!(rig.read(DELAYS).await, delays("unclassified"));
-    assert_eq!(rig.read(LAGS).await, lags(1));
+    assert_eq!(rig.read(LAGS).await, lags);
 }
 
-// Property (a stated limit): an author has a list of June that names A and one of July that names C. After a round of `keep`
-// that removes July alone, the list of June holds again: a new pair counts on A and not on C, and a rebuild counts the
-// older pairs of December in the same way. Source of truth: the rows by hand, and docs/spec/statistics.md#relay-lag.
+// Property: an author has a list of June that names A and one of July that names C. After a round of `keep` that removes
+// July alone, the list of July still holds: a new pair counts on C and not on A, and so do both after a rebuild of the
+// lists and of the lag. A list that comes then ends it. Source of truth: the rows by hand, and
+// docs/spec/statistics.md#write-relay-span.
 #[tokio::test]
-async fn the_list_before_a_removed_one_holds_again() {
+async fn a_list_holds_after_its_month_is_removed() {
     let rig = rig(&LAG_STEPS, D + 1).await;
     let x = NOON * 1_000;
     let mut rows = Rows::default();
@@ -764,13 +768,50 @@ async fn the_list_before_a_removed_one_holds_again() {
     let mut next = Rows::default();
     let y = x + DAY * 1_000;
     next.event(1, 1, T + 1, D + 1, &[(1, "live", y), (5, "live", y + 64)]);
+    list(&mut next, 1, T + 2, D + 1, &[(A, "")]);
+    next.event(1, 1, T + 3, D + 1, &[(1, "live", y), (5, "live", y + 64)]);
     next.write(&rig).await;
     rig.run(D + 1).await;
     let new_on_a = format!("1 202612 0 {} 1", D + 1);
-    assert_eq!(rig.read(LAGS).await, [new_on_a.as_str(), &on_c]);
-    rebuilt(&rig, &["relay_lag"], D + 1).await;
-    let on_a = format!("1 202612 0 {D} 1");
-    assert_eq!(rig.read(LAGS).await, [on_a.as_str(), &new_on_a]);
+    let new_on_c = format!("5 202612 7 {} 1", D + 1);
+    let lags = [new_on_a, on_c, new_on_c];
+    assert_eq!(rig.read(LAGS).await, lags);
+    let ends = "SELECT t_from, t_to FROM write_relay_span FINAL WHERE url = '' ORDER BY t_from";
+    let ends = rig.read(ends).await;
+    let [june, july] = [T - 177 * DAY, T - 147 * DAY];
+    let spans = [(june, july), (july, T + 2), (T + 2, u64::MAX)];
+    assert_eq!(ends, spans.map(|(from, to)| format!("{from} {to}")));
+    rebuilt(&rig, &["write_relay_span", "relay_lag"], D + 1).await;
+    assert_eq!(rig.read(LAGS).await, lags);
+}
+
+// Property: a day with one note reads the lists of its author and not those of 15,000 others, whose 90,000 rows are in
+// `write_relay_span`: the statements of the two tables that say what an author declared read under half of these rows
+// each. Source of truth: `system.query_log`, and the one row of each table by hand.
+#[tokio::test]
+async fn a_day_reads_the_lists_of_its_authors() {
+    let rig = rig(&["write_relay_span", "relay_lag", "relay_first"], D).await;
+    rig.ch(&format!(
+        "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known, ins) \
+         SELECT SHA256(toString(number)) AS author, if(r = 0, '', concat('wss://r', toString(r), '.example')), '', {OLD}, \
+                author, {}, 1, {D} - 1 FROM numbers(15000) ARRAY JOIN range(6) AS r",
+        u64::MAX
+    ))
+    .await;
+    let mut rows = Rows::default();
+    list(&mut rows, 1, T - DAY, D, &[(A, "")]);
+    rows.event(1, 1, T, D, &[(1, "live", NOON * 1_000)]);
+    rows.write(&rig).await;
+    rig.run(D).await;
+    assert_eq!(rig.read(LAGS).await, [format!("1 202612 0 {D} 1")]);
+    let first = "SELECT relay, declared, arrived_first, arrived_live FROM relay_first FINAL";
+    assert_eq!(rig.read(first).await, ["1 yes 1 1"]);
+    let read = "SELECT extract(query_id, '^bulk:[^:]+:([a-z_]+)[.]') AS kind, sum(read_rows) FROM system.query_log \
+                WHERE type = 'QueryFinish' AND current_database = ? AND kind IN ('relay_first', 'relay_lag') \
+                GROUP BY kind ORDER BY kind";
+    let read: Vec<(String, u64)> = rig.db.query_log(read, 2).await;
+    assert_eq!(read.len(), 2, "{read:?}");
+    assert!(read.iter().all(|(_, rows)| *rows < 45_000), "{read:?}");
 }
 
 // Property: a day of 60,000 events, whose join of the working tables does not fit one statement, gives both tables the

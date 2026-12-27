@@ -72,8 +72,9 @@ async fn equals_a_rebuild(rig: &Rig, day: i32) {
 // Property: a day reads the lists of the authors with a new version alone, and after each day the two tables equal a
 // rebuild from every version: with versions in a random order, late ones between two older ones, two of one second, a
 // date in the future, lists at `meta`, and an author whose every version is new. A prune of a month takes the versions
-// of it out by the rebuild that it queues, and the day after it goes on right. Source of truth: the rebuild, whose rows
-// `graph::follow_span_equals_direct` and `authors::relay_list_equals_direct` compare with the record.
+// of it out of `list_span` by the rebuild that it queues; `write_relay_span` keeps them and needs none; and the days after
+// it go on right. Source of truth: the rebuild, whose rows `graph::follow_span_equals_direct` and
+// `authors::relay_list_equals_direct` compare with the record.
 #[tokio::test]
 async fn changed_authors_equals_rebuild() {
     let rig = Rig::new().await;
@@ -90,16 +91,23 @@ async fn changed_authors_equals_rebuild() {
         "the versions meet the cases"
     );
 
-    let before = rows(&rig, LISTS[0]).await;
+    let before = [rows(&rig, LISTS[0]).await, rows(&rig, LISTS[1]).await];
     prune_before(&rig, "2026-11").await;
+    let left = "SELECT count() FROM events WHERE kind = 10002 AND created_at < 1793491200";
+    assert_eq!(rig.read(left).await, ["0"]);
+    let gone =
+        "SELECT countIf(t_from < 1793491200) > 0 FROM write_relay_span FINAL WHERE url != ''";
+    assert_eq!(rig.read(gone).await, ["1"]);
     let ended = trigger(&rig, D + 3).await.unwrap().ended;
-    for table in LISTS {
-        assert!(ended.iter().any(|ended| ended.table == table), "{ended:?}");
+    let rebuilt = |table: &str| ended.iter().any(|ended| ended.table == table);
+    assert_eq!(LISTS.map(rebuilt), [true, false], "{ended:?}");
+    assert_ne!(rows(&rig, LISTS[0]).await, before[0]);
+    assert_eq!(rows(&rig, LISTS[1]).await, before[1]);
+    for day in [D + 4, D + 5] {
+        rig.write(&versions(&mut numbers, day, 14)).await;
+        rig.run(day).await;
+        equals_a_rebuild(&rig, day).await;
     }
-    assert_ne!(rows(&rig, LISTS[0]).await, before);
-    rig.write(&versions(&mut numbers, D + 4, 14)).await;
-    rig.run(D + 4).await;
-    equals_a_rebuild(&rig, D + 4).await;
 }
 
 // Property: a version competes when it is dated at most 86,400 s after its arrival, to the second, whatever its insert
