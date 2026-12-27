@@ -30,19 +30,24 @@ fn part() -> u64 {
     mib << 20
 }
 
-/// The most memory of its own that this process ever held, bytes. The pages of its files are not in it: the kernel takes
-/// them back.
-fn peak() -> u64 {
+/// A line of `/proc/self/status` in bytes.
+fn status(name: &str) -> u64 {
     let text = std::fs::read_to_string("/proc/self/status").unwrap();
-    let kib = |name: &str| -> u64 {
-        let line = text.lines().find_map(|l| l.strip_prefix(name)).unwrap();
-        line.trim().trim_end_matches(" kB").parse().unwrap()
-    };
-    (kib("VmHWM:") - kib("RssFile:")) << 10
+    let line = text.lines().find_map(|l| l.strip_prefix(name)).unwrap();
+    let kib: u64 = line.trim().trim_end_matches(" kB").parse().unwrap();
+    kib << 10
 }
 
-fn holds_within(limit: u64) {
-    let peak = peak();
+/// The pages of files, such as its program, that this process holds. The kernel takes them back, so they are not in the
+/// part of maintain.
+fn files() -> u64 {
+    status("RssFile:")
+}
+
+/// This process never held more than `limit` beside its `files` from before the jobs. The program of the jobs, which it
+/// reads while they run, counts too, so the true number is lower.
+fn holds_within(limit: u64, files: u64) {
+    let peak = status("VmHWM:") - files;
     eprintln!("the process held at most {} KiB", peak >> 10);
     assert!(peak <= limit, "{peak} of {limit} bytes");
 }
@@ -101,6 +106,7 @@ pub(crate) async fn crowd(rig: &Rig, n: u64, from: u64) {
 async fn a_day_stays_in_the_part() {
     let rig = Rig::new().await;
     crowd(&rig, 400_000, T).await;
+    let files = files();
     let report = rig.run_k(D, K).await;
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     let relays = "SELECT count() FROM write_relay_span FINAL WHERE url != ''";
@@ -108,7 +114,7 @@ async fn a_day_stays_in_the_part() {
     assert_eq!(rig.read(relays).await, ["400000"]);
     let vanish = "SELECT count() FROM deletion FINAL WHERE tk = 'v' AND scope = ''";
     assert_eq!(rig.read(vanish).await, ["50000"]);
-    holds_within(part());
+    holds_within(part(), files);
 }
 
 // Property: so does the rebuild of every table from nothing, over two months, with each table of the month end among
@@ -119,11 +125,12 @@ async fn a_rebuild_stays_in_the_part() {
     crowd(&rig, 300_000, T).await;
     crowd(&rig, 100_000, T - 40 * DAY).await;
     rig.pg("DELETE FROM derived").await;
+    let files = files();
     let report = trigger(&rig, D).await.unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     let of_months = "SELECT uniqExact(month) FROM author_volume_month";
     assert_eq!(rig.read(of_months).await, ["1"]);
-    holds_within(part());
+    holds_within(part(), files);
 }
 
 // Property: so do the two ways of maintain and of a person to take a month out of the record: `prune`, and a round of
@@ -143,6 +150,7 @@ async fn a_removal_stays_in_the_part() {
         crowd(&rig, n, T - days * DAY).await;
     }
     rig.pg("DELETE FROM derived").await;
+    let files = files();
     let build = async || {
         let run = Box::pin(rebuild::trigger(rig.job(), after(D), K));
         let report = rig.beside_collect(run).await.unwrap().unwrap();
@@ -175,7 +183,7 @@ async fn a_removal_stays_in_the_part() {
     let last = round(D + 1).await;
     assert!(last.removed.is_some(), "{last:?}");
     assert_eq!(rig.read(months).await, kept);
-    holds_within(part());
+    holds_within(part(), files);
 }
 
 // Property: a run of the ranking over 1,000,000 follows stays in the memory of maintain and the bound of the ranking,
@@ -192,6 +200,7 @@ async fn a_ranking_stays_in_its_bound() {
         key.replace("{n}", "(number * 31 + i * i) % 10000"),
     ))
     .await;
+    let files = files();
     assert!(rig.run_k(D, K).await.failed.is_empty());
     let seed = rig
         .read("SELECT lower(hex(min(author))) FROM list_span")
@@ -209,5 +218,5 @@ async fn a_ranking_stays_in_its_bound() {
     let run = Box::pin(graph::run(rig.job(), &session, &view, cut, K));
     let ran = rig.beside_collect(run).await.unwrap();
     assert!(matches!(ran, Some(Outcome::Converged(_))), "{ran:?}");
-    holds_within(part() + view.bound);
+    holds_within(part() + view.bound, files);
 }
