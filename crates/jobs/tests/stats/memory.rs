@@ -220,3 +220,24 @@ async fn a_ranking_stays_in_its_bound() {
     assert!(matches!(ran, Some(Outcome::Converged(_))), "{ran:?}");
     holds_within(part() + view.bound, files);
 }
+
+// Property: so does a day whose lists name so many different relays that each page of them for the URL rules is full, with
+// paths that the rules make three times as long. Source of truth: as above, and the relays written here.
+#[tokio::test]
+async fn full_pages_of_relays_stay_in_the_part() {
+    let rig = Rig::new().await;
+    let url = "concat('wss://relay', leftPad(toString(number * 50 + i), 7, '0'), '.example/', repeat('\u{e9}', 330))";
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
+         SELECT 10002, toFixedString('one', 32), {T} + number, \
+                toFixedString(unhex(hex(sipHash128('url', number))), 32), \
+                arrayMap(i -> ['r', {url}], range(50)), '', 0, 'full', {D} FROM numbers(200)"
+    ))
+    .await;
+    let files = files();
+    let report = rig.run_k(D, K).await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let relays = "SELECT count(), min(length(url)) FROM write_relay_span FINAL WHERE url != ''";
+    assert_eq!(rig.read(relays).await, ["10000 2007"]);
+    holds_within(part(), files);
+}

@@ -352,3 +352,22 @@ async fn a_first_day_has_its_rows() {
     let mark: String = rig.db.postgres().query_one(mark, &[]).await.unwrap().get(0);
     assert_eq!(mark, format!("{D} false"));
 }
+
+// Property: a rebuild of one table alone, as a person asks for it before the others are made, leaves the first closed day
+// to the rebuild that makes them. Source of truth: the cut counted by hand.
+#[tokio::test]
+async fn a_first_day_waits_for_every_table() {
+    let rig = rig().await;
+    two_days(&rig).await;
+    rig.pg("DELETE FROM derived").await;
+    let one = rebuild::run(rig.job(), &["kind_day"], Removed::Keep, after(D), ONE);
+    let report = rig.beside_collect(Box::pin(one)).await.unwrap().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    quiet(&rig, D).await;
+    trigger(&rig, D).await.unwrap();
+    job(&rig, D).await;
+    let of_days = rig.read(LOG).await;
+    for row in first_cut("2026-12-09") {
+        assert!(of_days.contains(&row), "{row}");
+    }
+}

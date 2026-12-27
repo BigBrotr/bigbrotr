@@ -140,14 +140,15 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
 
 /// A rebuild that brought its tables to the closed insert day `day` ends, under the job lock of the working tables: gives
 /// the day its headlines when no job of a day had opened it, as on the first closed day of an installation. The next run
-/// of the day job writes them. Not while a table lacks the day: the pass that brings it opens the day.
+/// of the day job writes them. Not while a table lacks the day: the pass, or the first rebuild, that brings it opens the
+/// day. A table that failed in the rebuild holds the others back no longer.
 pub(super) async fn open_log(
     job: Job<'_>,
     session: &Session,
     now: SystemTime,
     day: Day,
 ) -> Result<(), Error> {
-    if !tables(job, session, now, &[]).await?.starts_by(day) {
+    if !tables(job, session, now, &[]).await?.lacks(day) {
         Mark::read(session).await?.begin(session, day).await?;
     }
     Ok(())
@@ -496,10 +497,15 @@ impl Tables {
         })
     }
 
-    /// Whether a table of insert days gets the day `day`, or one before it, in this run.
-    fn starts_by(&self, day: Day) -> bool {
-        self.by_day()
-            .any(|(step, at)| !step.of_census() && at.next().is_some_and(|next| next <= day))
+    /// Whether a table of insert days waits for its first rebuild, or gets the day `day`, or one before it, in this run.
+    fn lacks(&self, day: Day) -> bool {
+        STEPS
+            .iter()
+            .filter(|step| step.place != Place::Whole && !step.of_census())
+            .any(|step| match self.at.get(step.table) {
+                None => true,
+                Some(at) => at.next().is_some_and(|next| next <= day),
+            })
     }
 
     /// What the steps of the days from `first` on read in the working tables: after a run that stopped, only what the
