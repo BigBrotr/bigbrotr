@@ -5,7 +5,7 @@
 //! and the admission metrics in the stage; the kind policy of v0.2 and the fingerprints of the
 //! map in the actors; the cursor check of the start repair; the net and store counts on the handles of the registry
 //! that `/metrics` serves; the byte pools of `Derived` under the governor's credit and live state, and the cold
-//! bytes of the writer (`flow`); the history plan, its sessions, the body fetch and the registry reads (`history`); the
+//! bytes of the writer (`flow`); the history plan, its sessions, the refetches and the registry reads (`history`); the
 //! bandwidth budget of history, and the relay status rows with the host pauses they share (`rows`); the stage summary
 //! that the governor row carries (`stages`); the ids of the spot checks (`spot`). v0.3: the schema lock in shared mode
 //! from start step 2, the pause for a migration announcement and the resume as after a start

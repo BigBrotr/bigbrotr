@@ -877,8 +877,8 @@ struct Stage {
     /// The ids that the sessions ask now, with the number of those.
     flies: HashMap<EventId, u32>,
     excuses: Excuses,
-    /// The relays whose last session with an answer left too many ids unserved (`Toward::End`).
-    warned: HashSet<RelayId>,
+    /// The relays whose last session of history, or last revisit (`true`), left too many ids unserved (`Toward::End`).
+    warned: HashSet<(RelayId, bool)>,
     metrics: AdmitMetrics,
     queue_max: usize,
     /// Copies for the next known read.
@@ -1627,14 +1627,14 @@ impl Stage {
         let mut first = false;
         if e.status == Status::Ok {
             if end.too_many {
-                first = self.warned.insert(e.relay);
+                first = self.warned.insert((e.relay, open.revisit));
                 e.status = match first {
                     true => Status::Interrupted,
                     false => Status::Violation,
                 };
             } else {
                 if !e.window.is_empty() {
-                    self.warned.remove(&e.relay);
+                    self.warned.remove(&(e.relay, open.revisit));
                 }
                 if e.window.t_from > e.asked_from {
                     e.status = Status::NoCredit;

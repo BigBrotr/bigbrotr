@@ -10,7 +10,7 @@
 //!   found stored (`Tally::ack`);
 //! - the history runner: the relays of the history classes and those with a second left to ask, by the function of
 //!   the plan (docs/spec/collect.md#history-asks), with the hosts that hold one by their pause (`Tally::history`); the
-//!   months that they are asked; and its body fetch (`Tally::fetched`, `Tally::wanted_since`).
+//!   months that they are asked; and the bodies asked by id (`Tally::fetched`, `Tally::wanted_since`).
 //!
 //! The tick reads the rest at its own instant (`Reading`): the socket states that the relay status rows of the same
 //! tick hold, the host pauses, the relays that wait for their host, the pools, the cold bytes, the chain in flight, the
@@ -1242,8 +1242,8 @@ mod tests {
 
     /// One tick of collect, `k` ticks of 10 s (0 to 6 ms late) after its start at `since`, by a wall clock that is
     /// `ahead` ms off. Since the start the sockets received 80 B/s of history and paused their reads 0.01 s a second;
-    /// since the tick before, the stage sent 10 copies, all new, `lag_ms` after their receipt, and 10 bodies came for
-    /// the body fetch.
+    /// since the tick before, the stage sent 10 copies, all new, `lag_ms` after their receipt, and 10 bodies came
+    /// that a session asked by id.
     fn tick(t: &Tally, since: i64, k: i64, ahead: i64, lag_ms: i64) -> Collect {
         let real = k * 10_000 + k % 7;
         let wall = since + real + ahead;

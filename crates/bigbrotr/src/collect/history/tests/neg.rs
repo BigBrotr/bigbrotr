@@ -729,7 +729,7 @@ async fn known_ids_of_a_kind_at_skip() {
     let (status, .., missing, _) = ended(a).await.remove(0);
     assert_eq!((status.as_str(), missing), ("ok", 0));
     let (status, .., missing, _) = ended(b).await.remove(0);
-    assert_eq!((status.as_str(), missing), ("interrupted", 10));
+    assert_eq!((status.as_str(), missing), ("violation", 10));
     let of_skip: BTreeSet<EventId> = ids_of(&skipped)
         .into_iter()
         .chain(ids_of(&left_skipped))
@@ -812,7 +812,7 @@ async fn skipped_bodies_are_served() {
 
 // neg::rejected_bodies_answer_nothing (docs/spec/collect.md#class: an event that fails its verification gives no id;
 // #verification: a kind at `skip` is no error). Property: the id of a body that fails a check is not served, so the
-// relay is asked three times and it counts in `missing`: here a false signature, and an event above the size limit.
+// relay is asked three times and it counts in `missing`, and the row of the session counts the bad body once: here a false signature, and an event above the size limit.
 // Hostile: the relay sends both at each request, and 20 good bodies beside them. Source of truth: the two bodies, made
 // here; the request log of the relay; `sessions FINAL` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -861,10 +861,7 @@ async fn rejected_bodies_answer_nothing() {
     }
     let rejected = rejected_by_method(&db, n).await;
     assert_eq!(rejected.len(), 1, "{rejected:?}");
-    assert!(
-        rejected[0].1.contains("bad_sig=3") && rejected[0].1.contains("too_large:1=3"),
-        "{rejected:?}"
-    );
+    assert_eq!(rejected[0].1, "bad_sig=1,too_large:1=1");
 }
 
 // neg::kept_kinds_listed (#2150). Property: with `default = "skip"` and a list of kept kinds, the `COUNT` and the
@@ -1422,7 +1419,8 @@ async fn two_addresses_of_one_host_are_one_witness() {
 
 // neg::made_up_ids_end_violation (docs/spec/collect.md#nip77, "Unserved ids"). Property: a relay that makes up one id in
 // ten covers its true pieces, and never the window: its session on the made-up ids covers nothing, the relay waits an
-// hour of the plan's clock, and the second one ends `violation`. Source of truth: 1,800 events and 200 made-up ids below
+// hour of the plan's clock, and the second one ends `violation`, whatever the revisits of its recent window cover meanwhile.
+// Source of truth: 1,800 events and 200 made-up ids below
 // them; the rule by hand; `sessions FINAL`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn made_up_ids_end_violation() {

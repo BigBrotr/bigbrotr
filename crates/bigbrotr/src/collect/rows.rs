@@ -912,8 +912,8 @@ fn shares_left(
 
 /// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
 /// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
-/// the depth limit after failed sessions (`None`: no change, the row keeps its values), the `wanted` rows that the
-/// runner counted (`None`: not counted, the row keeps its value), why it has no live place (`None`: it has one, NULL)
+/// the depth limit after failed sessions (`None`: no change, the row keeps its values), the ids that
+/// wait for a body, why it has no live place (`None`: it has one, NULL)
 /// and the seen-on-no-other share (`None`: no running actor, or under the floor of the sample, NULL).
 struct Ours {
     cold: u64,
@@ -1383,7 +1383,7 @@ pub(super) mod tests {
         assert_eq!(shares(&ended), [None, Some(0.0)]);
         assert_eq!(ended[0].row.tick.outcome_reason.as_deref(), Some("timeout"));
 
-        // The row as the earlier process left it, with a probe field and the wanted rows.
+        // The row as the earlier process left it, with a probe field and the ids without a body.
         let mut row = of_before[0].row.tick.clone();
         (row.class, row.wanted) = (Some(relay_status::Class::Nip77), Some(12));
         relay_status::upsert_changed(db.postgres(), s(3), std::slice::from_ref(&row))
