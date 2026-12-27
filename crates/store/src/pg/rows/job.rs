@@ -832,8 +832,9 @@ pub struct BackupFacts {
     pub done_at: Option<SystemTime>,
     /// When maintain first saw a backup target with no backup yet (`Coordination::backup_target_seen`).
     pub target_at: Option<SystemTime>,
-    /// When the `backup run` that has no end yet moved last, Unix ms: its start, then each `backup_moved`. The row of a
-    /// dead process stays, with the time of its last step.
+    /// When the `backup run` that has no end yet began, Unix ms. The row of a dead process stays until the next run.
+    pub began_ms: Option<i64>,
+    /// When that run moved last, Unix ms: its start, then each `backup_moved`.
     pub moved_ms: Option<i64>,
     /// The partitions and PostgreSQL files that a failed verify marked bad, until the next backup.
     pub bad_chains: u64,
@@ -872,6 +873,8 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
                        AND jsonb_typeof(checkpoint -> 'cycle') = 'object' ORDER BY id DESC LIMIT 1), \
                     (SELECT count(*) FROM backup_proof WHERE record_bad), \
                     max(coalesce((checkpoint ->> 'moved_ms')::bigint, floor(extract(epoch FROM started) * 1000)::bigint)) \
+                      FILTER (WHERE state = 'running' AND args ->> 'by' = $2), \
+                    max(floor(extract(epoch FROM started) * 1000)::bigint) \
                       FILTER (WHERE state = 'running' AND args ->> 'by' = $2) \
              FROM job WHERE name = $1",
             &[&BACKUP, &BACKUP_RUN, &now],
@@ -883,6 +886,7 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
     Ok(BackupFacts {
         done_at: get(&row, 0, at)?,
         target_at: get(&row, 1, at)?,
+        began_ms: get(&row, 6, at)?,
         moved_ms: get(&row, 5, at)?,
         bad_chains: count(2)?,
         record_bad: count(4)?,

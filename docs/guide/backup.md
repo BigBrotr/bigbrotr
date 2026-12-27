@@ -5,8 +5,9 @@ day. You do nothing. The hour is `quiet_hour` in `bigbrotr.toml`: 03:00 of your 
 that is due while a long job runs waits for its end, until one hour after `quiet_hour` at most; then it goes between two
 steps of that job. It does not wait for a job that stands still itself, under a disk guard or behind a late live.
 `./bigbrotr status` says how old the newest is, and when it was last proven. The alert `BackupLate` comes after 26 hours
-without a backup, and when a part of it had no proof for 33 days. A backup that runs and moves is not late, however long
-it takes; one that gave no sign for 30 minutes is.
+without a backup, and when a part of it had no proof for 33 days. A backup that began in time and moves is not late,
+however long it takes; one that gave no sign for 30 minutes is. A new try after a failed one does not end the alert: a
+backup that is done does.
 
 ## Look at the backups
 

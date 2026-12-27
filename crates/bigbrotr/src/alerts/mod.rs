@@ -130,7 +130,7 @@ pub(crate) struct Backup {
     pub(crate) age_ms: Option<i64>,
     /// No backup is done yet: `age_ms` counts from the first sight of the target.
     pub(crate) none_done: bool,
-    /// A `backup run` goes on and moves.
+    /// A `backup run` that began before the last good backup was `BACKUP_LATE_MS` old goes on and moves.
     pub(crate) moves: bool,
     /// The partitions whose backup chain a failed verify marked bad; `None` while not read.
     pub(crate) chain_bad: Option<u64>,
@@ -696,8 +696,8 @@ pub(crate) const RULES: &[Rule] = &[
         severity: Severity::Warn,
         sends: true,
         when: "a backup target is set, the last good backup is more than 26 h old (with no backup yet, the target was set \
-              more than 26 h ago), and no run goes on that gave a sign in the last 30 min; or a partition of the newest \
-              backup has had no passed proof for 33 days",
+              more than 26 h ago), and no run that began before that goes on and gave a sign in the last 30 min; or a \
+              partition of the newest backup has had no passed proof for 33 days",
         condition: |i| {
             let b = i.backup.as_ref()?;
             let late = b.age_ms.filter(|a| *a > BACKUP_LATE_MS && !b.moves);

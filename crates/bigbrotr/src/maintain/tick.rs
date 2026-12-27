@@ -32,8 +32,8 @@ use bigbrotr_store::{Error, Store};
 
 use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{
-    self, BACKUP_STANDS_MS, Backup, Behind, Beside, Busy, Change, Evaluation, Inputs, Previous,
-    RelayDown,
+    self, BACKUP_LATE_MS, BACKUP_STANDS_MS, Backup, Behind, Beside, Busy, Change, Evaluation,
+    Inputs, Previous, RelayDown,
 };
 use crate::config::FromKeys;
 use crate::date::unix_ms;
@@ -510,15 +510,18 @@ impl Maintain<'_> {
             let seconds = unix_ms(done_at).div_euclid(1_000);
             self.courier.metrics.last_backup.set(seconds);
         }
+        let from_ms = facts.done_at.or(facts.target_at).map(unix_ms);
+        // A run that began after the alert was due is a new try: it says nothing of the end of the fault.
+        let in_time = from_ms
+            .zip(facts.began_ms)
+            .is_some_and(|(from_ms, began_ms)| began_ms.saturating_sub(from_ms) <= BACKUP_LATE_MS);
         Ok(Some(Backup {
-            age_ms: facts
-                .done_at
-                .or(facts.target_at)
-                .map(|t| unix_ms(now).saturating_sub(unix_ms(t))),
+            age_ms: from_ms.map(|from_ms| unix_ms(now).saturating_sub(from_ms)),
             none_done: facts.done_at.is_none(),
-            moves: facts.moved_ms.is_some_and(|at_ms| {
-                unix_ms(now).abs_diff(at_ms) <= BACKUP_STANDS_MS.unsigned_abs()
-            }),
+            moves: in_time
+                && facts.moved_ms.is_some_and(|at_ms| {
+                    unix_ms(now).abs_diff(at_ms) <= BACKUP_STANDS_MS.unsigned_abs()
+                }),
             chain_bad: Some(facts.bad_chains),
             record_bad: facts.record_bad,
             late_proof: facts

@@ -61,6 +61,7 @@ async fn backup_facts_read_the_runs() {
     let first_sight = BackupFacts {
         target_at: Some(t(DAY_START)),
         // The run with no end, from its start on.
+        began_ms: Some(1_796_893_200_000),
         moved_ms: Some(1_796_893_200_000),
         ..BackupFacts::default()
     };
@@ -93,6 +94,7 @@ async fn backup_facts_read_the_runs() {
         let want = BackupFacts {
             done_at: done.map(|s| t(DAY_START + s)),
             target_at: Some(t(DAY_START)),
+            began_ms: Some(1_796_893_200_000),
             moved_ms: Some(1_796_893_260_000),
             bad_chains: 2,
             record_bad: 1,
