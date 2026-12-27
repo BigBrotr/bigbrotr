@@ -864,7 +864,7 @@ mod live {
                 break refusal;
             }
         };
-        assert_eq!((refusal.key(), refusal.is_no()), ("blocked".into(), true));
+        assert_eq!((refusal.key(), refusal.is_no()), ("blocked", true));
         turn().await;
         assert_eq!(relay.live().len(), 3, "the three filters, once each");
         let s = run.actor.status();

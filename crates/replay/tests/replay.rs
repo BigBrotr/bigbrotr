@@ -1444,7 +1444,7 @@ fn refused_neg() {
         assert_eq!(recv(&mut ws)[0], json!("CLOSED"));
         assert_eq!(neg(&mut ws, &open), Err("auth-required".to_owned()));
         authenticate(&mut ws, key, &c);
-        assert_eq!(req(&mut ws, "all", &[open.clone()]).len(), seen);
+        assert_eq!(req(&mut ws, "all", std::slice::from_ref(&open)).len(), seen);
         assert_eq!(neg(&mut ws, &open), Ok(seen));
     }
     let mut ws = connect_at(handle.addr(1), "/");

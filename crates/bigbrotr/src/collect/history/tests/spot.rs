@@ -712,11 +712,11 @@ async fn missing_known_counts_all() {
 // SQL of this test; the kinds of docs/spec/collect.md#restricted written out here, not the constant of `core`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn restricted_never_sampled() {
-    never_sampled(Hostile::AuthorOnly, None).await;
+    Box::pin(never_sampled(Hostile::AuthorOnly, None)).await;
     let signer = Signer::from_secret([200; 32]).unwrap();
     let (_offset, offset) = watch::channel(Some(0));
     let key = Identity::new(Arc::new(signer), offset);
-    never_sampled(Hostile::AuthReadOwn, Some(key)).await;
+    Box::pin(never_sampled(Hostile::AuthReadOwn, Some(key))).await;
 }
 
 async fn never_sampled(mode: Hostile, auth: Option<Identity>) {
