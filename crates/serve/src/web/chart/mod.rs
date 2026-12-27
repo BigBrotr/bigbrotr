@@ -205,8 +205,8 @@ enum Head {
 enum Cell {
     /// A period, an instant, a word of a closed list.
     Text(String),
-    /// A name of any length.
-    Name(String),
+    /// A name of any length, and the rows that are of it: those below the first have no cell for it.
+    Name(String, usize),
     Number(String),
     /// A number with its unit.
     Quantity(Html),

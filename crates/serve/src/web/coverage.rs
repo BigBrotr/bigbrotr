@@ -19,6 +19,7 @@ use super::chart::{
     self, Axis as Along, Band, Chart, Frame, Part, Plot, Series, Share as Of, Tables,
     Value as Drawn,
 };
+use super::filters::Filters;
 use super::fmt;
 use super::head::{Context, Share, Visit};
 use super::html::Html;
@@ -308,19 +309,25 @@ struct Stopped {
     months: String,
 }
 
-fn stopped(window: &Window) -> Stopped {
-    let status = match window.status {
+/// The status of a session beside its lens: how much of its window it covers.
+pub(super) fn status(status: Status) -> Html {
+    let lens = match status {
+        Status::Ok => Lens::Ok,
         Status::Open => Lens::Open,
         status if status.covers_nothing() => Lens::Down,
         _ => Lens::Part,
     };
+    state::lens(lens, status.as_str())
+}
+
+fn stopped(window: &Window) -> Stopped {
     let month = |second: u64| {
         let day = created_day(second);
         day.get(..7).unwrap_or(&day).to_owned()
     };
     let (from, to) = (month(window.t_from), month(window.t_to.saturating_sub(1)));
     Stopped {
-        status: state::lens(status, window.status.as_str()),
+        status: status(window.status),
         months: if from == to {
             from
         } else {
@@ -329,12 +336,24 @@ fn stopped(window: &Window) -> Stopped {
     }
 }
 
-/// The rows of the relays with the bands of one axis, their key and the years over them.
-fn relays(
+/// The relays with their bands on one axis.
+#[derive(Template)]
+#[template(path = "coverage-bands.html")]
+struct Bands {
+    key: Html,
+    years: Html,
+    rows: Vec<Relay>,
+    /// All of one relay, whose page it is.
+    is_one: bool,
+}
+
+/// The table of the relays with their bands; `is_one`: on the page of the one relay that they are of.
+pub(super) fn relays(
     context: &Context,
     items: &[RelayCoverage],
     axis: (u64, u64),
-) -> (Vec<Relay>, Html, Html) {
+    is_one: bool,
+) -> Html {
     let bands: Vec<Band<'_>> = items
         .iter()
         .map(|item| Band {
@@ -363,12 +382,21 @@ fn relays(
             refused: item.refused,
         }
     });
-    (rows.collect(), drawn.key, drawn.years)
+    Html::of(&Bands {
+        rows: rows.collect(),
+        key: drawn.key,
+        years: drawn.years,
+        is_one,
+    })
 }
 
 /// The seconds of `created_at` that the bands stand on: those of the filter, else from the year of the oldest window to
 /// the end of the day that the tables are complete to.
-fn axis(items: &[RelayCoverage], filter: &CoverageFilter, complete_to: &str) -> (u64, u64) {
+pub(super) fn axis(
+    items: &[RelayCoverage],
+    filter: &CoverageFilter,
+    complete_to: &str,
+) -> (u64, u64) {
     let last = match time::parse(complete_to, Axis::CreatedAt, End::Last) {
         Ok(Time::At(second)) => second,
         _ => 0,
@@ -385,74 +413,20 @@ fn axis(items: &[RelayCoverage], filter: &CoverageFilter, complete_to: &str) -> 
     (from, to.saturating_add(1).max(from.saturating_add(DAY)))
 }
 
-/// One filter of the relays with its values as links.
-struct Choice {
-    name: &'static str,
-    values: Vec<Value>,
-}
-
-struct Value {
-    text: String,
-    href: String,
-    is_on: bool,
-    /// A word of the API, and not "all".
-    is_word: bool,
-}
-
-fn choices(address: &Address, filter: &CoverageFilter) -> Vec<Choice> {
-    let to = |name: &str, value: &str| address.to(PATH, &["by", "cursor"], &[(name, value)]);
-    let all = |name: &str, is_on: bool| Value {
-        text: "all".to_owned(),
-        href: to(name, ""),
-        is_on,
-        is_word: false,
-    };
-    let word = |name: &str, text: &str, value: &str, is_on: bool| Value {
-        text: text.to_owned(),
-        href: to(name, value),
-        is_on,
-        is_word: true,
-    };
-    let given = |name: &'static str| -> Vec<&str> {
-        let values = address.values(name).flat_map(|value| value.split(','));
-        values.collect()
-    };
-    let mut choices = Vec::new();
+fn choices(address: &Address, filter: &CoverageFilter) -> Html {
+    let mut choices = Filters::new(address, PATH, &["by", "cursor"]);
     // What the page has no list of, only while the filter has it.
     if let Some(relay) = &filter.relay {
-        let shown = relay.shown();
-        choices.push(Choice {
-            name: "relay",
-            values: vec![
-                all("relay", false),
-                word("relay", &shown, relay.as_str(), true),
-            ],
-        });
+        choices.only("relay", &relay.shown(), relay.as_str());
     }
     for (name, words) in SEVERAL {
-        let on = given(name);
-        let mut values = vec![all(name, on.is_empty())];
-        for text in words {
-            // a link adds its value, or takes it away
-            let is_on = on.contains(text);
-            let mut with: Vec<&str> = on.iter().copied().filter(|v| v != text).collect();
-            with.extend((!is_on).then_some(*text));
-            values.push(word(name, text, &with.join(","), is_on));
-        }
-        choices.push(Choice { name, values });
+        choices.several(name, words);
     }
     let statuses = Status::ALL.into_iter().filter(|s| *s != Status::Open);
-    let one = [
-        ("method", METHODS.to_vec()),
-        ("status", statuses.map(Status::as_str).collect()),
-    ];
-    for (name, words) in one {
-        let on = given(name);
-        let mut values = vec![all(name, on.is_empty())];
-        values.extend(words.iter().map(|w| word(name, w, w, on.contains(w))));
-        choices.push(Choice { name, values });
-    }
-    choices
+    let statuses: Vec<&str> = statuses.map(Status::as_str).collect();
+    choices.one("method", &METHODS);
+    choices.one("status", &statuses);
+    choices.into()
 }
 
 #[derive(Template)]
@@ -474,10 +448,10 @@ struct CoveragePage {
     /// The months with low coverage, in words.
     low: String,
     earlier: Option<String>,
-    relays: Option<Vec<Relay>>,
-    choices: Vec<Choice>,
-    key: Html,
-    years: Html,
+    /// The relays of the page; `None` on a page of the months.
+    relays: Option<usize>,
+    bands: Html,
+    choices: Html,
     is_first: bool,
     first: String,
     next: Option<String>,
@@ -523,7 +497,7 @@ impl CoveragePage {
             _ => &[],
         };
         let axis = axis(items, filter, complete_to.as_deref().unwrap_or_default());
-        let (rows, key, years) = relays(&base.context, items, axis);
+        let bands = relays(&base.context, items, axis, false);
         let next = of_relays.and_then(|doc| doc.page.next.as_deref());
         let mut sources = Vec::new();
         if lists.months.is_some() {
@@ -577,10 +551,9 @@ impl CoveragePage {
             months: months.map(|_| chart.map(|chart| chart.figure).unwrap_or_default()),
             earlier: earlier
                 .map(|next| address.to(PATH, own_months, &[("by", "month"), ("cursor", next)])),
-            relays: of_relays.map(|_| rows),
+            relays: of_relays.map(|_| items.len()),
+            bands,
             choices: choices(address, filter),
-            key,
-            years,
             is_first: !address.has("cursor"),
             first: address.to(PATH, &["by", "cursor"], &[]),
             next: next.map(|next| address.to(PATH, &["by"], &[("cursor", next)])),

@@ -369,7 +369,8 @@ fn numbers(
     for (relay, days) in relays.iter().zip(days) {
         for (k, day) in days.iter().enumerate() {
             let mut row = Vec::new();
-            row.extend(many.then(|| Cell::Name(fmt::visible(relay.relay))));
+            // the address is long: it stands once for all the days of its relay
+            row.extend((many && k == 0).then(|| Cell::Name(fmt::visible(relay.relay), days.len())));
             row.push(Cell::Text(plot.x.key(k)));
             match day {
                 None => row.push(Cell::Gap(names.len() + medians.len(), STOPPED)),

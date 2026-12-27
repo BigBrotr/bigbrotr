@@ -163,8 +163,9 @@ async fn config_anonymous_block() {
     );
 }
 
-// Property: every reader who may read opens the page about the installation, with the limits of that reader; its fields
-// are tested beside its template. Source of truth: `/v1/meta` for the same reader.
+// Property: every reader who may read opens the page about the installation, with the limits of that reader, and the
+// operator of a relay reads there what the page of the relay says after a refusal, with the way to that page; its fields
+// are tested beside its template. Source of truth: `/v1/meta` for the same reader, and docs/spec/census.md#refusals.
 #[tokio::test]
 async fn about_page() {
     let db = TempDb::new().await;
@@ -181,14 +182,21 @@ async fn about_page() {
     assert!(page.iter().any(|tag| tag.get("href") == Some(contact)));
     let operators = words(within(&page, "operators"));
     assert!(operators.contains(AGENT), "{operators}");
-    // no page of a relay is there yet, so none is said to say something
+    // the words that the page of a relay says of a refusal are those of the one rule
+    let rule = include_str!("../../../../docs/spec/census.md");
+    for (word, until) in [
+        ("waiting (rate limit)", " until <time>"),
+        ("refuses this installation", " since <date>"),
+    ] {
+        assert!(rule.contains(&format!("\"{word}{until}\"")), "{word}");
+        assert!(operators.contains(&format!("“{word}”")), "{operators}");
+    }
     assert!(
         operators.contains("gets one connection a day"),
         "{operators}"
     );
-    for absent in ["relay page", "refuses this installation"] {
-        assert!(!operators.contains(absent), "{absent}: {operators}");
-    }
+    let block = within(&page, "operators");
+    assert!(block.iter().any(|tag| tag.get("href") == Some("/relays")));
 
     let operator = asked(addr, "/about", OPS).await;
     let state = state_of(operator.text());
