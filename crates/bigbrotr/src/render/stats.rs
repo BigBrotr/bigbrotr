@@ -631,12 +631,18 @@ impl Answer for CitedDoc {
         frame!(self, &[], None)
     }
 
-    fn facts(&self, _style: &Style) -> Vec<Fact> {
+    fn facts(&self, style: &Style) -> Vec<Fact> {
         let day = inert_line(&self.citation.cut.as_of);
-        vec![(
+        let mut facts = vec![(
             "counted".into(),
             vec![format!("what arrived here on {day} alone")],
-        )]
+        )];
+        let is_elsewhere = self.items.iter().flatten().any(|i| i.event.is_none());
+        if style.tty && is_elsewhere {
+            let only = "those of this record alone: --only stored";
+            facts.push(("stored".into(), vec![only.to_owned()]));
+        }
+        facts
     }
 }
 

@@ -6,10 +6,10 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{RawQuery, State};
 use bigbrotr_core::doc::{Network, RelayCount, RelayCountsDoc, RelayScope, RelaysBy, ScopeCounts};
-use bigbrotr_query::RelayFilter;
+use bigbrotr_query::{ReadError, RelayFilter};
 
 use super::address::Address;
-use super::blocks::{Answer, Choice, Choices, Source, Title};
+use super::blocks::{Answer, Choice, Choices, Source, Title, failed};
 use super::chart::{self, Chart, Compared, Frame, Rank, Ranking, Tables, Under, Whole};
 use super::fmt;
 use super::head::{Share, Visit};
@@ -59,13 +59,13 @@ pub(super) async fn map(
     };
     // One after the other: a request has one slot of its ClickHouse user.
     let networks = q.relay_counts(&all, RelaysBy::Network, budget).await?;
-    let countries = q.relay_counts(&clearnet, RelaysBy::Country, budget).await?;
+    let countries = q.relay_counts(&clearnet, RelaysBy::Country, budget).await;
     let base = visit.page(TITLE);
     let page = MapPage::new(
         base,
         &address,
         &networks,
-        &countries,
+        countries.as_ref(),
         app.installation.about.geo,
         tables,
     );
@@ -92,6 +92,8 @@ struct MapPage<'a> {
     choices: Html,
     networks: &'a RelayCountsDoc,
     countries: Option<Countries>,
+    /// In the place of the countries, when their read failed.
+    failed: Option<Html>,
     /// The census has a database that gives a place to an address.
     has_geo: bool,
 }
@@ -101,7 +103,7 @@ impl<'a> MapPage<'a> {
         base: Page,
         address: &Address,
         networks: &'a RelayCountsDoc,
-        countries: &'a RelayCountsDoc,
+        countries: Result<&'a RelayCountsDoc, &ReadError>,
         has_geo: bool,
         tables: Tables,
     ) -> MapPage<'a> {
@@ -122,14 +124,13 @@ impl<'a> MapPage<'a> {
             href: address.to(PATH, &[], &[("scope", name)]),
             is_here: name == scope,
         };
-        let cdn = countries
-            .items
-            .iter()
-            .find(|i| i.value.as_deref() == Some(CDN));
-        let placed = placed(countries);
+        let items = countries.map_or(&[][..], |doc| &doc.items);
+        let cdn = items.iter().find(|i| i.value.as_deref() == Some(CDN));
+        let placed = placed(items);
         let shown = has_geo && !placed.is_empty();
         let chart = shown.then(|| ranked(&placed, scope));
         let cdn = cdn.map_or((0, 0), |i| (i.relays, i.addresses_cdn.unwrap_or(0)));
+        let cdn = countries.is_ok().then_some(cdn);
         MapPage {
             page: Page {
                 as_of_ms: Some(networks.as_of_ms),
@@ -160,12 +161,13 @@ impl<'a> MapPage<'a> {
             }
             .into(),
             countries: chart.map(|chart| {
-                let unplaced = countries.items.iter().find(|i| i.value.is_none());
+                let unplaced = items.iter().find(|i| i.value.is_none());
                 Countries {
                     chart: chart.figure,
                     unplaced: unplaced.map_or(0, |i| i.relays),
                 }
             }),
+            failed: countries.err().map(|e| failed("By country", e)),
             has_geo,
             networks,
         }
@@ -184,19 +186,23 @@ impl<'a> MapPage<'a> {
 }
 
 /// How many countries have a relay, and the first one of them; with no place for any relay, how many relays there are,
-/// and with no check of one of them that nothing more is known.
+/// and with no check of one of them that nothing more is known. `cdn`: the relays behind a CDN and their addresses; `None`
+/// when their read failed.
 fn answer(
     networks: &RelayCountsDoc,
     placed: Option<&[&RelayCount]>,
-    (cdn, edges): (u64, u64),
+    cdn: Option<(u64, u64)>,
     scope: &str,
 ) -> Html {
     let one = |n: u64, one, many| if n == 1 { one } else { many };
-    let edges = format!(
-        "behind a CDN, on {} {}, in no country",
-        fmt::count(edges),
-        one(edges, "address", "addresses")
-    );
+    let on_a_cdn = cdn.map(|(relays, edges)| {
+        let on = format!(
+            "behind a CDN, on {} {}, in no country",
+            fmt::count(edges),
+            one(edges, "address", "addresses")
+        );
+        (fmt::number(relays), on)
+    });
     let first = placed.and_then(|placed| Some((placed, *placed.first()?)));
     let (value, words, beside) = match first {
         Some((placed, first)) => {
@@ -204,26 +210,24 @@ fn answer(
             let all = placed.iter().map(|country| country.relays).sum();
             let words = one(countries, "country has", "countries have");
             let code = first.value.as_deref().unwrap_or_default();
+            let most = (
+                fmt::share(fmt::ratio(first.relays, all)),
+                format!("of the relays with a place are in {code}"),
+            );
             (
                 countries,
                 format!("{words} a {scope} relay"),
-                vec![
-                    (
-                        fmt::share(fmt::ratio(first.relays, all)),
-                        format!("of the relays with a place are in {code}"),
-                    ),
-                    (fmt::number(cdn), edges),
-                ],
+                std::iter::once(most).chain(on_a_cdn).collect(),
             )
         }
         None => (
             networks.total,
             format!("{scope} {}", one(networks.total, "relay", "relays")),
             match networks.addresses {
-                Some(n) => vec![
-                    (fmt::number(n), one(n, "address", "addresses").to_owned()),
-                    (fmt::number(cdn), edges),
-                ],
+                Some(n) => {
+                    let all = (fmt::number(n), one(n, "address", "addresses").to_owned());
+                    std::iter::once(all).chain(on_a_cdn).collect()
+                }
                 None => vec![(
                     state::unknown("not checked yet"),
                     "on which addresses they are, and which are behind a CDN: the census checks each relay in turn"
@@ -242,9 +246,9 @@ fn answer(
 }
 
 /// The items that are a country.
-fn placed(countries: &RelayCountsDoc) -> Vec<&RelayCount> {
+fn placed(items: &[RelayCount]) -> Vec<&RelayCount> {
     let is_country = |i: &&RelayCount| i.value.as_deref().is_some_and(|value| value != CDN);
-    countries.items.iter().filter(is_country).collect()
+    items.iter().filter(is_country).collect()
 }
 
 fn ranked(countries: &[&RelayCount], scope: &str) -> Chart {
@@ -319,7 +323,7 @@ mod tests {
         .unwrap()
     }
 
-    fn text(countries: &RelayCountsDoc, has_geo: bool) -> String {
+    fn text(countries: Result<&RelayCountsDoc, &ReadError>, has_geo: bool) -> String {
         let networks = [
             (Some("clearnet"), 1_388, 1_009, 58),
             (Some("tor"), 89, 89, 0),
@@ -349,7 +353,7 @@ mod tests {
         let more = ["FI", "FR", "NL", "CA", "JP", "GB", "SG", "CH", "PL", "AT"];
         items.extend(more.map(|code| (Some(code), 20, 11, 0)));
         items.push((None, 33, 30, 0));
-        let text = text(&counts("country", &items), true);
+        let text = text(Ok(&counts("country", &items)), true);
         // 402 + 291 + 10 × 20 = 893, and the last two of them are the others
         for words in [
             "1 US 402 45.0 % 2 DE 291 32.6 %",
@@ -376,7 +380,7 @@ mod tests {
     fn no_database_is_no_country() {
         let items = [(Some("cdn"), 118, 0, 58), (None, 1_270, 951, 0)];
         let doc = counts("country", &items);
-        let none = text(&doc, false);
+        let none = text(Ok(&doc), false);
         assert!(
             none.contains("Location not measured: no geo database in [census]"),
             "{none}"
@@ -387,8 +391,30 @@ mod tests {
         );
         assert!(none.contains("clearnet 1,388"), "{none}");
         assert!(none.contains("1,477 collected relays"), "{none}");
-        let early = text(&doc, true);
+        let early = text(Ok(&doc), true);
         assert!(early.contains("No relay has a country yet"), "{early}");
         assert!(!none.contains("By country </") && !early.contains("not measured: no geo"));
+    }
+
+    // Property: where the read of the countries failed, a notice stands in their place, the networks stay, and no number
+    // comes from the read that failed. Source of truth: docs/spec/web.md#speed, "A block whose read fails".
+    #[test]
+    fn the_countries_fail_alone() {
+        let e = ReadError::SearchBuilding { progress: 3 };
+        let text = text(Err(&e), true);
+        for words in [
+            "By country: not read this time",
+            "1,477 collected relays",
+            "clearnet 1,388",
+        ] {
+            assert!(text.contains(words), "{words}: {text}");
+        }
+        for words in [
+            "No relay has a country",
+            "0 behind a CDN",
+            "Location not measured",
+        ] {
+            assert!(!text.contains(words), "{words}: {text}");
+        }
     }
 }

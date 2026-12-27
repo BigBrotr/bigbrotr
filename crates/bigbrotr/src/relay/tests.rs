@@ -6,8 +6,9 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
+use bigbrotr_core::RelayId;
 use bigbrotr_core::time::Time;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_replay::{Config, Handle, Rate, Server};
@@ -157,7 +158,7 @@ async fn run(
         hosts,
         turns.clone(),
         coordination,
-        (urls.len(), census_gap),
+        (urls.len(), census_gap, false),
     );
     let first = Instant::now();
     let drive = async {
@@ -663,7 +664,7 @@ async fn add_own_relay() {
         Fixed::default(),
         turns.clone(),
         coordination,
-        (1, census_gap(1)),
+        (1, census_gap(1), false),
     );
     let urls = ["WSS://Own.add.test:443/relay".to_owned()];
     let items = add::run(&urls, Arc::new(net), Arc::new(writes), turns).await;
@@ -744,6 +745,39 @@ async fn add_cap_reached() {
         (status.as_str(), attempts, next),
         ("waiting", 0, HOUR + 60_000 + hold)
     );
+}
+
+// Property: where collect runs, `relay add` of a new path on the host of a relay leaves the live socket of that relay, whose
+// row counts the dial, the 6 connections that are its part: with 6 of the 12 used it dials nothing and the URL is `waiting`;
+// with no collect it goes. Source of truth: docs/spec/collect.md#live-only, the upgrades of the replay relay.
+#[tokio::test]
+async fn add_leaves_live_its_part() {
+    for collects in [true, false] {
+        let db = record::database().await;
+        let net = replay_on(Ipv4Addr::LOCALHOST).await;
+        let at = |path: &str| format!("ws://live.add.test:{}/{path}", net.addr(0).port());
+        let known = record::R::active(100, &at("known"), 1, "up");
+        record::registry(&db, &[known], HOUR).await;
+        let connect = async || Coordination::connect(&db.postgres_url()).await.unwrap();
+        let now = UNIX_EPOCH + Duration::from_millis(HOUR.unsigned_abs());
+        for _ in 0..6 {
+            let counts = connect().await.count_connection(RelayId(100), now).await;
+            counts.unwrap();
+        }
+        let ip = vec![IpAddr::V4(Ipv4Addr::LOCALHOST)];
+        let hosts = Fixed(HashMap::from([("live.add.test".to_owned(), ip)]));
+        let turns = Arc::new(Turns::new(HOUR));
+        let one = (1, census_gap(1), collects);
+        let dialer = add::net(Guard::default(), hosts, turns.clone(), connect().await, one);
+        let writes = Arc::new(connect().await);
+        let items = add::run(&[at("new")], Arc::new(dialer), writes, turns).await;
+        let (item, dials) = (items.unwrap().remove(0), net.counters(0).upgrades.len());
+        let want = match collects {
+            true => (AddResult::Waiting, 0),
+            false => (AddResult::Added, 1),
+        };
+        assert_eq!((item.result, dials), want, "{item:?}");
+    }
 }
 
 // Property: `relay add` of a `.onion` URL with Tor off queues it with no attempt, due at the hold of `relay add`, and

@@ -31,7 +31,8 @@ use tokio_tungstenite::tungstenite::Message;
 
 use super::{Answer, History, Outcomes, Read, Request, Sub};
 use crate::actor::{
-    Fit, IdOutcome, Judged, LocalSet, Report, Room, Running, SAMPLE_MAX, Took, stop_signal, write,
+    Fit, IdOutcome, Judged, LocalSet, Note, Report, Room, Running, SAMPLE_MAX, Took, stop_signal,
+    write,
 };
 use crate::addr::Table;
 use crate::dial::{Resolve, Socket};
@@ -299,20 +300,20 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// a walk goes back from the end of its window, and the session ends with `remote_ids` summed over those that collect
     /// took.
     /// With `Shared::samples` the answers of its samples hold a history permit to the end, but for the waits of
-    /// `Standing`; at credit 0 before that permit comes, the session ends `no_credit`. `revisit`: the note of its row.
+    /// `Standing`; at credit 0 before that permit comes, the session ends `no_credit`.
     pub(super) async fn sync(
         &mut self,
         w: Window,
         session: SessionId,
         local: LocalSet,
-        revisit: bool,
+        note: Option<Note>,
     ) {
         // The kinds of the history sessions when they are listed (docs/spec/config.md#filters): collect gives a local
         // set of those kinds only, so a local id of another kind is no `have` id.
         let kinds = self.ctx.history_kinds.asked();
         let no_kind = kinds.as_ref().is_some_and(|k| k.is_empty());
         let mut s = self
-            .open_window(w, (session, None), Method::Neg, kinds, revisit)
+            .open_window(w, (session, None), Method::Neg, kinds, note)
             .await;
         if no_kind {
             // No history kind is kept (each kept kind is ephemeral, or none is): no `COUNT` and no `NEG-OPEN`, as a walk
@@ -335,7 +336,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let ended = match self.reserve(0).await {
             Err(answer) => Err(unsent(&answer)),
             Ok(_) => {
-                let todo = Todo::new(w, !revisit);
+                let todo = Todo::new(w, note.is_none());
                 self.pieces(todo, (&local, room), session, &mut s).await
             }
         };
@@ -488,6 +489,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     let list = Report::Need {
                         session,
                         window: p.w,
+                        local: u64::try_from(local.within(p.w).len()).unwrap_or(u64::MAX),
+                        shared: local.oldest_beside(p.w, &have),
                         remote_ids,
                         ids: need,
                         room: of_need,
@@ -1098,13 +1101,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 status
             };
         };
-        self.unsubscribe(&sub).await;
-        s.cost += r.cost;
-        s.found = s.found.saturating_add(r.found);
-        for (reason, n) in r.rejected {
-            let count = s.rejected.entry(reason).or_default();
-            *count = count.saturating_add(n);
+        s.takes(r);
+        if matches!(status, Status::Ok | Status::Inconsistent) {
+            self.ask_targets(session, &mut sub, s).await;
         }
+        self.unsubscribe(&sub).await;
         status
     }
 

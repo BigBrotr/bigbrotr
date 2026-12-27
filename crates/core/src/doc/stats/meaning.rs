@@ -254,7 +254,10 @@ meanings! {
             question: Question::Cited,
             axis: Axis::InsertDay,
             periods: &[],
-            params: &[words("reference", "any", &["any", "reply", "quote", "reaction", "repost", "zap"])],
+            params: &[
+                words("reference", "any", &["any", "reply", "quote", "reaction", "repost", "zap"]),
+                Param { name: "only", default: None, values: Some(&["stored"]) },
+            ],
             denominator: None,
             views: &["bb.cited_day"],
             field: None,

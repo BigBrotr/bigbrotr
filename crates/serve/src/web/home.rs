@@ -18,7 +18,7 @@ use bigbrotr_query::stats::{
 };
 use bigbrotr_query::{KindsSoFar, ReadError, RelayFilter};
 
-use super::blocks::{Notice, Source};
+use super::blocks::{Notice, Source, failed};
 use super::chart::{self, Axis, Compared, Frame, Plot, Rank, Ranking, Tables, Value, Whole};
 use super::fmt::{self, Reading, To};
 use super::go;
@@ -69,32 +69,32 @@ pub(super) async fn home(
     let mut known = Known {
         collects,
         only_imports: roles.is_empty(),
-        up: there(up)?,
         months,
         first_count,
         ..Known::default()
     };
+    known.up = known.unless_failed("Relays up", up);
     if let Some(day) = known.day().and_then(Date::parse_day) {
         let names = [Headline::EventsDay, Headline::RelaysAnswered];
         let days = headlines(&visit, &names, Some(day.days() + 1 - DAYS));
         let month = known.month();
         let families = async {
             match &month {
-                Some(month) => there(families(&visit, month).await),
-                None => Ok(None),
+                Some(month) => Some(families(&visit, month).await),
+                None => None,
             }
         };
         let (days, families) = visit.both(days, families).await;
-        (known.days, known.families) = (there(days)?, families?);
+        known.days = known.unless_failed("The last 30 days", days);
+        known.families = families.and_then(|read| known.unless_failed("Events by family", read));
     }
     if known.month().is_none() {
         // Before the first complete month: what is here so far. A status that cannot be read takes no page away.
         let (status, sightings) = tokio::join!(app.installation.status(), q.sightings());
         (known.status, known.sightings) = (status.ok(), Some(sightings));
         known.kinds = match q.largest_kinds(KINDS, budget).await {
-            Ok(kinds) => Some(kinds),
             Err(ReadError::QueryTooBroad { .. }) => None,
-            Err(e) => return Err(e.into()),
+            read => known.unless_failed("The largest kinds", read),
         };
     }
     let page = Page {
@@ -104,7 +104,7 @@ pub(super) async fn home(
     Ok(Html::of(&HomePage::new(page, &known, now_ms)))
 }
 
-/// The document, or `None` for one that is not there yet; any other error is the answer of the page.
+/// The document that the page is about, or `None` for one that is not there yet; any other error is the answer of the page.
 fn there<T>(read: Result<T, ReadError>) -> Result<Option<T>, Problem> {
     match read {
         Ok(doc) => Ok(Some(doc)),
@@ -207,9 +207,22 @@ struct Known {
     status: Option<StatusDoc>,
     sightings: Option<Sightings>,
     kinds: Option<KindsSoFar>,
+    /// A notice for each block whose read failed.
+    failed: Vec<Html>,
 }
 
 impl Known {
+    /// The document of one block, or `None` for one that is not there: its notice says why where the read failed.
+    fn unless_failed<T>(&mut self, of: &str, read: Result<T, ReadError>) -> Option<T> {
+        match read {
+            Ok(doc) => Some(doc),
+            Err(e) => {
+                self.failed.extend((!is_absent(&e)).then(|| failed(of, &e)));
+                None
+            }
+        }
+    }
+
     /// The periods of a headline, the oldest first.
     fn of(&self, name: Headline) -> Vec<&SummaryItem> {
         let docs = self.months.iter().chain(&self.days);
@@ -299,7 +312,7 @@ struct HomePage {
     /// The families of the month, and that month in words.
     families: Option<(Html, String)>,
     changes: Vec<String>,
-    notice: Option<Html>,
+    notices: Vec<Html>,
 }
 
 impl HomePage {
@@ -395,7 +408,10 @@ impl HomePage {
             days: by_day.map(|chart| chart.figure),
             families,
             changes: sentences(changes),
-            notice: notice(known, now_ms),
+            notices: notice(known, now_ms)
+                .into_iter()
+                .chain(known.failed.iter().cloned())
+                .collect(),
             page: Page {
                 as_of_ms: Some(as_of_ms),
                 numbers,
@@ -691,9 +707,10 @@ fn so_far(context: &Context, known: &Known) -> Option<SoFar> {
     let history = collect.map(|collect| &collect.relays);
     let history = history.filter(|relays| relays.history > 0).map(|relays| {
         format!(
-            "{} of {} relays are done",
+            "{} of {} {} done",
             fmt::count(relays.history_done.into()),
-            fmt::count(relays.history.into())
+            fmt::counted(relays.history, "relay"),
+            if relays.history == 1 { "is" } else { "are" }
         )
     });
     let as_of_ms = status.map_or(0, |status| status.as_of_ms);

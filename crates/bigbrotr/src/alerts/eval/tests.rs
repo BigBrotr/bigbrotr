@@ -629,7 +629,7 @@ fn a_cause_speaks_alone() {
         }
     }
     let all = |i: &mut Inputs| {
-        (i.live, i.live_lag_p95_s) = (Some((0, 3)), Some(9.0));
+        (i.live, i.live_lag_p95_s) = (Some((0, 3)), Some(9_000.0));
         (i.credit, i.rejected_total) = (Some(0), Some(9));
         (i.parts, i.chain) = (Some(400.0), Some(0.9));
         i.commit_limit_ms = Some(15_000);
@@ -1078,10 +1078,10 @@ const INPUTS: [(&str, Edit, Edit, Edit); 18] = [
 // alerts::a_reading_that_fails_ends_no_alert. Property: while a rule fires, a tick that did not read its input leaves
 // its row as it was, `since` and value included, with no change to post and the verdict as it was, also when that tick
 // is the first of a new maintain; the first tick that reads the input with nothing wrong ends it. A rule that does not
-// fire starts at no such tick. Every rule is in the table but eight: the rows of `RefusedHigh`, `ListedRelayDown`,
+// fire starts at no such tick. Every rule is in the table but these: the rows of `RefusedHigh`, `ListedRelayDown`,
 // `RelayMapCycle`, `RoleLate` and `TextIndexStopped` (maintain keeps the stop in its row while ClickHouse is silent and
 // over a restart) and the waits of `ClickHouseBusy` always hold a value, maintain counts that of `EngineDown` itself, and
-// `RoleDown` has `a_start_ends_no_role_down`. `InsertRejected` ends 10 min after the last refusal (`one_refusal_one_message`), and the
+// `RoleDown` has `a_start_ends_no_role_down`, and `LiveStopped` has `live_that_stands_still_is_told`. `InsertRejected` ends 10 min after the last refusal (`one_refusal_one_message`), and the
 // restarts of an engine have `an_engine_that_starts_again`. Source of truth: docs/spec/flow.md#alerts (the alert state:
 // "a value that was not read ends no alert").
 #[test]
@@ -1098,6 +1098,7 @@ fn a_reading_that_fails_ends_no_alert() {
         "RoleDown",
         "RoleLate",
         "TextIndexStopped",
+        "LiveStopped",
     ]);
     names.sort_unstable();
     names.dedup();

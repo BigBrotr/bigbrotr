@@ -358,6 +358,7 @@ async fn stats_routes_equal_query() {
     same(addr, "/v1/stats/cited", doc, &first).await;
     let ask = CitedAsk {
         reference: Reference::Reply,
+        only: None,
         as_of: Some(D),
     };
     let doc = stats::cited(q, &ask, page, ANSWER).await;
@@ -729,8 +730,8 @@ async fn refused_by_name() {
         ("/v1/events?with=marker".to_owned(), json!(["with"])),
         ("/v1/events/count?with=relays".to_owned(), json!(["with"])),
         (
-            "/v1/stats/cited?month=2026-12&reference=like".to_owned(),
-            json!(["reference", "month"]),
+            "/v1/stats/cited?month=2026-12&reference=like&only=x".to_owned(),
+            json!(["reference", "only", "month"]),
         ),
         (
             "/v1/stats/deletions?period=day".to_owned(),

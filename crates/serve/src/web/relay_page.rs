@@ -10,7 +10,6 @@ use bigbrotr_core::doc::{
     DayEvents, Health, HealthDay, MissingWord, RelayAlert, RelayDoc, RelayState, SeenOnNoOther,
     StatsRelayDoc,
 };
-use bigbrotr_core::relay_state::Words;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{relay_lines, shell_word};
@@ -281,10 +280,7 @@ fn head(context: &Context, doc: &RelayDoc, now_ms: i64) -> Vec<Html> {
     let health = relay_facts::health(doc);
     facts
         .push(health.unwrap_or_else(|| state::unknown("health not measured by this installation")));
-    if doc.refused.words == Some(Words::Paused) {
-        let waits = relay_lines::refused(&doc.refused, &cells::lines());
-        facts.extend(waits.map(|line| state::unknown(&line)));
-    }
+    facts.extend(relay_facts::waits(doc));
     facts.push(Html::text(doc.network.as_str()));
     let collected = if doc.collected {
         "collected"
@@ -502,10 +498,7 @@ fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>
     let collection = doc.collection.as_ref();
     let month = month_of(doc);
     let last = of.now_ms.div_euclid(fmt::DAY_MS) - 1;
-    let to = stats.map(|stats| stats.complete.complete_to.as_str());
-    let days = collection.and_then(|c| c.days.as_deref()).zip(to);
-    // the days of the relay can be ahead of the other tables
-    let days = days.map(|(days, to)| (days, days.last().map_or(to, |last| to.max(&last.day))));
+    let days = collection.and_then(|c| Some((c.days.as_deref()?, c.complete_to.as_deref()?)));
     let events = match days {
         Some((days, to)) => events_of_days(days, to),
         None => {

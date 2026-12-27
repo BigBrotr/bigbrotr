@@ -911,7 +911,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.relay/1",
         "the statistics of v0.4 and the removals of v0.5",
-        "/collection/events_30d /collection/days /collection/removals /collection/seen_on_no_other",
+        "/collection/events_30d /collection/days /collection/complete_to /collection/removals \
+         /collection/seen_on_no_other",
     ),
     (
         "bigbrotr.relay/1",

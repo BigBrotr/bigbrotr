@@ -383,8 +383,8 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
         stats("stats.authors", "authors"),
         of(
             "stats.cited",
-            "stats cited --reference reaction",
-            "/v1/stats/cited?reference=reaction".to_owned(),
+            "stats cited --reference reaction --only stored",
+            "/v1/stats/cited?reference=reaction&only=stored".to_owned(),
             "/params/reference",
             "reaction".into(),
         ),

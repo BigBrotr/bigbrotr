@@ -116,6 +116,7 @@ fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
     let v = match words.get(1).copied() {
         Some("s") => n,
         Some("ms") => n / 1000.0,
+        Some("min") => n * 60.0,
         // "3 ticks (30 s)": the seconds in the parenthesis.
         Some("ticks") => {
             assert_eq!(words[3], "s)", "{clause:?}");
@@ -162,7 +163,8 @@ pub(super) fn late(role: &'static str, age_ms: i64) -> RoleRow {
 /// of v0.3 (#1895). The clause of its condition cell that the rule holds, and the input that the clause names, set in
 /// the units of `Start`.
 type Set = fn(&mut Inputs, f64);
-const PROBES: [(&str, usize, Set); 10] = [
+const PROBES: [(&str, usize, Set); 11] = [
+    ("LiveStopped", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("LiveLagHigh", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("HistoryCreditZero", 0, |i, v| i.credit = Some(v as u64)),
     ("InsertRejected", 0, |i, v| {
@@ -184,6 +186,15 @@ const PROBES: [(&str, usize, Set); 10] = [
         i.commit_limit_ms = Some((v * 1000.0) as u64)
     }),
 ];
+
+/// The rules that hold too where the rule `name` does, and at its start value: `LiveLagHigh` has a smaller one on the
+/// same input as `LiveStopped`.
+fn beside(name: &str) -> &'static [&'static str] {
+    match name {
+        "LiveStopped" => &["LiveLagHigh"],
+        _ => &[],
+    }
+}
 
 /// The names of the rules that hold on `i`, in the order of `RULES`.
 fn holding(i: &Inputs) -> Vec<&'static str> {
@@ -435,7 +446,7 @@ fn hold_by_hand(name: &str) -> u64 {
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
 // `EngineDown`, `NothingLive`, `RoleLate`, `CollectionPaused`), `RelayMapCycle` and `DerivedLag` of v0.4,
-// `TextIndexStopped` of v0.9 and `ClickHouseBusy` of v1.0, once each; each has the severity, what it says and the fix of its row, and the hold time and
+// `TextIndexStopped` of v0.9, `ClickHouseBusy` and `LiveStopped` of v1.0, once each; each has the severity, what it says and the fix of its row, and the hold time and
 // the start value of its condition: at the start value the condition does not hold, past it, it does; its sentence for
 // `schema alerts` has the same numbers. Source of truth: the alerts table and the warnings table of
 // docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
@@ -446,6 +457,10 @@ fn rules_match_spec() {
     assert_eq!(
         clause("live lag > 5 s for 5 min", 0, 1.0),
         (Start::Above(5.0), 300)
+    );
+    assert_eq!(
+        clause("live lag > 30 min for 5 min", 0, 1.0),
+        (Start::Above(1_800.0), 300)
     );
     assert_eq!(
         clause("a limit above 5 s for 10 min (`a_ms` of b, c)", 0, 1.0),
@@ -518,9 +533,10 @@ fn rules_match_spec() {
         };
         let mut i = base.clone();
         set(&mut i, under);
-        assert_eq!(holding(&i), Vec::<&str>::new(), "{name} at {start:?}");
+        assert_eq!(holding(&i), beside(name), "{name} at {start:?}");
         set(&mut i, over);
-        assert_eq!(holding(&i), [name], "{name} past {start:?}");
+        let holds = [&[name][..], beside(name)].concat();
+        assert_eq!(holding(&i), holds, "{name} past {start:?}");
     }
     // Each number of the sentence that `schema alerts` prints is one of the condition in the specification.
     let numbers = |text: &str| -> BTreeSet<String> {
@@ -586,7 +602,13 @@ fn anchor_is_kebab() {
 #[test]
 fn conditions_at_start_values() {
     type Edit = fn(&mut Inputs);
-    let cases: [(&str, Edit, Edit, &str); 12] = [
+    let cases: [(&str, Edit, Edit, &str); 13] = [
+        (
+            "LiveStopped",
+            |i| i.live_lag_p95_s = Some(1_800.01),
+            |i| i.live_lag_p95_s = Some(1_800.0),
+            "live 30 min behind",
+        ),
         (
             "LiveLagHigh",
             |i| i.live_lag_p95_s = Some(5.01),
@@ -666,11 +688,11 @@ fn conditions_at_start_values() {
     for (name, meets, under, value) in cases {
         let mut i = base.clone();
         meets(&mut i);
-        assert_eq!(holding(&i), [name], "{name}");
+        assert_eq!(holding(&i), [&[name][..], beside(name)].concat(), "{name}");
         assert_eq!((rule(name).condition)(&i).as_deref(), Some(value));
         let mut i = base.clone();
         under(&mut i);
-        assert_eq!(holding(&i), Vec::<&str>::new(), "{name}");
+        assert_eq!(holding(&i), beside(name), "{name}");
     }
     let unread = Inputs {
         live_lag_p95_s: None,
@@ -754,6 +776,13 @@ fn one_refusal_one_message() {
 pub(super) fn asked(relays: &[Listed]) -> Beside {
     Beside {
         collected: relays.iter().map(|l| l.row.tick.relay).collect(),
+        hosts: relays
+            .iter()
+            .filter_map(|l| {
+                let url = canonical(&l.url).ok()?;
+                Some((u32::try_from(l.row.tick.relay).ok()?, url.host().to_owned()))
+            })
+            .collect(),
         ..Beside::default()
     }
 }
@@ -988,10 +1017,11 @@ async fn inputs_hostile_and_race() {
         }
         assert_eq!(holding(&i), ["SeenOnNoOtherHigh"], "part at {part_ms}");
         let value = value.unwrap();
-        assert_eq!(value, format!("relay {flood}: seen on no other 61.0%"));
-        for url in [hostile.as_str(), "wss://flood.example.net"] {
-            assert!(!value.contains(canonical(url).unwrap().host()), "{value}");
-        }
+        assert_eq!(
+            value,
+            format!("flood.example.net (relay {flood}): seen on no other 61.0%")
+        );
+        assert!(!value.contains(hostile.host()), "{value}");
     }
 }
 
@@ -1078,6 +1108,7 @@ async fn monitor_only_no_collect() {
 #[test]
 fn rules_of_collect_end_with_it() {
     let fired = [
+        ("LiveStopped", "live 9 h behind"),
         ("LiveLagHigh", "live lag 9.00 s"),
         ("HistoryCreditZero", "history speed 0 %"),
         ("SeenOnNoOtherHigh", "relay 7: seen on no other 90.0%"),
@@ -1108,8 +1139,8 @@ fn rules_of_collect_end_with_it() {
         };
         (fired.map(|(name, _)| goes_on(name)), e.verdict.state)
     };
-    assert_eq!(after(&monitor_only()), ([false; 3], VerdictState::Ok));
-    assert_eq!(after(&derived()), ([true; 3], VerdictState::Fail));
+    assert_eq!(after(&monitor_only()), ([false; 4], VerdictState::Ok));
+    assert_eq!(after(&derived()), ([true; 4], VerdictState::Fail));
 }
 
 // Property: the share that the tick of collect writes fires `SeenOnNoOtherHigh` for its relay. 30,000 bodies that live
@@ -1167,7 +1198,9 @@ async fn seen_on_no_other_fires() {
         if change == Some(firing) {
             assert_eq!(
                 e.changes[0].row.value,
-                Some(format!("relay {alone}: seen on no other 100.0%"))
+                Some(format!(
+                    "alone.example.net (relay {alone}): seen on no other 100.0%"
+                ))
             );
         }
         prev = e.next;
@@ -1388,36 +1421,101 @@ fn rules_file_matches_code() {
     assert!(file.contains("(`timedatectl status`)"));
 }
 
-// Property: `ListedRelayDown` names each listed relay with no answer by its id and its word, and no input of the
-// rule carries a host or a URL, so its value, which maintain writes into its log, holds no relay byte.
-// Source of truth: docs/spec/security.md#logs (a relay is its id in a log line),
-// docs/spec/flow.md#alerts (`ListedRelayDown`).
+/// The row of a rule that fires, with no value.
+fn calm_row() -> Alert {
+    Alert {
+        alert: "ListedRelayDown".to_owned(),
+        severity: alert_state::Severity::Warn,
+        state: alert_state::State::Firing,
+        since: Some(at(NOW)),
+        value: None,
+        resolved_at: None,
+        notified_at: None,
+        notify_error: None,
+        reading: None,
+    }
+}
+
+// alerts::names_the_relay. Property: `ListedRelayDown` and `RelayMapCycle` name a relay by its host and its id, three of
+// them and then the count of the others; the id alone tells two relays of one host apart, and stands alone for a relay
+// whose host is not known. The line of the log has the ids alone. Source of truth: docs/spec/flow.md#alerts, and
+// docs/spec/security.md#outbound and #logs (id and host in a message, the id in a log line).
 #[test]
-fn listed_relay_down_names_the_id() {
-    let beside = Beside {
-        listed: vec![
-            RelayDown {
-                relay: 912,
-                word: "failing",
-            },
-            RelayDown {
-                relay: 13,
+fn names_the_relay() {
+    let listed = |ids: std::ops::Range<u32>| {
+        let mut i = calm();
+        i.hosts = ids
+            .clone()
+            .map(|n| (n, "relay.example.com".into()))
+            .collect();
+        i.hosts.remove(&3);
+        i.listed_down = ids
+            .clone()
+            .map(|relay| RelayDown {
+                relay,
                 word: "down",
-            },
-        ],
-        ..Beside::default()
+            })
+            .collect();
+        i.map_broken = ids.collect();
+        ["ListedRelayDown", "RelayMapCycle"].map(|name| (rule(name).condition)(&i))
     };
-    let i = inputs(
-        &rows(governor(NOW, Some(part(NOW)))),
-        &[],
-        &derived(),
-        &beside,
-        NOW,
-    )
-    .unwrap();
+    assert_eq!(listed(1..1), [None, None]);
+    let [down, broken] = listed(1..4).map(Option::unwrap);
     assert_eq!(
-        (rule("ListedRelayDown").condition)(&i).as_deref(),
-        Some("relay 912 failing, relay 13 down")
+        down,
+        "relay.example.com (relay 1) down, relay.example.com (relay 2) down, relay 3 down"
+    );
+    assert_eq!(
+        broken,
+        "relay.example.com (relay 1), relay.example.com (relay 2), relay 3"
+    );
+    let [down, _] = listed(4..304).map(Option::unwrap);
+    assert!(
+        down.ends_with("relay.example.com (relay 6) down and 297 more"),
+        "{down}"
+    );
+    assert_eq!(
+        by_id(&down),
+        "relay 4 down, relay 5 down, relay 6 down and 297 more"
+    );
+    assert_eq!(by_id(&broken), "relay 1, relay 2, relay 3");
+    // its fix is a whole command, with the number of the first one
+    let mut row = calm_row();
+    row.value = Some(down);
+    assert_eq!(
+        fix(rule("ListedRelayDown"), &row),
+        ["bigbrotr relay show 4"]
+    );
+    for same in [
+        "",
+        "relay 7: seen on no other 90.0%",
+        "free 20.00 GB below 20.00 GB",
+        "a (relay 7",
+    ] {
+        assert_eq!(by_id(same), same);
+    }
+}
+
+// Property: every `critical` rule is a message, no warning is one, and of the `warn` rules those that the specification
+// names. Source of truth: docs/spec/flow.md#sent, read from the file.
+#[test]
+fn the_messages_of_the_spec() {
+    let flow = flow_md();
+    let (_, after) = flow.split_once("until somebody does something: ").unwrap();
+    let named = after.split_once('.').unwrap().0;
+    let named: BTreeSet<&str> = named.split('`').skip(1).step_by(2).collect();
+    for r in RULES {
+        let sends = match r.severity {
+            Severity::Critical => true,
+            Severity::Warn => named.contains(r.name),
+            Severity::Warning => false,
+        };
+        assert_eq!(r.sends, sends, "{}", r.name);
+    }
+    assert!(
+        named
+            .iter()
+            .all(|name| rule(name).severity == Severity::Warn)
     );
 }
 
@@ -1438,24 +1536,5 @@ fn derived_lag_names_three() {
     assert_eq!(
         (rule("DerivedLag").condition)(&i).as_deref(),
         Some("by_time, tags, id_index and 2 more not whole for 2 d 2 h")
-    );
-}
-
-// Property: `RelayMapCycle` names the addresses by their ids, 20 of them at most and the count of the others: an import
-// can bring any number. Source of truth: docs/spec/flow.md#alerts (`RelayMapCycle`), docs/spec/security.md#logs (a relay
-// is its id).
-#[test]
-fn a_map_cycle_names_twenty() {
-    let shown = |n: u32| {
-        let mut i = calm();
-        i.map_broken = (1..=n).collect();
-        (rule("RelayMapCycle").condition)(&i)
-    };
-    assert_eq!(shown(2).as_deref(), Some("relay 1, relay 2"));
-    assert!(shown(20).unwrap().ends_with("relay 19, relay 20"));
-    assert!(
-        shown(25)
-            .unwrap()
-            .ends_with("relay 19, relay 20 and 5 more")
     );
 }

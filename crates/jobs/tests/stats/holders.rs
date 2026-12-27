@@ -1,6 +1,6 @@
 //! The events that no audited holder still has: `no_holder_left` (docs/spec/statistics.md#no-holder-left).
 
-use crate::deletions::{Audit, Back, Given, Gone, Horizon, Says, relays, say};
+use crate::deletions::{Audit, Back, Below, Given, Gone, Horizon, Says, relays, say};
 use crate::overlap::{MONTH, START, monthly_rows, run};
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
 
@@ -35,11 +35,14 @@ WITH
     UNION ALL
     SELECT h.created_at, h.id, h.r, t.at, 'retention'
     FROM holders AS h INNER JOIN retention AS t ON if(t.relay = 3, 1, t.relay) = h.r
-    WHERE t.t_from <= h.created_at AND h.created_at < t.t_min),
+    WHERE t.t_from <= h.created_at AND h.created_at < t.t_min AND NOT arrayExists(k -> k.1 <= h.kind AND h.kind <= k.2, t.skipped)
+      AND h.id NOT IN (SELECT id FROM explained WHERE cause = 'superseded')
+      AND (t.access = 'auth' OR (h.id, h.r) IN (SELECT id, if(relay = 3, 1, relay) FROM sightings WHERE NOT endsWith(toString(method), '_auth')))),
   audited AS (
     SELECT DISTINCT h.id AS id, h.r AS r FROM holders AS h INNER JOIN sessions AS s ON if(s.relay = 3, 1, s.relay) = h.r
     WHERE s.method = 'neg' AND s.status = 'ok' AND s.compared > 0 AND s.t_from <= h.created_at AND h.created_at < s.t_to
-      AND s.ended > h.first AND s.filter != concat('{\"skipped\":[[', toString(h.kind), ',', toString(h.kind), ']]}')),
+      AND s.ended > h.first AND s.filter != concat('{\"skipped\":[[', toString(h.kind), ',', toString(h.kind), ']]}')
+      AND (s.access = 'auth' OR (h.id, h.r) IN (SELECT id, if(relay = 3, 1, relay) FROM sightings WHERE NOT endsWith(toString(method), '_auth')))),
   copy AS (
     SELECT h.id AS id, h.kind AS kind, h.r AS r, (h.id, h.r) IN (SELECT id, r FROM audited) AS audited,
            argMaxIf(c.cause, (c.at, c.cause != ''), c.at > h.last) AS cause
@@ -56,7 +59,9 @@ type Case = (u16, &'static str, &'static [u32], Vec<(u32, Says)>);
 // Property: each event of the month counts once under its kind, and once more when a holder was never audited after its
 // first sighting there, when a copy of it is gone for a stated cause, or when it is gone from every holder, each one
 // audited, with no cause. A return, or a sighting by another method after the removal, is a copy that is there. The
-// pseudo relay of an import holds nothing, two addresses of a relay are one holder, and a restricted kind has no row.
+// pseudo relay of an import holds nothing, two addresses of a relay are one holder, and a restricted kind has no row. A
+// horizon takes no copy of a kind that its audit did not ask, none of a replaced version, and an anonymous one, as an
+// anonymous audit, says nothing of a copy that only an authenticated session got.
 // Slices of one event give the rows of one slice. Source of truth: the cell written beside each kind here, and the
 // direct query.
 #[tokio::test]
@@ -67,7 +72,7 @@ async fn no_holder_left_equals_direct() {
     relays(&rig, 20).await;
     let (none_left, not_audited, caused, held) = ("0 0 1", "1 0 0", "0 1 0", "0 0 0");
     // Relays 1 (with 3) and 2 are audited, 10 never, 11 before the first sighting of the events, and 12 with a skipped kind.
-    let cases: [Case; 13] = [
+    let cases: [Case; 17] = [
         (
             1_001,
             none_left,
@@ -116,6 +121,25 @@ async fn no_holder_left_equals_direct() {
         (1_011, held, &[1, 2], vec![(1, Gone(LATER))]),
         // Its removal and its last sighting at one time: the relay gave it.
         (1_012, held, &[1], vec![(1, Gone(SEEN))]),
+        (
+            1_013,
+            held,
+            &[14],
+            vec![(14, Below("anon", "[(1013, 1013)]", LATER))],
+        ),
+        (
+            1_014,
+            caused,
+            &[14],
+            vec![(14, Below("anon", "[(1013, 1013)]", LATER))],
+        ),
+        (
+            1_015,
+            not_audited,
+            &[15],
+            vec![(15, Below("anon", "[]", LATER))],
+        ),
+        (1_016, caused, &[16], vec![(16, Below("auth", "[]", LATER))]),
         (4, "", &[1], vec![]),
     ];
     let author = hex32(0xa0, 1);
@@ -124,7 +148,12 @@ async fn no_holder_left_equals_direct() {
         let at = START + u64::from(*kind);
         let ev = Ev::new(*kind, &author, at, &hex32(0xe0, u64::from(*kind)), D).unseen();
         events.push(on.iter().fold(ev, |ev, &relay| {
-            ev.seen(relay, if relay == 4 { "import" } else { "live" }, SEEN, D)
+            let method = match relay {
+                4 => "import",
+                15 | 16 => "live_auth",
+                _ => "live",
+            };
+            ev.seen(relay, method, SEEN, D)
         }));
     }
     let article = |at: u64, n: u64| {
@@ -133,8 +162,10 @@ async fn no_holder_left_equals_direct() {
             .arrives(SEEN)
     };
     let (old, new) = (article(START, 1), article(START + 1, 2));
+    let below = article(START, 4).unseen().seen(14, "live", SEEN, D);
     let named = Ev::new(5, &author, T, &hex32(0xe1, 3), D).tag(&["e", &hex32(0xe0, 1_010)]);
-    let all: Vec<Ev> = events.iter().chain([&old, &new, &named]).cloned().collect();
+    let all = events.iter().chain([&old, &new, &below, &named]);
+    let all: Vec<Ev> = all.cloned().collect();
     rig.write(&all).await;
     rig.ch("INSERT INTO current SELECT kind, pubkey, 'x', max((created_at, bitNot(id))), 2 FROM events WHERE kind = 30023 GROUP BY ALL")
         .await;
@@ -149,17 +180,17 @@ async fn no_holder_left_equals_direct() {
         }
     }
     say(&rig, 1, &old, Gone(LATER)).await;
-    for relay in [3, 2, 13] {
+    for relay in [3, 2, 13, 14, 15, 16] {
         say(&rig, relay, &old, Audit("", AUDIT)).await;
     }
     say(&rig, 11, &old, Audit("", SEEN - 60)).await;
     say(&rig, 12, &old, Audit("{\"skipped\":[[1009,1009]]}", AUDIT)).await;
 
-    let mut expected: Vec<String> = cases[..12]
+    let mut expected: Vec<String> = cases[..16]
         .iter()
         .map(|(kind, cell, ..)| format!("{kind} 1 {cell}"))
         .collect();
-    expected.push("30023 2 0 1 0".to_owned());
+    expected.push("30023 3 0 1 0".to_owned());
     assert_eq!(rig.read(DIRECT).await, expected, "the direct query");
     for k in [ONE, 1] {
         run(&rig, "no_holder_left", MONTH, k).await.unwrap();
