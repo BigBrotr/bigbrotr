@@ -27,6 +27,10 @@ fn form(target: &str) -> String {
     names.dedup();
     let mut parts = path.trim_start_matches('/').split('/');
     let first = parts.next().unwrap_or_default();
+    // each of the nine filters of the list of relays joins every other one: each pair of them is asked
+    if first == "relays" {
+        names.truncate(2);
+    }
     format!("/{first}{}?{}", "/…".repeat(parts.count()), names.join("&"))
 }
 
@@ -130,6 +134,10 @@ async fn every_link_leads_somewhere() {
                 "/coverage?",
                 "/map?",
                 "/about?",
+                "/relays?",
+                "/relays/…?",
+                "/relays/…/…?",
+                "/relays/…/…?view",
             ] {
                 assert!(has(page), "{page}: {forms:?}");
             }
