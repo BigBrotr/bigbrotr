@@ -366,12 +366,18 @@ async fn outbox_record() -> TempDb {
         ),
     )
     .await;
-    // the events up to 12 days ago are below the horizon of r4, all are below the one of r10
-    for (relay, t_min) in [(4, start(12)), (10, end)] {
+    // the events up to 12 days ago are below the horizon of r4, all are below the one of r10, and below one of r4 whose
+    // audit asked none of their kinds
+    for (relay, t_min, skipped) in [
+        (4, start(12), "[]"),
+        (4, end, "[(0, 65535)]"),
+        (10, end, "[]"),
+    ] {
         run(
             &db,
             &format!(
-                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES ({relay}, {}, {relay}, 'anon', 0, {t_min}, 1)",
+                "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+                 VALUES ({relay}, {}, {relay}, 'anon', 0, {t_min}, 1, {skipped})",
                 ago(1)
             ),
         )
@@ -1157,7 +1163,9 @@ async fn a_miss_is_an_absence() {
             }
             if NOT_HELD.contains(&n) {
                 let on = |id: u8| want[&format!("wss://r{id}.example")].as_str();
-                assert_eq!((on(1), on(3)), ("seen", "missed"), "the event {n}");
+                // the silence of a relay says nothing of a replaced version
+                let lacks = if n == 11 { "NotCovered" } else { "missed" };
+                assert_eq!((on(1), on(3)), ("seen", lacks), "the event {n}");
                 for word in want.values_mut().filter(|w| *w != "NotCollected") {
                     "NoEvents".clone_into(word);
                 }

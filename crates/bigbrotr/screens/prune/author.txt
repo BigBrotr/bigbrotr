@@ -2,8 +2,8 @@ $ bigbrotr prune --author npub1sg6…63m
 plan     author npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m
          1,204 events · 41,118 rows in 3 partitions
          the events go, with their sightings and transitions
-         bigbrotr.toml has no filter for one author:
-         events of this author can arrive again from relays
+         no copy of a relay or of an import brings one back;
+         what the author dates later is collected as before
 frees    about 2 MB (estimate), as maintain compacts
          3 partitions (2026-11 → 2026-12, 2027-04),
          one at a time at its daily heavy hour, above the history guard
