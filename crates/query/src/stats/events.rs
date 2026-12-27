@@ -36,6 +36,8 @@ pub struct EventsAsk {
     pub compare: Option<Compare>,
     /// An insert day, days since 1970-01-01.
     pub as_of: Option<u16>,
+    /// For a reader that shows no bytes on disk: they take a read of their own.
+    pub without_disk: bool,
 }
 
 /// The events of each period and group of kinds.
@@ -104,7 +106,8 @@ pub async fn events(
         let coverage = of_months(r, months, last, frame.day).await?;
 
         let mut missing = Missing::default();
-        let disk = if period == Period::Month && !found.is_empty() {
+        let has_disk = period == Period::Month && !ask.without_disk;
+        let disk = if has_disk && !found.is_empty() {
             let read = on_disk(r, &groups, found.iter().chain(&others)).await?;
             let lists = [("items", &found), ("items.compared", &others)];
             for (list, of) in lists {

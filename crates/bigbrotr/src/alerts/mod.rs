@@ -61,6 +61,9 @@ const GROWTH: &str = "history guard in";
 pub(crate) const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
 /// `DerivedLag`: longer than any rebuild or day job takes on a machine that keeps up (start value).
 const DERIVED_MS: i64 = DAY_MS;
+/// `DerivedLag`: maintain was killed so many times in a row in one job (start value). Each new run goes on from the last
+/// table that ended, so one kill, as at a restart of the host, holds nothing back.
+const KILLS: i64 = 2;
 /// `DiskLow`: the 7-day growth reaches the history guard in fewer days than this (start value).
 const DISK_DAYS: u64 = 14;
 
@@ -134,6 +137,9 @@ pub(crate) struct Behind {
     pub(crate) incomplete: Vec<(String, i64)>,
     /// Since the oldest mark of an insert day whose rows a read index can lack; 0 with none.
     pub(crate) marked_ms: i64,
+    /// The job of the statistics that began most often since a run of it ended, and how often; `None`: none runs, and
+    /// none was cut.
+    pub(crate) cut: Option<(&'static str, i64)>,
 }
 
 /// A ClickHouse that refuses statements of a role, because it runs as many as it takes.
@@ -488,8 +494,9 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "DerivedLag",
         severity: Severity::Warn,
-        when: "a closed insert day that the statistics lack ended more than 24 h ago, or a table of them or a read index \
-               is not whole for more than 24 h, or a marked day of a read index waits longer, for 60 min",
+        when: "at once when maintain was killed 2 times in a row in the same job of the statistics; else a closed insert \
+               day that the statistics lack ended more than 24 h ago, or a table of them or a read index is not whole for \
+               more than 24 h, or a marked day of a read index waits longer, for 60 min",
         condition: |i| {
             let behind = i.behind.as_ref()?;
             let is_late = |ms: i64| ms > DERIVED_MS;
@@ -514,13 +521,23 @@ pub(crate) const RULES: &[Rule] = &[
             (!facts.is_empty()).then(|| facts.join(", "))
         },
         hold_s: 60 * 60,
-        at_once: None,
+        at_once: Some(|i| {
+            let (job, starts) = i.behind.as_ref()?.cut?;
+            let kills = starts - 1;
+            (kills >= KILLS).then(|| {
+                format!(
+                    "maintain was killed {kills} times in a row in {job}, most often for lack of memory: raise maintain \
+                     in [resources.memory_parts]"
+                )
+            })
+        }),
         exists: always,
         because: &CAUSES,
         read: |i, _| i.behind.is_some(),
         says: "searches by id or tag, or statistics, are incomplete",
         fix: "`bigbrotr doctor` names what is not whole; `docker compose logs maintain --tail 50` has the error of a job \
-              that fails each time",
+              that fails each time; for a killed maintain, a larger maintain in [resources.memory_parts] of bigbrotr.toml, \
+              then `bigbrotr config env && docker compose up -d`",
     },
     Rule {
         name: "DiskLow",
