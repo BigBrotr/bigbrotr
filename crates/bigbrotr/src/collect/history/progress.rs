@@ -9,7 +9,7 @@ use bigbrotr_core::{Class, RelayId};
 
 use super::Runner;
 use crate::collect::scheduler::ends::{self, ends};
-use crate::collect::scheduler::plan::{self, Inputs, Months};
+use crate::collect::scheduler::plan::{self, Far, Inputs, Months};
 use crate::collect::stages::{Progress, Wait};
 use crate::date::Date;
 use crate::status::stages::Received;
@@ -79,14 +79,18 @@ impl Runner {
             .zip(since_ms)
             .map(|(coverage, since_ms)| coverage.pace_since(since_ms))
             .unwrap_or_default();
+        let far: Vec<Far> = (inputs.relays.iter())
+            .map(|r| plan::how_far(r, inputs))
+            .collect();
         let mut months = Months::default();
-        let relays: Vec<ends::Relay> = (inputs.relays.iter())
-            .filter_map(|r| {
-                let own = plan::months(r, inputs);
-                months += own;
+        for f in &far {
+            months += f.months;
+        }
+        let relays: Vec<ends::Relay> = (inputs.relays.iter().zip(&far))
+            .filter_map(|(r, far)| {
                 Some(ends::Relay {
                     host: self.parts.board.url(r.id)?.host().to_owned(),
-                    months: own,
+                    months: far.months,
                     events: coverage.map_or(0, |c| c.events(r.id)),
                     pace: paced.get(&r.id).copied().unwrap_or_default(),
                 })
@@ -103,17 +107,16 @@ impl Runner {
                 events: r.events,
                 bytes: r.bytes,
             }),
-            reached: reached(inputs),
+            reached: reached(&far),
             ends: span.and_then(|span| ends(&relays, span)),
         }
     }
 }
 
-/// The day down to which half of the relays of `inputs`, or more, have given the range of their history; `None` when half
-/// of them are done with it, or with none.
-fn reached(inputs: &Inputs) -> Option<String> {
-    let next = inputs.relays.iter().map(|r| plan::left_of_range(r, inputs));
-    let mut tops: Vec<u64> = next.map(|w| w.map_or(0, |w| w.t_to)).collect();
+/// The day down to which half of the relays, or more, have given their history; `None` when half of them are done, or
+/// with none.
+fn reached(relays: &[Far]) -> Option<String> {
+    let mut tops: Vec<u64> = relays.iter().map(|r| r.top).collect();
     tops.sort_unstable();
     let half = tops.len().checked_sub(1)? / 2;
     let top = tops.get(half).filter(|t| **t > 0)?;
@@ -161,20 +164,20 @@ mod tests {
 
     // Property: the day is the highest one that half of the relays have below them, a relay that is done counts below
     // every day, and there is none once half of them are done; the seconds that a lost live connection leaves to ask
-    // above the range of a relay move it to no newer day. Source of truth: docs/spec/flow.md#history-progress, the
-    // windows here.
+    // above the range of a relay move it to no newer day, and add no month to those that are left. Source of truth:
+    // docs/spec/flow.md#history-progress, the windows here.
     #[test]
     fn half_of_the_relays() {
-        let of = |relays: &[plan::Relay]| {
-            reached(&Inputs {
-                clock: NOW,
-                since: 0,
-                relays: relays.to_vec(),
-                busy: HashSet::new(),
-                credit: 1,
-                ways: Ways::default(),
-            })
+        let inputs = Inputs {
+            clock: NOW,
+            since: 0,
+            relays: Vec::new(),
+            busy: HashSet::new(),
+            credit: 1,
+            ways: Ways::default(),
         };
+        let far = |r: &plan::Relay| plan::how_far(r, &inputs);
+        let of = |relays: &[plan::Relay]| reached(&relays.iter().map(far).collect::<Vec<_>>());
         let [nov, dec, mar, done] =
             [(1, NOV), (2, DEC), (3, MAR), (4, 0)].map(|(n, t)| relay(n, t));
         assert_eq!(
@@ -207,5 +210,9 @@ mod tests {
             Some("2023-12-01")
         );
         assert_eq!(of(&[&done, &mar].map(after_a_restart)), None);
+        for r in [&done, &mar, &dec] {
+            assert_eq!(far(&after_a_restart(r)), far(r));
+        }
+        assert_eq!(far(&done).months.done, far(&done).months.all);
     }
 }
