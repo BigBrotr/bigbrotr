@@ -48,7 +48,7 @@ pub(crate) struct RankArgs {
 /// `coverage`: the filters of `GET /v1/coverage` (docs/spec/api.md#res-coverage).
 #[derive(clap::Args, Debug)]
 pub(crate) struct CoverageArgs {
-    /// One row per relay and method, or one row per month
+    /// One row per relay, or one row per month
     #[arg(long, value_enum, default_value_t = By::Relay)]
     pub(crate) by: By,
     /// One relay

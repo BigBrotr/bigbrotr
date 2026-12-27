@@ -302,8 +302,8 @@ impl Asked {
         let named = self.given("month").or(self.given("until"));
         let named = named.and_then(last_month);
         let month = named.map_or(closed.clone(), |named| named.min(closed));
-        let since = self.given("since").and_then(fmt::first_of);
-        (since <= fmt::last_day(&month)).then_some(month)
+        let from = self.given("month").or(self.given("since"));
+        (from.and_then(fmt::first_of) <= fmt::last_day(&month)).then_some(month)
     }
 
     /// `events of kinds 1, 7`, the words after the number `n`.

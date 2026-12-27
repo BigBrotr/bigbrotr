@@ -121,7 +121,7 @@ pub async fn cited(
             (has_next, last) = (true, found.last().map(|c| c.place));
         };
         missing.0.extend(marks.0);
-        // the index has an event of a restricted kind too, and one that a prune took until its rebuild
+        // the index has an event that a prune took until its rebuild
         found.retain(|c| ask.only.is_none() || events.contains_key(&c.id));
         let items = found.into_iter().map(|c| {
             let event = events.remove(&c.id);
