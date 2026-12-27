@@ -10,7 +10,7 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::alerts::tests::{asked, calm};
-use crate::alerts::{Backup, Beside, Inputs, Previous, RelayDown, evaluate, inputs};
+use crate::alerts::{Backup, Beside, Evaluation, Inputs, Previous, RULES, evaluate, inputs};
 use crate::status::read;
 use crate::status::tests::{NOW, derived, governor, hostile_relay, part, stopped};
 
@@ -131,6 +131,15 @@ pub(crate) fn all_answered(c: &Courier) -> bool {
 
 /// A courier with `notify` and `heartbeat` as its targets.
 pub(crate) fn courier(notify: Option<Uri>, heartbeat: Option<Uri>) -> Courier {
+    sending(Notify::Action, notify, heartbeat)
+}
+
+/// The same with `[alerts] notify = "all"`.
+pub(crate) fn courier_of_all(notify: Option<Uri>, heartbeat: Option<Uri>) -> Courier {
+    sending(Notify::All, notify, heartbeat)
+}
+
+fn sending(sends: Notify, notify: Option<Uri>, heartbeat: Option<Uri>) -> Courier {
     let targets = Targets {
         notify: notify.map(|url| Target { name: NOTIFY, url }),
         heartbeat: heartbeat.map(|url| Target {
@@ -141,6 +150,7 @@ pub(crate) fn courier(notify: Option<Uri>, heartbeat: Option<Uri>) -> Courier {
     Courier::new(
         targets,
         "attic".to_owned(),
+        sends,
         NO_BOUND,
         AlertMetrics::default(),
     )
@@ -552,10 +562,22 @@ async fn notify_text_for_chat() {
         previous = e.next;
     }
     let page = anchor("BackupLate");
-    for (post, word) in posts.iter().zip(["warn", "resolved"]) {
-        let line = format!(
-            "[attic] {word} · BackupLate: last backup 31 h ago · fix: bigbrotr backup run · {page}"
-        );
+    assert!(!posts[0].fix.is_empty());
+    assert_eq!(
+        posts[1].fix,
+        Vec::<String>::new(),
+        "a fix for what has ended"
+    );
+    for (post, word) in posts
+        .iter()
+        .zip(["warn · BackupLate", "resolved · BackupLate"])
+    {
+        let fix = if word.starts_with("warn") {
+            " · fix: bigbrotr backup run"
+        } else {
+            ""
+        };
+        let line = format!("[attic] {word}: last backup 31 h ago{fix} · {page}");
         assert_eq!((&post.text, &post.content), (&line, &line));
         for marker in [hostile.host(), "a%20b", "x=1", "\u{1b}", "\u{202e}"] {
             assert!(!line.contains(marker), "{marker:?} in {line}");
@@ -563,48 +585,328 @@ async fn notify_text_for_chat() {
     }
 }
 
-// Property: with 300 relays of the list down, the line for a chat has 2,000 characters, the most that a Discord webhook
-// takes in `content`: the value is cut, with `…` at its end, and the first fix and the page stand; `value` has every
-// relay. With one relay down nothing is cut. Source of truth: docs/spec/deploy.md#monitoring, the limit of `content` in
-// the webhook reference of Discord, the lines written here.
+// Property: the line for a chat has 2,000 characters at most, the most that a Discord webhook takes in `content`: a
+// longer value is cut, with `…` at its end, and the first fix and the page stand; `value` has the whole. A short value
+// is not cut. Source of truth: docs/spec/deploy.md#monitoring, the limit of `content` in the webhook reference of
+// Discord, the lines written here.
 #[test]
 fn a_long_value_fits_a_chat() {
-    let post = |relays: u32| {
-        let i = Inputs {
-            listed_down: (0..relays)
-                .map(|n| RelayDown {
-                    relay: 10_000 + n,
-                    word: "down",
-                })
-                .collect(),
-            ..calm()
-        };
-        let held = evaluate(&i, &Previous::default(), NOW).next;
-        let e = evaluate(&i, &held, NOW + 300_000);
-        let change = e.changes.iter().find(|c| c.rule.name == "ListedRelayDown");
-        NotifyDoc::of(change.unwrap(), &e.verdict, "attic")
+    let mut i = calm();
+    i.record_parts_broken = Some(1);
+    let e = evaluate(&i, &Previous::default(), NOW);
+    let post = |value: &str| {
+        let mut change = e.changes[0].clone();
+        change.row.value = Some(value.to_owned());
+        NotifyDoc::of(&change, &e.verdict, "attic")
     };
-    let head = "[attic] warn · ListedRelayDown: relay 10000 down";
+    let head = "[attic] critical · RecordPartBroken: ";
     let tail = format!(
-        " · fix: bigbrotr relay show <url> · {}",
-        anchor("ListedRelayDown")
+        " · fix: bigbrotr doctor --report · {}",
+        anchor("RecordPartBroken")
     );
-    assert_eq!(post(1).text, format!("{head}{tail}"));
-    let long = post(300);
+    assert_eq!(post("short").text, format!("{head}short{tail}"));
+    let value = "é".repeat(2_000);
+    let long = post(&value);
     assert_eq!(long.text.chars().count(), 2_000);
     assert_eq!(long.text, long.content);
-    assert!(
-        long.text
-            .starts_with(&format!("{head}, relay 10001 down, "))
-    );
-    assert!(long.text.ends_with(&format!("…{tail}")), "{}", long.text);
-    assert!(long.value.ends_with(", relay 10299 down"));
+    assert!(long.text.starts_with(&format!("{head}éé")));
+    assert!(long.text.ends_with(&format!("é…{tail}")), "{}", long.text);
+    assert_eq!(long.value, value);
 }
 
-// notify_has_no_relay_bytes. Property: with markers in a relay URL (host, path and query), in its last error (a NOTICE
-// text with control and bidirectional characters) and in its invalid counts, the bodies of a forced `SeenOnNoOtherHigh`
-// (a relay of a marked host at 61%) and a forced `BackupLate`, read from the rows in PostgreSQL, hold no byte of any of
-// them and name the relay by id; nor does the answer of each request, nor the `Debug` of the targets, hold a byte of
+// alerts::only_what_needs_a_person. Property: a live lag that ends by itself sends no message, at its start and at its
+// end, while its row says that it fires, as `status` reads it; a role that is down and a late backup send one each, and
+// one each when they end; so does the one relay of an installation that does not answer, a `warn`. With
+// `[alerts] notify = "all"` each rule sends. Source of truth: docs/spec/flow.md#sent, the posts
+// that wait in the courier.
+#[tokio::test]
+async fn only_what_needs_a_person() {
+    let target = || Some("http://127.0.0.1:9/".parse().unwrap());
+    let sent = |c: &mut Courier, e: &Evaluation, now: i64| -> Vec<(String, Kind)> {
+        c.queue.clear();
+        // a post in flight holds the next one of its alert in the queue
+        c.in_flight = RULES.iter().map(|r| r.name.to_owned()).collect();
+        tick(c, Some((&e.changes, &e.verdict)), now);
+        let of = |(_, sent): &(i64, Sent)| match sent {
+            Sent::Notify { doc, .. } => Some((doc.alert.clone(), doc.kind)),
+            Sent::Heartbeat => None,
+        };
+        c.queue.iter().filter_map(of).collect()
+    };
+    let one = |name: &str, kind| vec![(name.to_owned(), kind)];
+    type Edit = fn(&mut Inputs);
+    let cases: [(&str, Edit, bool); 4] = [
+        ("LiveLagHigh", |i| i.live_lag_p95_s = Some(9.0), false),
+        ("NothingLive", |i| i.live = Some((0, 1)), true),
+        ("NothingLive", |i| i.live = Some((0, 2)), true),
+        (
+            "BackupLate",
+            |i| {
+                i.backup = Some(Backup {
+                    age_ms: Some(27 * 3_600_000),
+                    chain_bad: Some(0),
+                    ..Backup::default()
+                });
+            },
+            true,
+        ),
+    ];
+    for (name, edit, is_message) in cases {
+        let (mut quiet, mut all) = (courier(target(), None), courier_of_all(target(), None));
+        let mut i = calm();
+        edit(&mut i);
+        let held = evaluate(&i, &Previous::default(), NOW - 3_600_000).next;
+        let first = evaluate(&i, &Previous::default(), NOW - 3_600_000);
+        let start = if first.changes.is_empty() {
+            evaluate(&i, &held, NOW)
+        } else {
+            first
+        };
+        assert_eq!(start.next.firing(), [name]);
+        let mut calm = calm();
+        if name == "BackupLate" {
+            calm.backup = Some(Backup {
+                age_ms: Some(0),
+                chain_bad: Some(0),
+                ..Backup::default()
+            });
+        }
+        let end = evaluate(&calm, &start.next, NOW + 10_000);
+        for (e, kind) in [(&start, Kind::Firing), (&end, Kind::Resolved)] {
+            assert_eq!(sent(&mut all, e, NOW), one(name, kind));
+            let want = if is_message {
+                one(name, kind)
+            } else {
+                Vec::new()
+            };
+            assert_eq!(sent(&mut quiet, e, NOW), want, "{name}");
+        }
+    }
+
+    // every rule, by its row alone
+    let mut e = evaluate(&calm(), &Previous::default(), NOW);
+    let row = e.next.rows()[0].clone();
+    e.changes = RULES
+        .iter()
+        .map(|rule| Change {
+            rule,
+            row: Alert {
+                alert: rule.name.to_owned(),
+                severity: match rule.severity {
+                    Severity::Critical => alert_state::Severity::Critical,
+                    _ => alert_state::Severity::Warn,
+                },
+                since: Some(at(NOW)),
+                ..row.clone()
+            },
+        })
+        .collect();
+    let names =
+        |sent: Vec<(String, Kind)>| sent.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    let every = names(sent(&mut courier_of_all(target(), None), &e, NOW));
+    assert_eq!(every, RULES.iter().map(|r| r.name).collect::<Vec<_>>());
+    let down = names(sent(&mut courier(target(), None), &e, NOW));
+    assert!(down.contains(&"RoleDown".to_owned()) && !down.contains(&"RoleLate".to_owned()));
+}
+
+/// An installation whose maintain goes on, or starts again with another `[alerts] notify`: its courier, the state of its
+/// rules and the requests that the target got.
+struct Host {
+    courier: Courier,
+    previous: Previous,
+    undelivered: Vec<Change>,
+    got: mpsc::UnboundedReceiver<Got>,
+    url: Uri,
+}
+
+impl Host {
+    async fn new(sends: Notify) -> Host {
+        let (url, got) = receiver(Answering::Status(200)).await;
+        Host {
+            courier: sending(sends, Some(url.clone()), None),
+            previous: Previous::default(),
+            undelivered: Vec::new(),
+            got,
+            url,
+        }
+    }
+
+    fn starts_again(&mut self, sends: Notify) {
+        let stored = self.previous.rows().into_iter().cloned().collect();
+        self.previous = Previous::restore(stored);
+        self.undelivered = self.previous.undelivered();
+        self.courier = sending(sends, Some(self.url.clone()), None);
+    }
+
+    /// The posts of the tick on `i` at `now`, each answered: the alert and the type.
+    async fn posts(&mut self, i: &Inputs, now: i64) -> Vec<(String, Kind)> {
+        let e = evaluate(i, &self.previous, now);
+        self.previous = e.next.clone();
+        let mut changes = std::mem::take(&mut self.undelivered);
+        changes.extend(e.changes.iter().cloned());
+        tick(&mut self.courier, Some((&changes, &e.verdict)), now);
+        while !self.courier.in_flight.is_empty() {
+            let a = self.courier.answer().await;
+            if let Sent::Notify { doc, change_ms, .. } = a.sent {
+                self.previous
+                    .delivered(&doc.alert, change_ms, a.at_ms, a.error);
+            }
+        }
+        let mut posts = Vec::new();
+        while let Ok(g) = self.got.try_recv() {
+            let doc: NotifyDoc = serde_json::from_slice(&g.body).unwrap();
+            posts.push((doc.alert, doc.kind));
+        }
+        posts
+    }
+}
+
+// alerts::nothing_live_is_told. Property: no live relay for 10 min is one message, and its end is one, whatever the
+// number of relays to ask: with one relay, and with a relay that is blocked or added while the alert fires. Source of
+// truth: docs/spec/flow.md#sent, the requests that the receiver read.
+#[tokio::test]
+async fn nothing_live_is_told() {
+    let live = |live| Inputs {
+        live: Some(live),
+        ..calm()
+    };
+    let one = |kind| vec![("NothingLive".to_owned(), kind)];
+    let mut seen = Vec::new();
+    let cases = [(2, 2), (1, 1), (2, 1), (1, 2)];
+    for (first, then) in cases {
+        let mut host = Host::new(Notify::Action).await;
+        let mut posts = Vec::new();
+        for (minute, relays) in [
+            (0, (0, first)),
+            (10, (0, first)),
+            (11, (0, then)),
+            (12, (1, then)),
+        ] {
+            posts.push(host.posts(&live(relays), NOW + minute * 60_000).await);
+        }
+        seen.push(posts);
+    }
+    let want = [
+        Vec::new(),
+        one(Kind::Firing),
+        Vec::new(),
+        one(Kind::Resolved),
+    ];
+    assert_eq!(seen, cases.map(|_| want.to_vec()), "{cases:?}");
+}
+
+// alerts::live_that_stands_still_is_told. Property: when every write of live is refused while the engine answers, the lag
+// grows by a minute in each minute: one message goes out once it was above 30 min for 5 min, one at its end, and the
+// heartbeat stops between the two; a tick that did not read the lag ends nothing. A lag that comes back before 30 min
+// gives no message, and an engine that was down for 40 min gives its own alone, although the copies that waited for it
+// are as old when it answers again. Source of truth: docs/spec/flow.md#alerts (`LiveStopped`) and #one-message, the
+// requests that the receivers read.
+#[tokio::test]
+async fn live_that_stands_still_is_told() {
+    type At = fn(i32) -> Inputs;
+    let refused: At = |minute| Inputs {
+        live_lag_p95_s: match minute {
+            50 => None,
+            0..60 => Some(60.0 * f64::from(minute)),
+            _ => Some(0.3),
+        },
+        ..calm()
+    };
+    let slow: At = |minute| Inputs {
+        live_lag_p95_s: Some(if minute < 30 {
+            60.0 * f64::from(minute)
+        } else {
+            0.3
+        }),
+        ..calm()
+    };
+    let engine_down: At = |minute| Inputs {
+        engine_silent_ms: if minute < 41 {
+            i64::from(minute) * 60_000
+        } else {
+            0
+        },
+        live_lag_p95_s: Some(if minute < 44 {
+            60.0 * f64::from(minute)
+        } else {
+            0.3
+        }),
+        ..calm()
+    };
+    let (firing, resolved) = (Kind::Firing, Kind::Resolved);
+    let to = |last: i32| (0..=last).step_by(5);
+    for (at, told, beats) in [
+        (
+            refused,
+            vec![(36, "LiveStopped", firing), (60, "LiveStopped", resolved)],
+            to(35).chain([60, 65]).collect::<Vec<i32>>(),
+        ),
+        (slow, vec![], to(65).collect()),
+        (
+            engine_down,
+            vec![(2, "EngineDown", firing), (41, "EngineDown", resolved)],
+            [0].into_iter().chain((41..=65).step_by(5)).collect(),
+        ),
+    ] {
+        let (heartbeat, _seen) = receiver(Answering::Status(200)).await;
+        let mut host = Host::new(Notify::Action).await;
+        host.courier = sending(Notify::Action, Some(host.url.clone()), Some(heartbeat));
+        let (mut posts, mut beat) = (Vec::new(), Vec::new());
+        for minute in 0..=65 {
+            let now = NOW + i64::from(minute) * 60_000;
+            let sent = host.posts(&at(minute), now).await;
+            posts.extend(sent.into_iter().map(|(alert, kind)| (minute, alert, kind)));
+            let last = host.courier.beat.as_ref().unwrap();
+            beat.extend((last.at_ms == now).then_some(minute));
+        }
+        let told = told
+            .into_iter()
+            .map(|(at, name, kind)| (at, name.to_owned(), kind));
+        assert_eq!(posts, told.collect::<Vec<_>>());
+        assert_eq!(beat, beats);
+    }
+}
+
+// alerts::the_end_goes_where_the_start_went. Property: the end of an alert is a message exactly when its start was one,
+// also when maintain starts again with another `[alerts] notify`: `LiveLagHigh`, no message by itself, fires through that
+// start. Source of truth: docs/spec/flow.md#sent, the requests that the receiver read.
+#[tokio::test]
+async fn the_end_goes_where_the_start_went() {
+    let lag = |s| Inputs {
+        live_lag_p95_s: Some(s),
+        ..calm()
+    };
+    let one = |kind| vec![("LiveLagHigh".to_owned(), kind)];
+    let none = Vec::new;
+    let mut seen = Vec::new();
+    let cases = [
+        (Notify::All, Notify::Action),
+        (Notify::Action, Notify::All),
+        (Notify::Action, Notify::Action),
+        (Notify::All, Notify::All),
+    ];
+    for (before, after) in cases {
+        let mut host = Host::new(before).await;
+        assert_eq!(host.posts(&lag(9.0), NOW).await, none());
+        let start = host.posts(&lag(9.0), NOW + 300_000).await;
+        host.starts_again(after);
+        let again = host.posts(&lag(9.0), NOW + 310_000).await;
+        seen.push([start, again, host.posts(&lag(1.0), NOW + 320_000).await]);
+    }
+    let (start, end) = (|| one(Kind::Firing), || one(Kind::Resolved));
+    let want = [
+        [start(), none(), end()],
+        [none(), start(), end()],
+        [none(), none(), none()],
+        [start(), none(), end()],
+    ];
+    assert_eq!(seen, want, "{cases:?}");
+}
+
+// notify_has_no_relay_bytes. Property: with secret markers in the path and the query of a relay URL, in its last error (a
+// NOTICE text with control and bidirectional characters) and in its invalid counts, the bodies of a forced
+// `SeenOnNoOtherHigh` (that relay at 61%) and a forced `BackupLate`, read from the rows in PostgreSQL, hold no byte of
+// any of them and name the relay by its host and its id; nor does the answer of each request, nor the `Debug` of the targets, hold a byte of
 // the target URL. Source of truth: docs/spec/security.md#outbound (a relay by id and host only, no Nostr bytes), the
 // markers written here.
 #[tokio::test]
@@ -616,7 +918,7 @@ async fn notify_has_no_relay_bytes() {
     let hostile = hostile_relay(&db).await;
     let marked = canonical_relay(
         &db,
-        "wss://marker-host-5d2b.example.net/marker-path-81e0?marker-query=1",
+        "wss://chosen.example.net/marker-path-81e0?marker-query=1",
     )
     .await;
     row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
@@ -640,7 +942,7 @@ async fn notify_has_no_relay_bytes() {
     let names: Vec<&str> = e.changes.iter().map(|c| c.rule.name).collect();
     assert_eq!(names, ["SeenOnNoOtherHigh", "BackupLate"]);
     let (url, mut got) = receiver(Answering::Status(503)).await;
-    let mut c = courier(Some(url.clone()), Some(url));
+    let mut c = courier_of_all(Some(url.clone()), Some(url));
     tick(&mut c, Some((&e.changes, &e.verdict)), NOW);
     let mut texts = vec![format!("{:?}", c.targets)];
     for _ in 0..3 {
@@ -654,7 +956,9 @@ async fn notify_has_no_relay_bytes() {
         .find(|t| t.contains("SeenOnNoOtherHigh") && t.contains("format"))
         .unwrap();
     assert!(
-        text.contains(&format!("relay {marked}: seen on no other 61.0%")),
+        text.contains(&format!(
+            "chosen.example.net (relay {marked}): seen on no other 61.0%"
+        )),
         "{text}"
     );
     let markers = [
@@ -664,7 +968,6 @@ async fn notify_has_no_relay_bytes() {
         "\u{1b}[31mred",
         "\u{202e}",
         "bad\u{7}sig",
-        "marker-host-5d2b",
         "marker-path-81e0",
         "marker-query",
         "secret-path-7f3a",

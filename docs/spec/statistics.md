@@ -2358,7 +2358,7 @@ if(kind IN bigbrotr.one_time_kinds OR has({restricted}, kind), [], arrayDistinct
       kind IN (1, 1111), arrayConcat(arrayFilter(t -> t[4] = 'reply', cites), arrayFilter(t -> t[4] = 'root', cites),
                                      arrayReverse(arrayFilter(t -> t[4] != 'mention', cites))),
       kind = 7, arrayReverse(cites), cites), 1, 1)),
-    arrayMap(t -> concat('q', unhex(t[2])), arrayFilter(t -> t[1] = 'q' AND kind IN (1, 1111), refs)))))))
+    arrayMap(t -> concat('q', unhex(t[2])), arraySlice(arrayFilter(t -> t[1] = 'q' AND kind IN (1, 1111), refs), 1, 100)))))))
 
 -- {content_facets}: the two facets that read content; computed only in the send with {content} true
 arrayConcat(
@@ -2454,11 +2454,13 @@ CREATE TABLE bigbrotr.cited_day (
   ref       Enum8('any' = 0, 'reply' = 1, 'quote' = 2, 'reaction' = 3, 'repost' = 4, 'zap' = 5),   -- what gives the event its place
   target    FixedString(32),   -- the id that the references name; the event can be unknown here
   authors   UInt64,            -- different authors of the references of the kind ref, or of all of them
-  replies   UInt64,            -- the same of each kind of reference, whatever ref is
+  ranked    UInt64,            -- of these, the keys above 1/n in the ranking of run (v0.10)
+  replies   UInt64,            -- the different authors of each kind of reference, whatever ref is
   quotes    UInt64,
   reactions UInt64,
   reposts   UInt64,
-  zaps      UInt64
+  zaps      UInt64,
+  run       UInt32             -- the newest converged run of the ranking when the row was written; 0: there was none
 ) ENGINE = ReplacingMergeTree ORDER BY (ins, ref, target)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
@@ -2469,7 +2471,7 @@ The most cited events of an insert day: those that the most different authors re
 | Reference | The event it names | Kinds |
 |---|---|---|
 | `reply` | the parent: the `e` tag with the marker `reply`, else `root`, else the last one that is no `mention` (NIP-10); of a comment its `e` tag (NIP-22) | 1, 1111 |
-| `quote` | each id in a `q` tag; an address there is no event | 1, 1111 |
+| `quote` | the id in each of the first 100 `q` tags with one; an address there is no event | 1, 1111 |
 | `reaction` | the last `e` tag (NIP-25) | 7 |
 | `repost` | the first `e` tag (NIP-18) | 6, 16 |
 | `zap` | the first `e` tag (NIP-57) | 9735 |
@@ -2478,6 +2480,8 @@ Rules:
 
 - One author counts once for an event, a day and a kind of reference, and once in `authors` of `any`. So 10,000 replies of one key are one. The order is `authors`, then the id. It is never the number of events, which one key can make alone, and never a score that mixes the kinds.
 - An author who refers to an own event does not count. `id_index` gives the author of an event by 4 bytes of the key ([data.md#locators](data.md#locators)). A key that begins with the same 4 bytes is taken for this author, and all such keys together take one author from a count: a number is one too low at most. An own reference to an event that the record does not hold counts, and so does one to an event of a restricted kind ([collect.md#restricted](collect.md#restricted)), since the number goes to readers from whom this event is hidden, and one to an event that `id_index` lacks at that moment (a skipped insert whose day is still marked, a whole rebuild of the locator): such a number is one too high; a rebuild of `cited_day` knows the authors of all the events that are there then.
+- <a id="cited-ranked"></a>`ranked` counts, of `authors`, the keys of the ranking ([#rank](#rank)): those with a score above 1/n, which it puts closer to its seeds than a key picked at random. Keys are free to make, so a count of authors alone says nothing of who they are; this one is the opinion of the seeds, beside the count and never in its place: the order stays that of `authors`. The run is the newest converged one with its keys in `rank` when the day is counted, and the row names it, because `rank` keeps two runs and `rank_runs` every one. So the day job, which comes before the run of its day, counts with the run of the day before, and a rebuild counts every day with the newest run. With no such run `run` is 0 and nothing is known: so it is for each day before the first run, and after a restore for every past day, because the tables are built again before the next run. A rebuild of `cited_day` after that run gives them their number.
+- An event gives at most 101 rows: its parent and 100 quotes (start value): among 793,328 notes and comments of the test corpus none has more than 8 quotes (measured), and an event of 512 KiB has room for 7,000 (estimate).
 - The author of a zap receipt is the service that signed it. The payer that a receipt names is a claim that anyone can write 10,000 times, so it counts for nothing, and `zaps` is a small number.
 - The day is the insert day of the reference, as in `seen_day`. A reference dated long ago counts on the day that it came.
 - An event that the record does not hold has its row, and so has one that its author deleted.
@@ -2486,13 +2490,13 @@ Rules:
 
 The table keeps for each insert day the 1,000 events with the most authors of each kind of reference and of all of them: ten times the 100 that a page shows, so one key more or less at the edge moves no event that a reader sees.
 
-How: the facet `cited` holds the references of each new event, so the step reads no table for them ([#day-tags](#day-tags)). `cited_day.sql` writes one row for a target and an author into `cited_day_part`, with the kinds of reference as bits, slice by slice; `cited_day_sum.sql` counts them for each insert day ([#parts](#parts)). The key of the part gives the targets one after the other, so the statement holds the authors of a few at a time and no table of all of them. An own reference takes one author from a count at most. So only the events whose count is at most one below that of the last place can have a place, and only their authors are looked up: the result is exact. Where the last place of a kind of reference has one or two authors, that is every event with such a reference. A day whose count does not fit goes in ranges of the target, each with places of its own; the places of the day are among them, and the other rows are deleted from `cited_day_next` before it goes in place (`cited_day_places.sql`, test `run::a_statement_that_does_not_fit_is_cut`). 20 million made-up references to 4.8 million events, a day of a walk through the history, take 160 MiB and 70 CPU s (measured; 26.8.73, 4 threads, the limits of the jobs at `memory = "6GB"`).
+How: the facet `cited` holds the references of each new event, so the step reads no table for them ([#day-tags](#day-tags)). `cited_day.sql` writes one row for a target and an author into `cited_day_part`, with the kinds of reference as bits, slice by slice; `cited_day_sum.sql` counts them for each insert day ([#parts](#parts)). The key of the part gives the targets one after the other, so the statement holds the authors of a few at a time and no table of all of them. An own reference takes one author from a count at most. So only the events whose count is at most one below that of the last place can have a place, and only their authors are looked up: the result is exact. Where the last place of a kind of reference has one or two authors, that is every event with such a reference. The keys of the ranking are one set for the statement, 1% of the graph, and the author of each reference is looked up in it: 80,000 of them add 0.7 CPU s and 15 MiB to a day with 1.6 million events of the six kinds (measured). A day whose count does not fit goes in ranges of the target, each with places of its own; the places of the day are among them, and the other rows are deleted from `cited_day_next` before it goes in place (`cited_day_places.sql`, test `run::a_statement_that_does_not_fit_is_cut`). 20 million made-up references to 4.8 million events, a day of a walk through the history, take 160 MiB and 70 CPU s without the ranking, which adds about a tenth to both (measured; 26.8.73, 4 threads, the limits of the jobs at `memory = "6GB"`).
 
-Tests: `cited::equals_direct_count` (own references, one author with 1,000 replies, a repeated reaction, an unknown event, a deleted one, a late one; the day job in slices and a rebuild), `cited::one_key_cannot_lead`, `cited::one_place_for_an_event`.
+Tests: `cited::equals_direct_count` (own references, one author with 1,000 replies, a repeated reaction, an unknown event, a deleted one, a late one, the keys of the newest converged run; the day job in slices and a rebuild), `cited::one_key_cannot_lead`, `cited::one_place_for_an_event`, `cited::an_event_quotes_a_hundred`, `cited::a_day_names_its_run`.
 
 Question: q-127. Needs: `lean` or `full` for the six kinds. Measured on the test corpus, one insert day of 637,797 events in a record of 3.9 million (own engine, 26.8.73, 4 threads, one round before and one after, a loaded host): the whole day job reads 408.5 million rows with the table and the two kinds of one-time keys, 404.9 million before them. `cited_day.sql` reads 0.6 million rows in 0.2 CPU s, `cited_day_sum.sql` 3.9 million in 0.5 CPU s and 107 MiB, nearly all of them `id_index`, which so small a record gives whole. A day has at most 6,000 rows, 167 KiB.
 
-Release: v0.8
+Release: v0.8; v0.10 (`ranked`, `run`)
 
 <a id="v010"></a>
 ## The tables of v0.10

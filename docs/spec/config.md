@@ -65,6 +65,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[rank.publish] relays` | `[]`: served only, by the relay interface | the program never chooses where to publish; the floor set is tens of thousands of events | — |
 | `[search] enabled` | `true` | a searchable archive is part of the product; the search costs about 2.04 × the compressed text of its kinds on disk and memory by the text of the largest part ([What the index costs](#search-cost)); `init --search off` writes `false` | disk measured; memory estimate (text-index study) |
 | `[search] kinds` | `"text"` | a person who searches looks for what people wrote: these kinds hold 46% of the content bytes of an event at the default levels, and their search takes about 86 B per event; `"all"` takes about 247 B, for JSON, copied events, ids and ciphertext that no one looks up by a word ([The kinds of the search](#search-kinds)) | measured, test corpus bucket 00 |
+| `[alerts] notify` | `"action"` | a message that needs no act teaches its reader to ignore the next one: live 9 s behind sent two in 16 minutes, and each ended by itself | — |
 | `[resources] memory` | `init` writes the computed need of the answers, rounded up to a whole GB (required) | never a share of the RAM: the machine may run other services | — |
 | `[resources] cores` | `"auto"`: every core of the machine but one, at least one | the history of a network takes every core that it gets (80 to 95% of the 4 cores of staging, measured), and the machine may run other services | start value |
 | `[resources.memory_parts] clickhouse`, `collect`, `postgres`, `serve`, `census`, `maintain` | `"auto"`: what the service needs, and the rest of `memory` to ClickHouse and collect | the needs are measured on the release ([Shares](#shares-measured)); a person who knows better writes one part and the others follow | measured |
@@ -212,6 +213,7 @@ Release: v0.3 (`init` with the four questions; `--store nothing` at v0.5)
 | `[resources]` | how much of the machine | every role, `config env` | v0.1 |
 | `[serve]` | who may read the instance | serve | v0.6 |
 | `[search]` | whether the text index of NIP-50 search is built, and over which kinds | maintain | v0.9 |
+| `[alerts]` | which alerts are messages | maintain | v0.6 |
 
 What is not in the file, and where it lives:
 
@@ -220,7 +222,7 @@ What is not in the file, and where it lives:
 | Engine passwords (also `ch_reader_public` of the public reader user, v0.6), the identity key, the probe key, the NIP-85 secret (`nip85_key`, v0.10), serve tokens, the serve cookie key (`serve_cookie_key`, v0.6), backup credentials, alert target URLs | files named by `BIGBROTR_*_FILE` (`BIGBROTR_IDENTITY_KEY_FILE`, `BIGBROTR_PROBE_KEY_FILE`, `BIGBROTR_NIP85_KEY_FILE`, `BIGBROTR_TOKENS_FILE`, `BIGBROTR_NOTIFY_URL_FILE`, `BIGBROTR_HEARTBEAT_URL_FILE`, …; the list is in [security.md#secrets](security.md#secrets)), mounted as Docker secrets or mode 0600 files | a secret never goes into a file that people copy, show or back up |
 | Engine addresses, listen address, ports, the data folder, the name of the installation in notifications, the MTU and IPv6 of the Compose network | `compose.yaml`, `compose.override.yaml`, `.env`: `BIGBROTR_CLICKHOUSE_URL`, `BIGBROTR_POSTGRES_URL`, `BIGBROTR_LISTEN`, `BIGBROTR_TOR_PROXY` (default `socks5h://tor:9050`), `BIGBROTR_DATA`, `BIGBROTR_INSTANCE` (written by `init`: the name of the install folder; `[identity] name` wins when set), `BIGBROTR_MTU` (default 1280) and `BIGBROTR_IPV6` (default `true`; both [deploy.md#network](deploy.md#network)) | facts of the machine, not of the product |
 | Backup target | `BIGBROTR_BACKUP_URL` (`file:///…` or `s3://…`) plus a credentials secret | an address with credentials, closer to secrets than to collection choices |
-| Alert targets | two optional secret files: `notify_url` (`BIGBROTR_NOTIFY_URL_FILE`: maintain posts each alert when it starts and when it ends) and `heartbeat_url` (`BIGBROTR_HEARTBEAT_URL_FILE`: one request every 5 minutes, start value, while the status verdict is not `fail`, for a dead-man service outside the host); either works without the other. `config check` refuses an alert target written in the file and names the secret file ([Errors](#errors)). Alert rules: [flow.md#alerts](flow.md#alerts); setup: [deploy.md#monitoring](deploy.md#monitoring) | a chat or webhook URL is a credential |
+| Alert targets | two optional secret files: `notify_url` (`BIGBROTR_NOTIFY_URL_FILE`: maintain posts there the alerts that `[alerts] notify` names, when they start and when they end) and `heartbeat_url` (`BIGBROTR_HEARTBEAT_URL_FILE`: one request every 5 minutes, start value, while the status verdict is not `fail`, for a dead-man service outside the host); either works without the other. `config check` refuses an alert target written in the file and names the secret file ([Errors](#errors)). Alert rules: [flow.md#alerts](flow.md#alerts); setup: [deploy.md#monitoring](deploy.md#monitoring) | a chat or webhook URL is a credential |
 | Relays added, blocked, unblocked | registry in PostgreSQL, through the CLI | state, applied at once, kept across file changes |
 | Epoch, per-relay limits, governor thresholds, memory shares, job schedules | code constants ([Constants](#constants)) | each exposed constant is a contract and an untested combination |
 | Scheduled exports | a host timer that calls `bigbrotr export` | an export is a command with a filter, not a state |
@@ -941,6 +943,17 @@ Restart: maintain; for the `admin` profile, `config env`.
 
 Release: v0.9
 
+<a id="alerts"></a>
+## [alerts]
+
+| Key | Type | Meaning | From |
+|---|---|---|---|
+| `notify` | `"action"` or `"all"` | default `"action"`: `notify_url` gets the alerts on which a person must act ([flow.md#sent](flow.md#sent)); `"all"`: every alert and every warning | v0.6 |
+
+The key changes the messages alone. `status`, the status page, the API and the metrics have every alert, and the heartbeat follows the verdict. The URL of a target is a credential and never stands here: it is in the secret file `notify_url` or `heartbeat_url` ([deploy.md#monitoring](deploy.md#monitoring)).
+
+Release: v0.6
+
 <a id="constants"></a>
 ## Constants
 
@@ -1175,6 +1188,7 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `[serve] url` (v0.9) | the public URL of the relay interface: serve checks NIP-42 against it, census and collect keep it out of the registry and of collection | serve, census, collect |
 | `[search] enabled` | on: maintain builds the text index (heavy, in the background); off: no new index data, the old data is cleared; the `admin` profile of ClickHouse changes | maintain |
 | `[search] kinds` | maintain clears the text index and builds it over the new kinds (heavy, in the background); search answers 503 until then | maintain |
+| `[alerts] notify` | the alerts that start from now on; an end goes out where its start did ([below](#alerts)) | maintain |
 
 **The start of a role.** A role takes from its file the keys of its rows; a key that is missing has its default. `memory`, the one key with no default, is an error only when it is missing for a service whose row names it: the file of the census has none. A check across keys runs in a role only when its rows name every key of the check. A role that is given the whole `bigbrotr.toml` by hand (a Compose file of your own, the development stack) takes the same keys from it and no other. So a role cannot run a value that its hash does not hold: a reader that a row lacks shows as a role that ignores the key, in the test of that feature, never as a wrong `applied`. A service marked "(from vX.Y)" reads the key from that release. `migrate` reads the keys that set the ClickHouse share. <a id="serve-shows"></a>serve also shows the whole file, on `/v1/config` and on its page, and the state of the installation is judged by it: it reads for that the file that the last `config env` made (`deploy/shown/bigbrotr.toml`, named by `BIGBROTR_SHOWN_CONFIG`), and reads it again within 10 s of a change. That file holds every key that is not at its default, no comment, and of each entry of `directories` the host of its URL alone: serve is the service that the outside reaches, and only the census needs the token that a URL can hold. So a key that only the pages show has no serve in its row, and a change of it does not make serve again: a reader of the pages and a client of the relay lose nothing when `bandwidth` changes. The page can be ahead of a role for the time between the two commands; `not applied` names that role. Without the variable (a Compose file of your own, the development stack) the file of `-c` is shown, as it was at the start of serve. A command (`status`, `doctor`, `relay add`) reads `bigbrotr.toml` at each run and has no row.
 
@@ -1330,7 +1344,7 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 | `write_probe = true` without `BIGBROTR_PROBE_KEY_FILE`; a key file that a value needs and that breaks a file rule or the key format ([security.md#secrets](security.md#secrets)): the message names the file and the rule; the same key in two of the roles identity key, probe key, `nip85_key`, `key_file` | `generated files stale`: the `.env` block or a file of `deploy/` differs from what `config env` writes now, or a bind folder is missing; the message names what changed |
 | `[rank.publish] enabled = true` without `BIGBROTR_NIP85_KEY_FILE` (names `bigbrotr key new nip85`) or without `[rank] seeds`; empty `relays` without `"relay"` in `[serve] surfaces`; a seed that is not a valid key | `[rank] seeds` differ from the seeds of the last run with publication on: a new service key (prints its npub); a `[rank.publish] relays` entry that is not the operator's own relay (prints the floor set of the last run); `relays` with `enabled = false`: nothing goes to them, as in a file that `restore` wrote |
 | in an install folder, a missing secret file that `init` writes and `compose.yaml` gives to a service (names each one and `bigbrotr init --secrets`): Docker starts no service without it; a tokens file that serve refuses: no token in it, a line that does not parse, a file rule | `"relay"` in `[serve] surfaces` in `public` mode with no `url`; a list in `[search] kinds` that names a kind stored without its content (the search finds nothing there) |
-| an alert target in the file (an `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table): the message names the secret file `notify_url` or `heartbeat_url` and never prints the value ([deploy.md#monitoring](deploy.md#monitoring)) | |
+| an alert target in the file (a key `notify_url` or `heartbeat_url` in any table, and in `[alerts]` any key but `notify`): the message names the secret file `notify_url` or `heartbeat_url` and never prints the value ([deploy.md#monitoring](deploy.md#monitoring)) | |
 | a bind source under `BIGBROTR_DATA`, or the folder of a `file://` backup target, that exists and is not owned by `BIGBROTR_UID`: the message names the folder and the fix `sudo chown -R <uid>:<gid> <folder>`; `config env` creates the missing ones, owned by the operator ([deploy.md#data-folder](deploy.md#data-folder)); one whose links lead in a circle | |
 | `COMPOSE_PROFILES` in `.env` holds `proxy` and `BIGBROTR_DOMAIN` is empty or no host name (v0.6): the message names the line to set in `.env` ([deploy.md#public](deploy.md#public)) | |
 | `BIGBROTR_BACKUP_URL` in `.env` that the rules of the target refuse (a user or a password, a query key other than `endpoint` and `region`): the message names the rule and never prints the value ([deploy.md#backup](deploy.md#backup)) | |
@@ -1489,6 +1503,8 @@ memory = "7GB"                       # the whole installation; computed need for
 # url = ""                           # the address of the relay for Nostr clients, as "wss://…/relay"; empty: none can log in with its key, and nobody gets direct messages and private app data (kinds 4, 78, 1059, 30078) from it
 
 # advanced: rarely set; to set one, write its line under the name of its table
+# [alerts]
+# notify = "action"                  # the alerts that notify_url gets: those on which you must act; "all": every one
 # [census]
 # canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 # directories = []                   # external relay lists as a discovery source

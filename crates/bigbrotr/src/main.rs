@@ -50,6 +50,7 @@ use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_serve::ServeCmd;
+use bigbrotr_serve::http::changes;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::reader::{POSTGRES_READER, set_reader};
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
@@ -212,6 +213,14 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             out.document(&doc, |_| render::reference::alert_rules(&doc))
         }
         Command::Schema(SchemaCmd::Openapi) => out.raw(&bigbrotr_serve::http::api().openapi()),
+        Command::Schema(SchemaCmd::Changes { older, newer }) => {
+            match (openapi_of(&older), openapi_of(&newer)) {
+                (Ok(older), Ok(newer)) => {
+                    out.raw(&changes::tables(&changes::changes(&older, &newer)))
+                }
+                (Err(e), _) | (_, Err(e)) => e.print(out),
+            }
+        }
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Restore(args))) => restore::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {
@@ -390,6 +399,25 @@ fn schema_json(name: Option<&str>, rest: &[String], out: &Out) -> u8 {
             vec!["bigbrotr schema json".into()],
         )
         .print(out),
+    }
+}
+
+/// The document that `schema openapi` of some release wrote to `file`.
+fn openapi_of(file: &std::path::Path) -> Result<serde_json::Value, Failure> {
+    let refused = |why: String| {
+        Failure::usage(
+            format!("{} is no document of schema openapi", file.display()),
+            why,
+            vec!["bigbrotr schema openapi > openapi.json".into()],
+        )
+    };
+    let text = std::fs::read(file).map_err(|e| refused(e.to_string()))?;
+    let document: serde_json::Value =
+        serde_json::from_slice(&text).map_err(|e| refused(e.to_string()))?;
+    if document["paths"].is_object() {
+        Ok(document)
+    } else {
+        Err(refused("it has no \"paths\"".into()))
     }
 }
 

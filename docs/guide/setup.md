@@ -62,8 +62,11 @@ From now on there is a backup every day ([Backup](backup.md)).
 
 ## Messages when something is wrong { #notify }
 
-BigBrotr sends a message when an alert starts and when it ends. The address is a secret, so it is a file. Paste the URL,
-press Enter, then Ctrl-D:
+BigBrotr sends a message when something is wrong and you must act: the disk gets full, a service is down, a backup is
+late. A second one says that it is over. What ends by itself is on `./bigbrotr status` alone; to get a message of it too,
+write `notify = "all"` under `[alerts]` in `bigbrotr.toml`.
+
+The address is a secret, so it is a file. Paste the URL, press Enter, then Ctrl-D:
 
 <!-- test: run:install -->
 ```sh
@@ -129,7 +132,8 @@ The ranking takes an eighth of `memory`, beside what the services need: raise `m
 Apply it as [every change of the file](operate.md#change-what-is-collected). The ranking is made once a day, after midnight
 UTC, from the follow lists that you have by then. `./bigbrotr rank` prints it, `./bigbrotr rank npub1…` the place of one
 key, and `./bigbrotr rank --from npub1…` the keys closest to any key, your seeds or not. Until the first run they say that
-there is none yet. The first 20 in SQL:
+there is none yet. From the day after it, `./bigbrotr stats cited` says how many of the authors of each most cited event
+stand in this ranking. The first 20 keys in SQL:
 
 <!-- test: run:install -->
 ```sh
