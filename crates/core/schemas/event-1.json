@@ -289,9 +289,15 @@
           "title": "Relays",
           "description": "The path of the list of the relays of this event.",
           "type": "string"
+        },
+        "self": {
+          "title": "This document",
+          "description": "The path of this document; with `at` when an instant was asked for.",
+          "type": "string"
         }
       },
       "required": [
+        "self",
         "relays"
       ]
     },

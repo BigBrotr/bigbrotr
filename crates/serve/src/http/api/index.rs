@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::Extension;
 use axum::extract::State;
-use bigbrotr_core::doc::{IndexDoc, IndexFormat, IndexLinks, ResolveDoc};
+use bigbrotr_core::doc::{IndexDoc, IndexFormat, IndexLinks, METHODS, ResolveDoc};
 
 use super::Answer;
 use super::given::Identifier;
@@ -43,6 +43,7 @@ async fn index(
             openapi: "/openapi.json".to_owned(),
             docs: "/docs".to_owned(),
             problems: "/docs/problems".to_owned(),
+            methods: METHODS.to_owned(),
         },
     }))
 }

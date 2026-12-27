@@ -409,7 +409,7 @@ Screens: [status/first-start.txt](../../crates/bigbrotr/screens/status/first-sta
 | Part | What it prints |
 |---|---|
 | `status collect` | whether collect keeps up, and what limits it or history, in one sentence; the relays, the events, the traffic of live and of history, and the memory of each service against its limit. With `-v` each stage of the flow with what is in flight, the oldest item, the rate and the use; the governor line (credit, parts, merges, wanted), the write chains of live and of history against their epochs, the lag of each step, the share of received events that the dedupe map answered, and of repeated bodies; then the name of the bottleneck ([flow.md#status](flow.md#status)) |
-| `status history` | whether history goes on, how fast and why no faster; the relays whose history is done and the open windows; the speed, the share of the credit in its cap (the bytes with `-v`); each value that limits it beside its threshold, with `!` when it is past it, `✓` when it is not and no mark when the last tick did not read it. The first sentence names each limit that holds history, the total cold quota ([flow.md#cold-quota](flow.md#cold-quota)), the memory of history ([flow.md#history-memory](flow.md#history-memory)) and the traffic of the day with the time when history goes on ([flow.md#transfer](flow.md#transfer)) among them, with its command. The bytes that history received, its rate of the last hour and the host that sets the end come with #2139 |
+| `status history` | whether history goes on, how fast and why no faster; the relays whose history is done, and the months done of the months to do, each relay counting its own; the speed, the share of the credit in its cap (the bytes with `-v`); each value that limits it beside its threshold, with `!` when it is past it, `✓` when it is not and no mark when the last tick did not read it. The first sentence names each limit that holds history, the total cold quota ([flow.md#cold-quota](flow.md#cold-quota)), the memory of history ([flow.md#history-memory](flow.md#history-memory)) and the traffic of the day with the time when history goes on ([flow.md#transfer](flow.md#transfer)) among them, with its command. The bytes that history received, its rate of the last hour and the host that sets the end come with #2139 |
 | `status relays` | how many relays are not read live, then each of them with its reason in four groups: `daily`, beyond the live budget or the per-address cap, read by the daily `req` revisit; `waiting`, the hosts that are paused for a refusal, with the answer that refused; `spent`, the relays with no new connection left in the budget that all roles share ([collect.md#limits](collect.md#limits)), with the time of the next one; `backoff`, the relays whose last connection failed, with the last error, the failed attempts and the next one. A relay whose host is paused stands under its host and in no other group. The status row of the relay says which of the two limits holds it out of live (`revisit_reason`, [data.md#postgresql](data.md#postgresql)). A terminal shows the first 10 of each group and the count of the rest, a pipe and `--json` every one. With an explicit `[collect] relays` list only the relays of the list. What the sockets of one relay do is in [relay show](#relay) |
 | `status census` | whether the census checks the relays, and how many are up; the census loop, the registry counts by state and health with their addresses, the vantage, and with `-v` the canary; from v0.5 the counts per network, discovery, the write probe and publication ([census.md#reading](census.md#reading)) |
 | `status disk` | whether there is room and what stops now; the free space, with the age of the reading when it is older than 3 ticks, and a collect that does not run with the command that starts it, because nothing resumes without it; the guards and the room before each, the growth, who uses the file system, the whole months that `prune --before` can drop now with their sizes, and ways forward ([Errors under stress](#errors)) |
@@ -467,7 +467,8 @@ $ bigbrotr status --json
                           "last_proven_ms": 1809589200000, "unproven": 0 } },
   "notify": { "on": true, "last_sent_ms": null, "last_error": null },
   "heartbeat": { "on": false, "last_sent_ms": null, "last_error": null },
-  "alerts": [], "alerts_ended": [], "warnings": [], "pending": [], "wrong_values": [] }
+  "alerts": [], "alerts_ended": [], "warnings": [], "pending": [], "wrong_values": [],
+  "links": { "self": "/v1/status" } }
 ```
 
 Release: v0.2 (collect lines, `status collect`, `status history`, `status disk`), v0.3 (the first screen: verdict, `setup`, every role, `seen`, `history`, `traffic`, disk, backup, alerts with those that ended, notify; `status relays`, `status census`, `status backup`), v0.6 (serve line)
@@ -1327,7 +1328,7 @@ Release: v0.1 (`health`, `scrub`, `schema`, roles), v0.2 (`reconcile`), v0.3 (`c
 <a id="errors"></a>
 ## Errors under stress
 
-A problem that carries a wait prints it from `retry_after_s`: `retry in 41 s` (v0.6, [api.md#errors](api.md#errors)).
+A problem that carries a wait prints it from `retry_after_s`, before the ways forward: `retry in 41 s` (v0.6, [api.md#errors](api.md#errors)).
 
 A command that reads the engines and has no address of them runs in no installation: it exits 2 with `this command needs a running installation` and the command to give there, `./bigbrotr status` in the install folder (test `status::no_engine_address_text`).
 

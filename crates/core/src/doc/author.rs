@@ -9,7 +9,7 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Missing, Stored};
+use super::{Links, Missing, Stored};
 
 format_word!(AuthorFormat, "bigbrotr.author/1");
 
@@ -65,6 +65,7 @@ pub struct AuthorDoc {
     pub complete_to: Option<String>,
     pub missing: Missing,
     pub as_of_ms: i64,
+    pub links: Links,
 }
 
 /// The current kind 0; `content` is null at `lean` and `meta`.

@@ -18,5 +18,8 @@
     "rows": 16947,
     "ms": 43
   },
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": {
+    "self": "/v1/events/count?%23e=9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b&kinds=7"
+  }
 }

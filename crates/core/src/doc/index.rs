@@ -61,6 +61,8 @@ pub struct IndexLinks {
     pub docs: String,
     /// The meaning of each problem type.
     pub problems: String,
+    /// How each number of the statistics is counted.
+    pub methods: String,
 }
 
 /// What an input names, of what is stored here.
@@ -73,9 +75,9 @@ pub struct ResolveDoc {
     pub kind: ResolvedType,
     /// Its one form: 64 hex characters, `kind:pubkey:d`, or the relay URL.
     pub id: String,
-    pub links: SelfLink,
     /// What else the input names: 64 hex characters can be the id of an event and the key of an author.
     pub also: Vec<Resolved>,
+    pub links: SelfLink,
 }
 
 /// One more thing that the input names.
