@@ -246,11 +246,11 @@ async fn strfry_syncs_from_archive_relay() {
     archive.stop().await;
 }
 
-/// A second installation that has the relay of `archive` under two names: its own probe finds the class of the first, so it
-/// reads that one by NIP-77, and the second is `paged` in its registry, so it reads the same events by `REQ`.
+/// A second installation that reads the relay of `archive` under one name or two: its own probe finds the class of the
+/// first, so it reads that one by NIP-77; the second is `paged` in its registry, so it reads the same events by `REQ`.
 struct Second {
     db: TempDb,
-    env: Vec<(&'static str, String)>,
+    urls: [String; 2],
     relays: Vec<u32>,
     _proxy: Proxy,
 }
@@ -259,24 +259,45 @@ impl Second {
     async fn of(archive: &Archive) -> Second {
         let to = Arc::new(Mutex::new(archive.addr.to_string()));
         let proxy = Proxy::on(RELAYS_AT, to).await;
-        let db = TempDb::new().await;
         let port = proxy.addr.port();
-        let urls = ["probed", "paged"].map(|name| format!("ws://{name}.test:{port}/relay"));
-        let mut relays = Vec::new();
-        for url in &urls {
-            let url = canonical(url).unwrap();
-            relays.push(db.store().relay_id(&url, "operator").await.unwrap());
+        let db = TempDb::new().await;
+        // a row of `queued` for each id that NIP-77 named and whose body collect has to ask for
+        let queue = "CREATE TABLE queued (n integer); \
+                     CREATE FUNCTION queued() RETURNS trigger LANGUAGE plpgsql AS \
+                     $$ BEGIN INSERT INTO queued VALUES (1); RETURN NULL; END $$; \
+                     CREATE TRIGGER queued AFTER INSERT ON wanted FOR EACH ROW EXECUTE FUNCTION queued()";
+        db.postgres().batch_execute(queue).await.unwrap();
+        Second {
+            db,
+            urls: ["probed", "paged"].map(|name| format!("ws://{name}.test:{port}/relay")),
+            relays: Vec::new(),
+            _proxy: proxy,
         }
-        let paged = Probe {
-            class: Some(Class::Paged),
-            probed_at: Some(SystemTime::now()),
-            auth_required: Some(false),
-            broad_filters_refused: None,
-        };
-        let written = db.store().write_probe(relays[1], SystemTime::now(), &paged);
-        written.await.unwrap();
+    }
 
-        let env = env(&db, &urls);
+    /// Runs collect with the first `names` names until a session of each that ended well holds the record, and it wants
+    /// no body more.
+    async fn collected(&mut self, archive: &Archive, names: usize) -> Role {
+        for url in &self.urls[self.relays.len()..names] {
+            let url = canonical(url).unwrap();
+            let relay = self.db.store().relay_id(&url, "operator").await.unwrap();
+            if url.host() == "paged.test" {
+                let now = SystemTime::now();
+                let paged = Probe {
+                    class: Some(Class::Paged),
+                    probed_at: Some(now),
+                    auth_required: Some(false),
+                    broad_filters_refused: None,
+                };
+                self.db
+                    .store()
+                    .write_probe(relay, now, &paged)
+                    .await
+                    .unwrap();
+            }
+            self.relays.push(relay.0);
+        }
+        let env = env(&self.db, &self.urls[..names]);
         let (_, file) = env
             .iter()
             .find(|(name, _)| *name == "BIGBROTR_CONFIG")
@@ -284,33 +305,33 @@ impl Second {
         let since = format!("[collect]\nsince = \"{}\"\n", archive.since);
         let text = fs::read_to_string(file).unwrap();
         fs::write(file, text.replacen("[collect]\n", &since, 1)).unwrap();
-        let relays = relays.iter().map(|relay| relay.0).collect();
-        Second {
-            db,
-            env,
-            relays,
-            _proxy: proxy,
-        }
-    }
 
-    /// Runs collect until a session of each name that ended well holds the record, and it wants no body more.
-    async fn collected(&self, archive: &Archive) -> Role {
         let (from, to) = (archive.start, archive.start + 2 * DAY);
         read_down_to(&self.db, &self.relays, to).await;
-        let role = Role::spawn(&self.env, &["-v"], Stdio::null());
+        let role = Role::spawn(&env, &["-v"], Stdio::null());
         let covered = format!(
             "SELECT count() FROM (SELECT relay FROM sessions FINAL WHERE method IN ('req', 'neg') AND status = 'ok' \
              AND t_from < {to} AND t_to > {from} GROUP BY relay \
              HAVING sum(least(t_to, {to}) - greatest(t_from, {from})) = {})",
             to - from
         );
-        wait_until("history holds the record by both ways", &role, || async {
-            let wanted = "SELECT count(*) FROM wanted";
-            let wanted = self.db.postgres().query_one(wanted, &[]).await.unwrap();
-            count(&self.db, &covered).await == 2 && wanted.get::<_, i64>(0) == 0
+        let names = u64::try_from(names).unwrap();
+        wait_until("history holds the record", &role, || async {
+            count(&self.db, &covered).await == names && self.rows_of("wanted").await == 0
         })
         .await;
         role
+    }
+
+    /// The rows of a table of PostgreSQL.
+    async fn rows_of(&self, table: &str) -> i64 {
+        let sql = format!("SELECT count(*) FROM {table}");
+        self.db
+            .postgres()
+            .query_one(&sql, &[])
+            .await
+            .unwrap()
+            .get(0)
     }
 
     /// The ids of the record that the relay with this number has a sighting of.
@@ -351,24 +372,35 @@ async fn asked(client: &mut Ws, since: u64, mut until: u64) -> BTreeSet<String> 
 
 // Property (`relay::judged_by_collect`): the collector that judges every other relay finds nothing wrong with this one. Its
 // probe gives the class `nip77` and no flag of refused broad filters, and a page is 500 events; no session ends `violation`
-// or `inconsistent`, and none misses or rejects an event. By NIP-77, by `REQ` and live it gets exactly the events that a
-// `REQ` to the relay serves: a deleted one and one that arrives meanwhile too, and none that is hidden.
-// Property (`relay::second_run_downloads_nothing`): with the sessions gone and the events there, the session of NIP-77
-// compares all of them again and brings no new row, and its bytes are a small part of those events.
+// or `inconsistent`, and none misses or rejects an event. By NIP-77 alone, by `REQ` and live it gets exactly the events that
+// a `REQ` to the relay serves: a deleted one and one that arrives meanwhile too, and none that is hidden.
+// Property (`relay::second_run_downloads_nothing`): in a second run on the same volumes, with the sessions gone, NIP-77
+// compares every event again and queues no id for a download.
 // Source of truth: the events signed here, the answers to `REQ`, and the rows of the second installation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn judged_by_collect() {
     let archive = Archive::public().await;
-    let net = replay(1, Vec::new(), Rate::off()).await;
-    // the collector of the first installation, which brings what is new
-    let first = Role::start(&archive.db, &urls(&net));
-    let second = Second::of(&archive).await;
-    let role = second.collected(&archive).await;
     let mut want = ids(&archive.served);
     let mut client = Ws::open(archive.addr).await;
     let asked = asked(&mut client, archive.start, archive.start + 2 * DAY).await;
     assert!(asked == want, "{} of {}", asked.len(), want.len());
 
+    let mut second = Second::of(&archive).await;
+    let role = second.collected(&archive, 1).await;
+    let (status, log) = role.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+    assert_eq!(second.faults().await, 0, "{log}");
+    let got = second.sighted(second.relays[0]).await;
+    assert!(got == want, "{} of {}: {log}", got.len(), want.len());
+    // the samples of the session bring some bodies before
+    let queued = second.rows_of("queued").await;
+    assert!(queued > i64::try_from(want.len() / 2).unwrap(), "{queued}");
+
+    run(&second.db, "TRUNCATE TABLE sessions").await;
+    // the collector of the first installation, which brings what is new
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let first = Role::start(&archive.db, &urls(&net));
+    let role = second.collected(&archive, 2).await;
     wait_until("both collectors read live", &role, || async {
         let live = "SELECT uniqExact(relay) FROM sessions FINAL WHERE method = 'live'";
         count(&archive.db, live).await == 1 && count(&second.db, live).await == 2
@@ -392,6 +424,14 @@ async fn judged_by_collect() {
         let got = second.sighted(*relay).await;
         assert!(got == want, "{} of {}: {log}", got.len(), want.len());
     }
+    assert_eq!(second.rows_of("queued").await, queued, "{log}");
+    let compared = format!(
+        "SELECT toUInt64(sum(remote_ids)) FROM sessions FINAL WHERE method = 'neg' AND t_from >= {} AND t_to <= {}",
+        archive.start,
+        archive.start + 2 * DAY
+    );
+    let compared = count(&second.db, &compared).await;
+    assert_eq!(compared, u64::try_from(archive.served.len()).unwrap());
 
     let said =
         "SELECT class, page, broad_filters_refused, auth_required FROM relay_status ORDER BY relay";
@@ -405,29 +445,6 @@ async fn judged_by_collect() {
     assert_eq!(page, Some(500), "the walk by REQ met the limit of a page");
     let flags = [2, 3].map(|column| rows[0].get::<_, Option<bool>>(column));
     assert_eq!(flags, [Some(false); 2]);
-
-    let rows = "SELECT count() FROM events";
-    let before = count(&second.db, rows).await;
-    run(&second.db, "TRUNCATE TABLE sessions").await;
-    let role = second.collected(&archive).await;
-    let (status, log) = role.term().await;
-    assert_eq!(status.code(), Some(0), "{log}");
-    assert_eq!(second.faults().await, 0, "{log}");
-    assert_eq!(count(&second.db, rows).await, before, "{log}");
-    let of_neg = |what: &str| {
-        format!(
-            "SELECT toUInt64(sum({what})) FROM sessions FINAL WHERE method = 'neg' AND t_from >= {}",
-            archive.start
-        )
-    };
-    let compared = count(&second.db, &of_neg("remote_ids")).await;
-    assert_eq!(compared, u64::try_from(archive.served.len()).unwrap());
-    let read = count(&second.db, &of_neg("bytes")).await;
-    let bodies: usize = archive.served.iter().map(|e| e.to_json().len()).sum();
-    assert!(
-        read < u64::try_from(bodies / 4).unwrap(),
-        "{read} of {bodies}"
-    );
     assert_eq!(first.term().await.0.code(), Some(0));
     archive.stop().await;
 }
