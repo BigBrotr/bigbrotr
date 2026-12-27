@@ -730,7 +730,10 @@ async fn the_summary_is_the_log() {
         .iter()
         .filter(|item| item["name"] == "events_month")
         .collect();
-    let row = table.iter().find(|row| row[0] == "Events seen").unwrap();
+    let row = table
+        .iter()
+        .find(|row| row[0].starts_with("Events seen"))
+        .unwrap();
     assert_eq!(row.len(), 1 + events.len());
     // 2026-01 to 2026-12, whose last month has not ended
     assert_eq!(events.len(), 11);

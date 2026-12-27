@@ -185,9 +185,10 @@ fn answer(item: &IndexItem, now: &Now) -> Html {
         month: Html,
         is_low: bool,
     }
-    let document = format!("bigbrotr.stats.{}/1", item.question.replace('-', "_"));
+    // the name of the document in the list of the core
+    let document = format!("stats.{}", item.question.replace('-', "_"));
     let label = labels(&document).get(&format!("items[].{}", now.field));
-    let label = label.map_or_else(|| now.field.replace('_', " "), |label| label.to_lowercase());
+    let label = label.map_or_else(|| now.field.clone(), |label| label.to_lowercase());
     Html::of(&Answer {
         value: number(now.unit, now.value.0),
         label,
