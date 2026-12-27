@@ -78,9 +78,15 @@ impl Look {
         if self.days.is_empty() && is_filled {
             return Ok(());
         }
+        // the whole table is missing, with its marked days
+        let days = if is_filled {
+            self.days.clone()
+        } else {
+            Vec::new()
+        };
         Err(Incomplete {
             locator: self.locator,
-            days: self.days.clone(),
+            days,
             progress: self.progress,
         })
     }
@@ -184,7 +190,7 @@ mod tests {
             (look(&[], None), look(&[], ended), &[]),
             (look(&[7, 9], ok), look(&[], ok), &[7, 9]),
             (look(&[], ok), look(&[9], ok), &[9]),
-            (look(&[7], begun), look(&[], ended), &[7]),
+            (look(&[7], begun), look(&[], ended), &[]),
         ] {
             assert_eq!(
                 before.proves_miss(&later),

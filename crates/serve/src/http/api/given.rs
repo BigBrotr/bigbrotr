@@ -103,7 +103,8 @@ sets! {
     HowFar = [query("last", "How far back", "The last 24 hours by hour, the last 30 days by day, or the last 392 \
         days by two weeks. Without it: `day`.", one_of(words::<Last>()))];
     Grouped = [query("period", "Period", "The length of the period of one item.", one_of(words::<Period>()))];
-    Against = [query("compare", "Compared with", "Each item against that of the period before, `previous`, or of the same         period one year before, `year`: `compared`, `change` and `coverage_changed`.", one_of(words::<Compare>()))];
+    Against = [query("compare", "Compare", "The period that each item stands against: the one before, or the same one a year \
+        before. Without it: none.", one_of(words::<Compare>()))];
     CountedBy = [query("count_by", "Counted by", "How a relay counts as one that has the event.",
         one_of(words::<CountBy>()))];
     CitedBy = [query("reference", "Reference", "How an event refers to another one. Without it: in any of the ways, \

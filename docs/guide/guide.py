@@ -16,11 +16,14 @@ import sys
 import tempfile
 import tomllib
 from pathlib import Path
+from urllib.parse import urlsplit
 
 GUIDE = Path(__file__).resolve().parent
 ROOT = GUIDE.parent.parent
 # The pages of the site that are not versioned; the rest of docs/guide/ is the book of one version.
-SITE_PAGES = {"landing.md": "index.md", "operators.md": "operators/index.md"}
+SITE_PAGES = {"landing.md": "index.md", "how.md": "how/index.md", "operators.md": "operators/index.md"}
+# Where GitHub Pages serves the site until bigbrotr.com leads to it (#784).
+URL = "https://bigbrotr.github.io/bigbrotr/"
 # Not pages: the theme and the fixtures of docs/guide/test.
 NOT_PAGES = ("theme", "tests")
 # A command of the binary takes at most this long to print its help: a hang guard, never a wait.
@@ -191,7 +194,8 @@ def check(guide, root=ROOT, binary=None):
     - a block of any other language holds no "$ " line, so no command hides in an output block;
     - the prose holds no script, frame, style, form or event attribute, and no mdBook directive;
     - an image of BigBrotr in a page or in README.md has the version of the workspace;
-    - each command line of README.md is one of a block run:<name> of the guide;
+    - each command line of README.md, and of a page of no version (the landing page), is one of a block run:<name> of
+      the guide, so such a block names no test itself;
     - with a binary: each bigbrotr command line, and each inline code span that starts with "bigbrotr ", parses with
       that binary, so a page that names a command or a flag that does not exist fails;
     - every page of the book is in SUMMARY.md, so no page is left out of the site."""
@@ -211,6 +215,8 @@ def check(guide, root=ROOT, binary=None):
                 errors.append("%s: a %s block with no command" % (where, lang))
                 continue
             lines += [(where, c) for c in cmds]
+            if rel.as_posix() in SITE_PAGES:
+                continue
             if marker is None:
                 errors.append("%s: a command block that names no test: put <!-- test: docs --> or <!-- test: <script> --> before it" % where)
             elif marker != "docs" and not SESSION.fullmatch(marker):
@@ -238,12 +244,13 @@ def check(guide, root=ROOT, binary=None):
                     if err:
                         errors.append("%s: bigbrotr does not take %r: %s" % (where, c, err))
     readme = root / "README.md"
-    if guide == root / "docs/guide" and readme.is_file():
+    if guide == root / "docs/guide":
         run = {squash(c) for _, _, c in session_commands(guide)}
-        for line_no, lang, body, _ in blocks(readme.read_text(encoding="utf-8")):
-            for c in commands(lang, body):
-                if squash(c) not in run:
-                    errors.append("README.md:%d: no block run:<name> of the guide holds the command: %s" % (line_no, c))
+        for page in [p for p in (readme, *(guide / name for name in SITE_PAGES)) if p.is_file()]:
+            for line_no, lang, body, _ in blocks(page.read_text(encoding="utf-8")):
+                for c in commands(lang, body):
+                    if squash(c) not in run:
+                        errors.append("%s:%d: no block run:<name> of the guide holds the command: %s" % (page.name, line_no, c))
     if (root / "Cargo.toml").is_file():
         version = workspace_version(root)
         for page in [*pages(guide), *([readme] if readme.is_file() else [])]:
@@ -553,13 +560,15 @@ def nav(summary):
     return '<div class="cols">%s</div>' % "".join(out)
 
 
-def theme(guide, dst, up, label, commit, summary):
+def theme(guide, dst, up, label, commit, summary=None):
     """The theme of one book, with the path from the book to the site root, the version label, the commit and the
-    list of pages."""
+    list of pages. A book with no summary holds single pages: no list, no page before or after."""
     dst.mkdir(parents=True)
     text = (guide / "theme/index.hbs").read_text(encoding="utf-8")
+    if summary is None:
+        text = re.sub(r"\{\{!-- book --\}\}.*?\{\{!-- end --\}\}\n", "", text, flags=re.S)
     for key, value in (("@UP@", up), ("@LABEL@", text_hbs(label)), ("@COMMIT@", text_hbs(commit)),
-                       ("@NAV@", nav(summary))):
+                       ("@SHAPE@", "front" if summary is None else "dsite"), ("@NAV@", nav(summary or ""))):
         text = text.replace(key, value)
     (dst / "index.hbs").write_text(text, encoding="utf-8")
 
@@ -594,6 +603,14 @@ def mdbook(src, out, title, mdbook_bin):
                 p.is_file() and p.suffix in (".js", ".css", ".png") and p.parent == out) or (
                 p.is_file() and p.name.startswith("favicon")):
             shutil.rmtree(p) if p.is_dir() else p.unlink()
+    # What its own stylesheet and a looser policy would need: a control around each picture that shows it a second time,
+    # and a style on each cell of an aligned column.
+    for p in out.rglob("*.html"):
+        text = p.read_text(encoding="utf-8")
+        text = re.sub(r'<label class="checkbox-label"><input[^>]*>(<img[^>]*>)<span class="img-wrapper"><img[^>]*></span></label>',
+                      r"\1", text)
+        text = re.sub(r'(<t[hd]) style="text-align: ?(\w+);?"', r'\1 class="to-\2"', text)
+        p.write_text(text, encoding="utf-8")
 
 
 def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
@@ -625,19 +642,6 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
     theme(guide, work / "theme", "../../", "documents for " + label, commit,
           (guide / "SUMMARY.md").read_text(encoding="utf-8"))
     mdbook(src, out, "BigBrotr %s documents" % label, mdbook_bin)
-
-
-def build_site(root, out, commit, work, mdbook_bin):
-    """The pages that are not versioned: the landing page and the operators page, from the guide of the head."""
-    src = work / "src"
-    for name, dst in SITE_PAGES.items():
-        (src / dst).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(root / "docs/guide" / name, src / dst)
-    summary = "# Summary\n\n[BigBrotr](index.md)\n[For relay operators](operators/index.md)\n"
-    (src / "SUMMARY.md").write_text(summary, encoding="utf-8")
-    assets(src / "assets", root)
-    theme(root / "docs/guide", work / "theme", "", "the Nostr network observatory", commit, summary)
-    mdbook(src, out, "BigBrotr", mdbook_bin)
 
 
 def git(root, *args):
@@ -689,8 +693,10 @@ def tag_version(tag):
     return "%s.%s" % m.groups()
 
 
-def build(out, binary, tags, mdbook_bin, root=ROOT):
-    """The whole site in out: /, /operators/, /docs/dev/, /docs/X.Y/ for each tag, /design/."""
+def build(out, binary, tags, mdbook_bin, root=ROOT, url=URL, demo=None):
+    """The whole site in out: the pages of front.py, /docs/dev/, /docs/X.Y/ for each tag, /demo/ from the folder demo,
+    and /design/ until the site is at bigbrotr.com."""
+    import front  # beside this file; the book of a tag needs none of it
     out = Path(out).resolve()
     # The folder is replaced: refuse one that holds the repository or that is not a site of an earlier build.
     if out == root or out in root.parents or (out.exists() and any(out.iterdir()) and not (out / "docs/dev/index.html").is_file()):
@@ -701,7 +707,9 @@ def build(out, binary, tags, mdbook_bin, root=ROOT):
         tmp = Path(tmp)
         # Built beside OUT and moved at the end: a failed build leaves the earlier site whole.
         site = tmp / "out"
-        build_site(root, site, commit, tmp / "site", mdbook_bin)
+        versions = sorted((tag_version(tag) for tag, _ in tags if has_guide(root, tag)),
+                          key=lambda v: [int(n) for n in v.split(".")], reverse=True)
+        front.build(root, site, commit, tmp / "site", mdbook_bin, url, demo is not None, versions)
         # The binary of the tag before each version: of all of them for the head.
         released = sorted((tuple(map(int, tag_version(tag).split("."))), tag_binary) for tag, tag_binary in tags)
         before = released[-1][1] if released else None
@@ -716,7 +724,18 @@ def build(out, binary, tags, mdbook_bin, root=ROOT):
             tag_commit = git(root, "rev-parse", "--short=12", tag + "^{commit}").strip()
             tag_book(tree, tag_binary, site / "docs" / version, version, tag_commit, tmp / ("book-" + version),
                      mdbook_bin, earlier[-1] if earlier else None)
-        shutil.copytree(root / "design", site / "design", ignore=shutil.ignore_patterns(".gitignore", "__pycache__"))
+        # The binary names the documents of its version (https://bigbrotr.com/docs/0.1/backup): until the release of
+        # that version, those of dev answer there.
+        coming = workspace_version(root).rpartition(".")[0]
+        if coming not in versions:
+            shutil.copytree(site / "docs/dev", site / "docs" / coming)
+        if demo is not None:
+            shutil.copytree(demo, site / "demo")
+        if urlsplit(url).hostname != "bigbrotr.com":
+            shutil.copytree(root / "design", site / "design", ignore=shutil.ignore_patterns(".gitignore", "__pycache__"))
+        dead = front.dead_links(site, url)
+        if dead:
+            raise SystemExit("build: links to nothing:\n" + "\n".join(dead))
         if out.exists():
             shutil.rmtree(out)
         site.rename(out)
@@ -737,6 +756,8 @@ def main_build(argv):
     p.add_argument("--tag", action="append", default=[], metavar="vX.Y.0=BIN",
                    help="also build /docs/X.Y/ from the tag's tree and this binary of the tag (repeatable)")
     p.add_argument("--mdbook", help="the mdBook binary (default: $MDBOOK, else mdbook on PATH)")
+    p.add_argument("--url", default=URL, help="the address where the site will be (default: %(default)s)")
+    p.add_argument("--demo", help="the folder of the pages of /demo/; one that is not there: the site has no demo")
     a = p.parse_args(argv)
     binary = find("bigbrotr", a.bin, "BIGBROTR_BIN")
     mdbook_bin = str(find("mdbook", a.mdbook, "MDBOOK"))
@@ -746,7 +767,11 @@ def main_build(argv):
         if not path or not Path(path).is_file():
             raise SystemExit("--tag %s: give the binary of the tag, as vX.Y.0=BIN" % t)
         tags.append((tag, Path(path).resolve()))
-    out = build(a.out, binary, tags, mdbook_bin)
+    m = re.fullmatch(r"https?://([a-z0-9.-]+(?:/[A-Za-z0-9._/-]*)?)", a.url)
+    if not m:
+        raise SystemExit("--url %s: give the address of the site, as %s" % (a.url, URL))
+    demo = Path(a.demo).resolve() if a.demo and Path(a.demo).is_dir() else None
+    out = build(a.out, binary, tags, mdbook_bin, url="https://%s/" % m.group(1).rstrip("/"), demo=demo)
     print("site: %s" % out)
 
 

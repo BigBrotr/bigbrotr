@@ -26,6 +26,8 @@ pub(crate) fn filled(path: &str) -> String {
     match path.as_str() {
         "/v1/resolve" => format!("{path}?q={AUTHOR}"),
         "/v1/events/count" => format!("{path}?kinds=1"),
+        // with no end the document has that of the minute
+        "/v1/events" => format!("{path}?until=4102444800"),
         _ => path,
     }
 }

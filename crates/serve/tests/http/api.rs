@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    By as CountedPer, CheckType, CountBy, GroupBy, Headline, Network, Period, PresenceWord,
-    Reference, RelayState, RelaysBy,
+    By as CountedPer, CheckType, Compare, CountBy, GroupBy, Headline, Network, Period,
+    PresenceWord, Reference, RelayState, RelaysBy,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19::Input;
@@ -254,6 +254,18 @@ async fn stats_routes_equal_query() {
     let doc = stats::events(q, &ask, page, ANSWER).await;
     let target = "/v1/stats/events?month=2026-11&kinds=1&period=month&as_of=2026-12-09";
     same(addr, target, doc, "\"events\":10").await;
+    let ask = EventsAsk {
+        compare: Some(Compare::Previous),
+        ..ask
+    };
+    let doc = stats::events(q, &ask, page, ANSWER).await;
+    same(
+        addr,
+        &format!("{target}&compare=previous"),
+        doc,
+        "\"compared\":",
+    )
+    .await;
     let first = Paging { limit: 1, ..page };
     let doc = stats::events(q, &EventsAsk::default(), first, ANSWER).await;
     let next = doc.as_ref().unwrap().page.next.clone().unwrap();
@@ -882,6 +894,9 @@ async fn status_without_clickhouse() {
     let count = "/v1/events/count?kinds=1";
     assert_eq!(answer(addr, count).await.ok()["count"], 0);
     governor::upsert(db.postgres(), &tick()).await.unwrap();
+    // On the tables of a new installation collect would be on its way.
+    let old = "UPDATE schema_migrations SET applied = now() - interval '1 day'";
+    db.postgres().batch_execute(old).await.unwrap();
     // maintain has evaluated the rules at its tick
     let roles = "INSERT INTO role_status \
         SELECT role, now(), 'running', now(), \

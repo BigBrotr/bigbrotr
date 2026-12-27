@@ -159,12 +159,12 @@ crates/<crate>/schemas/                           committed JSON Schemas of the 
 crates/jobs/sql/                                  job SQL, one file per table and step
 crates/store/sql/, crates/query/sql/              the SQL of the denominators, of the outbox check and of the months of the coverage: reads for a document
 migrations/clickhouse/, migrations/postgres/      lane store-schema; SCHEMA.md generated and committed
-deploy/                                           Compose pieces per role; optional observe and proxy profiles
+deploy/                                           Compose pieces per role; optional observe and proxy profiles; build-image (the image of a release from this source)
 config/                                           example bigbrotr.toml, kinds.tsv, seeds.txt, cdn-ranges.txt, tracer-relays.txt
 tests/load/, tests/acceptance/                    load test (run), crash drill (crash-drill); held-out release checks, the oracles, run vX.Y
 gates/                                            studies that inform the layout before the v1.0 freeze (gates/density/run); the seed and CDN range builder (gates/seeds/); the project tool of the test corpus (gates/corpus/)
 compose.yaml                                      the development engines of the tests and the gate
-docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md; guide/ (the user pages of the documentation site)
+docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md; guide/ (the user pages of the project site), blog/ (its posts)
 tools/                                            gate, hooks/pre-push, longrun, status, merge-train, promote, next, tick, profile, signs, publish-issues
 ```
 
@@ -916,6 +916,8 @@ The `fuzz` job of `ci.yml` is one job per target found under `crates/*/fuzz/fuzz
 | `neg_msg` | net | a malformed NIP-77 message closes the session with an error, never a loop | v0.2 |
 | `nip19` | core | no panic; decode then encode gives the input; a coordinate with any `d` value round-trips | v0.3 |
 | `time_value` | core | no panic at any request time; the first instant of a value is never after its last one; a span keeps its number and its unit, a day and a month their text | v0.3 |
+| `link_text` | core | no panic; the path of a document (`links.self`) is no longer than a request may be, has only the characters of a URL, and reads back as the names and the values that it was written with | v0.10 |
+| `slug_text` | core | no panic; a name or a filter in the name of a file has only `a-z0-9-`, never two `-` together or one at an end, and is no longer than its limit | v0.10 |
 | `folder_text` | core | no panic; the name of a level is one of the four; a signature of a manifest holds for the bytes, the key and the signature as they were made, and for none with one bit changed | v0.4 |
 | `parquet_pages` | jobs | no panic; the walk over the pages of a foreign Parquet file ends, with the same answer from a reader that gives one byte at a time | v0.4 |
 | `filter_json` | query | no panic; every accepted JSON filter becomes a `Filter` inside the limits | v0.4 |

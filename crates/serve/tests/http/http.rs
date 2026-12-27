@@ -676,9 +676,9 @@ async fn log_has_route_template() {
     }
 }
 
-// Property (`http::post_equals_get`): a filter as parameters and as a JSON body gives one page: the same items, `next` and
-// `plan`. Source of truth: docs/spec/api.md#query-encoding (a tag value with a comma stays one value) and the three rows
-// of the fixture.
+// Property (`http::post_equals_get`): a filter as parameters and as a JSON body gives one page, equal in every key but
+// `links`: the path of the request, and none for a body. Source of truth: docs/spec/api.md#query-encoding (a tag value
+// with a comma stays one value) and #documents ("Links"), and the three rows of the fixture.
 #[tokio::test]
 async fn post_equals_get() {
     let db = TempDb::new().await;
@@ -696,16 +696,21 @@ async fn post_equals_get() {
     };
 
     // with an end of its own: the one that a list gets without it moves with each minute, between two answers too
-    let get = async |more: &str| {
-        let list = "/v1/events?%23t=a,b&until=4102444800";
-        without_cost(answer(addr, &format!("{list}{more}")).await.ok())
+    let list = "/v1/events?%23t=a,b&until=4102444800";
+    let get = async |more: &str| without_cost(answer(addr, &format!("{list}{more}")).await.ok());
+    // the page that a body gets where its parameters get `page`, with its link
+    let as_a_body = |page: &Value, link: String| {
+        assert_eq!(page["links"], json!({ "self": link }));
+        let mut page = page.clone();
+        page["links"] = json!({ "self": null });
+        page
     };
     let first = get("&limit=2").await;
     assert_eq!(ids(&first), [id(3), id(2)]);
     let body = r##"{"#t":["a,b"],"until":4102444800,"limit":2}"##;
     assert_eq!(
         without_cost(post("/v1/events/query", body).await.ok()),
-        first
+        as_a_body(&first, format!("{list}&limit=2"))
     );
 
     let next = first["next"].as_str().unwrap();
@@ -713,7 +718,10 @@ async fn post_equals_get() {
     assert_eq!((ids(&rest), &rest["next"]), (vec![id(1)], &Value::Null));
     let target = format!("/v1/events/query?cursor={next}");
     let body = r##"{"#t":["a,b"],"until":4102444800}"##;
-    assert_eq!(without_cost(post(&target, body).await.ok()), rest);
+    assert_eq!(
+        without_cost(post(&target, body).await.ok()),
+        as_a_body(&rest, format!("{list}&cursor={next}"))
+    );
 
     let split = answer(addr, "/v1/events?%23t=a&%23t=b").await.ok();
     assert_eq!(ids(&split), Vec::<Value>::new());

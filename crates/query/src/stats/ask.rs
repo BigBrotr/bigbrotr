@@ -174,6 +174,9 @@ pub(super) fn unrestricted(asked: &[u16]) -> Result<Vec<u16>, ReadError> {
 /// A parameter of a request and its value.
 type Arg = (&'static str, String);
 
+/// The start values that the command of a `cite` line names all the same.
+const START_WORDS: [(&str, &str); 2] = [("period", "day"), ("reference", "any")];
+
 /// The filter of an answer as the answer says it: in words and as the arguments of the command that repeats it for the
 /// `cite` line, and as the parameters of the path that does. The arguments are one text for one filter, so the cursor is
 /// bound to them.
@@ -283,6 +286,7 @@ impl Filter {
             None => format!("/v1/stats/{}", question.word()),
         };
         let args = self.args.iter();
+        let args = args.filter(|(name, value)| !START_WORDS.contains(&(*name, value)));
         args.fold(Link::to(path), |link, (name, value)| link.with(name, value))
     }
 }

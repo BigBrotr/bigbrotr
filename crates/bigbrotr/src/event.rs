@@ -252,6 +252,7 @@ fn refused(e: &ReadError, input: Option<&Input>) -> Failure {
                 _ => "bigbrotr event <id> --scan --since 30d".to_owned(),
             };
             let mut failure = Failure::read(e);
+            failure.problem.title = "cannot answer now: the id index is being rebuilt".into();
             failure.problem.detail =
                 "the record may hold this event; retry later, or search the record directly (slow)"
                     .into();
