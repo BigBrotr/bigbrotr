@@ -502,12 +502,17 @@
         {
           "name": "t_min",
           "type": "UBIGINT",
-          "meaning": "The horizon: the relay held no event with created_at in [t_from, t_min)."
+          "meaning": "The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for."
         },
         {
           "name": "gone_events",
           "type": "UBIGINT",
           "meaning": "Known events of the relay in [t_from, t_min): gone since the horizon before."
+        },
+        {
+          "name": "kinds_skipped",
+          "type": "STRUCT(first USMALLINT, last USMALLINT)[]",
+          "meaning": "Kinds that the audit did not ask for, as runs (first, last), both included: the horizon says nothing of them."
         }
       ]
     },
@@ -1125,10 +1130,10 @@
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 18872,
+      "bytes": 19086,
       "rows": null,
       "created_at": null,
-      "sha256": "78e346f3240ccf60e758ca12db544ff7a92eca9371e96426e4c4ab3ba1ce3a2c"
+      "sha256": "dce8d2c819140a65fb13f4b737406f6eeb2e7da9c15977c82c17f49366bf05c9"
     },
     {
       "path": "checks/part-0000.parquet",
@@ -1163,10 +1168,10 @@
     },
     {
       "path": "retention/part-0000.parquet",
-      "bytes": 3304,
+      "bytes": 4002,
       "rows": 1,
       "created_at": null,
-      "sha256": "b5e84a047735e71d13dd3bd11d23cd659083203d308f293f1891ee1453f98522"
+      "sha256": "f7818ffdf1247cdc582aaa4b46f343ec8028179a478aeda1cb443916a02e1058"
     },
     {
       "path": "samples/part-0000.parquet",
@@ -1264,10 +1269,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 12245,
+      "bytes": 12269,
       "rows": null,
       "created_at": null,
-      "sha256": "7f8ecb369a93e46b63e274e6c93ee95d5dab37f2be4cf91e0022a53f3501c6d4"
+      "sha256": "cf89cd0ecc404d8d8774943626d4caba59ab6e1d79ff65858198650b5eb99903"
     }
   ]
 }

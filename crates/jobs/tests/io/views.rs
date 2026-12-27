@@ -1003,7 +1003,9 @@ async fn v05_on_duckdb() {
             "SELECT concat_ws(' ', {}) FROM bb.{}",
             columns[view], views[view].0
         );
-        sorted(duckdb(folder, &sql))
+        // a value with a comma has quotes in the lines of DuckDB
+        let lines = duckdb(folder, &sql).into_iter();
+        sorted(lines.map(|l| l.trim_matches('"').to_owned()).collect())
     };
     assert_eq!(of(&folder, 0), sorted(transitions.to_vec()));
     assert_eq!(of(&folder, 1), sorted(horizons.to_vec()));

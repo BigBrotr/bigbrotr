@@ -95,7 +95,8 @@ FROM read_parquet(folder.files('transitions/*.parquet')) AS t LEFT JOIN folder.c
 
 -- One row per audit session that found a horizon of a relay.
 CREATE OR REPLACE VIEW bb.retention AS
-SELECT DISTINCT coalesce(r.relay, h.relay) AS relay, h.access, h.observed_at, h.session, h.t_from, h.t_min, h.gone_events
+SELECT DISTINCT coalesce(r.relay, h.relay) AS relay, h.access, h.observed_at, h.session, h.t_from, h.t_min, h.gone_events,
+       h.kinds_skipped
 FROM read_parquet(folder.files('retention/*.parquet')) AS h LEFT JOIN folder.canonical AS r ON r.url = h.relay;
 
 -- One row per event id that a spot check asked a relay again.

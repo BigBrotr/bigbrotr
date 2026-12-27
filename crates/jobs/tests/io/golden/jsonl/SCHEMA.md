@@ -75,8 +75,9 @@ One row per audit session that found a horizon of a relay: it held nothing older
 | `observed_at` | TIMESTAMP WITH TIME ZONE | End of the audit session, UTC milliseconds. |
 | `session` | UBIGINT | That session (sessions.id). |
 | `t_from` | UBIGINT | Start of the audited window of created_at, Unix seconds. |
-| `t_min` | UBIGINT | The horizon: the relay held no event with created_at in [t_from, t_min). |
+| `t_min` | UBIGINT | The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked for. |
 | `gone_events` | UBIGINT | Known events of the relay in [t_from, t_min): gone since the horizon before. |
+| `kinds_skipped` | STRUCT(first USMALLINT, last USMALLINT)[] | Kinds that the audit did not ask for, as runs (first, last), both included: the horizon says nothing of them. |
 
 ## samples
 
