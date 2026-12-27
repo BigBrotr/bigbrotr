@@ -142,6 +142,7 @@ const TABLES_AND_KINDS: &[(&str, &[&str])] = &[
     files::ADVANCED[0],
     files::ADVANCED[1],
     files::ADVANCED[2],
+    files::ADVANCED[3],
 ];
 
 /// `init FLAGS --yes`, which asks nothing.

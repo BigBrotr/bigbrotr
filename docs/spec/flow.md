@@ -767,7 +767,7 @@ Each rule is defined once in the code, with its condition, its severity, what it
 
 maintain evaluates every rule, also `RoleDown` for its own restarts ([#restarts](#restarts)). Its death is shown by each reader: `status` judges the row and the session of maintain as those of any other role, so the verdict is `fail` with the reason `RoleDown` and the fix for maintain. Only maintain sends to `notify_url`, so off the host a dead maintain is reported only by the heartbeat, which stops.
 
-Two warnings wake nobody (no change of them is posted, and they stop no heartbeat) but show in `status` and on the status page, with the fields of an alert ([api.md#res-status](api.md#res-status)), so each has what it says and a `fix` too. `ChainSlow` is also the sign of a chain of history that stands still: L takes the age of its epoch ([#governor](#governor)). A chain of live that stands still is `LiveLagHigh`: its lag takes the age of its epoch ([api.md#res-status](api.md#res-status), `lag`).
+Two warnings wake nobody (a change of them is posted only with `[alerts] notify = "all"`, and they stop no heartbeat) but show in `status` and on the status page, with the fields of an alert ([api.md#res-status](api.md#res-status)), so each has what it says and a `fix` too. `ChainSlow` is also the sign of a chain of history that stands still: L takes the age of its epoch ([#governor](#governor)). A chain of live that stands still is `LiveLagHigh`: its lag takes the age of its epoch ([api.md#res-status](api.md#res-status), `lag`).
 
 | Warning | Condition (start value) | What it says | Fix |
 |---|---|---|---|

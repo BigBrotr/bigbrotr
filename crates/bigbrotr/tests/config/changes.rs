@@ -179,7 +179,6 @@ fn config_line() {
             "[collect] notify_url",
             "[collect.kinds] encryptd",
             "directories[0] key",
-            "[alerts]",
             "[alerts] heartbeat_url",
         ]
     );

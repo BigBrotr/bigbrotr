@@ -1109,7 +1109,9 @@ async fn seen_on_no_other_fires() {
         if change == Some(firing) {
             assert_eq!(
                 e.changes[0].row.value,
-                Some(format!("relay {alone}: seen on no other 100.0%"))
+                Some(format!(
+                    "alone.example.net (relay {alone}): seen on no other 100.0%"
+                ))
             );
         }
         prev = e.next;
