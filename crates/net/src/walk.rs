@@ -9,6 +9,7 @@ use std::mem;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::{EventId, Kind, Window};
 
 /// The first page of a relay that has cut no answer yet (docs/spec/collect.md#req-walk, rule 4).
@@ -82,6 +83,11 @@ pub struct Outcome {
     pub status: Status,
     /// `[t_from, t_to)` of the session row: the stretch read and checked; `t_from = t_to` when it covers nothing.
     pub window: Window,
+    /// The window that the walk asked in the end: the one given, or its newest months when their events did not fit in
+    /// one page (rule 12).
+    pub asked: Window,
+    /// The whole answer came in one page: no page was full, and none after the first with an event had a new one.
+    pub whole: bool,
     /// The gaps inside `window`, newest first.
     pub saturated: Vec<Gap>,
     /// Events outside the asked filter, counted and dropped (rule 9).
@@ -95,6 +101,11 @@ pub struct Outcome {
 
 pub struct Walk {
     window: Window,
+    /// The window is one of history: it rises to a month when its events do not fit in one page (rule 12).
+    by_month: bool,
+    /// A page had a new event.
+    begun: bool,
+    whole: bool,
     kinds: Option<Vec<Kind>>,
     /// The `limit` of the first request, of the next one, and the most that it grows to.
     first: usize,
@@ -197,6 +208,9 @@ impl Walk {
         };
         Self {
             window,
+            by_month: false,
+            begun: false,
+            whole: true,
             kinds,
             first: page,
             page,
@@ -229,6 +243,13 @@ impl Walk {
             0
         };
         self.given = Some(before);
+        self
+    }
+
+    /// The window is a range of history: when its events do not fit in one page, the walk ends at the start of the
+    /// month that it reached (rule 12).
+    pub fn by_month(mut self) -> Self {
+        self.by_month = true;
         self
     }
 
@@ -488,6 +509,7 @@ impl Walk {
                 // and then asks again below it, so this page counts only as the measure.
                 self.cuts(short.count);
                 self.seen.clear();
+                self.outgrows(*second);
                 return self.saturated(*second, kinds);
             }
             // Two counts that differ show no cut: the relay leaves events out of its answers, or got one since. One cut
@@ -511,6 +533,10 @@ impl Walk {
         if full {
             self.full = self.full.max(acc.received);
         }
+        if full || (self.begun && acc.new > 0) {
+            self.outgrows(oldest);
+        }
+        self.begun |= acc.new > 0;
         let grows = full && self.page < self.most;
         self.still = grows && acc.new == 0;
         if full && !grows && oldest == acc.newest {
@@ -552,6 +578,16 @@ impl Walk {
         }
         self.seen.extend(acc.at_oldest);
         self.advance(Some(oldest));
+    }
+
+    /// The events of the window do not fit in one page (rule 12), which reached `oldest`: a range of several months
+    /// ends at the start of the month of that second.
+    fn outgrows(&mut self, oldest: u64) {
+        self.whole = false;
+        if self.by_month {
+            let month = Partition::of(oldest).start();
+            self.window.t_from = self.window.t_from.max(month);
+        }
     }
 
     /// The relay cut an answer at `count` events: no request of the walk asks more.
@@ -670,6 +706,8 @@ impl Walk {
         Outcome {
             status,
             window,
+            asked: self.window,
+            whole: self.whole,
             saturated: self
                 .gaps
                 .iter()

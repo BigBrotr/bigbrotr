@@ -31,8 +31,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
-    CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, IdOutcome, LocalSet, Report, Running,
-    delivery, report_ends, stop_signal, write,
+    CheckedId, Control, Cost, Ctx, Deliveries, Fit, GOODBYE_WAIT, IdOutcome, LocalSet, Report,
+    Running, delivery, report_ends, stop_signal, write,
 };
 use crate::addr::{Kind, Reach, RequestSlot, Table};
 use crate::auth::{self, Nip42};
@@ -510,6 +510,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         if self.ctx.status.borrow().page.is_none() {
             walk = walk.up_to(self.ctx.at_most(self.ctx.shared.limits.page_max));
         }
+        if revisit.is_none() {
+            walk = walk.by_month();
+        }
         let mut sub = self.sub();
         // The reservation of the last page. What its answer did not use is held to the next request of the walk: a
         // spot check reads its answer from it (docs/spec/flow.md#permits, item 3).
@@ -623,7 +626,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             }
         }
         s.window = outcome.window;
+        if outcome.whole {
+            s.fit = Fit::Whole;
+        }
         s.saturated = outcome.saturated;
+        s.filter.since = Some(outcome.asked.t_from);
         if cuts && outcome.status == Status::NoCredit && !outcome.window.is_empty() {
             s.filter.since = Some(outcome.window.t_from);
         }

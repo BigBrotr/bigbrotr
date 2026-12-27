@@ -440,6 +440,20 @@ impl Partition {
         self.0
     }
 
+    /// Its place among the partitions that `of` gives, in the order of time: 0 before 2020, 1 for 2020-01.
+    pub(crate) fn ordinal(self) -> u32 {
+        match self {
+            Partition::BEFORE_2020 => 0,
+            Partition::FROM_2040 => 20 * 12 + 1,
+            Partition(value) => (value / 100).saturating_sub(2020) * 12 + value % 100,
+        }
+    }
+
+    /// The first second of `created_at` in it.
+    pub fn start(self) -> u64 {
+        *self.seconds().start()
+    }
+
     /// The first and the last second of `created_at` in it.
     pub fn seconds(self) -> RangeInclusive<u64> {
         let start = |date: Date| u64::try_from(date.start_ms() / 1000).unwrap_or(0);
