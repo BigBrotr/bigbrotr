@@ -55,7 +55,9 @@ pub(super) async fn compare(
         columns.push(column(&visit, &address, input, now_ms).await?);
     }
     let overlaps = overlaps(&visit, &columns).await?;
-    Ok(Html::of(&ComparePage::new(base, columns, &overlaps, now_ms)))
+    Ok(Html::of(&ComparePage::new(
+        base, columns, &overlaps, now_ms,
+    )))
 }
 
 /// The relays of the request, each once and in its order. A form sends its empty fields too.
@@ -258,7 +260,11 @@ struct ComparePage {
 
 impl ComparePage {
     fn new(base: Page, columns: Vec<Column>, overlaps: &[Overlap], now_ms: i64) -> ComparePage {
-        let known = || columns.iter().filter_map(|column| column.known.as_ref().ok());
+        let known = || {
+            columns
+                .iter()
+                .filter_map(|column| column.known.as_ref().ok())
+        };
         let last = now_ms.div_euclid(fmt::DAY_MS) - 1;
         let strips: Vec<chart::Health<'_>> = known()
             .filter_map(|known| {
@@ -289,7 +295,12 @@ impl ComparePage {
             sources.push(source(relay_page::RELAY, of("/v1/relays")));
             let since = relay_page::since_30_days(now_ms);
             let stats = format!("{}?since={since}", of("/v1/stats/relays"));
-            sources.extend(known.stats.as_ref().map(|_| source(relay_page::STATS, stats)));
+            sources.extend(
+                known
+                    .stats
+                    .as_ref()
+                    .map(|_| source(relay_page::STATS, stats)),
+            );
         }
         let pairs = overlaps.iter();
         sources.extend(pairs.map(|pair| source("bigbrotr.stats.overlap/1", pair.json.clone())));
@@ -337,7 +348,10 @@ fn groups(columns: &[Column]) -> Vec<(&'static str, Vec<Row>)> {
     let known: Vec<Option<&Known>> = columns.iter().map(|c| c.known.as_ref().ok()).collect();
     let networks: Vec<Network> = known.iter().flatten().map(|k| k.doc.network).collect();
     let is_one_network = networks.windows(2).all(|pair| pair.first() == pair.last());
-    let month = known.iter().flatten().find_map(|k| relay_page::month_of(&k.doc));
+    let month = known
+        .iter()
+        .flatten()
+        .find_map(|k| relay_page::month_of(&k.doc));
     let mut facts: Vec<Option<std::vec::IntoIter<relay_facts::Fact>>> = known
         .iter()
         .map(|known| {
@@ -398,7 +412,11 @@ struct FormPage {
 
 impl FormPage {
     fn new(base: Page, given: &[&str]) -> FormPage {
-        let mut fields: Vec<Html> = given.iter().take(MOST).map(|text| fmt::field(text)).collect();
+        let mut fields: Vec<Html> = given
+            .iter()
+            .take(MOST)
+            .map(|text| fmt::field(text))
+            .collect();
         fields.resize(MOST, Html::default());
         FormPage {
             page: base,

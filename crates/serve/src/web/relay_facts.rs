@@ -22,7 +22,11 @@ pub(super) struct Fact {
 
 /// The provider of the CDN whose edge answers for the relay.
 pub(super) fn cdn(doc: &RelayDoc) -> Option<&str> {
-    let open = doc.latest.open.as_ref().and_then(|open| open.cdn.as_deref());
+    let open = doc
+        .latest
+        .open
+        .as_ref()
+        .and_then(|open| open.cdn.as_deref());
     open.or_else(|| doc.latest.geo.as_ref()?.cdn.as_deref())
 }
 
@@ -150,9 +154,16 @@ pub(super) fn facts(
     fact("Software", "Place".to_owned(), place(doc), false);
     let net = doc.latest.net.as_ref();
     let net = net.and_then(|net| {
-        let org = net.as_org.as_deref().map(|org| cells::cut(&fmt::visible(org), 48));
+        let org = net
+            .as_org
+            .as_deref()
+            .map(|org| cells::cut(&fmt::visible(org), 48));
         let of = format!("AS {} {}", net.asn?, org.unwrap_or_default());
-        let edge = if net.edge == Some(true) { " (edge network)" } else { "" };
+        let edge = if net.edge == Some(true) {
+            " (edge network)"
+        } else {
+            ""
+        };
         Some(Html::text(&format!("{}{edge}", of.trim_end())))
     });
     fact("Software", "Network of the address".to_owned(), net, false);

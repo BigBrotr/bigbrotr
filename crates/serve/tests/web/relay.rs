@@ -57,7 +57,10 @@ async fn relay_page_blocks() {
         "Relay wss://r1.example activeupclearnetcollectedknown since {since}aliases {ALIAS}same host also as {TWIN}"
     );
     assert!(main.contains(&head), "{head}: {main}");
-    for (url, href) in [(ALIAS, "/relays/wss/alias.example/inbox"), (TWIN, "/relays/ws/r1.example")] {
+    for (url, href) in [
+        (ALIAS, "/relays/wss/alias.example/inbox"),
+        (TWIN, "/relays/ws/r1.example"),
+    ] {
         assert!(hrefs(&summary).contains(&href), "{url}");
     }
     let reach = &stats["reach"];
@@ -106,7 +109,10 @@ async fn relay_page_blocks() {
         "a write relay for {}, does not for {}; for {} no stored relay list tells",
         declared["yes"], declared["no"], declared["unknown"]
     );
-    assert!(no_other.contains(&told) && no_other.contains(&split), "{no_other}");
+    assert!(
+        no_other.contains(&told) && no_other.contains(&split),
+        "{no_other}"
+    );
 
     // the numbers of both charts are the days of the document
     let days = doc["health_days"].as_array().unwrap();
@@ -128,7 +134,9 @@ async fn relay_page_blocks() {
         );
         assert!(numbers.contains(&row), "{row}: {numbers:?}");
     }
-    let gap = numbers.iter().filter(|row| row.contains("census stopped: unknown"));
+    let gap = numbers
+        .iter()
+        .filter(|row| row.contains("census stopped: unknown"));
     assert_eq!(gap.count(), 1);
     for day in doc["collection"]["days"].as_array().unwrap() {
         let row = format!("{} | {}", day["day"].as_str().unwrap(), day["events"]);
@@ -145,13 +153,18 @@ async fn relay_page_blocks() {
     );
     assert!(latest.contains(&row), "{row}: {latest:?}");
     assert!(latest.iter().any(|row| row.starts_with("nip11 | ok | ")));
-    assert!(latest.contains(&"write | not tested | – | – | relay".to_owned()), "{latest:?}");
+    assert!(
+        latest.contains(&"write | not tested | – | – | relay".to_owned()),
+        "{latest:?}"
+    );
     let of_checks = json(addr, "/v1/relays/wss/r1.example/-/checks?since=30d").await;
     let list = table(&checks, "list");
     let items = of_checks["items"].as_array().unwrap();
     assert_eq!(list.len(), items.len());
     for (row, item) in list.iter().zip(items) {
-        let ms = item["ms"].as_u64().map_or("–".to_owned(), |ms| format!("{ms} ms"));
+        let ms = item["ms"]
+            .as_u64()
+            .map_or("–".to_owned(), |ms| format!("{ms} ms"));
         let of = format!(
             "{} | {} | {} | {ms} | {} | –",
             item["type"].as_str().unwrap(),
@@ -194,7 +207,10 @@ async fn relay_page_blocks() {
     assert_eq!(history.len(), items.len());
     for (row, item) in history.iter().zip(items) {
         let covered = percent(item["covered_share"].as_f64().unwrap());
-        assert!(row.starts_with(item["method"].as_str().unwrap()) && row.contains(&covered), "{row}");
+        assert!(
+            row.starts_with(item["method"].as_str().unwrap()) && row.contains(&covered),
+            "{row}"
+        );
     }
 
     let versions = json(addr, "/v1/relays/wss/r1.example/-/nip11").await;
@@ -209,7 +225,10 @@ async fn relay_page_blocks() {
         assert!(row.ends_with(&second(&item["last_fetched_ms"])));
     }
     let text = words(within(&docs, "doc"));
-    assert!(text.contains(r#""supported_nips": [ 1, 11, 77 ]"#), "{text}");
+    assert!(
+        text.contains(r#""supported_nips": [ 1, 11, 77 ]"#),
+        "{text}"
+    );
     assert_eq!(
         table(&docs, "diff"),
         [
@@ -226,8 +245,18 @@ async fn relay_page_blocks() {
 async fn relay_page_of_an_alias() {
     let db = watched().await;
     let addr = serve(&db).await;
-    crate::world::pg(&db, "UPDATE relay SET alias_at = '2026-11-19 08:00Z' WHERE id = 22").await;
-    for view in ["", "?view=checks", "?view=collection", "?view=sessions", "?view=docs"] {
+    crate::world::pg(
+        &db,
+        "UPDATE relay SET alias_at = '2026-11-19 08:00Z' WHERE id = 22",
+    )
+    .await;
+    for view in [
+        "",
+        "?view=checks",
+        "?view=collection",
+        "?view=sessions",
+        "?view=docs",
+    ] {
         let found = shown(addr, &format!("/relays/wss/alias.example/inbox{view}")).await;
         let main = words(within(&found, "main"));
         let says = format!("Relay {ALIAS} Alias of wss://r1.example, tested on 2026-11-19.");
@@ -249,26 +278,50 @@ async fn relay_page_of_each_state() {
     let down = of("/relays/wss/r7.example").await;
     assert!(down.contains("activedownclearnet"), "{down}");
     let refuses = of("/relays/wss/r4.example").await;
-    assert!(refuses.contains("activerefuses this installation since 20"), "{refuses}");
-    assert!(refuses.contains("(HTTP 429 with Retry-After; host paused until 20"), "{refuses}");
+    assert!(
+        refuses.contains("activerefuses this installation since 20"),
+        "{refuses}"
+    );
+    assert!(
+        refuses.contains("(HTTP 429 with Retry-After; host paused until 20"),
+        "{refuses}"
+    );
     let waits = of("/relays/wss/r3.example").await;
-    assert!(waits.contains("activewaiting (rate limit) until 20"), "{waits}");
+    assert!(
+        waits.contains("activewaiting (rate limit) until 20"),
+        "{waits}"
+    );
     let cdn = of("/relays/wss/r5.example").await;
-    assert!(cdn.contains("12 ms to open at the edge of its CDN, median of 24 h"), "{cdn}");
+    assert!(
+        cdn.contains("12 ms to open at the edge of its CDN, median of 24 h"),
+        "{cdn}"
+    );
     assert!(cdn.contains("Place: behind the CDN cloudflare"), "{cdn}");
     let onion = of(&format!("/relays/{}", ONION.replacen("://", "/", 1))).await;
-    assert!(onion.contains("2.3 s to open through tor, median of 24 h"), "{onion}");
+    assert!(
+        onion.contains("2.3 s to open through tor, median of 24 h"),
+        "{onion}"
+    );
 
     let dormant = of("/relays/wss/r19.example").await;
     assert!(dormant.contains("dormant: checked once a day"), "{dormant}");
     assert!(dormant.contains("not collected"), "{dormant}");
-    assert!(dormant.contains("Events seen, 30 d: not collected"), "{dormant}");
+    assert!(
+        dormant.contains("Events seen, 30 d: not collected"),
+        "{dormant}"
+    );
     let record = of("/relays/wss/r19.example?view=collection").await;
-    assert!(record.contains("What the record has of this relay: not collected"), "{record}");
+    assert!(
+        record.contains("What the record has of this relay: not collected"),
+        "{record}"
+    );
     let sessions = of("/relays/wss/r19.example?view=sessions").await;
     assert!(sessions.contains("Sessions: not collected"), "{sessions}");
     let docs = of("/relays/wss/r19.example?view=docs").await;
-    assert!(docs.contains("no NIP-11 document of this relay is stored yet"), "{docs}");
+    assert!(
+        docs.contains("no NIP-11 document of this relay is stored yet"),
+        "{docs}"
+    );
 
     for (target, status) in [
         ("/relays/wss/nowhere.example", 404),
@@ -290,7 +343,10 @@ async fn relay_summary_reads() {
     let db = watched().await;
     let addr = serve(&db).await;
     let found = shown(addr, ONE).await;
-    let documents: Vec<&str> = hrefs(&found).into_iter().filter(|href| href.starts_with("/v1/")).collect();
+    let documents: Vec<&str> = hrefs(&found)
+        .into_iter()
+        .filter(|href| href.starts_with("/v1/"))
+        .collect();
     assert_eq!(documents.len(), 2, "{documents:?}");
     assert_eq!(documents[0], "/v1/relays/wss/r1.example");
     assert!(documents[1].starts_with("/v1/stats/relays/wss/r1.example?since="));
@@ -306,7 +362,11 @@ async fn relay_summary_reads() {
             8,
         )
         .await;
-    let sent: Vec<usize> = sent.split(|sql| sql.starts_with(mark)).skip(1).map(<[_]>::len).collect();
+    let sent: Vec<usize> = sent
+        .split(|sql| sql.starts_with(mark))
+        .skip(1)
+        .map(<[_]>::len)
+        .collect();
     let [page, relay, stats] = sent[..] else {
         panic!("{sent:?}")
     };
@@ -333,7 +393,11 @@ async fn relay_paths_as_api() {
     for (n, url) in relays {
         let n = n + 1;
         let host = if n == 6 { 2 } else { 1 };
-        let name = if n == 6 { "[2606:4700:4700::1111]" } else { "example.com" };
+        let name = if n == 6 {
+            "[2606:4700:4700::1111]"
+        } else {
+            "example.com"
+        };
         let sql = format!(
             "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES ({host}, '{name}', 'clearnet') \
                ON CONFLICT DO NOTHING; \
@@ -350,13 +414,28 @@ async fn relay_paths_as_api() {
     }
     let addr = serve(&db).await;
     for url in urls {
-        let path = http::link("/relays", &bigbrotr_core::url::canonical(url).unwrap(), None);
-        for (view, block) in [("", "sheet"), ("?view=checks", "checks"), ("?view=collection", "history")] {
+        let path = http::link(
+            "/relays",
+            &bigbrotr_core::url::canonical(url).unwrap(),
+            None,
+        );
+        for (view, block) in [
+            ("", "sheet"),
+            ("?view=checks", "checks"),
+            ("?view=collection", "history"),
+        ] {
             let found = shown(addr, &format!("{path}{view}")).await;
             let title = found.iter().position(|t| t.name == "h1").unwrap();
             let end = found[title..].iter().position(|t| t.name == "/h1").unwrap();
-            assert_eq!(words(&found[title..title + end]), format!("Relay {url}"), "{path}{view}");
-            assert!(found.iter().any(|t| t.get("id") == Some(block)), "{path}{view}");
+            assert_eq!(
+                words(&found[title..title + end]),
+                format!("Relay {url}"),
+                "{path}{view}"
+            );
+            assert!(
+                found.iter().any(|t| t.get("id") == Some(block)),
+                "{path}{view}"
+            );
         }
     }
 }
@@ -394,8 +473,16 @@ async fn relay_operator_block() {
     }
     assert_eq!((sockets["live"].as_u64(), checks), (Some(1), 2));
     let operators = hrefs(block);
-    assert!(operators.iter().any(|href| href.ends_with("/operators") && AGENT.contains(href)), "{operators:?}");
-    assert!(says.contains("Contact of this installation: mailto:ops@example.org"), "{says}");
+    assert!(
+        operators
+            .iter()
+            .any(|href| href.ends_with("/operators") && AGENT.contains(href)),
+        "{operators:?}"
+    );
+    assert!(
+        says.contains("Contact of this installation: mailto:ops@example.org"),
+        "{says}"
+    );
     assert!(operators.contains(&"mailto:ops@example.org"));
 
     let mut app = app(&db).await;
@@ -417,7 +504,9 @@ async fn relay_operator_refused() {
     let found = shown(addr, "/relays/wss/r4.example").await;
     let until = second(&doc["refused"]["paused_until_ms"])[..16].to_owned();
     let block = words(within(&found, "operator"));
-    let (_, block) = block.split_once("For the operator of this relay This relay ").unwrap();
+    let (_, block) = block
+        .split_once("For the operator of this relay This relay ")
+        .unwrap();
     let (line, after) = block.split_once(". ").unwrap();
     let pause = format!("The pause is respected: no request until {until} UTC.");
     assert!(after.starts_with(&pause), "{after}");
@@ -436,12 +525,28 @@ async fn relay_page_to_share() {
         let answer = get(addr, &format!("{ONE}{view}")).await;
         let found = page(&answer);
         let title = found.iter().find(|t| t.name == "title").unwrap();
-        assert!(title.text.starts_with("r1.example · relay · "), "{}", title.text);
-        let canonical = found.iter().find(|t| t.get("rel") == Some("canonical")).unwrap();
-        assert!(canonical.get("href").unwrap().ends_with(ONE), "{canonical:?}");
-        let of = found.iter().find(|t| t.get("name") == Some("description")).unwrap();
+        assert!(
+            title.text.starts_with("r1.example · relay · "),
+            "{}",
+            title.text
+        );
+        let canonical = found
+            .iter()
+            .find(|t| t.get("rel") == Some("canonical"))
+            .unwrap();
+        assert!(
+            canonical.get("href").unwrap().ends_with(ONE),
+            "{canonical:?}"
+        );
+        let of = found
+            .iter()
+            .find(|t| t.get("name") == Some("description"))
+            .unwrap();
         let description = of.get("content").unwrap();
         assert!(description.starts_with("up · "), "{description}");
-        assert!(description.contains("10 events seen in 30 days. As of "), "{description}");
+        assert!(
+            description.contains("10 events seen in 30 days. As of "),
+            "{description}"
+        );
     }
 }

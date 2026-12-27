@@ -22,7 +22,9 @@ fn list(page: &[Tag]) -> Vec<(String, Row)> {
 
 fn row<'a>(list: &'a [(String, Row)], url: &str) -> &'a Row {
     let found = list.iter().find(|(name, _)| name == url);
-    &found.unwrap_or_else(|| panic!("no row of {url}: {list:?}")).1
+    &found
+        .unwrap_or_else(|| panic!("no row of {url}: {list:?}"))
+        .1
 }
 
 /// The labels of the cells of the first row.
@@ -84,7 +86,10 @@ async fn relay_list_fields() {
             }
             _ => assert_eq!(item["health"], health, "{url}"),
         }
-        assert_eq!(since.is_some(), ["wss://r3.example", "wss://r4.example"].contains(&url.as_str()));
+        assert_eq!(
+            since.is_some(),
+            ["wss://r3.example", "wss://r4.example"].contains(&url.as_str())
+        );
         let events = item["events_30d"].as_u64().unwrap().to_string();
         assert_eq!(cell(row, "events seen, 30 d"), events);
         let alone = item["seen_on_no_other"]["share"].as_f64().map(percent);
@@ -115,7 +120,9 @@ async fn relay_list_fields() {
         let waits = check.contains("waiting (rate limit) until ");
         assert_eq!(waits, url == "wss://r3.example", "{url}: {check}");
     }
-    let covered = items.iter().find_map(|item| item["seen_on_no_other"]["relays_covered"].as_u64());
+    let covered = items
+        .iter()
+        .find_map(|item| item["seen_on_no_other"]["relays_covered"].as_u64());
     let among = format!("among {} covering", covered.unwrap());
     let whole = words(&page);
     assert_eq!(whole.matches(&among).count(), 1, "{whole}");
@@ -140,7 +147,10 @@ async fn relay_list_fields() {
         c["candidates"], c["aliases"], c["paused"], c["refusing"]
     );
     assert!(main.contains(&totals), "{totals}: {main}");
-    assert_eq!((&c["aliases"], &c["paused"], &c["refusing"]), (&1.into(), &1.into(), &1.into()));
+    assert_eq!(
+        (&c["aliases"], &c["paused"], &c["refusing"]),
+        (&1.into(), &1.into(), &1.into())
+    );
 }
 
 // Property (`web::directory_fields`): each cell of the view `directory` says its field of `/v1/relays`: the time to a CDN
@@ -156,12 +166,18 @@ async fn directory_fields() {
     let items = doc["items"].as_array().unwrap();
     let list = list(&found);
     let urls: Vec<&str> = list.iter().map(|(url, _)| url.as_str()).collect();
-    let wanted: Vec<&str> = items.iter().map(|item| item["relay"].as_str().unwrap()).collect();
+    let wanted: Vec<&str> = items
+        .iter()
+        .map(|item| item["relay"].as_str().unwrap())
+        .collect();
     assert_eq!(urls, wanted);
     for (item, (url, row)) in items.iter().zip(&list) {
         let reach = cell(row, "reachable, 30 d");
         match &item["reach"] {
-            Value::Null => assert!(!reach.contains(|c: char| c.is_ascii_digit()), "{url}: {reach}"),
+            Value::Null => assert!(
+                !reach.contains(|c: char| c.is_ascii_digit()),
+                "{url}: {reach}"
+            ),
             of => {
                 let hours = (of["measured_s"].as_f64().unwrap() / 3_600.0).round();
                 let share = percent(of["reachable_share"].as_f64().unwrap());
@@ -184,10 +200,17 @@ async fn directory_fields() {
     assert_eq!(cell(of_cdn, "open, median 24 h"), "12 msedge");
 
     // a time compares only inside one network: with two the list has no way to sort by it
-    assert!(!hrefs(&found).iter().any(|href| href.contains("open_p50_ms")));
+    assert!(
+        !hrefs(&found)
+            .iter()
+            .any(|href| href.contains("open_p50_ms"))
+    );
     let one = asked(addr, "/relays?view=directory&network=clearnet", OPS).await;
     let one = page(&one);
-    assert!(has_link(&one, "/relays?view=directory&network=clearnet&sort=open_p50_ms"));
+    assert!(has_link(
+        &one,
+        "/relays?view=directory&network=clearnet&sort=open_p50_ms"
+    ));
 }
 
 // Property (`web::directory_missing_columns`): a view has no column of a field that no relay has, and no empty one: with
@@ -218,7 +241,10 @@ async fn directory_missing_columns() {
     // every column has a value in some row
     for label in columns {
         let mut cells = without.iter().map(|(_, row)| cell(row, label));
-        assert!(label == "compare" || cells.any(|cell| cell != "—"), "{label}");
+        assert!(
+            label == "compare" || cells.any(|cell| cell != "—"),
+            "{label}"
+        );
     }
 }
 
@@ -230,7 +256,9 @@ async fn directory_default_view() {
     let db = watched().await;
     let addr = serve(&db).await;
     let here = |page: &[Tag]| -> String {
-        let mut on = page.iter().filter(|t| t.get("aria-current") == Some("true"));
+        let mut on = page
+            .iter()
+            .filter(|t| t.get("aria-current") == Some("true"));
         on.next().unwrap().text.clone()
     };
     let visitor = page(&get(addr, "/relays?network=clearnet&sort=relay").await);
@@ -238,7 +266,10 @@ async fn directory_default_view() {
     assert_eq!(here(&visitor), "Directory");
     assert_eq!(here(&operator), "Collection");
     for (page, other) in [(&visitor, "collection"), (&operator, "directory")] {
-        assert!(has_link(page, &format!("/relays?network=clearnet&view={other}")));
+        assert!(has_link(
+            page,
+            &format!("/relays?network=clearnet&view={other}")
+        ));
     }
 }
 
@@ -265,23 +296,40 @@ async fn directory_presets_and_form() {
         ("Largest", "sort=events_30d"),
     ];
     for (name, query) in wanted {
-        let is_answered = asked(addr, &format!("/v1/relays?{query}"), OPS).await.status == 200;
+        let is_answered = asked(addr, &format!("/v1/relays?{query}"), OPS)
+            .await
+            .status
+            == 200;
         let link = (name, format!("/relays?view=directory&{query}"));
-        let shown = presets.iter().any(|(n, href)| (*n, (*href).to_owned()) == link);
+        let shown = presets
+            .iter()
+            .any(|(n, href)| (*n, (*href).to_owned()) == link);
         assert_eq!(shown, is_answered, "{name}: {presets:?}");
     }
     assert!(presets.len() >= 3);
 
-    let form = found.iter().position(|t| t.name == "form" && t.is("listform")).unwrap();
+    let form = found
+        .iter()
+        .position(|t| t.name == "form" && t.is("listform"))
+        .unwrap();
     assert_eq!(found[form].get("action"), Some("/relays/compare"));
     assert_ne!(found[form].get("method"), Some("post"));
-    let end = found[form..].iter().position(|t| t.name == "/form").unwrap();
+    let end = found[form..]
+        .iter()
+        .position(|t| t.name == "/form")
+        .unwrap();
     let boxes = found[form..form + end].iter();
     let boxes = boxes.filter(|t| t.get("type") == Some("checkbox"));
-    let boxes: Vec<(&str, &str)> = boxes.map(|t| (t.get("name").unwrap(), t.get("value").unwrap())).collect();
+    let boxes: Vec<(&str, &str)> = boxes
+        .map(|t| (t.get("name").unwrap(), t.get("value").unwrap()))
+        .collect();
     assert_eq!(boxes.len(), list(&found).len());
     assert!(boxes.contains(&("r", ONION)) && boxes.iter().all(|(name, _)| *name == "r"));
-    let ticked = asked(addr, "/relays/compare?r=wss%3A%2F%2Fr1.example&r=wss%3A%2F%2Fr2.example", OPS);
+    let ticked = asked(
+        addr,
+        "/relays/compare?r=wss%3A%2F%2Fr1.example&r=wss%3A%2F%2Fr2.example",
+        OPS,
+    );
     let ticked = words(&page(&ticked.await));
     assert!(ticked.contains("2 relays side by side"), "{ticked}");
 }
@@ -305,7 +353,10 @@ async fn relay_list_pages() {
             assert!(words(&found).contains("the end of the list"));
             let first = found.iter().find(|t| t.text == "First page").unwrap();
             let first = first.get("href").unwrap();
-            assert!(first.contains("limit=5") && !first.contains("cursor="), "{first}");
+            assert!(
+                first.contains("limit=5") && !first.contains("cursor="),
+                "{first}"
+            );
             break;
         };
         target = next.get("href").unwrap().to_owned();
@@ -318,7 +369,10 @@ async fn relay_list_pages() {
     let known = page(&asked(addr, "/relays?scope=known&limit=100", OPS).await);
     let known = list(&known);
     assert_eq!(cell(row(&known, ALIAS), "state"), "alias");
-    assert_eq!(cell(row(&known, "wss://r19.example"), "state"), "dormantdown");
+    assert_eq!(
+        cell(row(&known, "wss://r19.example"), "state"),
+        "dormantdown"
+    );
 
     let part = page(&asked(addr, "/relays?q=r1.example", OPS).await);
     let field = part.iter().find(|t| t.get("id") == Some("f-q")).unwrap();
@@ -326,7 +380,12 @@ async fn relay_list_pages() {
     assert_eq!(list(&part).len(), 2);
     let none = page(&asked(addr, "/relays?q=nowhere", OPS).await);
     assert!(words(&none).contains("No relay here has all of these filters"));
-    for wrong in ["/relays?limit=501", "/relays?view=map", "/relays?wrong=1", "/relays?sort=fast"] {
+    for wrong in [
+        "/relays?limit=501",
+        "/relays?view=map",
+        "/relays?wrong=1",
+        "/relays?sort=fast",
+    ] {
         assert_eq!(asked(addr, wrong, OPS).await.status, 400, "{wrong}");
     }
 }

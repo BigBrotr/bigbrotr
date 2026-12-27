@@ -16,13 +16,22 @@ async fn json(addr: SocketAddr, target: &str) -> Value {
 
 /// The page that compares `urls`.
 async fn compared(addr: SocketAddr, urls: &[&str]) -> Vec<Tag> {
-    let urls: Vec<String> = urls.iter().map(|url| format!("r={}", escaped(url))).collect();
+    let urls: Vec<String> = urls
+        .iter()
+        .map(|url| format!("r={}", escaped(url)))
+        .collect();
     page(&asked(addr, &format!("/relays/compare?{}", urls.join("&")), OPS).await)
 }
 
 fn escaped(url: &str) -> String {
     let plain = |b: u8| b.is_ascii_alphanumeric() || b"-._~".contains(&b);
-    let byte = |b: u8| if plain(b) { char::from(b).to_string() } else { format!("%{b:02X}") };
+    let byte = |b: u8| {
+        if plain(b) {
+            char::from(b).to_string()
+        } else {
+            format!("%{b:02X}")
+        }
+    };
     url.bytes().map(byte).collect()
 }
 
@@ -46,7 +55,9 @@ fn facts(page: &[Tag]) -> Vec<Vec<String>> {
 }
 
 fn fact<'a>(rows: &'a [Vec<String>], name: &str) -> &'a [String] {
-    let found = rows.iter().find(|row| row.first().is_some_and(|first| first == name));
+    let found = rows
+        .iter()
+        .find(|row| row.first().is_some_and(|first| first == name));
     &found.unwrap_or_else(|| panic!("no row {name}: {rows:?}"))[1..]
 }
 
@@ -93,7 +104,10 @@ async fn compare_cells_equal_documents() {
         let judged = ["limited", "refused", "unknown"].map(|word| o[word].as_u64().unwrap());
         let judged = o["attempted"].as_u64().unwrap() - judged.iter().sum::<u64>();
         let rounds = format!("{} of {judged} round", o["ok"]);
-        assert!(fact(&rows, "Answered, 7 d")[i].starts_with(&rounds), "{url}");
+        assert!(
+            fact(&rows, "Answered, 7 d")[i].starts_with(&rounds),
+            "{url}"
+        );
     }
     let alone = json(addr, "/v1/relays/wss/r1.example").await;
     let alone = &alone["collection"]["seen_on_no_other"];
@@ -112,10 +126,16 @@ async fn compare_cells_equal_documents() {
 async fn compare_overlap_words() {
     let db = watched().await;
     // the relay 8 has events of the month, and no pair of it is stored
-    let events = format!("INSERT INTO relay_kind_month (relay, month, kind, ins, n) VALUES (8, 202611, 1, {D}, 5)");
+    let events = format!(
+        "INSERT INTO relay_kind_month (relay, month, kind, ins, n) VALUES (8, 202611, 1, {D}, 5)"
+    );
     ch(&db, &events).await;
     let addr = serve(&db).await;
-    let found = compared(addr, &["wss://r1.example", "wss://r2.example", "wss://r8.example"]).await;
+    let found = compared(
+        addr,
+        &["wss://r1.example", "wss://r2.example", "wss://r8.example"],
+    )
+    .await;
     let pair = "relay_a=wss%3A%2F%2Fr1.example&relay_b=wss%3A%2F%2Fr2.example&month=2026-11";
     let doc = json(addr, &format!("/v1/stats/overlap?{pair}")).await;
     let item = &doc["items"][0];
@@ -168,21 +188,38 @@ async fn compare_inputs() {
     ] {
         let found = compared(addr, given).await;
         let said = main(&found);
-        assert!(said.contains("Compare takes two to four relays") && said.contains(says), "{said}");
+        assert!(
+            said.contains("Compare takes two to four relays") && said.contains(says),
+            "{said}"
+        );
         assert!(!found.iter().any(|t| t.name == "table"));
         let fields = found.iter().filter(|t| t.get("name") == Some("r")).count();
         assert_eq!(fields, 4);
         assert!(hrefs(&found).contains(&"/relays?view=directory"));
     }
-    let found = compared(addr, &["WSS://Nowhere.example:443", "wss://r1.example", "not a relay"]).await;
+    let found = compared(
+        addr,
+        &[
+            "WSS://Nowhere.example:443",
+            "wss://r1.example",
+            "not a relay",
+        ],
+    )
+    .await;
     let rows = facts(&found);
     let health = fact(&rows, "Health");
     assert_eq!(health, ["not known here", "up", "not known here"]);
     assert_eq!(fact(&rows, "Answered, 7 d")[0], "–");
     let why = words(within(&found, "unknown"));
-    assert!(why.contains("wss://nowhere.example: not known here. The URL rules that applied: "), "{why}");
+    assert!(
+        why.contains("wss://nowhere.example: not known here. The URL rules that applied: "),
+        "{why}"
+    );
     assert!(why.contains("the default port goes (R6)"), "{why}");
-    assert!(why.contains("not a relay: the URL rules refuse it: "), "{why}");
+    assert!(
+        why.contains("not a relay: the URL rules refuse it: "),
+        "{why}"
+    );
 }
 
 // Property: four relays that were watched for 30 days, with every table open, leave the page under its budget, and the
@@ -196,7 +233,13 @@ async fn four_relays_fit_a_page() {
                   read_p50_ms, state, health FROM relay_health_day CROSS JOIN (SELECT arrayJoin([8, 9]) AS other) AS o \
                 WHERE relay = 1";
     let days = days.replacen("SELECT relay,", "SELECT other,", 1);
-    ch(&db, &days.replace("- relay", "- other").replace("+ relay", "+ other")).await;
+    ch(
+        &db,
+        &days
+            .replace("- relay", "- other")
+            .replace("+ relay", "+ other"),
+    )
+    .await;
     let addr = serve(&db).await;
     let four = "/relays/compare?tables=open&r=wss://r1.example&r=wss://r2.example&r=wss://r8.example&r=wss://r9.example";
     let answer = asked(addr, four, OPS).await;

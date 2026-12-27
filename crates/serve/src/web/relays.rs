@@ -195,7 +195,9 @@ impl Asked {
             "bigbrotr relay list".to_owned(),
             format!("--scope {}", self.scope()),
         ];
-        for name in ["state", "health", "network", "nip", "software", "requires", "country", "q"] {
+        for name in [
+            "state", "health", "network", "nip", "software", "requires", "country", "q",
+        ] {
             let given: Vec<&str> = self.address.values(name).collect();
             if !given.is_empty() {
                 words.push(format!("--{name} {}", shell_word(&given.join(","))));
@@ -474,7 +476,10 @@ fn state_of(item: &RelayItem) -> Html {
 
 /// The first refused round of a run of refusals that goes on.
 fn refused_since(item: &RelayItem) -> Option<i64> {
-    let live = item.live.as_ref().filter(|_| item.state == RelayState::Active);
+    let live = item
+        .live
+        .as_ref()
+        .filter(|_| item.state == RelayState::Active);
     live.and_then(|live| live.refused_since_ms)
 }
 
@@ -515,9 +520,14 @@ fn last_check(item: &RelayItem, now_ms: i64) -> Option<Html> {
         return Some(ago);
     }
     let live = item.live.as_ref();
-    let until = live.and_then(|live| live.next_attempt_ms).filter(|t| *t > now_ms);
+    let until = live
+        .and_then(|live| live.next_attempt_ms)
+        .filter(|t| *t > now_ms);
     let words = until.map_or("waiting (rate limit)".to_owned(), |until| {
-        format!("waiting (rate limit) until {}", cells::time_of(until, now_ms))
+        format!(
+            "waiting (rate limit) until {}",
+            cells::time_of(until, now_ms)
+        )
     });
     Some(cells::based(ago, fmt::said(&words), None))
 }
@@ -636,24 +646,36 @@ impl ListPage {
 
     /// The columns that a link sorts by, for a list that has no heads.
     fn sorts(&self) -> Vec<(&'static str, &Sorting)> {
-        let sorted = self.columns.iter().filter_map(|c| Some((c.label, c.sort.as_ref()?)));
+        let sorted = self
+            .columns
+            .iter()
+            .filter_map(|c| Some((c.label, c.sort.as_ref()?)));
         sorted.collect()
     }
 
     fn cells(&self, row: &usize) -> Vec<(&Column, &Html)> {
-        let cells = self.columns.iter().filter_map(|c| Some((c, c.cells.get(*row)?)));
+        let cells = self
+            .columns
+            .iter()
+            .filter_map(|c| Some((c, c.cells.get(*row)?)));
         cells.collect()
     }
 
     fn many(&self, n: &u64) -> &'static str {
-        if *n == 1 { "relay matches" } else { "relays match" }
+        if *n == 1 {
+            "relay matches"
+        } else {
+            "relays match"
+        }
     }
 }
 
 fn row(context: &Context, item: &RelayItem) -> Row {
     let whole = relay::whole(&item.url);
     let host = whole.as_ref().map_or(item.url.as_str(), |url| {
-        url.as_str().split_once("://").map_or(url.as_str(), |(_, rest)| rest)
+        url.as_str()
+            .split_once("://")
+            .map_or(url.as_str(), |(_, rest)| rest)
     });
     Row {
         relay: relay::link(context, &item.url),
@@ -667,15 +689,18 @@ fn answer(doc: &RelaysDoc, asked: &Asked) -> Html {
     let c = &doc.counts;
     let on = |addresses: Option<u64>, cdn: Option<u64>| {
         let addresses = addresses.zip(cdn);
-        addresses.map_or("on addresses that are not checked yet".to_owned(), |(n, cdn)| {
-            format!(
-                "on {} {} and {} CDN {}",
-                fmt::count(n),
-                if n == 1 { "address" } else { "addresses" },
-                fmt::count(cdn),
-                if cdn == 1 { "address" } else { "addresses" }
-            )
-        })
+        addresses.map_or(
+            "on addresses that are not checked yet".to_owned(),
+            |(n, cdn)| {
+                format!(
+                    "on {} {} and {} CDN {}",
+                    fmt::count(n),
+                    if n == 1 { "address" } else { "addresses" },
+                    fmt::count(cdn),
+                    if cdn == 1 { "address" } else { "addresses" }
+                )
+            },
+        )
     };
     let collected = on(c.addresses.collected, c.addresses.collected_cdn);
     let known = on(c.addresses.known, c.addresses.known_cdn);
@@ -759,7 +784,9 @@ fn notices(asked: &Asked) -> Vec<Html> {
 fn presets(asked: &Asked) -> Vec<(&'static str, String)> {
     let view = asked.address.values("view");
     let view = Address(view.map(|v| ("view".to_owned(), v.to_owned())).collect());
-    let answered = PRESETS.iter().filter(|(_, name, value)| is_answered(name, value));
+    let answered = PRESETS
+        .iter()
+        .filter(|(_, name, value)| is_answered(name, value));
     let link = |(words, name, value): &(&'static str, &str, &str)| {
         (*words, view.to(PATH, &[], &[(name, value)]))
     };
@@ -769,12 +796,18 @@ fn presets(asked: &Asked) -> Vec<(&'static str, String)> {
 /// The view, the scope and the filters of the request, for a phone, where the filters stand after the list.
 fn in_force(asked: &Asked) -> String {
     let mut words = vec![asked.view.word().to_owned(), asked.scope().to_owned()];
-    for name in ["network", "health", "state", "requires", "software", "nip", "country", "q"] {
+    for name in [
+        "network", "health", "state", "requires", "software", "nip", "country", "q",
+    ] {
         let given = asked.address.values(name).map(fmt::visible);
-        words.extend(given.filter(|value| !value.is_empty()).map(|value| match name {
-            "nip" => format!("NIP-{value}"),
-            _ => value.replace(',', ", "),
-        }));
+        words.extend(
+            given
+                .filter(|value| !value.is_empty())
+                .map(|value| match name {
+                    "nip" => format!("NIP-{value}"),
+                    _ => value.replace(',', ", "),
+                }),
+        );
     }
     words.join(", ")
 }
@@ -782,7 +815,10 @@ fn in_force(asked: &Asked) -> String {
 fn filters(asked: &Asked, doc: &RelaysDoc) -> Html {
     let mut f = Filters::new(&asked.address, PATH, &["cursor"]).two();
     // each view has an order of its own
-    let views = [("directory", "Directory", None), ("collection", "Collection", None)];
+    let views = [
+        ("directory", "Directory", None),
+        ("collection", "Collection", None),
+    ];
     f.choice_without("view", &["sort"], asked.view.word(), &views);
     let c = &doc.counts;
     let scopes = [
@@ -801,13 +837,19 @@ fn filters(asked: &Asked, doc: &RelaysDoc) -> Html {
         f.several("state", &STATES);
     }
     let answered = |name: &'static str| move |value: &&str| is_answered(name, value);
-    let requires: Vec<&str> = ["auth", "payment"].into_iter().filter(answered("requires")).collect();
+    let requires: Vec<&str> = ["auth", "payment"]
+        .into_iter()
+        .filter(answered("requires"))
+        .collect();
     f.one("requires", &requires);
     let software: Vec<&str> = SOFTWARE.into_iter().filter(answered("software")).collect();
     if !software.is_empty() {
         f.one("software", &software);
     }
-    let nips: Vec<(&str, &str)> = NIPS.into_iter().filter(|(nip, _)| is_answered("nip", nip)).collect();
+    let nips: Vec<(&str, &str)> = NIPS
+        .into_iter()
+        .filter(|(nip, _)| is_answered("nip", nip))
+        .collect();
     f.named("NIP", "nip", &nips);
     for country in &asked.filter.country {
         f.only("country", country);
@@ -836,7 +878,10 @@ struct Find {
 fn sql(asked: &Asked) -> String {
     let words = |values: Vec<String>| values.join(", ");
     let of = |name: &str| -> Vec<String> {
-        let given = asked.address.values(name).flat_map(|value| value.split(','));
+        let given = asked
+            .address
+            .values(name)
+            .flat_map(|value| value.split(','));
         given.map(fmt::sql_text).collect()
     };
     let mut conditions = vec!["url = relay".to_owned()];

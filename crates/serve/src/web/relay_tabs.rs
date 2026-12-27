@@ -12,13 +12,14 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::End;
-use bigbrotr_query::stats::Range;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
+use bigbrotr_query::stats::Range;
 use bigbrotr_query::{By, CheckFilter, CoverageFilter, SessionFilter};
 use serde_json::Value as Json;
 
 use super::address::Address;
 use super::blocks::{Pager, Source};
+use super::coverage;
 use super::filters::Filters;
 use super::fmt::{self, To};
 use super::html::Html;
@@ -26,7 +27,6 @@ use super::relay_cells as cells;
 use super::relay_facts as facts;
 use super::relay_page::{Of, Part, STATS, Tab, of_30_days, statistics, why};
 use super::state::{self, Lens};
-use super::coverage;
 use crate::http::Problem;
 use crate::http::api::{clock, relays::hash};
 use crate::http::params::{self, Page, Params};
@@ -165,9 +165,7 @@ pub(super) fn part(of: &Of<'_>, doc: &RelayDoc, read: &Read, list: &List) -> Par
             sources: Vec::new(),
         },
         Read::Checks(checks) => of_checks(of, doc, checks, list),
-        Read::Collection(stats, coverage) => {
-            of_collection(of, doc, stats.as_deref(), coverage)
-        }
+        Read::Collection(stats, coverage) => of_collection(of, doc, stats.as_deref(), coverage),
         Read::Sessions(week, sessions) => of_sessions(of, doc, week, sessions, list),
         Read::Docs(versions, newest) => of_documents(of, doc, versions, newest),
     }
@@ -194,7 +192,8 @@ fn word(value: &impl serde::Serialize) -> String {
 
 /// The request of the list below `sub`, with its parameters.
 fn list_json(of: &Of<'_>, sub: &str, with: &[(&str, &str)]) -> String {
-    of.address.to(&of.document(Some(sub)), &["view", "tables"], with)
+    of.address
+        .to(&of.document(Some(sub)), &["view", "tables"], with)
 }
 
 fn check_status(status: CheckStatus) -> Html {
@@ -296,7 +295,12 @@ fn latest(doc: &RelayDoc) -> Vec<Latest> {
             fmt::said(&format!("{} {events} before EOSE", fmt::count(n.into())))
         });
         let of = (c.at_ms, c.status, &c.reason, &c.reason_text);
-        row("read", RELAY, Some(of), vec![c.ms.map(cells::latency), events]);
+        row(
+            "read",
+            RELAY,
+            Some(of),
+            vec![c.ms.map(cells::latency), events],
+        );
     }
     let probe = l.write.as_ref();
     let facts_of_probe = [
@@ -306,9 +310,9 @@ fn latest(doc: &RelayDoc) -> Vec<Latest> {
     ];
     for (name, check) in facts_of_probe {
         let of = check.map(|c| (c.at_ms, c.status, &c.reason, &c.reason_text));
-        let age = check.and_then(|c| c.probe_age_s).map(|s| {
-            cells::with("the probe event was {} old", cells::hours(s.into()))
-        });
+        let age = check
+            .and_then(|c| c.probe_age_s)
+            .map(|s| cells::with("the probe event was {} old", cells::hours(s.into())));
         let ms = check.and_then(|c| c.ms).map(cells::latency);
         row(name, RELAY, of, vec![ms, age]);
     }
@@ -322,29 +326,48 @@ fn latest(doc: &RelayDoc) -> Vec<Latest> {
     }
     if let Some(c) = &l.http {
         let status = c.http_status.map(|n| fmt::said(&format!("HTTP {n}")));
-        let server = c.server.as_deref().map(|s| Html::text(&format!("server {}", stranger(s))));
+        let server = c
+            .server
+            .as_deref()
+            .map(|s| Html::text(&format!("server {}", stranger(s))));
         let of = (c.at_ms, c.status, &c.reason, &c.reason_text);
         row("http", RELAY, Some(of), vec![status, server]);
     }
     if let Some(c) = &l.dns {
         let list = |name: &str, all: &[String]| {
             let all: Vec<String> = all.iter().take(4).map(|a| fmt::visible(a)).collect();
-            let all = if all.is_empty() { "none".to_owned() } else { all.join(", ") };
+            let all = if all.is_empty() {
+                "none".to_owned()
+            } else {
+                all.join(", ")
+            };
             said(format!("{name} {all}"))
         };
         let of = (c.at_ms, c.status, &c.reason, &c.reason_text);
-        row("dns", HOST, Some(of), vec![list("A", &c.a), list("AAAA", &c.aaaa)]);
+        row(
+            "dns",
+            HOST,
+            Some(of),
+            vec![list("A", &c.a), list("AAAA", &c.aaaa)],
+        );
     }
     if let Some(c) = &l.ssl {
-        let verify = c.verify.as_deref().map(|v| Html::text(&format!("verify {}", stranger(v))));
+        let verify = c
+            .verify
+            .as_deref()
+            .map(|v| Html::text(&format!("verify {}", stranger(v))));
         let issuer = c.issuer.as_deref().map(|i| Html::text(&stranger(i)));
-        let until = c.not_after_ms.map(|ms| fmt::said(&format!("valid until {}", fmt::day_of(ms))));
+        let until = c
+            .not_after_ms
+            .map(|ms| fmt::said(&format!("valid until {}", fmt::day_of(ms))));
         let of = (c.at_ms, c.status, &c.reason, &c.reason_text);
         row("ssl", HOST, Some(of), vec![verify, issuer, until]);
     }
     if let Some(c) = &l.net {
         let org = c.as_org.as_deref().map(stranger).unwrap_or_default();
-        let asn = c.asn.map(|n| Html::text(format!("AS {n} {org}").trim_end()));
+        let asn = c
+            .asn
+            .map(|n| Html::text(format!("AS {n} {org}").trim_end()));
         let prefix = c.prefix.as_deref().map(|p| Html::text(&fmt::visible(p)));
         let edge = (c.edge == Some(true)).then(|| Html::text("edge network"));
         let of = (c.at_ms, c.status, &c.reason, &c.reason_text);
@@ -380,21 +403,31 @@ fn open(c: &OpenCheck) -> Vec<Option<Html>> {
         ("tls", c.phases_ms.tls),
         ("upgrade", c.phases_ms.upgrade),
     ];
-    let phases = phases.iter().filter_map(|(name, ms)| Some(format!("{name} {} ms", (*ms)?)));
+    let phases = phases
+        .iter()
+        .filter_map(|(name, ms)| Some(format!("{name} {} ms", (*ms)?)));
     let phases: Vec<String> = phases.collect();
     let dns = c.phases_ms.dns.map(|ms| format!("dns apart, {ms} ms"));
     let phases = [(!phases.is_empty()).then(|| phases.join(", ")), dns];
     let phases: Vec<String> = phases.into_iter().flatten().collect();
     let families = [("v4", c.tcp_v4.as_deref()), ("v6", c.tcp_v6.as_deref())];
-    let families = families.iter().filter_map(|(name, said)| Some(format!("{name} {}", fmt::visible((*said)?))));
+    let families = families
+        .iter()
+        .filter_map(|(name, said)| Some(format!("{name} {}", fmt::visible((*said)?))));
     let families: Vec<String> = families.collect();
     let said = |parts: String| (!parts.is_empty()).then(|| fmt::said(&parts));
     vec![
         c.ms.map(cells::latency),
         said(address.join(" ")),
-        c.cdn.as_deref().map(|cdn| Html::text(&format!("behind the CDN {}", fmt::visible(cdn)))),
+        c.cdn
+            .as_deref()
+            .map(|cdn| Html::text(&format!("behind the CDN {}", fmt::visible(cdn)))),
         said(phases.join("; ")),
-        said(if families.is_empty() { String::new() } else { format!("TCP {}", families.join(", ")) }),
+        said(if families.is_empty() {
+            String::new()
+        } else {
+            format!("TCP {}", families.join(", "))
+        }),
     ]
 }
 
@@ -414,7 +447,10 @@ fn of_checks(of: &Of<'_>, doc: &RelayDoc, checks: &ChecksDoc, list: &List) -> Pa
     } else {
         list_json(of, "checks", &[("since", CHECKS_SINCE)])
     };
-    let pace = doc.pace.as_ref().map(|pace| format!("checked every {} min", pace.interval_s / 60));
+    let pace = doc
+        .pace
+        .as_ref()
+        .map(|pace| format!("checked every {} min", pace.interval_s / 60));
     let html = Html::of(&Checks {
         latest: latest(doc),
         pace,
@@ -459,7 +495,14 @@ impl Removed {
     fn new(r: &Removals) -> Removed {
         Removed {
             month: r.month.clone(),
-            causes: [r.retention, r.superseded, r.deleted, r.expired, r.unexplained, r.back],
+            causes: [
+                r.retention,
+                r.superseded,
+                r.deleted,
+                r.expired,
+                r.unexplained,
+                r.back,
+            ],
             audited: r.audited,
             share: r.unexplained_share.map(fmt::share),
         }
@@ -496,7 +539,12 @@ fn delays(buckets: &[ArrivalDelay]) -> Vec<Delay> {
             events,
         }
     };
-    months.iter().rev().take(MONTHS).map(|month| of(month)).collect()
+    months
+        .iter()
+        .rev()
+        .take(MONTHS)
+        .map(|month| of(month))
+        .collect()
 }
 
 fn of_collection(
@@ -508,7 +556,8 @@ fn of_collection(
     let collection = doc.collection.as_ref();
     let one = collection.and_then(|c| c.removals.as_ref());
     let months = stats.and_then(|stats| stats.removals.as_deref());
-    let mut removals: Vec<&Removals> = months.map_or_else(|| one.into_iter().collect(), |m| m.iter().collect());
+    let mut removals: Vec<&Removals> =
+        months.map_or_else(|| one.into_iter().collect(), |m| m.iter().collect());
     removals.sort_by(|a, b| b.month.cmp(&a.month));
     let nip11 = doc.latest.nip11.as_ref();
     let declared = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
@@ -524,7 +573,11 @@ fn of_collection(
     let html = Html::of(&Collection {
         missing: (!doc.collected)
             .then(|| state::block("What the record has of this relay", word, &why(word))),
-        removals: removals.into_iter().take(MONTHS).map(Removed::new).collect(),
+        removals: removals
+            .into_iter()
+            .take(MONTHS)
+            .map(Removed::new)
+            .collect(),
         declared,
         delays: delays(
             stats
@@ -608,7 +661,9 @@ impl Session {
     fn new(s: &SessionItem) -> Session {
         // a bound on midnight is a day
         let bound = |second: u64| {
-            let ms = i64::try_from(second).unwrap_or(i64::MAX).saturating_mul(1_000);
+            let ms = i64::try_from(second)
+                .unwrap_or(i64::MAX)
+                .saturating_mul(1_000);
             if second.is_multiple_of(86_400) {
                 fmt::day_of(ms)
             } else {
@@ -650,7 +705,9 @@ fn of_sessions(
 ) -> Part {
     let count = |status: Status, method: Method| {
         let of = week.items.iter();
-        let n = of.filter(|s| s.status == status && s.method == method).count();
+        let n = of
+            .filter(|s| s.status == status && s.method == method)
+            .count();
         u64::try_from(n).unwrap_or_default()
     };
     let by_status = Status::ALL.into_iter().map(|status| {
@@ -667,15 +724,19 @@ fn of_sessions(
     let is_empty = week.items.is_empty() && sessions.items.is_empty();
     let word = MissingWord::NotCollected;
     let html = Html::of(&Sessions {
-        missing: (!doc.collected && is_empty)
-            .then(|| state::block("Sessions", word, &why(word))),
-        week: by_status.filter(|(_, counts, _)| counts.iter().any(|n| *n > 0)).collect(),
+        missing: (!doc.collected && is_empty).then(|| state::block("Sessions", word, &why(word))),
+        week: by_status
+            .filter(|(_, counts, _)| counts.iter().any(|n| *n > 0))
+            .collect(),
         is_cut: week.next.is_some(),
         filters: filters.into(),
         rows: sessions.items.iter().map(Session::new).collect(),
         pager: pager(of, sessions.items.len(), sessions.next.as_deref()),
     });
-    let week = format!("{}?since=7d&limit={MAX_LIMIT}", of.document(Some("sessions")));
+    let week = format!(
+        "{}?since=7d&limit={MAX_LIMIT}",
+        of.document(Some("sessions"))
+    );
     let format = "bigbrotr.sessions/1";
     Part {
         body: html,
@@ -734,7 +795,9 @@ fn changed(now: &Json, before: &Json) -> Vec<Change> {
     };
     let names: BTreeSet<&String> = now.keys().chain(before.keys()).collect();
     let said = |value: Option<&Json>| value.map(|value| stranger(&value.to_string()));
-    let of = names.into_iter().filter(|name| now.get(*name) != before.get(*name));
+    let of = names
+        .into_iter()
+        .filter(|name| now.get(*name) != before.get(*name));
     of.take(FIELDS)
         .map(|name| Change {
             name: cells::cut(&fmt::visible(name), 48),
@@ -770,17 +833,26 @@ fn of_documents(
     }
     let current = newest.first();
     let whole = current.and_then(text);
-    let is_cut = whole.as_ref().is_some_and(|text| text.chars().count() > DOCUMENT);
+    let is_cut = whole
+        .as_ref()
+        .is_some_and(|text| text.chars().count() > DOCUMENT);
     let lines = |text: &str| -> String {
         let text = cells::cut(text, DOCUMENT);
         let lines: Vec<String> = text.lines().map(fmt::visible).collect();
         lines.join("\n")
     };
     let changed = match newest {
-        [now, before] => now.document.as_ref().zip(before.document.as_ref()).map(|(n, b)| changed(n, b)),
+        [now, before] => now
+            .document
+            .as_ref()
+            .zip(before.document.as_ref())
+            .map(|(n, b)| changed(n, b)),
         _ => None,
     };
-    let since = versions.items.first().map(|version| fmt::day_of(version.first_fetched_ms));
+    let since = versions
+        .items
+        .first()
+        .map(|version| fmt::day_of(version.first_fetched_ms));
     let is_first = !of.address.has("cursor");
     let none = (versions.items.is_empty() && is_first).then(|| match nip11 {
         _ if !facts::is_measured(doc) => {
@@ -801,7 +873,11 @@ fn of_documents(
         list_json(of, "nip11", &[]),
     )];
     sources.extend(newest.iter().map(|version| {
-        of.source(format, versions.as_of_ms, format!("{document}/{}", version.sha256))
+        of.source(
+            format,
+            versions.as_of_ms,
+            format!("{document}/{}", version.sha256),
+        )
     }));
     let html = Html::of(&Documents {
         none,

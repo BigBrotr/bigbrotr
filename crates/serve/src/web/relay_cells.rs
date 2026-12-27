@@ -306,7 +306,9 @@ pub(super) fn vantage(v: &Vantage) -> Option<String> {
     let families: Vec<String> = v.families.iter().map(family).collect();
     let parts = [
         v.asn.map(|asn| format!("AS {asn}")),
-        v.geohash.as_ref().map(|area| format!("area {}", fmt::visible(area))),
+        v.geohash
+            .as_ref()
+            .map(|area| format!("area {}", fmt::visible(area))),
         (!families.is_empty()).then(|| families.join(" and ")),
     ];
     let parts: Vec<String> = parts.into_iter().flatten().collect();
@@ -391,7 +393,15 @@ mod tests {
     #[test]
     fn software_is_short() {
         let shown = |name: &str, version| software(Some(name), version).unwrap().to_string();
-        let text = |html: String| html.split('>').nth(1).unwrap().split('<').next().unwrap().to_owned();
+        let text = |html: String| {
+            html.split('>')
+                .nth(1)
+                .unwrap()
+                .split('<')
+                .next()
+                .unwrap()
+                .to_owned()
+        };
         let strfry = shown("git+https://github.com/hoytech/strfry.git", Some("1.0.4"));
         assert!(strfry.contains("title=\"git+https://github.com/hoytech/strfry.git\""));
         assert_eq!(text(strfry), "strfry 1.0.4");
@@ -409,7 +419,10 @@ mod tests {
     #[test]
     fn a_tested_nip_is_strong() {
         let shown = nips(Some(&[77, 11, 50]), &[11, 42]).unwrap().to_string();
-        assert!(shown.ends_with("<b>11</b> <b>42</b> 50 77</span>"), "{shown}");
+        assert!(
+            shown.ends_with("<b>11</b> <b>42</b> 50 77</span>"),
+            "{shown}"
+        );
         assert!(nips(None, &[]).is_none());
     }
 
@@ -442,9 +455,15 @@ mod tests {
         assert_eq!(said(ok, Some(ok), None), "stored");
         assert_eq!(said(ok, Some(ok), Some((ok, "before"))), "stored");
         assert_eq!(said(ok, Some(ok), Some((ok, "a"))), "stored, kept 24 h");
-        assert_eq!(said(ok, Some(ok), Some((fail, "a"))), "stored, gone after 24 h");
+        assert_eq!(
+            said(ok, Some(ok), Some((fail, "a"))),
+            "stored, gone after 24 h"
+        );
         assert_eq!(said(ok, Some(fail), None), "not readable yet");
-        assert_eq!(said(ok, Some(fail), Some((ok, "a"))), "stored, readable late");
+        assert_eq!(
+            said(ok, Some(fail), Some((ok, "a"))),
+            "stored, readable late"
+        );
         let gone = said(ok, Some(fail), Some((fail, "a")));
         assert_eq!(gone, "accepted, not readable after 24 h");
     }

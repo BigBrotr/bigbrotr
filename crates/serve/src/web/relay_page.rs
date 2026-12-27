@@ -13,8 +13,8 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{relay_lines, shell_word};
-use bigbrotr_query::{ReadError, missing};
 use bigbrotr_query::stats::{self, Range, RelayAsk, When};
+use bigbrotr_query::{ReadError, missing};
 use serde::Deserialize;
 
 use super::address::Address;
@@ -316,11 +316,17 @@ fn head(context: &Context, doc: &RelayDoc, now_ms: i64) -> Vec<Html> {
 fn lines(doc: &RelayDoc, now_ms: i64) -> Vec<Html> {
     let mut lines = Vec::new();
     let is_active = doc.state == RelayState::Active;
-    if let Some(since) = doc.down_since_ms.filter(|_| is_active || doc.state == RelayState::Dormant)
+    if let Some(since) = doc
+        .down_since_ms
+        .filter(|_| is_active || doc.state == RelayState::Dormant)
     {
         let since = cells::time_of(since, now_ms);
         let others = doc.seen_up_by.map(|n| {
-            let monitors = if n == 1 { "monitor sees" } else { "monitors see" };
+            let monitors = if n == 1 {
+                "monitor sees"
+            } else {
+                "monitors see"
+            };
             format!(" {} other {monitors} it up in 24 h.", fmt::count(n))
         });
         let others = others.unwrap_or_default();
@@ -486,12 +492,7 @@ impl NoOther {
     }
 }
 
-fn summary(
-    of: &Of<'_>,
-    app: &App,
-    doc: &RelayDoc,
-    stats: Option<&StatsRelayDoc>,
-) -> Part {
+fn summary(of: &Of<'_>, app: &App, doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> Part {
     let collection = doc.collection.as_ref();
     let month = month_of(doc);
     let last = of.now_ms.div_euclid(fmt::DAY_MS) - 1;
@@ -586,9 +587,7 @@ fn health(doc: &RelayDoc, last: i64) -> Chart {
         return words(state::block("Health", word, &why(word)));
     };
     if days.is_empty() {
-        return words(say(
-            "No closed day has a census round of this relay yet.",
-        ));
+        return words(say("No closed day has a census round of this relay yet."));
     }
     let strip = chart::Health {
         relay: &doc.url,

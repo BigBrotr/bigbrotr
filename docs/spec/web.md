@@ -233,7 +233,7 @@ Relays   List · By country and network · Compare
 1,184 candidates · 27 aliases · 9 waiting (rate limit) · 3 refuse this installation
 Tor · NIP-77 tested · Search (NIP-50) · Paid · Largest
 view directory|collection · scope collected|known · network clearnet|tor|i2p|loki · health up|down|unknown
-requires auth|payment · NIP 77 tested|42 tested|50 declared|45 declared · [ a part of a host ]   411 match · Export CSV
+requires auth|payment · NIP 77 tested|42 tested|50 declared|45 declared · [ a part of a host ]   411 match
 [ ] relay                      health  reachable, 30 d   open, median 24 h  access         writes          keeps                    declared by      software, NIPs
 [ ] wss://relay.damus.io       up      99.2 % of 696 h   88 ms              open           accepted, kept  90 d measured            41,200 authors   strfry 1.0.4 · 11 42 45 50 77
 [ ] wss://nostr.wine           up      98.8 % of 690 h   142 ms             auth, payment  not tested      not audited              9,120 authors    nostr-rs-relay 0.9.0 · 11 42
@@ -255,42 +255,41 @@ The line of totals is `counts` of the document, each relay count with its distin
 **The columns of the directory.**
 
 - "health": the word that the census wrote. The interface does not compute health; API, CLI, SQL and web show the same word for the same relay at the same moment ([census.md](census.md)). Latency never enters the word. Health `unknown` is grey, never red; the title of `down` reads "unreachable from this installation" ([census.md](census.md#life-cycle)). The rule is in the title of the column head.
-- "reachable, 30 d" (with the data of relay reach: v0.10 in `api.md` today; the statistics plan #2285 builds `relay_reach` at v0.5, and the pages then have it from the start): the `reach` of the item ([api.md#res-relays](api.md#res-relays)): the reachable share, and under it the hours it rests on ("of 696 h"); the hours with no verdict are in the title ("24 h unknown"). It sorts with `sort=reachable_share`. No column joins this share and a latency.
+- "reachable, 30 d": the `reach` of the item ([api.md#res-relays](api.md#res-relays)): the reachable share, and under it the hours it rests on ("of 696 h"); the hours with no verdict are in the title ("24 h unknown"). It sorts with `sort=reachable_share`. No column joins this share and a latency.
 - "open, median 24 h": `open_p50_ms`, the median of the census `open` checks of 24 h, TCP connect to upgrade. A latency is compared only inside one network, so the column sorts only with one network in the filter; a Tor relay says "tor" under its value and a relay behind a CDN says "edge", because that time is to the CDN edge.
-- "access" (fields provisional: the list item has no access field): `open`, `auth`, `payment` or both, from the NIP-11 `limitation` and from what the checks saw.
-- "writes" (fields provisional: the list item has no field of the write probe): the write probe as words: "refused", or the words of the table of the facts, from "stored, kept 24 h" to "accepted, not readable after 24 h"; "not tested" when the probe is off ([census.md#write-probe](census.md#write-probe)).
-- "keeps": the measured retention horizon with the declared one, "90 d measured", "365 d declared", "no limit seen", or "not audited" (q-119: `horizon_s` and `declared` of `bb.retention_horizon`; fields provisional in the list item).
-- "declared by": the authors whose current kind 10002 lists the relay, seen there or not (I7 and q-116: `authors` of `relay_list_stats`, class `relay`; fields provisional in the list item).
+- "access" (not built yet: #2670, which gives the list item its field): `open`, `auth`, `payment` or both, from the NIP-11 `limitation` and from what the checks saw.
+- "writes" (not built yet: #2670): the write probe as words: "refused", or the words of the table of the facts, from "stored, kept 24 h" to "accepted, not readable after 24 h"; "not tested" when the probe is off ([census.md#write-probe](census.md#write-probe)).
+- "keeps": the measured retention horizon with the declared one, "90 d measured", "365 d declared", "no limit seen", or "not audited" (q-119: `horizon_s` and `declared` of `bb.retention_horizon`; not built yet: #2670).
+- "declared by": the authors whose current kind 10002 lists the relay, seen there or not (I7 and q-116: `authors` of `relay_list_stats`, class `relay`; not built yet: #2670).
 - "software, NIPs": the NIP-11 software and the declared NIPs; a NIP that this installation saw work ([census.md#checks](census.md#checks)) is in the strong weight, and the title of the head says so. The NIP filter uses the tested value for 42 and 77 and the declared value for the others, and says which.
-- One line under the relay name, only when true: "serves direct-message kinds without AUTH" (q-144: a row of kind 4 or 1059 in `restricted_served`; the table also holds kinds 78 and 30078, which are application data and set no flag; fields provisional in the list item).
-- A column whose field is not in the document of the release is not drawn.
+- One line under the relay name, only when true: "serves direct-message kinds without AUTH" (q-144: a row of kind 4 or 1059 in `restricted_served`; the table also holds kinds 78 and 30078, which are application data and set no flag; not built yet: #2670).
+- A column is drawn when a relay of the page has a value in it, so a fact that this installation has of no relay takes no place. "health" always stands.
 
 **The columns of the collection.**
 
 - "events seen, 30 d": `events_30d`, the events of the last 30 days seen on the relay.
 - "on no other relay": `seen_on_no_other`, the share of the relay's events of the last complete month seen on no other collected relay, restricted kinds left out ([api.md#denominators](api.md#denominators), definitions in [statistics.md#coverage](statistics.md#coverage)). The relays that covered that month, `relays_covered`, stand once, in the column head: the coverage rule is month-wide, so every row has the same number. The title of a cell splits it by whether the author declares the relay (`seen_on_no_other.declared`). When the month has low coverage every cell says "low coverage" next to the number; the number is never hidden.
-- "gone with no cause": the events of the last complete month that the relay did not return to an audit, with no removal cause in the record (`removals.unexplained`), as a share of the ids that the audit compared there, with that count (v0.5). Removals for the causes that the NIPs allow are on the relay page, never in this column. A relay with no audit reads "not audited". The column sorts with `sort=unexplained_share`.
+- "gone with no cause": the events of the last complete month that the relay did not return to an audit, with no removal cause in the record (`removals.unexplained`), as a share of the ids that the audit compared there, with that count. Removals for the causes that the NIPs allow are on the relay page, never in this column. A relay with no audit reads "not audited". The column sorts with `sort=unexplained_share`.
 - "history covered": a summary of the history sessions of the relay, not of the presence of events.
 - "last check": `last_check_ms` and its reason from `last_check_reason`. A relay in a refusal pause shows its last check that ran before the pause, with its age.
 
 **Presets, filters, compare.**
 
-- The presets are links above the filters, each a query that the API accepts: "Tor" (`network=tor`), "NIP-77 tested" (`nip=77`), "Search (NIP-50)" (`nip=50`), "Paid" (`requires=payment`), "Largest" (`sort=events_30d`). A preset "Open, answered all week" is drawn when its filter exists.
-- The filters of the API: `scope`, `state`, `health`, `network`, `nip`, `software`, `requires` (`auth`, `payment`), and `q`, a part of a host. Filters for writes and for "keeps" arrive with their fields.
-- The directory is sorted by `reachable_share` from v0.10, and before by `events_30d`. The example above shows the columns of v0.10.
+- The presets are links above the filters, each a query that the API accepts; a preset or a filter that it refuses is not drawn (the declared NIPs, the software and `requires=payment`, until the list reads the NIP-11 documents: #2670): "Tor" (`network=tor`), "NIP-77 tested" (`nip=77`), "Search (NIP-50)" (`nip=50`), "Paid" (`requires=payment`), "Largest" (`sort=events_30d`).
+- The filters of the API: `scope`, `state`, `health`, `network`, `nip`, `software`, `requires` (`auth`, `payment`), and `q`, a part of a host.
+- The directory is sorted by `reachable_share`, and while no relay has a reach by `events_30d`. The collection is sorted by `events_30d`.
 - Each row has a box to tick; "Compare the ticked relays" is a GET form to [#compare](#compare), for two to four relays. It needs no script.
 - "What the columns count" is one closed disclosure under the table, with the definition of each column.
-- "Export CSV" returns the same page as `text/csv` (`format=csv`), with the columns of the view.
+- "Export CSV" (not built yet: #2493, which gives the route `format=csv`) returns the same page as `text/csv`, with every field of the item.
 
 **Words and states.**
 
 - A list may shorten a long host in the middle (`b4voatfe…ct52c63.onion`); the title of the cell and the link keep the full URL.
 - State words are `active`, `dormant`, `alias`, `blocked`; health words `up`, `down`, `unknown`; an `up` relay with failed checks says them beside the word ([census.md#failing](census.md#failing)). Refusals follow the one rule of [census.md#refusals](census.md#refusals): "waiting (rate limit) until …" in "last check" beside the health word for a run shorter than 7 days; "refuses this installation since …" in place of the health word from 7 days; "blocked by the CDN's bot protection since …" for a run of HTTP 403 with `cf-mitigated`. A `dormant` relay shows its reason: "dormant (down since …)" or "dormant (refused since …)".
 - The health is the one word of [census.md#health-word](census.md#health-word), as on every surface: when the census gives no sign of life, or no check of the relay is current, it reads `unknown`, beside the time of the relay's last check (`last_check_ms`). A stale `up` never shows as current. With the census off there is no health word at all: "not measured by this installation" ([#states](#states)).
-- Before v0.5 the census runs only the `open` and `read` checks: software, declared NIPs, access, writes and country show "—" with "not checked before v0.5 data".
 - On a phone each relay is a block: its name and health, then the facts of the view with their labels, then its box.
 
-Release: v0.6; the column "reachable" with relay reach (v0.10); "access", "writes", "keeps", "declared by" and the flag with their fields.
+Release: v0.6.
 
 <a id="relay"></a>
 ### Relay page
