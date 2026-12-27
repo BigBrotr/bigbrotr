@@ -1957,7 +1957,7 @@ impl Stage {
             let item = Item::Announced {
                 id,
                 relay: e.relay,
-                access: Access::Anon,
+                access: e.access,
                 recv_ms: e.ended_ms,
             };
             self.send(item).await?;
@@ -2540,6 +2540,7 @@ impl Stage {
                     items.push(Item::Announced {
                         id: known,
                         relay,
+                        // A NIP-77 session answers no challenge.
                         access: Access::Anon,
                         recv_ms: b.at_ms,
                     });
@@ -2600,7 +2601,7 @@ impl Stage {
         Some(SessionRow {
             id: o.session,
             relay: o.relay,
-            access: Access::Anon,
+            access: o.access,
             method: session_method(o.method)?,
             filter: o.filter,
             t_from: 0,
@@ -2639,7 +2640,7 @@ impl Stage {
         Some(SessionRow {
             id: e.session,
             relay: e.relay,
-            access: Access::Anon,
+            access: e.access,
             method: session_method(e.method)?,
             filter: e.filter,
             t_from: e.window.t_from,

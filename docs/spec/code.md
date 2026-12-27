@@ -301,8 +301,8 @@ pub enum Class { Nip77, Paged, Live }        // how history is asked from a rela
 pub struct RelayUrl(String);                 // canonical form only: built by url::canonical
 pub struct Window { pub t_from: u64, pub t_to: u64 }   // created_at range [t_from, t_to)
 /// One message as a relay sent it, with the permit taken for its bytes (core, so verify needs no net type).
-pub struct Received { pub relay: RelayId, pub session: SessionId, pub method: Method, pub raw: bytes::Bytes,
-                      pub recv_ms: i64, pub permit: permit::Permit }
+pub struct Received { pub relay: RelayId, pub session: SessionId, pub method: Method, pub access: Access,
+                      pub raw: bytes::Bytes, pub recv_ms: i64, pub permit: permit::Permit }
 pub mod permit {
     pub struct Pool;     // live reserve + history credit, in bytes; no history grant while the cold total of history is at its quota
     pub struct Permit;   // held from socket read to acknowledged epoch; Drop returns the bytes
@@ -492,7 +492,7 @@ Release: v0.1 (core, net, store doors); v0.3 (the read doors through `store::loo
 
 ```rust
 // crates/core/src/verify.rs
-pub struct Admitted { event: Event, raw_len: u32, relay: RelayId, session: SessionId, method: Method, recv_ms: i64,
+pub struct Admitted { event: Event, raw_len: u32, relay: RelayId, session: SessionId, method: Method, access: Access, recv_ms: i64,
                        check: Check, fingerprint: [u8; 8], level: Level, extra_keys: u32 }  // private fields
 pub enum Check { Full, Fingerprint }          // full Schnorr check, or the 8-byte fingerprint of a verified signature
 impl Admitted { pub fn event(&self) -> &Event; pub fn relay(&self) -> RelayId; pub fn method(&self) -> Method;

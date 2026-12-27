@@ -131,6 +131,7 @@ fn admitted_keeps_its_receipt() {
         relay: RelayId(4_000_000_001),
         session: SessionId(u64::MAX - 3),
         method: Method::Neg,
+        access: bigbrotr_core::Access::Anon,
         raw: spaced.clone().into(),
         recv_ms: -1_765_000_000_123,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),

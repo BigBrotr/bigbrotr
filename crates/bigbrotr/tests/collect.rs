@@ -37,6 +37,8 @@ mod pause;
 mod reach;
 #[path = "collect/real.rs"]
 mod real;
+#[path = "common/record.rs"]
+mod record;
 #[path = "collect/relays.rs"]
 mod relays;
 #[path = "collect/restored.rs"]

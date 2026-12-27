@@ -715,6 +715,7 @@ fn copies(relay: bigbrotr_core::RelayId) -> Vec<bigbrotr_core::verify::Admitted>
                 relay,
                 session: SessionId(1),
                 method: Method::Req,
+                access: bigbrotr_core::Access::Anon,
                 raw: raw.into(),
                 recv_ms: 1_000,
                 permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),

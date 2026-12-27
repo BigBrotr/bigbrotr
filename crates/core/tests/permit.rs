@@ -440,6 +440,7 @@ fn copy(raw: &str, method: Method, permit: Permit) -> Received {
         relay: RelayId(3),
         session: SessionId(5),
         method,
+        access: bigbrotr_core::Access::Anon,
         raw: raw.as_bytes().to_vec().into(),
         recv_ms: 1_765_000_000_000,
         permit,

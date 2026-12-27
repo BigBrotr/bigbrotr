@@ -41,6 +41,7 @@ mod verify {
             relay: RelayId(7),
             session: SessionId(1),
             method: Method::Req,
+            access: bigbrotr_core::Access::Anon,
             raw,
             recv_ms: 1_700_000_000_000,
             permit: permits.try_take(PoolKind::History, len).unwrap(),

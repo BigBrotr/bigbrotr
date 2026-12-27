@@ -1692,6 +1692,7 @@ fn admitted(
         relay,
         session: SessionId(1),
         method,
+        access: bigbrotr_core::Access::Anon,
         raw: e.to_json().into(),
         recv_ms,
         permit: Pool::new(1, 0, 0).try_take(PoolKind::Live, 1).unwrap(),

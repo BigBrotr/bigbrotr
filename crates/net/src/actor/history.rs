@@ -1126,6 +1126,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         relay: self.ctx.relay,
                         session: s.id,
                         method: s.method,
+                        access: s.access,
                         raw: text.slice_ref(event),
                         recv_ms: at,
                         permit,

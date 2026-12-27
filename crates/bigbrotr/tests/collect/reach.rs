@@ -124,7 +124,7 @@ fn own(kind: u16, n: u64) -> Vec<Event> {
 // which checks the `AUTH`; docs/spec/collect.md#auth, #restricted; docs/spec/data.md#presence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auth_session_apart() {
-    let db = TempDb::new().await;
+    let db = record::database().await;
     let [hidden, message] = own(4, 2).try_into().unwrap();
     let mut corpus = own(1, 3);
     corpus.push(hidden.clone());
@@ -204,7 +204,7 @@ async fn auth_session_apart() {
 // each of the filters of live. Source of truth: the frames at the relay; docs/spec/census.md#sentence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auth_off_refused() {
-    let db = TempDb::new().await;
+    let db = record::database().await;
     let net = replay(1, own(1, 3), Rate::off()).await;
     net.set_hostile(0, Some(Hostile::AuthRead)).unwrap();
     let (tap, urls) = members_only(&net).await;
@@ -231,16 +231,11 @@ async fn auth_off_refused() {
     assert!(words.contains(r#"auth = "on" in [collect]"#), "{text}");
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
-    let sessions: Vec<String> = db
-        .clickhouse()
-        .query(
-            "SELECT DISTINCT concat(toString(status), ' ', toString(access)) FROM sessions FINAL",
-        )
-        .fetch_all()
-        .await
-        .unwrap();
-    assert_eq!(sessions, ["refused_auth anon"]);
-    assert_eq!(live_sessions(&db).await.len(), 1);
+    assert_eq!(live_sessions(&db).await, ["refused_auth anon"]);
+    // The recovery beside the live `REQ` ends with its socket.
+    let read = "SELECT count() FROM sessions FINAL WHERE access = 'auth' OR t_from < t_to \
+                OR status NOT IN ('refused_auth', 'interrupted')";
+    assert_eq!(count(&db, read).await, 0);
     assert_eq!(sent(&tap, "AUTH"), 0);
     assert_eq!(net.counters(0).auths.len(), 0);
 }
@@ -265,8 +260,8 @@ async fn clock_off_signs_nothing_and_says_so() {
     let url = format!("ws://r0.replay.test:{}", tap.addr.port());
     let env = env_with(&db, &[url], "auth = \"on\"\nsince = \"none\"");
     let off = async |says: Option<i64>| {
-        let sql = "SELECT (fields->>'auth_clock_off_s')::bigint FROM role_status \
-                   WHERE role = 'collect' AND fields ? 'auth_clock_off_s'";
+        let sql = "SELECT (stages->'collect'->>'auth_clock_off_s')::bigint FROM governor \
+                   WHERE stages->'collect' ? 'auth_clock_off_s'";
         let row = db.postgres().query_opt(sql, &[]).await.unwrap();
         row.is_some_and(|r| r.get::<_, Option<i64>>(0) == says)
     };

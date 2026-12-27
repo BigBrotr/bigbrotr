@@ -262,7 +262,7 @@ impl Epoch {
             created_at: e.created_at,
             id: e.id.0,
             relay: a.relay().0,
-            method: sighting_method(a.method(), Access::Anon),
+            method: sighting_method(a.method(), a.access()),
             src: 0,
             first_seen: a.recv_ms(),
             ins: self.ins,
@@ -2649,7 +2649,7 @@ fn access_value(access: Access) -> i8 {
     }
 }
 
-/// The `method` of a sighting. Access `auth` of a copy (`live_auth`, `req_auth`) comes with AUTH (v0.5).
+/// The `method` of a sighting: what a relay gave only behind AUTH stays apart (docs/spec/data.md#sightings).
 fn sighting_method(m: Method, access: Access) -> i8 {
     match (m, access) {
         (Method::Live, Access::Anon) => 1,

@@ -284,6 +284,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             relay: self.ctx.relay,
             session: s.id,
             method: s.method,
+            access: s.access,
             raw,
             recv_ms,
             permit,
