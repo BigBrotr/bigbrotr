@@ -270,6 +270,29 @@ pub(super) async fn facts(
         .map_err(ch_error("read the census facts of the relays"))
 }
 
+/// `facts` of every relay with its newest address alone, the one fact that a count of the relays needs: from the `open`
+/// rows, and of these from the columns of the address.
+pub(super) async fn addresses(reads: &Reads<'_>, now_ms: i64) -> Result<Vec<Facts>, Error> {
+    let rows: Vec<(u32, i64, (Option<[u8; 16]>, String))> = reads
+        .query(&format!(
+            "SELECT relay, toUnixTimestamp64Milli(max(at)) AS open_ms, \
+               argMax(tuple(ip, CAST(cdn AS String)), at) AS address \
+             FROM checks WHERE type = 'open' AND status IN ('ok', 'fail') AND method < {COLLECT_METHOD} AND {} \
+             GROUP BY relay ORDER BY relay",
+            Rows::List.sql(now_ms)
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the addresses of the relays"))?;
+    let facts = rows.into_iter().map(|(relay, open_ms, address)| Facts {
+        relay,
+        open_ms: Some(open_ms),
+        address,
+        ..Facts::default()
+    });
+    Ok(facts.collect())
+}
+
 /// An address, and the country where the census placed it.
 #[derive(clickhouse::Row, Deserialize)]
 struct Placed {
