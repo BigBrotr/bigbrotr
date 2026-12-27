@@ -1422,8 +1422,10 @@ impl Rebuild<'_> {
             });
         }
         let mut epoch = 0;
+        // The job row ends with the table and not with the run: one that still runs asks for its table again.
+        let rows = self.rows.get(name).map_or(&[][..], Vec::as_slice);
         self.session
-            .change(self.job, name, |row| {
+            .change_with(self.job, name, rows, |row| {
                 row.done_ins = read.done;
                 row.canon = read.canon;
                 row.canon_removed = canon_removed;
@@ -1431,10 +1433,6 @@ impl Rebuild<'_> {
                 epoch = row.epoch;
             })
             .await?;
-        // With the table and not with the run: a row that still runs when maintain is killed asks for the table again.
-        if let Some(ids) = self.rows.get(name) {
-            job::end(&self.session.pg, ids, true, SystemTime::now()).await?;
-        }
         let mut not_counted = lost;
         if table.of_months().is_some() {
             let gone = table.gone(self.job).await?.into_iter();

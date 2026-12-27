@@ -425,7 +425,7 @@ pub(crate) async fn killed<T>(rig: &Rig, run: impl Future<Output = T>, reached: 
 }
 
 /// Polls `run` until `seen` gives a value.
-async fn during<T, S>(
+pub(crate) async fn during<T, S>(
     mut run: Pin<&mut impl Future<Output = T>>,
     seen: impl Future<Output = S>,
 ) -> S {

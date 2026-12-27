@@ -547,6 +547,36 @@ async fn rebuild_restarts_after_a_kill() {
     assert_eq!(jobs(&db, tbl).await, ["done", "done"]);
 }
 
+// Property: a locator and the job row of its rebuild end together, so a run that stops at its end leaves none that is
+// whole and is made again: when the row cannot end, the locator is not `ok`, and the next run ends both. Source of truth:
+// the two rows of PostgreSQL.
+#[tokio::test]
+async fn a_locator_ends_with_its_row() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    record(&db).await;
+    let tbl = Locator::ByAuthor;
+    let refuse = "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
+                    $$ BEGIN RAISE EXCEPTION 'refused'; END $$; \
+                  CREATE TRIGGER refuse BEFORE UPDATE ON job FOR EACH ROW \
+                    WHEN (NEW.state = 'done') EXECUTE FUNCTION refuse()";
+    db.postgres().batch_execute(refuse).await.unwrap();
+    let mut quiet = |_: &MonthDone| {};
+    let run = rebuild::run(db.store(), tbl, ROOM, &mut quiet);
+    let error = with_go_ahead(&db, &collect, run).await.unwrap_err();
+    assert!(format!("{error:?}").contains("refused"), "{error:?}");
+    assert_eq!(states(&db, tbl).await.0.as_deref(), Some("rebuilding"));
+    assert_eq!(jobs(&db, tbl).await, ["running"]);
+
+    let allow = "DROP TRIGGER refuse ON job";
+    db.postgres().batch_execute(allow).await.unwrap();
+    lock_free(&db, tbl).await;
+    let done = with_go_ahead(&db, &collect, rebuild_on(db.store(), tbl, Hooks::default())).await;
+    assert_eq!(months(&done), all_months());
+    assert_eq!(states(&db, tbl).await, ok("ok"));
+    assert_eq!(jobs(&db, tbl).await, ["done"]);
+}
+
 /// Acknowledges the epoch `number` of `writer` with the insert day `ins`, as a writer does.
 async fn acknowledge(db: &TempDb, number: i64, writer: &str, ins: i32) {
     db.postgres()
