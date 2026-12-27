@@ -26,18 +26,20 @@ use crate::stats::run::{
 };
 use crate::stats::sql;
 
-/// The tables whose rows are sums over events, each by what the record has of the event itself. `relay_lag` and
-/// `relay_first` are none of them: they count an event by the lists that were stored on its day, and a list that came later
-/// would take out what they never had.
-const SUMS: [&str; 7] = [
+/// The tables whose rows are sums over events.
+const SUMS: [&str; 9] = [
     "relay_day",
     "relay_kind_month",
     "seen_day",
     "replication",
     "author_relay",
     "arrival_spread",
+    "relay_lag",
+    "relay_first",
     "restricted_served",
 ];
+/// Those of them that also ask which relays an author declared, so a list that names a changed address moves them.
+const OF_LISTS: [&str; 2] = ["relay_lag", "relay_first"];
 const SPAN: &str = "relay_span";
 /// With more than one event of this many a whole rebuild costs less (start value): each event is counted twice, and the
 /// record is read for its other sightings and its body.
@@ -105,7 +107,7 @@ impl Touches {
     fn of(self, table: Table) -> bool {
         self.addresses > 0
             && match table.name() {
-                "relay_lag" | "relay_first" => self.sightings + self.authors > 0,
+                name if OF_LISTS.contains(&name) => self.sightings + self.authors > 0,
                 name if SUMS.contains(&name) || name == SPAN || name == "author_dist" => {
                     self.sightings > 0
                 }
@@ -218,10 +220,13 @@ impl Group<'_> {
                     done.ended.push(self.ended(name, row.epoch));
                 }
                 // After a removal a table whose rows name no month still has what the removed months gave it, under the
-                // relays of the map before, and no count says how much.
+                // relays of the map before, and no count says how much. Nor does one say by which lists an event was
+                // counted, once the lists were read again and one of them lost its relays or got some.
                 Table::Day(step)
                     if (SUMS.contains(&name) || name == SPAN)
-                        && (step.month.is_some() || gone.1.is_empty()) =>
+                        && (step.month.is_some() || gone.1.is_empty())
+                        && (!step.rests_on_sources()
+                            || step::stands_on_sources(self.session, step).await?) =>
                 {
                     steps.push((*step, row.epoch));
                 }
@@ -232,7 +237,7 @@ impl Group<'_> {
             return Ok(());
         }
         let of_steps: Vec<&'static Step> = steps.iter().map(|(step, _)| *step).collect();
-        let nexts = match self.events(&of_steps).await {
+        let nexts = match self.events(&of_steps, touches).await {
             Ok(nexts) => nexts,
             // The rebuild has the same events in smaller parts, one month at a time.
             Err(error) if is_over_memory(&error) => None,
@@ -336,11 +341,17 @@ impl Group<'_> {
     /// The new `<table>_next` of each of `steps`: its rows, less those that the events of the changed addresses gave it by
     /// the map before, and those that they give it by the loaded one. `None`: these events are a large part of the
     /// archive.
-    async fn events(&self, steps: &[&'static Step]) -> Result<Option<Vec<Next>>, Error> {
+    async fn events(
+        &self,
+        steps: &[&'static Step],
+        touches: Touches,
+    ) -> Result<Option<Vec<Next>>, Error> {
         const FILE: &str = "moved_share";
         let store = self.job.store;
         place::part(store, MOVED.0, MOVED.1).await?;
-        self.send("moved_events", &[]).await?;
+        let of_lists = steps.iter().any(|step| OF_LISTS.contains(&step.table));
+        let lists = [("lists", (of_lists && touches.authors > 0).into())];
+        self.send("moved_events", &lists).await?;
         let share: Vec<(u64, u64)> = run::rows(self.job, sql::load(FILE)?, &[], FILE).await?;
         if (share.iter()).any(|&(moved, all)| moved.saturating_mul(SHARE) > all) {
             return Ok(None);

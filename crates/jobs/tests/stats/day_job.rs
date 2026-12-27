@@ -242,8 +242,8 @@ async fn second_run_changes_nothing() {
 
 // Property: a run that stopped between two steps goes on with the steps that have no checkpoint, and the day is in each
 // table once, also in one whose rows went in place just before the stop: `author_kind`, `author_day` and `current`
-// have their checkpoint, the others not, though their rows are there. Source of truth: the content of a run that did
-// not stop, and the steps of the report.
+// have their checkpoint, the others not, though their rows are there, and `relay_declared` has the mark that it writes
+// before them. Source of truth: the content of a run that did not stop, and the steps of the report.
 #[tokio::test]
 async fn stopped_run_goes_on() {
     let rig = Rig::new().await;
@@ -253,7 +253,9 @@ async fn stopped_run_goes_on() {
     let done = ["author_kind", "author_day", "current"];
     let left: Vec<&str> = TABLES.into_iter().filter(|t| !done.contains(t)).collect();
     for table in &left {
-        rig.checkpoint(table, D - 1, "ok").await;
+        let is_marked = *table == "relay_declared";
+        let state = if is_marked { "failed" } else { "ok" };
+        rig.checkpoint(table, D - 1, state).await;
     }
     let report = rig.run(D).await;
     assert_eq!(steps(&report), [(D, left)]);
@@ -261,7 +263,7 @@ async fn stopped_run_goes_on() {
     assert_eq!(content(&rig).await, whole);
 
     // A whole table alone reads no working table, so there is no pass.
-    rig.checkpoint("relay_declared", D - 1, "ok").await;
+    rig.checkpoint("relay_declared", D - 1, "failed").await;
     let report = rig.run(D).await;
     assert_eq!(steps(&report), [(D, vec!["relay_declared"])]);
     assert!(report.days[0].pass.is_none());

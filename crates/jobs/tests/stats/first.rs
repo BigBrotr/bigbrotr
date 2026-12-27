@@ -13,7 +13,8 @@ const FIRST: &str = "SELECT relay, month, declared, ins, arrived_first, arrived_
 
 /// The definition over the record, with the relays 1 and 3 as one and without the pseudo relay 4: of each event that has a
 /// live arrival on its first insert day, the relays that gave one then, the earliest of them, the lower id of two in one
-/// millisecond, and whether the author's last list up to `created_at` names the relay with no marker or `write`.
+/// millisecond, and whether the author's last list up to `created_at` among those stored up to that day names the relay
+/// with no marker or `write`.
 const FIRST_DIRECT: &str = "\
 WITH
 seen AS (SELECT created_at AS at, id, if(relay = 3, 1, relay) AS relay, ins, toUnixTimestamp64Milli(first_seen) AS ms,
@@ -25,7 +26,8 @@ came AS (SELECT any(at) AS at, id, relay, any(ins) AS day, min(ms) AS ms FROM se
 winner AS (SELECT id, argMin(relay, (ms, relay)) AS relay FROM came GROUP BY id),
 held AS (SELECT e.id AS id, argMax((list.level != 'meta', list.tags), (list.created_at, bitNot(list.id))) AS last
          FROM events AS e INNER JOIN events AS list ON list.pubkey = e.pubkey
-         WHERE list.kind = 10002 AND list.created_at <= e.created_at AND e.created_at < 18446744073709551615 GROUP BY id),
+         WHERE list.kind = 10002 AND list.created_at <= e.created_at AND list.ins <= e.ins
+           AND e.created_at < 18446744073709551615 GROUP BY id),
 known AS (SELECT id FROM held WHERE last.1),
 named AS (SELECT DISTINCT entry.id AS id, if(relays.id = 3, 1, relays.id) AS relay
           FROM (SELECT id, arrayJoin(last.2) AS tag FROM held) AS entry INNER JOIN relays ON relays.url = entry.tag[2]
@@ -41,8 +43,8 @@ FROM came GROUP BY r, month, declared, day ORDER BY ALL";
 // Property: of the events that have a live arrival on the insert day of their first sighting, each relay that gave one then
 // counts the event, the relay of the earliest one takes it, and at one millisecond the relay with the lower id; an
 // address counts for its canonical relay, and an arrival after AUTH is live too. The author declares the relay by the
-// list that held at `created_at`: not by a later list or a `read` entry, and with no list then, a list at `meta` or the
-// last second of 64 bits it is not known. No row for an event that was seen on a day before or by a request only, and
+// list that held at `created_at`: not by a later list or a `read` entry, and with no list then, a list at `meta`, one
+// that came on a day after the event or the last second of 64 bits it is not known. No row for an event that was seen on a day before or by a request only, and
 // for a gift wrap and a group message, each signed by a one-time key. Over the relays the first arrivals are the events
 // with a live arrival. The rows of a day stay as they are when the next one comes, and a second run in slices and a
 // rebuild write the same rows. Source of truth: the rows by hand, and the direct query.
@@ -97,6 +99,7 @@ async fn relay_first_live_only() {
     rows.copies(&asked, D + 1, &[(2, "live", next)]);
     let copies = [(1, "live", next + 1), (5, "live", next)];
     rows.event(1, 1, T + 7, D + 1, &copies);
+    list(&mut rows, 2, T - DAY, D + 1, &[(B, "")]);
     rows.write(&rig).await;
     rig.run(D + 1).await;
     expected.insert(2, row(1, december, "yes", D + 1, (0, 1)));

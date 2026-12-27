@@ -225,6 +225,32 @@ impl Keys {
         q: [0xff; 32],
     };
 
+    /// Every key in parts of the same range, one for each `of` of `rows`: keys look random, so the parts hold about the
+    /// same rows, and one that does not fit is cut (docs/spec/statistics.md#slice-cut).
+    pub(crate) fn even(rows: u64, of: u64) -> Vec<Keys> {
+        const FIRSTS: u64 = 1 << 16;
+        let parts = rows.div_ceil(of.max(1)).clamp(1, FIRSTS);
+        let first = |part: u64| {
+            let mut key = [0; 32];
+            // Below 2^16, for `part` is below `parts`.
+            let head = u16::try_from(part * FIRSTS / parts).unwrap_or(u16::MAX);
+            key[..2].copy_from_slice(&head.to_be_bytes());
+            key
+        };
+        (0..parts)
+            .map(|part| {
+                let mut q = [0xff; 32];
+                if part + 1 < parts {
+                    // The head of the next part is above 0, so this one ends one below it.
+                    let next = first(part + 1);
+                    let head = u16::from_be_bytes([next[0], next[1]]) - 1;
+                    q[..2].copy_from_slice(&head.to_be_bytes());
+                }
+                Keys { p: first(part), q }
+            })
+            .collect()
+    }
+
     pub(crate) fn bounds(self) -> Vec<(&'static str, Value)> {
         vec![
             ("p", hex::encode(self.p).into()),
@@ -260,7 +286,37 @@ pub(in crate::stats) fn is_over_memory(error: &Error) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::between;
+    use super::{Keys, between};
+
+    // Property: the parts follow each other over every key, one for each so many rows, at most one for each pair of first
+    // bytes; a part is cut in two halves without a gap down to one key. Source of truth: the ranges written here.
+    #[test]
+    fn parts_hold_every_key() {
+        let keys = |p: u16, q: u16| {
+            let mut keys = Keys {
+                p: [0; 32],
+                q: [0xff; 32],
+            };
+            keys.p[..2].copy_from_slice(&p.to_be_bytes());
+            keys.q[..2].copy_from_slice(&q.to_be_bytes());
+            keys
+        };
+        assert_eq!(Keys::even(0, 20), [keys(0, 0xffff)]);
+        assert_eq!(Keys::even(20, 20), [keys(0, 0xffff)]);
+        assert_eq!(Keys::even(21, 20), [keys(0, 0x7fff), keys(0x8000, 0xffff)]);
+        let thirds = [keys(0, 0x5554), keys(0x5555, 0xaaa9), keys(0xaaaa, 0xffff)];
+        assert_eq!(Keys::even(50, 20), thirds);
+        let most = Keys::even(u64::MAX, 2);
+        assert_eq!(most.len(), 65_536);
+        assert_eq!(most.last(), Some(&keys(0xffff, 0xffff)));
+        let halves = keys(0, 0xffff).halves();
+        assert_eq!(halves, [keys(0, 0x7fff), keys(0x8000, 0xffff)]);
+        let one = Keys {
+            p: [7; 32],
+            q: [7; 32],
+        };
+        assert_eq!(one.halves(), []);
+    }
 
     // Property: no id lies between the two parts of a second, and the lowest and the highest id are in different parts,
     // so each cut makes both smaller; one id cannot be cut. Source of truth: the ids written here.
