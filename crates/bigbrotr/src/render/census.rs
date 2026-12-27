@@ -410,20 +410,16 @@ pub(super) mod tests {
             (
                 true,
                 "The file names no relay to check. The census runs only to send the signed events of this \
-                 installation. Nothing to do.\n",
+                 installation. Nothing to do. ",
             ),
             (
                 false,
-                "The census has nothing to do here: the file names no relay. Nothing to do.\n",
+                "The census has nothing to do here: the file names no relay. Nothing to do. ",
             ),
         ] {
             doc.ok = ok;
             let text = status(&doc, &tty());
-            assert_eq!(
-                text.replace('\n', " ").contains(&says.replace('\n', " ")),
-                true,
-                "{text}"
-            );
+            assert!(text.replace('\n', " ").contains(says), "{text}");
             assert!(!text.contains(" yet") && !text.contains("fix: "), "{text}");
         }
         (doc.ok, doc.measures) = (true, true);
