@@ -119,6 +119,7 @@ pub(super) async fn relay(
         aliases: aliases(&reads, &r.url).await?,
         twin: twin(store, &r.url).await?,
         alias_of: r.alias_of.clone(),
+        alias_at_ms: r.alias_at_ms.filter(|_| r.state == RelayState::Alias),
         discovered: Discovered {
             at_ms: r.discovered_ms,
             source: r.discovered_source.clone(),
