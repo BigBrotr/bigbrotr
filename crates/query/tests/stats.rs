@@ -2579,6 +2579,44 @@ async fn canon_removed_counts_relays() {
     assert_eq!(cut("events --period day").await, (Value::Null, false));
 }
 
+// Property: an answer names those of its months that still count by an older relay map than `canon`, and `cite` says how
+// many: not a month of the table outside the answer, nor one of a table that the answer does not read. With none the key
+// is absent. Source of truth: the months written here and docs/spec/api.md#cut.
+#[tokio::test]
+async fn months_by_an_older_map_are_named() {
+    let db = world().await;
+    let q = query(&db).await;
+    let cut = async |command: &str| {
+        let answer = whole(&db, &q, command).await;
+        let cite = answer["cite"].as_str().unwrap().to_owned();
+        (answer["cut"].get("canon_old_months").cloned(), cite)
+    };
+    let (none, cite) = cut("overlap").await;
+    assert_eq!(none, None);
+    assert!(!cite.contains("older"), "{cite}");
+    let month = month_of_overlap(&db).await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, moved_months, state, updated) \
+             SELECT 'overlap', {D}, 1, max(version), [], [202001, {month}], 'ok', now64(3) FROM relay_canon"
+        ),
+    )
+    .await;
+    let named = format!("{}-{:02}", month / 100, month % 100);
+    let (old, cite) = cut(&format!("overlap --since {named} --until {named}")).await;
+    assert_eq!(old, Some(json!([named])));
+    assert!(cite.contains(" (1 month by an older one) · "), "{cite}");
+    let (none, _) = cut("events --period day").await;
+    assert_eq!(none, None);
+}
+
+/// The newest month that `overlap` has.
+async fn month_of_overlap(db: &TempDb) -> u32 {
+    let sql = "SELECT toUInt32(max(month)) FROM overlap";
+    db.clickhouse().query(sql).fetch_one().await.unwrap()
+}
+
 // Property: an answer over more months than the budget has weights for keeps each number and the relays that covered each
 // month of those collected, with the same `cite`; `weighted_share` alone is null, and `missing` says why, never a 0. A
 // page with fewer months has it, however far the last month of the answer is, which the `cite` names. Source of truth:

@@ -22,7 +22,7 @@ use serde_json::json;
 use crate::stats::deletion_log;
 use crate::stats::headline::{self, Mark};
 use crate::stats::level_raise;
-use crate::stats::rebuild::{is_pruned, loaded};
+use crate::stats::rebuild::{is_pruned, loaded, moved};
 use crate::stats::run::{self, Job, Limits, Session, Slice, pg_failed};
 use crate::{Error, NoRoom};
 use step::{Place, STEPS, Step, census_days};
@@ -171,6 +171,7 @@ pub async fn run(
     if !session.try_lock(JOB).await? || !session.try_lock(LOCK).await? {
         return Ok(None);
     }
+    moved::sweep(job, &session).await?;
     let report = days(job, &session, now, limits, &[]).await?;
     // The end of the session frees the lock too, but some moments after the return: a run right after this one would
     // still meet it.

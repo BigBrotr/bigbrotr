@@ -348,7 +348,7 @@ async fn due_since(
     }
     let runs = last_runs(session, table.name).await?;
     let names: Names = position(session, &names_of(table.name)).await?;
-    let marks = Marks::of(session, table.name, row.canon).await?;
+    let marks = Marks::of(session, &row).await?;
     let mut due = Vec::new();
     for got in growth(job, table, &runs, day).await? {
         let month = got.month;
