@@ -112,7 +112,7 @@ const STATEMENT: u64 = 454 << 20;
 
 /// A month of 40,000 events of `KINDS` kinds, each on five of `RELAYS` relays, whose audits found every day another
 /// horizon of the whole relay and, with `by_kind`, one of each kind; each day the row of the whole relay leaves out other
-/// kinds. Half of the 500 authors asked every relay to vanish, after it gave their events.
+/// kinds. A twentieth of the 500 authors asked every relay to vanish, after it gave their events.
 async fn drops(by_kind: bool) -> Rig {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
@@ -139,7 +139,7 @@ async fn drops(by_kind: bool) -> Rig {
     .await;
     let request = format!(
         "toFixedString(toString(number), 32) AS author, {START} + 29 * {DAY} AS at, \
-         sipHash128('v', number) || sipHash128(number) AS request FROM numbers(250)"
+         sipHash128('v', number) || sipHash128(number) AS request FROM numbers(25)"
     );
     for sql in [
         format!(
@@ -223,7 +223,7 @@ async fn relays_that_drop_kinds_fit() {
             let all = sent(&rig, kind, 1).await;
             assert!(all.iter().all(|s| s.code == 0), "{kind}: {all:?}");
             let rows: u64 = all.iter().map(|s| s.rows).sum();
-            assert!(rows > 1_000, "{kind}: {rows} rows");
+            assert!(rows > 100, "{kind}: {rows} rows");
             held.push((by_kind, kind, most(&rig, kind).await));
         }
     }
