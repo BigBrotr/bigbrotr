@@ -287,7 +287,7 @@ pub fn thousands(n: u64) -> String {
 /// An installation with no counted day: when its first numbers by day are there, and what answers until then.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FirstCount {
-    /// 00:30 UTC after the first day. Null once that day has ended: it is being counted now.
+    /// 00:30 UTC after the first day. Null once that day has ended, also after a restore: the days are being counted now.
     pub at_ms: Option<i64>,
     /// The seconds to that time, or until it is worth to ask again.
     pub in_s: u32,
@@ -309,8 +309,10 @@ impl FirstCount {
     pub fn when(&self) -> String {
         match self.at() {
             Some(at) => format!("the first full day is counted at {at}"),
-            None => "the first day is being counted now, and its numbers come one after the other"
-                .to_owned(),
+            None => {
+                "the days that ended are being counted now, and a month is counted after its end"
+                    .to_owned()
+            }
         }
     }
 }

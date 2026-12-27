@@ -97,6 +97,26 @@ async fn v010_exit_codes() {
         let said = text(&out.stderr);
         assert!(said.starts_with("The first ranking"), "{said}");
     }
+    // every read of a pipe says when; with `-q` nothing could say it, so a question without its answer is no success
+    for args in [
+        &["stats"][..],
+        &["stats", "events"],
+        &["coverage", "--by", "month"],
+    ] {
+        let out = bigbrotr(args, &env, "");
+        let said = text(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {said}");
+        assert_eq!(
+            said.matches("query '{}' --count --by kind").count(),
+            1,
+            "{args:?}: {said}"
+        );
+    }
+    // the command that they name runs, also on a record with no event
+    let out = bigbrotr(&["query", "{}", "--count", "--by", "kind"], &env, "");
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let out = bigbrotr(&["-q", "stats", "events"], &env, "");
+    assert_eq!((out.status.code(), &*text(&out.stdout)), (Some(1), ""));
     let day = record::now_ms() / 86_400_000 - 1;
     record::closed(&db, day.unsigned_abs()).await;
     for args in [&["rank"][..], &from] {

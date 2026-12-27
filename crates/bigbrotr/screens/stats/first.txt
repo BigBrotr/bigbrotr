@@ -1,6 +1,6 @@
 $ bigbrotr stats
 events         How many events were published?
-replication    What share is on one relay only?
+replication    How many notes are on one relay?
 authors        How many keys published?
 author-volume  How many keys published a note?
 cited          Which events do the most authors cite?

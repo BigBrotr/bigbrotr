@@ -130,7 +130,8 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
         let why = why.map(|why| (word.to_owned(), why));
         missing.0.extend(why.or(no_now));
     }
-    let has_day = items.iter().any(|i| i.complete_to.is_some());
+    // a question of a role that is off is complete to yesterday with no day counted
+    let has_day = items.iter().any(|i| i.available);
     let first_count = match has_day {
         true => None,
         false => Some(r.within(q.first_count(r.rest)).await?),

@@ -369,7 +369,7 @@ impl ReadError {
                 first_count: Some(first.clone()),
                 ..ProblemDoc::new(
                     ProblemType::StatisticsUnavailable,
-                    "No full day is counted yet".to_owned(),
+                    "This statistic is not counted yet".to_owned(),
                     first.when(),
                     vec![first.meanwhile.clone()],
                 )
@@ -594,7 +594,7 @@ fn rank_unavailable(
             RankSurface::NoConvergedRun,
             match first.at() {
                 Some(at) => format!("the first ranking follows the first full day, which is counted at {at}"),
-                None => "the first ranking follows the first day, which is being counted now".to_owned(),
+                None => "the first ranking follows the days that ended, which are being counted now".to_owned(),
             },
             first.in_s,
             format!("ask again in {}", age(u64::from(first.in_s) * 1000)),

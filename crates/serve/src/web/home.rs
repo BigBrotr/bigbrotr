@@ -784,8 +784,10 @@ fn notice(known: &Known) -> Option<Html> {
             "A day is counted after midnight UTC: come back at {} UTC.",
             fmt::moment(at, To::Minute)
         ),
-        None => "The first day is being counted now: its numbers come here one after the other."
-            .to_owned(),
+        None => {
+            "The days that ended are being counted now: the numbers come here one after the other."
+                .to_owned()
+        }
     };
     Some(note(
         "No day is counted here yet",

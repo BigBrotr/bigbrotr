@@ -1,7 +1,7 @@
 $ bigbrotr stats
                                                  NOVEMBER 2026  CHANGE
 events         How many events were published?      56,204,118  +7.7 %
-replication    What share is on one relay only?         46.6 %  -3.0 %
+replication    How many notes are on one relay?         46.6 %  -3.0 %
 authors        How many keys published?                431,877  +4.8 %
 author-volume  How many keys published a note?         412,806  +4.2 %
 

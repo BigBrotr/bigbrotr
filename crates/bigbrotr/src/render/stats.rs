@@ -12,6 +12,7 @@ use bigbrotr_core::doc::{
     Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
     StatsRelayDoc, StatsSummaryDoc, SummaryItem, Unit,
 };
+use bigbrotr_core::time::DayOrMonth;
 use serde::Serialize;
 
 use super::event::{content, npub, short};
@@ -26,6 +27,8 @@ use crate::cli::Style;
 
 /// The column of the facts under the rows, after the labels.
 const LABEL: usize = 11;
+/// The label of the last insert day.
+const COMPLETE: &str = "complete";
 /// The groups of relays that a terminal names for a month.
 const GROUPS: usize = 3;
 
@@ -117,7 +120,10 @@ pub(crate) fn answer<A: Paged>(doc: &A, style: &Style, listing: &mut Listing) ->
     if !style.tty || style.quiet {
         return s;
     }
-    for fact in under(doc, style) {
+    let is_part = !listing.under.is_empty() || doc.next().is_some();
+    // the last page has the last month
+    listing.under.retain(|(label, _)| label != COMPLETE);
+    for fact in under(doc, style, is_part) {
         if !listing.under.contains(&fact) {
             listing.under.push(fact);
         }
@@ -160,8 +166,9 @@ fn rest(screen: &mut Screen<'_>, under: &[Fact]) {
 }
 
 /// What stands under the rows of a page: what it counts beside them, what is missing and why, its periods and how far
-/// it is complete. With `-v` also its meaning and the coverage of each month.
-fn under<A: Answer>(doc: &A, style: &Style) -> Vec<Fact> {
+/// it is complete. With `-v` also its meaning and the coverage of each month. `is_part`: the answer has other pages, so
+/// the month of the coverage has its name.
+fn under<A: Answer>(doc: &A, style: &Style, is_part: bool) -> Vec<Fact> {
     let mut facts = doc.facts(style);
     let frame = doc.frame();
     if style.detail {
@@ -178,7 +185,7 @@ fn under<A: Answer>(doc: &A, style: &Style) -> Vec<Fact> {
     let mut relays = Vec::new();
     match coverage.as_slice() {
         [.., last] if !style.detail => {
-            relays.push(last.short(coverage.len() > 1));
+            relays.push(last.short(is_part || coverage.len() > 1));
             let low = coverage.iter().filter(|c| c.is_low);
             let low: Vec<String> = low.map(Covered::of).collect();
             facts.extend((!low.is_empty()).then(|| ("coverage".into(), vec![few(&low)])));
@@ -199,7 +206,7 @@ fn under<A: Answer>(doc: &A, style: &Style) -> Vec<Fact> {
             inert_line(&r.good_as_of)
         ));
     }
-    facts.push(("complete".into(), to));
+    facts.push((COMPLETE.into(), to));
     facts
 }
 
@@ -225,11 +232,14 @@ fn periods(range: &AnswerRange, style: &Style) -> Option<Fact> {
         };
         return style.detail.then(|| ("period".into(), vec![ends]));
     }
-    // a month is `2026-11`, a day has two more digits
-    let last = if since.len() == 7 {
-        "the last 12 months"
-    } else {
+    // an answer by week has days as its ends too, and 12 months
+    let first = DayOrMonth::parse(since).map(|end| end.first().days());
+    let end = DayOrMonth::parse(&range.until).map(|end| end.last().days());
+    let is_days = matches!((first, end), (Ok(first), Ok(end)) if end - first < 31);
+    let last = if is_days {
         "the last 30 days"
+    } else {
+        "the last 12 months"
     };
     Some(("period".into(), vec![last.to_owned(), ends]))
 }
@@ -242,7 +252,7 @@ pub(crate) fn notes<A: Answer>(doc: &A, style: &Style) -> Vec<String> {
     let facts = doc
         .before()
         .into_iter()
-        .chain(under(doc, style))
+        .chain(under(doc, style, true))
         .chain(wider);
     let cite = style
         .cites()
@@ -613,7 +623,11 @@ impl Answer for CitedDoc {
     }
 
     fn facts(&self, _style: &Style) -> Vec<Fact> {
-        Vec::new()
+        let day = inert_line(&self.citation.cut.as_of);
+        vec![(
+            "counted".into(),
+            vec![format!("what arrived here on {day} alone")],
+        )]
     }
 }
 
@@ -1055,9 +1069,12 @@ pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
         .collect();
     let start = numbers.first().map(|(_, now)| &now.start);
     let is_one = numbers.iter().all(|(_, now)| Some(&now.start) == start);
+    // both parts of the screen have one column of names
+    let names = doc.items.iter().map(|i| width(&inert_line(&i.question)));
+    let wide = names.max().unwrap_or(0);
     let name = |i: &IndexItem| {
         vec![
-            format!("{:<NAME$}", inert_line(&i.question)),
+            format!("{:<wide$}", inert_line(&i.question)),
             inert_line(&i.asks),
         ]
     };
@@ -1128,9 +1145,6 @@ fn unanswered(doc: &StatsIndexDoc) -> Vec<Fact> {
     facts.extend(numbers);
     facts
 }
-
-/// The width of the longest name of a question, so that both parts of the screen have one column of names.
-const NAME: usize = 13;
 
 /// The last insert day of the questions: that of most of them, and each other one with its questions.
 fn complete_to(items: &[IndexItem]) -> Vec<String> {
@@ -1500,7 +1514,7 @@ pub(crate) fn relay(doc: &StatsRelayDoc, style: &Style) -> String {
     if !style.tty {
         return s;
     }
-    end(&mut s, doc, style, &under(doc, style));
+    end(&mut s, doc, style, &under(doc, style, false));
     s
 }
 
@@ -1571,6 +1585,8 @@ impl Answer for StatsRelayDoc {
         let mut facts = Vec::new();
         facts.extend(not_stored(&self.not_stored));
         facts.extend(not_recorded(&self.not_recorded));
+        let is_recent = self.range.wider.is_some();
+        facts.extend(is_recent.then(|| ("events".into(), vec!["by day: the last 30 days".into()])));
         facts
     }
 }
@@ -1588,7 +1604,8 @@ fn table(
     }
 }
 
-/// `table` of a ranked answer: with room, each row has a bar for the number of its column `at`, one of `values`.
+/// `table` of a ranked answer: with room, each row has a bar for the number of its column `at`, one of `values`. The first
+/// page of a walk says for all of them whether there is a bar, and how long: they are one table.
 fn ranked(
     s: &mut String,
     style: &Style,
@@ -1597,10 +1614,25 @@ fn ranked(
     (at, values): (usize, &[u64]),
     listing: &mut Listing,
 ) {
-    let most = values.iter().copied().max().unwrap_or(0);
-    if !style.tty || style.width < WIDE || values.len() < 2 || most == 0 {
-        return table(s, style, columns, &rows, listing);
+    if listing.first() {
+        let most = values.iter().copied().max().unwrap_or(0);
+        let widest = |i: usize| {
+            let cells = rows.iter().filter_map(|row| row.get(i));
+            cells
+                .map(|cell| width(cell))
+                .max()
+                .max(Some(width(columns.header[i])))
+        };
+        let shown = (0..columns.header.len()).filter(|i| columns.shows(*i, style));
+        let taken: usize = shown.filter_map(widest).map(|wide| wide + 2).sum();
+        // a bar never costs a name its letters
+        let has_room = style.width >= WIDE && taken + usize::from(BAR) <= style.width;
+        let has_bar = style.tty && has_room && values.len() > 1 && most > 0;
+        listing.most = has_bar.then_some(most);
     }
+    let Some(most) = listing.most else {
+        return table(s, style, columns, &rows, listing);
+    };
     let mut header = columns.header.to_vec();
     header.insert(at + 1, "");
     let moved = |i: usize| if i > at { i + 1 } else { i };
@@ -1608,12 +1640,14 @@ fn ranked(
     let from: Vec<(usize, usize)> = columns.from.iter().map(|(i, w)| (moved(*i), *w)).collect();
     let bar = |n: u64| {
         // rounded up: a number that is not 0 has a cell
-        let cells = (u128::from(n) * BAR).div_ceil(u128::from(most));
+        let longest = u128::from(BAR);
+        let cells = (u128::from(n) * longest).div_ceil(u128::from(most));
+        let cells = cells.min(longest);
         let symbol = Mark::Filled.symbol();
         (0..cells).map(|_| symbol).collect::<String>()
     };
-    let rows = rows.into_iter().zip(values).map(|(mut row, n)| {
-        row.insert(at + 1, bar(*n));
+    let rows = rows.into_iter().enumerate().map(|(i, mut row)| {
+        row.insert(at + 1, values.get(i).map_or(String::new(), |n| bar(*n)));
         row
     });
     let columns = Columns {
@@ -1626,7 +1660,7 @@ fn ranked(
 }
 
 /// The cells of the longest bar.
-const BAR: u128 = 20;
+const BAR: u8 = 20;
 
 fn share(style: &Style, share: f64) -> String {
     if style.tty {

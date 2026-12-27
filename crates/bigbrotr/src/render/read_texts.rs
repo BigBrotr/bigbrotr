@@ -1218,17 +1218,24 @@ fn first_screen_fits() {
 
 // Property: `stats` has one line for each question, with the question in words: those with a number first, with the
 // number of the last month; one that is not there is under them with its reason, never a zero, and a change over two
-// coverages says so. With `-v` each has what it counts. `stats
-// summary` prints the first value where it is another one, what changed, and the names that this build does not know. A pipe has the bare values, and no unit in
-// them. Source of truth: the golden documents, whose numbers are by hand; docs/spec/web.md#states.
+// coverages says so. The names of both parts are one column, however long. With `-v` each has what it counts. `stats
+// summary` prints the first value where it is another one, what changed, and the names that this build does not know. A
+// pipe has the bare values, and no unit in them. Source of truth: the golden documents, whose numbers are by hand;
+// docs/spec/web.md#states.
 #[test]
 fn headlines_in_words() {
     let index: StatsIndexDoc = changed("stats", |doc| {
         doc["items"][0]["now"]["coverage_changed"] = true.into();
         doc["items"][2]["now"] = Value::Null;
         doc["missing"]["authors.now"] = "not_yet".into();
+        let lists = doc["items"].as_array_mut().unwrap();
+        lists.last_mut().unwrap()["question"] = "deletion-compliance".into();
     });
     let text = stats::index(&index, &TTY);
+    for item in &index.items {
+        let line = text.lines().find(|line| line.contains(&item.asks)).unwrap();
+        assert_eq!(line.find(&item.asks), Some(21), "{text}");
+    }
     let of = |start: &str| {
         let line = text.lines().find(|l| l.starts_with(start)).unwrap();
         line.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -1239,7 +1246,7 @@ fn headlines_in_words() {
     );
     assert_eq!(
         of("replication "),
-        "replication What share is on one relay only? 46.6 % -3.0 %"
+        "replication How many notes are on one relay? 46.6 % -3.0 %"
     );
     assert_eq!(of("authors "), "authors How many keys published?");
     assert!(text.starts_with("                "), "{text}");
@@ -1465,4 +1472,135 @@ fn profile_is_inert() {
         text.contains("\nprofile    kind 0 of 2026-11-18 · 4 versions\n"),
         "{text}"
     );
+}
+
+/// The text of `pages` on a terminal with `--all`: one table and one footer.
+fn walk<D: Paged>(pages: &[D], style: &Style) -> String {
+    let mut listing = Listing::default();
+    listing.all = true;
+    let mut s = String::new();
+    for (i, page) in pages.iter().enumerate() {
+        listing.more = i + 1 < pages.len();
+        s.push_str(&stats::answer(page, style, &mut listing));
+    }
+    s
+}
+
+/// The cells of the bar on each line that has one.
+fn bars(text: &str) -> Vec<usize> {
+    let bar = |line: &str| line.chars().filter(|c| *c == '█').count();
+    text.lines().map(bar).filter(|cells| *cells > 0).collect()
+}
+
+// Property: the pages of a walk are one table: the first one says for all whether a row has a bar, and the longest bar is
+// that of its largest number; so no later page has another number of columns or another scale, and a bar never cuts a
+// name. Source of truth: docs/spec/cli.md#stats; the lengths by hand, 20 cells for the first number.
+#[test]
+fn bars_of_a_walk_are_of_one_table() {
+    const WIDE: Style = Style { width: 120, ..TTY };
+    const LESS: Style = Style { width: 100, ..TTY };
+    let of = |authors: &[u64]| -> CitedDoc {
+        changed("stats.cited", |doc| {
+            let item = doc["items"][1].clone();
+            let items = authors.iter().map(|n| {
+                let mut item = item.clone();
+                item["authors"] = json!(n);
+                item
+            });
+            doc["items"] = items.collect();
+        })
+    };
+    let text = walk(&[of(&[8_000, 4_000]), of(&[400, 300]), of(&[200])], &WIDE);
+    assert_eq!(bars(&text), [20, 10, 1, 1, 1], "{text}");
+    let rows = text.lines().filter(|line| line.contains("5c83da77"));
+    let ends: Vec<usize> = rows.map(|line| line.chars().count()).collect();
+    assert_eq!(ends.len(), 5, "{text}");
+    assert!(ends.iter().all(|end| *end == ends[0]), "{text}");
+
+    let of = |events: &[u64]| -> StatsEventsDoc {
+        changed("stats.events", |doc| {
+            let item = doc["items"][0].clone();
+            let items = events.iter().map(|n| {
+                let mut item = item.clone();
+                item["events"] = json!(n);
+                item
+            });
+            doc["items"] = items.collect();
+        })
+    };
+    let text = walk(&[of(&[5, 900, 7]), of(&[90, 4])], &WIDE);
+    assert!(bars(&text).is_empty(), "{text}");
+    assert_eq!(text.matches("short text note").count(), 5, "{text}");
+
+    let doc: AuthorVolumeDoc = changed("stats.author_volume", |doc| {
+        let mut most = doc["items"][0].clone();
+        (most["authors"], most["events"]) = (1_412_806.into(), 114_809_521.into());
+        doc["items"] = json!([most, doc["items"][0]]);
+    });
+    for (style, rows) in [(&LESS, 0), (&WIDE, 2)] {
+        let text = page(&doc, style);
+        assert_eq!(bars(&text).len(), rows, "{text}");
+        assert_eq!(text.matches("short text note").count(), 2, "{text}");
+    }
+}
+
+// Property: an answer says which periods its rows are of: an answer by week with no start has 12 months, that of a relay
+// 30 days beside its months, `cited` one insert day, on a terminal and in a pipe; a walk names the last month of all,
+// once. Source of truth: docs/spec/api.md#res-stats, "Which periods an answer holds"; the ends by hand.
+#[test]
+fn an_answer_names_its_periods() {
+    let said = |text: &str, notes: Vec<String>, want: &str| {
+        assert!(text.contains(want), "{text}");
+        let notes = notes.join("\n").replace('\t', " · ");
+        assert!(notes.contains(want), "{notes}");
+    };
+    for (since, until, want) in [
+        (
+            "2026-01-01",
+            "2026-12-09",
+            "the last 12 months · 2026-01-01 to",
+        ),
+        (
+            "2025-11-01",
+            "2026-10",
+            "the last 12 months · 2025-11-01 to",
+        ),
+        ("2026-01", "2026-12", "the last 12 months · 2026-01 to"),
+        (
+            "2026-11-10",
+            "2026-12-09",
+            "the last 30 days · 2026-11-10 to",
+        ),
+        ("2026-10-02", "2026-10", "the last 30 days · 2026-10-02 to"),
+    ] {
+        let doc: AuthorsDoc = changed("stats.authors", |doc| {
+            doc["range"] = json!({ "since": since, "until": until, "wider": "bigbrotr stats authors --since all" });
+        });
+        said(&page(&doc, &TTY), stats::notes(&doc, &PIPE), want);
+    }
+    let doc: StatsRelayDoc = changed("stats.relay", |doc| {
+        doc["range"] = json!({ "since": "2026-01", "until": "2026-12", "wider": "bigbrotr stats relay wss://relay.example.com --since all" });
+    });
+    let notes = stats::notes(&doc, &PIPE);
+    said(&stats::relay(&doc, &TTY), notes, "by day: the last 30 days");
+    let named = golden::<StatsRelayDoc>("stats.relay");
+    assert!(!stats::relay(&named, &TTY).contains("30 days"));
+    let doc: CitedDoc = golden("stats.cited");
+    let notes = stats::notes(&doc, &PIPE);
+    said(
+        &page(&doc, &TTY),
+        notes,
+        "what arrived here on 2026-12-09 alone",
+    );
+
+    let of = |month: &str, relays: u64| -> StatsEventsDoc {
+        changed("stats.events", |doc| {
+            let coverage = &mut doc["coverage"][0];
+            (coverage["month"], coverage["relays_covered"]) = (month.into(), relays.into());
+        })
+    };
+    let text = walk(&[of("2026-10", 10), of("2026-11", 11)], &TTY);
+    assert_eq!(text.matches("complete").count(), 1, "{text}");
+    assert_eq!(text.matches("relays covered").count(), 1, "{text}");
+    assert!(text.contains("covered 11 of 1,482 in 2026-11"), "{text}");
 }

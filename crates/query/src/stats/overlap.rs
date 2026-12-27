@@ -13,7 +13,7 @@ use bigbrotr_core::url::RelayUrl;
 use clickhouse::Row;
 use serde::Deserialize;
 
-use super::ask::{Filter, LAST_MONTH, Paging, Range, first_day, next_month};
+use super::ask::{Filter, LAST_MONTH, Paging, Range, Since, first_day, next_month};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, canonical, kept_months};
 use super::place::{Place, places, urls};
 use super::relay::is_collected;
@@ -141,7 +141,7 @@ pub async fn overlap(
                 if a.0 == b.0 {
                     return Err(bad("relay_b", "the same relay as relay_a"));
                 }
-                one_pair(r, (a, b), &frame, key, ask.range.since.is_named()).await?
+                one_pair(r, (a, b), &frame, key, ask.range.since != Since::All).await?
             }
             (None, relay) => {
                 let relay = match relay {

@@ -111,8 +111,8 @@ problem_types! {
         "No ranking can be given yet; `state` says why.",
         "Wait for `retry_after_s`.";
     StatisticsUnavailable = "statistics-unavailable", 503,
-        "A table that the question needs has no complete day yet; `detail` names it.",
-        "Ask again after the next statistics job.";
+        "No day is counted yet for this question; `first_count` says when, and what answers until then.",
+        "Wait for `retry_after_s`.";
     Busy = "busy", 503,
         "Too many reads of this class of readers run or wait.",
         "Wait for `retry_after_s`.";

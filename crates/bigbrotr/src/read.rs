@@ -4,8 +4,8 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, QUESTIONS, Question,
-    RankEstimateDoc, Software, Sought,
+    AccessMode, EventsDoc, FirstCount, Instead, ProblemDoc, ProblemField, ProblemType, QUESTIONS,
+    Question, RankEstimateDoc, Software, Sought,
 };
 use bigbrotr_core::nip19::{AUTHOR_FORMS, Input, decode, encode};
 use bigbrotr_core::time::DayOrMonth;
@@ -167,9 +167,10 @@ pub(crate) fn coverage(args: &CoverageArgs, global: &Global, out: &Out) -> u8 {
             &args.page,
             async |after| {
                 let limit = args.page.limit.unwrap_or(PAGE);
-                core.coverage(by, &filter, limit, after, Budget::OPERATOR)
-                    .await
-                    .map_err(|e| Failure::read(&e))
+                let doc = core.coverage(by, &filter, limit, after, Budget::OPERATOR);
+                let doc = doc.await.map_err(|e| Failure::read(&e))?;
+                when_counted(out, doc.first_count.as_ref().filter(|_| after.is_none()));
+                Ok(doc)
             },
             |doc| doc.page.next.as_ref(),
             render::coverage::coverage,
@@ -551,7 +552,10 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
 /// for a document gets the problem, as over HTTP.
 fn or_the_first_day(out: &Out, is_csv: bool, read: Result<u8, Failure>) -> Result<u8, Failure> {
     let failure = match read {
-        Err(failure) if !out.json() && !is_csv => failure,
+        // `-q` in a pipe has no text that could say it
+        Err(failure) if !out.json() && !is_csv && (out.style().tty || !out.style().quiet) => {
+            failure
+        }
         read => return read,
     };
     let Some(first) = &failure.problem.first_count else {
@@ -565,10 +569,18 @@ fn or_the_first_day(out: &Out, is_csv: bool, read: Result<u8, Failure>) -> Resul
     if out.style().tty {
         return Ok(out.document(first, text));
     }
-    if !out.style().quiet {
-        out.line(text(out.style()).trim_end());
-    }
+    out.line(text(out.style()).trim_end());
     Ok(0)
+}
+
+/// On stderr of a pipe, for a document that an installation has before its first counted day: when that day is counted.
+fn when_counted(out: &Out, first: Option<&FirstCount>) {
+    let style = out.style();
+    if let Some(first) = first
+        && !(style.tty || style.quiet || out.json())
+    {
+        out.line(render::stats::first_day(first, style).trim_end());
+    }
 }
 
 /// `stats` with no question.
@@ -576,7 +588,9 @@ fn stats_index(global: &Global, out: &Out) -> u8 {
     on_core(global, out, async |core| {
         let doc = stats::index(&core, Budget::OPERATOR).await;
         let doc = doc.map_err(|e| Failure::read(&e))?;
-        if !out.style().tty && !out.style().quiet && !out.json() {
+        when_counted(out, doc.first_count.as_ref());
+        let is_counted = doc.first_count.is_none();
+        if is_counted && !out.style().tty && !out.style().quiet && !out.json() {
             for line in render::stats::no_answer(&doc) {
                 out.line(&line);
             }

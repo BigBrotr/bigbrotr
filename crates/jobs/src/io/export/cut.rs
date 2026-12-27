@@ -60,7 +60,7 @@ pub(super) async fn last_day(job: Job<'_>, after: Option<u16>) -> Result<u16, Er
             };
             Err(Error::Refused {
                 reason: format!(
-                    "{what}: the first, {day}, is counted at {counted}"
+                    "{what}: the first, {day}, is counted from {counted} on"
                 ),
                 fix: "maintain closes an insert day when its statistics job ends: let maintain run, and export again \
                       after that time"

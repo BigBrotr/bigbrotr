@@ -807,7 +807,7 @@ async fn whole(db: &TempDb, q: &Query, command: &str) -> Value {
 }
 
 /// A command of each question, and of its filters.
-const COMMANDS: [&str; 45] = [
+const COMMANDS: [&str; 46] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11",
     "events --period day",
@@ -835,6 +835,7 @@ const COMMANDS: [&str; 45] = [
     "overlap --month 2026-11",
     "overlap --relay wss://old.example.com --group-containment 0.5 --group-min-shared 30",
     "overlap --month 2026-11 --relay-a wss://a.example.com --relay-b wss://b.example.com",
+    "overlap --relay-a wss://a.example.com --relay-b wss://b.example.com",
     "overlap --since 2026-10 --relay wss://outside.example.com",
     "relay wss://b.example.com --since 2026-10 --until 2026-11",
     "relay wss://old.example.com",
@@ -1244,8 +1245,9 @@ async fn months_not_recorded() {
         october.retain(|item| item["month"] == "2026-10");
         assert_eq!(october.len(), 1, "{command}");
         assert_eq!(doc["items"], json!(october), "{command}");
-        if doc.get("not_stored").is_some() {
-            assert_eq!(doc["not_stored"], json!([]), "{command}");
+        // of the last 12 months those before the first run have no pair, and no lost one is among them
+        for month in doc["not_stored"].as_array().into_iter().flatten() {
+            assert!(month["month"].as_str() < Some("2026-10"), "{command}");
         }
         for month in ["2026-11", "2026-12"] {
             let doc = whole(&db, &q, &format!("{command} --month {month}")).await;
@@ -2369,7 +2371,12 @@ async fn pairs_and_groups() {
         assert_eq!(groups(&doc), json!([joined]), "{thresholds}");
     }
 
-    let doc = whole(&db, &q, &format!("overlap --relay-a {B} --relay-b {A}")).await;
+    let doc = whole(
+        &db,
+        &q,
+        &format!("overlap --since all --relay-a {B} --relay-b {A}"),
+    )
+    .await;
     let turned = json!([
         ["2026-10", B, A, 5, 0.5, 0.5, 1.0, "table"],
         ["2026-11", B, A, 60, 0.5, 0.6, 0.75, "table"]
@@ -2389,7 +2396,7 @@ async fn pairs_and_groups() {
     let doc = whole(
         &db,
         &q,
-        &format!("overlap --relay-a {A} --relay-b {OUTSIDE}"),
+        &format!("overlap --since all --relay-a {A} --relay-b {OUTSIDE}"),
     )
     .await;
     assert_eq!((&doc["items"], &doc["missing"]), (&json!([]), &json!({})));
@@ -2404,7 +2411,7 @@ async fn pairs_and_groups() {
         "2, 202608, 1, 4, 20793",
     ];
     insert(&db, "overlap", "r1, month, r2, n, as_of", &august).await;
-    let command = format!("overlap --relay-a {A} --relay-b {B}");
+    let command = format!("overlap --since all --relay-a {A} --relay-b {B}");
     let all = whole(&db, &q, &command).await;
     assert_eq!(
         items(&all, &["month"]),
@@ -3219,7 +3226,11 @@ async fn before_the_first_day() {
                     command.starts_with("overlap") || command.starts_with("relay"),
                     "{command}"
                 );
-                undated(&serde_json::to_value(e.problem()).unwrap());
+                let problem = serde_json::to_value(e.problem()).unwrap();
+                undated(&problem);
+                // the other questions answer: a day is counted here
+                assert_eq!(problem["title"], "This statistic is not counted yet");
+                assert!(!problem["detail"].as_str().unwrap().contains("first"));
                 assert_eq!(
                     refused(Err::<(), _>(e)).0,
                     "statistics-unavailable",
