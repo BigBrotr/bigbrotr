@@ -108,12 +108,13 @@ fn drawn() -> Vec<Vec<Ev>> {
     days
 }
 
-// Property: after each closed day the log has the numbers that the whole record gives on that evening: with targets that
-// come before their request, after it and on its day, one id that two authors name, versions that take a mark away, a
-// request to vanish from one relay and from all; also after a prune took a month and an author's events, after `deletion`
-// was built again from what is left, with an event that came back, and on a day of an import with more events than there
-// are requests, which looks up every request; no other day after the first does. A row that is written stays as it is.
-// Source of truth: the two statements over the whole record, written here.
+// Property: after each closed day the log has the numbers that the whole record gives on that evening: with targets
+// that come before their request, after it and on its day, one id that two authors name, versions that take a mark
+// away, a request to vanish from one relay and from all; also after a prune took a month and an author's events, after
+// `deletion` was built again from what is left, with an event that came back, and on a day of an import with more
+// events than there are requests, which looks up every request; no other day after the first does. A row that is
+// written stays as it is, but for that of the last day after the rebuild. Source of truth: the two statements over the
+// whole record, written here.
 #[tokio::test]
 async fn each_day_equals_the_whole_record() {
     let rig = Rig::new().await;
@@ -138,6 +139,10 @@ async fn each_day_equals_the_whole_record() {
         if n == 4 {
             let run = rebuild::run(rig.job(), &["deletion"], Removed::Keep, after(D + 3), ONE);
             assert!(run.await.unwrap().unwrap().failed.is_empty());
+            // the requests that are left are counted again for the last day
+            rig.run(D + 3).await;
+            rows[3] = format!("3 {}", rig.read(DIRECT).await[0]);
+            assert_eq!(log(&rig).await, rows, "after the rebuild");
             // an event of a removed one's author comes back
             let mut back = days[0][0].clone();
             back.ins = D + 4;
@@ -161,7 +166,7 @@ async fn each_day_equals_the_whole_record() {
     let every: Vec<bool> = looks
         .map(|sent| sent.query.contains("OR _CAST('true', 'Bool') OR"))
         .collect();
-    assert_eq!(every, [true, false, false, false, false, true]);
+    assert_eq!(every, [true, false, false, false, false, false, true]);
     // each number is above 0 and moves, so none of them is right by chance
     let of = |row: &String| -> Vec<u64> {
         let numbers = row.split(' ').skip(1);
@@ -266,8 +271,9 @@ async fn the_first_row_names_the_relay_map() {
 
 // Property: a request that was stored at `meta` has no targets, so a row counted meanwhile is lower than the record is
 // after a refetch brought its tags and `deletion` was built again. The document never gives the low number: it has none
-// until the next day closes, whose row has the target, and none for the days before, each time with the word. Source of
-// truth: the request written here; docs/spec/config.md#change-level, docs/spec/api.md#res-stats.
+// until the last day is counted again, after that rebuild, and none for the days before, each time with the word.
+// The same after an import with the request is removed: its target leaves the last day too. Source of truth: the request
+// written here; docs/spec/config.md#change-level, docs/spec/api.md#res-stats.
 #[tokio::test]
 async fn a_count_from_before_a_raise_is_not_given() {
     let rig = Rig::new().await;
@@ -292,9 +298,6 @@ async fn a_count_from_before_a_raise_is_not_given() {
     rig.pg("INSERT INTO job (name, state, started, ended, checkpoint) \
          VALUES ('refetch:5', 'done', now(), now(), '{\"end\": {\"left\": {}}}')")
         .await;
-    let raised = rebuild::trigger(rig.job(), after(D + 1), ONE).await;
-    assert!(raised.unwrap().unwrap().failed.is_empty());
-
     let q = query(&rig).await;
     let doc = async |as_of: Option<i32>| -> Value {
         let ask = DeletionsAsk {
@@ -316,16 +319,34 @@ async fn a_count_from_before_a_raise_is_not_given() {
         let of = |field: &str| doc[field].clone();
         (of("targets"), of("marked"), of("missing"))
     };
-    assert_eq!(said(doc(None).await), none("not_yet"));
+    assert_eq!(said(doc(None).await), none("not_measured"));
+    let raised = rebuild::trigger(rig.job(), after(D + 1), ONE).await;
+    assert!(raised.unwrap().unwrap().failed.is_empty());
+    assert_eq!(said(doc(Some(D)).await), none("not_kept_per_insert_day"));
+
+    let counts = |doc: &Value| (doc["targets"]["id"].clone(), doc["missing"].clone());
+    rig.run(D + 1).await;
+    assert_eq!(counts(&doc(None).await), (json!(1), json!({})));
     assert_eq!(said(doc(Some(D)).await), none("not_kept_per_insert_day"));
 
     write(&rig, &[note(3, D + 2)]).await;
     rig.run(D + 2).await;
-    let last = doc(None).await;
-    assert_eq!(
-        (&last["targets"]["id"], &last["missing"]),
-        (&json!(1), &json!({}))
-    );
+    assert_eq!(counts(&doc(None).await), (json!(1), json!({})));
+    assert_eq!(counts(&doc(Some(D + 1)).await), (json!(1), json!({})));
+
+    // the request goes with its import, whose removal asks for the rebuild
+    rig.ch("ALTER TABLE events DELETE WHERE kind = 5 SETTINGS mutations_sync = 2")
+        .await;
+    rig.ch("INSERT INTO prune_log VALUES \
+            (1, now64(3), 'import', '{\"import\": 1, \"meta\": [], \"unread\": []}', ['events'], 'done', 3, 1, now64(3))")
+        .await;
+    rig.pg("INSERT INTO job (name, state, args) VALUES ('rebuild:deletion', 'queued', '{}')")
+        .await;
+    assert_eq!(said(doc(None).await), none("not_yet"));
+    let built = rebuild::trigger(rig.job(), after(D + 2), ONE).await;
+    assert!(built.unwrap().unwrap().failed.is_empty());
+    rig.run(D + 2).await;
+    assert_eq!(counts(&doc(None).await), (json!(0), json!({})));
     assert_eq!(
         said(doc(Some(D + 1)).await),
         none("not_kept_per_insert_day")
