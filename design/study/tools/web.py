@@ -203,7 +203,8 @@ def info(iid, of, text):
 def headline(value, words, change=None, also=()):
     """The answer of a page: one large number, what it is of, its change; under it two smaller numbers at most.
     also: (number, words)."""
-    out = (f'<p class="ans"><b class="ans-n">{value}</b> <span class="ans-w">{words}</span>'
+    # three texts beside each other, not one line of running text
+    out = (f'<p class="ans" data-check-skip="measure"><b class="ans-n">{value}</b> <span class="ans-w">{words}</span>'
            + (f' <span class="ans-c">{change}</span>' if change else "") + "</p>")
     if also:
         out += '<p class="also">' + "".join(f"<span><b>{v}</b> {w}</span>" for v, w in also) + "</p>"
@@ -372,30 +373,24 @@ def how(paras, title="How it is counted", more=None):
     return fold(title, body + (f'<p class="more">{more}</p>' if more else ""), cls="how")
 
 
-def use_numbers(cite_text, link=None, link_note=None, json=None, csv=None, sql=None, sql_doc=None, cli=None, bid="use"):
-    """"Use these numbers": the cite line (one click selects it), the permalink with the cut or the sentence of a
-    table that keeps only its last state, the files, the SQL, the command. The block of a statistics page that a
-    researcher scrolls to."""
+def use_numbers(cite_text, link=None, link_note=None, csv=None, sql_doc=None):
+    """What the closed part "Cite, download, query" of a statistics page has before its documents: the cite line (one
+    click selects it), the permalink with the cut or the sentence of a table that keeps only its last state, the CSV,
+    the recipe. folded() moves it there."""
     groups = cite_text.split(" · ")
     groups = [g + " ·" if i < len(groups) - 1 else g for i, g in enumerate(groups)]
     line = " ".join(f'<span class="nowrap">{esc(g)}</span>' if len(g) <= 34 else unbroken(esc(g)) for g in groups)
-    rows = [("Cite", f'<p class="cite-s"><code>{line}</code></p><span class="note">One click selects the whole line.</span>')]
+    twin = '<p class="twin" data-check-skip="measure">'
+    out = f'<p class="cite-s" data-check-skip="measure"><code>{line}</code></p>'
     if link:
-        rows.append(("Link", f'<a href="{esc(link)}"><code>{wbr(link)}</code></a>'
-                             + (f'<span class="note">{link_note}</span>' if link_note else "")))
+        out += f'{twin}these numbers at any later time: <a href="{esc(link)}"><code>{wbr(link)}</code></a></p>'
     elif link_note:
-        rows.append(("Link", f'<span class="say">{link_note}</span>'))
-    files = ([f'<a href="{esc(json)}">JSON</a>'] if json else []) + ([f'<a href="{esc(csv)}">CSV</a>'] if csv else [])
-    if files:
-        rows.append(("Files", SEP.join(files)))
+        out += f'<p class="say">{link_note}</p>'
+    if csv:
+        out += f'{twin}as CSV: <a href="{esc(csv)}"><code>{wbr(csv)}</code></a></p>'
     if sql_doc:
-        rows.append(("SQL", f'<a href="{doc(sql_doc)}">the recipe in the documentation</a>'))
-    elif sql:
-        rows.append(("SQL", f'<details><summary>the query</summary><pre class="code"><code>{esc(sql)}</code></pre></details>'))
-    if cli:
-        rows.append(("Terminal", f'<code class="cmd">{unbroken(esc(cli))}</code>'))
-    body = '<dl class="facts use">' + "".join(f'<dt>{k}</dt><dd class="w">{v}</dd>' for k, v in rows) + "</dl>"
-    return block(bid, "Use these numbers", body)
+        out += f'{twin}as SQL: <a href="{doc(sql_doc)}">the recipe in the documentation</a></p>'
+    return f'<div class="use">{out}</div>'
 
 
 def presence_meter(served, announced, absent, unknown, label=None):
@@ -995,6 +990,7 @@ def twins(p):
 
 SOURCE = re.compile(r'\s*<div class="src">(.*?)</div>', re.S)
 METHOD = re.compile(r'\s*<details class="fold how"(?: open)?><summary>(.*?)</summary><div class="fold-b">(.*?)</div></details>', re.S)
+USE = re.compile(r'\s*<div class="use">(.*?)</div>', re.S)
 # the places of what the charts of a page add to its folds (tools/charts.py)
 NUMBERS, SOURCES = "<!-- numbers --><!-- /numbers -->", "<!-- sources --><!-- /sources -->"
 
@@ -1009,7 +1005,9 @@ def folded(body, p):
     folds = NUMBERS
     if methods:
         folds += '<details id="method"><summary><h2>How it is counted</h2></summary><div class="prose">' + "".join(methods) + "</div></details>"
-    cited = "".join(f'<div class="src">{s}</div>' for s in sources) + SOURCES + twins(p)
+    use = "".join(USE.findall(body))
+    body = USE.sub("", body)
+    cited = use + "".join(f'<div class="src">{s}</div>' for s in sources) + SOURCES + twins(p)
     if cited != SOURCES or "<!-- chart:" in body:
         folds += f'<details id="cite"><summary><h2>Cite, download, query</h2></summary>{cited}</details>'
     return f'{body}\n<div class="folds">{folds}</div>'
