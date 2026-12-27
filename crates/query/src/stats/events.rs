@@ -13,7 +13,7 @@ use super::ask::{Filter, Paging, Range};
 use super::compare::{Comparison, Key, Value, covered, ends, is_one_of};
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad, of_months};
 use super::groups::{Groups, GroupsAsk, Sort};
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::month_of;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -36,6 +36,8 @@ pub struct EventsAsk {
     pub compare: Option<Compare>,
     /// An insert day, days since 1970-01-01.
     pub as_of: Option<u16>,
+    /// For a reader that shows no bytes on disk: they take a read of their own.
+    pub without_disk: bool,
 }
 
 /// The events of each period and group of kinds.
@@ -45,7 +47,7 @@ pub async fn events(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<StatsEventsDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let groups = Groups::read(&ask.groups)?;
         let period = ask.period.unwrap_or(Period::Day);
@@ -105,7 +107,8 @@ pub async fn events(
         let coverage = of_months(r, months, last, frame.day).await?;
 
         let mut missing = Missing::default();
-        let disk = if period == Period::Month && !found.is_empty() {
+        let has_disk = period == Period::Month && !ask.without_disk;
+        let disk = if has_disk && !found.is_empty() {
             let read = on_disk(r, &groups, found.iter().chain(&others)).await?;
             let lists = [("items", &found), ("items.compared", &others)];
             for (list, of) in lists {
