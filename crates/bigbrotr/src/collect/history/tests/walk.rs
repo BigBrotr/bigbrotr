@@ -273,9 +273,10 @@ async fn false_ids_in_the_month_that_was_left() {
 // walk::hole_in_one_month_of_a_range. Property: a range of 4 months with one month whose events the relay hides from
 // pages and lists, and serves by id, ends `inconsistent` and covers no month. The month of the served ids is then asked
 // alone. By NIP-77 the others beside it are covered while it still fails. By pages the `ok` months above it make its
-// top the depth limit, as with any month that fails, so the months below are not asked. Hostile: the relay hides half
-// of its events (`Hostile::HideFromSet`), all of them in 2023-08. Source of truth: docs/spec/collect.md#ranges, #spot-checks ("What a failed check does", "Depth limit"),
-// #history-wait; the ranges by hand.
+// top the depth limit, as with any month that fails, and from then on the relay gets no request below it. Hostile: the
+// relay hides half of its events (`Hostile::HideFromSet`), all of them in 2023-08. Source of truth:
+// docs/spec/collect.md#ranges, #spot-checks ("What a failed check does", "Depth limit"), #history-wait; the ranges by
+// hand; the requests that the relay got.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn hole_in_one_month_of_a_range() {
     let db = TempDb::new().await;
@@ -343,13 +344,25 @@ async fn hole_in_one_month_of_a_range() {
             "{relay:?}"
         );
     }
+    let board = role.board.clone();
+    let want = After {
+        class: Class::Paged,
+        depth_limit: Some(sep),
+    };
+    role.until("the depth limit", || async {
+        board.judged_of(paged) == Some(want)
+    })
+    .await;
+    // The record gets the failed end after some steps, which can start a session below the limit: it ends first.
     super::asks::steps_on(&mut role, 5).await;
+    let below = || {
+        let reqs = super::asks::walk_reqs(&net, 0).into_iter();
+        reqs.filter(|(_, until)| *until < sep).count()
+    };
+    let before = below();
+    super::asks::steps_on(&mut role, 20).await;
     role.stop().await;
-    assert_eq!(
-        sessions(&db, paged).await.len(),
-        5,
-        "nothing below the depth limit"
-    );
+    assert_eq!(below(), before, "nothing below the depth limit");
 }
 
 // walk::slow_relays_hold_no_month. Property: no relay waits for the month of another. Four slow paged relays are each
