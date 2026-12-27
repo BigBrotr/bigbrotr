@@ -320,6 +320,93 @@ async fn horizon_hole_return() {
     assert_eq!(compared, [size(known.len()), left, left + 1]);
 }
 
+// audit::horizon_of_a_kind. Property: a relay that drops its notes after some days and keeps an old list gets one horizon
+// for the notes, up to the oldest note that it holds, also when the audit itself found that note on it, and no `gone` row
+// for them; a kind that it dropped whole gets one up to the end of the window. A kind with 9 ids gone, one of which the
+// relay holds an older event, and a note above the horizon get `gone` rows. The horizon of the whole relay counts the
+// other kinds alone. The next audit has none of them in its local set and writes nothing. Oracles: the events that the
+// relay holds and lost; docs/spec/data.md#transitions ("The horizon of a kind"); `retention`, `transitions` and
+// `sessions FINAL`, read with SQL of these tests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn horizon_of_a_kind() {
+    let db = TempDb::new().await;
+    let t = DEC_1 + 3 * DAY_S;
+    let list = fixtures::signed(
+        &fixtures::keys()[0],
+        DEC_1 + HOUR_S,
+        Kind(10_002),
+        Vec::new(),
+        String::new(),
+    );
+    let mut holds: Vec<Event> = (0..10).map(|i| shown_at(t + 600 * i)).collect();
+    holds.push(list);
+    holds.extend(of_kinds(&[6], DEC_1 + 2 * HOUR_S));
+    // The relay gets it after its history.
+    let early = shown_at(t - 30);
+    let notes: Vec<Event> = (1..=14).map(|i| shown_at(t - 600 * i)).collect();
+    let whole = of_kinds(&[16; 10], t);
+    let under = [shown_at(DEC_1 + 60), of_kinds(&[7], DEC_1 + 70).remove(0)];
+    let mut holes = of_kinds(&[6; 11], t + 100);
+    holes.extend(of_kinds(&[7; 9], t + 200));
+    holes.push(shown_at(t + 700));
+
+    let net = replay(
+        holds.clone(),
+        Vec::new(),
+        ReplayClass::Nip77(Nip77::default()),
+    )
+    .await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let mut known: Vec<(&Event, RelayId)> = (holds.iter().chain(&notes))
+        .chain(whole.iter().chain(&under).chain(&holes))
+        .map(|e| (e, r))
+        .collect();
+    known.push((&early, elsewhere(&db).await));
+    given(&db, &known).await;
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    net.publish(0, early.clone());
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    role.skip(DAY);
+    audited(&mut role, &db, r, 2).await;
+    role.stop().await;
+
+    let audits = audits(&db, r).await;
+    let (first, second) = (&audits[0], &audits[1]);
+    assert_eq!(
+        (first.status.as_str(), second.status.as_str()),
+        ("ok", "ok")
+    );
+    type Row = (Option<u16>, u64, u64, u64, u64, String);
+    let rows: Vec<Row> = db
+        .clickhouse()
+        .query(
+            "SELECT kind, session, t_from, t_min, n, toString(skipped) FROM retention WHERE relay = ? ORDER BY kind",
+        )
+        .bind(r.0)
+        .fetch_all()
+        .await
+        .unwrap();
+    // Of the whole relay: every kind but those two and the ephemeral ones, which history does not ask.
+    let want = [
+        (Some(1), t - 30, 15, "[(0,0),(2,65535)]"),
+        (Some(16), first.covered.1, 10, "[(0,15),(17,65535)]"),
+        (None, DEC_1 + HOUR_S, 1, "[(1,1),(16,16),(20000,29999)]"),
+    ];
+    let want =
+        want.map(|(kind, t_min, n, skipped)| (kind, first.id, DEC_1, t_min, n, skipped.to_owned()));
+    assert_eq!(rows, want);
+    let gone: Vec<(String, u64)> = (sorted(&holes.iter().collect::<Vec<_>>()).into_iter())
+        .map(|id| (id, first.id))
+        .collect();
+    assert_eq!(transitions(&db, r, "gone").await, gone);
+    let size = |n: usize| u64::try_from(n).unwrap();
+    assert_eq!(first.compared, size(known.len() - 1));
+    assert_eq!(second.compared, size(holds.len() + 1));
+}
+
 // audit::replaced_in_the_same_audit. Property: a version of a replaceable event that the relay replaced since the last
 // session gets no `gone` row, though its newer one comes in the audit that misses it; a note that the relay lost gets
 // one. Oracles: the events that the relay holds and lost; docs/spec/data.md#silence; `transitions` read with SQL of
@@ -685,6 +772,55 @@ async fn a_kind_not_asked_is_not_gone() {
     role.stop().await;
     let gone = transitions(&db, r, "gone").await;
     assert_eq!((gone, horizons(&db, r).await), (vec![], vec![]));
+}
+
+// Property: an audit whose have list has versions alone, here the newest list of an author, writes no `gone` row and no
+// horizon, as no check asks a version by id; `compared` is the size of the local set. The next audit, whose have list
+// has a note too, writes the row of both, and the horizon counts both when the relay holds nothing as old. Oracles: the
+// events that the relay holds and lost; docs/spec/collect.md#audit, #spot-checks ("Only kinds without versions").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn versions_alone_are_not_gone() {
+    let db = TempDb::new().await;
+    let at = |i: u64| DEC_1 + DAY_S + 60 * i;
+    let holds: Vec<Event> = (0..12).map(|i| shown_at(at(i))).collect();
+    let list = |of: usize, at: u64| {
+        let keys = fixtures::keys();
+        fixtures::signed(&keys[of], at, Kind(10_002), Vec::new(), String::new())
+    };
+    let (above, below) = (list(0, at(30)), list(1, at(0) - 60));
+    let notes = [shown_at(at(31)), shown_at(at(0) - 30)];
+    let net = replay(
+        holds.clone(),
+        Vec::new(),
+        ReplayClass::Nip77(Nip77::default()),
+    )
+    .await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let known: Vec<(&Event, RelayId)> = (holds.iter().chain([&above, &below]))
+        .map(|e| (e, r))
+        .collect();
+    given(&db, &known).await;
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    let first = audits(&db, r).await[0].clone();
+    assert_eq!((first.status.as_str(), first.compared), ("ok", 14));
+    let gone = transitions(&db, r, "gone").await;
+    assert_eq!((gone, horizons(&db, r).await), (vec![], vec![]));
+
+    let notes: Vec<_> = notes.iter().map(|e| (e, r)).collect();
+    given(&db, &notes).await;
+    role.skip(DAY);
+    audited(&mut role, &db, r, 2).await;
+    role.stop().await;
+    let second = audits(&db, r).await[1].id;
+    let gone: Vec<(String, u64)> = (sorted(&[&above, notes[0].0]).into_iter())
+        .map(|id| (id, second))
+        .collect();
+    assert_eq!(transitions(&db, r, "gone").await, gone);
+    assert_eq!(horizons(&db, r).await, [(DEC_1, at(0), 2, second)]);
 }
 
 // Property: an event that only an authenticated session got is not gone by an anonymous audit. Oracle:

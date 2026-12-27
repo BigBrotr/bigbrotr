@@ -126,7 +126,9 @@ async fn collect_says(store: &Store, holder: RelayId, case: &Case, e: &Event) ->
     stretch.absent(&mut held);
     let ids: Vec<(u64, EventId)> = held.iter().map(|h| (h.created_at, h.id)).collect();
     let claims = (Access::Anon, &stretch.kinds);
-    let proved = removals::gone(store, holder, window, &ids, Some(window.t_from), claims);
+    let mut audited = Audited::default();
+    audited.holds(window.t_from);
+    let proved = removals::gone(store, holder, window, &ids, &audited.held, claims);
     let says = !proved.await.unwrap().gone.is_empty();
     assert!(
         says || held.iter().all(|h| !samples::checked(h.kind)),

@@ -11,6 +11,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, Kind, RelayId, unix_ms};
 use serde::Deserialize;
 
+use crate::writer::AUTHENTICATED;
 use crate::{Error, Store, ch_error};
 
 /// The requests of one statement: about 100 B of its text each, under the 256 KiB of `max_query_size`.
@@ -82,6 +83,7 @@ WITH
   ? AS asked,
   ? AS addresses,
   ? AS restricted,
+  ? AS authenticated,
   (SELECT groupArray((author, until, at, vanish, ids, coordinates)) FROM (
      SELECT e.pubkey AS author, e.created_at AS until, any(q.at) AS at, e.kind = 62 AS vanish,
             if(vanish, [], argMax(e.tags, e.ver)) AS its_tags,
@@ -94,7 +96,8 @@ WITH
      WHERE e.kind IN (5, 62)
        AND (e.created_at, e.id) IN (SELECT a.1, toFixedString(unhex(a.2), 32) FROM (SELECT arrayJoin(asked) AS a))
      GROUP BY e.kind, e.pubkey, e.created_at, e.id)) AS requests,
-  (SELECT groupArray((toUnixTimestamp64Milli(at), t_from, t_min, skipped)) FROM retention WHERE relay IN addresses) AS horizons,
+  (SELECT groupArray((toUnixTimestamp64Milli(at), t_from, t_min, skipped, access = 'auth')) FROM retention
+   WHERE relay IN addresses) AS horizons,
   by_id AS (
     SELECT DISTINCT r.1 AS author, r.3 AS at, arrayJoin(r.5) AS id, toFixedString(substring(id, 1, 8), 8) AS id8
     FROM (SELECT arrayJoin(requests) AS r)),
@@ -139,17 +142,19 @@ WITH
     WHERE e.created_at <= v.until),
   (SELECT groupArray((created_at, id, kind, at)) FROM named WHERE kind NOT IN restricted) AS targets,
   marks AS (
-    SELECT created_at, id, toUnixTimestamp64Milli(min(first_seen)) AS at, 2 AS mark FROM sightings
+    SELECT created_at, id, toUnixTimestamp64Milli(min(first_seen)) AS at, 2 AS mark,
+           NOT has(authenticated, toInt8(method)) AS anon FROM sightings
     WHERE (created_at, id) IN (SELECT t.1, t.2 FROM (SELECT arrayJoin(targets) AS t))
       AND relay IN addresses AND src = 0
     GROUP BY created_at, id, relay, method
     UNION ALL
-    SELECT created_at, id, toUnixTimestamp64Milli(at), if(state = 'gone', 1, 0) FROM transitions
+    SELECT created_at, id, toUnixTimestamp64Milli(at), if(state = 'gone', 1, 0), 0 FROM transitions
     WHERE (created_at, id) IN (SELECT t.1, t.2 FROM (SELECT arrayJoin(targets) AS t)) AND relay IN addresses)
 SELECT id, any(kind) AS target_kind, created_at, sipHash64(id, toUInt64(?)) AS place
 FROM (
   SELECT t.created_at AS created_at, t.id AS id, t.at AS asked_at, t.kind AS kind, max((m.at, m.mark)) AS last,
-         arrayMax(h -> if(h.1 <= asked_at AND h.2 <= created_at AND created_at < h.3
+         max(m.anon) AS anonymous,
+         arrayMax(h -> if(h.1 <= asked_at AND h.2 <= created_at AND created_at < h.3 AND (h.5 OR anonymous)
                           AND NOT arrayExists(k -> k.1 <= t.kind AND t.kind <= k.2, h.4), h.1, 0), horizons) AS horizon
   FROM (SELECT x.1 AS created_at, x.2 AS id, x.3 AS kind, x.4 AS at FROM (SELECT arrayJoin(targets) AS x)) AS t
   INNER JOIN marks AS m ON m.created_at = t.created_at AND m.id = t.id
@@ -202,6 +207,7 @@ impl Store {
                 .bind(some.iter().map(Request::asked).collect::<Vec<Asked>>())
                 .bind(&addresses.ids)
                 .bind(RESTRICTED.map(|k| k.0))
+                .bind(&AUTHENTICATED[..])
                 .bind(seed)
                 .bind(limit)
                 .fetch_all()

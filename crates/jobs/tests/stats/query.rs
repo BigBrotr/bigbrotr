@@ -256,10 +256,10 @@ async fn relay_collection() {
                 (got.month.as_str(), got.as_of.as_str()),
                 ("2026-11", "2026-12-11")
             );
-            // the 49 relays that `coverage_tables_equal_sessions` counts; the relay 2 alone covered November
+            // the 50 relays that `coverage_tables_equal_sessions` counts; the relay 2 alone covered November
             assert_eq!(
                 (got.relays_covered, got.relays_collected),
-                (Some(1), Some(49))
+                (Some(1), Some(50))
             );
             assert_eq!(
                 (got.weighted_share, got.low_coverage),

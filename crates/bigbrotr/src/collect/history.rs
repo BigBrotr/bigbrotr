@@ -2199,11 +2199,7 @@ impl Runner {
 
     /// The audit `revisit` of `relay` ended `status` and covered `written`.
     fn audited(&mut self, relay: RelayId, revisit: &Revisit, status: Status, written: Window) {
-        let end = match status {
-            _ if !written.is_empty() => audit::End::Covered(written),
-            Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize => audit::End::Refused,
-            _ => audit::End::Nothing,
-        };
+        let end = audit::End::of(status, written);
         let ran = (revisit.at, unix_s((self.setup.clock)()));
         if let Some(plan) = &mut self.audits {
             let audits = plan.of_relay.entry(relay).or_default();
@@ -2602,12 +2598,17 @@ impl Runner {
         session: SessionId,
         end: SessionEnd,
         asked: Window,
-        (audited, came): (Audited, Option<u64>),
+        (mut audited, came): (Audited, Option<u64>),
     ) {
         let (store, reads) = (Arc::clone(&self.parts.store), Arc::clone(&self.gone_reads));
         let (relay, access) = (end.relay, end.access);
         let (window, done) = (end.window, self.gone_tx.clone());
-        let oldest = audited.oldest.into_iter().chain(came).min();
+        if let Some(came) = came {
+            audited.holds(came);
+        }
+        if !self.parts.hub.checked(session) {
+            audited.have = Vec::new();
+        }
         let lost = !audited.have.is_empty();
         let settled = lost.then(|| self.parts.hub.in_the_record(relay, end.ended_ms));
         let read = tokio::spawn(async move {
@@ -2616,13 +2617,11 @@ impl Runner {
                 let _ = settled.await;
             }
             let _read = reads.acquire().await;
+            audited.reads();
             let (have, claims) = (&audited.have, (access, &audited.kinds));
-            let proved = removals::gone(&store, relay, window, have, oldest, claims).await;
+            let proved = removals::gone(&store, relay, window, have, &audited.held, claims).await;
             let proved = match proved {
-                Ok(p) => Some(Proved {
-                    compared: audited.compared,
-                    ..p
-                }),
+                Ok(p) => Some(audited.proves(p)),
                 Err(e) => {
                     tracing::warn!(error = %e, relay_id = relay.0, "the ids that an audit proves gone were not read; it ends interrupted");
                     None
@@ -2649,7 +2648,8 @@ impl Runner {
             Some(more) => self.parts.hub.proves(session, |p| {
                 p.compared = more.compared;
                 p.gone = more.gone;
-                p.horizon = more.horizon;
+                p.horizons = more.horizons;
+                p.charge = more.charge;
             }),
             None => {
                 read.abort();
@@ -3460,7 +3460,11 @@ impl Checker {
         });
         let gone = gone.collect();
         let known = if of_neg.is_some() {
-            spot::have_sample(gone, &check.stretch.kinds, seed)
+            let known = spot::have_sample(gone, &check.stretch.kinds, seed);
+            if !known.is_empty() {
+                self.hub.proves(check.session, |p| p.checked = true);
+            }
+            known
         } else {
             let (count, known) = spot::missing_known(gone, &check.stretch, seed);
             self.hub.missing_known(check.session, count);
@@ -3507,7 +3511,7 @@ impl Checker {
 /// of it is longer than one of a day. The month before 2020, 18,262 days that hold 1,026,522 ids in the corpus, fewer
 /// than its worst day, is read in 32 spans, as a range of several months is: a read for each day kept the runner on
 /// empty reads for most of a minute.
-fn read_spans(window: Window) -> impl Iterator<Item = Window> {
+pub(super) fn read_spans(window: Window) -> impl Iterator<Item = Window> {
     let span = read_length(window);
     let mut from = window.t_from;
     std::iter::from_fn(move || {

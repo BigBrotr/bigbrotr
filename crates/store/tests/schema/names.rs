@@ -324,6 +324,7 @@ const OTHER_TYPES: &[(&str, &str, &str)] = &[
     ("relay_removal_month", "expired", "UInt64"),
     ("relay_span", "first_seen", "Nullable(DateTime64(3))"),
     ("retention_horizon", "declared", "Nullable(String)"),
+    ("retention_horizon", "kind", "Nullable(UInt16)"),
     ("seen_day", "received_bytes", "UInt64"),
     ("session", "id", "UInt64"),
     ("session", "access", "Enum8"),

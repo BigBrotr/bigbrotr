@@ -36,14 +36,15 @@ struct Part {
     covered: u64,
     skipped: Vec<Run>,
     n: u64,
+    kind: Option<u16>,
 }
 
 /// What the rows say of one relay.
 #[derive(Default)]
 struct Relay {
     is_read: bool,
-    /// The seconds of the window below its horizons.
-    gone: u64,
+    /// The seconds of the window below its horizons, and below those of one kind alone.
+    gone: Vec<(Option<u16>, u64)>,
     has_found: bool,
     oldest: Option<u64>,
     /// Of each access and method: the seconds of the window that its sessions covered, and the kinds that one of them did
@@ -55,15 +56,19 @@ impl Relay {
     /// Its sessions gave the history of `asked`: those of one access and method covered 90% of it for every kind that is
     /// asked for. `is_let_out`: whether the count does not ask for a kind of the run. A relay whose oldest event is
     /// younger than the window held nothing of it; one that `relay_span` does not have yet held what the sessions since
-    /// then found. A relay that lost what is below a horizon still gave the window when that is at most 10% of it.
+    /// then found. A relay that lost what is below a horizon still gave the window when that is at most 10% of it, or when
+    /// it is a horizon of a kind that the count does not ask for.
     fn gave(&self, asked: Window, is_let_out: impl Fn(Run) -> bool) -> bool {
         let held = self.oldest.map_or(self.has_found, |o| o < asked.t_to);
         let is_whole = |(covered, skipped): &(u64, Vec<Run>)| {
             u128::from(*covered) * 10 >= u128::from(asked.t_to - asked.t_from) * 9
                 && skipped.iter().all(|&run| is_let_out(run))
         };
-        let kept = u128::from(self.gone) * 10 <= u128::from(asked.t_to - asked.t_from);
-        held && kept && self.spans.iter().any(is_whole)
+        let is_kept = |&(kind, gone): &(Option<u16>, u64)| {
+            u128::from(gone) * 10 <= u128::from(asked.t_to - asked.t_from)
+                || kind.is_some_and(|k| is_let_out((k, k)))
+        };
+        held && self.gone.iter().all(is_kept) && self.spans.iter().any(is_whole)
     }
 }
 
@@ -74,7 +79,7 @@ fn relays(parts: Vec<Part>) -> BTreeMap<u32, Relay> {
         let relay = relays.entry(p.canonical).or_default();
         match p.part.as_str() {
             "read" => relay.is_read = true,
-            "gone" => relay.gone = p.covered,
+            "gone" => relay.gone.push((p.kind, p.covered)),
             "held" => relay.oldest = Some(p.n),
             _ => {
                 relay.has_found |= p.n > 0;

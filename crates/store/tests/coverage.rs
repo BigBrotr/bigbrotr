@@ -1996,9 +1996,9 @@ async fn revisits_apart() {
 // Property: an audit, the revisit whose `filter` says `"audit":true` too, is no last revisit of its relay, and it is what
 // `compared_since` gives, beside the NIP-77 sessions of history: of each relay and each asked bottom the start of the
 // newest one that ended `ok` at or after the instant and covered a window that holds that bottom, also of a window over
-// more than one of them. Neither a walk, a revisit
-// of the recent window, a session with another end, one that covered nothing, one that stopped above the bottom nor an
-// earlier one is it. `last_ok` is the newest history session of a relay that ended `ok` and started before an instant,
+// more than one of them, or that the relay refused and that asked any part of that month alone. Neither a walk, a revisit
+// of the recent window, a session with another end, one that covered nothing, one that stopped above the bottom, one
+// over two months that was refused nor an earlier one is it. `last_ok` is the newest history session of a relay that ended `ok` and started before an instant,
 // whatever its method. Read as the user `collect`. Source of truth: the rows below, by hand from
 // docs/spec/collect.md#audit-schedule and #spot-checks.
 #[tokio::test]
@@ -2011,6 +2011,13 @@ async fn audits_apart() {
         method,
         filter: filter.to_owned(),
         ..req(id, relay, t_from, t_from + 1_000, AT - h * H, status)
+    };
+    let asked = |(since, until): (u64, u64), of: &str| {
+        format!(r#"{{{of}"since":{since},"until":{until}}}"#)
+    };
+    let refused = |id, filter: &str, h, status| Row {
+        t_to: november + 99,
+        ..row(id, 5, "neg", filter, november + 99, h, status)
     };
     let rows = [
         // Relay 1: two audits of October, a history session of November; then what counts for nothing.
@@ -2033,6 +2040,25 @@ async fn audits_apart() {
             t_to: november + 1,
             ..row(12, 4, "neg", "{}", october - 1, 4, "ok")
         },
+        // Relay 5: a part of October refused to an audit, November to history, and both months to one session of history.
+        refused(
+            13,
+            &asked(
+                (october + 7, october + 9),
+                r#""revisit":true,"audit":true,"#,
+            ),
+            3,
+            "refused_size",
+        ),
+        refused(14, &asked((november, november + 9), ""), 4, "refused_auth"),
+        refused(15, &asked((october, november + 9), ""), 1, "refused_age"),
+        refused(
+            16,
+            &asked((november, november + 9), r#""revisit":true,"#),
+            1,
+            "refused_age",
+        ),
+        refused(17, &asked((november, november + 9), ""), 1, "interrupted"),
     ];
     insert_unmerged(&db, &rows).await;
     let collect = db.store_as("collect").await;
@@ -2046,6 +2072,8 @@ async fn audits_apart() {
         (RelayId(3), november, hour(49)),
         (RelayId(4), october, hour(5)),
         (RelayId(4), november, hour(5)),
+        (RelayId(5), october, hour(4)),
+        (RelayId(5), november, hour(5)),
     ];
     assert_eq!(found, want);
     let revisited = collect.revisits(since).await.unwrap();
@@ -2059,7 +2087,7 @@ async fn audits_apart() {
         Some(hour(11))
     );
     assert_eq!(collect.last_ok(RelayId(2), hour(61)).await.unwrap(), None);
-    assert_eq!(collect.last_ok(RelayId(5), hour(0)).await.unwrap(), None);
+    assert_eq!(collect.last_ok(RelayId(6), hour(0)).await.unwrap(), None);
 }
 
 // Property: `pruned_partitions` names the months that a prune by whole months, by provenance or by `keep` took, and the
@@ -2425,9 +2453,14 @@ impl Record {
             });
             times.map(|(_, _, at, _)| *at).max()
         };
+        let anonymous = self.facts.iter().any(|(i, relay, at, fact)| {
+            let by = matches!(fact, Fact::Seen(method, 0) if !method.ends_with("_auth"));
+            *i == event.id && of.contains(relay) && *at <= t && by
+        });
         let removal = facts(&|fact, same| match fact {
             Fact::Gone => same,
-            Fact::Horizon(lo, hi) => (*lo..*hi).contains(&event.created_at),
+            // Of an anonymous session, as `write` makes them.
+            Fact::Horizon(lo, hi) => anonymous && (*lo..*hi).contains(&event.created_at),
             _ => false,
         });
         let back = facts(&|fact, same| same && *fact == Fact::Back);
@@ -2718,7 +2751,7 @@ async fn deletion_targets_due() {
 // Property: a target that the relay had lost before it gave the request is not one that it held then: a removal in force
 // at the first sighting of the request leaves the target out, a `gone` row or a horizon, also at that same time, unless
 // a `back` row or a sighting by another method came after it; a removal after the request leaves it in, for the check
-// asks what the relay did with it. Source of truth: `Record::targets`, from docs/spec/data.md#presence ("A removal in
+// asks what the relay did with it. An anonymous horizon says nothing of a target that only authenticated sessions got. Source of truth: `Record::targets`, from docs/spec/data.md#presence ("A removal in
 // force"), and the list by hand.
 #[tokio::test]
 async fn deletion_targets_not_lost_before() {
@@ -2754,14 +2787,22 @@ async fn deletion_targets_not_lost_before() {
         .push(([0; 32], ASKED, q + 1, Fact::Horizon(WROTE, WROTE + 11)));
     r.facts
         .push(([0; 32], OTHER_B, q - H, Fact::Horizon(0, WROTE + 20)));
-    r.request(100, ANN, 5, q, (1..=11).map(e).collect());
+    // 12 and 13: under a horizon too, and given to authenticated sessions alone, 13 to an anonymous one as well.
+    for n in [12, 13] {
+        r.event(n, ANN, 1, WROTE + 30 + u64::from(n), vec![]);
+        r.fact(n, ASKED, FROM - DAY, Fact::Seen("req_auth", 0));
+    }
+    r.fact(13, ASKED, FROM - DAY, Fact::Seen("live", 0));
+    r.facts
+        .push(([0; 32], ASKED, q - H, Fact::Horizon(WROTE + 40, WROTE + 50)));
+    r.request(100, ANN, 5, q, (1..=13).map(e).collect());
     // A second request: the relay had lost 3 when it gave this one, and had 5 and 8 again.
     r.request(101, ANN, 5, q + 2, [1, 3, 5, 8].map(e).to_vec());
     r.write(&db).await;
 
     let store = db.store_as("collect").await;
     let expected = r.targets(&[ASKED, ALIAS], &[], FROM, q);
-    let by_hand: BTreeSet<[u8; 32]> = [3, 4, 7, 9, 11].map(event_id).into();
+    let by_hand: BTreeSet<[u8; 32]> = [3, 4, 7, 9, 11, 12].map(event_id).into();
     assert_eq!(
         expected.iter().map(|t| t.0).collect::<BTreeSet<_>>(),
         by_hand

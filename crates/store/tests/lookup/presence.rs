@@ -97,7 +97,7 @@ impl Rng {
 /// The random record: 12 events (each restricted kind, one in the removed month, one with the largest `created_at`),
 /// sightings of every method, closed sessions of every status with skipped and kept kinds, saturated
 /// seconds and unserved ids, sessions still open, and a prune action of the month 2026-10. Beside them a replaced
-/// profile, the removals and returns of a part of the sightings, an audit of every fifth relay that lost its oldest
+/// profile, the removals and returns of a part of the sightings, an audit of every third relay that lost its oldest
 /// events, and the horizons of a part of the other `ok` NIP-77 sessions.
 fn record(seed: u64) -> Rec {
     let mut rng = Rng(seed);
@@ -229,9 +229,9 @@ fn record(seed: u64) -> Rec {
         }
     }
     // Audits of all the days of the events, by relays that keep only the last ones.
-    for relay in (1..=RELAYS - 2).step_by(5) {
+    for relay in (1..=RELAYS - 2).step_by(3) {
         id += 1;
-        let ended = rng.ms(S0 + DAY, 6 * DAY);
+        let ended = rng.ms(S0 + 3 * DAY, 4 * DAY);
         let (from, to) = (C0 - 2 * 86_400, C0 + 7 * 86_400);
         rec.sessions.push(Ss::ok(id, relay, "neg", from, to, ended));
         rec.horizons.push(Hz {
@@ -240,7 +240,7 @@ fn record(seed: u64) -> Rec {
             session: id,
             access: "anon",
             t_from: from,
-            t_min: C0 + 86_400 + rng.below(4 * 86_400),
+            t_min: C0 + 3 * 86_400 + rng.below(3 * 86_400),
         });
     }
     let of_audits: BTreeSet<u64> = rec.horizons.iter().map(|h| h.session).collect();
@@ -723,7 +723,8 @@ async fn presence_words_match_bb_presence() {
         "unexplained",
     ] {
         let gone = said.iter().filter(|s| s.gone && s.answer.3 == cause);
-        assert!(gone.count() >= 3, "{cause}");
+        let gone = gone.count();
+        assert!(gone >= 3, "{gone} with the cause {cause}");
     }
     let never_given = said.iter().filter(|s| !s.gone && s.answer.3 == "retention");
     assert!(never_given.count() >= 3);

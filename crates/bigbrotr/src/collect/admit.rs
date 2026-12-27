@@ -617,6 +617,11 @@ impl Hub {
         }
     }
 
+    /// The have ids that `session` could check, some at least, were asked by id (`Proved::checked`).
+    pub(super) fn checked(&self, session: SessionId) -> bool {
+        self.state().proved.get(&session).is_some_and(|p| p.checked)
+    }
+
     /// Resolves once every copy that came from `relay` before `at_ms` is in the record, and with an error when the stage
     /// ends before.
     pub(super) fn in_the_record(&self, relay: RelayId, at_ms: i64) -> oneshot::Receiver<()> {
@@ -2674,8 +2679,10 @@ impl Stage {
                 for sample in open.samples {
                     self.send(Item::Sample(sample)).await?;
                 }
-                for item in open.proved.map(|p| p.rows(&row)).unwrap_or_default() {
-                    self.send(item).await?;
+                if let Some(proved) = open.proved {
+                    for item in proved.rows(&row) {
+                        self.send(item).await?;
+                    }
                 }
             }
             self.send(Item::Session(row, stream, pos)).await?;

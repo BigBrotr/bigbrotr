@@ -170,7 +170,7 @@ impl Claims {
     pub(super) fn need(&mut self, known: Vec<KnownId>, twice: bool) {
         self.twice |= twice;
         if let Some(audited) = &mut self.audited {
-            known.iter().for_each(|k| audited.holds(k.created_at()));
+            known.iter().for_each(|k| audited.needs(k));
         }
         let announced = Arc::make_mut(&mut self.announced);
         if announced.is_empty() {
@@ -259,7 +259,7 @@ impl Claims {
     /// too. It is a need id whose body is known now, so the need sample can take it.
     pub(super) fn hold(&mut self, known: KnownId) {
         if let Some(audited) = &mut self.audited {
-            audited.holds(known.created_at());
+            audited.needs(&known);
         }
         Arc::make_mut(&mut self.arrived).push(known);
     }
