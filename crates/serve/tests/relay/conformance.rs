@@ -477,10 +477,6 @@ async fn equal(of: &str, (part, parts): (usize, usize), reasons: &[&str]) {
             *left_out.entry(reason).or_default() += n;
         }
     }
-    println!(
-        "{of}: {} filters, {events} events, {left_out:?}",
-        filters.len()
-    );
     let met: Vec<&str> = left_out.keys().copied().collect();
     assert_eq!(met, reasons, "{left_out:?}");
     assert!(events > 2 * filters.len(), "{events} events");

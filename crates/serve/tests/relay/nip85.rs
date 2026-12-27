@@ -15,8 +15,9 @@ use tokio::net::TcpSocket;
 
 use super::own::{MONITOR, full, hex_id, publish, relay, relay_with, signed, store};
 use super::sync::set_of;
+use super::tail::epoch;
 use super::{Client, common};
-use crate::record::{T0, database, run};
+use crate::record::{T0, acknowledge, arrive, database, run};
 
 const SERVICE: u8 = 0x85;
 /// The service key of the view before.
@@ -391,6 +392,71 @@ async fn a_slow_client_loses_its_place() {
         assert_eq!(end, json!(["CLOSED", "s", "error: slow consumer"]));
         let one = json!({ "authors": [key(SERVICE)], "#d": [subject(1)] });
         assert_eq!(slow.req(&[one]).await.0.len(), 1);
+    }
+}
+
+// Property: a subscription that got the whole floor set does not get a copy of an event of it when that comes back from a
+// relay, also long after its history, and gets an assertion that is newer than the set. Source of truth:
+// docs/spec/nip85.md#serve ("The places") and the order in which this test acknowledges the epochs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_of_the_set_is_not_sent_again() {
+    let db = database().await;
+    let floor: Vec<Event> = (0..3).map(|n| assertion(n, T0, "7", "")).collect();
+    let rows: Vec<(String, &Event)> = (0..).map(at).zip(&floor).collect();
+    sign(&db, &rows).await;
+    acknowledge(&db, &[epoch(0)]).await;
+    let mut client = Client::open(relay(&db, full(), true).await).await;
+    client
+        .ask("REQ", &[json!({ "authors": [key(SERVICE)] })])
+        .await;
+    assert_eq!(client.events("s").await.0.len(), 3);
+
+    // the first one is past the time for which a history keeps its ids
+    let of_another = signed(0x44, 1, T0, None, "x");
+    store(&db, &[&of_another]).await;
+    let of = |event: &Event| format!("id = unhex('{}')", hex_id(event));
+    arrive(&db, &epoch(60_000).to_string(), &of(&of_another)).await;
+    let newer = assertion(1, T0 + 86_400, "8", "");
+    store(&db, &[&floor[1], &newer]).await;
+    let both = format!("{} OR {}", of(&floor[1]), of(&newer));
+    arrive(&db, &epoch(61_000).to_string(), &both).await;
+    let event = client.next().await;
+    assert_eq!(
+        (&event[0], &event[2]["id"]),
+        (&json!("EVENT"), &json!(hex_id(&newer)))
+    );
+    client.send(&json!(["REQ", "t", { "limit": 0 }])).await;
+    assert_eq!(client.next().await[0], "EOSE");
+}
+
+// Property: a `COUNT` of several filters holds no more ids than a third of the records that the memory of the sessions of
+// NIP-77 has room for, and says so; each filter alone is counted in the engine, whatever that memory is. Source of truth:
+// docs/spec/api.md#archive-relay ("The memory of the sessions").
+#[tokio::test(flavor = "multi_thread")]
+async fn a_count_has_the_memory_of_the_sessions() {
+    let db = database().await;
+    let floor: Vec<Event> = (0..11).map(|n| assertion(n, T0, "7", "")).collect();
+    let rows: Vec<(String, &Event)> = (0..).map(at).zip(&floor).collect();
+    sign(&db, &rows).await;
+    let set = |kinds: &[u16]| json!({ "authors": [key(SERVICE)], "kinds": kinds });
+    for (records, answer) in [
+        (33, json!(["COUNT", "s", { "count": 11 }])),
+        (
+            32,
+            json!([
+                "CLOSED",
+                "s",
+                "blocked: the filters have more than 10 events together; count them one by one"
+            ]),
+        ),
+    ] {
+        let limits = Limits::with_sessions_in(records * 40);
+        let addr = relay_with(&db, full(), true, limits).await;
+        let mut client = Client::open(addr).await;
+        let several = [set(&[30_382]), set(&[5, 30_382])];
+        assert_eq!(client.count(&several).await, answer);
+        let one = client.count(&several[..1]).await;
+        assert_eq!(one[2]["count"], 11);
     }
 }
 

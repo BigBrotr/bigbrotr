@@ -303,7 +303,6 @@ async fn a_floor_set_is_in_no_memory() {
         );
     }
     let grown = peak().saturating_sub(before);
-    println!("{of_open} bytes for 4 open sets, {grown} bytes at the peak");
     let (of_sets, most) = (8 << 20, 160 << 20);
     assert!(of_open < of_sets, "{of_open} bytes, at most {of_sets}");
     assert!(grown < most, "{grown} bytes, at most {most}");
