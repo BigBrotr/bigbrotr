@@ -28,7 +28,10 @@ pub(crate) struct Relay {
 pub(crate) fn ends(relays: &[Relay], span: Duration) -> Option<Ends> {
     let each = |events: u64, done: u32| (done > 0).then(|| float(events) / f64::from(done));
     let done = relays.iter().map(|r| r.months.done).sum();
-    let of_all = each(relays.iter().map(|r| r.events).fold(0, u64::saturating_add), done);
+    let of_all = each(
+        relays.iter().map(|r| r.events).fold(0, u64::saturating_add),
+        done,
+    );
     // The events left and those of the span.
     let mut hosts: BTreeMap<&str, (f64, f64)> = BTreeMap::new();
     for r in relays {
@@ -38,7 +41,9 @@ pub(crate) fn ends(relays: &[Relay], span: Duration) -> Option<Ends> {
         host.1 += float(r.of_span);
     }
     let days = |(left, gave): (f64, f64)| left / gave * span.as_secs_f64() / 86_400.0;
-    let paced = hosts.iter().filter(|(_, (left, gave))| *left > 0.0 && *gave > 0.0);
+    let paced = hosts
+        .iter()
+        .filter(|(_, (left, gave))| *left > 0.0 && *gave > 0.0);
     let (host, host_days) = paced
         .map(|(host, of)| (*host, days(*of)))
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
@@ -91,7 +96,11 @@ mod tests {
         let faster = ends(&relays, day / 4).unwrap();
         assert!((faster.host_days - 5.0).abs() < 1e-9, "{faster:?}");
 
-        assert_eq!(ends(&relays[3..], day), None, "no pace of a host with work left");
+        assert_eq!(
+            ends(&relays[3..], day),
+            None,
+            "no pace of a host with work left"
+        );
         assert_eq!(ends(&[], day), None);
         let full = [relay("a.example", (1, u32::MAX), u64::MAX, 1)];
         assert!(ends(&full, day).unwrap().host_days.is_finite());

@@ -1293,12 +1293,12 @@ fn inputs(
     (limits, transfer): (&Limits, Option<MonthCount>),
     work_left: bool,
 ) -> Inputs {
-    let used = transfer
+    let spent = transfer
         .zip(limits.transfer_per_month)
-        .is_some_and(|(count, cap)| count.history_today >= count.quota(cap));
+        .is_some_and(|(count, cap)| count.spent(cap));
     let stops = [
         (Limit::Disk, g.guard != "none"),
-        (Limit::Transfer, used),
+        (Limit::Transfer, spent),
         (Limit::Memory, c.history.memory_hold),
     ];
     Inputs {
@@ -1319,7 +1319,10 @@ fn inputs(
         live_pool: limits.live_pool,
         history_bytes: c.stages.permits.history_bytes,
         credit: (state != RoleState::Stale).then_some(g.credit),
-        stopped: stops.into_iter().find_map(|(limit, holds)| holds.then_some(limit)),
+        credit_cap: g.cap,
+        stopped: stops
+            .into_iter()
+            .find_map(|(limit, holds)| holds.then_some(limit)),
         waits: c.history.waits,
     }
 }

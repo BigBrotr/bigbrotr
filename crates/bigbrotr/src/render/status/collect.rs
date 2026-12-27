@@ -19,9 +19,7 @@ use super::{
 use crate::cli::Style;
 use crate::config::size;
 use crate::status::parts::CollectDoc;
-use crate::status::stages::{
-    DEDUPE_WAITING, LIVE_LAG_S, PARTS_HOT, PARTS_STOP, Stages,
-};
+use crate::status::stages::{DEDUPE_WAITING, LIVE_LAG_S, PARTS_HOT, PARTS_STOP, Stages};
 
 /// The columns of the table: the stage, what is in flight, the oldest item, the rate; the use takes the rest.
 const COLUMNS: [usize; 4] = [10, 18, 8, 18];
@@ -42,7 +40,7 @@ pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
         super::answer(&mut s, Some(&doc.verdict), OWN, NO_COLLECT, Next::Nothing);
         return s.end();
     }
-    let (sentence, next) = answer(doc);
+    let (sentence, next) = answer(doc, style);
     super::answer(&mut s, Some(&doc.verdict), OWN, &sentence, next);
     head(&mut s, doc);
     if !style.detail {
@@ -73,7 +71,7 @@ pub(crate) fn collect(doc: &CollectDoc, style: &Style) -> String {
 }
 
 /// Whether collect keeps up, and what sets the speed of history.
-fn answer(doc: &CollectDoc) -> (String, Next) {
+fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
     let start = || Next::Run(vec![Service::Collect.start()]);
     let Some(c) = &doc.collect else {
         let why = "Collect has not started yet: nothing is stored.";
@@ -115,17 +113,17 @@ fn limit(doc: &CollectDoc, c: &CollectStatus, style: &Style) -> (String, String,
     let bandwidth = doc.limits.bandwidth_bytes_per_s;
     let speed = why_no_faster(c, bandwidth, style);
     if let Some(b) = bandwidth.filter(|_| c.history.held_by.as_deref() == Some("bandwidth")) {
-        let cause = format!("History takes all of your limit: bandwidth, {}/s.", size::text(b));
+        let cause = format!(
+            "History takes all of your limit: bandwidth, {}/s.",
+            size::text(b)
+        );
         return (speed, cause, TABLE);
     }
     let (cause, fix) = match c.bottleneck.as_str() {
         "sockets" => ("The relays answer slowly.", TABLE),
         "hosts" => ("The relays limit how often they are asked.", TABLE),
         "permits" => ("The memory for the events on their way is full.", CHECK),
-        "admission" => (
-            "The processor cannot check the signatures faster.",
-            CHECK,
-        ),
+        "admission" => ("The processor cannot check the signatures faster.", CHECK),
         "dedupe" | "writer" | "chain" | "engine" | "wanted" => (
             "The database writes too slowly, mostly because of a slow disk or too little memory.",
             CHECK,

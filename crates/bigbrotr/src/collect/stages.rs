@@ -651,11 +651,7 @@ impl Tally {
         };
         t.samples.push_back(sample);
         // The newest reading at or before an hour ago stays: the edge of the longest window lies after it.
-        while t
-            .samples
-            .get(1)
-            .is_some_and(|s| s.at_ms <= at_ms - HOUR_MS)
-        {
+        while t.samples.get(1).is_some_and(|s| s.at_ms <= at_ms - HOUR_MS) {
             t.samples.pop_front();
         }
         // The windows of the counters: the last minute, 10 min and hour, or the time since the start when shorter.
@@ -679,7 +675,8 @@ impl Tally {
         let gap = t.gap;
         let first_dial_s = t.run.first_dial_s(at_ms, s.first_dial, gap);
         // A host that the runner found holding, or that holds a request at this instant, of a relay with work left.
-        let mut holding: BTreeSet<&str> = t.run.history.holding.iter().map(String::as_str).collect();
+        let mut holding: BTreeSet<&str> =
+            t.run.history.holding.iter().map(String::as_str).collect();
         let waiting = &reading.seen.host_waits;
         holding.extend(
             (waiting.iter())
@@ -710,9 +707,7 @@ impl Tally {
                 paused: s.paused,
                 refusing: s.refusing,
                 history: count(t.run.history.relays.len()),
-                history_done: count(
-                    t.run.history.relays.len() - t.run.history.left.len(),
-                ),
+                history_done: count(t.run.history.relays.len() - t.run.history.left.len()),
             },
             ingest: Ingest {
                 events_per_s: float(new) / per_s,
@@ -1223,12 +1218,22 @@ mod tests {
             bytes: 4_096,
             first_ms: Some(base + 58_000),
         });
-        t.history(
-            BTreeSet::from([RelayId(1), RelayId(2)]),
-            BTreeSet::from([RelayId(2)]),
-            BTreeSet::from(["a.example".to_owned()]),
-            Months { all: 85, done: 3 },
-        );
+        t.history(Progress {
+            relays: BTreeSet::from([RelayId(1), RelayId(2)]),
+            left: BTreeMap::from([(RelayId(2), Wait::Host)]),
+            holding: BTreeSet::from(["a.example".to_owned()]),
+            months: Months { all: 85, done: 3 },
+            received: Some(Received {
+                events: 7,
+                bytes: 900,
+            }),
+            reached: Some("2024-03-01".to_owned()),
+            ends: Some(Ends {
+                host: "a.example".to_owned(),
+                host_days: 3.0,
+                all_days: 1.0,
+            }),
+        });
         t.wanted_since(Some(base + 57_000));
 
         // The pause, then the next run: 100 live copies that one acknowledgement covers.
@@ -1247,6 +1252,11 @@ mod tests {
         assert_eq!((c.history.months, c.history.months_done), (0, 0));
         assert_eq!((c.relays.history, c.relays.history_done), (0, 0));
         assert_eq!(c.stages.hosts.holding, 0);
+        assert_eq!(c.history.waits, HistoryWaits::default());
+        assert_eq!(
+            (c.history.received, c.history.reached, c.history.ends),
+            (None, None, None)
+        );
         assert_eq!(
             (c.stages.admission.queue_bytes, c.stages.admission.oldest_ms),
             (0, 0)

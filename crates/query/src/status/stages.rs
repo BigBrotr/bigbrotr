@@ -483,6 +483,8 @@ pub struct Inputs {
     /// The history credit of collect, bytes; `None` while its part is stale: the tick of a job writes credit 0 then
     /// (docs/spec/flow.md#governor).
     pub credit: Option<u64>,
+    /// The most that the credit can be; below it the governor holds history back for the engine.
+    pub credit_cap: u64,
     /// What stops all of history: the disk, the traffic of the day or the memory of collect.
     pub stopped: Option<Limit>,
     pub waits: HistoryWaits,
@@ -522,24 +524,40 @@ impl Inputs {
         above(self.chain, CHAIN_HOT) || self.live_chain_hot()
     }
 
+    /// The queue of the known read is at its bound.
+    fn known_read_full(&self) -> bool {
+        ninety(self.waiting, DEDUPE_WAITING)
+    }
+
+    fn verify_full(&self) -> bool {
+        self.verify_busy.is_some_and(|busy| busy >= 0.9)
+    }
+
+    /// The requests of history take all of its credit, or it has none.
+    fn history_pool_full(&self) -> bool {
+        self.credit
+            .is_some_and(|c| c == 0 || ninety(self.history_bytes, c))
+    }
+
+    /// Step 1.
+    fn bandwidth_full(&self) -> bool {
+        // The bandwidth of history makes no live event late.
+        !self.live_chain_hot() && at_bandwidth(self.history_bytes_60s, self.bandwidth)
+    }
+
     /// Step 2: the stage at its limit furthest down the path.
     fn at_limit(&self) -> Option<Stage> {
         let checks = [
             (Stage::Engine, self.engine_hot()),
             (Stage::Chain, self.chain_hot()),
             (Stage::Writer, self.cold_holds),
-            (Stage::Dedupe, ninety(self.waiting, DEDUPE_WAITING)),
-            (
-                Stage::Admission,
-                self.verify_busy.is_some_and(|busy| busy >= 0.9),
-            ),
+            (Stage::Dedupe, self.known_read_full()),
+            (Stage::Admission, self.verify_full()),
             (Stage::Wanted, self.wanted > self.wanted_max),
             (
                 Stage::Permits,
                 (self.live_pool > 0 && ninety(self.live_bytes, self.live_pool))
-                    || self
-                        .credit
-                        .is_some_and(|c| c == 0 || ninety(self.history_bytes, c)),
+                    || self.history_pool_full(),
             ),
         ];
         checks.into_iter().find(|(_, hit)| *hit).map(|(s, _)| s)
@@ -547,8 +565,7 @@ impl Inputs {
 
     /// The rule of docs/spec/flow.md#status, in its order.
     pub fn bottleneck(&self) -> Stage {
-        // The bandwidth of history makes no live event late.
-        if !self.live_chain_hot() && at_bandwidth(self.history_bytes_60s, self.bandwidth) {
+        if self.bandwidth_full() {
             return if self.work_left {
                 Stage::Sockets
             } else {
@@ -572,14 +589,20 @@ impl Inputs {
         if !self.work_left {
             return None;
         }
-        let of_all = self.stopped.or(match self.bottleneck() {
-            Stage::Engine | Stage::Chain | Stage::Writer | Stage::Dedupe => Some(Limit::Database),
-            Stage::Admission => Some(Limit::Processor),
-            Stage::Permits | Stage::Wanted => Some(Limit::Memory),
-            Stage::Sockets | Stage::Hosts | Stage::Bandwidth | Stage::None => {
-                at_bandwidth(self.history_bytes_60s, self.bandwidth).then_some(Limit::Bandwidth)
-            }
-        });
+        let database = self.engine_hot()
+            || self.chain_hot()
+            || self.cold_holds
+            || self.known_read_full()
+            // The governor lowered the credit for the engine, and history has no more than that.
+            || self.history_pool_full() && self.credit.is_some_and(|c| c < self.credit_cap);
+        let of_all = [
+            (Limit::Bandwidth, self.bandwidth_full()),
+            (Limit::Database, database),
+            (Limit::Processor, self.verify_full()),
+            (Limit::Memory, self.history_pool_full()),
+        ];
+        let first = of_all.into_iter().find(|(_, full)| *full);
+        let of_all = self.stopped.or(first.map(|(limit, _)| limit));
         Some(of_all.unwrap_or_else(|| Limit::of_most(&self.waits)))
     }
 }
@@ -612,6 +635,7 @@ mod tests {
             live_pool: 152 * MB,
             history_bytes: 100 * MB,
             credit: Some(640 * MB),
+            credit_cap: 640 * MB,
             stopped: None,
             waits: HistoryWaits {
                 asked: 214,
@@ -971,6 +995,33 @@ mod tests {
                     ..calm
                 },
             ),
+            // The governor cut the credit for the engine, and history has all of what is left.
+            (
+                "database",
+                Inputs {
+                    history_bytes: 80 * MB,
+                    credit: Some(80 * MB),
+                    ..calm
+                },
+            ),
+            // Most of a cut credit is free: it holds nothing.
+            (
+                "answers",
+                Inputs {
+                    history_bytes: 10 * MB,
+                    credit: Some(80 * MB),
+                    ..calm
+                },
+            ),
+            // The ids that wait for a body, and the pool of live, hold no walk.
+            (
+                "answers",
+                Inputs {
+                    wanted: 1_142_087,
+                    live_bytes: 152 * MB,
+                    ..calm
+                },
+            ),
             // What stops history comes before what makes it slow.
             (
                 "disk",
@@ -1046,6 +1097,7 @@ mod tests {
                 live_pool: d.1,
                 history_bytes: d.2,
                 credit: d.3,
+                credit_cap: 640 * MB,
                 stopped: None,
                 waits: HistoryWaits {
                     asked: 1,

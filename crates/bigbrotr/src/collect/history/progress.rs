@@ -134,9 +134,15 @@ mod tests {
         let [nov, dec, mar] = [1_698_796_800, 1_701_388_800, 1_709_251_200].map(next);
         let of = |windows: &[Option<&Window>]| reached(windows.iter().copied());
         assert_eq!(of(&[Some(&mar)]).as_deref(), Some("2024-03-01"));
-        assert_eq!(of(&[Some(&mar), Some(&nov), Some(&dec)]).as_deref(), Some("2023-12-01"));
+        assert_eq!(
+            of(&[Some(&mar), Some(&nov), Some(&dec)]).as_deref(),
+            Some("2023-12-01")
+        );
         assert_eq!(of(&[Some(&mar), Some(&dec)]).as_deref(), Some("2023-12-01"));
-        assert_eq!(of(&[None, Some(&mar), Some(&dec)]).as_deref(), Some("2023-12-01"));
+        assert_eq!(
+            of(&[None, Some(&mar), Some(&dec)]).as_deref(),
+            Some("2023-12-01")
+        );
         assert_eq!(of(&[None, Some(&mar)]), None);
         assert_eq!(of(&[]), None);
     }

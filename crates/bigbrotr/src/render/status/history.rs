@@ -5,11 +5,12 @@ use bigbrotr_core::doc::CollectStatus;
 use bigbrotr_core::service::Service;
 use bigbrotr_store::ops::APPLY;
 
-use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio, size};
+use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio};
 use super::super::inert::inert;
 use super::super::screen::Screen;
 use super::{LABEL, NO_COLLECT, Next, days_left, history_done, late, relays, runs};
 use crate::cli::Style;
+use crate::config::size;
 use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{
@@ -89,10 +90,12 @@ fn progress(s: &mut Screen<'_>, c: &CollectStatus, style: &Style) {
     let mut came: Vec<String> = Vec::new();
     came.extend((h.received_events).map(|n| format!("{} events", count(style, n))));
     came.extend(
-        (h.received_bytes.filter(|_| style.detail))
-            .map(|n| format!("{} of answers", disk_size(n))),
+        (h.received_bytes.filter(|_| style.detail)).map(|n| format!("{} of answers", disk_size(n))),
     );
-    came.push(format!("{:.1} MB/s in the last hour", h.bytes_per_s_1h.max(0.0) / 1e6));
+    came.push(format!(
+        "{:.1} MB/s in the last hour",
+        h.bytes_per_s_1h.max(0.0) / 1e6
+    ));
     s.row("received", &[came]);
     let w = &h.waits;
     let waits: Vec<String> = [
@@ -156,7 +159,9 @@ pub(super) fn why_no_faster(c: &CollectStatus, bandwidth: Option<u64>, style: &S
         ),
         Some("relay_wait") => {
             let failed = relays(style, w.relay_wait.into());
-            format!("Most of the history that is left is of relays that failed: collect asks {failed} again later. {NO_KEY}")
+            format!(
+                "Most of the history that is left is of relays that failed: collect asks {failed} again later. {NO_KEY}"
+            )
         }
         Some(_) => format!("History is as fast as the relays answer. {NO_KEY}"),
     }
@@ -164,7 +169,10 @@ pub(super) fn why_no_faster(c: &CollectStatus, bandwidth: Option<u64>, style: &S
 
 /// `half of the relays are done down to 2024-03-01`.
 fn reached(doc: &HistoryDoc) -> Vec<String> {
-    let day = doc.collect.as_ref().and_then(|c| c.history.reached.as_deref());
+    let day = doc
+        .collect
+        .as_ref()
+        .and_then(|c| c.history.reached.as_deref());
     day.map(|day| format!("half of the relays are done down to {}", inert(day)))
         .into_iter()
         .collect()

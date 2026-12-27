@@ -15,10 +15,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::policy::Removed;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Access, EventId, Kind, Method, PubKey, RelayId, Window};
+use bigbrotr_core::{Access, EventId, Kind, Method, PubKey, RelayId, SessionId, Window};
 use bigbrotr_store::Store;
-use bigbrotr_store::coverage::{Coverage, Cut, History, Refused};
+use bigbrotr_store::coverage::{Closed, Coverage, Cut, History, Refused};
 use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::writer::SessionMethod;
 
 /// The time of the reads: 2026-12-09 00:00:00 UTC, in ms.
 const AT: i64 = 1_796_774_400_000;
@@ -1732,7 +1733,10 @@ async fn history_received() {
     for (relay, want) in &events {
         assert_eq!(read.events(*relay), *want, "{relay:?}");
     }
-    assert_eq!((read.received().events, read.received().bytes), (u64::MAX, bytes));
+    assert_eq!(
+        (read.received().events, read.received().bytes),
+        (u64::MAX, bytes)
+    );
 
     // The sums of relay 4 alone, which no extreme hides.
     let db = TempDb::new().await;
@@ -1748,10 +1752,15 @@ async fn history_received() {
     let since = |c: &Coverage, h: i64| c.events_since(AT - h * H).get(&RelayId(4)).copied();
     // 44 ended last, then 41, then 40.
     assert_eq!(since(&read, 24), Some(50 + 51 + 54));
-    let ended = |id| of_4.iter().find(|r| r.id == id && r.ended_ms > 0).unwrap().ended_ms;
+    let ended = |id| {
+        of_4.iter()
+            .find(|r| r.id == id && r.ended_ms > 0)
+            .unwrap()
+            .ended_ms
+    };
     assert_eq!(read.events_since(ended(44)).get(&RelayId(4)), Some(&54));
     assert_eq!(read.events_since(ended(44) + 1).get(&RelayId(4)), None);
-    let again = bigbrotr_store::coverage::Closed {
+    let again = Closed {
         id: SessionId(44),
         relay: RelayId(4),
         method: SessionMethod::Req,
@@ -1769,7 +1778,7 @@ async fn history_received() {
     };
     read.add(&again);
     assert_eq!(sums(&read), want, "it came twice");
-    read.add(&bigbrotr_store::coverage::Closed {
+    read.add(&Closed {
         id: SessionId(99),
         ..again
     });
@@ -1873,7 +1882,10 @@ async fn revisits_apart() {
         assert_eq!(history.top(), top, "relay {relay}");
     }
     // The events of session 1; the rows of relay 2 are revisits and a live recovery.
-    assert_eq!((coverage.events(RelayId(1)), coverage.events(RelayId(2))), (11, 0));
+    assert_eq!(
+        (coverage.events(RelayId(1)), coverage.events(RelayId(2))),
+        (11, 0)
+    );
 
     let since = UNIX_EPOCH + Duration::from_secs(hour(60));
     let ends: Vec<(u64, bool)> = (collect.history_ends(RelayId(1), UNIX_EPOCH).await.unwrap())
