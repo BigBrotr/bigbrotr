@@ -1937,7 +1937,8 @@ async fn v05_scan_views_canonical() {
     assert_eq!(
         read(&db, "retention").await,
         [
-            "wss://a.example auth 2026-12-03 00:00:00.500 8 1500000000 1600000001 4 \
+            // of the whole relay, so of no kind alone
+            "wss://a.example auth 2026-12-03 00:00:00.500 8 1500000000 1600000001 4 \\N \
              [(4,4),(20000,29999)]"
         ]
     );
