@@ -228,7 +228,11 @@ async fn relay_page_blocks() {
     let events: u64 = delays.iter().map(|b| b["events"].as_u64().unwrap()).sum();
     let under = delays.iter().filter(|b| b["to_ms"] == 1);
     let under: u64 = under.map(|b| b["events"].as_u64().unwrap()).sum();
-    #[expect(clippy::cast_precision_loss, reason = "a few events")]
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a few events"
+    )]
     let first = percent(under as f64 / events as f64);
     let delay = table(&record, "delay");
     assert_eq!(delay.len(), 1);

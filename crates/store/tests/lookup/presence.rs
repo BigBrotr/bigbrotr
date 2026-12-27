@@ -449,11 +449,10 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Said> {
         return said(answer("absent", "", Some(as_of)));
     }
     // Row `unknown`, by its reasons: not_provable, refused, else not_asked.
-    let reason = if proving.is_some() {
-        "not_provable"
-    } else if closed.iter().any(|s| {
+    let in_vain = |s: &&Ss| {
         asked(s) && (s.status == "inconsistent" || skipped(s) || saturated(s) || unserved(s))
-    }) {
+    };
+    let reason = if proving.is_some() || closed.iter().any(in_vain) {
         "not_provable"
     } else if closed
         .iter()
