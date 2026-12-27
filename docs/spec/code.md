@@ -573,7 +573,7 @@ Almost everything that goes wrong comes from outside, and it must never become a
 | Class | Examples | Behaviour | Where it shows |
 |---|---|---|---|
 | Caused by the relay | wrong signature, `CLOSED`, timeout, message over the limit, broken JSON, a refusal | never an `Err` to the caller: a session state, a gap marker, a counter, a pause | `bigbrotr relay show`, `bb_collect_admitted_total{result="bad_sig"}` |
-| Engine, transient | network, timeout, too many parts, ClickHouse down | the epoch is not acknowledged; retry with growing wait; the governor lowers the credit; sockets stop reading | alerts `LiveLagHigh`, `InsertRejected` |
+| Engine, transient | network, timeout, too many parts, ClickHouse down | the epoch is not acknowledged; retry with growing wait; the governor lowers the credit; sockets stop reading | alerts `LiveLagHigh`, `LiveStopped`, `InsertRejected` |
 | Fatal | unknown key in the TOML, migration fingerprint changed, invariant broken | log, exit with code 1 (2 for usage, configuration or schema); Compose restarts; the alert fires | `RoleDown`, `doctor` |
 
 ```rust

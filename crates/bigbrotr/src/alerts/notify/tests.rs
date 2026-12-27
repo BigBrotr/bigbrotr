@@ -616,7 +616,8 @@ fn a_long_value_fits_a_chat() {
 
 // alerts::only_what_needs_a_person. Property: a live lag that ends by itself sends no message, at its start and at its
 // end, while its row says that it fires, as `status` reads it; a role that is down and a late backup send one each, and
-// one each when they end; so does the one relay of an installation that does not answer, a `warn`. With `[alerts] notify = "all"` each rule sends. Source of truth: docs/spec/flow.md#sent, the posts
+// one each when they end; so does the one relay of an installation that does not answer, a `warn`. With
+// `[alerts] notify = "all"` each rule sends. Source of truth: docs/spec/flow.md#sent, the posts
 // that wait in the courier.
 #[tokio::test]
 async fn only_what_needs_a_person() {
@@ -792,6 +793,78 @@ async fn nothing_live_is_told() {
         one(Kind::Resolved),
     ];
     assert_eq!(seen, cases.map(|_| want.to_vec()), "{cases:?}");
+}
+
+// alerts::live_that_stands_still_is_told. Property: when every write of live is refused while the engine answers, the lag
+// grows by a minute in each minute: one message goes out once it was above 30 min for 5 min, one at its end, and the
+// heartbeat stops between the two; a tick that did not read the lag ends nothing. A lag that comes back before 30 min
+// gives no message, and an engine that was down for 40 min gives its own alone, although the copies that waited for it
+// are as old when it answers again. Source of truth: docs/spec/flow.md#alerts (`LiveStopped`) and #one-message, the
+// requests that the receivers read.
+#[tokio::test]
+async fn live_that_stands_still_is_told() {
+    type At = fn(i32) -> Inputs;
+    let refused: At = |minute| Inputs {
+        live_lag_p95_s: match minute {
+            50 => None,
+            0..60 => Some(60.0 * f64::from(minute)),
+            _ => Some(0.3),
+        },
+        ..calm()
+    };
+    let slow: At = |minute| Inputs {
+        live_lag_p95_s: Some(if minute < 30 {
+            60.0 * f64::from(minute)
+        } else {
+            0.3
+        }),
+        ..calm()
+    };
+    let engine_down: At = |minute| Inputs {
+        engine_silent_ms: if minute < 41 {
+            i64::from(minute) * 60_000
+        } else {
+            0
+        },
+        live_lag_p95_s: Some(if minute < 44 {
+            60.0 * f64::from(minute)
+        } else {
+            0.3
+        }),
+        ..calm()
+    };
+    let (firing, resolved) = (Kind::Firing, Kind::Resolved);
+    let to = |last: i32| (0..=last).step_by(5);
+    for (at, told, beats) in [
+        (
+            refused,
+            vec![(36, "LiveStopped", firing), (60, "LiveStopped", resolved)],
+            to(35).chain([60, 65]).collect::<Vec<i32>>(),
+        ),
+        (slow, vec![], to(65).collect()),
+        (
+            engine_down,
+            vec![(2, "EngineDown", firing), (41, "EngineDown", resolved)],
+            [0].into_iter().chain((41..=65).step_by(5)).collect(),
+        ),
+    ] {
+        let (heartbeat, _seen) = receiver(Answering::Status(200)).await;
+        let mut host = Host::new(Notify::Action).await;
+        host.courier = sending(Notify::Action, Some(host.url.clone()), Some(heartbeat));
+        let (mut posts, mut beat) = (Vec::new(), Vec::new());
+        for minute in 0..=65 {
+            let now = NOW + i64::from(minute) * 60_000;
+            let sent = host.posts(&at(minute), now).await;
+            posts.extend(sent.into_iter().map(|(alert, kind)| (minute, alert, kind)));
+            let last = host.courier.beat.as_ref().unwrap();
+            beat.extend((last.at_ms == now).then_some(minute));
+        }
+        let told = told
+            .into_iter()
+            .map(|(at, name, kind)| (at, name.to_owned(), kind));
+        assert_eq!(posts, told.collect::<Vec<_>>());
+        assert_eq!(beat, beats);
+    }
 }
 
 // alerts::the_end_goes_where_the_start_went. Property: the end of an alert is a message exactly when its start was one,

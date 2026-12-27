@@ -116,6 +116,7 @@ fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
     let v = match words.get(1).copied() {
         Some("s") => n,
         Some("ms") => n / 1000.0,
+        Some("min") => n * 60.0,
         // "3 ticks (30 s)": the seconds in the parenthesis.
         Some("ticks") => {
             assert_eq!(words[3], "s)", "{clause:?}");
@@ -162,7 +163,8 @@ pub(super) fn late(role: &'static str, age_ms: i64) -> RoleRow {
 /// of v0.3 (#1895). The clause of its condition cell that the rule holds, and the input that the clause names, set in
 /// the units of `Start`.
 type Set = fn(&mut Inputs, f64);
-const PROBES: [(&str, usize, Set); 10] = [
+const PROBES: [(&str, usize, Set); 11] = [
+    ("LiveStopped", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("LiveLagHigh", 0, |i, v| i.live_lag_p95_s = Some(v)),
     ("HistoryCreditZero", 0, |i, v| i.credit = Some(v as u64)),
     ("InsertRejected", 0, |i, v| {
@@ -184,6 +186,15 @@ const PROBES: [(&str, usize, Set); 10] = [
         i.commit_limit_ms = Some((v * 1000.0) as u64)
     }),
 ];
+
+/// The rules that hold too where the rule `name` does, and at its start value: `LiveLagHigh` has a smaller one on the
+/// same input as `LiveStopped`.
+fn beside(name: &str) -> &'static [&'static str] {
+    match name {
+        "LiveStopped" => &["LiveLagHigh"],
+        _ => &[],
+    }
+}
 
 /// The names of the rules that hold on `i`, in the order of `RULES`.
 fn holding(i: &Inputs) -> Vec<&'static str> {
@@ -435,7 +446,7 @@ fn hold_by_hand(name: &str) -> u64 {
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
 // `EngineDown`, `NothingLive`, `RoleLate`, `CollectionPaused`), `RelayMapCycle` and `DerivedLag` of v0.4,
-// `TextIndexStopped` of v0.9 and `ClickHouseBusy` of v1.0, once each; each has the severity, what it says and the fix of its row, and the hold time and
+// `TextIndexStopped` of v0.9, `ClickHouseBusy` and `LiveStopped` of v1.0, once each; each has the severity, what it says and the fix of its row, and the hold time and
 // the start value of its condition: at the start value the condition does not hold, past it, it does; its sentence for
 // `schema alerts` has the same numbers. Source of truth: the alerts table and the warnings table of
 // docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
@@ -446,6 +457,10 @@ fn rules_match_spec() {
     assert_eq!(
         clause("live lag > 5 s for 5 min", 0, 1.0),
         (Start::Above(5.0), 300)
+    );
+    assert_eq!(
+        clause("live lag > 30 min for 5 min", 0, 1.0),
+        (Start::Above(1_800.0), 300)
     );
     assert_eq!(
         clause("a limit above 5 s for 10 min (`a_ms` of b, c)", 0, 1.0),
@@ -518,9 +533,10 @@ fn rules_match_spec() {
         };
         let mut i = base.clone();
         set(&mut i, under);
-        assert_eq!(holding(&i), Vec::<&str>::new(), "{name} at {start:?}");
+        assert_eq!(holding(&i), beside(name), "{name} at {start:?}");
         set(&mut i, over);
-        assert_eq!(holding(&i), [name], "{name} past {start:?}");
+        let holds = [&[name][..], beside(name)].concat();
+        assert_eq!(holding(&i), holds, "{name} past {start:?}");
     }
     // Each number of the sentence that `schema alerts` prints is one of the condition in the specification.
     let numbers = |text: &str| -> BTreeSet<String> {
@@ -586,7 +602,13 @@ fn anchor_is_kebab() {
 #[test]
 fn conditions_at_start_values() {
     type Edit = fn(&mut Inputs);
-    let cases: [(&str, Edit, Edit, &str); 12] = [
+    let cases: [(&str, Edit, Edit, &str); 13] = [
+        (
+            "LiveStopped",
+            |i| i.live_lag_p95_s = Some(1_800.01),
+            |i| i.live_lag_p95_s = Some(1_800.0),
+            "live 30 min behind",
+        ),
         (
             "LiveLagHigh",
             |i| i.live_lag_p95_s = Some(5.01),
@@ -666,11 +688,11 @@ fn conditions_at_start_values() {
     for (name, meets, under, value) in cases {
         let mut i = base.clone();
         meets(&mut i);
-        assert_eq!(holding(&i), [name], "{name}");
+        assert_eq!(holding(&i), [&[name][..], beside(name)].concat(), "{name}");
         assert_eq!((rule(name).condition)(&i).as_deref(), Some(value));
         let mut i = base.clone();
         under(&mut i);
-        assert_eq!(holding(&i), Vec::<&str>::new(), "{name}");
+        assert_eq!(holding(&i), beside(name), "{name}");
     }
     let unread = Inputs {
         live_lag_p95_s: None,
@@ -1086,6 +1108,7 @@ async fn monitor_only_no_collect() {
 #[test]
 fn rules_of_collect_end_with_it() {
     let fired = [
+        ("LiveStopped", "live 9 h behind"),
         ("LiveLagHigh", "live lag 9.00 s"),
         ("HistoryCreditZero", "history speed 0 %"),
         ("SeenOnNoOtherHigh", "relay 7: seen on no other 90.0%"),
@@ -1116,8 +1139,8 @@ fn rules_of_collect_end_with_it() {
         };
         (fired.map(|(name, _)| goes_on(name)), e.verdict.state)
     };
-    assert_eq!(after(&monitor_only()), ([false; 3], VerdictState::Ok));
-    assert_eq!(after(&derived()), ([true; 3], VerdictState::Fail));
+    assert_eq!(after(&monitor_only()), ([false; 4], VerdictState::Ok));
+    assert_eq!(after(&derived()), ([true; 4], VerdictState::Fail));
 }
 
 // Property: the share that the tick of collect writes fires `SeenOnNoOtherHigh` for its relay. 30,000 bodies that live

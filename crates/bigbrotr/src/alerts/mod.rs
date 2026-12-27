@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use bigbrotr_core::doc::{RoleState, TextIndex, TextIndexStop};
+use bigbrotr_core::num::whole;
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::search::TEXT_INDEX;
@@ -54,6 +55,9 @@ const INSERT_REJECTED: &str = "InsertRejected";
 const REFUSED_MS: i64 = 600_000;
 /// The rule that is `warn` where collect asks one relay: one relay that is down is no fault of the installation.
 const NOTHING_LIVE: &str = "NothingLive";
+/// `LiveStopped`: a live copy waits for longer than this, seconds (start value). It holds for 5 min too: after an engine
+/// that was down as long, the copies that waited are stored in some minutes.
+const LIVE_STOPPED_S: f64 = 1_800.0;
 /// A collect that asks no relay for this long after its start has none to ask.
 const STARTS_MS: i64 = 10 * 60_000;
 /// The first words of a `DiskLow` value that the growth fired, for the same reason.
@@ -474,6 +478,24 @@ pub(crate) const RULES: &[Rule] = &[
         read: |i, _| i.live.is_some(),
         says: "no relay has a live subscription: what the relays send now is not read",
         fix: "`bigbrotr status relays` gives the reason of each relay; if connections fail, check the network and the DNS of this host first",
+    },
+    Rule {
+        name: "LiveStopped",
+        severity: Severity::Critical,
+        sends: true,
+        when: "live lag above 30 min for 5 min",
+        condition: |i| {
+            let lag = i.live_lag_p95_s.filter(|s| *s > LIVE_STOPPED_S)?;
+            Some(format!("live {} behind", age(whole(lag * 1_000.0))))
+        },
+        hold_s: 5 * 60,
+        at_once: None,
+        exists: with_collect,
+        because: &CAUSES,
+        read: |i, _| i.live_lag_p95_s.is_some(),
+        says: "live stands still: what the relays send now is not stored",
+        fix: "`docker compose logs collect --tail 50` has the error of the write that is sent again; `bigbrotr status \
+              collect` names the stage that holds it",
     },
     Rule {
         name: "LiveLagHigh",
