@@ -90,7 +90,9 @@ impl Rows {
         };
         let own = match tbl {
             Locator::Tags => {
-                format!(" AND length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$') {PER_PARTITION}")
+                format!(
+                    " AND length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$') {PER_PARTITION}, {SMALL_BLOCKS}"
+                )
             }
             // The bodies of one month can have arrived in any week.
             Locator::ByArrival => format!(
@@ -116,6 +118,12 @@ impl Rows {
         }
     }
 }
+
+/// The blocks of a statement that reads the tags of whole events: one granule of them can be 100 MB and more, and with the
+/// query condition cache the engine reads no smaller block; and the blocks that it writes, as those of the statements of a
+/// job (docs/spec/statistics.md#slice-cut).
+const SMALL_BLOCKS: &str = "max_block_size = 128, use_query_condition_cache = 0, \
+                            min_insert_block_size_rows = 262144, min_insert_block_size_bytes = 33554432";
 
 /// The rows of `events` of one part of an insert: the last condition of its filter.
 pub(super) const OF_PART: &str = "id BETWEEN unhex(?) AND unhex(?)";

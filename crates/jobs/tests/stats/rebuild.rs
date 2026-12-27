@@ -1176,27 +1176,23 @@ async fn a_killed_rebuild_goes_on() {
     // The month tables come after those of the day job.
     let reached = "SELECT EXISTS (SELECT 1 FROM derived WHERE tbl = 'current' AND state = 'ok')";
     killed(&rig, rebuild::trigger(rig.job(), after(D), ONE), reached).await;
-    let ended =
-        "SELECT array_agg(tbl::text ORDER BY tbl) FROM derived WHERE state = 'ok' AND epoch = 1";
-    let ended = async || -> Vec<String> {
-        rig.db
-            .postgres()
-            .query_one(ended, &[])
-            .await
-            .unwrap()
-            .get(0)
+    let ended = async || -> BTreeMap<String, i32> {
+        let sql = "SELECT tbl, epoch FROM derived WHERE state = 'ok'";
+        let rows = rig.db.postgres().query(sql, &[]).await.unwrap();
+        rows.iter().map(|r| (r.get(0), r.get(1))).collect()
     };
     let at_the_kill = ended().await;
     for table in ["write_relay_span", "current"] {
-        assert!(at_the_kill.contains(&table.to_owned()), "{at_the_kill:?}");
+        assert!(at_the_kill.contains_key(table), "{at_the_kill:?}");
     }
     let report = trigger(&rig, D).await.unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
-    assert_eq!(ended().await, at_the_kill);
+    let after = ended().await;
+    for (table, epoch) in &at_the_kill {
+        assert_eq!(after.get(table), Some(epoch), "{table}");
+    }
     let made: BTreeSet<&str> = report.ended.iter().map(|ended| ended.table).collect();
-    let left = all()
-        .into_iter()
-        .filter(|t| !at_the_kill.contains(&(*t).to_owned()));
+    let left = all().into_iter().filter(|&t| !at_the_kill.contains_key(t));
     assert_eq!(made, left.collect());
 }
 

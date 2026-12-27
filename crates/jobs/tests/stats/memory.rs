@@ -9,6 +9,7 @@ use bigbrotr_core::PubKey;
 use bigbrotr_core::rank::Stop;
 use bigbrotr_jobs::graph::{self, Outcome, View};
 use bigbrotr_jobs::io::keep::{self, Keep, Limit};
+use bigbrotr_jobs::stats::rebuild;
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
 
@@ -21,8 +22,11 @@ const K: u64 = 1_200_000;
 /// The part of maintain in the table of docs/spec/config.md#shares, bytes.
 fn part() -> u64 {
     let spec = include_str!("../../../../docs/spec/config.md");
-    let need = spec.split("| `maintain` | ").nth(1).unwrap();
-    let mib: u64 = need.split(" MiB").next().unwrap().parse().unwrap();
+    let rows = spec.split("| `maintain` | ").skip(1);
+    let mib: u64 = rows
+        .filter_map(|row| row.split(" MiB").next()?.parse().ok())
+        .next()
+        .unwrap();
     mib << 20
 }
 
@@ -131,7 +135,13 @@ async fn a_removal_stays_in_the_part() {
     for days in [220, 180, 0] {
         crowd(&rig, 130_000, T - days * DAY).await;
     }
-    assert!(rig.run_k(D, K).await.failed.is_empty());
+    rig.pg("DELETE FROM derived").await;
+    let build = async || {
+        let run = Box::pin(rebuild::trigger(rig.job(), after(D), K));
+        let report = rig.beside_collect(run).await.unwrap().unwrap();
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+    };
+    build().await;
     let months = "SELECT DISTINCT partition_id FROM system.parts WHERE database = currentDatabase() \
                   AND table = 'events' AND active ORDER BY partition_id";
     assert_eq!(rig.read(months).await, ["202605", "202606", "202612"]);
@@ -141,6 +151,8 @@ async fn a_removal_stays_in_the_part() {
     };
     let pruned = prune::apply(rig.db.store(), action, Some("2026-06"), false);
     Box::pin(pruned).await.unwrap();
+    // A round removes nothing while a table waits for its rebuild.
+    build().await;
     let keep = Keep {
         written: "3 months".to_owned(),
         limit: Limit::Months(3),
@@ -171,7 +183,7 @@ async fn a_ranking_stays_in_its_bound() {
     let seed = rig
         .read("SELECT lower(hex(min(author))) FROM list_span")
         .await;
-    let (nodes, edges) = (10_000, 1_000_000);
+    let (nodes, edges) = (20_000, 1_000_000);
     let view = View {
         seeds: vec![PubKey(hex::decode(&seed[0]).unwrap().try_into().unwrap())],
         publish: None,

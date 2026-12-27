@@ -21,6 +21,7 @@ FROM (
     SELECT pubkey, created_at, id, arrayJoin(arrayFilter(t -> t[1] = 'r', tags)) AS t FROM events
     WHERE kind = 10002 AND ins <= {d2:UInt16}
       AND (kind, pubkey, created_at, id) IN (SELECT 10002, author, created_at, id FROM changed WHERE tags_known = 1)
+    SETTINGS max_block_size = 128, use_query_condition_cache = 0  -- as in day_bodies.sql
   ) AS e
   INNER JOIN changed AS c ON c.author = e.pubkey AND c.created_at = e.created_at AND c.id = e.id
   INNER JOIN (SELECT url, canonical FROM relay_urls_part WHERE canonical != '') AS u ON u.url = e.t[2]

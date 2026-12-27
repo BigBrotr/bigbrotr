@@ -98,3 +98,6 @@ WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:Strin
   AND (empty({kinds:Array(UInt16)}) OR kind IN {kinds:Array(UInt16)})
   AND if(NOT {facets:Bool}, true,
          if({content:Bool}, kind IN (0, 1, 7, 42, 1111, 30023), kind NOT IN (0, 1, 7, 42, 1111, 30023)))
+-- Every expression holds a copy of its block, and one granule of 1,024 events with long tags is 100 MB and more. With the
+-- query condition cache the engine reads no block smaller than a granule (docs/spec/statistics.md#slice-cut).
+SETTINGS max_block_size = 128, use_query_condition_cache = 0

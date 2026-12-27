@@ -3,6 +3,7 @@
 
 use bigbrotr_jobs::stats::day::{self, Report};
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
+use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_store::ops::prune::{self, Action, History, Month};
 
 use crate::author_cohort::session;
@@ -341,13 +342,13 @@ async fn a_first_day_has_its_rows() {
     trigger(&rig, D).await.unwrap();
     quiet(&rig, D).await;
 
-    // Beside the rebuild the other tables get the day D + 1, which has its rows before D + 2 opens.
+    // While a removal has the lock of the day job, the tables beside a rebuild get no day.
     rig.write(&[ev(14, 1, 1, T + 2 * DAY, &[1], D + 2)]).await;
     rig.pg("DELETE FROM derived WHERE tbl = 'kind_day'").await;
+    let removal = Session::open(rig.job()).await.unwrap();
+    assert!(removal.try_lock("day_job").await.unwrap());
     trigger(&rig, D + 2).await.unwrap();
-    rig.run(D + 2).await;
-    rig.run(D + 2).await;
-    let days = "SELECT DISTINCT toString(insert_day) FROM bb_headline_log ORDER BY 1";
-    let written = ["2026-12-09", "2026-12-10", "2026-12-11"];
-    assert_eq!(rig.read(days).await, written);
+    let mark = "SELECT checkpoint->>'day' || ' ' || (checkpoint->>'open') FROM job WHERE name = 'headline'";
+    let mark: String = rig.db.postgres().query_one(mark, &[]).await.unwrap().get(0);
+    assert_eq!(mark, format!("{D} false"));
 }

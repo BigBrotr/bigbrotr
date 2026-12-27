@@ -401,7 +401,7 @@ pub async fn take(c: &impl GenericClient, name: &str, at: SystemTime) -> Result<
     .collect()
 }
 
-/// The rows `ids` ended at `at`: `done`, or `failed`.
+/// Those of the rows `ids` that still run ended at `at`: `done`, or `failed`.
 pub async fn end(
     c: &impl GenericClient,
     ids: &[i64],
@@ -410,7 +410,7 @@ pub async fn end(
 ) -> Result<(), Error> {
     let state = if done { State::Done } else { State::Failed };
     c.execute(
-        "UPDATE job SET state = $2, ended = $3 WHERE id = ANY($1)",
+        "UPDATE job SET state = $2, ended = $3 WHERE id = ANY($1) AND state = 'running'",
         &[&ids, &state.as_str(), &at],
     )
     .await

@@ -222,38 +222,65 @@ async fn one_second_is_cut_by_id() {
 }
 
 // Property: the events that a day cites, the requests of its events and its relay lists have the same rows when their
-// statements do not fit: each goes in parts of its targets, its events and its authors, and the events that have a place
-// in one part alone are in no row. Source of truth: the rebuild with no limit, and the codes in `system.query_log`.
+// statements do not fit: each goes in parts of its targets, its events and its authors, and an event that has a place in
+// one part alone is in no row. Source of truth: the rebuild with no limit, and the codes in `system.query_log`.
 #[tokio::test]
 async fn a_statement_that_does_not_fit_is_cut() {
-    const TABLES: [&str; 3] = ["cited_day", "deletion", "write_relay_span"];
+    // The most MB of a statement, which has no spill here.
+    const TABLES: [(&str, u64); 3] = [
+        ("cited_day", 25),
+        ("deletion", 35),
+        ("write_relay_span", 130),
+    ];
     let rig = Rig::new().await;
     crowd(&rig, 200_000, T).await;
-    let made = async |store: &Store| {
-        let run = rebuild::run(rig.job_on(store), &TABLES, Removed::Keep, after(D), ONE);
+    let made = async |table: &str, store: &Store| {
+        let names = [table];
+        let run = rebuild::run(rig.job_on(store), &names, Removed::Keep, after(D), ONE);
         let report = rig.beside_collect(Box::pin(run)).await.unwrap().unwrap();
         assert!(report.failed.is_empty(), "{:?}", report.failed);
-        let mut rows = Vec::new();
-        for table in TABLES {
-            let of = format!("SELECT count(), sum(cityHash64(*)) FROM {table} FINAL");
-            rows.extend(rig.read(&of).await);
-        }
-        rows
+        let of = format!("SELECT count(), sum(cityHash64(*)) FROM {table} FINAL");
+        rig.read(&of).await
     };
-    let whole = made(rig.db.store()).await;
-    assert!(whole[0].starts_with("2000 "), "{whole:?}");
-    let store = limited(&rig, &memory(60_000_000)).await;
-    assert_eq!(made(&store).await, whole);
-    for table in TABLES {
-        let cut = format!(
-            "SELECT countIf(exception_code IN (241, 734)) > 0 FROM system.query_log WHERE type != 'QueryStart' \
-             AND current_database = '{}' AND match(query_id, '^bulk:[^:]+:{table}[.]') \
-             AND (type = 'QueryFinish' OR exception_code IN (241, 734))",
-            rig.db.name()
+    for (table, mb) in TABLES {
+        let whole = made(table, rig.db.store()).await;
+        // `cited_day` keeps 1,000 events for each of three kinds of reference.
+        assert!(
+            table != "cited_day" || whole[0].starts_with("3000 "),
+            "{whole:?}"
         );
-        rig.ch("SYSTEM FLUSH LOGS query_log").await;
-        assert_eq!(rig.read(&cut).await, ["1"], "{table}");
+        let store = limited(&rig, &format!("max_memory_usage = {mb}000000")).await;
+        assert_eq!(made(table, &store).await, whole, "{table}");
+        let refused = sent(&rig, table, 1).await;
+        assert!(
+            refused.iter().any(|s| matches!(s.code, 241 | 734)),
+            "{table}"
+        );
     }
+}
+
+// Property: a run of events whose tags are hundreds of times longer than those of the events beside them, in granules
+// that the engine took for small ones, makes no statement of the copy of the bodies that is thrown away: 1,024 of these
+// events have 70 MB of tags. Source of truth: the codes in `system.query_log`, and the events written here.
+#[tokio::test]
+async fn long_tags_in_a_row_fit() {
+    let rig = Rig::new().await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, tags, content, content_len, level, ins) \
+         SELECT 1, toFixedString(unhex(leftPad(hex(intDiv(number, 10)), 64, '0')), 32), {T} + number % 1000, \
+                toFixedString(unhex(hex(sipHash128(number))), 32), \
+                arrayMap(i -> ['p', lower(hex(SHA256(toString(i))))], range(if(number BETWEEN 100000 AND 102047, 1000, 2))), \
+                '', 0, 'full', {D} FROM numbers(200000) \
+         SETTINGS max_insert_threads = 1, min_insert_block_size_rows = 1000000, min_insert_block_size_bytes = 0"
+    ))
+    .await;
+    let store = limited(&rig, &memory(250_000_000)).await;
+    let run = Box::pin(day::run(rig.job_on(&store), after(D), ONE));
+    let report = rig.beside_collect(run).await.unwrap().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let copies = sent(&rig, "day_bodies", 2).await;
+    assert!(copies.iter().all(|s| s.code == 0), "{copies:?}");
+    assert_eq!(copies.iter().map(|s| s.rows).sum::<u64>(), 200_000);
 }
 
 // Property: one event that no statement can hold makes the pass fail with code 241, and the checkpoint of no table moves.

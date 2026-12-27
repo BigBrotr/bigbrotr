@@ -9,3 +9,4 @@ WHERE kind = 10002 AND ins <= {d2:UInt16}
     WHERE kind = 10002 AND now = 1 AND tags_known = 1 AND author BETWEEN unhex({p:String}) AND unhex({q:String}))
   AND t[1] = 'r' AND url != '' AND length(url) <= 8192
 GROUP BY url
+SETTINGS max_block_size = 128, use_query_condition_cache = 0  -- as in day_bodies.sql
