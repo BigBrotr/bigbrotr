@@ -146,18 +146,35 @@ const SILENT_SINCE: &str = "SELECT min(g.at) AS at FROM relay_state_log g \
        AND g.at > coalesce((SELECT max(x.at) FROM relay_state_log x \
                             WHERE x.relay = r.id AND x.round_outcome IN ('answered', 'limited')), '-infinity')";
 
+/// The columns of a relay that are read from its log, a look for each relay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Log {
+    Read,
+    /// `state_reason` is empty and `silent_since_ms` is `None`.
+    LeftOut,
+}
+
 /// `SELECT` of the columns that `registered` reads, from every relay `r` with a host; `$1` and `$2` are those of
 /// `health::word`.
-fn select() -> String {
+fn select(log: Log) -> String {
+    let (reason, silent, of_log) = match log {
+        Log::Read => (
+            "coalesce(l.reason, '')",
+            "d.at",
+            format!(
+                "LEFT JOIN LATERAL ({STATE_REASON}) l ON true \
+                 LEFT JOIN LATERAL ({SILENT_SINCE}) d ON r.state IN ('active', 'dormant')"
+            ),
+        ),
+        Log::LeftOut => ("''", "NULL::timestamptz", String::new()),
+    };
     format!(
-        "SELECT r.id, r.url, r.network, r.state, {}, coalesce(l.reason, ''), a.url, h.id, h.name, \
+        "SELECT r.id, r.url, r.network, r.state, {}, {reason}, a.url, h.id, h.name, \
            r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, \
-           s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, d.at, s.revisit_reason, s.page, r.alias_at \
+           s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, {silent}, s.revisit_reason, s.page, r.alias_at \
          FROM relay r \
          JOIN host h ON h.id = r.host \
-         LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' {} \
-         LEFT JOIN LATERAL ({STATE_REASON}) l ON true \
-         LEFT JOIN LATERAL ({SILENT_SINCE}) d ON r.state IN ('active', 'dormant')",
+         LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' {} {of_log}",
         health::word(),
         health::BESIDE,
     )
@@ -169,12 +186,13 @@ pub(super) async fn all(
     store: &Store,
     relays: &Relays,
     now_ms: i64,
+    log: Log,
 ) -> Result<Vec<Registered>, Error> {
     let at = "read the registry";
     let rows = store
         .postgres_run(Again::Always, |c| async move {
             let words: [&(dyn ToSql + Sync); 2] = [&system_time(now_ms), &relays.urls()];
-            c.query(&format!("{} ORDER BY r.id", select()), &words)
+            c.query(&format!("{} ORDER BY r.id", select(log)), &words)
                 .await
                 .map_err(pg_error(at))
         })
@@ -193,7 +211,7 @@ pub(super) async fn one(
     let row = store
         .postgres_run(Again::Always, |c| async move {
             let words: [&(dyn ToSql + Sync); 3] = [&system_time(now_ms), &relays.urls(), &url];
-            c.query_opt(&format!("{} WHERE r.url = $3", select()), &words)
+            c.query_opt(&format!("{} WHERE r.url = $3", select(Log::Read)), &words)
                 .await
                 .map_err(pg_error(at))
         })

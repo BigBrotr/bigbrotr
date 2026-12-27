@@ -73,6 +73,13 @@
         "$ref": "#/$defs/PostgresFile"
       }
     },
+    "rebuilt_bytes": {
+      "title": "Rebuilt",
+      "description": "What the tables that no backup has took on the disk then: a restore builds them again.",
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 0
+    },
     "schema": {
       "title": "Schema",
       "description": "The highest `version` of each engine's ledger.",
@@ -113,6 +120,7 @@
     "bigbrotr",
     "database",
     "bytes_written",
+    "rebuilt_bytes",
     "schema",
     "schema_files",
     "epoch",

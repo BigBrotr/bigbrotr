@@ -34,7 +34,7 @@ pub use self::graph::NoFollows;
 use self::requests::Session;
 use self::rows::{REQUESTS, Rows, SOURCES, Select, Source};
 use super::folder::{
-    self, Brought, Coverage, Cut, Evidence, FORMAT, Filter, Folder, Form, LeftOut, MANIFEST,
+    self, Brought, Coverage, Cut, Evidence, FORMAT, Filter, Folder, Form, GRAPH, LeftOut, MANIFEST,
     Manifest, Period, Removed, Seen, Sessions, Software, TableFiles, extension, month_of,
 };
 use super::text::{TEXT, counted, labelled, size, stop};
@@ -68,6 +68,9 @@ pub struct ExportCmd {
     /// Only the rows that entered after the cut of this manifest
     #[arg(long, value_name = "MANIFEST")]
     pub after: Option<PathBuf>,
+    /// With a filter, also the follow graph and the ranking of the whole installation
+    #[arg(long)]
+    pub graph: bool,
     /// Write a folder that may leave this machine: the secret path of a relay URL becomes /…
     #[arg(long)]
     pub public: bool,
@@ -166,6 +169,9 @@ pub struct PlanDoc {
     pub at_most: Vec<AtMost>,
     /// The size of the files, an estimate from the indexes.
     pub bytes: u64,
+    /// The size of the follow graph and the ranking of the whole installation, an estimate, when a folder with this
+    /// filter has them only with `--graph`; null when it has them, or when there are none.
+    pub without_graph_bytes: Option<u64>,
     /// What this installation removed on purpose from the rows of the filter.
     pub removed: Vec<Removed>,
 }
@@ -203,6 +209,8 @@ pub struct Plan {
     pub removed: Vec<Removed>,
     /// Why the folder has no follows where the installation has follow lists.
     pub no_follows: Option<NoFollows>,
+    /// The bytes of the graph that only `--graph` adds.
+    pub without_graph: Option<u64>,
 }
 
 /// The manifest of `--after`, and the SHA-256 of its file.
@@ -243,7 +251,8 @@ impl ExportCmd {
             });
         }
         let epochs = stats::epochs(job).await?;
-        let graph = Graph::at(job, select.as_of, self.public, run.ranks).await?;
+        let in_folder = self.graph || filter == Filter::default();
+        let graph = Graph::at(job, select.as_of, self.public, run.ranks, in_folder).await?;
         let months = months(job).await?;
         let access = access_mode(self.public);
         let other_access = base
@@ -273,6 +282,7 @@ impl ExportCmd {
             requests: requests::can_lack(&select),
             removed: removed::removed(job.store, &select).await?,
             no_follows: graph.no_follows(),
+            without_graph: without_graph(job, &graph, self.format, &months).await?,
             filter,
         };
         said(Said::Plan(&plan));
@@ -460,7 +470,12 @@ impl ExportCmd {
                 .map_or_else(String::new, |after| path("--after", after)),
             path("--out", &self.out),
             flags(&on_screen(filter), self.format),
-            if self.public { " --public" } else { "" },
+            match (self.graph, self.public) {
+                (false, false) => "",
+                (true, false) => " --graph",
+                (false, true) => " --public",
+                (true, true) => " --graph --public",
+            },
             if self.dry_run { " --dry-run" } else { "" }
         )
     }
@@ -557,6 +572,7 @@ impl Plan {
                 .map(|(table, rows, _)| AtMost { table, rows: *rows })
                 .collect(),
             bytes: self.bytes(),
+            without_graph_bytes: self.without_graph,
             removed: self.removed.clone(),
         }
     }
@@ -1038,6 +1054,40 @@ async fn entered_after(job: Job<'_>, select: &Select, form: Form) -> Result<u64,
     Ok(rows)
 }
 
+/// The most rows of a table that `select` meets, in its partition `id` or in all, and the bytes of the record that hold as
+/// many.
+async fn most_of(
+    job: Job<'_>,
+    source: &Source,
+    select: &Select,
+    form: Form,
+    months: &Months,
+    id: Option<&str>,
+) -> Result<(u64, u64), Error> {
+    let rows = source.at_most(job, select, form).await?;
+    let (all, bytes) = months
+        .iter()
+        .filter(|(table, part, ..)| table == source.stored() && id.is_none_or(|id| id == part))
+        .fold((0_u64, 0_u64), |(r, b), part| (r + part.2, b + part.3));
+    let bytes = u128::from(bytes) * u128::from(rows) / u128::from(all.max(1));
+    Ok((rows, u64::try_from(bytes).unwrap_or(u64::MAX)))
+}
+
+/// The bytes of the graph that the folder does not have; `None` when it has it, or the installation has none.
+async fn without_graph(
+    job: Job<'_>,
+    graph: &Graph,
+    form: Form,
+    months: &Months,
+) -> Result<Option<u64>, Error> {
+    let mut left_out = None;
+    for (source, select) in graph.left_out() {
+        let (_, bytes) = most_of(job, source, select, form, months, None).await?;
+        left_out = Some(left_out.unwrap_or(0) + bytes);
+    }
+    Ok(left_out)
+}
+
 /// Per table the most rows of its files and the bytes of the record that hold as many, by the months of the filter: a
 /// row of one month can have many times the bytes of a row of another. The statistics files as one; not the requests
 /// outside the filter, which no index counts.
@@ -1048,17 +1098,8 @@ async fn at_most(
     form: Form,
     months: &Months,
 ) -> Result<Vec<(&'static str, u64, u64)>, Error> {
-    let of = async |source: &Source,
-                    select: &Select,
-                    id: Option<&str>|
-           -> Result<(u64, u64), Error> {
-        let rows = source.at_most(job, select, form).await?;
-        let (all, bytes) = months
-            .iter()
-            .filter(|(table, part, ..)| table == source.stored() && id.is_none_or(|id| id == part))
-            .fold((0_u64, 0_u64), |(r, b), part| (r + part.2, b + part.3));
-        let bytes = u128::from(bytes) * u128::from(rows) / u128::from(all.max(1));
-        Ok((rows, u64::try_from(bytes).unwrap_or(u64::MAX)))
+    let of = async |source: &Source, select: &Select, id: Option<&str>| {
+        most_of(job, source, select, form, months, id).await
     };
     let mut counts = (0, 0);
     let whole = stats::select(select.as_of, select.public, &[]);
@@ -1133,6 +1174,10 @@ impl fmt::Display for Said<'_> {
                     )
                 )?;
                 let mut next = flags(&on_screen(&manifest.filter), *form);
+                let has_graph = || GRAPH.iter().any(|t| manifest.tables.contains_key(t.name));
+                if manifest.filter != Filter::default() && has_graph() {
+                    next.push_str(" --graph");
+                }
                 if manifest.access_mode == access_mode(true) {
                     next.push_str(" --public");
                 }
@@ -1230,6 +1275,14 @@ impl fmt::Display for Plan {
         )?;
         if let Some(why) = &self.no_follows {
             writeln!(f, "          no follows: {why}")?;
+        }
+        if let Some(bytes) = self.without_graph {
+            writeln!(
+                f,
+                "          without the follow graph and the ranking of the whole\n          installation, about {}: --graph \
+                 adds them",
+                size(bytes)
+            )?;
         }
         for (n, (name, rows, _)) in self.at_most.iter().enumerate() {
             let head = if n == 0 {

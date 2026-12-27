@@ -15,6 +15,7 @@ mod error;
 pub mod filter;
 mod hidden;
 mod installation;
+mod kept;
 mod kinds;
 pub mod live;
 mod marks;
@@ -71,6 +72,7 @@ pub use doors::{Rest, country_code};
 pub use error::{Estimate, NOT_SHOWN, NoSearch, ReadError, TooBroad};
 pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS, Newest};
 pub use installation::{Frame, Installation};
+pub use kept::LOOK;
 pub use kinds::{KindsAsk, kinds};
 pub use party::Party;
 pub use plan::{Path, Plan};
@@ -80,6 +82,7 @@ pub use sightings::sightings;
 pub use so_far::KindsSoFar;
 
 use filter::invalid;
+use kept::Kept;
 use party::{Part, Share};
 use search::Question;
 
@@ -158,6 +161,8 @@ pub struct Query {
     /// The same reads as `reader`, for a core of `reader_public`, from whom the engine hides the events of the restricted
     /// kinds (docs/spec/security.md#public-mode).
     whole: Option<Arc<Query>>,
+    /// The answers that are given a second time; `None`: each question is read.
+    kept: Option<Arc<Kept>>,
 }
 
 impl Query {
@@ -184,6 +189,7 @@ impl Query {
             hides_paths: false,
             own: Arc::default(),
             whole: None,
+            kept: None,
         })
     }
 
@@ -211,6 +217,8 @@ impl Query {
             hides_paths: true,
             own: Arc::clone(&self.own),
             whole: self.whole.clone(),
+            // the answers of another class of callers
+            kept: self.kept.as_ref().map(|kept| Arc::new(kept.beside())),
         }
     }
 
@@ -232,6 +240,16 @@ impl Query {
     /// id that is hidden, and a statistic over all events, which names nobody.
     fn whole(&self) -> &Query {
         self.whole.as_deref().unwrap_or(self)
+    }
+
+    /// This core, for a process that answers many readers: it keeps the answers that rest on closed insert days alone
+    /// (`Query::kept`), with a look at the state of the tables that is `look` old at most: `LOOK`.
+    #[must_use]
+    pub fn keeping(self, look: Duration) -> Query {
+        Query {
+            kept: Some(Arc::new(Kept::new(look))),
+            ..self
+        }
     }
 
     /// This core, for an installation that signs events for the network: a relay serves those of `publications` too.
