@@ -3,7 +3,8 @@
 BigBrotr finds Nostr relays, checks them, and keeps the public events that they serve, with where and when each one was
 seen. You run it on your own host, and you ask it.
 
-There is no release yet. The image `ghcr.io/bigbrotr/bigbrotr:0.1.0` of these pages comes with the first one, `0.1.0`.
+There is no release yet. The image `ghcr.io/bigbrotr/bigbrotr:0.1.0` of these pages comes with the first one, `0.1.0`. Until
+then, [build it from the source](source.md): one command.
 
 **New here?** [What it needs and what it costs](requirements.md), then [try it small](try.md) in 10 minutes, or
 [install it](install.md) to keep.
