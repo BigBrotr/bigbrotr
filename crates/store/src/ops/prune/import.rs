@@ -389,8 +389,11 @@ pub(super) async fn pointers(
 pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, Stop> {
     let pg = store.postgres();
     let of = |p: u32| gone(id, &[p], Table::Events, "id");
-    if let Some(job::Going { p, n, absent }) = job::going(pg, id).await? {
-        let ran = of(p).count(store).await? == 0 || went(store, id, p).await? > absent;
+    if let Some(job::Going { p, n, absent, top }) = job::going(pg, id).await? {
+        // With no event left to delete, each came back or stayed: their writers saw them again, or they are `local` now.
+        let ran = went(store, id, p).await? > absent
+            || of(p).count(store).await? == 0 && versions(store, p).await?.0 > top;
+        lock.prove().await?;
         job::uncount(pg, id, if ran { n } else { 0 }).await?;
     }
     let months = keys::months(store, id).await?;
@@ -401,9 +404,12 @@ pub(super) async fn events(store: &Store, lock: &Lock, id: u64) -> Result<u64, S
             // Before `goes`: a stop for room can last long, and collect then sees these events again.
             room::check(store, "events", p, None).await?;
             let absent = went(store, id, p).await?;
+            let top = versions(store, p).await?.1;
             lock.prove().await?;
-            job::goes(pg, id, job::Going { p, n, absent }).await?;
+            job::goes(pg, id, job::Going { p, n, absent, top }).await?;
             removed += of(p).delete(store, lock).await?;
+            // Without the lock another process can have counted this delete.
+            lock.prove().await?;
             job::uncount(pg, id, n).await?;
         }
     }
@@ -515,6 +521,21 @@ async fn went(store: &Store, id: u64, p: u32) -> Result<u64, Error> {
         .fetch_one()
         .await
         .map_err(ch_error("count the events that went with the import"))
+}
+
+/// The lowest and the highest data version of the parts of `events` in the partition `p`: a delete gives each part a new
+/// one, above that of every part before it, and a part written later has a higher one still.
+async fn versions(store: &Store, p: u32) -> Result<(u64, u64), Error> {
+    store
+        .clickhouse()
+        .query(
+            "SELECT min(data_version), max(data_version) FROM system.parts WHERE active AND rows > 0 \
+             AND database = currentDatabase() AND table = 'events' AND toUInt32(partition_id) = ?",
+        )
+        .bind(p)
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the data versions of the events"))
 }
 
 /// The end: the rebuild jobs of the statistics tables, and then the `imports` row, by which the cut of an answer names

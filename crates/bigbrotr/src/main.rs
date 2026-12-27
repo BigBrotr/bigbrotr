@@ -838,8 +838,10 @@ fn engines_and_runtime(
 fn begins(plan: &Plan, out: &Out) {
     match plan {
         // No part of the result: a pipe and `--json` have the rows and the document alone on stdout.
-        Plan::NextMinute(_) if out.style().quiet => {}
-        Plan::NextMinute(_) => out.line(render::plan::begin(plan, out.style()).trim_end()),
+        Plan::NextMinute(_) | Plan::AfterLive if out.style().quiet => {}
+        Plan::NextMinute(_) | Plan::AfterLive => {
+            out.line(render::plan::begin(plan, out.style()).trim_end())
+        }
         plan => out.step(|style| render::plan::begin(plan, style)),
     }
 }
