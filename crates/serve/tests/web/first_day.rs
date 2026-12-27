@@ -386,7 +386,9 @@ async fn a_clock_ahead_is_not_first() {
 #[tokio::test]
 async fn an_unchecked_map_has_no_zero() {
     let db = first_hour().await;
-    ch(&db, "TRUNCATE TABLE checks").await;
+    for table in ["checks", "check_day"] {
+        ch(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
     let addr = serve(&db).await;
     let counts = async || {
         let doc = asked(addr, "/v1/relays/count?by=network&scope=known", OPS)

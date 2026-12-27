@@ -19,6 +19,10 @@ use serde::de::{
 /// The version of the conformance rules below. From v1.0 a changed rule raises it; before, a change edits version 1.
 pub const RULE_VERSION: u8 = 1;
 
+/// The most bytes that a field of `docs.facts` takes as JSON: the relay list reads the facts of every relay at once, and
+/// a body has up to 1 MiB.
+const LONGEST: usize = 4096;
+
 /// The fields of `limitation` that some relays compute again for each request: `doc_norm` leaves them out.
 const VOLATILE: [&str; 2] = ["created_at_lower_limit", "created_at_upper_limit"];
 
@@ -87,6 +91,7 @@ enum Rule {
     Hex,
     Url,
     Legacy,
+    Long,
 }
 
 impl Rule {
@@ -96,6 +101,7 @@ impl Rule {
             Rule::Hex => "hex",
             Rule::Url => "url",
             Rule::Legacy => "legacy",
+            Rule::Long => "long",
         }
     }
 }
@@ -183,6 +189,21 @@ impl Doc {
         value.0
     }
 
+    /// `typed` for a field that `docs.facts` holds: one over `LONGEST` is not kept, and has a code of its own.
+    fn held<T: Serialize>(
+        &mut self,
+        field: &'static str,
+        rule: Rule,
+        value: Stated<T>,
+    ) -> Option<T> {
+        let value = self.typed(field, rule, value)?;
+        let fits = serde_json::to_string(&value).is_ok_and(|json| json.len() <= LONGEST);
+        if !fits {
+            self.judge(field.into(), Some(Rule::Long));
+        }
+        fits.then_some(value)
+    }
+
     /// A public key: 64 lower-case hex characters.
     fn key(&mut self, field: &'static str, value: Stated<Hex>) {
         if let Some(Hex(false)) = self.typed(field, Rule::Type, value) {
@@ -248,24 +269,24 @@ impl<'de> Deserialize<'de> for Doc {
                             doc.typed::<Object>("fees", Type, map.next_value()?);
                         }
                         "software" => {
-                            doc.facts.software = doc.typed("software", Type, map.next_value()?);
+                            doc.facts.software = doc.held("software", Type, map.next_value()?);
                             // The rule only counts: the field stays as the relay states it.
                             if doc.facts.software.as_deref().is_some_and(|s| !is_url(s)) {
                                 doc.judge("software".into(), Some(Rule::Url));
                             }
                         }
                         "version" => {
-                            doc.facts.version = doc.typed("version", Type, map.next_value()?);
+                            doc.facts.version = doc.held("version", Type, map.next_value()?);
                         }
                         "supported_nips" => {
                             let list = map.next_value()?;
-                            doc.facts.declared_nips = doc.typed("supported_nips", Type, list);
+                            doc.facts.declared_nips = doc.held("supported_nips", Type, list);
                         }
                         "limitation" => {
                             doc.facts.limitation = doc.limitation(map.next_value()?);
                         }
                         "retention" => {
-                            doc.facts.retention = doc.typed("retention", Legacy, map.next_value()?);
+                            doc.facts.retention = doc.held("retention", Legacy, map.next_value()?);
                         }
                         _ => {
                             map.next_value::<IgnoredAny>()?;
@@ -942,6 +963,36 @@ mod tests {
         assert_eq!(facts.limitation.and_then(|l| l.max_limit), Some(7));
     }
 
+    // Property: a field over 4,096 bytes as JSON is absent with the code `long`, one of 4,096 stays, and the fields
+    // beside it stay, so a document of 1 MiB leaves facts of a few KB. Source of truth: the paragraph under the table of
+    // docs/spec/census.md#nip11-rules; the lengths are counted by hand, with the two quotes of a text.
+    #[test]
+    fn long_fields_are_absent() {
+        let long = |n: usize| "a".repeat(n);
+        let body = |version: usize, items: usize| {
+            let nips = vec!["1"; items].join(",");
+            let entries = vec![r#"{"time":1}"#; items].join(",");
+            format!(
+                r#"{{"software":"{}","version":"{}","supported_nips":[{nips}],"limitation":{{"max_limit":5}},"retention":[{entries}]}}"#,
+                long(1_000_000),
+                long(version),
+            )
+        };
+        let small = doc(&body(4094, 1));
+        assert_eq!(conformance(&small, true), ["long:software"]);
+        assert_eq!(extract(small).version, Some(long(4094)));
+        let large = doc(&body(4095, 2048));
+        let codes = [
+            "long:retention",
+            "long:software",
+            "long:supported_nips",
+            "long:version",
+        ];
+        assert_eq!(conformance(&large, true), codes);
+        let facts = extract(large);
+        assert_eq!(facts.json(), r#"{"limitation":{"max_limit":5}}"#);
+    }
+
     // Property: `doc_norm` is one for documents that differ in the two volatile fields of `limitation`, in the order of
     // their keys or in their white space, and differs for every other change: a value, a type, the order of a list, a
     // key. Source of truth: docs/spec/census.md#check-result (`docs`); the pairs are written here by hand.
@@ -1024,10 +1075,7 @@ mod tests {
         let limit = bigbrotr_net::fetch::DOCUMENT_MAX;
         let long = format!(r#"{{"software":"{}"}}"#, "s".repeat(limit - 15));
         assert_eq!(long.len(), limit);
-        assert_eq!(
-            extract(doc(&long)).software.map(|s| s.len()),
-            Some(limit - 15)
-        );
+        assert_eq!(codes(&long), ["long:software"]);
         for item in ["0", "[]", "{}", r#""""#] {
             let list = vec![item; limit / 4].join(",");
             let body = format!(r#"{{"x":[{list}],"supported_nips":[{list}],"version":"1"}}"#);

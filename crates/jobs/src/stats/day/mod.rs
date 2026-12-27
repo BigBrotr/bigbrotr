@@ -61,7 +61,8 @@ pub struct Report {
 pub struct Done {
     /// The first and the last one.
     pub days: (Day, Day),
-    /// The time of the day pass; `None`: no table was due that reads the working tables.
+    /// The time of the day pass; `None`: no table was due that reads the working tables, or they still held the pass of an
+    /// earlier run.
     pub pass: Option<Duration>,
     /// Each step that ended, in the order they ran, with its time.
     pub steps: Vec<(&'static str, Duration)>,
@@ -250,7 +251,12 @@ pub(super) async fn days(
         }
         if !wanted.is_empty() {
             let start = Instant::now();
-            slices = pass(job, session, &wanted, days, limits.k).await?;
+            let kept = pass::kept(job, session, &wanted, days, limits.k).await?;
+            let is_new = kept.is_none();
+            slices = match kept {
+                Some(kept) => kept,
+                None => pass(job, session, &wanted, days, limits.k).await?,
+            };
             if checks {
                 let found = pass::faults(job, days, &slices).await?;
                 // With a prune that began since the start of the run, also one that has ended: left to the next run.
@@ -266,7 +272,7 @@ pub(super) async fn days(
                     ..at
                 });
             }
-            done.pass = Some(start.elapsed());
+            done.pass = is_new.then(|| start.elapsed());
         }
         let mut left_out = false;
         for step in STEPS.iter().filter(|step| step.place != Place::Whole) {

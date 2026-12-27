@@ -295,6 +295,45 @@ async fn one_per_address() {
     w.stop().await;
 }
 
+// Property (`nip66::no_10002_without_relays`): with no publish relay a judged round signs the 30166, the 10166 and the kind 0
+// of the key, with no send, and no kind 10002; with two relays the 10002 lists both, each marked `write`. Source of truth:
+// docs/spec/nip66.md#enable (`relays`) and #monitor-identity; the rows read with SQL.
+#[tokio::test]
+async fn no_10002_without_relays() {
+    let mut w = World::new().await;
+    let net = Server::spawn(replay(3, Vec::new())).await.unwrap();
+    let up = w.relay(&url(&net, 0, "up.test"), 0, T0 - MIN).await;
+    let out = [(1, "a.test"), (2, "b.test")].map(|(i, host)| publish_relay(&w, &net, i, host));
+    w.publish = Some((KEY, settings(&[])));
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    let report = format!("30166:{}/", up.url);
+    let events = stored(&w, key(KEY)).await;
+    let addrs: Vec<&str> = events.keys().map(String::as_str).collect();
+    assert_eq!(addrs, ["0:", "10166:", report.as_str()]);
+    assert_eq!(sends(&w).await, []);
+
+    w.stop().await;
+    w.publish = Some((KEY, settings(&[&out[0], &out[1]])));
+    w.clock.set(T0 + HOUR);
+    w.start().await;
+    w.judge(T0 + HOUR + SLICE_MS).await;
+    let list = &stored(&w, key(KEY)).await["10002:"];
+    let mut tags = list.tags.clone();
+    tags.sort();
+    let mut want = out.map(|relay| {
+        [
+            "r".to_owned(),
+            format!("{}/", relay.as_str()),
+            "write".to_owned(),
+        ]
+        .to_vec()
+    });
+    want.sort();
+    assert_eq!(tags, want);
+    w.stop().await;
+}
+
 /// 12 relays of `net` from the one with the number `from` on, each on a host of its own, registered now: each answers a
 /// NIP-11 `GET` with a time that is `off_s` behind the clock of the census.
 async fn hosts_behind(w: &World, net: &Handle, from: usize, off_s: i64) {

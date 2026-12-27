@@ -225,7 +225,7 @@ Answers: Which events did the most different authors reply to, quote, react to, 
 Cost: ms with a day and a reference: at most 1,000 rows.
 
 ```sql
-SELECT id, authors, replies, quotes, reactions, reposts, zaps FROM bb.cited_day WHERE insert_day = today() - 1 AND reference = 'any' ORDER BY authors DESC, id LIMIT 20
+SELECT id, authors, ranked, replies, quotes, reactions, reposts, zaps FROM bb.cited_day WHERE insert_day = today() - 1 AND reference = 'any' ORDER BY authors DESC, id LIMIT 20
 ```
 
 | Column | Type | Comment |
@@ -234,11 +234,13 @@ SELECT id, authors, replies, quotes, reactions, reposts, zaps FROM bb.cited_day 
 | reference | Enum8('any' = 0, 'reply' = 1, 'quote' = 2, 'reaction' = 3, 'repost' = 4, 'zap' = 5) | The kind of reference that authors counts; any: all of them, each author once. |
 | id | String | The event that the references name, lower-case hex; it can be missing from this record. |
 | authors | UInt64 | Different authors of these references, the author of the event left out. Authors are keys: one person can hold many. |
+| ranked | Nullable(UInt64) | Of authors, those that the ranking of rank_run puts closer to its seeds than a key picked at random; NULL: there was no ranking. |
 | replies | UInt64 | Different authors who replied to it (kinds 1 and 1111). |
 | quotes | UInt64 | Different authors who quoted it (a q tag in kinds 1 and 1111). |
 | reactions | UInt64 | Different authors who reacted to it (kind 7). |
 | reposts | UInt64 | Different authors who reposted it (kinds 6 and 16). |
 | zaps | UInt64 | Different keys that signed a zap receipt for it (kind 9735): the services, not the payers that a receipt names. |
+| rank_run | Nullable(UInt32) | The newest run of the ranking when the day was counted; a rebuild counts with the newest run of that time. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
 ## bb.coverage

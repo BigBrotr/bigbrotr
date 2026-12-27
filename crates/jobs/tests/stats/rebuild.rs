@@ -14,10 +14,11 @@ use bigbrotr_store::ops::prune::{self, Action, History, Month};
 
 use crate::author_cohort::whole_rows;
 use crate::authors::three_days;
+use crate::day_job::session as pg;
 use crate::month::answers;
 use crate::overlap::{START, monthly_rows};
 use crate::rig::{A, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
-use crate::run::killed;
+use crate::run::{during, killed};
 
 /// The monthly tables that count relays, whose rows of one key from two slices stay apart.
 pub(crate) const MONTHLY: [&str; 8] = [
@@ -1169,6 +1170,46 @@ pub(crate) async fn moved(rig: &Rig, day: i32) {
     months(rig).await;
 }
 
+/// Whether PostgreSQL has a row of `from`.
+async fn has(rig: &Rig, from: &str) -> bool {
+    let sql = format!("SELECT EXISTS (SELECT 1 FROM {from})");
+    let row = rig.db.postgres().query_one(&sql, &[]).await.unwrap();
+    row.get(0)
+}
+
+async fn until(rig: &Rig, from: &str) {
+    while !has(rig, from).await {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+// Property: a table and the job row of its rebuild end together, so a kill at no moment leaves a table that ended and is
+// made again: while another session holds the row, the table is not `ok`. Source of truth: the two rows of PostgreSQL.
+#[tokio::test]
+async fn a_table_ends_with_its_row() {
+    let rig = rig().await;
+    rig.write(&[Ev::new(1, &hex32(1, 1), T, &hex32(1, 1), D)])
+        .await;
+    rig.pg("DELETE FROM derived WHERE tbl = 'kind_day'").await;
+    let trigger = rebuild::trigger(rig.job(), after(D), ONE);
+    let mut run = Box::pin(rig.beside_collect(trigger));
+    let row = "job WHERE name = 'rebuild:kind_day' AND state = 'running'";
+    during(run.as_mut(), until(&rig, row)).await;
+    let other = pg(&rig).await;
+    let pid = other.query_one("SELECT pg_backend_pid()", &[]).await;
+    let pid: i32 = pid.unwrap().get(0);
+    let hold = format!("BEGIN; SELECT id FROM {row} FOR UPDATE");
+    other.batch_execute(&hold).await.unwrap();
+    let waits = format!("pg_stat_activity WHERE {pid} = ANY (pg_blocking_pids(pid))");
+    during(run.as_mut(), until(&rig, &waits)).await;
+    let ok = "derived WHERE tbl = 'kind_day' AND state = 'ok'";
+    assert!(!has(&rig, ok).await);
+    other.batch_execute("COMMIT").await.unwrap();
+    let report = run.await.unwrap().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert!(has(&rig, ok).await && !has(&rig, row).await);
+}
+
 // Property: so does a rebuild: the tables that had ended keep their epoch, and the next run makes the others alone.
 // Source of truth: the epochs, one more for each run that began a table.
 #[tokio::test]
@@ -1341,6 +1382,26 @@ async fn trigger_after_a_level_raise() {
     assert_eq!(rig.read(targets).await, [hex32(3, 3)]);
     assert_eq!(state().await, format!("done 0 {}", secs(at(D))));
     assert!(trigger(&rig, D).await.is_none());
+}
+
+// Property: the mark of a level raise ends with its table and not with the run, so a run that stops after the table leaves
+// no second rebuild of it: `deletion` had ended, and the next run makes `list_span` alone. Source of truth: the epochs, one
+// more for each run that began a table.
+#[tokio::test]
+async fn a_raise_ends_with_its_table() {
+    let rig = rig().await;
+    rig.write(&[Ev::new(5, &hex32(1, 1), T, &hex32(2, 2), D)])
+        .await;
+    rig.pg("INSERT INTO level_raise (tbl, kind, raised, state) VALUES ('deletion', 5, to_timestamp(0), 'waiting'); \
+            DELETE FROM derived WHERE tbl = 'list_span'")
+        .await;
+    let reached = "SELECT EXISTS (SELECT 1 FROM derived WHERE tbl = 'deletion' AND epoch = 4 AND state = 'ok')";
+    killed(&rig, rebuild::trigger(rig.job(), after(D), ONE), reached).await;
+    let report = trigger(&rig, D).await.unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    let made: Vec<&str> = report.ended.iter().map(|ended| ended.table).collect();
+    assert_eq!(made, ["list_span"]);
+    assert!(has(&rig, "derived WHERE tbl = 'deletion' AND epoch = 4").await);
 }
 
 // Property: a table whose statement fails, in the fill of a month, in the run of a month of a monthly table or in a chunk

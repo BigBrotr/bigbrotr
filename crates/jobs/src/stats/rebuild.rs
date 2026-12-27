@@ -400,7 +400,7 @@ pub async fn run(
     now: SystemTime,
     limits: impl Into<Limits>,
 ) -> Result<Option<Report>, Error> {
-    told(job, names, removed, now, limits.into(), None).await
+    told(job, names, removed, &[], now, limits.into(), None).await
 }
 
 /// `run` for the one table `name`, as a person asks for it: the rows of the removed months `drop` go, and `tell` hears how
@@ -415,7 +415,16 @@ pub async fn asked(
     k: u64,
     tell: Tell<'_>,
 ) -> Result<Option<(Ended, u64)>, Error> {
-    let ran = told(job, &[name], Removed::Drop(drop), now, k.into(), Some(tell)).await?;
+    let ran = told(
+        job,
+        &[name],
+        Removed::Drop(drop),
+        &[],
+        now,
+        k.into(),
+        Some(tell),
+    )
+    .await?;
     let Some(mut report) = ran else {
         return Ok(None);
     };
@@ -434,11 +443,12 @@ pub async fn asked(
         .map(|ended| (ended, rows.into_iter().sum())))
 }
 
-/// The run of `run`, or with `asked` that of `asked`.
+/// The run of `run`, or with `asked` that of `asked`. It ends the marks `raises`, each with its table.
 async fn told(
     job: Job<'_>,
     names: &[&str],
     removed: Removed<'_>,
+    raises: &[Raised],
     now: SystemTime,
     limits: Limits,
     asked: Option<Tell<'_>>,
@@ -489,6 +499,7 @@ async fn told(
         removed,
         held,
         rows: &rows,
+        raises,
         now,
         start: Instant::now(),
         last: insert_day(day.unwrap_or(0))?,
@@ -568,14 +579,9 @@ pub async fn trigger(
         beside: Vec::new(),
     };
     if !needed.tables.is_empty() {
-        let ran = run(job, &needed.tables, Removed::Keep, now, limits).await?;
-        if let Some(ran) = ran {
+        let (tables, raises) = (&needed.tables, &needed.raises);
+        if let Some(ran) = told(job, tables, Removed::Keep, raises, now, limits, None).await? {
             report = ran;
-            for (table, marks) in needed.raises {
-                if !report.has_failed(table) {
-                    level_raise::end(&session, table, &marks, now).await?;
-                }
-            }
         }
     }
     report.ended.splice(0..0, ended);
@@ -602,9 +608,11 @@ struct Needed {
     tables: Vec<&'static str>,
     /// The other tables that count by another relay map than the loaded one.
     moved: Vec<&'static str>,
-    /// The marks of the level raises of each table, which its rebuild ends.
-    raises: Vec<(&'static str, Vec<level_raise::Mark>)>,
+    raises: Vec<Raised>,
 }
+
+/// A table and the marks of the level raises that its rebuild ends.
+type Raised = (&'static str, Vec<level_raise::Mark>);
 
 /// The tables that need a rebuild at `now`, with `asked` of `queued`. A table waits for its first closed insert day, one
 /// of the days of the census for the first day that has ended for it, and `relay_census_day` for `relay_health_day` too.
@@ -770,6 +778,7 @@ struct Rebuild<'a> {
     held: Vec<&'static str>,
     /// The job rows that the run answers, by table.
     rows: &'a BTreeMap<&'static str, Vec<i64>>,
+    raises: &'a [Raised],
     /// The time at the `start` of the run.
     now: SystemTime,
     start: Instant,
@@ -1037,16 +1046,10 @@ impl Rebuild<'_> {
                 };
                 for table in tables {
                     let name = table.step.table;
-                    let part = if table.step.part().is_some() {
-                        "part"
-                    } else {
-                        "next"
-                    };
                     let rows = Rows {
                         days: (first, insert_day(table.read.done)?),
                         seconds: (*seconds.start(), *seconds.end()),
                         asked: (month, month),
-                        into: &format!("{name}_{part}"),
                         without: &[],
                         limits: self.limits,
                         slices: &slices,
@@ -1201,7 +1204,6 @@ impl Rebuild<'_> {
             days: (0, insert_day(read.done)?),
             seconds: (0, u64::MAX),
             asked: (0, u32::MAX),
-            into: &format!("{}_next", step.table),
             without: &without,
             limits: self.limits,
             slices: &[],
@@ -1451,9 +1453,15 @@ impl Rebuild<'_> {
         {
             step::keep_sources(self.session, step).await?;
         }
+        // Before the table: a run that stops between the two leaves it `rebuilding`, so it is made again with no mark.
+        if let Some((_, marks)) = self.raises.iter().find(|(raised, _)| *raised == name) {
+            level_raise::end(self.session, name, marks, self.now).await?;
+        }
         let mut epoch = 0;
+        // The job row ends with the table and not with the run: one that still runs asks for its table again.
+        let rows = self.rows.get(name).map_or(&[][..], Vec::as_slice);
         self.session
-            .change(self.job, name, |row| {
+            .change_with(self.job, name, rows, |row| {
                 row.done_ins = read.done;
                 row.canon = read.canon;
                 row.canon_removed = canon_removed;
@@ -1462,10 +1470,6 @@ impl Rebuild<'_> {
                 epoch = row.epoch;
             })
             .await?;
-        // With the table and not with the run: a row that still runs when maintain is killed asks for the table again.
-        if let Some(ids) = self.rows.get(name) {
-            job::end(&self.session.pg, ids, true, SystemTime::now()).await?;
-        }
         let mut not_counted = lost;
         if table.of_months().is_some() {
             let gone = table.gone(self.job).await?.into_iter();

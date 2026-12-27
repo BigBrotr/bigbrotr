@@ -100,10 +100,17 @@ pub(crate) async fn names(c: &impl GenericClient) -> Result<Vec<String>, Error> 
 /// Writes `d` as the row of its table: a new row, or every column of the row that has it. `since` keeps the time of the
 /// first write whose state is not `ok`, until one is.
 pub async fn put(c: &impl GenericClient, d: &Derived) -> Result<(), Error> {
+    put_with(c, d, &[]).await
+}
+
+/// `put`, and in the same statement those of the job rows `done` that still run are done: a process that dies has written
+/// both or none, so no rebuild that ended is made again.
+pub async fn put_with(c: &impl GenericClient, d: &Derived, done: &[i64]) -> Result<(), Error> {
     c.execute(
-        "INSERT INTO derived AS d (tbl, done_ins, epoch, canon, canon_removed, kept_months, rolled, state, since, \
+        "WITH ended AS (UPDATE job SET state = 'done', ended = $9 WHERE id = ANY($10) AND state = 'running') \
+         INSERT INTO derived AS d (tbl, done_ins, epoch, canon, canon_removed, kept_months, rolled, state, since, \
            updated, moved_months) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $8 <> 'ok' THEN $9::timestamptz END, $9, $10) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $8 <> 'ok' THEN $9::timestamptz END, $9, $11) \
          ON CONFLICT (tbl) DO UPDATE SET \
            since = CASE WHEN EXCLUDED.state <> 'ok' THEN coalesce(d.since, EXCLUDED.updated) END, done_ins = EXCLUDED.done_ins, epoch = EXCLUDED.epoch, \
            canon = EXCLUDED.canon, canon_removed = EXCLUDED.canon_removed, kept_months = EXCLUDED.kept_months, \
@@ -119,6 +126,7 @@ pub async fn put(c: &impl GenericClient, d: &Derived) -> Result<(), Error> {
             &d.rolled,
             &d.state.as_str(),
             &d.updated,
+            &done,
             &d.moved_months,
         ],
     )

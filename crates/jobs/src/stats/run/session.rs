@@ -102,13 +102,24 @@ impl Session {
         table: &str,
         set: impl FnOnce(&mut Derived),
     ) -> Result<(), Error> {
+        self.change_with(job, table, &[], set).await
+    }
+
+    /// `change`, with the end of the job rows `done` (`derived::put_with`).
+    pub(crate) async fn change_with(
+        &self,
+        job: Job<'_>,
+        table: &str,
+        done: &[i64],
+        set: impl FnOnce(&mut Derived),
+    ) -> Result<(), Error> {
         let row = derived::get(&self.pg, table).await?;
         let mut row = row.ok_or_else(|| Error::NoCheckpoint {
             table: table.to_owned(),
         })?;
         set(&mut row);
         row.updated = SystemTime::now();
-        self.checkpoint(job, &row).await
+        self.write(job, &row, done).await
     }
 
     /// The position of the job `name`: the checkpoint of its newest job row. `None`: it has none yet.
@@ -137,6 +148,10 @@ impl Session {
     /// go-ahead: no pause falls between the mark of a `sum` table and its checkpoint
     /// (docs/spec/statistics.md#sum-once).
     pub(crate) async fn checkpoint(&self, job: Job<'_>, row: &Derived) -> Result<(), Error> {
+        self.write(job, row, &[]).await
+    }
+
+    async fn write(&self, job: Job<'_>, row: &Derived, done: &[i64]) -> Result<(), Error> {
         const KIND: &str = "derived_state";
         let ms = unix_ms(row.updated);
         let params = [
@@ -160,7 +175,7 @@ impl Session {
             .execute()
             .await
             .map_err(failed(KIND))?;
-        Ok(derived::put(&self.pg, row).await?)
+        Ok(derived::put_with(&self.pg, row, done).await?)
     }
 }
 
