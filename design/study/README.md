@@ -64,7 +64,7 @@ The event page with its provenance, the relay page and the operator view. Each i
 |---|---|---|---|
 | ![](screens/study-product-event-390-light.webp) | ![](screens/study-product-relay-390-light.webp) | ![](screens/study-product-status-390-light.webp) | ![](screens/study-product-event-390-dark.webp) |
 
-A screenshot shows the top 2000 px of a page. Every other product page is on the site: `web.html` lists every route with its files and states, and `docs.html` shows the documents page and the API reference.
+A screenshot shows the top 2000 px of a page. Every other product page is in `product/`: `web.html` lists every route with its files and states, and `docs.html` shows the documents page and the API reference.
 
 ### Data graphics
 

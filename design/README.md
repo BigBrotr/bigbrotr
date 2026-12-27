@@ -17,7 +17,7 @@ What the product does is in the specification, [`docs/spec/`](../docs/spec/). Th
 
 | Path | Content |
 |---|---|
-| `index.html` | The root page of the site. It links the specimen, the specification and the plan. |
+| `index.html` | The first page of this folder. It links the specimen, the specification and the plan. |
 | `study/` | The specimen: its pages, the product pages in `product/`, its system (tokens, stylesheets, fonts, mark) in `system/`, its generators in `tools/`, its screenshots in `screens/`, and its written spec `SPEC.md`. See [`study/README.md`](study/README.md). |
 | `brand/` | The logo files for use outside the site: a copy of the SVG files and the share image of the mark of `study/`. See [`brand/README.md`](brand/README.md). |
 
