@@ -1277,7 +1277,7 @@ pub(super) mod tests {
                 (
                     Some(relay_status::Class::Nip77),
                     Some(1_700_000_000),
-                    Some(12),
+                    Some(0),
                     Some(5),
                     None
                 )

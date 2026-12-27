@@ -1077,9 +1077,11 @@ mod tests {
             c.answered();
             let have = super::have_sample(held.iter().map(super::of_map).collect(), kinds, 9);
             let have = have.iter().map(|k| k.id).collect();
-            for mut got in [s.ids(SpotKind::Need), have] {
+            // The need ids are the first five.
+            let mut want_need = kept.clone();
+            want_need.retain(|id| events[..5].iter().any(|e| e.id == *id));
+            for (mut got, mut want) in [(s.ids(SpotKind::Need), want_need), (have, kept.clone())] {
                 got.sort();
-                let mut want = kept.clone();
                 want.sort();
                 assert_eq!(got, want, "{status:?}");
             }

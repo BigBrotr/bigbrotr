@@ -254,11 +254,11 @@ mod tests {
         e.failed("b", &id(1));
         assert!(e.elsewhere("a", &id(1)) && e.elsewhere("b", &id(1)) && e.elsewhere("c", &id(1)));
 
-        for n in 10..19 {
+        for n in 10..20 {
             e.add("a", &id(n), 5);
         }
-        // Of 10 ids the last 5 at least.
-        assert!((14..19).all(|n| e.elsewhere("b", &id(n))));
+        // Of 11 ids the last 5 at least.
+        assert!((15..20).all(|n| e.elsewhere("b", &id(n))));
         assert!(!e.elsewhere("b", &id(1)));
     }
 }

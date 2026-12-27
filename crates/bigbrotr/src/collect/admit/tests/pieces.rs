@@ -132,7 +132,7 @@ async fn an_open_piece_outlives_a_pause() {
     };
     known(&map, &events[..1]);
     neg_session(&mut s, &hub, 7, A, false).await;
-    assert!(need_of(&mut s, 7, day(1), &ids(&events)).await.taken);
+    assert!(need_of(&mut s, 7, ALL, &ids(&events)).await.taken);
     let all = asked(bodies(&mut s, 7, None, false).await);
     assert_eq!(all, ids(&events[1..]));
     // The first one came; the relay refuses the others.
@@ -176,7 +176,7 @@ async fn an_open_piece_outlives_a_pause() {
     // It starts anew, its actor is gone, or the runner has ended: nothing stays.
     for n in [10, 20, 30] {
         neg_session(&mut s, &hub, n, A, false).await;
-        assert!(need_of(&mut s, n, day(1), &ids(&events)).await.taken);
+        assert!(need_of(&mut s, n, ALL, &ids(&events)).await.taken);
         assert!(s.take(parked(n)).await.is_ok());
         match n {
             10 => neg_session(&mut s, &hub, 11, A, false).await,
@@ -200,6 +200,8 @@ async fn an_open_piece_outlives_a_pause() {
 /// The stage of a test with its hub and what it gives the runner.
 struct Staged {
     s: Stage,
+    /// It holds the rows of the stage: with none the stage ends.
+    _chain: testkit::Sent,
     map: SharedMap,
     hub: Hub,
     toward: mpsc::UnboundedReceiver<Toward>,
@@ -209,9 +211,10 @@ struct Staged {
 impl Staged {
     fn new() -> Staged {
         let map: SharedMap = Arc::default();
-        let (s, _, hub, toward) = hub_stage(&map);
+        let (s, chain, hub, toward) = hub_stage(&map);
         Staged {
             s,
+            _chain: chain,
             map,
             hub,
             toward,

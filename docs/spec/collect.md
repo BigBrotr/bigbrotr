@@ -477,6 +477,8 @@ A crash or a kill loses the ids of the open pieces and no event: each body that 
 
 *A window that lacks ids is asked again.* The window of a session with `missing` above 0 is covered until the next probe of the relay ([#class](#class)). Then history asks it once more, as a window that the relay refused ([#history-asks](#history-asks)). The local set has everything that came, so the session costs its comparison and the ids that lacked.
 
+*An id that another relay holds.* A session asks only its own relay. When this one does not serve an id, and another relay holds the event, the history of that relay brings it: its walk returns the event, or its own list names the id. One case is late: that relay got the event, with an old `created_at`, after its window was covered. Then its next revisit or its audit ([#audit](#audit)) finds it.
+
 *Need ids with a known body.* The relay can fail to serve them too, and the need sample ([#spot-checks](#spot-checks)) finds it. When one of its 20 is not served, the session asks the others too, at most 5,000 more at random (start value). The rule then counts known × failed ÷ asked beside the ids without a body, which is exact when all were asked. When 10 or more of the 20 failed it counts so at once, and asks no more. These ids have a body, so another relay serves them: over the rule by them alone the session ends `violation` at once. `missing` holds only ids that were asked, never an estimate, so a `violation` by an estimate can have a `missing` below 1%, and its `samples` rows are the proof. An id that failed gets no `neg` sighting; the known ids that were not asked get theirs, which says announced.
 
 *Each id once.* A need id with a known body counts only in the piece that holds its `created_at`; one without a body counts once in a session, also when two pieces name it.
@@ -502,10 +504,10 @@ wss://nos.lol · nip77 · window created_at 2026-11-01 → 2026-12-01 (179349120
   local set   1,904,117 ids seen on this relay by this installation (sightings scan 3.1 s)
   count       COUNT → 2,288,402 · 384,285 above the local set: split into 6 windows by COUNT
   window 1/6  11-01 → 11-06  380,610 remote · 320,114 local · 5 rounds · 1.4 s
-              need 60,507 · 58,690 bodies known (neg sightings) · 1,817 wanted · have 11
+              need 60,507 · 58,690 bodies known (neg sightings) · 1,817 to ask · have 11
   …
   window 6/6  11-26 → 12-01  370,905 remote · 306,018 local · 5 rounds · 1.3 s
-              need 64,902 · 64,041 known · 861 wanted · have 15
+              need 64,902 · 64,041 known · 861 to ask · have 15
   checks      20 need ids and up to 20 have ids per window would be asked by id
   total       384,285 sightings to add · 6,870 bodies to fetch (14 REQ by ids) · 64 have
   wire        26.4 MB ids · about 17 MB bodies · REQ walk of the same month: about 5.7 GB

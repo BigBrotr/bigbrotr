@@ -1244,7 +1244,7 @@ async fn no_other_counts_dropped_and_needed_copies() {
         [shares.of(now_ms()), shares.week(now_ms())]
             .map(|s| s.unwrap().get(&a).copied().unwrap_or(0.0))
     };
-    assert_eq!(of_a(), [0.75; 2], "the need list of C before the body came");
+    assert_eq!(of_a(), [1.0; 2], "the need list of C before the body came");
 
     assert!(
         s.take(copy(dropped, b, 2, Method::Live, now))
@@ -1252,14 +1252,14 @@ async fn no_other_counts_dropped_and_needed_copies() {
             .is_ok()
     );
     assert_eq!(verdicts(&s.metrics, OUT_OF_FILTER), 1);
-    assert_eq!(of_a(), [0.5; 2], "the copy out of B's filter");
+    assert_eq!(of_a(), [0.75; 2], "the copy out of B's filter");
 
     // C asks nothing: the body is here.
     assert_eq!(bodies(&mut s, 3, None, false).await, Next::Done);
-    assert_eq!(of_a(), [0.25; 2], "the piece of C once the body came");
+    assert_eq!(of_a(), [0.5; 2], "the piece of C once the body came");
     let took = need_of(&mut s, 3, w(needed.created_at), &[needed.id]).await;
     assert_eq!((took.taken, took.wanted), (true, 0));
-    assert_eq!(of_a(), [0.0; 2], "the need list of C after the body came");
+    assert_eq!(of_a(), [0.25; 2], "the need list of C after the body came");
 }
 
 // Property: the permit of a copy holds the bytes that the actor took for it until its item leaves the chain: while the
