@@ -11,8 +11,8 @@ use serde_json::Value;
 use crate::Error;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
-    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Slice, Sliced, copied, count, removed, sliced,
-    slices,
+    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Slice, Sliced, copied, count, pieces, removed,
+    sliced, slices,
 };
 use crate::stats::sql;
 
@@ -146,7 +146,7 @@ pub(in crate::stats) async fn fill(
     ];
     let source = wanted.source.params();
     let params = [&params[..], &source].concat();
-    let whole = Slice::new(*range.start(), *range.end());
+    let pieces = pieces(job, wanted.source.events, days, range.clone(), k).await?;
     let copy = |content: bool| [&params[..], &[("content", content.into())]].concat();
     for params in facets.then(|| copy(true)).into_iter().chain([copy(false)]) {
         let fill = Sliced {
@@ -156,7 +156,7 @@ pub(in crate::stats) async fn fill(
             tables: &[wanted.source.events],
             days,
         };
-        copied(job, session, fill, whole).await?;
+        copied(job, session, fill, &pieces).await?;
     }
     let counted = wanted.source.counted();
     let tables = if pairs { &counted[..] } else { &counted[1..] };

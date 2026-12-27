@@ -380,8 +380,8 @@ async fn summary_names_what_is_to_come() {
 // from the oldest period; a total of authors whose first month a removal moved is one item, with the oldest month that
 // it still covers; `since`, `until` and `month` keep the periods that start in them and leave out what has no period;
 // `links.now` is null where no question has the headline. A cursor of another request, and of a cut that the log does not
-// have, is refused. An empty log has an empty list, and before the first closed day there is no answer. Source of truth:
-// the rows by hand; docs/spec/api.md#res-stats-summary and #pagination.
+// have, is refused. An empty log has an empty list and every headline to come, and before the first closed day there is no
+// answer. Source of truth: the rows by hand; docs/spec/api.md#res-stats-summary and #pagination.
 #[tokio::test]
 async fn summary_pages() {
     let db = world().await;
@@ -488,7 +488,11 @@ async fn summary_pages() {
     run(&db, "TRUNCATE TABLE headline_log").await;
     let doc = summary_of(&q, &SummaryAsk::default()).await;
     assert_eq!((&doc["items"], &doc["changes"]), (&json!([]), &json!([])));
-    assert_eq!((&doc["missing"], &doc["next"]), (&json!({}), &Value::Null));
+    let to_come: BTreeMap<&str, &str> = (Headline::ALL.iter())
+        .map(|name| (name.as_str(), "not_yet"))
+        .collect();
+    assert_eq!(doc["missing"], json!(to_come));
+    assert_eq!(doc["next"], Value::Null);
     run(&db, "TRUNCATE TABLE derived_state").await;
     let (kind, _) = refused(stats::summary(&q, &SummaryAsk::default(), WHOLE, ANSWER).await);
     assert_eq!(kind, "statistics-unavailable");
