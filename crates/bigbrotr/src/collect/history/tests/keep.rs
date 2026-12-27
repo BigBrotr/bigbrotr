@@ -141,8 +141,8 @@ async fn keep_bounds_history() {
 }
 
 // Property: a role that cannot read the bottom asks no relay anything of its history, and goes on once it can: a round
-// removed 2023-08, and no session asks a second below 2023-09-01, though `since` is 2023-07-01. Failing input (the read of
-// #2877): the first read fails, and the bottom is then 0. Restricted: PostgreSQL does not give the table `job`. Source of
+// removed 2023-08, and no session asks a second below 2023-09-01, though `since` is 2023-07-01. Failing input: the
+// first read fails, and the bottom is then 0. Restricted: PostgreSQL does not give the table `job`. Source of
 // truth: the request log of the replay relay, `sessions FINAL` by SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn no_plan_before_the_bottom_is_read() {

@@ -1643,8 +1643,8 @@ mod tests {
     }
 
     // Property: with `keep` a relay whose history is done down to the first month that is kept is covered whole: the row
-    // of the start holds the bottom that history has, not the older `since` of the file. Failing input (the read of
-    // #2877): `since = "2024-12-27"` and `keep = "4 months"`, where every finished relay lacked the months before. Source
+    // of the start holds the bottom that history has, not the older `since` of the file. Failing input:
+    // `since = "2024-12-27"` and `keep = "4 months"`, where every finished relay lacked the months before. Source
     // of truth: docs/spec/data.md#small-record; the first kept month by the calendar, the running month and the 4 before.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_finished_relay_under_keep_is_covered() {

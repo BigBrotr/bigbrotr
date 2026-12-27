@@ -638,7 +638,7 @@ async fn nip77_live_relay_asked_from_its_top() {
 
 // Property: a NIP-77 relay with a live place that live does not read is asked its last 48 h by each revisit: one flagged
 // `broad filters refused`, which gets no live subscription; one that ignores `limit:0`, whose live `REQ` asks from now;
-// and one that closes the socket of each live `REQ`. Failing input (the read of #2877): an event of 30 h ago comes to such
+// and one that closes the socket of each live `REQ`. Failing input: an event of 30 h ago comes to such
 // a relay after the whole revisit of the day, and no window of the hour reaches it. Source of truth: `sessions FINAL`,
 // read with SQL of these tests; docs/spec/collect.md#hourly-window, the windows by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
