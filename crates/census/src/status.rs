@@ -189,6 +189,7 @@ pub fn document(
         no_relay,
         writes,
         own_events,
+        own_sends,
     } = beside;
     let sum = |alias: bool| {
         s.relays

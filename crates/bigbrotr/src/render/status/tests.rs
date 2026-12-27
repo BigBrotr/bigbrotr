@@ -2,7 +2,7 @@
 //! the texts do that no single screen shows.
 #![allow(clippy::unwrap_used)]
 
-use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
+use bigbrotr_census::status::{CensusStatusDoc, Publish, PublishRelay, RoundStatus};
 use bigbrotr_core::doc::{
     Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NextJob,
     Pending, RoleState, Sightings, StatusDoc,
