@@ -18,6 +18,12 @@ use crate::date::unix_ms;
 use crate::render::form::float;
 
 const DAY_MS: i64 = 86_400_000;
+/// The jobs that bring the statistics forward (`jobs::Job::row`), as the rule `DerivedLag` names them.
+const OF_STATISTICS: [(&str, &str); 3] = [
+    ("maintain:statistics", "the daily statistics"),
+    ("maintain:rebuilds", "the rebuilds of the statistics"),
+    ("maintain:monthly", "the monthly statistics"),
+];
 pub(crate) const STATS: &str = "stats";
 const COMPACT: &str = "compact";
 const BACKUP: &str = "backup";
@@ -69,7 +75,8 @@ impl Lag {
     ) -> Result<Behind, Error> {
         let now_ms = unix_ms(now);
         let tables = day::tables_of_insert_days();
-        let done = coordination.jobs_done(&tables, now).await?;
+        let jobs = OF_STATISTICS.map(|(row, _)| row);
+        let done = coordination.jobs_done(&tables, &jobs, now).await?;
         let waits = done.waits_since.map_or(0, |since| now_ms - since);
         self.set(COMPACT, Some(waits));
         let backup = done.backup.filter(|_| target);
@@ -83,6 +90,10 @@ impl Lag {
                 .map(|(table, since)| (table, for_ms(since)))
                 .collect(),
             marked_ms: done.marked_since.map_or(0, for_ms),
+            cut: OF_STATISTICS
+                .into_iter()
+                .filter_map(|(row, name)| Some((name, *done.starts.get(row)?)))
+                .max_by_key(|(_, starts)| *starts),
         };
         let Some(day) = done.day else {
             self.set(STATS, None);
