@@ -239,7 +239,7 @@ fn cover(covered: &mut Vec<Window>, mut w: Window) {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Coverage {
     relays: HashMap<RelayId, History>,
-    /// The sessions of every method that ended in the last 24 h, by their end (`served`, `events_since`).
+    /// The sessions of every method that ended in the last 24 h, by their end (`served`, `pace_since`).
     ended: BTreeMap<(i64, SessionId), Ended>,
     /// Per relay, the events that its history sessions received, and the bytes of all of them together.
     events: HashMap<RelayId, u64>,
@@ -250,6 +250,7 @@ pub struct Coverage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Ended {
     relay: RelayId,
+    started_ms: i64,
     bytes: u64,
     /// The events of a history session; 0 of another one.
     events: u64,
@@ -262,6 +263,15 @@ pub struct Received {
     pub events: u64,
     /// Without the bodies that a NIP-77 session asks by id (docs/spec/data.md#fetch-bytes).
     pub bytes: u64,
+}
+
+/// What the history sessions of a relay, or of a host, received in a part of the last 24 h (docs/spec/flow.md
+/// #history-days).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pace {
+    pub events: u64,
+    /// Bit `n`: a session that brought events was open in the hour `n` of that part.
+    pub hours: u32,
 }
 
 impl Coverage {
@@ -277,6 +287,7 @@ impl Coverage {
         let events = if s.receives() { s.found } else { 0 };
         let ended = Ended {
             relay: s.relay,
+            started_ms: s.started_ms,
             bytes: s.bytes,
             events,
         };
@@ -303,14 +314,23 @@ impl Coverage {
         self.events.get(&relay).copied().unwrap_or(0)
     }
 
-    /// The events that history received from each relay since `from_ms`, an instant of the last 24 h, by the end of each
-    /// session; a relay that gave none is not in it.
-    pub fn events_since(&self, from_ms: i64) -> HashMap<RelayId, u64> {
-        let mut since = HashMap::new();
-        for e in self.ended.range((from_ms, SessionId(0))..).map(|e| e.1) {
+    /// What history received from each relay since `from_ms`, an instant of the last 24 h, by the end of each session; a
+    /// relay that gave no event is not in it.
+    pub fn pace_since(&self, from_ms: i64) -> HashMap<RelayId, Pace> {
+        const HOUR_MS: i64 = 3_600_000;
+        let hour = |ms: i64| {
+            u32::try_from(ms.saturating_sub(from_ms) / HOUR_MS)
+                .unwrap_or(0)
+                .min(23)
+        };
+        let mut since: HashMap<RelayId, Pace> = HashMap::new();
+        for ((ended_ms, _), e) in self.ended.range((from_ms, SessionId(0))..) {
             if e.events > 0 {
-                let sum: &mut u64 = since.entry(e.relay).or_default();
-                *sum = sum.saturating_add(e.events);
+                let pace = since.entry(e.relay).or_default();
+                pace.events = pace.events.saturating_add(e.events);
+                for h in hour(e.started_ms)..=hour(*ended_ms) {
+                    pace.hours |= 1 << h;
+                }
             }
         }
         since

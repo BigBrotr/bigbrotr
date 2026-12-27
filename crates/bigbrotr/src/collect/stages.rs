@@ -249,6 +249,8 @@ pub(super) enum Wait {
     Memory,
     /// Nothing of its own: no place of the history pool is free.
     Place,
+    /// History has no credit: a disk guard, the quota of the day, or the governor.
+    Credit,
     /// A fault of this installation (docs/spec/collect.md#own-fault).
     Fault,
 }
@@ -275,14 +277,17 @@ impl Progress {
     fn waits(&self, seen: &Seen) -> HistoryWaits {
         let mut waits = HistoryWaits::default();
         for (relay, wait) in &self.left {
-            let host = *wait == Wait::Host || seen.host_waits.contains_key(relay);
+            let dial = seen.dial_waits.contains(relay);
+            let host = *wait == Wait::Host || seen.host_waits.contains_key(relay) && !dial;
             let n = match wait {
                 _ if host => &mut waits.host_pace,
+                _ if dial => &mut waits.hourly_connections,
                 Wait::Asked | Wait::Host => &mut waits.asked,
                 Wait::Connection => &mut waits.hourly_connections,
                 Wait::Relay => &mut waits.relay_wait,
                 Wait::Memory => &mut waits.memory,
                 Wait::Place => &mut waits.sockets,
+                Wait::Credit => &mut waits.credit,
                 Wait::Fault => &mut waits.own_fault,
             };
             *n += 1;
@@ -881,6 +886,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+    use crate::status::stages::HostEnd;
 
     fn tally() -> Tally {
         Tally::new(
@@ -1026,7 +1032,8 @@ mod tests {
     }
 
     // Property: each relay with history left counts once, by what the step of the plan found; a request that waits for the
-    // host at the tick counts for the pace of the host, also of a relay that is asked, and `host_pace_at_key` is those of
+    // host at the tick counts for the pace of the host, also of a relay that is asked, but one whose dial waits counts for
+    // the connections, and `host_pace_at_key` is those of
     // them whose host has all of the pace of the key: a pause is the word of the host. A relay with nothing left counts
     // nowhere. Source of truth: docs/spec/flow.md#history-limit, the relays written here.
     #[test]
@@ -1043,16 +1050,19 @@ mod tests {
             Wait::Place,
             Wait::Place,
             Wait::Fault,
+            Wait::Asked,
+            Wait::Credit,
         ];
         t.history(Progress {
-            relays: (1..=11).map(RelayId).collect(),
+            relays: (1..=13).map(RelayId).collect(),
             left: (1..).map(RelayId).zip(waits).collect(),
             ..Progress::default()
         });
         let mut reading = Reading::default();
         let host = |relay| (RelayId(relay), "full.example".to_owned());
-        reading.seen.host_waits = BTreeMap::from([host(2), host(3), host(11)]);
-        reading.seen.at_key = BTreeSet::from([RelayId(3), RelayId(4), RelayId(1)]);
+        reading.seen.host_waits = BTreeMap::from([2, 3, 5, 11, 13].map(host));
+        reading.seen.dial_waits = BTreeSet::from([5, 11].map(RelayId));
+        reading.seen.at_key = BTreeSet::from([1, 3, 4, 11].map(RelayId));
         let c = t.collect(1, &reading);
         assert_eq!(
             c.history.waits,
@@ -1060,14 +1070,15 @@ mod tests {
                 asked: 1,
                 host_pace: 3,
                 host_pace_at_key: 1,
-                hourly_connections: 1,
+                hourly_connections: 2,
                 relay_wait: 1,
                 memory: 1,
                 sockets: 2,
+                credit: 1,
                 own_fault: 1,
             }
         );
-        assert_eq!((c.relays.history, c.relays.history_done), (11, 1));
+        assert_eq!((c.relays.history, c.relays.history_done), (13, 1));
     }
 
     // stages::history_rate_last_hour. Property: the rate of history is the bytes of the last 60 min over those 60 min,
@@ -1270,8 +1281,10 @@ mod tests {
             }),
             reached: Some("2024-03-01".to_owned()),
             ends: Some(Ends {
-                host: "a.example".to_owned(),
-                host_days: 3.0,
+                slowest: Some(HostEnd {
+                    host: "a.example".to_owned(),
+                    days: 3.0,
+                }),
                 all_days: 1.0,
             }),
         });

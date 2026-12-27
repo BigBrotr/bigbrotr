@@ -1763,17 +1763,22 @@ async fn history_received() {
     let sums = |c: &Coverage| (c.received().events, c.received().bytes);
     let want = (received(&of_4).0[&RelayId(4)], received(&of_4).1);
     assert_eq!(sums(&read), want);
-    let since = |c: &Coverage, h: i64| c.events_since(AT - h * H).get(&RelayId(4)).copied();
-    // 44 ended last, then 41, then 40.
-    assert_eq!(since(&read, 24), Some(50 + 51 + 54));
+    let pace = |c: &Coverage, from_ms: i64| {
+        let pace = c.pace_since(from_ms).get(&RelayId(4)).copied();
+        pace.map(|p| (p.events, p.hours))
+    };
+    // 40, 41 and 44 were open from 9 to 8, 8 to 7 and 4 to 3 hours before the end of the 24.
+    let hours = [15, 16, 17, 20, 21].iter().fold(0, |sum, h| sum | 1 << h);
+    assert_eq!(pace(&read, AT - 24 * H), Some((50 + 51 + 54, hours)));
     let ended = |id| {
         of_4.iter()
             .find(|r| r.id == id && r.ended_ms > 0)
             .unwrap()
             .ended_ms
     };
-    assert_eq!(read.events_since(ended(44)).get(&RelayId(4)), Some(&54));
-    assert_eq!(read.events_since(ended(44) + 1).get(&RelayId(4)), None);
+    // Open before the instant, it counts from there.
+    assert_eq!(pace(&read, ended(44)), Some((54, 1)));
+    assert_eq!(pace(&read, ended(44) + 1), None);
     let again = Closed {
         id: SessionId(44),
         relay: RelayId(4),

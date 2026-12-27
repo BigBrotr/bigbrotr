@@ -268,15 +268,16 @@ pub struct HistoryLeft {
     pub bytes_per_s_1h: f64,
     /// Half of the relays have given their history from now down to this day; null when half of them are done.
     pub reached: Option<String>,
-    /// What holds history now: `disk`, `transfer`, `memory`, `database`, `processor` or `bandwidth`, which hold all of
-    /// it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`, `memory`,
-    /// `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.
+    /// What holds history now: `disk`, `transfer`, `memory`, `database`, `processor`, `credit` or `bandwidth`, which hold
+    /// all of it, else what most relays with history left wait for: `host_pace`, `hourly_connections`, `relay_wait`,
+    /// `memory`, `sockets`, `own_fault`, or `answers` when most of them are asked now. Null when nothing is left.
     pub held_by: Option<String>,
     pub waits: HistoryWaits,
-    /// At the pace of the last 24 h; null while collect has run for less than an hour, while the disk stops history, and
-    /// when no history is left.
+    /// At the pace of the last 24 h; null while collect has run for less than an hour, while too little came to have a
+    /// pace, while the disk stops history, and when no history is left.
     pub days_left: Option<u32>,
-    /// The host that sets the end, or `bandwidth`; null with `days_left`.
+    /// What sets the end: the host that takes longest, or the word of `held_by` when all relays share that limit; null
+    /// with `days_left`.
     pub end: Option<String>,
 }
 
@@ -289,7 +290,7 @@ pub struct HistoryWaits {
     pub asked: u32,
     /// Its host had its requests of this minute, or asked for a pause.
     pub host_pace: u32,
-    /// Of `host_pace`, the relays whose host showed no limit below `requests_per_minute`.
+    /// Of `host_pace`, the relays whose host showed no limit below `requests_per_minute`, while that key can be higher.
     pub host_pace_at_key: u32,
     /// It, or its host, had its new connections of this time.
     pub hourly_connections: u32,
@@ -299,6 +300,8 @@ pub struct HistoryWaits {
     pub memory: u32,
     /// No connection of history is free for it.
     pub sockets: u32,
+    /// Nothing starts now: history has no credit.
+    pub credit: u32,
     /// The Tor proxy of this installation does not answer, or the clock of its host is off while the relay asks for AUTH.
     pub own_fault: u32,
 }

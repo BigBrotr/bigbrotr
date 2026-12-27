@@ -482,7 +482,7 @@ pub(super) fn relays(
             Some(history) => {
                 let part = row.covered.filter(|share| *share < 1.0);
                 let part = part.map(|share| cells::with("{} of the asked time", fmt::share(share)));
-                Some(cells::reach(history, part))
+                Some(cells::how_far(history, part))
             }
         },
         stopped,

@@ -183,11 +183,11 @@ pub(super) fn gone(removals: Option<&Removals>) -> Html {
 
 /// How far back history has read the relay, and whether it goes on.
 pub(super) fn history(history: Option<&History>) -> Html {
-    reach(&history.map(|h| h.reach).unwrap_or_default(), None)
+    how_far(&history.map(|h| h.reach).unwrap_or_default(), None)
 }
 
 /// The words of `of`: what is read, and under it what comes next, with `more`.
-pub(super) fn reach(of: &HistoryReach, more: Option<Html>) -> Html {
+pub(super) fn how_far(of: &HistoryReach, more: Option<Html>) -> Html {
     let (read, next) = of.words();
     if of.t_from.is_none() && next.is_none() && more.is_none() {
         return state::unknown(&read);

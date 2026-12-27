@@ -88,8 +88,8 @@ fn part(at_ms: i64) -> Value {
                      "received": { "events": 1_204_113, "bytes": 1_911_402_733u64 },
                      "bytes_per_s_1h": 1.0e6, "reached": "2026-11-01",
                      "waits": { "asked": 4, "host_pace": 12, "host_pace_at_key": 1, "hourly_connections": 0,
-                                "relay_wait": 0, "memory": 0, "sockets": 3, "own_fault": 0 },
-                     "ends": { "host": "relay.example.org", "host_days": 3.2, "all_days": 1.1 } },
+                                "relay_wait": 0, "memory": 0, "sockets": 3, "credit": 0, "own_fault": 0 },
+                     "ends": { "slowest": { "host": "relay.example.org", "days": 3.2 }, "all_days": 1.1 } },
         "stages": {
             "sockets": { "live": 18, "live_bytes_per_s": 1.0e5, "read_pause_s": 0.0, "out_of_live": 0,
                          "history_requests": 19, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
@@ -746,7 +746,7 @@ async fn parts_print_their_documents() {
     let collect = part(&["status", "collect"]);
     assert_eq!(collect["collect"]["relays"]["live"], 18);
     assert_eq!(collect["collect"]["governor"]["wanted"], 1204);
-    assert_eq!(collect["collect"]["bottleneck"], "sockets");
+    assert_eq!(collect["collect"]["bottleneck"], "hosts");
     let history = part(&["status", "history"]);
     assert_eq!(
         (&history["wanted"], &history["parts_max"]),
@@ -807,7 +807,7 @@ async fn works_without_clickhouse() {
         // 18 live, 1 connecting, 1 in backoff.
         assert!(text.contains("\t18 of 20 relays answer\t"), "{text}");
         assert!(
-            text.contains("\nhistory\t0 of 20 relays done, 7 begun\n"),
+            text.contains("\nhistory\t0 of 20 relays done, 7 begun\tabout 3 days left\n"),
             "{text}"
         );
         let json: Value =
@@ -1806,13 +1806,13 @@ async fn delayed_inserts_not_read_without_key() {
         assert!(engine.ends_with("delayed inserts —"), "{value:?}: {engine}");
         let delayed = line(&["status", "history"], "slowed");
         assert!(delayed.contains("\tnot read\t"), "{value:?}: {delayed}");
-        assert_eq!(json(), (json!("sockets"), Value::Null), "{value:?}");
+        assert_eq!(json(), (json!("hosts"), Value::Null), "{value:?}");
     }
 
     set(Some("0")).await;
     assert!(line(&["status", "collect", "-v"], "engine").ends_with("delayed inserts 0"));
     assert!(line(&["status", "history"], "slowed").contains("0 writes in the last tick"));
-    assert_eq!(json(), (json!("sockets"), json!(0)));
+    assert_eq!(json(), (json!("hosts"), json!(0)));
 
     set(Some("3")).await;
     assert!(line(&["status", "collect", "-v"], "engine").ends_with("delayed inserts 3"));

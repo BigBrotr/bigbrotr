@@ -9,7 +9,7 @@ use bigbrotr_core::{Class, RelayId, Window};
 
 use super::Runner;
 use crate::collect::scheduler::ends::{self, ends};
-use crate::collect::scheduler::plan::{self, Inputs, Months};
+use crate::collect::scheduler::plan::{self, Far, Inputs, Months};
 use crate::collect::stages::{Progress, Wait};
 use crate::date::Date;
 use crate::status::stages::Received;
@@ -42,20 +42,23 @@ impl Runner {
         (!can).then_some(Wait::Connection)
     }
 
-    /// What `relay` waits for once the plan gave its sessions out: `runs` are the relays with one, and `waits` what
-    /// `wait_of` said before.
+    /// What `relay` waits for once the plan gave its sessions out at `credit`: `runs` are the relays with one, and `waits`
+    /// what `wait_of` said before.
     pub(super) fn wait(
         &self,
         relay: RelayId,
         runs: &HashSet<RelayId>,
         waits: &HashMap<RelayId, Wait>,
         class: Option<Class>,
+        credit: u64,
     ) -> Wait {
         if self.coming.contains_key(&relay) || runs.contains(&relay) {
             return Wait::Asked;
         }
         waits.get(&relay).copied().unwrap_or_else(|| {
-            if class.is_some_and(|c| self.lacks.contains(&c)) {
+            if credit == 0 {
+                Wait::Credit
+            } else if class.is_some_and(|c| self.lacks.contains(&c)) {
                 Wait::Memory
             } else {
                 Wait::Place
@@ -63,8 +66,8 @@ impl Runner {
         })
     }
 
-    /// The progress of the relays of `inputs`, those of `left` with the next window that each is asked. `Progress::left`
-    /// waits for the end of the step.
+    /// The progress of the relays of `inputs`, those of `left` with a window to ask. `Progress::left` waits for the end
+    /// of the step.
     pub(super) fn progress(
         &self,
         inputs: &Inputs,
@@ -76,23 +79,26 @@ impl Runner {
         let since_ms = self.parts.tally.paced_since_ms(now_ms);
         let paced = coverage
             .zip(since_ms)
-            .map(|(coverage, since_ms)| coverage.events_since(since_ms))
+            .map(|(coverage, since_ms)| coverage.pace_since(since_ms))
             .unwrap_or_default();
+        // the reference of its endpoint walks the history of a relay that walks none
+        let asked = || inputs.relays.iter().filter(|r| r.walks_history);
+        let far: Vec<Far> = asked().map(|r| plan::how_far(r, inputs)).collect();
         let mut months = Months::default();
-        let relays: Vec<ends::Relay> = (inputs.relays.iter())
-            .filter_map(|r| {
-                let own = plan::months(r, inputs);
-                months += own;
+        for f in &far {
+            months += f.months;
+        }
+        let relays: Vec<ends::Relay> = asked()
+            .zip(&far)
+            .filter_map(|(r, far)| {
                 Some(ends::Relay {
                     host: self.parts.board.url(r.id)?.host().to_owned(),
-                    months: own,
+                    months: far.months,
                     events: coverage.map_or(0, |c| c.events(r.id)),
-                    of_span: paced.get(&r.id).copied().unwrap_or(0),
+                    pace: paced.get(&r.id).copied().unwrap_or_default(),
                 })
             })
             .collect();
-        // the reference of its endpoint walks the history of a relay that walks none
-        let asked = || inputs.relays.iter().filter(|r| r.walks_history);
         let span = since_ms.map(|s| Duration::from_millis(now_ms.abs_diff(s)));
         let received = coverage.map(|c| c.received());
         Progress {
@@ -107,16 +113,16 @@ impl Runner {
                 events: r.events,
                 bytes: r.bytes,
             }),
-            reached: reached(asked().map(|r| left.get(&r.id))),
+            reached: reached(&far),
             ends: span.and_then(|span| ends(&relays, span)),
         }
     }
 }
 
-/// The day down to which half of the relays, or more, have given their history, by the next window of each; `None` when
-/// half of them are done, or with none.
-fn reached<'a>(next: impl Iterator<Item = Option<&'a Window>>) -> Option<String> {
-    let mut tops: Vec<u64> = next.map(|w| w.map_or(0, |w| w.t_to)).collect();
+/// The day down to which half of the relays, or more, have given their history; `None` when half of them are done, or
+/// with none.
+fn reached(relays: &[Far]) -> Option<String> {
+    let mut tops: Vec<u64> = relays.iter().map(|r| r.top).collect();
     tops.sort_unstable();
     let half = tops.len().checked_sub(1)? / 2;
     let top = tops.get(half).filter(|t| **t > 0)?;
@@ -127,30 +133,90 @@ fn reached<'a>(next: impl Iterator<Item = Option<&'a Window>>) -> Option<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collect::scheduler::range::Range;
+    use crate::collect::scheduler::ways::Ways;
+
+    // 2023-11-01, 2023-12-01 and 2024-03-01, by `date -u -d @<t>`.
+    const NOV: u64 = 1_698_796_800;
+    const DEC: u64 = 1_701_388_800;
+    const MAR: u64 = 1_709_251_200;
+    /// 2024-03-20 12:00.
+    const NOW: u64 = 1_710_936_000;
+
+    /// A relay whose first session started on 2024-03-10, and that has given what is newer than `down_to`.
+    fn relay(id: u32, down_to: u64) -> plan::Relay {
+        let top = MAR + 9 * DAY_S;
+        plan::Relay {
+            id: RelayId(id),
+            class: Class::Paged,
+            top: Some(top),
+            served: 0,
+            depth_limit: None,
+            covered: vec![Window {
+                t_from: down_to,
+                t_to: top,
+            }],
+            revisited: None,
+            broad_filters: false,
+            probed_at: None,
+            refused: Vec::new(),
+            recovered: Vec::new(),
+            range: Range::default(),
+            walks_history: true,
+        }
+    }
 
     // Property: the day is the highest one that half of the relays have below them, a relay that is done counts below
-    // every day, and there is none once half of them are done. Source of truth: the windows here; the dates by
-    // `date -u -d @<t>`.
+    // every day, and there is none once half of them are done; the seconds that a lost live connection leaves to ask
+    // above the range of a relay move it to no newer day, and add no month to those that are left. Source of truth:
+    // docs/spec/flow.md#history-progress, the windows here.
     #[test]
     fn half_of_the_relays() {
-        let next = |t_to| Window {
-            t_from: t_to - DAY_S,
-            t_to,
+        let inputs = Inputs {
+            clock: NOW,
+            since: 0,
+            relays: Vec::new(),
+            busy: HashSet::new(),
+            credit: 1,
+            ways: Ways::default(),
         };
-        // 2023-11-01, 2023-12-01 and 2024-03-01.
-        let [nov, dec, mar] = [1_698_796_800, 1_701_388_800, 1_709_251_200].map(next);
-        let of = |windows: &[Option<&Window>]| reached(windows.iter().copied());
-        assert_eq!(of(&[Some(&mar)]).as_deref(), Some("2024-03-01"));
+        let far = |r: &plan::Relay| plan::how_far(r, &inputs);
+        let of = |relays: &[plan::Relay]| reached(&relays.iter().map(far).collect::<Vec<_>>());
+        let [nov, dec, mar, done] =
+            [(1, NOV), (2, DEC), (3, MAR), (4, 0)].map(|(n, t)| relay(n, t));
         assert_eq!(
-            of(&[Some(&mar), Some(&nov), Some(&dec)]).as_deref(),
+            of(std::slice::from_ref(&mar)).as_deref(),
+            Some("2024-03-01")
+        );
+        let three = [mar.clone(), nov, dec.clone()];
+        assert_eq!(of(&three).as_deref(), Some("2023-12-01"));
+        assert_eq!(
+            of(&[mar.clone(), dec.clone()]).as_deref(),
             Some("2023-12-01")
         );
-        assert_eq!(of(&[Some(&mar), Some(&dec)]).as_deref(), Some("2023-12-01"));
         assert_eq!(
-            of(&[None, Some(&mar), Some(&dec)]).as_deref(),
+            of(&[done.clone(), mar.clone(), dec.clone()]).as_deref(),
             Some("2023-12-01")
         );
-        assert_eq!(of(&[None, Some(&mar)]), None);
+        assert_eq!(of(&[done.clone(), mar.clone()]), None);
         assert_eq!(of(&[]), None);
+
+        // A restart an hour ago: each live connection has a minute to ask again.
+        let after_a_restart = |r: &plan::Relay| plan::Relay {
+            recovered: vec![Window {
+                t_from: NOW - 3_600,
+                t_to: NOW - 3_540,
+            }],
+            ..r.clone()
+        };
+        assert_eq!(
+            of(&three.each_ref().map(after_a_restart)).as_deref(),
+            Some("2023-12-01")
+        );
+        assert_eq!(of(&[&done, &mar].map(after_a_restart)), None);
+        for r in [&done, &mar, &dec] {
+            assert_eq!(far(&after_a_restart(r)), far(r));
+        }
+        assert_eq!(far(&done).months.done, far(&done).months.all);
     }
 }

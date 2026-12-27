@@ -122,11 +122,17 @@ pub struct Received {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ends {
-    /// The host that ends last at its own pace.
-    pub host: String,
-    pub host_days: f64,
+    /// The host that takes longest at its own pace; `None` while no host has one.
+    pub slowest: Option<HostEnd>,
     /// All that is left at the pace of all.
     pub all_days: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HostEnd {
+    pub host: String,
+    pub days: f64,
 }
 
 /// The rows of `status collect` that collect measures, with each value of the bottleneck rule. The rows of the
@@ -421,6 +427,8 @@ pub enum Limit {
     /// The engine takes the writes no faster, or answers the reads of history no faster.
     Database,
     Processor,
+    /// The credit of history rises again, and no signal of the governor is hot.
+    Credit,
     Bandwidth,
     Sockets,
     HostPace,
@@ -440,6 +448,7 @@ impl Limit {
             Limit::Memory => "memory",
             Limit::Database => "database",
             Limit::Processor => "processor",
+            Limit::Credit => "credit",
             Limit::Bandwidth => "bandwidth",
             Limit::Sockets => "sockets",
             Limit::HostPace => "host_pace",
@@ -447,6 +456,25 @@ impl Limit {
             Limit::RelayWait => "relay_wait",
             Limit::OwnFault => "own_fault",
             Limit::Answers => "answers",
+        }
+    }
+
+    /// Whether all relays share it: one that ends gives its part to the others (docs/spec/flow.md#history-days).
+    pub fn is_shared(self) -> bool {
+        match self {
+            Limit::Disk
+            | Limit::Transfer
+            | Limit::Memory
+            | Limit::Database
+            | Limit::Processor
+            | Limit::Credit
+            | Limit::Bandwidth
+            | Limit::Sockets => true,
+            Limit::HostPace
+            | Limit::HourlyConnections
+            | Limit::RelayWait
+            | Limit::OwnFault
+            | Limit::Answers => false,
         }
     }
 
@@ -459,6 +487,7 @@ impl Limit {
             (Limit::RelayWait, waits.relay_wait),
             (Limit::Memory, waits.memory),
             (Limit::Sockets, waits.sockets),
+            (Limit::Credit, waits.credit),
             (Limit::OwnFault, waits.own_fault),
         ];
         let most = counts.into_iter().rev().max_by_key(|(_, relays)| *relays);
@@ -608,17 +637,20 @@ impl Inputs {
         if !self.work_left {
             return None;
         }
-        let database = self.engine_hot()
-            || self.chain_hot()
-            || self.cold_holds
-            || self.known_read_full()
-            // The governor lowered the credit for the engine, and history has no more than that.
-            || self.history_pool_full() && self.credit.is_some_and(|c| c < self.credit_cap);
+        let database =
+            self.engine_hot() || self.chain_hot() || self.cold_holds || self.known_read_full();
         let of_all = [
             (Limit::Bandwidth, self.bandwidth_full()),
             (Limit::Database, database),
             (Limit::Processor, self.verify_full()),
-            (Limit::Memory, self.history_pool_full()),
+            (
+                if self.credit.is_some_and(|c| c < self.credit_cap) {
+                    Limit::Credit
+                } else {
+                    Limit::Memory
+                },
+                self.history_pool_full(),
+            ),
         ];
         let first = of_all.into_iter().find(|(_, full)| *full);
         let of_all = self.stopped.or(first.map(|(limit, _)| limit));
@@ -963,6 +995,7 @@ mod tests {
             relay_wait: 2,
             memory: 1,
             sockets: 1,
+            credit: 0,
             own_fault: 1,
         };
         let of = |change: fn(&mut HistoryWaits)| {
@@ -1016,12 +1049,21 @@ mod tests {
                     ..calm
                 },
             ),
-            // The governor cut the credit for the engine, and history has all of what is left.
+            // A credit that rises again after a start, and history has all of it: nothing says that the engine is slow.
+            (
+                "credit",
+                Inputs {
+                    history_bytes: 80 * MB,
+                    credit: Some(80 * MB),
+                    ..calm
+                },
+            ),
             (
                 "database",
                 Inputs {
                     history_bytes: 80 * MB,
                     credit: Some(80 * MB),
+                    merges: Some(0.95),
                     ..calm
                 },
             ),
