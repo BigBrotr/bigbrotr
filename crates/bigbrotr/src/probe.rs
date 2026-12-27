@@ -296,7 +296,7 @@ pub(crate) enum NoClass {
     },
     /// The probe measured nothing: a dial failed, or the socket closed before a step was read.
     Nothing,
-    /// A refusal paused the host for collect, the census and the CLI until this time: no socket was opened.
+    /// A refusal paused the host for collect, the census and the CLI until this time.
     Paused(SystemTime),
     /// The budget of new connections is spent: that of the host when `host`, else that of the relay, which has at most
     /// the `kept` left that are for its live socket. No socket was opened; the next connection can go at `until`.
@@ -902,6 +902,12 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
     } else {
         nothing.as_str()
     };
+    // A pause and a spent budget end the command before its first dial, or after the checks and before the probe.
+    let unopened = if counted {
+        format!("no socket was opened for the class; {after}")
+    } else {
+        format!("no socket was opened; {nothing}")
+    };
     let again = format!("bigbrotr relay check {}", shell_word(url.as_str()));
     let utc = |t: &SystemTime| format!("{} UTC", second(unix_ms(*t)));
     match no {
@@ -943,8 +949,8 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
             ProblemType::HostPaused,
             format!("the host of {url} is paused until {}", utc(until)),
             format!(
-                "a refused answer paused every new connection of collect, the census and the CLI to this host; no \
-                 socket was opened; {nothing}"
+                "a refused answer paused every new connection of collect, the census and the CLI to this host; \
+                 {unopened}"
             ),
             vec![format!("after {}: {again}", utc(until))],
         ),
@@ -968,7 +974,7 @@ fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
                 format!("{who} has none of its {n} new connections left{left}"),
                 format!(
                     "collect, the census and the CLI share them{live}, and one comes back every {minutes} min; the \
-                     next one is there at {}; no socket was opened; {nothing}",
+                     next one is there at {}; {unopened}",
                     utc(until)
                 ),
                 vec![format!("after {}: {again}", utc(until))],

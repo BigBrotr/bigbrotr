@@ -288,10 +288,13 @@ async fn broad_filters_flag() {
         (&doc["class"], &doc["broad_filters_refused"]),
         (&json!("live"), &Value::Null)
     );
-    // A restricted kind is no id to ask.
+    // A restricted kind is no id to ask. The connections of the relay for an hour are not enough for three checks.
+    let rested = || record::pg(&db, "UPDATE relay_status SET conns_full = NULL");
+    rested().await;
     record::sighting(&db, &seen(1, 1059), 7, record::now_ms()).await;
     let doc = check("7", &env, 0).await;
     assert_eq!(doc["broad_filters_refused"], Value::Null, "{doc}");
+    rested().await;
     record::sighting(&db, &seen(0, 1), 7, record::now_ms()).await;
     let doc = check("7", &env, 0).await;
     assert_eq!(doc["broad_filters_refused"], true, "{doc}");
@@ -310,6 +313,43 @@ async fn broad_filters_flag() {
     assert_eq!(doc["relay_id"], Value::Null, "{doc}");
     assert_eq!(doc["broad_filters_refused"], true, "{doc}");
     assert_eq!(asked(), [ids[2].clone()]);
+}
+
+// Property: with connections left for the checks and none for the probe, the document has the checks, no class, and the
+// problem that says when the next connection is there and that none was opened for the class. Source of truth: the 12
+// new connections of a relay in an hour, the last 5 for its live socket (docs/spec/collect.md#limits), and the sockets
+// that the relay counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checks_without_room_for_the_class() {
+    let db = record::database().await;
+    let net = relay(old(5), Class::Paged, None).await;
+    let (url, env) = command_env(&db, &net, "room", &[OTHER]).await;
+    record::registry(&db, &[R::active(7, &url, 1, "up")], record::now_ms()).await;
+    check("7", &env, 0).await;
+    // two are left for a command: the `open` and the document
+    let spent = "UPDATE relay_status SET conns_full = now() + interval '24 minutes 30 seconds'";
+    record::pg(&db, spent).await;
+    let before = net.counters(0).http.len();
+    let doc = check("7", &env, 1).await;
+    let of = |i: usize| (&doc["checks"][i]["type"], &doc["checks"][i]["status"]);
+    assert_eq!(of(0), (&json!("open"), &json!("ok")), "{doc}");
+    assert_eq!(of(3).0, &json!("nip11"), "{doc}");
+    assert_eq!(net.counters(0).http.len(), before + 2, "{doc}");
+    let why = &doc["no_class"];
+    assert_eq!(
+        (&doc["class"], &doc["was"], &why["type"]),
+        (
+            &Value::Null,
+            &json!("paged"),
+            &json!("/docs/problems#probe-limit")
+        ),
+        "{doc}"
+    );
+    let detail = why["detail"].as_str().unwrap();
+    assert!(
+        detail.contains("no socket was opened for the class"),
+        "{detail}"
+    );
 }
 
 // Property: with no collect the row of the relay gets the class that the document prints, the time of the probe, the
