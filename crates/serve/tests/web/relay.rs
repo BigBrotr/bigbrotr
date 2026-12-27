@@ -260,7 +260,7 @@ async fn relay_page_of_an_alias() {
     ] {
         let found = shown(addr, &format!("/relays/wss/alias.example/inbox{view}")).await;
         let main = words(within(&found, "main"));
-        let says = format!("Relay {ALIAS} Alias of wss://r1.example, tested on 2026-11-19.");
+        let says = format!("Relay {ALIAS} Alias of wss://r1.example, decided on 2026-11-19.");
         assert!(main.contains(&says), "{main}");
         assert!(hrefs(&found).contains(&ONE));
         assert!(!found.iter().any(|t| t.is("block") || t.is("tabs")));

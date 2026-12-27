@@ -348,7 +348,7 @@ Contact of this installation: ops@example.org
   The second line is `live`, `latency.checks` (the census checks of 24 h) and `received.last_24h` (what the relay sent, repeats of known events included). The third line is `asked`, in the words of `relay show` ([cli.md#relay](cli.md#relay)); with `asked` null it is not printed. The contact is `[identity] contact`; with none set the line is not printed. With a refusal in force the block opens with the refusal line and "The pause is respected: no request until 11:12 UTC."
 - The place a network time was measured from stands once, in the Reach group. Health and the events seen say no more of whose view they are: the context line says it ([#context-rule](#context-rule)).
 
-The page of an alias shows "alias of <relay>" with the link and the date of the test (`alias_at_ms`), and nothing else.
+The page of an alias shows "alias of <relay>" with the link and "decided on" with the date of that decision (`alias_at_ms`: a test, an import or `relay alias`), and nothing else.
 
 A known relay that is not collected (`collected: false`: it is not `active`, `[collect] relays` is a list that does not name it, or collect is off) shows the census parts (title and facts, the Reach, Access and Software groups, health, the Checks and Documents tabs) and says "not collected" on every block of the record (the Holds and Keeps groups, events seen, the Collection and Sessions tabs). A relay that no census round checks (outside a `[collect] relays` list) says "not measured by this installation" on the census parts too.
 

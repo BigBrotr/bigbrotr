@@ -332,9 +332,10 @@ fn spent_relay() -> RelayShown {
 fn alias() -> RelayShown {
     let mut doc: RelayDoc = golden("relay");
     doc.url = "wss://relay.example.com/inbox".to_owned();
-    (doc.state, doc.alias_of) = (
+    (doc.state, doc.alias_of, doc.alias_at_ms) = (
         RelayState::Alias,
         Some("wss://relay.example.com".to_owned()),
+        Some(READ_AT - 9 * 1_440 * MINUTE),
     );
     (doc.class, doc.live, doc.pace) = (None, None, None);
     doc.asked = None;

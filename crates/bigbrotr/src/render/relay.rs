@@ -653,7 +653,8 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
 }
 
 /// The URL, `204 · clearnet · class nip77`, then the line `state` with its mark and the sentence of the relay
-/// (`relay_state::sentence`); a `dormant` relay shows its reason too, and a `down` one who else sees it up
+/// (`relay_state::sentence`); a `dormant` relay shows its reason too, a `down` one who else sees it up, and
+/// an alias when it was decided
 /// (docs/spec/cli.md#relay).
 fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
     let mut facts = vec![doc.relay_id.to_string(), word(&doc.network)];
@@ -690,12 +691,14 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
         let monitors = if n == 1 { "monitor" } else { "monitors" };
         format!("seen up by {} other {monitors} in 24 h", thousands(n))
     });
+    let decided = doc.alias_at_ms;
+    let decided = decided.map(|at| format!("decided {} UTC", minute(at)));
     let mark = mark(doc.state, doc.health, refusing, doc.failing);
     s.state(
         "state",
         mark,
         &word(&doc.state),
-        &[beside, seen.into_iter().collect()],
+        &[beside, seen.into_iter().chain(decided).collect()],
     );
 }
 
