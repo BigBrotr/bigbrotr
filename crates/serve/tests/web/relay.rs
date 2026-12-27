@@ -1,0 +1,447 @@
+//! The page of one relay (docs/spec/web.md#relay), over a socket, against the documents of the relay.
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use bigbrotr_core::doc::thousands;
+use bigbrotr_serve::{http, web};
+use serde_json::Value;
+
+use crate::common::{AGENT, OPS, app, asked, get, start};
+use crate::markup::{Tag, within};
+use crate::watched::{ALIAS, ONION, TWIN, cell, hrefs, page, percent, rows, serve, watched, words};
+
+const ONE: &str = "/relays/wss/r1.example";
+
+async fn json(addr: SocketAddr, target: &str) -> Value {
+    asked(addr, target, OPS).await.ok()
+}
+
+async fn shown(addr: SocketAddr, target: &str) -> Vec<Tag> {
+    page(&asked(addr, target, OPS).await)
+}
+
+/// The rows of the table of the block `id`, the cells of each joined by ` | `.
+fn table(page: &[Tag], id: &str) -> Vec<String> {
+    let rows = rows(within(page, id)).into_iter();
+    let line = |row: Vec<(String, String)>| {
+        let cells: Vec<String> = row.into_iter().map(|(_, text)| text).collect();
+        cells.join(" | ")
+    };
+    rows.map(line).collect()
+}
+
+/// `2026-12-08 14:05:03` of a time of a document.
+fn second(ms: &Value) -> String {
+    let ms = ms.as_i64().unwrap();
+    let day = web::fmt::day(ms.div_euclid(86_400_000));
+    let s = ms.rem_euclid(86_400_000) / 1_000;
+    format!("{day} {:02}:{:02}:{:02}", s / 3_600, s / 60 % 60, s % 60)
+}
+
+// Property (`web::relay_page_blocks`): each block of each tab of a relay that is watched in every way says the fields of
+// its documents: the facts under the title with the alias and the other relay of the host, the answer, the fact sheet, the
+// checks, the sessions, the record, and the NIP-11 document with what its last version changed. Source of truth: the
+// documents of `/v1` over the same socket, and the rows of `watched` and of `recorded::world`.
+#[tokio::test]
+async fn relay_page_blocks() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let doc = json(addr, "/v1/relays/wss/r1.example").await;
+    let stats = json(addr, "/v1/stats/relays/wss/r1.example").await;
+
+    let summary = shown(addr, ONE).await;
+    let main = words(within(&summary, "main"));
+    let since = second(&doc["discovered"]["at_ms"])[..10].to_owned();
+    let head = format!(
+        "Relay wss://r1.example activeupclearnetcollectedknown since {since}aliases {ALIAS}same host also as {TWIN}"
+    );
+    assert!(main.contains(&head), "{head}: {main}");
+    for (url, href) in [(ALIAS, "/relays/wss/alias.example/inbox"), (TWIN, "/relays/ws/r1.example")] {
+        assert!(hrefs(&summary).contains(&href), "{url}");
+    }
+    let reach = &stats["reach"];
+    let hours = reach["reachable_s"].as_f64().unwrap() + reach["unreachable_s"].as_f64().unwrap();
+    let hours = (hours / 3_600.0).round();
+    let share = percent(reach["reachable_share"].as_f64().unwrap());
+    let days = reach["days"].as_u64().unwrap();
+    let open = doc["latency"]["open_p50_ms"].as_u64().unwrap();
+    let read = doc["latency"]["read_p50_ms"].as_u64().unwrap();
+    let events = doc["collection"]["events_30d"].as_u64().unwrap();
+    let answer = format!(
+        "{share} reachable, of {hours} h measured in {days} days{open} ms to open, median of 24 h{events} events \
+         seen in 30 days"
+    );
+    assert!(main.contains(&answer), "{answer}: {main}");
+
+    let sheet = words(within(&summary, "sheet"));
+    let o = &doc["open_success"];
+    let left_out = ["limited", "refused", "unknown"].map(|word| o[word].as_u64().unwrap());
+    let judged = o["attempted"].as_u64().unwrap() - left_out.iter().sum::<u64>();
+    let alone = &doc["collection"]["seen_on_no_other"];
+    let month = alone["month"].as_str().unwrap();
+    let alone_share = percent(alone["share"].as_f64().unwrap());
+    for fact in [
+        format!("Reachable, 30 d: {share}of {hours} h"),
+        format!("Answered, 7 d: {} of {judged} round", o["ok"]),
+        format!("Open, median 24 h: {open} ms"),
+        format!("Read, median 24 h: {read} ms"),
+        "Measured from AS 24940, area u0, IPv4 and IPv6 (About)".to_owned(),
+        "Reads: open, as the last check saw".to_owned(),
+        "Writes: not tested".to_owned(),
+        format!("Gone with no cause, {month}: not audited"),
+        format!("Events seen, 30 d: {events}"),
+        format!("On no other relay, {month}: {alone_share}"),
+        "History covered: ".to_owned(),
+    ] {
+        assert!(sheet.contains(&fact), "{fact}: {sheet}");
+    }
+    let no_other = words(within(&summary, "alone"));
+    let declared = &alone["declared"];
+    let told = format!(
+        "{alone_share} of its events of the month, {}, were seen on no other relay here",
+        alone["events"]
+    );
+    let split = format!(
+        "a write relay for {}, does not for {}; for {} no stored relay list tells",
+        declared["yes"], declared["no"], declared["unknown"]
+    );
+    assert!(no_other.contains(&told) && no_other.contains(&split), "{no_other}");
+
+    // the numbers of both charts are the days of the document
+    let days = doc["health_days"].as_array().unwrap();
+    assert_eq!(days.len(), 29);
+    let numbers = table(&summary, "numbers");
+    for day in days {
+        let n = |field: &str| day[field].as_u64().unwrap();
+        let row = format!(
+            "{} | {} | {} | {} | {} | {} | {} | {} ms | {} ms",
+            day["day"].as_str().unwrap(),
+            n("rounds"),
+            n("answered"),
+            n("limited"),
+            n("refused"),
+            n("failed"),
+            n("unknown"),
+            n("open_p50_ms"),
+            n("read_p50_ms")
+        );
+        assert!(numbers.contains(&row), "{row}: {numbers:?}");
+    }
+    let gap = numbers.iter().filter(|row| row.contains("census stopped: unknown"));
+    assert_eq!(gap.count(), 1);
+    for day in doc["collection"]["days"].as_array().unwrap() {
+        let row = format!("{} | {}", day["day"].as_str().unwrap(), day["events"]);
+        assert!(numbers.contains(&row), "{row}: {numbers:?}");
+    }
+
+    let checks = shown(addr, &format!("{ONE}?view=checks")).await;
+    let latest = table(&checks, "checks");
+    let of_open = &doc["latest"]["open"];
+    let row = format!(
+        "open | ok | {} UTC | {} ms · v4 192.0.2.45 · tcp 61 ms, tls 22 ms, upgrade 8 ms; dns apart, 18 ms | relay",
+        second(&of_open["at_ms"]),
+        of_open["ms"]
+    );
+    assert!(latest.contains(&row), "{row}: {latest:?}");
+    assert!(latest.iter().any(|row| row.starts_with("nip11 | ok | ")));
+    assert!(latest.contains(&"write | not tested | – | – | relay".to_owned()), "{latest:?}");
+    let of_checks = json(addr, "/v1/relays/wss/r1.example/-/checks?since=30d").await;
+    let list = table(&checks, "list");
+    let items = of_checks["items"].as_array().unwrap();
+    assert_eq!(list.len(), items.len());
+    for (row, item) in list.iter().zip(items) {
+        let ms = item["ms"].as_u64().map_or("–".to_owned(), |ms| format!("{ms} ms"));
+        let of = format!(
+            "{} | {} | {} | {ms} | {} | –",
+            item["type"].as_str().unwrap(),
+            item["status"].as_str().unwrap(),
+            item["round"],
+            second(&item["at_ms"])
+        );
+        assert_eq!(*row, of);
+    }
+
+    let of_sessions = json(addr, "/v1/relays/wss/r1.example/-/sessions").await;
+    let sessions = shown(addr, &format!("{ONE}?view=sessions")).await;
+    let list = rows(within(&sessions, "list"));
+    let items = of_sessions["items"].as_array().unwrap();
+    assert_eq!(list.len(), items.len());
+    for (row, item) in list.iter().zip(items) {
+        assert_eq!(cell(row, ""), item["id"].to_string());
+        assert_eq!(cell(row, "method"), item["method"].as_str().unwrap());
+        assert_eq!(cell(row, "found"), item["found"].to_string());
+        assert_eq!(cell(row, "missing"), item["missing"].to_string());
+        assert!(cell(row, "ran").contains(&second(&item["started_ms"])));
+        assert!(row.iter().any(|(_, text)| *text == item["status"]));
+    }
+    // of 7 days: the three sessions of `watched`, each with another status
+    let week = table(&sessions, "week");
+    assert_eq!(
+        week,
+        [
+            "open | 1 | 0 | 0 | it runs now",
+            "ok | 0 | 1 | 0 | the whole window; every spot check passed",
+            "interrupted | 0 | 0 | 1 | a part: from its start to the last event that was read",
+        ]
+    );
+
+    let record = shown(addr, &format!("{ONE}?view=collection")).await;
+    assert!(words(within(&record, "removals")).contains("not audited"));
+    let coverage = json(addr, "/v1/coverage?relay=wss://r1.example").await;
+    let history = table(&record, "history");
+    let items = coverage["items"].as_array().unwrap();
+    assert_eq!(history.len(), items.len());
+    for (row, item) in history.iter().zip(items) {
+        let covered = percent(item["covered_share"].as_f64().unwrap());
+        assert!(row.starts_with(item["method"].as_str().unwrap()) && row.contains(&covered), "{row}");
+    }
+
+    let versions = json(addr, "/v1/relays/wss/r1.example/-/nip11").await;
+    let docs = shown(addr, &format!("{ONE}?view=docs")).await;
+    let list = table(&docs, "versions");
+    let items = versions["items"].as_array().unwrap();
+    assert_eq!((list.len(), items.len()), (2, 2));
+    for (row, item) in list.iter().zip(items) {
+        let sha256 = item["sha256"].as_str().unwrap();
+        assert!(row.starts_with(&sha256[..4]), "{row}");
+        assert!(row.contains(&second(&item["first_fetched_ms"])));
+        assert!(row.ends_with(&second(&item["last_fetched_ms"])));
+    }
+    let text = words(within(&docs, "doc"));
+    assert!(text.contains(r#""supported_nips": [ 1, 11, 77 ]"#), "{text}");
+    assert_eq!(
+        table(&docs, "diff"),
+        [
+            r#"limitation | not in the document | {"max_limit":500}"#,
+            "supported_nips | [1,11] | [1,11,77]",
+            r#"version | "1.0.2" | "1.0.4""#,
+        ]
+    );
+}
+
+// Property: another address of a relay has a page that says of which relay, since when, and nothing else, whatever tab is
+// asked for. Source of truth: `alias_of` and `alias_at_ms` of `/v1/relays/{relay}`.
+#[tokio::test]
+async fn relay_page_of_an_alias() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    crate::world::pg(&db, "UPDATE relay SET alias_at = '2026-11-19 08:00Z' WHERE id = 22").await;
+    for view in ["", "?view=checks", "?view=collection", "?view=sessions", "?view=docs"] {
+        let found = shown(addr, &format!("/relays/wss/alias.example/inbox{view}")).await;
+        let main = words(within(&found, "main"));
+        let says = format!("Relay {ALIAS} Alias of wss://r1.example, tested on 2026-11-19.");
+        assert!(main.contains(&says), "{main}");
+        assert!(hrefs(&found).contains(&ONE));
+        assert!(!found.iter().any(|t| t.is("block") || t.is("tabs")));
+    }
+}
+
+// Property: a relay that is down says since when, one that refuses says so in the place of its health, one behind a CDN is
+// at the edge of it, one that collect does not read says "not collected" on each part of the record and keeps the parts of
+// the census, and a time over Tor says so. Source of truth: the relays of `watched`, docs/spec/web.md#relay and
+// docs/spec/census.md#refusals.
+#[tokio::test]
+async fn relay_page_of_each_state() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let of = async |target: &str| words(within(&shown(addr, target).await, "main"));
+    let down = of("/relays/wss/r7.example").await;
+    assert!(down.contains("activedownclearnet"), "{down}");
+    let refuses = of("/relays/wss/r4.example").await;
+    assert!(refuses.contains("activerefuses this installation since 20"), "{refuses}");
+    assert!(refuses.contains("(HTTP 429 with Retry-After; host paused until 20"), "{refuses}");
+    let waits = of("/relays/wss/r3.example").await;
+    assert!(waits.contains("activewaiting (rate limit) until 20"), "{waits}");
+    let cdn = of("/relays/wss/r5.example").await;
+    assert!(cdn.contains("12 ms to open at the edge of its CDN, median of 24 h"), "{cdn}");
+    assert!(cdn.contains("Place: behind the CDN cloudflare"), "{cdn}");
+    let onion = of(&format!("/relays/{}", ONION.replacen("://", "/", 1))).await;
+    assert!(onion.contains("2.3 s to open through tor, median of 24 h"), "{onion}");
+
+    let dormant = of("/relays/wss/r19.example").await;
+    assert!(dormant.contains("dormant: checked once a day"), "{dormant}");
+    assert!(dormant.contains("not collected"), "{dormant}");
+    assert!(dormant.contains("Events seen, 30 d: not collected"), "{dormant}");
+    let record = of("/relays/wss/r19.example?view=collection").await;
+    assert!(record.contains("What the record has of this relay: not collected"), "{record}");
+    let sessions = of("/relays/wss/r19.example?view=sessions").await;
+    assert!(sessions.contains("Sessions: not collected"), "{sessions}");
+    let docs = of("/relays/wss/r19.example?view=docs").await;
+    assert!(docs.contains("no NIP-11 document of this relay is stored yet"), "{docs}");
+
+    for (target, status) in [
+        ("/relays/wss/nowhere.example", 404),
+        ("/relays/wss/r1.example?view=map", 400),
+        ("/relays/wss/r1.example?type=open", 400),
+        ("/relays/wss/r1.example?view=sessions&type=open", 400),
+        ("/relays/wss/r1.example?view=checks&type=fast", 400),
+        ("/relays/no-relay", 404),
+    ] {
+        assert_eq!(asked(addr, target, OPS).await.status, status, "{target}");
+    }
+}
+
+// Property (`web::relay_summary_reads`): the summary names the document of the relay and that of its statistics, and no
+// other one, and sends to ClickHouse no more statements than these two documents do. Source of truth: the source lines of
+// the page, and the statements that ClickHouse logged for the page and for the documents.
+#[tokio::test]
+async fn relay_summary_reads() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let found = shown(addr, ONE).await;
+    let documents: Vec<&str> = hrefs(&found).into_iter().filter(|href| href.starts_with("/v1/")).collect();
+    assert_eq!(documents.len(), 2, "{documents:?}");
+    assert_eq!(documents[0], "/v1/relays/wss/r1.example");
+    assert!(documents[1].starts_with("/v1/stats/relays/wss/r1.example?since="));
+    let mark = "SELECT 'the next page'";
+    for target in [ONE, documents[0], documents[1]] {
+        db.clickhouse().query(mark).execute().await.unwrap();
+        assert_eq!(asked(addr, target, OPS).await.status, 200);
+    }
+    let sent: Vec<String> = db
+        .query_log(
+            "SELECT query FROM system.query_log WHERE type != 'QueryStart' AND current_database = ? \
+             AND query_kind = 'Select' AND query NOT LIKE '%query_log%' ORDER BY query_start_time_microseconds",
+            8,
+        )
+        .await;
+    let sent: Vec<usize> = sent.split(|sql| sql.starts_with(mark)).skip(1).map(<[_]>::len).collect();
+    let [page, relay, stats] = sent[..] else {
+        panic!("{sent:?}")
+    };
+    assert!(page > 0 && page <= relay + stats, "{sent:?}");
+}
+
+// Property (`web::relay_paths_as_api`): a relay whose path has the words of a view, a separator or an escape opens its own
+// page, as in the API, and `?view=` is never a part of the address of a relay. Source of truth: the six relays of
+// `relay_path_vs_subresource` (crates/serve/tests/http/http.rs) and the names that their pages print.
+#[tokio::test]
+async fn relay_paths_as_api() {
+    let db = bigbrotr_store::testkit::TempDb::new().await;
+    crate::recorded::canon_loader(&db).await;
+    let urls = [
+        "wss://example.com",
+        "wss://example.com/checks",
+        "wss://example.com/-/checks",
+        "wss://example.com/%2D",
+        "wss://example.com/%5B",
+        "ws://[2606:4700:4700::1111]:7777/nostr",
+    ];
+    // a host has its name once: each relay of the first host stands beside the others
+    let relays = urls.iter().enumerate();
+    for (n, url) in relays {
+        let n = n + 1;
+        let host = if n == 6 { 2 } else { 1 };
+        let name = if n == 6 { "[2606:4700:4700::1111]" } else { "example.com" };
+        let sql = format!(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES ({host}, '{name}', 'clearnet') \
+               ON CONFLICT DO NOTHING; \
+             INSERT INTO relay (id, url, norm_version, host, network, state, state_at, discovered_at, \
+               discovered_source) OVERRIDING SYSTEM VALUE \
+             VALUES ({n}, '{url}', 1, {host}, 'clearnet', 'active', now(), now(), 'seed')"
+        );
+        crate::world::pg(&db, &sql).await;
+        let copy = format!(
+            "INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) \
+             VALUES ({n}, '{url}', 'clearnet', {host}, 1, 0, now64(3), 'seed')"
+        );
+        crate::world::ch(&db, &copy).await;
+    }
+    let addr = serve(&db).await;
+    for url in urls {
+        let path = http::link("/relays", &bigbrotr_core::url::canonical(url).unwrap(), None);
+        for (view, block) in [("", "sheet"), ("?view=checks", "checks"), ("?view=collection", "history")] {
+            let found = shown(addr, &format!("{path}{view}")).await;
+            let title = found.iter().position(|t| t.name == "h1").unwrap();
+            let end = found[title..].iter().position(|t| t.name == "/h1").unwrap();
+            assert_eq!(words(&found[title..title + end]), format!("Relay {url}"), "{path}{view}");
+            assert!(found.iter().any(|t| t.get("id") == Some(block)), "{path}{view}");
+        }
+    }
+}
+
+// Property (`web::relay_operator_block`, `web::relay_operator_contact`): the block for the operator of the relay names
+// this installation as its connections do, with the sockets, the checks and the events of the last day, what it asked
+// today, and the page for operators; the contact stands there only when one is set. Source of truth: the document of the
+// relay, and the `User-Agent` of the installation of the tests.
+#[tokio::test]
+async fn relay_operator_block() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let doc = json(addr, "/v1/relays/wss/r1.example").await;
+    let found = shown(addr, ONE).await;
+    let block = within(&found, "operator");
+    let says = words(block);
+    let sockets = &doc["live"]["sockets"];
+    let checks = doc["latency"]["checks"].as_u64().unwrap();
+    let received = thousands(doc["received"]["last_24h"].as_u64().unwrap());
+    let asked_of = &doc["asked"];
+    for line in [
+        format!("This installation reads the relay as {AGENT}"),
+        format!(
+            "In the last 24 h: {} live socket · {} history sockets · {checks} checks · {received} events received",
+            sockets["live"], sockets["history"]
+        ),
+        format!(
+            "{} (UTC): {} connections · {} requests · 17 MB of history · 2 refusals · HTTP 429 × 2",
+            asked_of["day"].as_str().unwrap(),
+            asked_of["connections"],
+            asked_of["requests"]
+        ),
+    ] {
+        assert!(says.contains(&line), "{line}: {says}");
+    }
+    assert_eq!((sockets["live"].as_u64(), checks), (Some(1), 2));
+    let operators = hrefs(block);
+    assert!(operators.iter().any(|href| href.ends_with("/operators") && AGENT.contains(href)), "{operators:?}");
+    assert!(says.contains("Contact of this installation: mailto:ops@example.org"), "{says}");
+    assert!(operators.contains(&"mailto:ops@example.org"));
+
+    let mut app = app(&db).await;
+    let serve = Arc::get_mut(&mut app).unwrap();
+    serve.installation.about.contact = None;
+    let addr = start(app, http::api(), web::pages()).await;
+    let found = shown(addr, ONE).await;
+    assert!(!words(within(&found, "operator")).contains("Contact"));
+}
+
+// Property (`web::relay_operator_refused`): while the relay refuses this installation, the block for its operator starts
+// with the refusal line of the head of the page and says until when no request goes out. Source of truth: the head of the
+// same page, and `refused.paused_until_ms` of the document.
+#[tokio::test]
+async fn relay_operator_refused() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let doc = json(addr, "/v1/relays/wss/r4.example").await;
+    let found = shown(addr, "/relays/wss/r4.example").await;
+    let until = second(&doc["refused"]["paused_until_ms"])[..16].to_owned();
+    let block = words(within(&found, "operator"));
+    let (_, block) = block.split_once("For the operator of this relay This relay ").unwrap();
+    let (line, after) = block.split_once(". ").unwrap();
+    let pause = format!("The pause is respected: no request until {until} UTC.");
+    assert!(after.starts_with(&pause), "{after}");
+    let head = found.iter().position(|t| t.is("tabs")).unwrap();
+    assert!(words(&found[..head]).contains(line), "{line}");
+}
+
+// Property: a visitor of a public installation gets the page of a relay with its title, its description and its canonical
+// address, without the parameters of a tab; the title and the description have no text of a stranger but the host. Source
+// of truth: docs/spec/web.md#share.
+#[tokio::test]
+async fn relay_page_to_share() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    for view in ["", "?view=docs"] {
+        let answer = get(addr, &format!("{ONE}{view}")).await;
+        let found = page(&answer);
+        let title = found.iter().find(|t| t.name == "title").unwrap();
+        assert!(title.text.starts_with("r1.example · relay · "), "{}", title.text);
+        let canonical = found.iter().find(|t| t.get("rel") == Some("canonical")).unwrap();
+        assert!(canonical.get("href").unwrap().ends_with(ONE), "{canonical:?}");
+        let of = found.iter().find(|t| t.get("name") == Some("description")).unwrap();
+        let description = of.get("content").unwrap();
+        assert!(description.starts_with("up · "), "{description}");
+        assert!(description.contains("10 events seen in 30 days. As of "), "{description}");
+    }
+}

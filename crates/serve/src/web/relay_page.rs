@@ -13,7 +13,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::time::Date;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{relay_lines, shell_word};
-use bigbrotr_query::missing;
+use bigbrotr_query::{ReadError, missing};
 use bigbrotr_query::stats::{self, Range, RelayAsk, When};
 use serde::Deserialize;
 
@@ -31,6 +31,9 @@ use crate::http::params::{self, Params};
 use crate::http::{App, Problem, Relay, link};
 
 pub(super) const PATH: &str = "/relays/{relay}";
+/// The formats of the two documents of the summary.
+pub(super) const RELAY: &str = "bigbrotr.relay/1";
+pub(super) const STATS: &str = "bigbrotr.stats.relay/1";
 /// The aliases that the line under the title names; the document has them all.
 const ALIASES: usize = 6;
 /// The closed UTC days of the charts.
@@ -127,15 +130,14 @@ pub(super) async fn relay(
     }
     let read = read?;
     let part = match &read {
-        relay_tabs::Read::Summary(stats) => summary(&of, &app, &doc, stats),
+        relay_tabs::Read::Summary(stats) => summary(&of, &app, &doc, stats.as_deref()),
         read => relay_tabs::part(&of, &doc, read, &list),
     };
-    let stats = match &read {
-        relay_tabs::Read::Summary(stats) => Some(&**stats),
-        _ => None,
+    let (stats, answer) = match &read {
+        relay_tabs::Read::Summary(stats) => (stats.as_deref(), answer(&doc, stats.as_deref())),
+        _ => (None, None),
     };
-    let answer = stats.and_then(|stats| answer(&doc, stats));
-    let mut sources = vec![of.source("bigbrotr.relay/1", doc.as_of_ms, of.document(None))];
+    let mut sources = vec![of.source(RELAY, doc.as_of_ms, of.document(None))];
     sources.extend(part.sources);
     Ok(Html::of(&RelayPage {
         title: Title {
@@ -166,14 +168,25 @@ pub(super) async fn relay(
 
 /// The statistics of a relay that the summary reads: of the last 30 days, so that they do not count the overlap of every
 /// month. The reach has a window of its own.
-pub(super) async fn of_30_days(of: &Of<'_>) -> Result<StatsRelayDoc, Problem> {
+pub(super) async fn of_30_days(of: &Of<'_>) -> Result<Option<StatsRelayDoc>, Problem> {
     let since = When::parse(&since_30_days(of.now_ms)).ok();
+    statistics(of, Range { since, until: None }).await
+}
+
+/// The statistics of a relay in `range`; `None` before the first closed day, when no table of them has a row.
+pub(super) async fn statistics(
+    of: &Of<'_>,
+    range: Range,
+) -> Result<Option<StatsRelayDoc>, Problem> {
     let ask = RelayAsk {
         url: of.url.clone(),
-        range: Range { since, until: None },
+        range,
         as_of: None,
     };
-    Ok(stats::relay(of.visit.query(), &ask, of.visit.budget()).await?)
+    match stats::relay(of.visit.query(), &ask, of.visit.budget()).await {
+        Err(ReadError::NoStatistics { .. }) => Ok(None),
+        doc => Ok(Some(doc?)),
+    }
 }
 
 pub(super) fn since_30_days(now_ms: i64) -> String {
@@ -233,7 +246,7 @@ impl AliasPage {
                 as_of_ms: Some(doc.as_of_ms),
                 // the relay has the page of what is known of it
                 share: None,
-                sources: vec![of.source("bigbrotr.relay/1", doc.as_of_ms, of.document(None))],
+                sources: vec![of.source(RELAY, doc.as_of_ms, of.document(None))],
                 ..base
             },
         }
@@ -336,12 +349,12 @@ fn alert(alert: &RelayAlert) -> Html {
 }
 
 /// Does it answer, and how fast from here; a relay that nothing measured has no answer.
-fn answer(doc: &RelayDoc, stats: &StatsRelayDoc) -> Option<Html> {
-    let reach = stats.reach.as_ref();
+fn answer(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> Option<Html> {
+    let reach = stats.and_then(|stats| stats.reach.as_ref());
     let measured = reach.and_then(|reach| Some((reach.reachable_share?, reach)));
     let (value, words) = if let Some((share, reach)) = measured {
         let hours = cells::hours(reach.reachable_s.saturating_add(reach.unreachable_s));
-        let words = format!("of {{}} measured in {} days it was reachable", reach.days);
+        let words = format!("reachable, of {{}} measured in {} days", reach.days);
         (fmt::share(share), cells::with(&words, hours))
     } else if let Some(rounds) = cells::rounds(&doc.open_success) {
         let words = match cells::left_out(&doc.open_success) {
@@ -350,7 +363,11 @@ fn answer(doc: &RelayDoc, stats: &StatsRelayDoc) -> Option<Html> {
         };
         (rounds, fmt::said(&words))
     } else {
-        return None;
+        // the first hours: no round of it is judged yet
+        let health = doc.health.filter(|health| *health != Health::Unknown)?;
+        let at = fmt::moment(doc.latest.open.as_ref()?.at_ms, fmt::To::Minute);
+        let words = format!("at the last check, {at} UTC");
+        (cells::health(health, None), fmt::said(&words))
     };
     let path = cells::path_of(doc.network, relay_facts::cdn(doc));
     let open = doc.latency.open_p50_ms.map(|ms| {
@@ -473,15 +490,15 @@ fn summary(
     of: &Of<'_>,
     app: &App,
     doc: &RelayDoc,
-    stats: &StatsRelayDoc,
+    stats: Option<&StatsRelayDoc>,
 ) -> Part {
     let collection = doc.collection.as_ref();
     let month = month_of(doc);
     let last = of.now_ms.div_euclid(fmt::DAY_MS) - 1;
-    let to = stats.complete.complete_to.as_str();
-    let days = collection.and_then(|c| c.days.as_deref());
+    let to = stats.map(|stats| stats.complete.complete_to.as_str());
+    let days = collection.and_then(|c| c.days.as_deref()).zip(to);
     let events = match days {
-        Some(days) => events(days, to),
+        Some((days, to)) => events(days, to),
         None => {
             let word = state::word("collection.days", &doc.missing);
             let word = word.unwrap_or(MissingWord::NotYet);
@@ -492,7 +509,7 @@ fn summary(
     let agent = app.installation.user_agent();
     let contact = app.installation.about.contact.as_deref();
     let html = Html::of(&Summary {
-        groups: groups(relay_facts::facts(doc, Some(stats), month)),
+        groups: groups(relay_facts::facts(doc, stats, month)),
         vantage: cells::vantage(&doc.latency.vantage),
         no_other: collection
             .and_then(|c| c.seen_on_no_other.as_ref())
@@ -500,7 +517,7 @@ fn summary(
         health: health.figure,
         health_to: fmt::day(last),
         events: events.figure,
-        events_to: days.map(|_| to.to_owned()),
+        events_to: days.map(|(_, to)| to.to_owned()),
         operator: Operator::new(doc, agent, contact),
     });
     let json = format!("{}?since={}", of.stats(), since_30_days(of.now_ms));
@@ -508,7 +525,11 @@ fn summary(
         body: html,
         numbers: vec![health.numbers, events.numbers],
         method: METHOD.iter().map(|line| fmt::said(line)).collect(),
-        sources: vec![of.source("bigbrotr.stats.relay/1", doc.as_of_ms, json)],
+        // before the first closed day the document is a refusal
+        sources: stats
+            .map(|_| of.source(STATS, doc.as_of_ms, json))
+            .into_iter()
+            .collect(),
     }
 }
 

@@ -80,7 +80,8 @@ struct Column {
 struct Known {
     url: RelayUrl,
     doc: RelayDoc,
-    stats: StatsRelayDoc,
+    /// `None` before the first closed day.
+    stats: Option<StatsRelayDoc>,
 }
 
 /// Why a relay has no facts here, in the words of its cell, and the URL rules that wrote its address.
@@ -157,7 +158,7 @@ async fn overlaps(visit: &Visit, columns: &[Column]) -> Result<Vec<Overlap>, Pro
         .filter_map(|column| Some((column, column.known.as_ref().ok()?)))
         .collect();
     let month = known.first().and_then(|(_, known)| {
-        let month = home::last_month(&known.stats.complete.complete_to)?;
+        let month = home::last_month(&known.stats.as_ref()?.complete.complete_to)?;
         Some((When::parse(&month).ok()?, month))
     });
     let Some((when, month)) = month else {
@@ -285,10 +286,10 @@ impl ComparePage {
         let mut sources = Vec::new();
         for known in known() {
             let of = |prefix: &str| crate::http::link(prefix, &known.url, None);
-            sources.push(source("bigbrotr.relay/1", of("/v1/relays")));
+            sources.push(source(relay_page::RELAY, of("/v1/relays")));
             let since = relay_page::since_30_days(now_ms);
             let stats = format!("{}?since={since}", of("/v1/stats/relays"));
-            sources.push(source("bigbrotr.stats.relay/1", stats));
+            sources.extend(known.stats.as_ref().map(|_| source(relay_page::STATS, stats)));
         }
         let pairs = overlaps.iter();
         sources.extend(pairs.map(|pair| source("bigbrotr.stats.overlap/1", pair.json.clone())));
@@ -341,7 +342,7 @@ fn groups(columns: &[Column]) -> Vec<(&'static str, Vec<Row>)> {
         .iter()
         .map(|known| {
             let known = known.as_ref()?;
-            Some(relay_facts::facts(&known.doc, Some(&known.stats), month).into_iter())
+            Some(relay_facts::facts(&known.doc, known.stats.as_ref(), month).into_iter())
         })
         .collect();
     let health = columns.iter().map(|column| {

@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::End;
-use bigbrotr_query::stats::{self, Range, RelayAsk};
+use bigbrotr_query::stats::Range;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, MAX_LIMIT};
 use bigbrotr_query::{By, CheckFilter, CoverageFilter, SessionFilter};
 use serde_json::Value as Json;
@@ -24,7 +24,7 @@ use super::fmt::{self, To};
 use super::html::Html;
 use super::relay_cells as cells;
 use super::relay_facts as facts;
-use super::relay_page::{Of, Part, Tab, of_30_days, why};
+use super::relay_page::{Of, Part, STATS, Tab, of_30_days, statistics, why};
 use super::state::{self, Lens};
 use super::coverage;
 use crate::http::Problem;
@@ -98,9 +98,9 @@ impl List {
 
 /// What a tab reads beside the document of the relay.
 pub(super) enum Read {
-    Summary(Box<StatsRelayDoc>),
+    Summary(Option<Box<StatsRelayDoc>>),
     Checks(ChecksDoc),
-    Collection(Box<StatsRelayDoc>, CoverageDoc),
+    Collection(Option<Box<StatsRelayDoc>>, CoverageDoc),
     /// Those of the last 7 days, and those of the list.
     Sessions(SessionsDoc, SessionsDoc),
     /// The versions, the current one and the one before it.
@@ -111,22 +111,17 @@ pub(super) async fn read(tab: Tab, of: &Of<'_>, list: &List) -> Result<Read, Pro
     let (q, budget, url) = (of.visit.query(), of.visit.budget(), of.url);
     let page = &list.page;
     Ok(match tab {
-        Tab::Summary => Read::Summary(Box::new(of_30_days(of).await?)),
+        Tab::Summary => Read::Summary(of_30_days(of).await?.map(Box::new)),
         Tab::Checks => {
             let checks = q.checks(url, &list.checks, page.limit, page.after(), budget);
             Read::Checks(checks.await?)
         }
         Tab::Collection => {
-            let ask = RelayAsk {
-                url: url.clone(),
-                range: Range::default(),
-                as_of: None,
-            };
             let filter = of_relay(of);
             let coverage = q.coverage(By::Relay, &filter, DEFAULT_LIMIT, None, budget);
-            let stats = stats::relay(q, &ask, budget);
+            let stats = statistics(of, Range::default());
             let (stats, coverage) = of.visit.both(stats, coverage).await;
-            Read::Collection(Box::new(stats?), coverage?)
+            Read::Collection(stats?.map(Box::new), coverage?)
         }
         Tab::Sessions => {
             let week = SessionFilter {
@@ -170,7 +165,9 @@ pub(super) fn part(of: &Of<'_>, doc: &RelayDoc, read: &Read, list: &List) -> Par
             sources: Vec::new(),
         },
         Read::Checks(checks) => of_checks(of, doc, checks, list),
-        Read::Collection(stats, coverage) => of_collection(of, doc, stats, coverage),
+        Read::Collection(stats, coverage) => {
+            of_collection(of, doc, stats.as_deref(), coverage)
+        }
         Read::Sessions(week, sessions) => of_sessions(of, doc, week, sessions, list),
         Read::Docs(versions, newest) => of_documents(of, doc, versions, newest),
     }
@@ -505,12 +502,12 @@ fn delays(buckets: &[ArrivalDelay]) -> Vec<Delay> {
 fn of_collection(
     of: &Of<'_>,
     doc: &RelayDoc,
-    stats: &StatsRelayDoc,
+    stats: Option<&StatsRelayDoc>,
     coverage: &CoverageDoc,
 ) -> Part {
     let collection = doc.collection.as_ref();
     let one = collection.and_then(|c| c.removals.as_ref());
-    let months = stats.removals.as_deref();
+    let months = stats.and_then(|stats| stats.removals.as_deref());
     let mut removals: Vec<&Removals> = months.map_or_else(|| one.into_iter().collect(), |m| m.iter().collect());
     removals.sort_by(|a, b| b.month.cmp(&a.month));
     let nip11 = doc.latest.nip11.as_ref();
@@ -529,7 +526,11 @@ fn of_collection(
             .then(|| state::block("What the record has of this relay", word, &why(word))),
         removals: removals.into_iter().take(MONTHS).map(Removed::new).collect(),
         declared,
-        delays: delays(stats.arrival_delay.as_deref().unwrap_or_default()),
+        delays: delays(
+            stats
+                .and_then(|stats| stats.arrival_delay.as_deref())
+                .unwrap_or_default(),
+        ),
         vantage: cells::vantage(&doc.latency.vantage),
         bands,
     });
@@ -548,10 +549,11 @@ fn of_collection(
                  never asked for is unknown, and not empty.",
             ),
         ],
-        sources: vec![
-            of.source("bigbrotr.stats.relay/1", doc.as_of_ms, of.stats()),
-            of.source("bigbrotr.coverage/1", coverage.page.as_of_ms, json),
-        ],
+        sources: stats
+            .map(|_| of.source(STATS, doc.as_of_ms, of.stats()))
+            .into_iter()
+            .chain([of.source("bigbrotr.coverage/1", coverage.page.as_of_ms, json)])
+            .collect(),
     }
 }
 

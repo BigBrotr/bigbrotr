@@ -96,10 +96,11 @@ pub(super) async fn relays(
 ) -> Result<Html, Problem> {
     let view: Option<View> = p.one("view", params::word);
     let mut filter = matching(&mut p);
+    // the form of a part of a host sends its field also when it is empty
+    filter.q = filter.q.filter(|q| !q.is_empty());
     let sort: Option<Sort> = p.one("sort", params::word);
     let asked = p.page();
     p.done()?;
-    // the form of a part of a host sends its fields, also the empty one
     let address = Address::of(&params::pairs(query.as_deref().unwrap_or_default())?);
     let (q, budget) = (visit.query(), visit.budget());
     let here = q.collection().await?;
@@ -201,7 +202,8 @@ impl Asked {
             }
         }
         words.push(format!("--sort {}", self.sort()));
-        words.join(" ")
+        // a part of a host is a text of the request
+        fmt::visible(&words.join(" "))
     }
 }
 
@@ -544,7 +546,6 @@ struct ListPage {
     head: &'static str,
     order: &'static str,
     matching: u64,
-    csv: Option<String>,
     columns: Vec<Column>,
     rows: Vec<Row>,
     /// The page that puts relays side by side; `None` for a view with no form.
@@ -599,7 +600,6 @@ impl ListPage {
                 Sort::ReachableShare => "reachable, 30 d",
             },
             matching: doc.matching,
-            csv: context.json(format!("{json}&format=csv")),
             rows: doc.items.iter().map(|item| row(context, item)).collect(),
             compare: {
                 let compare = super::compare::PATH;

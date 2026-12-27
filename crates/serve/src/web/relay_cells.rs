@@ -122,11 +122,8 @@ fn share_of_hours(share: f64, measured_s: u64, unknown_s: u64) -> Html {
 pub(super) fn rounds(o: &OpenSuccess) -> Option<Html> {
     let left_out = o.limited + o.refused + o.unknown;
     let judged = o.attempted.checked_sub(left_out).filter(|n| *n > 0)?;
-    let of = format!(
-        "{} of {} rounds",
-        fmt::count(o.ok),
-        fmt::count(judged)
-    );
+    let rounds = if judged == 1 { "round" } else { "rounds" };
+    let of = format!("{} of {} {rounds}", fmt::count(o.ok), fmt::count(judged));
     Some(fmt::said(&of))
 }
 

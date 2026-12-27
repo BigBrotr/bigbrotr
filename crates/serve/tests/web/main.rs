@@ -8,6 +8,7 @@ mod chart;
 #[allow(dead_code)] // each test binary uses its part
 #[path = "../common/mod.rs"]
 mod common;
+mod compare;
 mod coverage;
 mod event;
 mod events;
@@ -21,11 +22,14 @@ mod map;
 mod markup;
 mod public;
 mod reads;
+mod relay;
+mod relays;
 #[allow(dead_code)]
 #[path = "../http/recorded.rs"]
 mod recorded;
 mod status;
 mod story;
+mod watched;
 mod web;
 #[allow(dead_code)]
 #[path = "../../../store/tests/lookup/world.rs"]
