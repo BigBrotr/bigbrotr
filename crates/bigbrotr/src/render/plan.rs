@@ -2,7 +2,7 @@
 //! person may stop it (docs/spec/cli.md#output).
 
 use bigbrotr_store::ops::Plan;
-use bigbrotr_store::ops::restore::{Damaged, PlanDoc};
+use bigbrotr_store::ops::restore::{Damaged, PlanDoc, Room};
 use bigbrotr_store::ops::stop::{Stop, StopState};
 
 use super::form::{bytes, counted, hour_minute, word};
@@ -58,8 +58,38 @@ pub(crate) fn restore(doc: &PlanDoc, style: &Style) -> String {
         )
     };
     s.push_str(&lacks(doc, style));
+    s.push_str(&room(&doc.room, style));
     s.push_str(&stop(&doc.stop, style));
     s
+}
+
+/// The room on the disk for the record and for what comes after it. A backup whose restore would not end there has no plan.
+fn room(room: &Room, style: &Style) -> String {
+    if !style.tty {
+        return format!(
+            "room\t{}\t{}\t{}\t{}\n",
+            room.free_bytes, room.rebuilt_bytes, room.history_guard_bytes, room.missing_bytes
+        );
+    }
+    let free = bytes(room.free_bytes);
+    let rebuilt = format!(
+        "the {} that are built again after it",
+        bytes(room.rebuilt_bytes)
+    );
+    let text = match room.missing_bytes {
+        0 => format!(
+            "{free} are free: enough for the backup and {rebuilt} {}",
+            style.ok()
+        ),
+        missing => format!(
+            "{free} are free: enough for the backup, but {} are missing for {rebuilt} and the {} that stay free. \
+             History and what is built again wait until there is room {}",
+            bytes(missing),
+            bytes(room.history_guard_bytes),
+            style.attention()
+        ),
+    };
+    sentence("room", &text)
 }
 
 /// The parts of the backup that lack a file at the target, and what the restore puts in the place of each: a plan reads
