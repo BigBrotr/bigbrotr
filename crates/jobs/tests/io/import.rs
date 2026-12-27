@@ -23,6 +23,7 @@ use bigbrotr_jobs::io::import::report::{
 use bigbrotr_jobs::io::import::{ImportCmd, Plan, Run, Said, What, Writing};
 use bigbrotr_jobs::io::{Error, Name};
 use bigbrotr_jobs::stats::day;
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::interrupt;
@@ -1022,7 +1023,7 @@ async fn never_local() {
         .batch_execute(&format!(
             "UPDATE collect_stop SET clean = true; \
              INSERT INTO derived (tbl, done_ins, epoch, canon, kept_months, state, updated) \
-             VALUES ('relay_span', {}, 1, 1, '{{}}', 'ok', now())",
+             VALUES ('relay_span', {}, 1, 0, '{{}}', 'ok', now())",
             ins - 1
         ))
         .await
@@ -1045,7 +1046,12 @@ async fn never_local() {
 
     let (report, _) = here.import(&folder, None).await.unwrap();
     assert_eq!((report.events.known, report.relays.known), (6, 1));
-    closed(now + Duration::from_secs(2 * 86_400)).await;
+    // The folder brought an alias, so the import loaded another relay map, and the table counts by it before its next day.
+    let moved = rebuild::run(job, &["relay_span"], Removed::Keep, now, ONE);
+    let moved = Box::pin(moved).await.unwrap().unwrap();
+    assert!(moved.failed.is_empty(), "{:?}", moved.failed);
+    let later = now + Duration::from_secs(2 * 86_400);
+    closed(later).await;
     assert_eq!(here.ch(LOCAL).await, rows);
     assert_eq!(
         here.ch("SELECT toString((src, count())) FROM sightings FINAL WHERE src != 0 GROUP BY src")
@@ -3832,6 +3838,34 @@ fn prints_the_examples() {
             assert!(line.chars().count() <= 80, "{line}");
         }
     }
+}
+
+// Property (docs/spec/data.md#graph-files): a folder with a filter has no graph, and its import writes the same events and
+// sightings as the one of the folder that `--graph` made. Source of truth: the rows of the two installations.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_graph_changes_no_import() {
+    let (there, dir) = origin().await;
+    fixture::put_graph(&there, &fixture::SPANS, CUT).await;
+    fixture::ranking(41, CUT).write(&there).await;
+    let mut held = Vec::new();
+    for graph in [false, true] {
+        let out = dir.join(if graph { "with" } else { "without" });
+        let cmd = ExportCmd {
+            kinds: vec![1, 3],
+            graph,
+            ..command(&out)
+        };
+        export(&there, cmd).await.unwrap();
+        assert_eq!(manifest_of(&out)["tables"]["follows"].is_object(), graph);
+        let here = Here::new().await;
+        let (report, _) = here.import(&out, None).await.unwrap();
+        assert!(report.events.new > 0);
+        let [mut events, mut sightings] = [here.ch(EVENTS).await, here.ch(SIGHTINGS).await];
+        events.sort();
+        sightings.sort();
+        held.push((events, sightings));
+    }
+    assert_eq!(held[0], held[1]);
 }
 
 // Property (`import::skips_derived_graph_files`): an import of a folder with the graph writes no row of its tables, says

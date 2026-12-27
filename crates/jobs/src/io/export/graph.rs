@@ -1,6 +1,7 @@
 //! The files of the follow graph for graph tools (docs/spec/data.md#export): the edges, and the newest converged run of
-//! the ranking with its keys. They are of the whole installation and whole in each folder, whatever the filter and
-//! `--after`: a list of a later day changes the spans of the days before it.
+//! the ranking with its keys. They are of the whole installation and whole in each folder that has them, also with
+//! `--after`: a list of a later day changes the spans of the days before it. So a folder with a filter has them only when
+//! `--graph` asks for them: they can be many times its size.
 
 use std::fmt;
 
@@ -111,15 +112,18 @@ pub(super) struct Graph {
     select: Select,
     /// The installation ranks.
     ranks: bool,
+    /// The folder has the files.
+    in_folder: bool,
 }
 
 impl Graph {
-    /// What the folder of the cut `as_of` holds; `ranks`: `[rank] seeds` holds a key.
+    /// What the installation has at the cut `as_of`; `ranks`: `[rank] seeds` holds a key; `in_folder`: the folder gets it.
     pub(super) async fn at(
         job: Job<'_>,
         as_of: u16,
         public: bool,
         ranks: bool,
+        in_folder: bool,
     ) -> Result<Graph, Error> {
         let found = found(job, as_of).await?;
         let select = Select {
@@ -140,11 +144,21 @@ impl Graph {
             found,
             select,
             ranks,
+            in_folder,
         })
     }
 
-    /// The tables that the installation can fill, each with what its files hold.
+    /// The tables of the folder, each with what its files hold.
     pub(super) fn sources(&self) -> impl Iterator<Item = (&'static Source, &Select)> {
+        self.filled().filter(|_| self.in_folder)
+    }
+
+    /// The tables that the installation can fill and that the folder does not have.
+    pub(super) fn left_out(&self) -> impl Iterator<Item = (&'static Source, &Select)> {
+        self.filled().filter(|_| !self.in_folder)
+    }
+
+    fn filled(&self) -> impl Iterator<Item = (&'static Source, &Select)> {
         const ALL: &[Source; 4] = &SOURCES;
         let [follows, follow_span, rank, rank_runs] = ALL;
         let edges = [follows, follow_span].into_iter();
@@ -157,7 +171,7 @@ impl Graph {
     /// Why the folder has no follows where the installation has follow lists: the spans of the cut are nowhere.
     pub(super) fn no_follows(&self) -> Option<NoFollows> {
         let lists = self.found.lists;
-        if self.found.has_lists == 0 {
+        if self.found.has_lists == 0 || !self.in_folder {
             None
         } else if lists.day > self.select.as_of {
             Some(NoFollows::Later(date(lists.day.into())))
@@ -168,9 +182,10 @@ impl Graph {
 
     /// Stops the export when the follow lists moved on since the plan: a file could hold a part of two days.
     pub(super) async fn is_unchanged(&self, job: Job<'_>) -> Result<(), Stop> {
-        let now = found(job, self.select.as_of).await?;
-        if self.found.has_lists == 0 || self.no_follows().is_some() || now.lists == self.found.lists
-        {
+        if !self.in_folder || self.found.has_lists == 0 || self.no_follows().is_some() {
+            return Ok(());
+        }
+        if found(job, self.select.as_of).await?.lists == self.found.lists {
             return Ok(());
         }
         Err(Stop::Text(

@@ -118,15 +118,15 @@ pub async fn read(c: &impl GenericClient) -> Result<Option<Seen>, Error> {
     .transpose()
 }
 
-/// The events that the record has got (`counted`). A removal does not lower it, but for an import that is undone, whose
-/// job row goes with it, and a restore, which counts the record.
+/// The events that the record has got (`counted`). A removal does not lower it, but for an import that is undone, by the
+/// events that went with it, and a restore, which counts the record.
 pub async fn stored(c: &impl GenericClient) -> Result<Option<u64>, Error> {
     let all = counted(c).await?;
     Ok(all.map(|n| u64::try_from(n).unwrap_or(0)))
 }
 
-/// The sum of the events of `seen`, of those that each import brought new, and of what each restore found more or less
-/// than these say (`job::RECOUNT`). `None` with no row of any.
+/// The sum of the events of `seen`, of those that each import brought new, and of what each restore and each undone
+/// import found more or less than these say (`job::RECOUNT`). `None` with no row of any.
 pub(crate) async fn counted(c: &impl GenericClient) -> Result<Option<i64>, Error> {
     let at = "read how many events the record has got";
     let row = c
