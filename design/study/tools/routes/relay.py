@@ -466,7 +466,7 @@ MEANING = {
     "refused_size": "NIP-77 refused even at a 1 h window; nothing covered",
     "refused_age": "the relay refuses dates past an age; nothing covered",
     "violation": "invalid or unserved ids over 1 %; nothing covered",
-    "inconsistent": "a spot check found a claimed absence false; nothing covered",
+    "inconsistent": "two answers do not agree: this window is not proven",
 }
 # the sessions of relay.damus.io that ran in the last 24 h (collect.md#revisit): the live subscription, the hourly NIP-77
 # revisit of the last 48 h, one daily audit of a month, two history windows. id, method, access, from, to, started,

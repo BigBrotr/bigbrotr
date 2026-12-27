@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   status  Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
                 'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
                 'no_credit' = 9, 'inconsistent' = 10) CODEC(LZ4),
-  compared UInt64 DEFAULT 0 CODEC(LZ4),             -- neg audit: ids of the local set compared (v0.5)
+  compared UInt64 DEFAULT 0 CODEC(LZ4),             -- ok audit: ids of the local set compared; 0 for every other session
   missing_known UInt64 DEFAULT 0 CODEC(LZ4),        -- req: known ids of the walked stretches that the walk did not return (v0.3)
   -- the window that the filter asked, both ends included; from 1 to 0 when it has no until: the req session of a live REQ
   asked_from UInt64 MATERIALIZED if(JSONHas(filter, 'until'), JSONExtractUInt(filter, 'since'), 1) CODEC(LZ4),
@@ -113,7 +113,7 @@ CREATE TABLE IF NOT EXISTS sessions (
 ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- One row per ok audit session (neg, anonymous or auth) that found a horizon; empty until the audit
+-- One row per ok audit (a neg session over a month that history covered) that found a horizon
 CREATE TABLE IF NOT EXISTS retention (
   relay   UInt32         COMMENT 'The address audited, as sessions.relay.' CODEC(ZSTD(3)),
   at      DateTime64(3)  COMMENT 'End of the session.' CODEC(ZSTD(3)),
@@ -127,8 +127,8 @@ CREATE TABLE IF NOT EXISTS retention (
 SETTINGS non_replicated_deduplication_window = 10000,  -- the chain inserts with token 'retention:<epoch>'
          fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- One row per event that an ok session finds gone from inside the retained range of a relay, or back on it; empty until
--- the audit. The partitions and the head of the key are those of sightings: the two are read together
+-- One row per event that an ok session finds gone from inside the retained range of a relay, or back on it. The partitions
+-- and the head of the key are those of sightings: the two are read together
 CREATE TABLE IF NOT EXISTS transitions (
   created_at UInt64                        COMMENT 'created_at of the event.' CODEC(Delta, ZSTD(3)),
   id         FixedString(32)               COMMENT 'Event id.' CODEC(ZSTD(3)),
@@ -1932,7 +1932,7 @@ CREATE OR REPLACE VIEW bb.session (
   status        Enum8('open' = 0, 'ok' = 1, 'interrupted' = 2, 'saturated' = 3, 'refused_auth' = 4,
                       'refused_size' = 5, 'refused_age' = 6, 'refused' = 7, 'violation' = 8,
                       'no_credit' = 9, 'inconsistent' = 10) COMMENT 'How the session ended (docs/spec/data.md#sessions).',
-  compared      Nullable(UInt64)                COMMENT 'neg audit: ids of the local set that it compared with the relay (from v0.5); NULL when it compared none.',
+  compared      Nullable(UInt64)                COMMENT 'Audit: ids of the local set that it compared with the relay; NULL for every other session.',
   missing_known UInt64                          COMMENT 'req: known ids of the walked stretches that the walk did not return.'
 ) AS
 SELECT s.id AS id, r.url AS url, s.relay AS relay_id, s.access AS access, s.method AS method, s.filter AS filter,
@@ -2120,8 +2120,13 @@ WITH
              FROM (SELECT DISTINCT toDateOrZero(toString(r.month * 100 + 1)) AS month FROM bigbrotr.replication AS r)
              WHERE t > 0 AND w_from < w_to)
 SELECT c.month AS month, c.relay AS relay, h.before[c.month] AS weight,
-       -- the relay had an event of the month or an older one, and no horizon that an audit found meets the month
-       if(notEmpty(h.before) AND h.first <= c.month AND NOT arrayExists(x -> x.1 < c.m_to AND x.2 > c.m_from, g.gone),
+       -- the relay had an event of the month or an older one, and the horizons that the audits found take at most 10% of
+       -- the month
+       if(notEmpty(h.before) AND h.first <= c.month
+            AND arrayReduce('intervalLengthSum',
+                            arrayMap(x -> greatest(x.1, c.w_from),
+                                     arrayFilter(x -> x.1 < c.w_to AND x.2 > c.w_from, g.gone) AS of_month),
+                            arrayMap(x -> least(x.2, c.w_to), of_month)) <= 0.1 * (c.w_to - c.w_from),
           arrayFilter((k, s) -> s >= 0.9 * (c.w_to - c.w_from), v.kinds, v.covered), []) AS covering,
        skipped
 FROM (SELECT month, m_from, m_to, w_from, w_to, x.1 AS relay FROM months
@@ -2243,7 +2248,8 @@ FROM (SELECT toDateOrZero(toString(m.month * 100 + 1)) AS month, kind, k AS rela
       FROM bigbrotr.replication AS m FINAL WHERE ins <= done GROUP BY month, kind, relays HAVING events != 0) AS t
 LEFT JOIN (
   SELECT q.month AS month, q.kind AS kind, toNullable(sum(s.relays)) AS collected,
-         toNullable(sumIf(s.relays, arrayExists(c -> NOT arrayExists(r -> r.1 <= q.kind AND q.kind <= r.2, c), s.covering) AS is_covered))
+         toNullable(sumIf(s.relays, arrayExists(c -> NOT arrayExists(r -> r.1 <= q.kind AND q.kind <= r.2, c), s.covering)
+                                       AND q.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted')) AS is_covered))
            AS covered,
          sumIf(s.weight, is_covered) / nullIf(sum(s.weight), 0) AS share,
          toNullable(ifNull(covered / nullIf(collected, 0) < 0.8, true) OR ifNull(share < 0.8, false)) AS low
@@ -2418,7 +2424,8 @@ SELECT t.month AS month, t.kind AS kind, t.count_by AS count_by, t.relays AS rel
 FROM counts AS t
 LEFT JOIN (
   SELECT q.month AS month, q.kind AS kind, toNullable(sum(s.relays)) AS collected,
-         toNullable(sumIf(s.relays, arrayExists(c -> NOT arrayExists(r -> r.1 <= q.kind AND q.kind <= r.2, c), s.covering) AS is_covered))
+         toNullable(sumIf(s.relays, arrayExists(c -> NOT arrayExists(r -> r.1 <= q.kind AND q.kind <= r.2, c), s.covering)
+                                       AND q.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted')) AS is_covered))
            AS covered,
          sumIf(s.weight, is_covered) / nullIf(sum(s.weight), 0) AS share,
          toNullable(ifNull(covered / nullIf(collected, 0) < 0.8, true) OR ifNull(share < 0.8, false)) AS low
@@ -2928,7 +2935,7 @@ CREATE OR REPLACE VIEW bb.transition (
   created_at  UInt64        COMMENT 'created_at of the event, Unix seconds.',
   relay       String        COMMENT 'The canonical relay (relay map).',
   change      Enum8('gone' = 1, 'back' = 2) COMMENT 'gone: the relay no longer served the event; back: it served it again.',
-  observed_at DateTime64(3) COMMENT 'End of the audit session that found the change, UTC milliseconds.',
+  observed_at DateTime64(3) COMMENT 'End of the session that found the change, UTC milliseconds.',
   session     UInt64        COMMENT 'That session (bb.session).'
 ) AS
 SELECT lower(hex(t.id)) AS id, t.created_at AS created_at, r.url AS relay, t.state AS change, t.at AS observed_at,
@@ -2937,7 +2944,7 @@ FROM bigbrotr.transitions AS t FINAL
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r
         ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(t.relay), t.relay)
 SETTINGS do_not_merge_across_partitions_select_final = 1
-COMMENT 'One row per event that an audit found gone from inside the retained range of a relay, or back on it. The cause of a gone row is in bb.presence and, counted, in bb.relay_removal_month.';
+COMMENT 'One row per event that a session found gone from inside the retained range of a relay, or back on it. The cause of a gone row is in bb.presence and, counted, in bb.relay_removal_month.';
 
 CREATE OR REPLACE VIEW bb.retention (
   relay       String        COMMENT 'The canonical relay (relay map).',
@@ -3085,7 +3092,8 @@ SELECT r.url AS relay, toString(h.access) AS access, h.x.1 AS observed_at, h.x.2
        nullIf(JSONExtractRaw(f.facts, 'retention'), '') AS declared
 FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS relay, access,
              argMax((at, t_from, t_min), (toDate(at, 'UTC'), t_min, at)) AS x   -- the newest horizon of the latest audit day
-      FROM bigbrotr.retention GROUP BY relay, access) AS h
+      -- not one of a few events at the start of a window, which says nothing of how far back the relay reaches
+      FROM bigbrotr.retention WHERE t_min - t_from > 3 * 86400 GROUP BY relay, access) AS h
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = h.relay
 LEFT JOIN bigbrotr.nip11_facts AS f ON f.relay = h.relay
 SETTINGS join_use_nulls = 0
@@ -4051,6 +4059,14 @@ WITH
                     OR (SELECT count() FROM bigbrotr.sightings
                         WHERE repl AND created_at = ca AND id = eid AND ca > toUInt64(toUnixTimestamp(first_seen)) + 86400
                           AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')) > 0)) AS replaced,
+  -- a relay serves the newest version alone, so its silence says nothing of a version that the record knows to be
+  -- replaced (docs/spec/data.md#silence): also by one that came after the last day of `current`
+  replaced OR (SELECT count() FROM bigbrotr.events
+               WHERE repl AND kind = k AND pubkey = unhex(event.5) AND created_at >= ca
+                 AND ins > (SELECT max(if(state = 'ok', done_ins, 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'current')
+                 AND tuple(created_at, bitNot(id)) > version AND created_at <= (toUInt64(ins) + 2) * 86400
+                 AND (k < 30000 OR hex(sipHash128(arrayFirst(t -> t[1] = 'd', tags)[2])) = substring(event.6, 1, 32))) > 0
+    AS stale,
   k = 62 AND gone = 0 OR requests.1 > 0 AS deleted,
   -- the canonical relays that the author vanished from (0: every relay)
   if(has(requests.2, ''), [toUInt32(0)],
@@ -4108,9 +4124,9 @@ WITH
           n.gone_row.1 > g.last AND n.back_at <= n.gone_row.1 AND seen, 'gone', '') AS removed_by
 SELECT lower({id:String}) AS id, u.url AS relay,
        multiIf(removed_by != '', 'absent', g.served > 0, 'served', g.announced > 0, 'announced',
-               removed > 0 OR restricted, 'unknown', f.proving > 0, 'absent', 'unknown') AS presence,
+               removed > 0 OR restricted, 'unknown', f.proving > 0 AND NOT stale, 'absent', 'unknown') AS presence,
        multiIf(presence != 'unknown', NULL, removed > 0, 'removed', restricted, 'restricted_kind',
-               f.unprovable > 0, 'not_provable', f.refusals > 0, 'refused', 'not_asked') AS reason,
+               f.unprovable > 0 OR f.proving > 0, 'not_provable', f.refusals > 0, 'refused', 'not_asked') AS reason,
        multiIf(removed_by = 'below', n.horizon.1, removed_by = 'gone', n.gone_row.1, presence = 'absent', f.absent_at, NULL)
          AS absent_as_of,
        multiIf(removed_by = 'below', 'retention', removed_by != 'gone', NULL,
@@ -4134,7 +4150,8 @@ SELECT lower({id:String}) AS id, u.url AS relay,
                presence = 'absent', toJSONString(CAST(tuple(f.proving_session), session_json)),
                reason = 'removed',
                  toJSONString(CAST(tuple(removal.3), 'Tuple(prune Tuple(id UInt64, what String, at_ms Int64))')),
-               reason = 'not_provable', toJSONString(CAST(tuple(f.unprovable_session), session_json)),
+               reason = 'not_provable',
+                 toJSONString(CAST(tuple(if(f.unprovable > 0, f.unprovable_session, f.proving_session)), session_json)),
                reason = 'refused', toJSONString(CAST(tuple(f.refused_session), session_json)),
                '{}') AS proof
 FROM (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays WHERE id IN (

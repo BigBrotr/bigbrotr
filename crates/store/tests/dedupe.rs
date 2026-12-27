@@ -18,7 +18,7 @@ use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::fallback::{BATCH, Found, Key, resolve};
 use bigbrotr_store::dedupe::known::{known_ids, stored};
-use bigbrotr_store::dedupe::{NewestIds, Recent, Seen, relay_ids, stored_ids};
+use bigbrotr_store::dedupe::{NewestIds, Recent, Seen, lost_ids, relay_ids, stored_ids};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Epoch;
 use proptest::prelude::*;
@@ -765,8 +765,9 @@ async fn local_set_is_the_newest_part() {
 // below the start of the audited window, one at `t_min`, one that came back, one that the relay gave after the removal
 // or in the same millisecond, by a method that had not given it before, a kind of the restricted set below a horizon,
 // and an id that another relay lost. A `back` in the millisecond of a removal is not after it. An id that only an
-// import gave is not in it. So also for a part of the range, and with a bound. Source of truth: the lists below, made
-// by hand from docs/spec/data.md#presence.
+// import gave is not in it. So also for a part of the range, and with a bound. `lost_ids` gives the others that the relay
+// gave, of the seconds that it is asked, and asks for no second of a relay that lost nothing. Source of truth: the lists
+// below, made by hand from docs/spec/data.md#presence.
 #[tokio::test]
 async fn local_set_excludes_removed() {
     const FROM: u64 = 1_796_688_000;
@@ -861,6 +862,24 @@ async fn local_set_excludes_removed() {
         ids: keys(&[15, 17]),
     };
     assert_eq!(got.unwrap(), want);
+
+    let whole = (FROM, FROM + 100);
+    for (relay, seconds, lost) in [
+        (1, 0..100, &[2, 7, 8, 12, 14][..]),
+        (1, 7..13, &[7, 8, 12]),
+        (1, 9..12, &[]),
+        (2, 0..100, &[15]),
+    ] {
+        let seconds = || seconds.map(|n| FROM + n).collect();
+        let got = lost_ids(&collect, RelayId(relay), whole, seconds).await;
+        assert_eq!(got.unwrap(), keys(lost), "{relay}");
+    }
+    let part = (FROM + 10, FROM + 14);
+    let got = lost_ids(&collect, RelayId(2), part, || {
+        panic!("it lost nothing here")
+    })
+    .await;
+    assert_eq!(got.unwrap(), []);
 }
 
 // Property (#2513): the read of the ids of one relay gets from ClickHouse the rows of that relay with `src = 0` and no

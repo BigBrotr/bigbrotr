@@ -7,7 +7,7 @@
 --         then from `session_span`. n: 1 when a session of those days found an event in a window that starts before {to}
 --   read: collect read the relay since {from}: at its last session or try, or now, in a session that is open
 --   held: n: the created_at of the oldest event of an address of it
---   gone: it removed events of the window
+--   gone: covered: the seconds of the asked window below the horizons that the audits of it found
 -- {relay}: the one canonical relay that is asked for, 0 for all.
 WITH (SELECT max(done_ins) FROM derived_state FINAL WHERE tbl = 'coverage_span') AS closed
 SELECT part, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canonical,
@@ -30,7 +30,7 @@ FROM (
   UNION ALL
   SELECT 'held', relay, 0, 0, [], first_ca FROM relay_span
   UNION ALL
-  SELECT 'gone', relay, 0, 0, [], 0 FROM retention
+  SELECT 'gone', relay, 0, 0, [(t_from, t_min, [])], 0 FROM retention
   WHERE t_from < t_min AND t_from < {to:UInt64} AND t_min > {from:UInt64})
 WHERE {relay:UInt32} = 0 OR canonical = {relay:UInt32}
 GROUP BY part, canonical, access, method

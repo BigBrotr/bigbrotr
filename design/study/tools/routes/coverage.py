@@ -55,7 +55,7 @@ BAND_MIN = 160          # the smallest band: the least width of its column (web.
 
 def band(windows, label, uid):
     """One band on the created_at axis: a window in the form of its session result (full: ok; half: covered up to a
-    point, interrupted, saturated, refused, budget; ring: refused_auth, refused_size, refused_age, violation,
+    point, interrupted, saturated, refused, budget; ring: refused_auth, refused_size, refused_age, violation; dotted:
     inconsistent); a time never asked is hatched; a thin line marks each new year."""
     out = [f'<defs><pattern id="pat-{uid}" width="6" height="6" patternUnits="userSpaceOnUse">'
            '<path d="M-1 7L7 -1M-1 1L1 -1M5 7L7 5" class="hl"/></pattern></defs>',

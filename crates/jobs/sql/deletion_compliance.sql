@@ -60,8 +60,9 @@ WITH
     GROUP BY created_at, id, r),
   -- the first time of each method that gave the target to this installation; the request came after one of them
   held AS (
-    SELECT s.created_at AS created_at, s.id AS id, q.kind AS kind, s.r AS r, q.t_req AS t_req, s.seen AS seen
-    FROM (SELECT created_at, id, copy.1 AS r, copy.2 AS seen
+    SELECT s.created_at AS created_at, s.id AS id, q.kind AS kind, s.r AS r, q.t_req AS t_req, s.seen AS seen,
+           s.superseded AS superseded
+    FROM (SELECT created_at, id, superseded, copy.1 AS r, copy.2 AS seen
           FROM month_events ARRAY JOIN arrayZip(copies.relay, copies.own) AS copy
           WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
             AND notEmpty(copy.2)) AS s
@@ -105,8 +106,10 @@ FROM (
            arrayMap(c -> (c.1, if(c.2, 1, 3)), checks.rows),
            arrayMap(t -> (t.1, multiIf(t.2 = 'gone', 3, t.3, 1, 2)), moves.rows),
            arrayMap(t -> (t, 3), below),
+           -- the silence of an audit about a replaced version is no announcement (docs/spec/data.md#silence)
            arrayMap(w -> (w.1, if(in_force(w.1), 3, 2)),
-                    arrayFilter(w -> w.2 <= ca AND ca < w.3 AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, w.4),
+                    arrayFilter(w -> w.2 <= ca AND ca < w.3 AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, w.4)
+                                     AND (NOT h.superseded OR in_force(w.1)),
                                 audits.rows))) AS said,
          -- what the relay said an hour after the request or later, and no removal that a sighting came after
          arrayLast(e -> 1, arraySort(arrayFilter(

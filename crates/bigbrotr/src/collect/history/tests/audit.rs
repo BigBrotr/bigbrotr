@@ -1,0 +1,461 @@
+//! The audits through the role (docs/spec/collect.md#audit; the pure part is in `scheduler::audit`), the `gone` rows of
+//! the walks and the `back` rows of every session. The oracles are the events that each relay holds and lost, and the
+//! record, read with SQL of these tests.
+
+use std::sync::atomic::AtomicBool;
+
+use bigbrotr_core::Kind;
+use bigbrotr_replay::fixtures;
+
+use super::samples::fronted;
+use super::spot::{elsewhere, hidden_at, of_kinds, shown_at};
+use super::*;
+
+const HOUR_S: u64 = 3_600;
+const DAY_S: u64 = 24 * HOUR_S;
+/// The steps of the plan of a day, and one more.
+const DAY: u64 = DAY_S / STEP_S + 1;
+
+/// The rows of the actors have the times of the plan, so an audit is due a day after the last one of the plan; and no
+/// live socket, so that an event published on a relay comes only when a session asks it.
+fn on_the_plan() -> Wiring {
+    Wiring {
+        plan_net: true,
+        runner_starts: true,
+        discovered: true,
+        every: Duration::from_millis(50),
+        sockets: Sockets {
+            live: 0,
+            history: 20,
+        },
+        ..Wiring::default()
+    }
+}
+
+/// `sightings_by_writer_as`: the relays gave them by NIP-77 an hour before the plan starts.
+async fn given(db: &TempDb, copies: &[(&Event, RelayId)]) {
+    let before = i64::try_from((START_S - HOUR_S) * 1_000).unwrap();
+    let copies: Vec<_> = copies.iter().map(|&(e, r)| (e, r, before)).collect();
+    sightings_given(db, &copies, Method::Neg).await;
+}
+
+/// The `transitions` rows of `relay` with `state`, as they are stored: the ids, and the sessions that wrote them.
+async fn transitions(db: &TempDb, relay: RelayId, state: &str) -> Vec<(String, u64)> {
+    db.clickhouse()
+        .query(
+            "SELECT lower(hex(id)), session FROM transitions WHERE relay = ? AND toString(state) = ? ORDER BY id, at",
+        )
+        .bind(relay.0)
+        .bind(state)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// The `retention` rows of `relay`: `t_from`, `t_min`, `n` and the session.
+async fn horizons(db: &TempDb, relay: RelayId) -> Vec<(u64, u64, u64, u64)> {
+    db.clickhouse()
+        .query("SELECT t_from, t_min, n, session FROM retention WHERE relay = ? ORDER BY at")
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// A closed audit of a relay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Audit {
+    id: u64,
+    status: String,
+    compared: u64,
+    covered: (u64, u64),
+}
+
+/// The closed audits of `relay`, oldest first.
+async fn audits(db: &TempDb, relay: RelayId) -> Vec<Audit> {
+    let rows: Vec<(u64, String, u64, u64, u64)> = db
+        .clickhouse()
+        .query(
+            "SELECT id, toString(status), toUInt64(compared), t_from, t_to FROM sessions FINAL \
+             WHERE relay = ? AND status != 'open' AND JSONExtractBool(filter, 'audit') ORDER BY id",
+        )
+        .bind(relay.0)
+        .fetch_all()
+        .await
+        .unwrap();
+    let audit = |(id, status, compared, from, to)| Audit {
+        id,
+        status,
+        compared,
+        covered: (from, to),
+    };
+    rows.into_iter().map(audit).collect()
+}
+
+/// Waits until `relay` has `n` closed audits.
+async fn audited(role: &mut Role, db: &TempDb, relay: RelayId, n: usize) {
+    role.until(format!("{n} audits"), || async {
+        audits(db, relay).await.len() >= n
+    })
+    .await;
+}
+
+/// Waits until history covered every second of `relay` from `since` to the start of the plan.
+async fn covered(role: &mut Role, db: &TempDb, relay: RelayId, since: u64) {
+    role.until("history covered", || async {
+        let of = super::asks::rows(db, relay).await;
+        let mut ok: Vec<(u64, u64)> = (of.into_iter())
+            .filter(|(_, status, ..)| status == "ok")
+            .map(|(.., from, to)| (from, to))
+            .collect();
+        ok.sort_unstable();
+        let reached = ok.iter().fold(since, |reached, (from, to)| {
+            if *from <= reached {
+                reached.max(*to)
+            } else {
+                reached
+            }
+        });
+        reached >= SETTLED
+    })
+    .await;
+}
+
+fn sorted(events: &[&Event]) -> Vec<String> {
+    let mut ids: Vec<String> = events.iter().map(|e| hex::encode(e.id.0)).collect();
+    ids.sort();
+    ids
+}
+
+async fn replay(
+    corpus: Vec<Event>,
+    hostile: Vec<Hostile>,
+    class: ReplayClass,
+) -> bigbrotr_replay::Handle {
+    let normal = usize::from(hostile.is_empty());
+    let relays = normal.max(hostile.len());
+    bigbrotr_replay::Server::spawn(Config {
+        corpus,
+        relays: normal,
+        rate: Rate::off(),
+        hostile,
+        classes: vec![class; relays],
+        served_log: None,
+    })
+    .await
+    .unwrap()
+}
+
+// audit::walk_gone_rows. Property: an `ok` walk writes one `gone` row for each known id that it missed and that its check
+// asked and the relay did not serve, and one `back` row for each id that it got and that the record says the relay lost;
+// an `inconsistent` walk writes none, and an id of a restricted kind gets none. A (paged) lost 5 of its 11 known events
+// of 2023-11 and a kind 1059, and serves again one whose `gone` row is in the record. B (paged, `Hostile::HideFromSet`)
+// lost 5 too and hides one that it serves by id. Hostile: B. Restricted: the kind 1059. Oracles: the events that each
+// relay holds; `transitions` and `sessions FINAL`, read with SQL of these tests; docs/spec/collect.md#audit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn walk_gone_rows() {
+    let db = TempDb::new().await;
+    let at = |i: u64| shown_at(NOV_1 + 86_400 + 60 * i);
+    let holds: Vec<Event> = (0..6).map(at).collect();
+    let lost: Vec<Event> = (6..11).map(at).collect();
+    let wrap = of_kinds(&[1059], NOV_1 + 2 * 86_400).remove(0);
+    let hides = hidden_at(NOV_1 + 90_000);
+    let a = replay(holds.clone(), Vec::new(), ReplayClass::Paged).await;
+    let hide = Hostile::HideFromSet { broad_req: true };
+    let corpus = holds.iter().chain([&hides]).cloned().collect();
+    let b = replay(corpus, vec![hide], ReplayClass::Paged).await;
+    let mut relays = Vec::new();
+    for net in [&a, &b] {
+        relays.push(fronted(&db, net.addr(0).port(), Class::Paged).await);
+    }
+    let (ra, rb) = (relays[0].0, relays[1].0);
+    let known: Vec<(&Event, RelayId)> = (holds.iter().chain(&lost).chain([&wrap]))
+        .flat_map(|e| [(e, ra), (e, rb)])
+        .chain([(&hides, rb)])
+        .collect();
+    sightings_by_writer(&db, &known).await;
+    // An earlier session of A did not find the first event, 5 minutes ago.
+    let said = crate::date::now_ms() - 300_000;
+    let gone = format!(
+        "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+         VALUES ({}, unhex('{}'), {}, fromUnixTimestamp64Milli(toInt64({said})), 'gone', 1)",
+        holds[0].created_at,
+        hex::encode(holds[0].id.0),
+        ra.0,
+    );
+    db.clickhouse().query(&gone).execute().await.unwrap();
+    let mut role = Role::start(&db, &relays, NOV_1).await;
+    role.until("the walks of 2023-11", || async {
+        let mut all = true;
+        for relay in [ra, rb] {
+            let rows = super::asks::rows(&db, relay).await;
+            all &= rows.iter().any(|(_, status, from, to)| {
+                status == "inconsistent" || status == "ok" && *from <= NOV_1 && *to >= DEC_1
+            });
+        }
+        all
+    })
+    .await;
+    role.stop().await;
+
+    let rows: Vec<(String, u64)> = transitions(&db, ra, "gone").await;
+    let of_walk: Vec<&(String, u64)> = rows.iter().filter(|(_, s)| *s != 1).collect();
+    let ids: Vec<String> = of_walk.iter().map(|(id, _)| id.clone()).collect();
+    assert_eq!(ids, sorted(&lost.iter().collect::<Vec<_>>()));
+    let back = transitions(&db, ra, "back").await;
+    assert_eq!(
+        back.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>(),
+        sorted(&[&holds[0]])
+    );
+    // Each row is of an `ok` walk whose window holds it.
+    let (walk, compared): (u64, u64) = db
+        .clickhouse()
+        .query(
+            "SELECT id, toUInt64(compared) FROM sessions FINAL WHERE relay = ? AND method = 'req' \
+             AND status = 'ok' AND t_from <= ? AND t_to >= ?",
+        )
+        .bind(ra.0)
+        .bind(NOV_1)
+        .bind(DEC_1)
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(
+        of_walk
+            .iter()
+            .map(|(_, s)| *s)
+            .chain([back[0].1])
+            .all(|s| s == walk)
+    );
+    assert_eq!(compared, 0, "a walk compares no set");
+    assert_eq!(transitions(&db, rb, "gone").await, Vec::new());
+    assert_eq!(transitions(&db, rb, "back").await, Vec::new());
+}
+
+// audit::horizon_hole_return. Property: the first audit of a NIP-77 relay that lost every id below T and 3 ids above it
+// writes one horizon, whose `t_min` is the oldest `created_at` that the relay holds and whose `n` is the ids of the
+// local set below it, and a `gone` row for each of the 3; the session of history before it writes none. The relay holds
+// one of the 3 again: the audit of the next day writes its `back` row, no second horizon and no other row; the audit
+// after it writes nothing. `compared` is the size of the local set each time. Neither a kind 1059, below T or above it,
+// nor an old version of a replaceable event whose newer one the record holds counts or gets a row. Restricted: the kinds
+// 1059. Oracles: the events that the relay holds and lost; `retention`, `transitions` and `sessions FINAL`, read with
+// SQL of these tests; docs/spec/collect.md#audit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn horizon_hole_return() {
+    let db = TempDb::new().await;
+    let t = DEC_1 + 2 * DAY_S;
+    let holds: Vec<Event> = (0..10).map(|i| shown_at(t + 600 * i)).collect();
+    let below: Vec<Event> = (1..=8).map(|i| shown_at(t - 60 * i)).collect();
+    let list = |at: u64| {
+        let keys = fixtures::keys();
+        fixtures::signed(&keys[0], at, Kind(10_002), Vec::new(), String::new())
+    };
+    let (old, newest) = (list(t + 1_000), list(t + 1_100));
+    let lost = [shown_at(t + 30), shown_at(t + 700), newest];
+    let mut wraps = of_kinds(&[1059], t - 1_000);
+    wraps.extend(of_kinds(&[1059], t + 1_500));
+    let net = replay(
+        holds.clone(),
+        Vec::new(),
+        ReplayClass::Nip77(Nip77::default()),
+    )
+    .await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let known: Vec<(&Event, RelayId)> = (holds.iter().chain(&below).chain(&lost))
+        .chain(wraps.iter().chain([&old]))
+        .map(|e| (e, r))
+        .collect();
+    given(&db, &known).await;
+
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    assert_eq!(horizons(&db, r).await, []);
+    assert_eq!(transitions(&db, r, "gone").await, []);
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    net.publish(0, lost[0].clone());
+    role.skip(DAY);
+    audited(&mut role, &db, r, 2).await;
+    role.skip(DAY);
+    audited(&mut role, &db, r, 3).await;
+    role.stop().await;
+
+    let audits = audits(&db, r).await;
+    assert!(
+        audits
+            .iter()
+            .all(|a| a.status == "ok" && a.covered.0 == DEC_1),
+        "{audits:?}"
+    );
+    let first = audits[0].id;
+    assert_eq!(horizons(&db, r).await, [(DEC_1, t, 8, first)]);
+    let gone: Vec<(String, u64)> = (sorted(&lost.iter().collect::<Vec<_>>()).into_iter())
+        .map(|id| (id, first))
+        .collect();
+    assert_eq!(transitions(&db, r, "gone").await, gone);
+    assert_eq!(
+        transitions(&db, r, "back").await,
+        [(hex::encode(lost[0].id.0), audits[1].id)]
+    );
+    // Every known event, then what is left above T, then the returned one too.
+    let compared: Vec<u64> = audits.iter().take(3).map(|a| a.compared).collect();
+    let left = holds.len() as u64 + 2;
+    assert_eq!(compared, [known.len() as u64, left, left + 1]);
+}
+
+// audit::failed_sessions_write_nothing. Property: an audit that does not end `ok` writes no `gone`, `back` or `retention`
+// row and has `compared` 0: `interrupted` (the socket closes at each `NEG-OPEN`), `violation` (12 announced ids of the
+// record that no request gets) and `inconsistent` (an id that the relay leaves out of its set and serves), each with a
+// known id that the relay lost and one that is back; and one of the same relay that ends `ok` writes them. With
+// provenance `off` no audit runs. Hostile: the three relays. Oracles: `sessions FINAL`, `transitions` and `retention`,
+// read with SQL of these tests; docs/spec/collect.md#audit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn failed_sessions_write_nothing() {
+    let db = TempDb::new().await;
+    let at = |i: u64| DEC_1 + DAY_S + 60 * i;
+    let holds: Vec<Event> = (0..12).map(|i| shown_at(at(i))).collect();
+    let (lost, hides) = (shown_at(at(20)), hidden_at(at(21)));
+    let class = ReplayClass::Nip77(Nip77::default());
+    let mut nets = Vec::new();
+    let mut relays = Vec::new();
+    let fails = Arc::new(AtomicBool::new(false));
+    for how in 0..4 {
+        let net = match how {
+            2 => {
+                let corpus = holds.iter().chain([&hides]).cloned().collect();
+                let hide = Hostile::HideFromSet { broad_req: false };
+                replay(corpus, vec![hide], class.clone()).await
+            }
+            _ => replay(holds.clone(), Vec::new(), class.clone()).await,
+        };
+        let on = Arc::clone(&fails);
+        let port = front(net.addr(0), move |text| match how {
+            0 if on.load(Ordering::SeqCst) && text.starts_with(r#"["NEG-OPEN""#) => Up::Close,
+            1 if on.load(Ordering::SeqCst) && by_id(text) => {
+                let sub = text.split('"').nth(3).unwrap();
+                Up::Answer(format!(r#"["EOSE","{sub}"]"#))
+            }
+            _ => Up::Pass(text.to_owned()),
+        })
+        .await;
+        relays.push(fronted(&db, port, Class::Nip77).await);
+        nets.push(net);
+    }
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    for (relay, _) in &relays {
+        covered(&mut role, &db, *relay, DEC_1).await;
+    }
+    let first_step = role.steps();
+    role.stop().await;
+
+    // Between the two roles each relay lost one id and holds 12 new ones of the record; one is back.
+    let x = elsewhere(&db).await;
+    let new: Vec<Event> = (0..12).map(|i| shown_at(at(30 + i))).collect();
+    let mut known: Vec<(&Event, RelayId)> = new.iter().map(|e| (e, x)).collect();
+    for ((relay, _), net) in relays.iter().zip(&nets) {
+        known.extend([(&lost, *relay), (&hides, *relay)]);
+        for e in &new {
+            net.publish(0, e.clone());
+        }
+        let said = i64::try_from(role_ms(first_step)).unwrap();
+        let gone = format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+             VALUES ({}, unhex('{}'), {}, fromUnixTimestamp64Milli(toInt64({said})), 'gone', 1)",
+            holds[0].created_at,
+            hex::encode(holds[0].id.0),
+            relay.0,
+        );
+        db.clickhouse().query(&gone).execute().await.unwrap();
+    }
+    given(&db, &known).await;
+    fails.store(true, Ordering::SeqCst);
+    let off = Wiring {
+        first_step: first_step + DAY,
+        provenance: false,
+        ..on_the_plan()
+    };
+    let mut role = Role::start_with(&db, &relays, DEC_1, off).await;
+    super::asks::steps_on(&mut role, 20).await;
+    let first_step = role.steps();
+    role.stop().await;
+    for (relay, _) in &relays {
+        assert_eq!(audits(&db, *relay).await, []);
+    }
+    let on = Wiring {
+        first_step,
+        ..on_the_plan()
+    };
+    let mut role = Role::start_with(&db, &relays, DEC_1, on).await;
+    for (relay, _) in &relays {
+        audited(&mut role, &db, *relay, 1).await;
+    }
+    role.stop().await;
+
+    let ends = ["interrupted", "violation", "inconsistent", "ok"];
+    for ((relay, _), end) in relays.iter().zip(ends) {
+        let audits = audits(&db, *relay).await;
+        assert_eq!(audits[0].status, end, "{audits:?}");
+        let gone = transitions(&db, *relay, "gone").await;
+        let back = transitions(&db, *relay, "back").await;
+        let horizons = horizons(&db, *relay).await;
+        if end == "ok" {
+            // Its own set does not hold what it lost before: the 12 less one, and the two that it no longer lists.
+            assert_eq!(audits[0].compared, 13);
+            let ids: Vec<String> = (gone.iter().filter(|(_, s)| *s != 1))
+                .map(|(id, _)| id.clone())
+                .collect();
+            assert_eq!(ids, sorted(&[&lost, &hides]));
+            assert_eq!(back.len(), 1);
+        } else {
+            assert!(audits.iter().all(|a| a.status != "ok" && a.compared == 0));
+            assert_eq!((gone.len(), back.len()), (1, 0), "{end}");
+        }
+        assert_eq!(horizons, [], "{end}");
+    }
+}
+
+/// The plan's clock at the read of step `n`, in Unix ms.
+fn role_ms(n: u64) -> u64 {
+    (START_S + n.saturating_sub(1) * STEP_S) * 1_000
+}
+
+// Property (of `audit::schedule_by_age`, "audit windows take credit before backlog"): the audit of a month that history
+// covered a day ago starts before the first session of a month that history never asked. Oracle: `sessions FINAL`, in the
+// order of the session ids, read with SQL of this test; docs/spec/collect.md#scheduler, "Revisits and audit".
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_audit_goes_before_the_backlog() {
+    let db = TempDb::new().await;
+    let net = replay(
+        one_a_month(),
+        Vec::new(),
+        ReplayClass::Nip77(Nip77::default()),
+    )
+    .await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    let first_step = role.steps() + DAY;
+    role.stop().await;
+    let wiring = Wiring {
+        first_step,
+        ..on_the_plan()
+    };
+    let mut role = Role::start_with(&db, &relays, OCT_1, wiring).await;
+    covered(&mut role, &db, r, OCT_1).await;
+    role.stop().await;
+    let order: Vec<(bool, u64)> = db
+        .clickhouse()
+        .query(
+            "SELECT JSONExtractBool(filter, 'audit'), JSONExtractUInt(filter, 'since') FROM sessions FINAL \
+             WHERE relay = ? AND method = 'neg' AND (JSONExtractBool(filter, 'audit') \
+               OR JSONExtractUInt(filter, 'until') < ?) ORDER BY id",
+        )
+        .bind(r.0)
+        .bind(DEC_1)
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(order[..2], [(true, DEC_1), (false, NOV_1)], "{order:?}");
+}

@@ -286,6 +286,8 @@ struct Wiring {
     paused: Vec<RelayUrl>,
     /// `Role::hold_chain` from before the first row.
     hold_chain: bool,
+    /// `false`: `provenance = "off"`.
+    provenance: bool,
 }
 
 /// More sockets than any test here has relays, but for the tests of the live budget.
@@ -364,6 +366,7 @@ impl Default for Wiring {
             runner_pg: None,
             paused: Vec::new(),
             hold_chain: false,
+            provenance: true,
         }
     }
 }
@@ -732,7 +735,7 @@ impl Role {
             board: Board::counting(spot_checks.clone()),
             tally: crate::collect::stages::Tally::default(),
             evidence: None,
-            provenance: true,
+            provenance: wiring.provenance,
             clock: Arc::new(chain::Wall),
             cold: cold.clone(),
         };
@@ -1118,7 +1121,7 @@ impl Role {
                 ),
                 sockets: wiring.sockets,
                 since: Some(since),
-                provenance: true,
+                provenance: wiring.provenance,
                 kinds: bigbrotr_core::policy::Kinds::history(&wiring.policy).asked(),
                 every: wiring.every,
                 visit: wiring.visit,
@@ -2783,6 +2786,7 @@ async fn broad_flag_after_restart() {
 }
 
 mod asks;
+mod audit;
 mod counts;
 mod credit;
 mod endpoints;
@@ -2791,6 +2795,7 @@ mod line;
 mod months;
 mod neg;
 mod page;
+mod presence;
 mod probe;
 mod refetch;
 mod relays;

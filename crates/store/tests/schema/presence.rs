@@ -979,3 +979,102 @@ async fn presence_of_an_id_with_a_stored_prefix() {
     );
     assert_eq!(presence_of(&db, E1, AT).await, whole);
 }
+
+// presence::replaced_version_is_unknown. Property: an `ok` session that covered an old version of a replaceable or
+// addressable event, with no sighting of it on that relay, leaves it `unknown`, `not_provable`, with that session as
+// its proof; the newest version is `absent` by the same session; an old version with a sighting is `served`; and one
+// that the relay lost, by a horizon, is `absent`. A newer version counts from the day it came: `current` knows that of
+// the kind 10002 and not yet that of the kind 30023. A version of another `d` tag, and one dated 3 days after it came,
+// replace nothing. Source of truth: docs/spec/data.md#silence and the rows written here.
+#[tokio::test]
+async fn replaced_version_is_unknown() {
+    let db = TempDb::new().await;
+    fixture::write(&db).await;
+    reader_with_its_profile(&db).await;
+    let (url, holder, cut) = ("wss://v.example", "wss://w.example", "wss://x.example");
+    let relays = [(20, url), (21, holder), (22, cut)];
+    write_relays(&db, &relays.map(|(id, url)| (id, url.to_owned()))).await;
+    let rows: Vec<String> = (relays.iter().zip(95_u64..))
+        .map(|((relay, _), id)| session_rows(id, *relay, "req", 6, 0, &[]))
+        .collect();
+    write_sessions(&db, &rows).await;
+    // Kind, seconds after C1, first byte pair of the id, `d` tag, insert day.
+    let versions = [
+        (10_002, 1, "91", "", INS),
+        (10_002, 2, "92", "", INS),
+        (30_023, 1, "93", "x", INS),
+        (30_023, 2, "94", "x", INS + 1),
+        (30_023, 1, "95", "y", INS),
+        (30_023, 1, "96", "z", INS),
+        // Dated 3 days after the day it came.
+        (30_023, 3 * 86_400, "97", "z", INS + 1),
+    ];
+    for (kind, after, id, d, ins) in versions {
+        let (id, at) = (id.repeat(32), C1 + after);
+        let tags = if d.is_empty() {
+            String::new()
+        } else {
+            format!("['d', '{d}']")
+        };
+        for sql in [
+            format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+                 ({kind}, unhex('{P1}'), {at}, unhex('{id}'), '', [{tags}], '', 0, 'full', {ins})"
+            ),
+            format!(
+                "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
+                 WHERE id = unhex('{id}')"
+            ),
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
+                 ({at}, unhex('{id}'), 21, 'req', 0, fromUnixTimestamp64Milli({F1}), {ins}, {kind})"
+            ),
+        ] {
+            db.clickhouse().query_raw(&sql).execute().await.unwrap();
+        }
+    }
+    for sql in [
+        format!(
+            "INSERT INTO current SELECT kind, pubkey, if(kind = 10002, '', tags[1][2]) AS d, \
+             max((created_at, bitNot(id))), count() FROM events \
+             WHERE kind IN (10002, 30023) AND ins = {INS} GROUP BY kind, pubkey, d"
+        ),
+        format!(
+            "INSERT INTO derived_state (tbl, done_ins, state, updated) VALUES ('current', {INS}, 'ok', now64(3))"
+        ),
+        format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
+             (22, fromUnixTimestamp64Milli({S0} + 6 * {HOUR}), 97, 'anon', {}, {} + 100, 5)",
+            WINDOW.0, C1
+        ),
+    ] {
+        db.clickhouse().query_raw(&sql).execute().await.unwrap();
+    }
+    let proof = session(95, "req", WINDOW.0, WINDOW.1, "ok", 6);
+    let unknown = answer(url, "unknown", "not_provable", None, &proof);
+    let absent = answer(url, "absent", "", Some(S0 + 6 * HOUR), &proof);
+    for (id, name, want) in [
+        ("91", "an old version, by `current`", &unknown),
+        ("92", "the newest one", &absent),
+        (
+            "93",
+            "an old version, by the events after `current`",
+            &unknown,
+        ),
+        ("94", "the newest one, of the day after", &absent),
+        ("95", "another address", &absent),
+        ("96", "beside a version of the future", &absent),
+    ] {
+        let id = id.repeat(32);
+        let said = presence_of(&db, &id, AT).await;
+        let of = |relay: &str| said.iter().filter(|a| a.0 == relay).collect::<Vec<_>>();
+        assert_eq!(of(url), [want], "{name}");
+        assert_eq!(presence(&db, url, &id, AT).await, [want.clone()], "{name}");
+        assert_eq!(
+            of(holder),
+            [&answer(holder, "served", "", None, &sighting("req", F1))],
+            "{name}"
+        );
+        assert_eq!(of(cut)[0].1, "absent", "{name}: below a horizon");
+    }
+}

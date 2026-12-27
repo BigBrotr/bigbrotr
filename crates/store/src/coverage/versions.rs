@@ -22,14 +22,15 @@ struct Id {
 /// Of the events of `keys`, each `(kind, created_at, id)`, those with no newer version. `{of}` picks their authors by the
 /// key of `events`. `current` has the versions up to its last day, and the newer ones come from the insert days after it:
 /// so a version that came a minute ago counts, and a table that is not built yet costs a longer read and no wrong answer.
-/// A version dated more than a day after its arrival never wins (docs/spec/data.md#current-state).
+/// A version dated more than a day after its arrival wins only alone (docs/spec/data.md#current-state).
 fn sql(of: &str) -> String {
     format!(
         "WITH
            (SELECT max(if(state = 'ok', done_ins, 0)) FROM derived_state FINAL WHERE tbl = 'current') AS done,
-           (SELECT groupArray((k, author, at, event, address)) FROM (
+           (SELECT groupArray((k, author, at, event, address, ahead)) FROM (
               SELECT kind AS k, pubkey AS author, created_at AS at, id AS event,
-                     argMax(if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], ''), ver) AS address
+                     argMax(if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], ''), ver) AS address,
+                     created_at > (toUInt64(min(ins)) + 2) * 86400 AS ahead
               FROM events WHERE ({of}) AND created_at IN ? AND id IN (SELECT unhex(arrayJoin(?)))
               GROUP BY kind, pubkey, created_at, id)) AS asked,
            newest AS (
@@ -45,7 +46,7 @@ fn sql(of: &str) -> String {
          SELECT v.4 AS id
          FROM (SELECT arrayJoin(asked) AS v, v.1 AS kind, v.2 AS pubkey, v.5 AS address) AS a
          LEFT JOIN newest AS n ON n.kind = a.kind AND n.pubkey = a.pubkey AND n.address = a.address
-         WHERE NOT n.winner > (v.3, bitNot(v.4))
+         WHERE if(v.6, n.winner.2 = toFixedString('', 32), NOT n.winner > (v.3, bitNot(v.4)))
          SETTINGS join_use_nulls = 0"
     )
 }

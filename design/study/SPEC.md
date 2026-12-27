@@ -91,7 +91,7 @@ The subject is the owner's drawing: the ostrich of Nostr with a camera on its he
 | relay `health` | up | up, with failed checks in the last 24 h | down (red) | unknown | |
 | `presence`, and a lookup | served | announced (no colour) | absent, not found (no colour) | unknown | |
 | check `status` | ok | | fail (red); skip (muted) | unknown | |
-| session `status` | ok | interrupted, saturated, refused, budget; open (no colour) | refused_auth, refused_size, refused_age, violation, inconsistent (red) | | |
+| session `status` | ok | interrupted, saturated, refused, budget; open (no colour) | refused_auth, refused_size, refused_age, violation (red) | inconsistent | |
 | role `state` | running, idle | | paused, stopped (muted); stale (red) | | |
 | `verdict` | ok | warn | fail (red) | | |
 

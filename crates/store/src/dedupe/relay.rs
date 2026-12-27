@@ -1,8 +1,8 @@
 //! The local set of a history session (docs/spec/collect.md#nip77): the ids that a relay gave this installation, without
 //! those that an `ok` session recorded as removed there (docs/spec/collect.md#audit, "Returns"); and the ones of a session
-//! that such a set left out (`lost_ids`). Whether an id is removed
-//! is the rule of docs/spec/data.md#presence: a removal of it, a `gone` row or a horizon above its `created_at`, has no
-//! `back` after it and is newer than the first time of the id with each method.
+//! that such a set left out (`lost_ids`). Whether an id is removed is the rule of docs/spec/data.md#presence: a removal of
+//! it, a `gone` row or a horizon above its `created_at`, has no `back` after it and is newer than the first time of the id
+//! with each method.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
