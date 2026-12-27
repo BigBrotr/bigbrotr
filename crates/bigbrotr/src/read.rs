@@ -275,11 +275,11 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
                 {
                     out.line(&short);
                 }
-                if is_piped
-                    && (!args.page.all || page.page.next.is_none())
-                    && let Some(searched) = render::query::searched(&page)
-                {
-                    out.line(&searched);
+                if is_piped && (!args.page.all || page.page.next.is_none()) {
+                    let missed = render::query::missed(&page);
+                    for line in missed.into_iter().chain(render::query::searched(&page)) {
+                        out.line(&line);
+                    }
                 }
                 Ok(page)
             },

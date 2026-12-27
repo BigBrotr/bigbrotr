@@ -81,9 +81,15 @@ pub(crate) trait Answer {
     }
 }
 
+/// Why the field at `path` is null.
+pub(super) fn why(missing: &Missing, path: &str) -> Option<MissingWord> {
+    let mut words = missing.0.iter();
+    words.find(|(of, _)| of == path).map(|(_, word)| *word)
+}
+
 /// That no row exists, or the words of `items` in `missing`.
 fn no_rows(missing: &Missing) -> String {
-    let why = missing.of("items");
+    let why = why(missing, "items");
     why.map_or("no rows", MissingWord::label).to_owned()
 }
 

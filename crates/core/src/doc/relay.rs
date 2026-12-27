@@ -1007,6 +1007,30 @@ pub enum KindRange {
     Range([u16; 2]),
 }
 
+/// The most kinds or ranges of kinds that `without_tags` names.
+const NAMED: usize = 8;
+
+/// Why a filter by a tag can miss stored events: the words of every text for `untagged_kinds` (docs/spec/statistics.md
+/// #untagged). `None` with no kind.
+pub fn without_tags(kinds: &[KindRange]) -> Option<String> {
+    let of = match kinds {
+        [] => return None,
+        [KindRange::One(_)] => "kind",
+        _ => "kinds",
+    };
+    let named = kinds.iter().take(NAMED).map(|kind| match kind {
+        KindRange::One(kind) => kind.to_string(),
+        KindRange::Range([from, to]) => format!("{from}-{to}"),
+    });
+    let mut named = named.collect::<Vec<_>>().join(", ");
+    if let Some(more) = kinds.len().checked_sub(NAMED).filter(|n| *n > 0) {
+        named.push_str(&format!(" and {more} more"));
+    }
+    Some(format!(
+        "stored events of {of} {named} can be without their tags, so a filter by a tag can miss them"
+    ))
+}
+
 /// One TLS handshake with SNI and chain verification.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SslCheck {

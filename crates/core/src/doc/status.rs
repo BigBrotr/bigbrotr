@@ -68,7 +68,7 @@ pub struct StatusDoc {
     /// The configuration names a relay and stores some kind, so a collect is to run; `false`: none is to run, and
     /// `roles.collect` is null.
     pub collects: bool,
-    /// The configuration names a relay to check, or has signed events to send, so a census is to run; `false`: none is to
+    /// The configuration names a relay to check, or one to send the ranking to, so a census is to run; `false`: none is to
     /// run, and `roles.census` is null.
     pub runs_census: bool,
     pub roles: Roles,

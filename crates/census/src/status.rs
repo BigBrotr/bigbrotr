@@ -337,7 +337,7 @@ pub struct CensusStatusDoc {
     /// A census holds the census lock of this database.
     pub ok: bool,
     /// The configuration names a relay to check. With `false` no round is made, and a census runs only to send the signed
-    /// events of the installation.
+    /// ranking to its relays.
     pub measures: bool,
     /// The time of this read.
     pub as_of_ms: i64,

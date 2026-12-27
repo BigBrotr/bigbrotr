@@ -120,7 +120,7 @@ pub use relay::{
     RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
     RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts,
     SeenOnNoOther, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
-    WriteProbe, YesNoUnknown,
+    WriteProbe, YesNoUnknown, without_tags,
 };
 pub use relay_facts::{
     ArrivedFirst, Asks, DeclaredBy, DmWithoutAuth, ProbeRead, ProbeWrite, RelayAccess, RelayKeeps,
@@ -495,12 +495,6 @@ impl MissingWord {
 pub struct Missing(pub Vec<(String, MissingWord)>);
 
 impl Missing {
-    /// Why the field at `path` is null.
-    pub fn of(&self, path: &str) -> Option<MissingWord> {
-        let mut words = self.0.iter();
-        words.find(|(of, _)| of == path).map(|(_, word)| *word)
-    }
-
     const DESCRIPTION: &str = "Why a field is null, for each null with a known cause: the path of the field and the word of the cause. Empty when nothing is missing.";
 }
 

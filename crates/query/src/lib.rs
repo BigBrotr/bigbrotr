@@ -35,6 +35,7 @@ mod slice;
 mod so_far;
 pub mod stats;
 pub mod status;
+mod untagged;
 mod walk;
 mod windows;
 
@@ -336,6 +337,7 @@ impl Query {
                 matching_at_most: None,
                 searched_from,
                 skipped_kinds: self.skipped(f),
+                untagged_kinds: Vec::new(),
                 restricted_kinds: self.left_out(&f.kinds),
                 not_found: None,
                 restricted: None,
@@ -356,6 +358,7 @@ impl Query {
                 doc.missing = Missing(vec![("items".to_owned(), word)]);
                 return Ok(doc);
             }
+            doc.untagged_kinds = self.untagged(f, Rest::of(budget)).await?;
             let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
             let page = match fixed {
                 Some(Plan::Arrival) => reads.by_arrival(read, *page).await?,
@@ -384,9 +387,12 @@ impl Query {
                 doc.missing = self.unknown_of(&page.items, marked);
             }
             let is_empty = after.is_none() && page.items.is_empty() && page.next.is_none();
-            match self.no_tag_kept(f).filter(|_| is_empty) {
-                Some(word) => doc.missing.0.push(("items".to_owned(), word)),
-                None => doc.items = Some(page.items),
+            match is_empty && !doc.untagged_kinds.is_empty() {
+                true => {
+                    let word = MissingWord::NotMeasured;
+                    doc.missing.0.push(("items".to_owned(), word));
+                }
+                false => doc.items = Some(page.items),
             }
             doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
             Ok(self.give(doc))
@@ -581,21 +587,6 @@ impl Query {
     fn skipped(&self, f: &Filter) -> Vec<u16> {
         let is_skipped = |k: &u16| self.kinds.level(Kind(*k)) == Level::Skip;
         f.kinds.iter().copied().filter(is_skipped).collect()
-    }
-
-    /// The word when `f` asks for a tag that this installation keeps of no event of its kinds: at `meta` an event has lost
-    /// it, so that none is found says nothing (docs/spec/statistics.md#not-known).
-    fn no_tag_kept(&self, f: &Filter) -> Option<MissingWord> {
-        let keeps = |kind: u16, tag: char| {
-            let one = [vec![tag.to_string(), String::new()]];
-            let kind = Kind(kind);
-            !self.kinds.level(kind).tags(kind, &one).is_empty()
-        };
-        // of the kinds that this caller gets
-        let kinds = self.open_part(f).kinds;
-        let is_lost = |tag: &char| !kinds.iter().any(|kind| keeps(*kind, *tag));
-        let has_none = !kinds.is_empty() && f.tags.keys().any(is_lost);
-        has_none.then_some(MissingWord::NotMeasured)
     }
 
     /// The time of the data for a page whose document is of a cut and has no `as_of_ms`: up to when the record is whole,

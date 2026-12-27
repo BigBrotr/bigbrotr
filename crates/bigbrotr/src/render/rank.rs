@@ -9,7 +9,7 @@ use bigbrotr_query::Walked;
 use super::form::{Columns, DASH, Listing, count, counted, heads, or_dash, word};
 use super::inert::inert_line;
 use super::screen::{Screen, WIDTH, words};
-use super::stats::sentence;
+use super::stats::{sentence, why};
 use crate::cli::Style;
 
 /// The column of the facts, after the labels.
@@ -171,8 +171,11 @@ fn run(doc: &RankDoc, style: &Style) -> Vec<Fact> {
     if let Some(key) = &doc.service_key {
         facts.push(("published", vec![vec![format!("by {}", inert_line(key))]]));
     }
-    if let Some(why) = doc.missing.of("items.followers") {
-        facts.push(("missing", vec![vec![format!("followers: {}", why.label())]]));
+    if let Some(word) = why(&doc.missing, "items.followers") {
+        facts.push((
+            "missing",
+            vec![vec![format!("followers: {}", word.label())]],
+        ));
     }
     facts
 }

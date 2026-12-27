@@ -3,10 +3,10 @@
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
-    DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindsDoc, NoHolderLeftDoc,
-    OverlapDoc, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
-    SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
-    Zaps, ZapsDoc,
+    DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindRange, KindsDoc,
+    NoHolderLeftDoc, OverlapDoc, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc,
+    SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
+    StatsRelayDoc, StatsSummaryDoc, Zaps, ZapsDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use bigbrotr_query::ReadError;
@@ -89,7 +89,7 @@ fn events_page() -> EventsDoc {
             item(1_810_278_729, 7, "full", "+"),
             item(1_810_234_964, 30_078, "full", "app data"),
         ],
-        "skipped_kinds": [], "restricted_kinds": [], "missing": {}, "until": 1_810_286_159, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
+        "skipped_kinds": [], "untagged_kinds": [], "restricted_kinds": [], "missing": {}, "until": 1_810_286_159, "next": "eyJrIjpbMTgxMDIzNDk2NCwiN2MwZjNlOTFhMmI0YzVkNmU3ZjgwOTEyYTNiNGM1ZDYiXX0",
         "plan": "by_author", "cost": { "rows": 1_204, "ms": 18 }, "as_of_ms": 1_810_285_200_000_i64,
         "links": { "self": null }
     }))
@@ -525,6 +525,8 @@ pub(crate) fn references() -> Vec<Reference> {
     short.read_to = Some(1_810_200_000);
     let mut skipped = events_page();
     (skipped.items, skipped.page.next, skipped.skipped_kinds) = (None, None, vec![1059, 1060]);
+    let mut untagged = events_page();
+    untagged.untagged_kinds = vec![KindRange::One(7), KindRange::Range([30_000, 30_099])];
     let rebuilding: ReplicationDoc = changed("stats.replication", |doc| {
         doc["rebuilding"] =
             json!({ "since_ms": 1_796_812_937_104_i64, "good_as_of": "2026-12-08" });
@@ -651,6 +653,12 @@ pub(crate) fn references() -> Vec<Reference> {
             "query/skipped",
             "bigbrotr query --kinds 1059,1060",
             &skipped,
+            of_events,
+        ),
+        Reference::new(
+            "query/untagged",
+            "bigbrotr query '{\"#t\":[\"relay\"]}' --limit 3",
+            &untagged,
             of_events,
         ),
         Reference::new(

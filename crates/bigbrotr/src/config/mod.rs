@@ -264,11 +264,12 @@ impl Config {
         self.names_relays() && self.kinds.policy().kept().next().is_some()
     }
 
-    /// The census has a relay to check, or signs or sends events: with `relays = []` and no publication no role asks a
-    /// relay (docs/spec/config.md#which-relays). Assertions that this installation serves alone need no census.
+    /// The census has a relay to check, or the events of the ranking to send to one. Those of `[census.publish]` say what it
+    /// measured, so with `relays = []` there is none, and assertions that this installation serves alone need no census
+    /// (docs/spec/census.md#scope).
     pub(crate) fn runs_census(&self) -> bool {
         let ranks = &self.rank.publish;
-        self.names_relays() || self.publish.enabled || ranks.enabled && !ranks.relays.is_empty()
+        self.names_relays() || ranks.enabled && !ranks.relays.is_empty()
     }
 
     fn names_relays(&self) -> bool {

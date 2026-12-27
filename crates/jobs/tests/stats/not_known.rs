@@ -6,7 +6,7 @@ use bigbrotr_core::nip19::Input;
 use bigbrotr_core::policy::Selector;
 use bigbrotr_core::{EventId, Kind, KindPolicy, Level, PubKey};
 use bigbrotr_query::stats::{self, Paging};
-use bigbrotr_query::{Collect, Filter, Query, RankAsk, ReadError, Relays};
+use bigbrotr_query::{Collect, Filter, Query, ReadError, Relays};
 use bigbrotr_store::coordination::Coordination;
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -144,11 +144,11 @@ fn counts(doc: &Value, path: &str, found: &mut Vec<(String, Value)>) {
 }
 
 // not_known::no_zero_with_kind_7_at_meta. Property: an installation with `default = "skip"` and kind 7 at `meta` gives no
-// number for what needs the tags of the reactions: no answer of `stats`, `rank`, `author` and `event` has a 0 or another
+// number for what needs the tags of the reactions: no answer of `stats`, `author` and `event` has a 0 or another
 // number there, and each says why; what needs no tag, the number of the reactions and of their authors, stays exact; a
 // question that needs another kind says that it is not collected. The same installation with kind 7 at `full` has the
 // numbers in the same places, so the places are looked at. Source of truth: the 41 events written here, and
-// docs/spec/statistics.md#not-known. Red before: `reactions_recd` of `rank` and `author`, and `items` of `cited` as `[]`.
+// docs/spec/statistics.md#not-known. The followers of `rank`: `rank::followers_that_are_not_known`.
 #[tokio::test]
 async fn no_zero_with_kind_7_at_meta() {
     for level in [Level::Full, Level::Meta] {
@@ -216,12 +216,6 @@ async fn no_zero_with_kind_7_at_meta() {
         let reaction = Input::Event(EventId(bytes(&hex32(0x07, 1))));
         let found = q.event_found(&reaction, None, ANSWER).await.unwrap();
         docs.push(("event", json_of(q.event_marked(&found).await)));
-        let ranked = q.rank(&RankAsk::default(), 100, None, ANSWER).await;
-        docs.extend(
-            ranked
-                .ok()
-                .map(|doc| ("rank", serde_json::to_value(doc).unwrap())),
-        );
 
         let mut places = BTreeSet::new();
         for (word, doc) in &docs {

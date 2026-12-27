@@ -723,7 +723,7 @@ pub struct Limits {
     pub postgres_memory: u64,
     /// The file names a relay and stores some kind, so a collect is to run.
     pub collects: bool,
-    /// The file names a relay to check, or has events to send, so a census is to run.
+    /// The file names a relay to check, or one to send the ranking to, so a census is to run.
     pub runs_census: bool,
     /// The file stores a kind that history asks for: an ephemeral one comes live only.
     pub asks_history: bool,

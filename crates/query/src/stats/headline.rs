@@ -333,7 +333,11 @@ impl Log {
         let is_open = newest.is_some_and(|day| turns.day == i32::from(day));
         let had_its_turn = |name: Headline| turns.written.contains(name.as_str());
         let has_census = !Origin::Census.is_off(r).await?;
-        let off = r.within(r.q.unrecorded_days(r.rest)).await?;
+        let is_of_days = |name: &Headline| counts_arrivals(*name) && had_its_turn(*name);
+        let off = match lacking.iter().any(is_of_days) {
+            true => r.within(r.q.unrecorded_days(r.rest)).await?,
+            false => Vec::new(),
+        };
         let day = u16::try_from(turns.day).unwrap_or(0);
         let is_off = |(first, last): &Days| *first <= day && *last >= day.saturating_sub(BACK);
         let word = |name: Headline| match name {

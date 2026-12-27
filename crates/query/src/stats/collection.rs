@@ -77,10 +77,9 @@ pub(crate) async fn collections(
         },
         ..Collections::default()
     };
-    let Some(closed) = closed else {
+    let Some((closed, periods)) = closed else {
         return Ok(all);
     };
-    let periods = r.periods().await?;
     let (history, audited) = history(r, relay).await?;
     all.keeps = keeps(r, relay, &audited).await?;
     all.declared_by = match closed.day("relay_list_stats") {

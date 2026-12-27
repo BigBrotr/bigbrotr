@@ -205,10 +205,10 @@ impl Query {
     /// The periods of `rows`, those of `Periods::SQL`, with what the raises say of them.
     pub(crate) async fn periods_of(&self, rows: Vec<PeriodRow>) -> Result<Periods, Error> {
         let periods = Periods::of(rows);
-        let Some((kinds, runs)) = periods.undecided(&self.kinds) else {
+        let Some(runs) = periods.undecided() else {
             return Ok(periods);
         };
-        let raises = self.coordination.lock().await.raises(&kinds, &runs).await?;
+        let raises = self.coordination.lock().await.raises(&runs).await?;
         Ok(periods.raised(raises))
     }
 

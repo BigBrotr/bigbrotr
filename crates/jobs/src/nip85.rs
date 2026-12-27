@@ -313,8 +313,8 @@ async fn unknown(
     // the statement names the tables for a reader of any database
     let sql = Periods::SQL.replace("bigbrotr.", "");
     let mut periods = Periods::of(run::rows(job, &sql, &[], "nip85.levels").await?);
-    if let Some((of, runs)) = periods.undecided(kinds) {
-        periods = periods.raised(raises(&session.pg, &of, &runs).await?);
+    if let Some(runs) = periods.undecided() {
+        periods = periods.raised(raises(&session.pg, &runs).await?);
     }
     let counts = COUNTS.into_iter().filter_map(|(name, kind, table)| {
         let known = periods.known(kinds, kind, Read::TableAt(table, started_ms));

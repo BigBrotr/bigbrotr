@@ -506,7 +506,8 @@ async fn cells_of_a_page() {
 
 // Property: while provenance is off a month is not known: one item stands for it in its place, with a word for each
 // column, and is a row of a page as any other; an answer of such months alone still has its list. The spot checks ask
-// relays, so they lose no month. Source of truth: the insert days of `world`; rule 7 of docs/spec/statistics.md#rules.
+// relays, so they lose no month. Source of truth: the insert days of `world`; rule 7 of docs/spec/statistics.md#rules, and
+// #arrival-spread for the first rows of the spread.
 #[tokio::test]
 async fn a_month_not_recorded_is_an_item() {
     let db = world().await;
@@ -563,9 +564,18 @@ async fn a_month_not_recorded_is_an_item() {
             let walked: Vec<Value> = pages.iter().flat_map(list).collect();
             assert_eq!(json!(walked), doc["items"], "{command} by {limit}");
         }
-        // a month with no event has none to lose
+        // a month with no event has none to lose; but collect started fewer than 8 days ago, so an event of any month can
+        // still be in the 7 days of its spread
         let january = whole(&db, &q, &format!("{command} --month 2026-01")).await;
-        assert_eq!(january["items"], json!([]), "{command}");
+        let none = match *command {
+            "arrival-spread" => (Value::Null, json!({ "items": "not_yet" })),
+            _ => (json!([]), json!({})),
+        };
+        assert_eq!(
+            (&january["items"], &january["missing"]),
+            (&none.0, &none.1),
+            "{command}"
+        );
         let november = whole(&db, &q, &format!("{command} --month 2026-11")).await;
         assert_eq!(november["items"], json!(months[..1]), "{command}");
     }

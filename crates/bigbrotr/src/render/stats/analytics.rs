@@ -10,7 +10,9 @@ use bigbrotr_core::doc::{
 
 use super::super::form::{Columns, DASH, Listing, count, or_dash, percent, span, thousands, word};
 use super::super::inert::{inert, inert_line};
-use super::{Answer, Fact, Frame, PLAIN, Paged, length, no_rows, not_recorded, share, some, table};
+use super::{
+    Answer, Fact, Frame, PLAIN, Paged, length, no_rows, not_recorded, share, some, table, why,
+};
 use crate::cli::Style;
 
 /// The authors that a terminal names under one relay and kind.
@@ -35,7 +37,7 @@ impl Answer for ArrivalSpreadDoc {
     }
 
     fn none(&self) -> String {
-        match (self.missing.of("items"), &self.first_day) {
+        match (why(&self.missing, "items"), &self.first_day) {
             (Some(MissingWord::NotYet), Some(day)) => format!(
                 "not yet: an event has 7 days to arrive, so the first rows are those of insert day {}",
                 inert_line(day)
@@ -408,7 +410,7 @@ impl Paged for SelectiveAbsenceDoc {
         let counted = |i: &SelectiveAbsence| {
             let mut row = vec![inert_line(&i.month), i.kind.to_string()];
             // on a terminal the word stands for the number, as nothing else on the line says why there is none
-            let unknown = |field: &str| match i.missing.of(field).filter(|_| style.tty) {
+            let unknown = |field: &str| match why(&i.missing, field).filter(|_| style.tty) {
                 Some(word) => word.label().to_owned(),
                 None => DASH.to_owned(),
             };

@@ -157,7 +157,7 @@ fn answer(doc: &CensusStatusDoc, style: &Style, up: u64, active: u64) -> (String
     if !doc.measures {
         let why = match doc.ok {
             true => {
-                "The file names no relay to check. The census runs only to send the signed events of this installation."
+                "The file names no relay to check. The census runs only to send the signed ranking to its relays."
             }
             false => "The census has nothing to do here: the file names no relay.",
         };
@@ -409,8 +409,8 @@ pub(super) mod tests {
         for (ok, says) in [
             (
                 true,
-                "The file names no relay to check. The census runs only to send the signed events of this \
-                 installation. Nothing to do. ",
+                "The file names no relay to check. The census runs only to send the signed ranking to its \
+                 relays. Nothing to do. ",
             ),
             (
                 false,

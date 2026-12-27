@@ -337,6 +337,11 @@ impl File {
             let f = self.finding(enabled, self.at(enabled), "publish-relays", message.into());
             self.errors.push(f);
         }
+        if publish.enabled && !config.names_relays() {
+            let message = "enabled = true in [census.publish], and relays = [] in [collect] names no relay: the census \
+                           measures none, so this publication has nothing to say and signs no event";
+            self.warn(enabled, "publish-relays", message.into());
+        }
         if publish.enabled
             && publish.vantage == Vantage::Auto
             && config.census.geo_database.is_none()

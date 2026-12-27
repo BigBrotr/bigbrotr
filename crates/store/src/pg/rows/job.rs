@@ -923,23 +923,18 @@ pub struct Headlines {
     pub written: BTreeSet<String>,
 }
 
-/// What the job rows say of the kinds `kinds` and of the import runs `imports`.
-pub async fn raises(
-    c: &impl GenericClient,
-    kinds: &[u16],
-    imports: &[u16],
-) -> Result<Raises, Error> {
+/// What the job rows say of the raises and of the import runs `imports`.
+pub async fn raises(c: &impl GenericClient, imports: &[u16]) -> Result<Raises, Error> {
     let at = "read the ends of the raises and of the imports";
-    let names: Vec<String> = kinds
-        .iter()
-        .map(|kind| format!("refetch:{kind}"))
-        .chain(imports.iter().map(|run| format!("import:{run}")))
+    let names: Vec<String> = (imports.iter())
+        .map(|run| format!("import:{run}"))
         .chain(RAISED.map(|table| format!("rebuild:{table}")))
         .collect();
     let rows = c
         .query(
             "SELECT DISTINCT ON (name) name, started, ended, coalesce(NOT checkpoint -> 'end' -> 'left' ? 'meta', false) \
-             FROM job WHERE name = ANY($1) AND state = 'done' AND started IS NOT NULL AND ended IS NOT NULL \
+             FROM job WHERE (name = ANY($1) OR name LIKE 'refetch:%') AND state = 'done' \
+               AND started IS NOT NULL AND ended IS NOT NULL \
              ORDER BY name, id DESC",
             &[&names],
         )
@@ -1310,10 +1305,10 @@ impl Coordination {
             .unwrap_or_default())
     }
 
-    /// What the job rows say of the kinds `kinds` and of the import runs `imports`.
-    pub async fn raises(&self, kinds: &[u16], imports: &[u16]) -> Result<Raises, Error> {
+    /// What the job rows say of the raises and of the import runs `imports`.
+    pub async fn raises(&self, imports: &[u16]) -> Result<Raises, Error> {
         self.run(Again::Always, |c| async move {
-            let raises = raises(&c, kinds, imports).await;
+            let raises = raises(&c, imports).await;
             (c, raises)
         })
         .await

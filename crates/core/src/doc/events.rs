@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{EventBody, Marks, Missing, Page, Stored, present};
+use super::{EventBody, KindRange, Marks, Missing, Page, Stored, present};
 use crate::Method;
 
 use super::page::costed;
@@ -14,7 +14,7 @@ costed!(EventsDoc: page.cost);
 /// A page of events. It can have fewer items than `limit`, also none, where the request budget or the most bytes of a
 /// page ended the walk early: only a null `next` is the end. When every kind of the filter is stored at `skip`, `items`
 /// and `next` are null and `missing` is `{"items": "not_collected"}`: an empty list would read as "none exist". So are they
-/// with `not_measured` when nothing is found by a tag that the kinds of the filter, stored at `meta`, do not keep.
+/// with `not_measured` when nothing is found and `untagged_kinds` names a kind.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EventsDoc {
     pub format: EventsFormat,
@@ -34,6 +34,10 @@ pub struct EventsDoc {
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none, and for a filter with no
     /// `kinds`.
     pub skipped_kinds: Vec<u16>,
+    // docs/spec/statistics.md#untagged.
+    /// The kinds of which a stored event can have lost a tag that the filter asks for, as at `meta`: the walk does not have it. Those of the
+    /// filter, each a number; of every kind, as numbers and ranges, for a filter with no `kinds`. `[]` when none.
+    pub untagged_kinds: Vec<KindRange>,
     // docs/spec/security.md#public-mode.
     /// The restricted kinds that the filter can match and that the answer leaves out, stored or not, because the request
     /// has no token; `[]` with one.

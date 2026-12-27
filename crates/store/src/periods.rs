@@ -3,6 +3,8 @@
 //! document gives `null` and the word for it, and a signed event has no tag.
 
 use std::collections::HashMap;
+use std::ops::RangeInclusive;
+use std::sync::Arc;
 
 use bigbrotr_core::doc::MissingWord;
 use bigbrotr_core::policy::KindPolicy;
@@ -11,10 +13,6 @@ use serde::Deserialize;
 
 use crate::config_log::policy;
 use crate::pg::rows::job::{Raise, Raises};
-
-/// The kinds whose tags a number reads: the notes, reposts, reactions, comments and zaps that cite an event, the requests
-/// to delete and to vanish, the reports, and the follow, mute and relay lists.
-const TAGGED: [u16; 12] = [1, 3, 5, 6, 7, 16, 62, 1111, 1984, 9735, 10_000, 10_002];
 
 /// The kinds of a request (NIP-09, NIP-62), whose targets `deletion` holds.
 const REQUESTS: [u16; 2] = [5, 62];
@@ -49,6 +47,23 @@ pub struct Periods {
     import_removed: i64,
 }
 
+/// The events that a filter can find by their time, in Unix milliseconds.
+#[derive(Clone, Copy, Debug)]
+pub struct Time {
+    /// The least `created_at`.
+    pub created: i64,
+    /// The first and the last arrival.
+    pub arrived: (i64, i64),
+}
+
+impl Time {
+    /// Whether such an event can have arrived from `from` to `to`. An event comes after it is created, but the clock of its
+    /// author can be a day ahead (docs/spec/data.md#current-state, the future rule).
+    fn meets(&self, from: i64, to: i64) -> bool {
+        self.created <= to.saturating_add(DAY_MS) && from <= self.arrived.1 && self.arrived.0 <= to
+    }
+}
+
 /// The time from one start of collect to the next, in Unix milliseconds.
 struct Span {
     from: i64,
@@ -56,13 +71,14 @@ struct Span {
     levels: Levels,
 }
 
-/// The level of each kind of `TAGGED`, in its order. `None`: a text that this build does not read.
-type Levels = Option<[Level; TAGGED.len()]>;
+/// The runs of `KindPolicy::runs`. `None`: a text that this build does not read.
+type Levels = Option<Arc<[(RangeInclusive<u16>, Level)]>>;
 
 impl Span {
     fn level(&self, kind: u16) -> Option<Level> {
-        let at = TAGGED.iter().position(|k| *k == kind)?;
-        self.levels.as_ref()?.get(at).copied()
+        let runs = self.levels.as_ref()?;
+        let at = runs.partition_point(|(run, _)| *run.end() < kind);
+        runs.get(at).map(|(_, level)| *level)
     }
 
     /// Whether it can have left an event of `kind` with no tags.
@@ -73,11 +89,19 @@ impl Span {
 
 /// An import or a prune that left events with no tags.
 struct Writer {
-    /// The kinds that it left at `meta`: every one where that is not known.
-    meta: Vec<u16>,
+    meta: Kinds,
     /// Its start, in Unix milliseconds.
     from: i64,
     end: End,
+}
+
+/// The kinds that a writer left at `meta`. `None`: every one, for that is not known.
+type Kinds = Option<Vec<u16>>;
+
+impl Writer {
+    fn names(&self, kind: u16) -> bool {
+        self.meta.as_ref().is_none_or(|kinds| kinds.contains(&kind))
+    }
 }
 
 /// The time after which the writer wrote no more, in Unix milliseconds.
@@ -110,9 +134,8 @@ struct Pruned {
 pub type PeriodRow = (String, String, u64, u64, u64);
 
 /// Those of `named`; every one with a null in it.
-fn at_meta(named: &Named) -> Vec<u16> {
-    let is_named = |kind: &u16| named.iter().any(|n| n.is_none_or(|n| n == *kind));
-    TAGGED.into_iter().filter(is_named).collect()
+fn at_meta(named: Named) -> Kinds {
+    named.into_iter().collect()
 }
 
 fn millis(ms: u64) -> i64 {
@@ -128,14 +151,14 @@ fn spans(mut starts: Vec<(u64, String)>) -> Vec<Span> {
     let mut read: HashMap<String, Levels> = HashMap::new();
     let starts = starts.into_iter().zip(ends);
     let spans = starts.map(|((from, text), to)| {
-        let levels = *read.entry(text).or_insert_with_key(|text| {
+        let levels = read.entry(text).or_insert_with_key(|text| {
             let policy = policy(text)?;
-            Some(TAGGED.map(|kind| policy.level(Kind(kind))))
+            Some(policy.runs().collect())
         });
         Span {
             from: millis(from),
             to,
-            levels,
+            levels: levels.clone(),
         }
     });
     spans.collect()
@@ -165,7 +188,7 @@ impl Periods {
             match source.split(' ').next().unwrap_or_default() {
                 "config" => starts.push((from, text)),
                 "run" => writers.push(Writer {
-                    meta: at_meta(&serde_json::from_str(&text).unwrap_or(vec![None])),
+                    meta: at_meta(serde_json::from_str(&text).unwrap_or(vec![None])),
                     from: start,
                     end: End::Import(u16::try_from(n).unwrap_or(0)),
                 }),
@@ -173,13 +196,13 @@ impl Periods {
                     import_removed = import_removed.max(millis(updated));
                     let arg: Pruned = serde_json::from_str(&text).unwrap_or_default();
                     writers.push(Writer {
-                        meta: at_meta(&arg.unread.unwrap_or_default()),
+                        meta: at_meta(arg.unread.unwrap_or_default()),
                         from: start,
                         end: End::Rebuild,
                     });
                     let is_last = left.as_ref().is_none_or(|(id, _)| *id < n);
                     if is_last && (is_done || arg.meta.is_some()) {
-                        let meta = at_meta(&arg.meta.unwrap_or(vec![None]));
+                        let meta = at_meta(arg.meta.unwrap_or(vec![None]));
                         let end = End::Removal(millis(updated));
                         let from = start;
                         left = Some((n, Writer { meta, from, end }));
@@ -189,7 +212,7 @@ impl Periods {
                     let arg: Pruned = serde_json::from_str(&text).unwrap_or_default();
                     if arg.to.as_deref() == Some("meta") && arg.marked.is_none() {
                         writers.push(Writer {
-                            meta: at_meta(&arg.kinds.unwrap_or(vec![None])),
+                            meta: at_meta(arg.kinds.unwrap_or(vec![None])),
                             from: start,
                             end: End::Prune(if is_done { millis(updated) } else { i64::MAX }),
                         });
@@ -198,7 +221,7 @@ impl Periods {
             }
         }
         writers.extend(left.map(|(_, writer)| writer));
-        writers.retain(|writer| !writer.meta.is_empty());
+        writers.retain(|writer| writer.meta.as_ref().is_none_or(|kinds| !kinds.is_empty()));
         Periods {
             spans: spans(starts),
             writers,
@@ -207,16 +230,19 @@ impl Periods {
         }
     }
 
-    /// The kinds that this installation stores with their tags now, by `now`, and of which a period can have left events
-    /// with none; and the import runs that did. What the raises say of them decides (`raised`). `None`: nothing to ask.
-    pub fn undecided(&self, now: &KindPolicy) -> Option<(Vec<u16>, Vec<u16>)> {
-        let is_open = |kind: &u16| keeps_tags(now, *kind).is_ok() && self.names(*kind);
-        let kinds: Vec<u16> = TAGGED.into_iter().filter(is_open).collect();
+    /// The import runs that left events with no tags. `None`: nothing did, and so there is nothing to ask of the raises,
+    /// which decide else (`raised`).
+    pub fn undecided(&self) -> Option<Vec<u16>> {
+        let has_bare = |span: &Span| {
+            let mut runs = span.levels.iter().flat_map(|runs| runs.iter());
+            span.levels.is_none() || runs.any(|(_, level)| *level == Level::Meta)
+        };
+        let is_open = !self.writers.is_empty() || self.spans.iter().any(has_bare);
         let runs = self.writers.iter().filter_map(|writer| match writer.end {
             End::Import(run) => Some(run),
             End::Prune(_) | End::Removal(_) | End::Rebuild => None,
         });
-        (!kinds.is_empty()).then(|| (kinds, runs.collect()))
+        is_open.then(|| runs.collect())
     }
 
     /// The same periods with the raises that brought tags back since.
@@ -234,7 +260,31 @@ impl Periods {
         }
     }
 
-    /// The same of the numbers that `table` has of the insert day `day`. A day has the events that came on it, so the
+    /// Whether the record can lack the tags of an event of a kind that a filter over `time` can find: the kind is stored at
+    /// `meta` now, by `now`, or a period of that time left it so. One look at the periods answers for every kind.
+    pub fn bare<'a>(&'a self, now: &'a KindPolicy, time: Time) -> impl Fn(u16) -> bool + 'a {
+        // of the periods with the same levels the last one ended last
+        let mut spans: Vec<&Span> = Vec::new();
+        for span in self.spans.iter().rev() {
+            let is_new = spans.iter().all(|later| later.levels != span.levels);
+            spans.extend(Some(span).filter(|_| is_new && time.meets(span.from, span.to)));
+        }
+        let of_time = |writer: &&Writer| match writer.end {
+            End::Import(run) => time.meets(writer.from, self.end_of(run)),
+            // it took the tags of events that had arrived at any time before
+            End::Prune(end) | End::Removal(end) => time.meets(i64::MIN, end),
+            End::Rebuild => false,
+        };
+        let writers: Vec<&Writer> = self.writers.iter().filter(of_time).collect();
+        let is_now = (self.spans.last()).is_none_or(|last| last.from <= time.arrived.1);
+        move |kind| {
+            let is_meta = is_now && now.level(Kind(kind)) == Level::Meta;
+            let (spans, writers) = (spans.iter().copied(), writers.iter().copied());
+            is_meta || self.left(spans, writers, kind, Of::Events)
+        }
+    }
+
+    /// `known`, of the numbers that `table` has of the insert day `day`. A day has the events that came on it, so the
     /// levels of that day decide and not those of today: with the kind at `skip` at any time of it, some never came.
     pub fn known_on(
         &self,
@@ -271,7 +321,7 @@ impl Periods {
             || self.writers.iter().any(|writer| {
                 let touches = match writer.end {
                     End::Import(run) => {
-                        let end = self.raises.ended.get(&run).copied().unwrap_or(i64::MAX);
+                        let end = self.end_of(run);
                         writer.from < to && from <= end && !is_over(end)
                     }
                     End::Prune(end) => {
@@ -280,7 +330,7 @@ impl Periods {
                     End::Removal(end) => from <= end && !is_over(end),
                     End::Rebuild => false,
                 };
-                touches && writer.meta.contains(&kind)
+                touches && writer.names(kind)
             });
         match lacks {
             true => Err(MissingWord::NotMeasured),
@@ -302,10 +352,12 @@ impl Periods {
     /// Whether a period can have left an event of `kind` with no tags, also when a raise brought them back.
     fn names(&self, kind: u16) -> bool {
         self.spans.iter().any(|span| span.is_bare(kind))
-            || self
-                .writers
-                .iter()
-                .any(|writer| writer.meta.contains(&kind))
+            || self.writers.iter().any(|writer| writer.names(kind))
+    }
+
+    /// The end of an import run; one that runs or has stopped has none yet.
+    fn end_of(&self, run: u16) -> i64 {
+        self.raises.ended.get(&run).copied().unwrap_or(i64::MAX)
     }
 
     /// The refetch that brought the tags of `kind` back, when `of` has them.
@@ -324,22 +376,28 @@ impl Periods {
     /// Whether `of` can lack the tags of an event of `kind`, as at levels that this build does not read: no raise that
     /// is served started after the end of each period that left such an event.
     fn lacks(&self, kind: u16, of: Of<'_>) -> bool {
+        self.left(&self.spans, &self.writers, kind, of)
+    }
+
+    fn left<'a>(
+        &self,
+        spans: impl IntoIterator<Item = &'a Span>,
+        writers: impl IntoIterator<Item = &'a Writer>,
+        kind: u16,
+        of: Of<'_>,
+    ) -> bool {
         let raise = self.raise(kind, of);
         let is_over = |end: i64| raise.is_some_and(|raise| raise.started > end);
         let is_of_deletion = matches!(of, Of::Table(DELETION) | Of::TableAt(DELETION, _));
-        self.spans
-            .iter()
-            .any(|span| span.is_bare(kind) && !is_over(span.to))
-            || self.writers.iter().any(|writer| {
-                let is_done = match writer.end {
-                    End::Prune(end) | End::Removal(end) => is_over(end),
-                    End::Import(run) => {
-                        self.raises.ended.get(&run).is_some_and(|end| is_over(*end))
-                    }
-                    End::Rebuild => !is_of_deletion || !self.raises.open.contains(DELETION),
-                };
-                writer.meta.contains(&kind) && !is_done
-            })
+        let is_done = |writer: &Writer| match writer.end {
+            End::Prune(end) | End::Removal(end) => is_over(end),
+            End::Import(run) => is_over(self.end_of(run)),
+            End::Rebuild => !is_of_deletion || !self.raises.open.contains(DELETION),
+        };
+        let mut spans = spans.into_iter();
+        let mut writers = writers.into_iter();
+        spans.any(|span| span.is_bare(kind) && !is_over(span.to))
+            || writers.any(|writer| writer.names(kind) && !is_done(writer))
     }
 }
 
@@ -564,18 +622,88 @@ mod tests {
         }
     }
 
-    // Property: the raises are asked for the kinds that are stored with their tags now and that a period left without, and
-    // for each import that did; a record that always had its tags asks for none. Source of truth: the rows here.
+    // periods::bare_in_a_time. Property: a filter over a time looks at the periods in which an event of it can have arrived.
+    // With kind 7 at `meta` on the days 2 to 4, an event created before the end of the period, or up to a day after it, can
+    // lack its tags, a later one not; of a window of arrivals the days in it decide, also when the kind is at `meta` now. A
+    // prune took them from what had arrived before its end, an import from what came with it. Each kind has its own
+    // answer, and one that no number of this program reads has it too. Source of truth: docs/spec/statistics.md#not-known,
+    // "A filter by a tag", and the hours written here.
+    #[test]
+    fn bare_in_a_time() {
+        let of = |rows: Vec<PeriodRow>, now: Level, created: i64, arrived: (i64, i64)| {
+            let periods = Periods::of(rows);
+            let now = at_level(now);
+            let is_bare = periods.bare(&now, Time { created, arrived });
+            assert!(!is_bare(1984));
+            is_bare(7)
+        };
+        let ever = (i64::MIN, i64::MAX);
+        let levels = vec![
+            start(FULL, at(0, 0)),
+            start(META, at(2, 0)),
+            start(FULL, at(4, 0)),
+        ];
+        for (created, want) in [(0, true), (at(5, 0), true), (at(5, 0) + 1, false)] {
+            assert_eq!(of(levels.clone(), Level::Full, created, ever), want);
+        }
+        for (arrived, want) in [
+            ((at(0, 0), at(2, 0) - 1), false),
+            ((at(0, 0), at(2, 0)), true),
+            ((at(4, 0) + 1, i64::MAX), false),
+        ] {
+            assert_eq!(of(levels.clone(), Level::Full, 0, arrived), want);
+        }
+        let now = vec![start(FULL, at(0, 0)), start(META, at(2, 0))];
+        assert!(of(now.clone(), Level::Meta, at(9, 0), ever));
+        assert!(!of(now, Level::Meta, 0, (at(0, 0), at(1, 0))));
+        // the file says it before a start of collect does, and where only imports came
+        assert!(of(vec![start(FULL, at(0, 0))], Level::Meta, 0, ever));
+        assert!(of(Vec::new(), Level::Meta, 0, ever));
+        assert!(!of(Vec::new(), Level::Full, 0, ever));
+
+        let text = r#"{"kinds":[7],"to":"meta"}"#;
+        let prune = vec![row("level done", text, 2, at(3, 1), at(3, 0))];
+        assert!(of(prune.clone(), Level::Full, 0, (at(0, 0), at(1, 0))));
+        assert!(!of(prune, Level::Full, at(4, 2), ever));
+        let import = vec![row("run", "[7]", 1, 0, at(3, 0))];
+        assert!(!of(import.clone(), Level::Full, 0, (at(0, 0), at(2, 0))));
+        assert!(of(import, Level::Full, at(9, 0), ever));
+
+        // the levels of every kind, an unread text, and a refetch
+        let all = |levels: &str| Periods::of(vec![start(levels, at(0, 0)), start(FULL, at(2, 0))]);
+        let time = Time {
+            created: 0,
+            arrived: ever,
+        };
+        let full = at_level(Level::Full);
+        let periods = all(r#"{"default":"meta","30000-30099":"full"}"#);
+        let is_bare = periods.bare(&full, time);
+        let found = [0, 7, 29_999, 30_000, 30_099, 30_100, u16::MAX].map(is_bare);
+        assert_eq!(found, [true, true, false, false, false, true, true]);
+        assert!((0..=u16::MAX).all(all("a text of a later build").bare(&full, time)));
+        assert!(!all(META).raised(raised(&[])).bare(&full, time)(7));
+    }
+
+    // Property: what the raises say is asked where a period, an import or a prune left an event with no tags, also of a kind
+    // that is at `meta` or `skip` now, for a day before that can be known again; with it each import that did. A record that
+    // always had its tags asks for nothing. Source of truth: the rows here.
     #[test]
     fn what_the_raises_decide() {
-        let full = KindPolicy::new(&[], Level::Full).unwrap();
-        let asked = |rows: Vec<PeriodRow>, now: &KindPolicy| Periods::of(rows).undecided(now);
-        assert_eq!(asked(vec![start(FULL, at(0, 0))], &full), None);
-        let rows = vec![start(META, at(0, 0)), row("run", "[1984]", 9, 0, at(1, 0))];
-        assert_eq!(asked(rows.clone(), &full), Some((vec![7, 1984], vec![9])));
-        assert_eq!(
-            asked(rows, &at_level(Level::Meta)),
-            Some((vec![1984], vec![9]))
-        );
+        let asked = |rows: Vec<PeriodRow>| Periods::of(rows).undecided();
+        assert_eq!(asked(vec![start(FULL, at(0, 0))]), None);
+        assert_eq!(asked(vec![start(META, at(0, 0))]), Some(Vec::new()));
+        let import = row("run", "[1984]", 9, 0, at(1, 0));
+        assert_eq!(asked(vec![start(FULL, at(0, 0)), import]), Some(vec![9]));
+
+        // an import of day 3 left the kind at `meta`, a refetch and a rebuild followed, and the file lowers it on day 6
+        let rows = vec![
+            start(FULL, at(0, 0)),
+            row("run", "[7]", 1, 0, at(3, 0)),
+            start(META, at(6, 0)),
+        ];
+        let periods = Periods::of(rows).raised(raised(&["cited_day"]));
+        let of = |day| periods.known_on(&at_level(Level::Meta), 7, D + day, "cited_day");
+        assert_eq!(of(3), Ok(()));
+        assert_eq!(of(6), Err(MissingWord::NotMeasured));
     }
 }

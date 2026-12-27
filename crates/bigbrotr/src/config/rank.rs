@@ -116,7 +116,7 @@ impl File {
                     ("kinds", "are")
                 };
                 self.notes.push(format!(
-                    "{kind} {} {be} stored without tags, so the numbers of an author that need them (its replies, the \
+                    "{kind} {} {be} stored without tags, so the numbers of an author that need them (its notes and replies, the \
                      reactions and reports that name it) are not given or signed; to count them: lean in [collect.kinds]",
                     kinds::runs(bare.iter().copied())
                 ));

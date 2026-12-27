@@ -697,9 +697,9 @@ fn scale_and_keys_of_each_service() {
     }
 }
 
-// Property: with `relays = []` no container of collect is made, and one of the census only where a publication has it send
-// events: of the monitor, or of the ranking to a relay, and not of a ranking that serve alone gives. A file that names a
-// relay has one. Sources of truth: docs/spec/deploy.md#services, and Compose's own reading of the folder.
+// Property: with `relays = []` no container of collect is made, and one of the census only where it has the ranking to send
+// to a relay: not for a ranking that serve alone gives, and not for the publication of the monitor, which has measured
+// nothing. Sources of truth: docs/spec/deploy.md#services, and Compose's own reading of the folder.
 #[test]
 fn census_only_where_it_has_work() {
     const NONE: &str = "[collect]\nrelays = []\n[resources]\nmemory = \"11GB\"\ncores = 2\n";
@@ -714,7 +714,7 @@ fn census_only_where_it_has_work() {
         ("imports alone", String::new(), 0),
         ("a ranking served only", ranks.to_owned(), 0),
         ("a ranking to a relay", format!("{ranks}{to_a_relay}"), 1),
-        ("a monitor", monitor, 1),
+        ("a monitor with no relay", monitor, 0),
     ] {
         install.write("bigbrotr.toml", &format!("{NONE}{more}"));
         install.config_env();

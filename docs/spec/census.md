@@ -133,7 +133,7 @@ The census follows `[collect] relays`. There is no separate key.
 
 - `relays = "discovered"`: the census validates candidates and measures every `active` relay of the registry, and runs the dormant re-check on `dormant` relays.
 - `relays = [list]`: the census measures only the listed relays. Discovery still writes candidates; they wait in the queue, not validated, until the user changes to `"discovered"`.
-- `relays = []`: the census has nothing to measure, so it does not run ([deploy.md#services](deploy.md#services)), unless `[census.publish]` or `[rank.publish]` has it send events: then it makes no round, no check, and no probe of the [canary](#canary), which is a connection to a relay too.
+- `relays = []`: the census has nothing to measure, so it does not run ([deploy.md#services](deploy.md#services)), unless `[rank.publish]` has it send the ranking to a relay: then it makes no round, no check, and no probe of the [canary](#canary), which is a connection to a relay too. The events of `[census.publish]` say what a round measured, so with no relay there is none to sign, and `config check` warns of it.
 - The URLs of a `[collect] relays` list enter the registry directly as `active` with health `unknown`. The list is the user's explicit permission, so writing these rows is a user transition, like `relay add` ([life cycle](#life-cycle)): any process that reads the file applies it at start and at reload.
 - `alias`, `blocked` and `expired` rows are never contacted, but for a redirect of a NIP-11 `GET` to the URL of an `expired` candidate ([dial guard](#dial-guard), step 5).
 
@@ -1122,7 +1122,7 @@ The same measurements, on four surfaces. This section fixes the content; the loo
 
 Screen: [status/census.txt](../../crates/bigbrotr/screens/status/census.txt).
 
-Where the file names no relay the screen says that the census has nothing to do, or that it runs only to send signed events, and the document has `measures` `false`. A census that does not run prints `○ not running`, the age of its last check and `fix: docker compose up -d --no-recreate census`. `up`, `down`, `not checked yet` and `refuse` add up to the `active` relays that the census measures ([one word](#health-word)); in the document `unknown` holds the last two, and `active.refusing` says how many of them refuse this installation for 7 days or more ([refusals](#refusals)); after a round that judged nothing the first lines say `the last round is unknown: it judged no relay !`.
+Where the file names no relay the screen says that the census has nothing to do, or that it runs only to send the signed ranking, and the document has `measures` `false`. A census that does not run prints `○ not running`, the age of its last check and `fix: docker compose up -d --no-recreate census`. `up`, `down`, `not checked yet` and `refuse` add up to the `active` relays that the census measures ([one word](#health-word)); in the document `unknown` holds the last two, and `active.refusing` says how many of them refuse this installation for 7 days or more ([refusals](#refusals)); after a round that judged nothing the first lines say `the last round is unknown: it judged no relay !`.
 
 v0.5 adds, between `blocked` and `vantage`, one row per network, and after `canary` three lines:
 
