@@ -54,18 +54,9 @@ async fn box_takes_what_people_paste() {
         (format!("https://client.example/p/{npub}?x=1"), &author),
         (AUTHOR.to_owned(), &author),
         (draft, &naddr),
-        (
-            "r1.example".to_owned(),
-            "/events?relay=wss:%2F%2Fr1.example",
-        ),
-        (
-            "WSS://R1.example:443/".to_owned(),
-            "/events?relay=wss:%2F%2Fr1.example",
-        ),
-        (
-            "https://r1.example/".to_owned(),
-            "/events?relay=wss:%2F%2Fr1.example",
-        ),
+        ("r1.example".to_owned(), "/relays/wss/r1.example"),
+        ("WSS://R1.example:443/".to_owned(), "/relays/wss/r1.example"),
+        ("https://r1.example/".to_owned(), "/relays/wss/r1.example"),
         ("kind 1".to_owned(), "/events?kinds=1"),
         ("kind:1".to_owned(), "/events?kinds=1"),
         ("7".to_owned(), "/events?kinds=7"),

@@ -16,7 +16,7 @@ const HALF_DAY: i64 = 12 * HOUR;
 // round (a refused check while a socket of collect delivers) each end the run, and the next refused round begins
 // another. Source of truth: docs/spec/census.md#refusals ("an unknown round neither ends nor clears the run"; the table
 // of the words); `refused_since` and the pause read with SQL. The texts of the lines against the specification:
-// `refusal::tests`.
+// `relay_lines::tests`.
 #[tokio::test]
 async fn run_rules() {
     let mut w = World::new().await;

@@ -19,11 +19,11 @@ use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
 use bigbrotr_census::nip66::Publish;
 use bigbrotr_census::own::Monitor;
 use bigbrotr_census::places::{Places, Vantage};
-use bigbrotr_census::refusal::{self, Form};
 use bigbrotr_census::validate;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Refused};
 use bigbrotr_core::pace::OPEN_READ_MS;
+use bigbrotr_core::relay_lines::{self, Form};
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Kind, Table};
@@ -491,7 +491,7 @@ impl World {
             window: str::to_owned,
             inert: str::to_owned,
         };
-        refusal::refused(&self.refused(r).await, &form)
+        relay_lines::refused(&self.refused(r).await, &form)
     }
 
     /// The refusals of `r` in the document of the relay, now. After `load_map`.

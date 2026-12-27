@@ -2,8 +2,8 @@
 //! every surface that prints them. They are built from the relay document alone, so a surface says what `--json` says;
 //! which words a run of refusals has is the rule of `core::relay_state::words`.
 
-use bigbrotr_core::doc::{Limited, Pace, Refused};
-use bigbrotr_core::relay_state::Words;
+use crate::doc::{Limited, Pace, Refused};
+use crate::relay_state::Words;
 
 // docs/spec/cli.md#output.
 /// How a surface writes the values of a line.
@@ -115,8 +115,8 @@ pub fn pace(p: &Pace, form: &Form) -> Option<String> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use bigbrotr_core::doc::{LimitedAnswer, LimitedRounds, PaceFields, RefusedAnswer, RefusedBy};
-    use bigbrotr_core::relay_state::CheckReason;
+    use crate::doc::{LimitedAnswer, LimitedRounds, PaceFields, RefusedAnswer, RefusedBy};
+    use crate::relay_state::CheckReason;
 
     use super::*;
 
