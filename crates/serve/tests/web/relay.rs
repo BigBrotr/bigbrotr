@@ -208,9 +208,9 @@ async fn relay_page_blocks() {
     assert!(words(within(&record, "removals")).contains("not audited"));
     let coverage = json(addr, "/v1/coverage?relay=wss://r1.example").await;
     let history = table(&record, "history");
-    let items = coverage["items"].as_array().unwrap();
-    assert_eq!(history.len(), items.len());
-    for (row, item) in history.iter().zip(items) {
+    let methods = coverage["items"][0]["methods"].as_array().unwrap();
+    assert_eq!(history.len(), methods.len());
+    for (row, item) in history.iter().zip(methods) {
         let covered = percent(item["covered_share"].as_f64().unwrap());
         assert!(
             row.starts_with(item["method"].as_str().unwrap()) && row.contains(&covered),
@@ -633,20 +633,33 @@ async fn relay_with_the_census_off() {
     );
 }
 
-// Property: the chart of the events ends with the last day of the relay's own count, also while another table of the
-// statistics is days behind: no day of the relay is left out. Source of truth: `collection.days` of the document.
+// Property: the chart of the events has the 30 days of the relay's own count, also while another table of the statistics
+// is days behind and the relay has no event on the last of them: no day is left out, and no day before the first is a
+// zero. Source of truth: `collection.days` and `collection.complete_to` of the document.
 #[tokio::test]
 async fn relay_events_end_with_their_own_days() {
     let db = watched().await;
-    let doc = json(serve(&db).await, "/v1/relays/wss/r1.example").await;
+    let counted = "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+        SELECT tbl, if(tbl = 'relay_day', done_ins + 2, done_ins - 20), epoch, canon, canon_removed, kept_months, state, \
+               now64(3) \
+        FROM derived_state FINAL WHERE tbl IN ('relay_day', 'coverage_month')";
+    crate::world::ch(&db, counted).await;
+    let addr = serve(&db).await;
+    let doc = json(addr, "/v1/relays/wss/r1.example").await;
     let days = doc["collection"]["days"].as_array().unwrap();
-    let last = days.last().unwrap();
-    let behind = "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
-        SELECT tbl, done_ins - 20, epoch, canon, canon_removed, kept_months, state, now64(3) FROM derived_state FINAL \
-        WHERE tbl = 'coverage_month'";
-    crate::world::ch(&db, behind).await;
-    let found = shown(serve(&db).await, ONE).await;
-    let row = format!("{} | {}", last["day"].as_str().unwrap(), last["events"]);
-    let numbers = table(&found, "numbers");
-    assert!(numbers.contains(&row), "{row}: {numbers:?}");
+    let to = doc["collection"]["complete_to"].as_str().unwrap();
+    assert!(days.last().unwrap()["day"].as_str().unwrap() < to);
+    let numbers = table(&shown(addr, ONE).await, "numbers");
+    let rows = numbers.iter().filter_map(|row| row.split_once(" | "));
+    // those of the health have more cells, or words
+    let rows: Vec<(&str, &str)> = rows.filter(|(_, n)| n.parse::<u64>().is_ok()).collect();
+    let last = rows.iter().position(|(day, _)| *day == to).unwrap();
+    // the chart has its newest or its oldest day first
+    assert!(last == 0 || last + 1 == rows.len(), "{rows:?}");
+    assert_eq!(rows.len(), 30, "{rows:?}");
+    for (day, events) in rows {
+        let of = days.iter().find(|of| of["day"] == day);
+        let wanted = of.map_or("0".to_owned(), |of| of["events"].to_string());
+        assert_eq!(events, wanted, "{day}");
+    }
 }

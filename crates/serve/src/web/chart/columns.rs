@@ -1,8 +1,10 @@
 //! Columns: one per period, from 0.
 
 use super::axis::{centre, index};
-use super::draw::{Across, Anchor, Drawing, Mark, Part, Pc, Px, Scale, Text, width};
-use super::hit::draw_hits;
+use super::draw::{
+    Across, Anchor, Drawing, Hatch, Mark, Part, Path, Pc, Px, Scale, Text, block, width,
+};
+use super::hit::{draw_hits, has_targets};
 use super::{
     Chart, Column, Frame, LOW, Plot, Value, draw_gaps, nothing, number, numbers, plotted, shown,
     silent,
@@ -142,14 +144,23 @@ pub(super) fn slot(k: usize, n: usize, wide: f64) -> Across {
     )
 }
 
-/// One column for each value, `wide` of its period.
+/// One column for each value, `wide` of its period. Where no pointer chooses a period, the whole ones are one path, and
+/// those of low coverage one group: the page keeps its bytes (docs/spec/web.md#speed).
 pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide: f64) {
+    let is_one_path = !has_targets(drawing, values.len());
+    let (mut path, mut low) = (String::new(), Vec::new());
     for (k, value) in values.iter().enumerate() {
         let Some(v) = value.number() else { continue };
         let x = slot(k, values.len(), wide);
         let height = scale.height_of(v);
         let y = scale.floor() - height;
         match value {
+            Value::Low(_) if is_one_path => low.push(Hatch {
+                x,
+                y: Px(y),
+                height: Px(height),
+                title: String::new(),
+            }),
             Value::Low(v) => drawing.low(x, scale, *v),
             // the outline stands half a pixel inside, on whole pixels
             Value::Part(..) => drawing.marks.push(Mark::Rect {
@@ -158,6 +169,12 @@ pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide:
                 height: Px((height - 0.5).max(0.0)),
                 class: "bar-part",
             }),
+            _ if is_one_path => {
+                let middle = centre(k, values.len());
+                let half = wide / 2.0 / index(values.len());
+                let top = 1.0 - height / scale.height;
+                path.push_str(&block((middle - half, middle + half), (top, 1.0)));
+            }
             _ => drawing.marks.push(Mark::Rect {
                 x,
                 y: Px(y),
@@ -165,6 +182,21 @@ pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide:
                 class: "bar",
             }),
         }
+    }
+    if !low.is_empty() {
+        drawing.unnamed.push(LOW);
+        drawing.marks.push(Mark::Hatches(low));
+    }
+    if !path.is_empty() {
+        drawing.marks.push(Mark::Paths {
+            y: Px(scale.floor() - scale.height),
+            height: Px(scale.height),
+            paths: vec![Path {
+                class: "bar".to_owned(),
+                d: path,
+                title: "",
+            }],
+        });
     }
 }
 
@@ -179,7 +211,7 @@ pub(super) fn last(plot: &Plot<'_>, values: &[Value], n: usize) -> Option<Last> 
         _ => {}
     }
     if k + 1 < n {
-        parts.push(("word", " on ".to_owned()));
+        parts.push(("word", plot.x.joint().to_owned()));
         parts.push(("val", plot.x.short(k)));
     }
     Some((k, v, parts))

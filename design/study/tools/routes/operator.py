@@ -303,7 +303,7 @@ def about_cite():
         ("export", "<code>bigbrotr export --public</code>", "Parquet or JSONL with a manifest: ask the operator of this installation"),
         ("licence", "no licence stated for the observations", "events belong to their authors; the software is "
                                                               "<code>MIT OR Apache-2.0</code>")])
-    return W.block("cite", "How to cite and reuse", body, source=ABOUT_SRC, span=6)
+    return W.block("reuse", "How to cite and reuse", body, source=ABOUT_SRC, span=6)
 
 
 def about_surfaces():
@@ -334,7 +334,7 @@ def about_body():
     nav = ('<nav class="partnav" aria-label="The parts of this page">'
            + "".join(f'<a href="#{i}">{w}</a>' for i, w in (("who", "Who and from where"), ("numbers", "How to read a number"),
                                                            ("collects", "What it collects"), ("operators", "For relay operators"),
-                                                           ("cite", "How to cite and reuse"), ("surfaces", "Surfaces and state")))
+                                                           ("reuse", "How to cite and reuse"), ("surfaces", "Surfaces and state")))
            + "</nav>")
     return (W.title("About this installation")
             + W.lede("BigBrotr discovers, monitors and archives the Nostr network, with provenance, on the machine of "

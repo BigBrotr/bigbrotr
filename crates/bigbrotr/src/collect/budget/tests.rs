@@ -24,6 +24,7 @@ use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{CheckKind, CheckRow};
 
 use super::*;
+use crate::probe::{Host, admitted};
 
 /// 2026-12-09 22:00:00 UTC: an hour boundary and a slice boundary.
 const T0: i64 = 1_796_853_600_000;
@@ -421,6 +422,53 @@ mod host {
         assert!(until - time.now() <= 5 * MIN, "{until}");
         time.set(until);
         assert!(waits.await.is_ok());
+    }
+
+    // Property: four restarts of collect in 3 min leave live open on each relay, though history, before the first start and
+    // after each, and a command that asks again and again take all that they may, and the census makes the check that is
+    // due. Each relay gets its 12. Source of truth: docs/spec/collect.md#limits, "The last 5 of a relay", by hand: 6 of
+    // history and 1 of the command leave 5, one for each start and one for the check.
+    #[tokio::test]
+    async fn four_restarts_leave_live_open() {
+        let db = TempDb::new().await;
+        let (net, urls) = one_host(&db, 4).await;
+        let time = Manual::new(T0);
+        let others = Coordination::connect(&db.postgres_url()).await.unwrap();
+        let here = Host {
+            collects: true,
+            ..Host::default()
+        };
+        let mut commands = Vec::new();
+        for start in 0..=4 {
+            time.set(T0 + start * MIN);
+            let mut budget = budget(&db, &time).await;
+            budget.table.history_pool(8);
+            for url in &urls {
+                if start > 0 {
+                    let live = opened(&budget.table, url, Kind::Live).await;
+                    assert!(live, "start {start}: {url}");
+                }
+                while opened(&budget.table, url, Kind::Other).await {}
+            }
+            written(&mut budget).await;
+            for url in &urls {
+                while admitted(&others, url, at(time.now()), here)
+                    .await
+                    .unwrap()
+                    .is_ok()
+                {
+                    commands.push(start);
+                }
+                // The check of the census: one in 30 min.
+                if start == 1 {
+                    others.count_url(url, at(time.now())).await.unwrap();
+                }
+            }
+        }
+        assert_eq!(commands, [0; 4]);
+        for i in 0..urls.len() {
+            assert_eq!(net.counters(i).upgrades.len(), 6 + 4, "relay {i}");
+        }
     }
 
     // Property: the pace of a host outlives collect: a start asks a host at the pace that the collect before it found, for

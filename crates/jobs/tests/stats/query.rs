@@ -370,7 +370,7 @@ async fn history_equals_coverage() {
             };
             let doc = q.coverage(By::Relay, &filter, 500, None, ANSWER).await;
             let CoverageItems::Relays(items) = doc.unwrap().items else {
-                panic!("one item per relay and method");
+                panic!("one item per relay");
             };
             assert_eq!(items.len(), 1, "{url:?}");
             let windows = items[0].windows.iter().filter(|w| w.status == Status::Ok);
