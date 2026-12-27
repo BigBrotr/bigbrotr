@@ -1,5 +1,5 @@
-//! How a change of the files of an installation reaches its roles (docs/spec/config.md#reload): two stacks of the release
-//! Compose, one with an object store beside it; each case makes an edit and runs the commands of an operator.
+//! How a change of the files of an installation reaches its roles (docs/spec/config.md#reload): three stacks of the
+//! release Compose, one with an object store beside it; each case makes an edit and runs the commands of an operator.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -171,36 +171,6 @@ fn shown_bandwidth(release: &Release) -> Value {
     let mut values = doc["values"].as_array().unwrap().iter();
     let bandwidth = values.find(|v| v["key"] == "resources.bandwidth");
     bandwidth.unwrap()["value"].clone()
-}
-
-/// Serve shows the whole file and works with a few of its keys: a change of `since` or of `bandwidth` leaves it as it
-/// runs, and its pages have the new value.
-fn up_recreates_only_changed_roles(release: &Release) {
-    let started = || release.inspect("serve")["State"]["StartedAt"].clone();
-    let (first, serve) = (file_of(release, "collect"), started());
-    set(release, "since", "\"3 days\"");
-    let made = made_by(release, || one_way(release));
-    assert_eq!(made, BTreeSet::from(["collect"]));
-    assert_ne!(file_of(release, "collect"), first);
-    set(release, "since", "\"7 days\"");
-    let made = made_by(release, || one_way(release));
-    assert_eq!(made, BTreeSet::from(["collect"]));
-    assert_eq!(file_of(release, "collect"), first);
-    let path = release.dir.join("bigbrotr.toml");
-    let toml = fs::read_to_string(&path).unwrap();
-    let slower = toml.replacen(
-        "\n[resources]\n",
-        "\n[resources]\nbandwidth = \"3MB/s\"\n",
-        1,
-    );
-    assert_ne!(slower, toml);
-    fs::write(&path, slower).unwrap();
-    let made = made_by(release, || one_way(release));
-    assert_eq!(made, BTreeSet::from(["collect"]));
-    until("serve shows the file", || {
-        shown_bandwidth(release) == "3MB/s"
-    });
-    assert_eq!(started(), serve);
 }
 
 /// The file that each role has as its configuration.
@@ -403,9 +373,44 @@ fn run(release: &Release, all: &[Case]) {
     }
 }
 
-/// Property: the files of an installation reach its roles by `config env` and `docker compose up -d` alone, and only the
-/// services that read a change are made again. An edit of BIGBROTR_BACKUP_URL or BIGBROTR_INSTANCE is applied the same
-/// way, and a value with a space, `$`, `"` and `#` reaches maintain and the `cli` as it is. A backup, that of maintain
+/// Property: after a change of `bigbrotr.toml` the one way makes again the roles that read it and no other: collect for
+/// `since` and for `bandwidth`, and with a change taken back it has its first file again. Serve shows the whole file and
+/// works with a few of its keys: it goes on as it runs, and its pages have the new value. Sources of truth: the ids, the
+/// mounts and the start that `docker inspect` gives, docs/spec/config.md#reload.
+#[test]
+fn up_recreates_only_changed_roles() {
+    let release = &Release::new(&["--relay", "wss://relay.example.com"], &[]);
+    release.up();
+    let started = || release.inspect("serve")["State"]["StartedAt"].clone();
+    let (first, serve) = (file_of(release, "collect"), started());
+    set(release, "since", "\"3 days\"");
+    let made = made_by(release, || one_way(release));
+    assert_eq!(made, BTreeSet::from(["collect"]));
+    assert_ne!(file_of(release, "collect"), first);
+    set(release, "since", "\"7 days\"");
+    let made = made_by(release, || one_way(release));
+    assert_eq!(made, BTreeSet::from(["collect"]));
+    assert_eq!(file_of(release, "collect"), first);
+    let path = release.dir.join("bigbrotr.toml");
+    let toml = fs::read_to_string(&path).unwrap();
+    let slower = toml.replacen(
+        "\n[resources]\n",
+        "\n[resources]\nbandwidth = \"3MB/s\"\n",
+        1,
+    );
+    assert_ne!(slower, toml);
+    fs::write(&path, slower).unwrap();
+    let made = made_by(release, || one_way(release));
+    assert_eq!(made, BTreeSet::from(["collect"]));
+    until("serve shows the file", || {
+        shown_bandwidth(release) == "3MB/s"
+    });
+    assert_eq!(started(), serve);
+}
+
+/// Property: the lines of `.env` reach the roles by `config env` and `docker compose up -d` alone, and only the services
+/// that get a changed line are made again. An edit of BIGBROTR_BACKUP_URL or BIGBROTR_INSTANCE is applied so,
+/// and a value with a space, `$`, `"` and `#` reaches maintain and the `cli` as it is. A backup, that of maintain
 /// and one by hand in its container, holds the two files that the last `config env` read. After a changed line of
 /// `.env` `status` names maintain until both commands have run. Sources of truth: the ids, the mounts and the variables
 /// that `docker inspect` gives, the files on the host, the objects of the backup, docs/spec/config.md#reload,
@@ -414,14 +419,10 @@ fn run(release: &Release, all: &[Case]) {
 fn the_one_way_applies_a_change() {
     let release = with_object_store(&["--relay", "wss://relay.example.com"], &[], &json!({}));
     release.up();
-    let all: [Case; 5] = [
+    let all: [Case; 4] = [
         (
             "nightly_copies_the_install_files",
             nightly_copies_the_install_files,
-        ),
-        (
-            "up_recreates_only_changed_roles",
-            up_recreates_only_changed_roles,
         ),
         ("env_lines_through_config_env", env_lines_through_config_env),
         ("env_value_as_written", env_value_as_written),
