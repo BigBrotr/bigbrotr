@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""The numbers of the post, from results.csv. usage: python3 count.py results.csv
+"""The main numbers of the post, from results.csv. usage: python3 count.py results.csv
 
 One row for each relay, in no order. Empty: not asked, or no answer. A software, a `max_limit` or a `default_limit` that
-fewer than five relays have is `other`, so that a row leads to no relay.
+fewer than five relays have is `other`, so that no row names a relay.
   first_*           the question with no `limit`: how it ended, the events, how many minutes it went back
   older_new         ids that only the question for older events gave
   limit5000_*       the question with "limit": 5000: its events, and the ids that the first answer did not have

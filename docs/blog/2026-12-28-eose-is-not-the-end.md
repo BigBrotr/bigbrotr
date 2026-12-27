@@ -52,10 +52,11 @@ relay read its whole disk. 72 of the 110 answers had exactly 500 events, the cei
 
 A relay can state its ceiling in its [NIP-11](https://github.com/nostr-protocol/nips/blob/master/11.md) document:
 `max_limit`, and `default_limit` for a question without a `limit`. 93 of the 110 stated a `max_limit`. For 16 of them the
-answer was smaller than both numbers, so the document alone does not tell you whether an answer is complete.
+answer was smaller than any limit that they stated, so the document alone does not tell you whether an answer is complete.
 
 NIP-67 gives the relay a way to tell you: a list of hints as a third element of `EOSE`, with `"finish"` or `"more"` in it.
-We asked for it in a question of its own: of 391 relays that answered, 8 sent such a list.
+We asked for it in a question of its own: of the 391 relays that ended their answer
+with `EOSE`, 8 sent such a list.
 
 ## How to read all of it
 
@@ -113,16 +114,16 @@ Then write down what you asked and how it ended. "This relay does not have the n
 you read to its end. For any other span the true answer is "not known".
 
 The code is short so that it can be read here. Before you use it on relays that are not yours, add a check of the
-signatures, a pause between the pages, and a limit for the time of a whole page: a relay that never sends `EOSE` would hold
-it for ever.
+signatures, a pause between the pages, and a limit for the time of a whole page: a relay that keeps sending and never sends
+`EOSE` would hold it for ever.
 
 ## What this does not show
 
-- The relays are a sample of the 1,157 hosts on the open internet that our own BigBrotr was connected to that evening, one
-  address for each host. Dead relays and relays on Tor are not in it. Some hosts seem to serve the same database, and each
-  is counted.
+- The relays are a random sample of the 1,157 hosts on the open internet that our own BigBrotr was connected to that
+  evening, one address for each host. Dead relays and relays on Tor are not in it. Some hosts seem to serve the same
+  database, and each is counted.
 - It is one day, one evening, and one network address. A relay can treat other visitors in another way.
-- We read at most 30 pages of a relay, so the 42 days that we read whole are the smaller ones. For the other 67 the
+- We read at most 30 pages of a relay, so the 42 are days that fit in 30 pages. For the other 67 the
   difference is larger: they gave 47,436 events in the first answers, and 841,751 in 30 pages.
 - On one relay this way of reading fails: it gave 993 events in one answer and 508 page by page. We do not know why. It is
   counted as cut, and it is not in the 42.
@@ -133,11 +134,11 @@ it for ever.
 ## Do it yourself
 
 The scripts and the results are in [our repository](https://github.com/BigBrotr/bigbrotr/tree/dev/docs/blog/eose-is-not-the-end).
-The results have no addresses, and rare values are replaced, so that a row does not lead to a relay. `count.py` prints the
-numbers of this page from them.
+The results have no addresses, and rare software names and limits are replaced by `other`. Someone who asks the same relays
+again could still match some rows. `count.py` prints the main numbers of this page from them.
 
 ```sh
-python3 count.py results.csv            # the numbers of this page
+python3 count.py results.csv            # the main numbers of this page
 uv run eose.py relays.txt out.jsonl     # the test on your own list, one address a line: 5 minutes for 400 relays
 uv run walk.py out.jsonl walk.jsonl     # the whole day of the relays that cut it, at most 30 pages each
 uv run hint.py relays.txt hint.jsonl    # who sends the hint of NIP-67
