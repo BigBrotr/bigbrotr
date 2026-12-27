@@ -552,7 +552,7 @@ async fn session_row(db: &TempDb, id: u64, relay: RelayId, ended_ms: i64) {
     let sql = "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, \
                remote_ids, bytes, messages, pages, rejected, unserved, tls, status) \
                SELECT ?, ?, 'anon', 'live', '{}', 0, 0, fromUnixTimestamp64Milli(?), fromUnixTimestamp64Milli(?), 0, 0, 0, \
-                 0, 0, 0, map(), [], 'verified', 'closed'";
+                 0, 0, 0, map(), [], 'verified', 'ok'";
     let row = db.clickhouse().query(sql).bind(id).bind(relay.0);
     row.bind(W_MS).bind(ended_ms).execute().await.unwrap();
 }

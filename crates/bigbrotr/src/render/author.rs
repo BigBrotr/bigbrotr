@@ -1,9 +1,7 @@
 //! The text of `author` (docs/spec/cli.md#author-coverage-query): the summary of one author, a line for each group of
 //! facts. The profile is stranger text: it passes `inert`.
 
-use bigbrotr_core::doc::{
-    AuthorCounts, AuthorDoc, AuthorMarked, DeclaredRelay, FoundOn, Marker, Stored,
-};
+use bigbrotr_core::doc::{AuthorCounts, AuthorDoc, AuthorMarked, DeclaredRelay, Marker, Stored};
 use serde_json::Value;
 
 use super::form::{count, counted, day, or_dash, percent_whole, secs_ms, window, word};
@@ -83,8 +81,7 @@ pub(crate) fn author(doc: &AuthorDoc, npub: &str, style: &Style) -> String {
     row("writes to", &writes);
     let reads: Vec<Vec<String>> = reads.iter().map(|r| vec![inert(&r.relay)]).collect();
     row("reads from", &reads);
-    if doc.found_on.is_some() {
-        let found: Vec<&FoundOn> = doc.listed().collect();
+    if let Some(found) = &doc.found_on {
         let shown = most(found.len(), FOUND);
         let mut relays: Vec<Vec<String>> = found
             .iter()
