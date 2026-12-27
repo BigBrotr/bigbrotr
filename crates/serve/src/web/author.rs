@@ -637,7 +637,7 @@ fn activity(months: &[MonthEvents], as_of_ms: i64) -> Option<Activity> {
             .map_or(0, |(_, n)| *n);
         let events = fmt::float(events);
         if month == now {
-            Value::Part(events, "so far".to_owned())
+            Value::so_far(events)
         } else {
             Value::Whole(events)
         }

@@ -549,6 +549,7 @@ async fn notify_text_for_chat() {
             backup: Some(Backup {
                 age_ms: Some(hours * 3_600_000),
                 none_done: false,
+                moves: false,
                 chain_bad: None,
                 record_bad: 0,
                 late_proof: None,
@@ -931,6 +932,7 @@ async fn notify_has_no_relay_bytes() {
         backup: Some(Backup {
             age_ms: Some(27 * 3_600_000),
             none_done: false,
+            moves: false,
             chain_bad: None,
             record_bad: 0,
             late_proof: None,

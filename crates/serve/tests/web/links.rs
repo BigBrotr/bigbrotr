@@ -2,9 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
+use bigbrotr_serve::http;
 use bigbrotr_store::testkit::TempDb;
+use serde_json::Value;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
@@ -75,6 +77,49 @@ fn twins(found: &[Tag]) -> impl Iterator<Item = &str> {
     links.filter(|href| href.starts_with("/v1/"))
 }
 
+/// The names of the fields and the parameters of the API that are no word: `created_at`.
+static NAMES: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
+    fn add(value: &Value, names: &mut BTreeSet<String>) {
+        if let Some(fields) = value["properties"].as_object() {
+            names.extend(fields.keys().cloned());
+        }
+        if value["in"].is_string() {
+            names.extend(value["name"].as_str().map(str::to_owned));
+        }
+        let parts = value.as_object().into_iter().flat_map(|of| of.values());
+        let parts = parts.chain(value.as_array().into_iter().flatten());
+        parts.for_each(|part| add(part, names));
+    }
+    let mut names = BTreeSet::new();
+    let api = serde_json::from_str(&http::api().openapi()).unwrap();
+    add(&api, &mut names);
+    names.retain(|name| name.contains('_'));
+    assert!(names.contains("created_at"), "{names:?}");
+    names
+});
+
+/// The internal names (`created_at`, `bb.kind_day`) that a reader sees with every part of the page closed. A form of the
+/// API, a command and a file have them in `code` and `pre`, and the definition behind an "i" is the field `meaning` as it
+/// is; a value of a closed list, `refused_size`, is no name.
+fn names_in_sight(found: &[Tag]) -> Vec<&str> {
+    let (mut within, mut is_meaning) = (0, false);
+    let mut names = Vec::new();
+    for tag in found {
+        is_meaning = tag.is("pop") || is_meaning && tag.name != "/div";
+        match tag.name.as_str() {
+            "details" | "form" | "code" | "pre" => within += 1,
+            "/details" | "/form" | "/code" | "/pre" => within -= 1,
+            _ => {}
+        }
+        if within == 0 && !is_meaning {
+            let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '.';
+            let words = tag.text.split(|c| !is_part(c));
+            names.extend(words.filter(|word| word.starts_with("bb.") || NAMES.contains(*word)));
+        }
+    }
+    names
+}
+
 /// The addresses that the answer of `target`, a link of the page `from`, leads to.
 async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) -> Vec<String> {
     let answer = if is_operator {
@@ -106,6 +151,11 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
             .collect();
         let documents: BTreeSet<&&str> = of.iter().collect();
         assert_eq!(documents.len(), of.len(), "{target}: {of:?}");
+        // the reference of the API and the page of the configuration are lists of names
+        if !["/docs", "/config"].iter().any(|of| target.starts_with(of)) {
+            let names = names_in_sight(&found);
+            assert!(names.is_empty(), "{target}: {names:?}");
+        }
         links.extend(
             found
                 .iter()
@@ -119,7 +169,8 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
 
 // Property (`web::every_link_leads_somewhere`): no link of any page that a reader can reach from the home answers an
 // error, on a small record and in the first hour, for a visitor and for an operator; the crawl meets each page of this
-// build, and none names one document in two source lines or has an id twice. Source of truth: the answers themselves.
+// build, and none names one document in two source lines, has an id twice, or shows an internal name outside its closed
+// parts. Source of truth: the answers themselves, and docs/spec/web.md#text, "An internal name".
 #[tokio::test]
 async fn every_link_leads_somewhere() {
     let small = story("mara", "a text").await;

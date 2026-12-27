@@ -241,7 +241,7 @@ pub async fn rebuild_marked_with(
             continue;
         }
         if let Some(min) = disk_free_min
-            && governor::go_ahead(store, min).await != Bulk::MayStart
+            && governor::go_ahead_beside_live(store, min).await != Bulk::MayStart
         {
             break;
         }

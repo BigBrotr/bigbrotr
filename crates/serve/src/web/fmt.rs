@@ -533,6 +533,17 @@ pub(super) fn delay(ms: i64) -> Vec<(String, &'static str)> {
     parts
 }
 
+/// An address as the text of its own link: whole while a reader can take it in, else its start.
+pub(super) fn address(address: &str) -> String {
+    const WHOLE: usize = 600;
+    const START: usize = 120;
+    if address.len() <= WHOLE {
+        return address.to_owned();
+    }
+    let start: String = address.chars().take(START).collect();
+    format!("{start}…")
+}
+
 /// How long a time is, in the largest unit that it has two of: `11 seconds`, `90 minutes`, `40 days`.
 pub(super) fn lasted(seconds: u64) -> String {
     let (unit, one) = match seconds {

@@ -665,7 +665,7 @@ SETTINGS index_granularity = 1024, storage_policy = 'derived';
 -- (docs/spec/data.md#codec-rule).
 
 -- The working tables of the day pass, made new at the start of each pass (docs/spec/statistics.md#day-job): no fsync,
--- because a crash runs the pass again.
+-- because a crash runs the pass again, and no merge of a few parts (docs/spec/statistics.md#working-merges).
 
 -- The body rows of the insert days of the pass, copied once, so that no slice reads events; and of the events that these
 -- days touch the body rows of the days before them, with the key, the author and ins alone
@@ -687,7 +687,7 @@ CREATE TABLE IF NOT EXISTS day_bodies (
               ))                                           COMMENT 'What a zap receipt (kind 9735) states, one element (docs/spec/statistics.md#zap-month); [] for every other event, at meta, and when no table asks for it.',
   ver         UInt32                                       COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
   ins         UInt16                                       COMMENT 'Insert day of the row.'
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- The events that can break an invariant of the insert days of the pass (docs/spec/data.md#write-chain): most days, none
 CREATE TABLE IF NOT EXISTS day_faults (
@@ -695,7 +695,7 @@ CREATE TABLE IF NOT EXISTS day_faults (
   id         FixedString(32) COMMENT 'Event id.',
   has_body   UInt8           COMMENT '1: a body with no sighting on the days; 0: a sighting with no body.',
   ins        UInt16          COMMENT 'The first insert day of that row in the pass.'
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 CREATE TABLE IF NOT EXISTS day_pairs (
   created_at UInt64                  COMMENT 'created_at of the event.',
@@ -711,7 +711,7 @@ CREATE TABLE IF NOT EXISTS day_pairs (
   ll         UInt16                  COMMENT 'First insert day with a local live arrival (src 0, method live or live_auth); 0: none.',
   la         UInt16                  COMMENT 'First insert day with a local row served with no AUTH (src 0, method live or req); 0: none.',
   readded    UInt8                   COMMENT '1: the created_at month of the pair was removed from sightings as a whole.'
-) ENGINE = MergeTree ORDER BY (created_at, id, relay) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id, relay) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- One row per event of day_pairs and insert day x on which a pair of the event is new
 CREATE TABLE IF NOT EXISTS day_events (
@@ -728,7 +728,7 @@ CREATE TABLE IF NOT EXISTS day_events (
   lr         Array(UInt32)           COMMENT 'The relays with a local live arrival of the event on insert day x (ll = x), in the order of arrival.',
   fa         Nullable(DateTime64(3)) COMMENT 'First local live arrival on the first insert day with one, up to x; NULL: none.',
   fa_address UInt32                  COMMENT 'The address of that arrival; 0: none.'
-) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id, x) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- The events whose first body row has an insert day of the pass
 CREATE TABLE IF NOT EXISTS day_new (
@@ -750,7 +750,7 @@ CREATE TABLE IF NOT EXISTS day_new (
                 invoice FixedString(16),
                 targets Array(Tuple(target_type Enum8('p' = 1, 'e' = 2, 'P' = 3), target FixedString(32)))
               ))                                           COMMENT 'What a zap receipt states, as in day_bodies.'
-) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- The new events of each key with each facet value, per day of created_at and kind: no event id
 CREATE TABLE IF NOT EXISTS day_tags (
@@ -761,7 +761,7 @@ CREATE TABLE IF NOT EXISTS day_tags (
   kind  UInt16                 COMMENT 'Event kind.',
   fi    UInt16                 COMMENT 'The first insert day of the events.',
   n     UInt32                 COMMENT 'New events of the key with this value.'
-) ENGINE = MergeTree ORDER BY (facet, value, pk8, day, kind, fi) SETTINGS storage_policy = 'derived';
+) ENGINE = MergeTree ORDER BY (facet, value, pk8, day, kind, fi) SETTINGS storage_policy = 'derived', min_parts_to_merge_at_once = 50;
 
 -- The tables of the day job, one step each. A key with ins: a run again writes the same row.
 
