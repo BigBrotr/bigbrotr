@@ -2181,7 +2181,7 @@ fn role_on_a_terminal_says_so() {
 }
 
 /// Property: `relay check` refuses before any dial what a retry cannot change, exit 2 with a problem document: a URL
-/// that the URL rules refuse, a number with no registry to look it up in, an overlay relay (clearnet only before v0.5),
+/// that the URL rules refuse, a number with no registry to look it up in, a Tor relay with no "tor" in `networks`,
 /// a missing engine URL (the dial guard refuses the engine addresses, so it needs them); and no byte of the input
 /// reaches the output as a control byte. Source of truth: docs/spec/cli.md#exit-codes (2),
 /// docs/spec/census.md#url-rules and #dial-guard (step 8).

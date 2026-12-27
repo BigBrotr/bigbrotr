@@ -1085,9 +1085,10 @@ mod actor {
     }
 
     /// Rows "`CLOSED` with `auth-required:` or `restricted:`", "`CLOSED` with `rate-limited:`", "other `CLOSED`,
-    /// socket closed": the status of each, and what follows. A relay that refuses reads (no AUTH before v0.5) and
-    /// any other `CLOSED` cost the socket: a new connection on the failure ladder. `rate-limited:` keeps the socket
-    /// and subscribes again after the larger of 60 s and the relay's value (±20%), with the recovery `REQ`.
+    /// socket closed": the status of each, and what follows, on a relay that had taken the live `REQ` (one that never
+    /// took it: `live::auth_required_waits_for_probe`). Each costs the socket: a new connection on the failure ladder.
+    /// `rate-limited:` keeps the socket and subscribes again after the larger of 60 s and the relay's value (±20%),
+    /// with the recovery `REQ`.
     #[tokio::test(start_paused = true)]
     async fn closed_text_sets_status() {
         for (text, status) in [
@@ -3338,8 +3339,9 @@ mod actor {
     /// recovery `interrupted` at the same instant; a relay that drops the socket mid-gap ends the recovery so too. The
     /// gap start survives: the next connection asks the gap from the same `since`. A recovery whose `EOSE` came in the
     /// same wake, before the `CLOSED` and while no live session ran, moves the gap start to its own request time
-    /// (docs/spec/collect.md#live, "Recovery after a gap"). Source of truth: the frames written here by hand and the
-    /// `REQ`s the relay reads.
+    /// (docs/spec/collect.md#live, "Recovery after a gap"). A relay that refuses this reader gets no next connection:
+    /// the final row of its live session leaves the gap start to the one after a probe. Source of truth: the frames
+    /// written here by hand and the `REQ`s the relay reads.
     #[tokio::test(start_paused = true)]
     async fn live_closed_ends_the_recovery() {
         let w = BASE_MS - 3_600_000;
@@ -3409,6 +3411,11 @@ mod actor {
                 .map(|e| e.status)
                 .collect();
             assert_eq!(lives, Vec::from_iter(live_status));
+            if live_status == Some(Status::RefusedAuth) {
+                let end = ends.values().find(|e| e.method == Method::Live).unwrap();
+                assert_eq!(end.gap_from_ms, Some(Some(w)));
+                continue;
+            }
             let (_relay, again) = reconnect(&listener).await;
             assert_eq!(gap_span(&again).0, next_since);
         }

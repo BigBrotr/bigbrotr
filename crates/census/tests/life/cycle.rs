@@ -5,6 +5,7 @@ use bigbrotr_census::checks::Checks;
 use bigbrotr_census::cycle::{self, SLICE_MS};
 use bigbrotr_census::epochs::Epochs;
 use bigbrotr_census::nip66::Publish;
+use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{self, Attempt, CheckReason, Open, Read, Slice, Writer};
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -532,7 +533,9 @@ async fn refusing_live_answers() {
         ]
     );
     assert_eq!(w.health(&r).await, words("active", "up"));
-    let event = fixtures::synthetic(1).remove(0);
+    // Of the kind that the live `REQ` of `Collect::connect` asks.
+    let mut events = fixtures::synthetic(20).into_iter();
+    let event = events.find(|e| e.kind == Kind(1)).unwrap();
     let id: String = event.id.0.iter().map(|b| format!("{b:02x}")).collect();
     net.publish(0, event);
     assert_eq!(w.collect.event(&r).await, id);
