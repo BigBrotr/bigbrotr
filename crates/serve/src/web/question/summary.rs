@@ -141,11 +141,11 @@ impl Asks for Summary {
     }
 
     async fn read(&self, visit: &Visit) -> Result<StatsSummaryDoc, ReadError> {
-        let range = &self.ask.range;
+        let range = self.ask.range;
         let newest = self.own.newest_months(range, NEWEST);
         let ask = SummaryAsk {
             names: self.names(),
-            range: newest.map_or_else(|| range.clone(), |(_, range)| range),
+            range: newest.map_or(range, |(_, range)| range),
             ..self.ask.clone()
         };
         let paging = self.own.paging(all().limit);
@@ -173,7 +173,7 @@ impl Asks for Summary {
         let limit = self.own.limit(all().limit).to_string();
         let names: Vec<&str> = self.names().iter().map(|name| name.as_str()).collect();
         let names = names.join(",");
-        let newest = self.own.newest_months(&self.ask.range, NEWEST);
+        let newest = self.own.newest_months(self.ask.range, NEWEST);
         let first = newest.as_ref().map(|(first, _)| ("since", &**first));
         let with = [("name", &*names), ("limit", &*limit)];
         let with: Vec<(&str, &str)> = with.into_iter().chain(first).collect();

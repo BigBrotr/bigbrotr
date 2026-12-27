@@ -190,7 +190,7 @@ impl Own {
     }
 
     /// The newest `most` months of a request that begins before them: the first one, `2025-01`, and `range` from it on.
-    pub(super) fn newest_months(&self, range: &Range, most: usize) -> Option<(String, Range)> {
+    pub(super) fn newest_months(&self, range: Range, most: usize) -> Option<(String, Range)> {
         let since = self.given("since")?;
         // `all` is no day
         let since = fmt::first_of(since).unwrap_or(i64::MIN);
@@ -200,7 +200,7 @@ impl Own {
         let month = month_of(first);
         let range = Range {
             since: Since::At(When::parse(&month).ok()?),
-            ..range.clone()
+            ..range
         };
         (since < first).then_some((month, range))
     }
