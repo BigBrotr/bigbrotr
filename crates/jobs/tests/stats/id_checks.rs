@@ -185,7 +185,7 @@ async fn id_checks_equals_direct() {
 #[tokio::test]
 async fn id_checks_keep_removed_months() {
     let rig = rig().await;
-    rig.pg("UPDATE derived SET canon = 0, canon_removed = NULL, kept_months = '{}'")
+    rig.pg("UPDATE derived SET canon_removed = NULL, kept_months = '{}'")
         .await;
     let november = |session, outcomes, ins| Asked {
         at: NOVEMBER,
@@ -226,7 +226,7 @@ async fn id_checks_keep_removed_months() {
         assert_eq!(rig.read(ROWS).await, expected);
     }
     let map = "SELECT canon, canon_removed FROM derived_state FINAL WHERE tbl = 'id_checks'";
-    assert_eq!(rig.read(map).await, ["0 0"]);
+    assert_eq!(rig.read(map).await, ["7 7"]);
 
     let change = Change {
         relay: 2,
@@ -242,7 +242,7 @@ async fn id_checks_keep_removed_months() {
     // The record has what came again, so it counts by the new map as every other row of the record.
     let again = format!("1 202611 announced {} 0 2 0", D + 1);
     assert_eq!(rig.read(ROWS).await, [&again[..], &merged, &october, &kept]);
-    assert_eq!(rig.read(map).await, [format!("{version} 0")]);
+    assert_eq!(rig.read(map).await, [format!("{version} 7")]);
     let of_a = [
         "wss://a.example 2026-10-01 0 0 0 \\N 0 1 0 0",
         "wss://a.example 2026-11-01 20 7 1 0.25925925925925924 0 0 0 \\N",

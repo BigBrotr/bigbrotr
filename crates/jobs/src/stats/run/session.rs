@@ -2,6 +2,8 @@
 //! that rests on a lock goes through it. The client never connects again, so an answer on it proves that the session
 //! has held its locks since it took them.
 
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::SystemTime;
 
 use bigbrotr_core::unix_ms;
@@ -14,6 +16,9 @@ use crate::Error;
 
 pub struct Session {
     pub(crate) pg: Client,
+    /// The tables whose `<table>_slice` this session filled last with a statement that ended well, each with the table that
+    /// the slice is a copy of: nothing writes into it any more.
+    slices: Mutex<BTreeMap<String, String>>,
 }
 
 impl Session {
@@ -23,7 +28,23 @@ impl Session {
             .map_err(pg_failed("connect for a job lock"))?;
         // An end of the connection shows as the error of the next statement on the client.
         tokio::spawn(connection);
-        Ok(Session { pg })
+        Ok(Session {
+            pg,
+            slices: Mutex::default(),
+        })
+    }
+
+    /// Takes `<table>_slice` for the next statement. Returns whether it can be used again: it is a copy of `of`, and the
+    /// statement that filled it has ended.
+    pub(super) fn take_slice(&self, table: &str, of: &str) -> bool {
+        let mut slices = self.slices.lock().unwrap_or_else(PoisonError::into_inner);
+        slices.remove(table).is_some_and(|made| made == of)
+    }
+
+    /// The statement that filled `<table>_slice`, a copy of `of`, has ended well.
+    pub(super) fn free_slice(&self, table: &str, of: String) {
+        let mut slices = self.slices.lock().unwrap_or_else(PoisonError::into_inner);
+        slices.insert(table.to_owned(), of);
     }
 
     /// Takes the job lock `name` when it is free. It ends with the session, so a crash frees it.

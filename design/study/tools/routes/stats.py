@@ -1007,9 +1007,9 @@ DELAY_HOW = [
     f"<code>created_at</code> has whole seconds and client clocks differ by seconds, so every delay under {q(2, 's')} "
     f"is one bucket, “{q('< 2', 's')}”. An event that arrived before its <code>created_at</code> is dated in the future "
     "of its arrival.",
-    f"Late is a first live arrival {q(1, 'h')} or more after <code>created_at</code>. Its classes: <code>sync</code>, the "
-    f"relay sent at least {n(20)} late events in the same minute; <code>backdated</code>, a history session of another "
-    "relay covered its time before it arrived anywhere, without it; <code>unclassified</code>, the rest. A class is "
+    f"Late is a first live arrival {q(1, 'h')} or more after <code>created_at</code>. Its classes: <code>sync</code>, one "
+    f"address sent at least {n(20)} late events in the same minute; <code>backdated</code>, a history session of another "
+    "address covered its time before it arrived anywhere, without it; <code>unclassified</code>, the rest. A class is "
     "not a judgement of the author.",
     f"Left out: kind {d(1059)}. NIP-59 sets the <code>created_at</code> of a gift wrap up to two days in the past, so "
     "its delay says nothing.",
