@@ -253,11 +253,9 @@ def build(root, out, commit, work, mdbook_bin, url, demo, versions):
     guide.mdbook(src, out, "BigBrotr", mdbook_bin)
     for path, (title, summary, _, more) in pages.items():
         finish(out / (path[:-3] + ".html"), url, path[:-3] + ".html", title, summary, more)
-    # GitHub Pages answers a wrong address with this file, at that address: its links hold for every folder.
+    # GitHub Pages answers a wrong address with this file, at that address: whole links hold for every folder.
     lost = (out / "lost.html").read_text(encoding="utf-8")
-    base = urlsplit(url).path
-    (out / "404.html").write_text(re.sub(r'\b(href|src)="(?!https:|#)([^"]*)"', lambda m: '%s="%s%s"' % (
-        m.group(1), base, m.group(2)), lost), encoding="utf-8")
+    (out / "404.html").write_text(re.sub(r'\b(href|src)="(?!https:|#)', r'\1="' + url, lost), encoding="utf-8")
     (out / "lost.html").unlink()
     for name in ("atom.xml", "rss.xml"):  # the second is the address of the feed of the earlier site
         (out / "blog" / name).write_text(feed(found, url), encoding="utf-8")
