@@ -329,8 +329,8 @@ impl Strip {
         each_text(value, &|text| self.text(text))
     }
 
-    /// `text` with `relay <number>` for each relay URL and for each relay that an alert names, `(URL)` for every other one but the page of the software,
-    /// `(path)` or `(name)` for each name of the installation, and `(secret)` for each secret.
+    /// `text` with `relay <number>` for each relay URL and for each relay that an alert names, `(URL)` for every other URL
+    /// but the page of the software, `(path)` or `(name)` for each name of the installation, and `(secret)` for each secret.
     fn text(&self, text: &str) -> String {
         const SCHEME: &str = "://";
         let text = by_id(text);

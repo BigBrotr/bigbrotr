@@ -11,7 +11,7 @@ use super::{RULES, anchor};
 pub(crate) struct AlertRulesDoc {
     format: Format,
     ok: bool,
-    /// The rules, in the order of the documentation.
+    /// Those that go to `notify_url`, then the others, each in the order of the documentation.
     pub(crate) rules: Vec<AlertRule>,
 }
 

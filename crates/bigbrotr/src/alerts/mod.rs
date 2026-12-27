@@ -30,6 +30,7 @@ use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, PARTS_HOT};
 use crate::status::{self, GovernorRow, PRUNE, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
+use bigbrotr_query::status::relay_of;
 use bigbrotr_query::status::roles::{
     CAUSES, CLICKHOUSE_BUSY, CLICKHOUSE_RESTARTS, COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN,
     POSTGRES_RESTARTS, role_name,
@@ -312,12 +313,6 @@ fn in_rows(_: &Inputs, _: &Alert) -> bool {
 /// The value of the stored row `w` holds `word`.
 fn says(w: &Alert, word: &str) -> bool {
     w.value.as_deref().is_some_and(|v| v.contains(word))
-}
-
-/// The relay that the value of `SeenOnNoOtherHigh` in the row `w` names.
-fn relay_of(w: &Alert) -> Option<i32> {
-    let (_, id) = w.value.as_deref()?.split_once("relay ")?;
-    id.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 /// `value` with each relay by its id alone, `relay 45 down` for `relay.example.com (relay 45) down`: a line of the log and
@@ -625,7 +620,9 @@ pub(crate) const RULES: &[Rule] = &[
         because: &[],
         // The share of the relay that fired it, or the news that collect asks that relay no more: `relay block`.
         read: |i, w| {
-            relay_of(w).is_none_or(|relay| i.shares.get(&relay).is_none_or(Option::is_some))
+            let relay = w.value.as_deref().and_then(relay_of);
+            let relay = relay.and_then(|relay| i32::try_from(relay).ok());
+            relay.is_none_or(|relay| i.shares.get(&relay).is_none_or(Option::is_some))
         },
         says: "past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the \
                person decides",

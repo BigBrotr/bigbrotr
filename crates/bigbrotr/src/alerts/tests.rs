@@ -1330,6 +1330,21 @@ fn rules_file_matches_code() {
     assert!(file.contains("(`timedatectl status`)"));
 }
 
+/// The row of a rule that fires, with no value.
+fn calm_row() -> Alert {
+    Alert {
+        alert: "ListedRelayDown".to_owned(),
+        severity: alert_state::Severity::Warn,
+        state: alert_state::State::Firing,
+        since: Some(at(NOW)),
+        value: None,
+        resolved_at: None,
+        notified_at: None,
+        notify_error: None,
+        reading: None,
+    }
+}
+
 // alerts::names_the_relay. Property: `ListedRelayDown` and `RelayMapCycle` name a relay by its host and its id, three of
 // them and then the count of the others; the id alone tells two relays of one host apart, and stands alone for a relay
 // whose host is not known. The line of the log has the ids alone. Source of truth: docs/spec/flow.md#alerts, and
@@ -1373,6 +1388,13 @@ fn names_the_relay() {
         "relay 4 down, relay 5 down, relay 6 down and 297 more"
     );
     assert_eq!(by_id(&broken), "relay 1, relay 2, relay 3");
+    // its fix is a whole command, with the number of the first one
+    let mut row = calm_row();
+    row.value = Some(down);
+    assert_eq!(
+        fix(rule("ListedRelayDown"), &row),
+        ["bigbrotr relay show 4"]
+    );
     for same in [
         "",
         "relay 7: seen on no other 90.0%",
