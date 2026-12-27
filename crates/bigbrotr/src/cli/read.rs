@@ -342,6 +342,9 @@ pub(crate) enum StatsCmd {
         /// Count and order by this kind of reference
         #[arg(long, value_enum, default_value_t = Reference::Any)]
         reference: Reference,
+        /// Only the events of this record, not those of which only the references are here
+        #[arg(long, value_enum)]
+        only: Option<Only>,
         #[command(flatten)]
         page: Page,
         #[command(flatten)]
@@ -751,6 +754,20 @@ impl From<Period> for doc::Period {
             Period::Day => doc::Period::Day,
             Period::Week => doc::Period::Week,
             Period::Month => doc::Period::Month,
+        }
+    }
+}
+
+/// Which of the cited events `stats cited` lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Only {
+    Stored,
+}
+
+impl From<Only> for doc::Only {
+    fn from(only: Only) -> doc::Only {
+        match only {
+            Only::Stored => doc::Only::Stored,
         }
     }
 }
