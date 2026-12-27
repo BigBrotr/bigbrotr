@@ -48,10 +48,13 @@ impl Audited {
         self.oldest = Some(self.oldest.map_or(created_at, |o| o.min(created_at)));
     }
 
-    pub(super) fn have(&mut self, ids: impl IntoIterator<Item = (u64, EventId)>) {
-        self.have.extend(ids);
-        let n = u64::try_from(self.have.capacity()).unwrap_or(u64::MAX);
-        self.charge.set(n.saturating_mul(HAVE_ID));
+    pub(super) fn have(&mut self, created_at: u64, id: EventId) {
+        let grows = self.have.len() == self.have.capacity();
+        self.have.push((created_at, id));
+        if grows {
+            let n = u64::try_from(self.have.capacity()).unwrap_or(u64::MAX);
+            self.charge.set(n.saturating_mul(HAVE_ID));
+        }
     }
 }
 

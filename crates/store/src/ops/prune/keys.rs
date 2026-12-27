@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Form, Lock, Month, POINTERS, Plan, Run, Stop, delete_marked, freed, npub, room, window,
 };
-use crate::locator::Look;
+use crate::locator::{Incomplete, Look};
 use crate::ops::bulk;
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::repeats::Table;
@@ -140,12 +140,14 @@ pub(super) async fn plan(store: &Store, select: Select) -> Result<Plan, Error> {
         .await
         .map_err(ch_error("read the events to remove"))?;
     if events.is_empty() {
-        if is_hidden(store, before).await? {
+        if let Some(lacks) = is_hidden(store, before).await? {
             return Err(Error::PruneIndexIncomplete {
                 detail: "id_index finds no stored event with this id, but it is incomplete now, so the event can be \
                          stored; nothing was changed"
                     .to_owned(),
                 fix: "bigbrotr rebuild id_index, if no rebuild of it runs; then the same prune".to_owned(),
+                days: lacks.days,
+                progress: lacks.progress,
             });
         }
         return Ok(Plan {
@@ -187,14 +189,14 @@ async fn look(store: &Store, select: Select) -> Result<Option<Look>, Error> {
     }
 }
 
-/// Whether a selection that found no event since the look `before` can have missed one (`Look::proves_miss`), as for a
-/// lookup by id.
-async fn is_hidden(store: &Store, before: Option<Look>) -> Result<bool, Error> {
+/// What the index lacks when a selection that found no event since the look `before` can have missed one
+/// (`Look::proves_miss`), as for a lookup by id.
+async fn is_hidden(store: &Store, before: Option<Look>) -> Result<Option<Incomplete>, Error> {
     let Some(before) = before else {
-        return Ok(false);
+        return Ok(None);
     };
     let now = store.look(before.locator).await?;
-    Ok(before.proves_miss(&now).is_err())
+    Ok(before.proves_miss(&now).err())
 }
 
 /// Whether a run waits for `id_index`: at step 0 the index finds no event of `--id`, and it can hide one.
@@ -206,7 +208,7 @@ pub(super) async fn waits(store: &Store, run: &Run) -> Result<bool, Error> {
         return Ok(false);
     }
     let before = look(store, select).await?;
-    Ok(!any(store, "events", &select.find()).await? && is_hidden(store, before).await?)
+    Ok(!any(store, "events", &select.find()).await? && is_hidden(store, before).await?.is_some())
 }
 
 /// Step 1: the keys of the events that the selection finds, into `prune_keys` with `run` = `id`, under a proof of the
@@ -226,8 +228,11 @@ pub(super) async fn write(store: &Store, lock: &Lock, id: u64, select: Select) -
         .execute()
         .await
         .map_err(ch_error("write the keys of the prune"))?;
-    if before.is_some() && months(store, id).await?.is_empty() && is_hidden(store, before).await? {
-        return Err(Stop::IndexIncomplete);
+    if before.is_some()
+        && months(store, id).await?.is_empty()
+        && let Some(lacks) = is_hidden(store, before).await?
+    {
+        return Err(Stop::IndexIncomplete(lacks));
     }
     Ok(())
 }

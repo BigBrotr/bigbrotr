@@ -55,25 +55,33 @@ impl NamesRelays for RelaysDoc {
 
 impl NamesRelays for ChecksDoc {
     fn hide_paths(&mut self) {
-        hide(&mut self.relay);
+        if hide(&mut self.relay) {
+            self.links.self_ = None;
+        }
     }
 }
 
 impl NamesRelays for SessionsDoc {
     fn hide_paths(&mut self) {
-        hide(&mut self.relay);
+        if hide(&mut self.relay) {
+            self.links.self_ = None;
+        }
     }
 }
 
 impl NamesRelays for Nip11VersionsDoc {
     fn hide_paths(&mut self) {
-        hide(&mut self.relay);
+        if hide(&mut self.relay) {
+            self.links.self_ = None;
+        }
     }
 }
 
 impl NamesRelays for Nip11VersionDoc {
     fn hide_paths(&mut self) {
-        hide(&mut self.relay);
+        if hide(&mut self.relay) {
+            self.links.self_ = None;
+        }
     }
 }
 
@@ -120,7 +128,9 @@ impl NamesRelays for CoverageDoc {
 
 impl NamesRelays for StatsRelayDoc {
     fn hide_paths(&mut self) {
-        hide(&mut self.relay);
+        if hide(&mut self.relay) {
+            self.links.self_ = None;
+        }
         hide_all(self.overlap.iter_mut().flatten().map(|o| &mut o.relay));
         hide_all(self.reach.iter_mut().map(|reach| &mut reach.relay));
     }

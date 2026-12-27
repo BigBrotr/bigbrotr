@@ -7,11 +7,12 @@
 //! says what came of each id (`Report::Checked`), and with the claim of each id (`Sampled`) that says how each check
 //! went and gives its `samples` rows, which wait in the stage for the final row of the session.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::{EventId, Kind, RelayId, SessionId, Window};
 use bigbrotr_net::actor::{CheckedId, IdOutcome, Samples};
 use bigbrotr_store::coverage::Held;
@@ -73,9 +74,7 @@ pub(super) struct Claims {
     /// The bodies that came on other relays for ids that the session wanted, while it waited for its end: their rows
     /// go with the end, after the sightings that it gives.
     arrived: Arc<Vec<KnownId>>,
-    /// `HAVE` of the have ids at random, with their `created_at`: a have list can name every id of a local set, so only
-    /// these are held. Their kinds come from the record (`have_sample`).
-    have: Reservoir<(u64, EventId)>,
+    have: Haves,
     seed: u64,
     kinds: AskedKinds,
     /// The actor got the ids of its samples (`answered`). With `provenance = "off"` it asks none, and the session has
@@ -151,7 +150,7 @@ impl Claims {
         Claims {
             announced: Arc::default(),
             arrived: Arc::default(),
-            have: Reservoir::of(HAVE, seed),
+            have: Haves::of(seed),
             seed,
             kinds,
             asked: false,
@@ -265,13 +264,11 @@ impl Claims {
         Arc::make_mut(&mut self.arrived).push(known);
     }
 
-    /// The have ids of a finished piece. The actor names each one of a session once.
-    pub(super) fn have(&mut self, ids: Vec<(EventId, u64)>) {
-        for (id, created_at) in &ids {
-            self.have.offer((*created_at, *id));
-        }
+    /// A have id. The actor names each one of a session once.
+    pub(super) fn have(&mut self, created_at: u64, id: EventId) {
+        self.have.offer(created_at, id);
         if let Some(audited) = &mut self.audited {
-            audited.have(ids.into_iter().map(|(id, at)| (at, id)));
+            audited.have(created_at, id);
         }
     }
 
@@ -285,7 +282,7 @@ impl Claims {
             announced.dedup();
         }
         let known: Vec<Known> = self.needs().map(of_map).collect();
-        let have = std::mem::replace(&mut self.have, Reservoir::of(HAVE, self.seed));
+        let have = std::mem::replace(&mut self.have, Haves::of(self.seed));
         let sampled = Sampled(vec![(SpotKind::Need, samples::random(&known, self.seed))]);
         let named = Named::Announced([Arc::clone(&self.announced), Arc::clone(&self.arrived)]);
         (sampled, have.ids(), named)
@@ -305,7 +302,7 @@ impl Claims {
             _ => Verdict::Unproved,
         };
         self.verdict = Some(verdict);
-        self.have = Reservoir::of(HAVE, self.seed);
+        self.have = Haves::of(self.seed);
         let mut announced = Arc::unwrap_or_clone(std::mem::take(&mut self.announced));
         let arrived = Arc::unwrap_or_clone(std::mem::take(&mut self.arrived));
         let unserved = std::mem::take(&mut self.needs).unserved;
@@ -479,11 +476,47 @@ impl Stretch {
 /// lists, and no check asks them.
 const HAVE: usize = 1_000;
 
+/// `HAVE` of the have ids of a session at random, and `SAMPLE` of each month, so that a month with few of them is tested
+/// beside one with many; with their `created_at`. A have list can name every id of a local set, so only these are held.
+/// Their kinds come from the record (`have_sample`).
+#[derive(Debug)]
+struct Haves {
+    all: Reservoir<(u64, EventId)>,
+    months: BTreeMap<Partition, Reservoir<(u64, EventId)>>,
+    seed: u64,
+}
+
+impl Haves {
+    fn of(seed: u64) -> Haves {
+        Haves {
+            all: Reservoir::of(HAVE, seed),
+            months: BTreeMap::new(),
+            seed,
+        }
+    }
+
+    fn offer(&mut self, created_at: u64, id: EventId) {
+        self.all.offer((created_at, id));
+        let month = self.months.entry(Partition::of(created_at));
+        let month = month.or_insert_with(|| Reservoir::of(samples::SAMPLE, self.seed));
+        month.offer((created_at, id));
+    }
+
+    /// Each id once.
+    fn ids(self) -> Vec<(u64, EventId)> {
+        let mut ids = self.all.ids();
+        ids.extend(self.months.into_values().flat_map(Reservoir::ids));
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+}
+
 /// The sample of the have ids, of `have` with their kinds from the record: none of a kind that no check asks
 /// (`samples::checked`) or that the session did not ask.
 pub(super) fn have_sample(mut have: Vec<Known>, kinds: &AskedKinds, seed: u64) -> Vec<Known> {
     have.retain(|k| samples::checked(k.kind) && kinds.claimed(k.kind));
-    samples::random(&have, seed)
+    samples::of_months(&have, seed)
 }
 
 /// How many missing known ids the stretch of a walk has, and the sample of them (docs/spec/collect.md#spot-checks), of
@@ -496,7 +529,7 @@ pub(super) fn missing_known(
 ) -> (u64, Vec<Known>) {
     missing.retain(|k| samples::checked(k.kind) && stretch.claims(k.created_at, k.kind));
     let count = u64::try_from(missing.len()).unwrap_or(u64::MAX);
-    (count, samples::random(&missing, seed))
+    (count, samples::of_months(&missing, seed))
 }
 
 /// The targets of deletion requests that a session asks after its checks (docs/spec/collect.md#spot-checks): those whose
@@ -525,6 +558,20 @@ impl Sampled {
             have: self.ids(SpotKind::Have),
             elsewhere: self.ids(SpotKind::Elsewhere),
         }
+    }
+
+    /// The months of the ids that `came` as served, of every claim but the need sample: each contradicts the absence
+    /// that the session claims there.
+    pub(super) fn holes(&self, came: &[CheckedId]) -> BTreeSet<Partition> {
+        let served = |id: EventId| {
+            let of = |c: &CheckedId| c.id == id && c.outcome == IdOutcome::Served;
+            came.iter().any(of)
+        };
+        let of = self.0.iter().filter(|(kind, _)| *kind != SpotKind::Need);
+        of.flat_map(|(_, ids)| ids)
+            .filter(|k| served(k.id))
+            .map(|k| Partition::of(k.created_at))
+            .collect()
     }
 
     /// How each claim but the need sample (`Claims::answered_needs`) did (docs/spec/collect.md#spot-checks), from what
@@ -1107,7 +1154,7 @@ mod tests {
                 c.need(vec![*k], false);
             }
             for k in &held {
-                c.have(vec![(k.id(), k.created_at())]);
+                c.have(k.created_at(), k.id());
             }
             assert!(c.waits());
             c.hold(held[5]);
@@ -1149,6 +1196,17 @@ mod tests {
             assert!(!c.waits());
             assert!(c.verdict(Status::Ok).is_none(), "once");
         }
+        // A month with few have ids beside one with many: 20 of it are in the list that the sample is drawn from.
+        let mut c = Claims::new(9, AskedKinds::default());
+        let (oct, nov) = (1_697_328_000, 1_700_000_000);
+        for n in 0..30_030_u64 {
+            let mut id = [0; 32];
+            id[..8].copy_from_slice(&n.to_be_bytes());
+            c.have(if n < 30 { oct } else { nov }, EventId(id));
+        }
+        let have = c.samples().1;
+        assert!(have.iter().filter(|(at, _)| *at == oct).count() >= 20);
+        assert!((1_000..=1_040).contains(&have.len()));
         // Asked, and the runner stopped before anybody answered.
         let mut c = Claims::new(9, AskedKinds::default());
         c.need(vec![held[0]], false);

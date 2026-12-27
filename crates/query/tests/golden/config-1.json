@@ -112,5 +112,8 @@
     "serve": "5e1d07c2a1b94f60d3c8e7726b5a4f1902e3d4c5b6a798f0e1d2c3b4a5968778",
     "maintain": null
   },
-  "as_of_ms": 1796812937104
+  "as_of_ms": 1796812937104,
+  "links": {
+    "self": "/v1/config"
+  }
 }

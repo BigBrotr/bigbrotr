@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::Query;
+use bigbrotr_store::coordination::Ledger;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
@@ -114,7 +115,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
                     "repeated_bodies_share": 0.0002 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.9 },
         "memory": { "used_bytes": 2_100_000_000u64, "limit_bytes": 2_478_704_579u64 },
-        "history": { "since": "all", "open_from": "2026-11", "open_to": "2027-05" },
+        "history": { "since": "all", "months": 152208, "months_done": 98204 },
         "stages": {
             "sockets": { "live": 1744, "live_bytes_per_s": 10.2e6, "read_pause_s": 0.0, "out_of_live": 0,
                          "history_requests": 214, "history_bytes_per_s": 2.0e6, "history_bytes_60s": 120_000_000u64 },
@@ -123,7 +124,7 @@ pub(crate) fn part(at_ms: i64) -> Value {
             "admission": { "queue_bytes": 300_000u64, "oldest_ms": 8, "received_per_s": 27970.0, "new_share": 0.021,
                            "verify_busy_share": 0.2 },
             "dedupe": { "waiting": 1204, "oldest_ms": 41 },
-            "writer": { "hot_months": 3, "oldest_ms": 1200, "cold_bytes": 41_000_000u64, "cold_holds": false },
+            "writer": { "oldest_ms": 1200, "cold_bytes": 41_000_000u64, "cold_holds": false },
             "wanted": { "oldest_ms": 360_000u64, "fetch_per_s": 8000.0 },
             "derived": { "tables": ["id_index", "tags"], "oldest_ms": 1400 }
         }
@@ -193,7 +194,10 @@ pub(crate) fn rows(g: Governor) -> Rows {
         governor: Some(g),
         epochs: Vec::new(),
         marked_days: 0,
-        postgres_schema: Some(5),
+        ledger: Ledger {
+            version: Some(5),
+            made: None,
+        },
         roles: well(at_ms),
         sessions: Sessions::new(),
         open_epoch: Lanes::default(),
@@ -2867,11 +2871,11 @@ fn maintain_waits_for_the_lock() {
     }
 }
 
-// status::a_role_with_no_row. Property: a census that never gave a tick is no fault for 2 min after the start of collect,
-// and is down after them, with a line of its own on the first screen in both cases; where the file runs no collect, the
-// 2 min are those of maintain. A collect with no row has 2 min from the start of its session, then it is late, after 10 min
-// it is down with a restart as its fix, and with no session it is down with its start. Source of truth:
-// docs/spec/flow.md#alerts (`RoleDown`) and #late-role; the times written here.
+// status::a_role_with_no_row. Property: a census that never gave a tick is no fault for 2 min after the start of
+// collect, and is down after them, with a line of its own on the first screen in both cases; where the file runs no
+// collect, the 2 min are those of maintain. A collect with no row is starting for 2 min from the start of its session,
+// then it is late, after 10 min it is down with a restart as its fix, and with no session it is down with its start.
+// Source of truth: docs/spec/flow.md#alerts (`RoleDown`) and #late-role; the times written here.
 #[test]
 fn a_role_with_no_row() {
     for (age_ms, state, value) in [
@@ -2926,7 +2930,13 @@ fn a_role_with_no_row() {
             VerdictState::Fail,
             Some("census has no status row"),
         ),
-        (&some, day, Some(NOW - 120_000), VerdictState::Ok, None),
+        (
+            &some,
+            day,
+            Some(NOW - 120_000),
+            VerdictState::Starting,
+            Some("the first numbers of collect come in the first 2 min"),
+        ),
         (
             &some,
             day,
@@ -3077,11 +3087,12 @@ fn never_ok_without_an_evaluation() {
 }
 
 // status::the_first_row_comes. Property: with no `governor` row the verdict is `starting` for the first 2 min of the
-// process that writes the first one: collect, or maintain where the file runs no collect. It is never `ok` or `warn`,
-// whatever maintain evaluated, and a critical rule that fires stays `fail`. After the 2 min, with no process of it, with
-// one whose start is not known, and with a collect that waits for a prune, there is no status. What the row holds is not
-// known, never 0, and no command starts a role that starts. Source of truth: docs/spec/flow.md#who-watches; the times
-// written here.
+// process that writes the first one: collect, or maintain where the file runs no collect; also for the first 2 min of the
+// tables of the installation, whose roles have no session yet. It is never `ok` or `warn`, whatever maintain evaluated,
+// and a critical rule that fires stays `fail`. After the 2 min, with no process of it on older tables, with one whose
+// start is not known, and with a collect that waits for a prune, there is no status. What the row holds is not known,
+// never 0, and no command starts a role that starts. Source of truth: docs/spec/flow.md#who-watches; the times written
+// here.
 #[test]
 fn the_first_row_comes() {
     let of = |role: &str, started_ms: Option<i64>| {
@@ -3119,6 +3130,29 @@ fn the_first_row_comes() {
             let rows = of(role, started_ms);
             assert_eq!(verdict(&rows), Err(Unread::NoRow), "{role} {started_ms:?}");
         }
+        // A new installation: its roles start when its tables are there, and have no session in their first moments.
+        for (age_ms, comes) in [(0, true), (120_000, true), (120_001, false)] {
+            for first in [None, Some("serve")] {
+                let mut rows = of(other, None);
+                rows.sessions.live.clear();
+                let live = first.map(|role| (role.to_owned(), Some(at(NOW - 1_000))));
+                rows.sessions.live.extend(live);
+                rows.roles.clear();
+                rows.ledger.made = Some(at(NOW - age_ms));
+                let found = verdict(&rows);
+                match comes {
+                    true => assert_eq!(found, starting, "{writer} {age_ms} {first:?}"),
+                    false => assert_eq!(found, Err(Unread::NoRow), "{writer} {age_ms}"),
+                }
+            }
+        }
+
+        // A job of maintain writes the row too: it says nothing of a collect that has not ticked.
+        let mut rows = of(writer, Some(NOW - 10_000));
+        rows.governor = Some(governor(NOW, None));
+        let state = verdict(&rows).unwrap().0;
+        assert_eq!(state == VerdictState::Starting, writer == "collect");
+
         let mut rows = of(writer, Some(NOW - 10_000));
         rows.alerts = vec![alert("EngineDown", Some(NOW - 60_000), None, None)];
         assert_eq!(verdict(&rows).unwrap().0, VerdictState::Fail, "{writer}");
@@ -3138,6 +3172,46 @@ fn the_first_row_comes() {
         .insert(PRUNE_PAUSE.to_owned(), Some(at(NOW - 60_000)));
     let prunes = build(&rows, &derived().limits(), NOW);
     assert_eq!(prunes.err(), Some(Unread::NoRow));
+}
+
+// status::the_file_says_who_comes. Property: a file that runs no collect, because it names no relay or stores no kind,
+// never waits for one: on the rows of census, serve and maintain the verdict is `ok` in the first 2 min of the
+// installation and after them, and before the first row the role that comes is maintain. The same rows under a file that
+// runs a collect are `starting`, and after the 2 min `RoleDown`. Source of truth: docs/spec/flow.md#who-watches and
+// #alerts ("Which roles `RoleDown` judges"); the times written here.
+#[test]
+fn the_file_says_who_comes() {
+    let comes = |role: &str| format!("the first numbers of {role} come in the first 2 min");
+    for (file, writer) in [
+        (only_imports(), "maintain"),
+        (monitor_only(), "maintain"),
+        (derived(), "collect"),
+    ] {
+        for (age_ms, new) in [(0, true), (120_000, true), (120_001, false)] {
+            let mut rows = rows(governor(NOW, None));
+            rows.ledger.made = Some(at(NOW - age_ms));
+            let v = build(&rows, &file.limits(), NOW).unwrap().doc.verdict;
+            let want = match (writer, new) {
+                ("maintain", _) => (VerdictState::Ok, None),
+                (_, true) => (VerdictState::Starting, Some(comes("collect"))),
+                (_, false) => {
+                    let down = "collect has no status row".to_owned();
+                    (VerdictState::Fail, Some(down))
+                }
+            };
+            assert_eq!((v.state, v.value), want, "{writer} {age_ms}");
+
+            rows.governor = None;
+            rows.roles.clear();
+            let v = build(&rows, &file.limits(), NOW).map(|view| view.doc.verdict.value);
+            let want = if new {
+                Ok(Some(comes(writer)))
+            } else {
+                Err(Unread::NoRow)
+            };
+            assert_eq!(v, want, "{writer} {age_ms}");
+        }
+    }
 }
 
 // status::a_value_says_when_it_is_an_alert. Property: a value whose rule holds and has not fired says for how long and

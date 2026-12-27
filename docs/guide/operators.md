@@ -1,5 +1,7 @@
 # BigBrotr for relay operators
 
+<!-- summary: What BigBrotr is, what it asks of your relay, and how to slow it down or block it. -->
+
 You run a relay, and `bigbrotr` is in your log. This page says what it is, what it asks of you, and how to slow or stop it.
 
 ## What it is

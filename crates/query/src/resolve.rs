@@ -246,8 +246,8 @@ async fn event_or_author(id: EventId, known: &impl Known) -> Result<Target, Read
     match (known.event(&id).await, known.author(&key).await) {
         (Ok(true), Ok(true)) => Ok(Target::EventOrAuthor(id, key)),
         // One that is found is an answer, also while the locator of the other can lack rows.
-        (Ok(true), Ok(false) | Err(ReadError::IndexIncomplete { .. })) => Ok(Target::Event(id)),
-        (Ok(false) | Err(ReadError::IndexIncomplete { .. }), Ok(true)) => Ok(Target::Author(key)),
+        (Ok(true), Ok(false) | Err(ReadError::IndexIncomplete(_))) => Ok(Target::Event(id)),
+        (Ok(false) | Err(ReadError::IndexIncomplete(_)), Ok(true)) => Ok(Target::Author(key)),
         (Ok(false), Ok(false)) => Ok(Target::NoEventNorAuthor),
         (Err(e), _) | (_, Err(e)) => Err(e),
     }
@@ -368,6 +368,7 @@ mod tests {
     use bigbrotr_core::Kind;
     use bigbrotr_core::nip19::encode;
     use bigbrotr_core::url::canonical;
+    use bigbrotr_store::locator::Incomplete;
 
     use super::*;
 
@@ -383,10 +384,11 @@ mod tests {
     impl Table {
         fn has(id: &[u8; 32], own: [u8; 32], locator: Locator) -> Result<bool, ReadError> {
             match *id {
-                UNSURE => Err(ReadError::IndexIncomplete {
-                    locator: locator.as_str(),
+                UNSURE => Err(ReadError::IndexIncomplete(Incomplete {
+                    locator,
                     days: vec![],
-                }),
+                    progress: 0,
+                })),
                 id => Ok(id == own || id == BOTH),
             }
         }

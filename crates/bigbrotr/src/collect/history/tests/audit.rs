@@ -483,6 +483,45 @@ async fn an_audit_goes_before_the_backlog() {
     assert_eq!(order[..2], [(true, DEC_1), (false, NOV_1)], "{order:?}");
 }
 
+// Property: a session of history over several months is a pass over each of them, so none is audited again at once: a day
+// after history went down to 2023-06, in sessions of 1, 2 and 4 months, the first audit is of 2023-12, the month of the
+// clock, and so is the first one of a new start, which reads the sessions from the record. Source of truth:
+// docs/spec/collect.md#audit-schedule (one that began over 30 days ago waits a week); `sessions FINAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn one_session_is_a_pass_over_its_months() {
+    let db = TempDb::new().await;
+    let net = replay(
+        one_a_month(),
+        Vec::new(),
+        ReplayClass::Nip77(Nip77::default()),
+    )
+    .await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let since = HISTORY[4];
+    let mut role = Role::start_with(&db, &relays, since, on_the_plan()).await;
+    covered(&mut role, &db, r, since).await;
+    let of_history = super::asks::rows(&db, r).await;
+    let longest = of_history
+        .iter()
+        .map(|&(.., t_from, t_to)| Window { t_from, t_to }.month_count());
+    assert_eq!(longest.max(), Some(4), "{of_history:?}");
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    let steps = role.steps();
+    role.stop().await;
+    let first = audits(&db, r).await.len();
+    let wiring = Wiring {
+        first_step: steps + DAY,
+        ..on_the_plan()
+    };
+    let mut role = Role::start_with(&db, &relays, since, wiring).await;
+    audited(&mut role, &db, r, first + 1).await;
+    role.stop().await;
+    let audits = audits(&db, r).await;
+    assert!(audits.iter().all(|a| a.covered.0 == DEC_1), "{audits:?}");
+}
+
 // Property: while history has a backlog on some relay, the audits of all relays together take at most half of the history
 // pool, those that run already too, and the backlog gets its place in the same step; with no backlog they take the whole
 // pool. Every month of 6 relays is due, as after the first start of a version that audits: walks covered them. Source of
@@ -505,7 +544,8 @@ async fn audits_leave_half_of_the_pool() {
         for (n, relay) in (1..).zip(&relays) {
             asks::write_class(&db, *relay, Class::Nip77).await;
             let from = if n == 7 { from } else { OCT_1 };
-            asks::covered_by(&db, n, *relay, from, SessionMethod::Req).await;
+            let by_pages = (START_S, SessionMethod::Req);
+            asks::covered_by(&db, n, *relay, &[(from, START_S)], by_pages).await;
         }
         runner.setup.sockets = Sockets {
             live: 0,

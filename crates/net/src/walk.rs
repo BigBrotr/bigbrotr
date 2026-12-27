@@ -9,6 +9,7 @@ use std::mem;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::session::Status;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::{EventId, Kind, Window};
 
 /// The first page of a relay that has cut no answer yet (docs/spec/collect.md#req-walk, rule 4).
@@ -82,6 +83,11 @@ pub struct Outcome {
     pub status: Status,
     /// `[t_from, t_to)` of the session row: the stretch read and checked; `t_from = t_to` when it covers nothing.
     pub window: Window,
+    /// The window that the walk asked in the end: the one given, or its newest months when their events did not fit in
+    /// one page (rule 12).
+    pub asked: Window,
+    /// The whole answer came in one page: no page was full, and none after the first with an event had a new one.
+    pub whole: bool,
     /// The gaps inside `window`, newest first.
     pub saturated: Vec<Gap>,
     /// Events outside the asked filter, counted and dropped (rule 9).
@@ -95,6 +101,11 @@ pub struct Outcome {
 
 pub struct Walk {
     window: Window,
+    /// The window is one of history: it rises to a month when its events do not fit in one page (rule 12).
+    by_month: bool,
+    /// A page had a new event.
+    begun: bool,
+    whole: bool,
     kinds: Option<Vec<Kind>>,
     /// The `limit` of the first request, of the next one, and the most that it grows to.
     first: usize,
@@ -170,6 +181,8 @@ struct Short {
 struct Acc {
     received: usize,
     out: usize,
+    /// Of `out`, those inside the window of the request: only their kind was not asked.
+    other_kinds: usize,
     new: usize,
     newest: u64,
     oldest: Option<u64>,
@@ -197,6 +210,9 @@ impl Walk {
         };
         Self {
             window,
+            by_month: false,
+            begun: false,
+            whole: true,
             kinds,
             first: page,
             page,
@@ -229,6 +245,13 @@ impl Walk {
             0
         };
         self.given = Some(before);
+        self
+    }
+
+    /// The window is a range of history: when its events do not fit in one page, the walk ends at the start of the
+    /// month that it reached (rule 12).
+    pub fn by_month(mut self) -> Self {
+        self.by_month = true;
         self
     }
 
@@ -307,7 +330,8 @@ impl Walk {
             Mode::Walk { until } => Some(until),
             _ => None,
         };
-        let inside = (asked.since..=asked.until).contains(&created_at)
+        let in_time = (asked.since..=asked.until).contains(&created_at);
+        let inside = in_time
             && kind.is_none_or(|kind| {
                 kind.class() == Some(KindClass::Ephemeral)
                     || asked
@@ -321,6 +345,7 @@ impl Walk {
             // Rule 9 counts a copy; an event of a kind at `skip` is counted `skipped` instead.
             if kind.is_some() {
                 a.out += 1;
+                a.other_kinds += usize::from(in_time);
             }
             return Fate::Out;
         }
@@ -404,9 +429,8 @@ impl Walk {
         halves
     }
 
-    /// The governor removed the credit, or the monthly cap, or the walk has no page left of the quarter of its host
-    /// (docs/spec/collect.md#recent-walk): the next page cannot go out. A stretch walked since the last spot check gets
-    /// its check first, which goes out at credit 0 from the reservation of the last page
+    /// The governor removed the credit, or the monthly cap: the next page cannot go out. A stretch walked since the last
+    /// spot check gets its check first, which goes out at credit 0 from the reservation of the last page
     /// (docs/spec/collect.md#spot-checks); the walk then ends `no_credit` with it.
     pub fn on_no_credit(&mut self) {
         // Every second above the one that the next request asks is read: rule 2 asks the `until` second again, and
@@ -426,6 +450,21 @@ impl Walk {
             },
             after: After::NoCredit,
         };
+    }
+
+    /// The walk has no page left of the quarter of its host (docs/spec/collect.md#recent-walk). Nothing lies below a last
+    /// second in doubt, so the walk names that second and ends; elsewhere it stops as with no credit.
+    pub fn on_last_page(&mut self) {
+        match mem::replace(&mut self.mode, Mode::End(Status::NoCredit)) {
+            Mode::Split(split) if split.left.is_some() => {
+                self.name(split);
+                self.advance(None);
+            }
+            mode => {
+                self.mode = mode;
+                self.on_no_credit();
+            }
+        }
     }
 
     /// At credit 0 the reservation does not cover the rest of an answer, of a page or of a check: the walk ends
@@ -459,7 +498,17 @@ impl Walk {
         self.events_since_check = self.events_since_check.saturating_add(acc.received);
         self.out_of_filter += acc.out;
         if acc.out > acc.received / 100 {
-            self.mode = Mode::End(Status::Violation);
+            // The split of a second is our question and not the filter of the session: a relay that ignores `kinds`
+            // cannot answer it.
+            let by_kind = acc.out - acc.other_kinds <= acc.received / 100;
+            match mem::replace(&mut self.mode, Mode::End(Status::Violation)) {
+                Mode::Split(split) if by_kind => {
+                    let below = split.second.checked_sub(1);
+                    self.name(split);
+                    self.advance(below);
+                }
+                _ => {}
+            }
             return;
         }
         if acc.received > 0 && acc.oldest.is_none() {
@@ -488,6 +537,7 @@ impl Walk {
                 // and then asks again below it, so this page counts only as the measure.
                 self.cuts(short.count);
                 self.seen.clear();
+                self.outgrows(*second);
                 return self.saturated(*second, kinds);
             }
             // Two counts that differ show no cut: the relay leaves events out of its answers, or got one since. One cut
@@ -511,6 +561,10 @@ impl Walk {
         if full {
             self.full = self.full.max(acc.received);
         }
+        if full || (self.begun && acc.new > 0) {
+            self.outgrows(oldest);
+        }
+        self.begun |= acc.new > 0;
         let grows = full && self.page < self.most;
         self.still = grows && acc.new == 0;
         if full && !grows && oldest == acc.newest {
@@ -552,6 +606,16 @@ impl Walk {
         }
         self.seen.extend(acc.at_oldest);
         self.advance(Some(oldest));
+    }
+
+    /// The events of the window do not fit in one page (rule 12), which reached `oldest`: a range of several months
+    /// ends at the start of the month of that second.
+    fn outgrows(&mut self, oldest: u64) {
+        self.whole = false;
+        if self.by_month {
+            let month = Partition::of(oldest).start();
+            self.window.t_from = self.window.t_from.max(month);
+        }
     }
 
     /// The relay cut an answer at `count` events: no request of the walk asks more.
@@ -606,14 +670,20 @@ impl Walk {
             self.mode = Mode::Split(split);
             return;
         }
+        let below = split.second.checked_sub(1);
         if split.open || !split.filled.is_empty() {
-            split.filled.sort_unstable();
-            self.gaps.push(Gap {
-                second: split.second,
-                kinds: split.filled,
-            });
+            self.name(split);
         }
-        self.advance(split.second.checked_sub(1));
+        self.advance(below);
+    }
+
+    /// The second of `split` is a gap.
+    fn name(&mut self, mut split: Split) {
+        split.filled.sort_unstable();
+        self.gaps.push(Gap {
+            second: split.second,
+            kinds: split.filled,
+        });
     }
 
     /// The walk goes on at `until`, or ends at `None` or at an `until` below `since`; a spot check comes first at the
@@ -670,6 +740,8 @@ impl Walk {
         Outcome {
             status,
             window,
+            asked: self.window,
+            whole: self.whole,
             saturated: self
                 .gaps
                 .iter()
