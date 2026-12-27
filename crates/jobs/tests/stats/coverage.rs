@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
-use bigbrotr_store::coverage::{self, Count, Denominators, denominators};
+use bigbrotr_store::coverage::{Count, CoverageAt, Denominators, denominators};
 
 use crate::rig::{D, DAY, Ev, Numbers, Rig, Seen, T, after, hex32};
 use crate::run::{Sent, limited, memory, sent};
@@ -178,9 +178,9 @@ fn hours((from, to): (u64, u64)) -> impl Iterator<Item = u64> {
 // gives the same rows. Odd input: a session still open at the cut, one that ended after it, a live one, the events
 // before the `EOSE` of a live `REQ`, whose filter has no `until`, a kept list with no kind.
 // Then the denominators: a relay whose first event is younger than the month and one whose horizons take more than 10% of
-// it are collected and not covered, one whose horizons take 10% of it is covered; many small relays that covered it keep
-// the plain ratio at 0.8 or more, and the large one that refused it takes the weighted share below: `low_coverage`,
-// until the relays that covered it have more of the events.
+// it, also for a kind that their audits did not ask, are collected and not covered, one whose horizons take 10% of it is
+// covered; many small relays that covered it keep the plain ratio at 0.8 or more, and the large one that refused it takes
+// the weighted share below: `low_coverage`, until the relays that covered it have more of the events.
 // Source of truth: the walks as written here, tested hour by hour and kind by kind; the counts by hand.
 #[tokio::test]
 async fn coverage_tables_equal_sessions() {
@@ -227,12 +227,13 @@ async fn coverage_tables_equal_sessions() {
     assert_eq!(of(Some(3)).await, want(41, 41.0));
     // Every session but the one of 100 skipped it.
     assert_eq!(of(Some(20_000)).await, want(1, 1.0));
-    // The same of the relay 140 alone, for a count of now.
+    // The same of the relay 140 alone, for a count of now, from the windows of the whole time.
     let now = UNIX_EPOCH + Duration::from_secs(T + 2 * DAY);
+    let windows = CoverageAt::read(&reader, (0, u64::MAX), None, now, usize::MAX).await;
+    let windows = windows.unwrap().unwrap();
     for (kinds, covered) in [(&[][..], 0), (&[1], 1), (&[3], 0), (&[1, 3], 0)] {
         let month = (SEPTEMBER, OCTOBER - 1);
-        let found = coverage::window(&reader, month, kinds, Some(140), now).await;
-        let found = found.unwrap().unwrap();
+        let found = windows.covered(month, kinds, Some(140)).unwrap();
         assert_eq!(
             (found.relays_collected, found.relays_covered),
             (1, covered),
@@ -332,8 +333,8 @@ pub(crate) async fn sessions(rig: &Rig) -> Vec<Walk> {
 /// The confounding case, for 2025-09, on the first day: the sessions, written by the caller. With an event of July each,
 /// the relay 10 with 100: 41 small relays (100 to 140) that covered the month, the last with a horizon of its kind 3
 /// over it and one of its kind 4 over 3 days; 1 by two addresses, one half each; 10, refused; 12, with two horizons
-/// over 3 days and a second of the month, where 101 has one of 3 days; 14, one half by `req` and the other by `neg`.
-/// The first event of 11 is of October. The relay 13 has a check of collect alone.
+/// over 3 days and a second of the month, by audits that did not ask kind 1, where 101 has one of 3 days; 14, one half by
+/// `req` and the other by `neg`. The first event of 11 is of October. The relay 13 has a check of collect alone.
 async fn september(rig: &Rig) -> Vec<Walk> {
     let month = (SEPTEMBER, OCTOBER);
     let half = SEPTEMBER + 15 * DAY;
@@ -348,9 +349,10 @@ async fn september(rig: &Rig) -> Vec<Walk> {
     events.push(on(D, 101, OCTOBER, &[11]));
     rig.write(&events).await;
     rig.ch(&format!(
-        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
-         (12, {}, 1, 'anon', {}, {}, 5), (12, {}, 2, 'anon', {}, {}, 5), \
-         (101, {}, 2, 'anon', {}, {}, 5), (100, {}, 1, 'anon', {}, {SEPTEMBER}, 5), (101, {}, 1, 'anon', {OCTOBER}, {}, 5)",
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
+         (12, {}, 1, 'anon', {}, {}, 5, [(1, 1)]), (12, {}, 2, 'anon', {}, {}, 5, [(1, 1)]), \
+         (101, {}, 2, 'anon', {}, {}, 5, []), (100, {}, 1, 'anon', {}, {SEPTEMBER}, 5, []), \
+         (101, {}, 1, 'anon', {OCTOBER}, {}, 5, [])",
         T + HOUR,
         SEPTEMBER - DAY,
         SEPTEMBER + 2 * DAY,

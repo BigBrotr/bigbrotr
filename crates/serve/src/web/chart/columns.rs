@@ -187,17 +187,8 @@ pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide:
         drawing.unnamed.push(LOW);
         drawing.marks.push(Mark::Hatches(low));
     }
-    if !path.is_empty() {
-        drawing.marks.push(Mark::Paths {
-            y: Px(scale.floor() - scale.height),
-            height: Px(scale.height),
-            paths: vec![Path {
-                class: "bar".to_owned(),
-                d: path,
-                title: "",
-            }],
-        });
-    }
+    let field = (scale.floor() - scale.height, scale.height);
+    drawing.push_paths(field, [Path::line("bar".to_owned(), path)]);
 }
 
 /// The last value: "so far" for a part of a period, its period when a gap follows it. Before a gap there is no room for

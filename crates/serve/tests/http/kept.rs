@@ -1,6 +1,6 @@
 //! The answers that serve gives a second time (docs/spec/api.md#kept), over a socket.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -170,7 +170,8 @@ async fn a_removed_event_is_gone() {
 }
 
 // Property (`http::a_new_headline_is_read`): an answer that came between the last table of a day and the rows of the
-// headline log goes with these rows. Source of truth: docs/spec/statistics.md#headline-log, the day written here.
+// headline log goes with these rows, also with a second headline of the same day, as each is written when its own tables
+// are done. Source of truth: docs/spec/statistics.md#headline-log, the rows written here.
 #[tokio::test]
 async fn a_new_headline_is_read() {
     let db = world().await;
@@ -182,12 +183,28 @@ async fn a_new_headline_is_read() {
     ))
     .await;
     assert_eq!(last_day().await, json!("2026-12-09"));
-    run(format!(
-        "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
-         VALUES ({D} + 1, 'events_day', {D} + 1, 5, 0, 0, 0, now64(3))"
-    ))
-    .await;
+    let headline = async |name: &str| {
+        run(format!(
+            "INSERT INTO headline_log (insert_day, name, start, value, relays_covered, relays_collected, low_coverage, at) \
+             VALUES ({D} + 1, '{name}', {D} + 1, 5, 0, 0, 0, now64(3))"
+        ))
+        .await;
+    };
+    headline("events_day").await;
     assert_eq!(last_day().await, json!("2026-12-10"));
+    let shown = async || {
+        let doc = document(addr, "/v1/stats/summary").await;
+        let items = doc["items"].as_array().unwrap().iter();
+        let names: BTreeSet<String> = items
+            .filter(|item| item["last"]["as_of"] == "2026-12-10")
+            .map(|item| item["name"].as_str().unwrap().to_owned())
+            .collect();
+        names
+    };
+    assert_eq!(shown().await, BTreeSet::from(["events_day".to_owned()]));
+    headline("authors_day").await;
+    let both = ["authors_day", "events_day"].map(ToOwned::to_owned);
+    assert_eq!(shown().await, BTreeSet::from(both));
 }
 
 // Property: counts of several filters that are asked at one time are each the length of the list of its own filter, also
