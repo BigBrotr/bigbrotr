@@ -1306,6 +1306,54 @@ async fn what_expired_is_no_horizon() {
     assert_eq!(transitions(&db, r, "gone").await.len(), 12);
 }
 
+// Property: a relay that kept the events that their author asked to delete, and that later drops the kind whole, has the
+// horizon of the kind, also when an audit can not ask for each of them: one that waits for its turn is not an event that
+// the relay holds, and no other event of the kind is a hole for it. Oracles: the relay holds none of the kind;
+// docs/spec/data.md#transitions ("The horizon of a kind"); `retention`, `transitions` and `samples`, read with SQL of
+// these tests.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_target_that_waits_ends_no_horizon() {
+    let db = TempDb::new().await;
+    canon_loader(&db).await;
+    let t = DEC_1 + 3 * DAY_S;
+    let holds: Vec<Event> = (0..12).map(|i| shown_at(DEC_1 + 600 * i)).collect();
+    let targets = of_kinds(&[16; 25], t);
+    let others = of_kinds(&[16; 15], t + 100);
+    let class = ReplayClass::Nip77(Nip77::default());
+    let net = replay(holds.clone(), Vec::new(), class).await;
+    let relays = vec![fronted(&db, net.addr(0).port(), Class::Nip77).await];
+    let r = relays[0].0;
+    let known: Vec<(&Event, RelayId)> = (holds.iter().chain(&targets).chain(&others))
+        .map(|e| (e, r))
+        .collect();
+    given(&db, &known).await;
+    let mut role = Role::start_with(&db, &relays, DEC_1, on_the_plan()).await;
+    covered(&mut role, &db, r, DEC_1).await;
+    // Each was served by id after the request to delete it.
+    let served: Vec<String> = (targets.iter())
+        .map(|e| {
+            let (id, at) = (hex::encode(e.id.0), e.created_at);
+            format!("({}, 1, unhex('{id}'), {at}, 16, 'deleted_target', 'served', toDateTime64({START_S}, 3), 20000)", r.0)
+        })
+        .collect();
+    let served = format!("INSERT INTO samples VALUES {}", served.join(", "));
+    db.clickhouse().query(&served).execute().await.unwrap();
+    role.skip(DAY);
+    audited(&mut role, &db, r, 1).await;
+    role.stop().await;
+
+    let audit = audits(&db, r).await[0].clone();
+    assert_eq!(audit.status, "ok");
+    let asked = "SELECT count() FROM samples WHERE relay = ? AND session = ? AND outcome = 'not_served' AND claim = 'deleted_target'";
+    let asked = db.clickhouse().query(asked).bind(r.0).bind(audit.id);
+    assert_eq!(asked.fetch_one::<u64>().await.unwrap(), 20);
+    let rows: Vec<(u64, u64)> = (horizons(&db, r).await.iter())
+        .map(|&(_, t_min, _, session)| (t_min, session))
+        .collect();
+    assert_eq!(rows, [(audit.covered.1, audit.id)]);
+    assert_eq!(transitions(&db, r, "gone").await, Vec::new());
+}
+
 /// The request to delete `targets`, one that `Hostile::HideFromSet` does not leave out.
 fn listed_deletion(targets: &[&Event]) -> Event {
     let newest = targets.iter().map(|e| e.created_at).max().unwrap();

@@ -3,7 +3,7 @@
 //! known ids that its checks found not served, and every session the ids that it found again. The rows wait in the hub
 //! for the final row of the session, and none goes out beside another end than `ok` (`Stage::release`).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bigbrotr_core::doc::TransitionState;
 use bigbrotr_core::session::Status;
@@ -38,6 +38,8 @@ pub(super) struct Holds {
     pub(super) oldest: Option<u64>,
     /// The same for each kind, of those need ids alone: the record has the others.
     of_kind: BTreeMap<Kind, u64>,
+    /// The targets of deletion requests that its list leaves out and of which nothing tells whether it holds them.
+    untold: HashSet<EventId>,
 }
 
 /// What the reconciliation of an audit gave, until its final row.
@@ -98,9 +100,13 @@ impl Audited {
                 return true;
             }
             let outcome = came.get(id);
-            held.extend(of.filter(|_| outcome == Some(&IdOutcome::Served)));
             let gone = outcome == Some(&IdOutcome::NotServed);
             is_gone |= gone;
+            if outcome == Some(&IdOutcome::Served) {
+                held.extend(of);
+            } else if !gone {
+                self.held.untold.insert(*id);
+            }
             gone
         });
         held.iter().for_each(|k| self.needs(k.kind, k.created_at));
@@ -272,7 +278,9 @@ async fn horizons_of_kinds(
         return Ok(found);
     }
     let goes_on = store.kinds_with_a_horizon(relay).await?;
-    let is_gone = |id: &(u64, EventId)| have.binary_search(id).is_ok();
+    // One of which nothing tells is not where the kind starts: the relay can have dropped it with the others.
+    let is_gone =
+        |id: &(u64, EventId)| have.binary_search(id).is_ok() || held.untold.contains(&id.1);
     for (kind, first) in first_held(store, (relay, access), (whole, end), &kinds, is_gone).await? {
         let t_min = first.at.into_iter().chain(held.of_kind.get(&kind).copied());
         let t_min = t_min.min().unwrap_or(end);
