@@ -1351,7 +1351,7 @@ mod cycle {
             .await
             .unwrap();
         let mut pools = Pools::new(&[], &[]);
-        let beside = status::beside(&store, &read, &mut pools, status::Outward::default(), T0)
+        let beside = status::beside(&store, &read, &mut pools, &status::Outward::default(), T0)
             .await
             .unwrap();
         let doc = status::document(&read, &beside, Some(Verdict::ok()), T0);

@@ -15,6 +15,7 @@ use crate::governor::ROW_FRESH;
 use crate::pg::Again;
 use crate::pg::rows::governor;
 use crate::pg::rows::own_events::{self, OwnEvent, Publication, Send, Try};
+use crate::pg::rows::relay_status;
 use crate::writer::{COLLECT_METHOD, CertRow, CheckKind, CheckRow, DocRow, IpInfoRow, Verify};
 use crate::{Error, Store, ch_error};
 
@@ -323,6 +324,13 @@ impl Store {
         let ticked = row.and_then(|r| r.stages.get("collect")?.get("at_ms")?.as_i64());
         let fresh = i64::try_from(ROW_FRESH.as_millis()).unwrap_or(i64::MAX);
         Ok(ticked.is_some_and(|at| unix_ms(now).saturating_sub(at) <= fresh))
+    }
+
+    /// The relays whose row says that collect holds a live socket to them. A collect that stopped leaves its last
+    /// states there: `collect_runs`.
+    pub async fn connected_relays(&self) -> Result<HashSet<RelayId>, Error> {
+        self.postgres_run(Again::Always, relay_status::connected)
+            .await
     }
 
     /// `own_events::put`: `e` takes its address, with its sends to `relays`.

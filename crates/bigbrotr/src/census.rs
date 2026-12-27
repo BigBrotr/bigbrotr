@@ -293,6 +293,8 @@ pub(crate) fn outward(config: &config::Config) -> status::Outward {
     status::Outward {
         probe: config.census.write_probe,
         publish: config.publish.enabled,
+        collects: config.collects(),
+        own_hosts: config.own_hosts.clone(),
     }
 }
 
@@ -310,7 +312,7 @@ pub(crate) async fn document(
         .census_status(measured, SystemTime::now(), false)
         .await?;
     let as_of = now_ms();
-    let beside = status::beside(&store, &read, pools, outward, as_of).await?;
+    let beside = status::beside(&store, &read, pools, &outward, as_of).await?;
     Ok(move |verdict| status::document(&read, &beside, verdict, as_of))
 }
 

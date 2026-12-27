@@ -845,13 +845,53 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/census-first", "", census_now(true)),
         ("status/census-stopped", "", census_now(false)),
         ("status/census-largest", "", largest_census()),
-        ("status/census-detail", " -v", census_doc()),
+        ("status/census-detail", " -v", publishing_census()),
         ("status/census-detail-largest", " -v", largest_census()),
     ] {
         let typed = format!("bigbrotr status census{typed}");
         all.push(Reference::new(name, typed, &doc, census::status));
     }
     all
+}
+
+/// The census of an installation that has the write probe and publication on, with a host of more relays than it can
+/// announce.
+fn publishing_census() -> CensusStatusDoc {
+    let mut doc = census_doc();
+    let p = &mut doc.probe;
+    p.on = true;
+    (p.relays_24h, p.ok_24h) = (Some(412), Some(388));
+    (p.fail_24h, p.skip_24h, p.unknown_24h) = (Some(20), Some(3), Some(1));
+    let p = &mut doc.publish;
+    p.on = true;
+    (p.events, p.acknowledged, p.waiting) = (Some(2_115), Some(4_230), Some(12));
+    p.not_announced = Some(68);
+    doc
+}
+
+// status::census_not_announced. Property: the line of publication says how many relays get no event, and is silent when
+// each of them gets one, as when publication is off. Source of truth: docs/spec/nip66.md#cadence.
+#[test]
+fn census_not_announced() {
+    let line = |doc: &CensusStatusDoc| {
+        let text = census::status(doc, &TTY);
+        let at = text.find("\npublish ").unwrap();
+        text[at + 1..].to_owned()
+    };
+    let mut doc = publishing_census();
+    assert_eq!(
+        line(&doc),
+        "publish   on · 2,115 events kept · 4,230 of their sends acknowledged\n          12 waiting\n          \
+         68 active relays not announced: checked less often than every 2 h, no live socket\n"
+    );
+    doc.publish.not_announced = Some(1);
+    assert!(line(&doc).contains("\n          1 active relay not announced: "));
+    doc.publish.not_announced = Some(0);
+    assert!(!line(&doc).contains("announced"));
+    assert_eq!(
+        line(&census_doc()),
+        "publish   off ([census.publish] enabled = false)\n"
+    );
 }
 
 // render::status_first_start. Property: for the first hour of the record, and while nothing is in it, the screen
@@ -1093,6 +1133,7 @@ fn largest_census() -> CensusStatusDoc {
     let p = &mut doc.publish;
     p.on = true;
     (p.events, p.acknowledged, p.waiting) = (most, most, most);
+    p.not_announced = most;
     doc.checks.canary_now[0] = format!("wss://relay.example.org/{}", "a".repeat(176));
     doc.round.as_mut().unwrap().status = RoundStatus::Unknown;
     doc
@@ -1402,6 +1443,44 @@ fn text_index_on_the_maintain_line() {
         of("ready", 100),
         status(&serde_json::from_value(cli_status()).unwrap(), &TTY)
     );
+}
+
+// render::refetch_on_the_maintain_line. Property: a refetch that waits or runs is on the line of maintain with its kind,
+// the events below the level at its start, those asked, those with no known holder and the kinds behind it; one that ended
+// is there for a week with the rows made richer, those not served and those with no holder. Source of truth: the line
+// `maintain` of the table of docs/spec/cli.md#status.
+#[test]
+fn refetch_on_the_maintain_line() {
+    let as_of = cli_status()["as_of_ms"].as_i64().unwrap();
+    let with = |refetch: Value| {
+        let mut doc = cli_status();
+        doc["roles"]["maintain"]["refetch"] = refetch;
+        let text = status(&serde_json::from_value(doc).unwrap(), &TTY);
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let day = 86_400_000;
+    let ended = |ago: i64| json!({ "kind": 1, "ended_ms": as_of - ago, "events": 12, "raised": 9_000, "not_served": 2, "no_holder": 1 });
+    let runs = with(json!({
+        "open": { "kind": 30023, "started_ms": as_of - day, "events": 481_220, "asked": 120_000, "no_holder": 2_317 },
+        "behind": [1, 0], "ended": ended(2 * day),
+    }));
+    for fact in [
+        "refetch of kind 30023: 120,000 of 481,220 events asked · 2,317 with no known holder",
+        "behind it: kind 1, 0",
+        "refetch of kind 1 ended 2 d ago: 9,000 richer · 2 not served · 1 with no known holder",
+    ] {
+        assert!(runs.contains(fact), "{runs}");
+    }
+    let waits =
+        json!({ "kind": 7, "started_ms": null, "events": null, "asked": 0, "no_holder": 0 });
+    let waits = with(json!({ "open": waits, "behind": [], "ended": null }));
+    assert!(waits.contains("refetch of kind 7 waits"), "{waits}");
+    assert!(
+        !waits.contains("behind it") && !waits.contains("holder"),
+        "{waits}"
+    );
+    let old = with(json!({ "open": null, "behind": [], "ended": ended(7 * day) }));
+    assert_eq!(old, with(json!(null)));
 }
 
 // Property: a run that the disk has no room for is a fact of the line of maintain, with its table, the space that it needs

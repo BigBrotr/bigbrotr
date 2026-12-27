@@ -2,12 +2,13 @@
 //! part of `bigbrotr.relay/1`. A value that is not there says why in the word of `missing`, never as a 0.
 
 use bigbrotr_core::doc::{
-    Asks, CheckStatus, DmWithoutAuth, Limitation, MissingWord, RelayDoc, Written,
+    Asks, CheckStatus, DmWithoutAuth, Limitation, Missing, MissingWord, RelayAccess, RelayDoc,
+    RelayItem, RelayWrites, Written,
 };
 
 use crate::cli::Style;
 use crate::render::checked;
-use crate::render::form::{count, counted, day, minute, percent, word};
+use crate::render::form::{DASH, DOT, count, counted, day, minute, percent, word};
 use crate::render::inert::{inert_field, inert_line};
 
 /// A label and the groups of its facts.
@@ -29,8 +30,46 @@ pub(crate) fn lines(style: &Style, doc: &RelayDoc) -> Vec<Line> {
 
 /// The word of `missing` for the field `path`; none for a field that is there or that says nothing.
 fn missing(doc: &RelayDoc, path: &str) -> Option<MissingWord> {
-    let of = doc.missing.0.iter().find(|(p, _)| p == path);
+    word_of(&doc.missing, path)
+}
+
+fn word_of(missing: &Missing, path: &str) -> Option<MissingWord> {
+    let of = missing.0.iter().find(|(p, _)| p == path);
     of.map(|(_, word)| *word)
+}
+
+/// `access`, `writes`, `keeps` and `declared_by` of one relay of `relay list`, the last a number of authors.
+pub(crate) fn of_item(style: &Style, item: &RelayItem) -> [String; 4] {
+    let why = |path: &str| word_of(&item.missing, path).map_or(DASH, |word| word.label());
+    let keeps = item.keeps.as_ref().map(|k| {
+        let declared = k.declared_label().map(|d| format!(", {d}"));
+        k.measured_label() + &declared.unwrap_or_default()
+    });
+    let access = item.access.as_ref().map(RelayAccess::label);
+    let writes = item.writes.as_ref().map(RelayWrites::label);
+    let authors = item.declared_by.as_ref().map(|d| count(style, d.authors));
+    [
+        access.unwrap_or_else(|| why("access").to_owned()),
+        writes.unwrap_or_else(|| why("writes").to_owned()),
+        keeps.unwrap_or_else(|| why("keeps").to_owned()),
+        authors.unwrap_or_else(|| why("declared_by").to_owned()),
+    ]
+}
+
+/// The line that `relay list -v` prints under a relay.
+pub(crate) fn under_row(style: &Style, item: &RelayItem) -> String {
+    let [access, writes, keeps, _] = of_item(style, item);
+    let mut facts = vec![
+        format!("access {access}"),
+        format!("writes {writes}"),
+        format!("keeps {keeps}"),
+    ];
+    let authors = item.declared_by.as_ref().map(|d| d.authors);
+    facts
+        .extend(authors.map(|n| format!("declared by {}", counted(style, n, "author", "authors"))));
+    let dm = item.dm_without_auth.as_ref();
+    facts.extend(dm.map(|_| DmWithoutAuth::LABEL.to_owned()));
+    facts.join(DOT)
 }
 
 fn collection(style: &Style, doc: &RelayDoc) -> Option<Line> {

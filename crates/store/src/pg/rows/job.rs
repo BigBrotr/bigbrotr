@@ -136,15 +136,37 @@ pub async fn queued_args(
     row.map_or(Ok(None), |row| json(&row, 0, at))
 }
 
-/// Whether a job waits or runs whose name starts with `prefix`, which holds no `%` and no `_`.
-pub async fn open_named(store: &Store, prefix: &str) -> Result<bool, Error> {
-    let at = "read the open jobs";
-    let sql =
-        "SELECT EXISTS (SELECT 1 FROM job WHERE name LIKE $1 AND state IN ('queued', 'running'))";
+/// One row of `standing`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Standing {
+    pub name: String,
+    pub state: State,
+    pub started: Option<SystemTime>,
+    pub ended: Option<SystemTime>,
+    pub checkpoint: Option<serde_json::Value>,
+}
+
+/// The jobs whose name starts with `prefix`, which holds no `%` and no `_`: those that wait or run, in the order in which
+/// they were queued, then the last one that is `done`.
+pub async fn standing(store: &Store, prefix: &str) -> Result<Vec<Standing>, Error> {
+    let at = "read where jobs stand";
+    let sql = "SELECT name, state, started, ended, checkpoint \
+               FROM (SELECT *, row_number() OVER (PARTITION BY state = 'done' ORDER BY id DESC) AS newest \
+                     FROM job WHERE name LIKE $1 AND state IN ('queued', 'running', 'done')) j \
+               WHERE state <> 'done' OR newest = 1 ORDER BY state = 'done', id";
     let like = format!("{prefix}%");
     let read = async |pg: &tokio_postgres::Client| {
-        let row = pg.query_one(sql, &[&like]).await.map_err(pg_error(at))?;
-        get(&row, 0, at)
+        let rows = pg.query(sql, &[&like]).await.map_err(pg_error(at))?;
+        let standing = rows.iter().map(|r| {
+            Ok(Standing {
+                name: get(r, 0, at)?,
+                state: get(r, 1, at)?,
+                started: get(r, 2, at)?,
+                ended: get(r, 3, at)?,
+                checkpoint: json(r, 4, at)?,
+            })
+        });
+        standing.collect()
     };
     store.postgres_run(Again::Always, read).await
 }

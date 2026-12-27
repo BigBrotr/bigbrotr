@@ -2980,10 +2980,13 @@ async fn refetch_reads_the_file() {
     };
     let plan = ["--kinds", "30023", "--dry-run"];
     let text = refetch(&plan, 0);
-    assert!(text.contains("kind 30023 → lean · 0 events"), "{text}");
+    assert!(
+        text.contains("kind 30023 lean · 0 events below it"),
+        "{text}"
+    );
     let doc: Value = serde_json::from_str(&refetch(&[&plan[..], &["--json"]].concat(), 0)).unwrap();
     assert_eq!(doc["format"], "bigbrotr.refetch/1");
-    let kinds = serde_json::json!([{"kind": 30023, "level": "lean", "events": 0, "no_holder": 0}]);
+    let kinds = serde_json::json!([{"kind": 30023, "level": "lean", "from": [], "events": 0, "no_holder": 0, "content_bytes": 0}]);
     assert_eq!((&doc["action"], &doc["kinds"]), (&"planned".into(), &kinds));
     let refused: Value =
         serde_json::from_str(&refetch(&["--kinds", "30023", "--json"], 2)).unwrap();

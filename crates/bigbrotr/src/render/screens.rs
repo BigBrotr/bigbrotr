@@ -892,29 +892,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.relay/1",
-        "the statistics of v0.4 and the removals of v0.5",
-        "/collection/events_30d /collection/days /collection/removals /collection/seen_on_no_other",
-    ),
-    (
-        "bigbrotr.relay/1",
-        "the checks of v0.5",
-        "/health_days /latest/dns /latest/geo /latest/http /latest/net /latest/nip11 /latest/ssl \
-         /latest/write /latest/open/cdn /tested_nips",
-    ),
-    (
-        "bigbrotr.relay/1",
-        "the facts of a choice, the reach and the first arrivals: no line of the text yet (#2670)",
-        "/access/asks /access/seen /access/stated /writes /dm_without_auth \
-         /keeps/audited_ms /keeps/horizon_s /keeps/observed_ms /keeps/declared/*/kinds/* /keeps/declared/*/time \
-         /declared_by/as_of /declared_by/authors /declared_by/events_share \
-         /reach/measured_s /reach/place /reach/places /reach/reachable_share /reach/unknown_s \
-         /collection/arrived_first/as_of /collection/arrived_first/events /collection/arrived_first/first \
-         /collection/arrived_first/month /collection/arrived_first/share",
-    ),
-    (
-        "bigbrotr.relays/1",
-        "the facts of a choice: no column of the text yet (#2670)",
-        "/items/*/access /items/*/declared_by /items/*/dm_without_auth /items/*/keeps /items/*/writes",
+        "`stats relay` and `stats relay-reach` print the days",
+        "/collection/days /health_days",
     ),
     (
         "bigbrotr.relay/1",
@@ -1117,8 +1096,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.status.census/1",
-        "the lines of v0.5",
-        "/networks /last_24h /no_relay_30d /probe /publish",
+        "the line `active` has the relays that refuse this installation and those with no word",
+        "/networks/*/unknown /networks/*/refusing",
     ),
     (
         "bigbrotr.backups/1",

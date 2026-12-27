@@ -57,7 +57,8 @@ fn mark(
 }
 
 /// `relay list`: one row per relay, then `… N more`, the footer of `matching` and `counts`, and what the two columns
-/// of the statistics mean where they stand and hold values. `-q`: the URLs; in a pipe: the rows alone.
+/// of the statistics mean where they stand and hold values. `-v`: what each relay asks, does with an event and keeps, under
+/// its row. `-q`: the URLs; in a pipe: the rows alone, with these facts as their last columns.
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     if style.quiet {
@@ -129,8 +130,15 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
                 }),
             ];
             // What the words of the row do not say.
-            if style.tty && r.failing.is_some() {
+            if !style.tty {
+                row.extend(relay_facts::of_item(style, r));
+                return row;
+            }
+            if r.failing.is_some() {
                 row.push(sentence(&standing(r)));
+            }
+            if style.detail {
+                row.push(relay_facts::under_row(style, r));
             }
             row
         })
