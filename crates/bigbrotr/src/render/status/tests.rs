@@ -1505,7 +1505,7 @@ fn refetch_on_the_maintain_line() {
     }));
     for fact in [
         "refetch of kind 30023: 120,000 of 481,220 events asked",
-        "started 1 d ago · 2,317 with no known holder",
+        "started 24 h ago · 2,317 with no known holder",
         "behind it: kind 1, 0",
         "refetch of kind 1 ended 2 d ago: 9,000 richer",
         "2 not served · 1 with no known holder",

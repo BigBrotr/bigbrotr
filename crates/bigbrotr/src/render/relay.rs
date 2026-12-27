@@ -4,11 +4,11 @@
 
 use std::fmt::Write;
 
-use bigbrotr_census::refusal;
 use bigbrotr_core::doc::{
     Asked, CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, Received, Refused,
     RelayCountsDoc, RelayDoc, RelayItem, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
 };
+use bigbrotr_core::relay_lines;
 use bigbrotr_core::relay_state::{Failing, Standing, Words, sentence, waits_for_its_check};
 use bigbrotr_core::service::Service;
 use bigbrotr_core::shell_word;
@@ -394,11 +394,11 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
         );
     }
     let form = form(style);
-    let pace = doc.pace.as_ref().and_then(|p| refusal::pace(p, &form));
+    let pace = doc.pace.as_ref().and_then(|p| relay_lines::pace(p, &form));
     for (label, text) in [
-        ("refused", refusal::refused(&doc.refused, &form)),
+        ("refused", relay_lines::refused(&doc.refused, &form)),
         ("refusals", refusals(style, &doc.refused)),
-        ("limited", refusal::limited(&doc.limited, &form)),
+        ("limited", relay_lines::limited(&doc.limited, &form)),
         ("pace", pace),
     ] {
         if let Some(text) = text {
@@ -674,7 +674,8 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
 }
 
 /// The URL, `204 · clearnet · class nip77`, then the line `state` with its mark and the sentence of the relay
-/// (`relay_state::sentence`); a `dormant` relay shows its reason too, and a `down` one who else sees it up
+/// (`relay_state::sentence`); a `dormant` relay shows its reason too, a `down` one who else sees it up, and
+/// an alias when it was decided
 /// (docs/spec/cli.md#relay).
 fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
     let mut facts = vec![doc.relay_id.to_string(), word(&doc.network)];
@@ -687,7 +688,7 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
     );
     s.row("relay", &[vec![inert(&doc.url)], facts]);
     let refusing = doc.refused.words.is_some_and(Words::refuses);
-    let said = refusal::said(&doc.refused);
+    let said = relay_lines::said(&doc.refused);
     let of = Standing {
         state: doc.state,
         reason: &doc.state_reason,
@@ -712,12 +713,14 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
         let monitors = if n == 1 { "monitor" } else { "monitors" };
         format!("seen up by {} other {monitors} in 24 h", thousands(n))
     });
+    let decided = doc.alias_at_ms;
+    let decided = decided.map(|at| format!("decided {} UTC", minute(at)));
     let mark = mark(doc.state, doc.health, refusing, doc.failing);
     s.state(
         "state",
         mark,
         &word(&doc.state),
-        &[beside, seen.into_iter().collect()],
+        &[beside, seen.into_iter().chain(decided).collect()],
     );
 }
 
@@ -951,9 +954,9 @@ fn unsigned(v: impl TryInto<u64>) -> u64 {
     v.try_into().unwrap_or(0)
 }
 
-/// The values of the lines of `census::refusal`, as every other line of this view has them.
-fn form(style: &Style) -> refusal::Form {
-    refusal::Form {
+/// The values of the lines of `core::relay_lines`, as every other line of this view has them.
+fn form(style: &Style) -> relay_lines::Form {
+    relay_lines::Form {
         day,
         clock,
         count: if style.tty {

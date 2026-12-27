@@ -87,6 +87,8 @@ pub(super) struct Registered {
     pub(super) state_reason: String,
     /// The URL of the target, for a relay in state `alias`.
     pub(super) alias_of: Option<String>,
+    /// The time of the last test, import or `relay alias` that made it one.
+    pub(super) alias_at_ms: Option<i64>,
     /// The id and the name of the host.
     pub(super) host: (u32, String),
     pub(super) discovered_ms: i64,
@@ -150,7 +152,7 @@ fn select() -> String {
     format!(
         "SELECT r.id, r.url, r.network, r.state, {}, coalesce(l.reason, ''), a.url, h.id, h.name, \
            r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, \
-           s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, d.at, s.revisit_reason, s.page \
+           s.seen_on_no_other, s.auth_required, r.health, coalesce(s.attempts, 0), s.next_attempt, s.last_error, d.at, s.revisit_reason, s.page, r.alias_at \
          FROM relay r \
          JOIN host h ON h.id = r.host \
          LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' {} \
@@ -279,6 +281,7 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         health: get::<Option<Word<Health>>>(r, 4, at)?.map(|w| w.0),
         state_reason: get(r, 5, at)?,
         alias_of: get(r, 6, at)?,
+        alias_at_ms: ms(25)?,
         host: (u32::try_from(host).unwrap_or_default(), get(r, 8, at)?),
         discovered_ms: unix_ms(get(r, 9, at)?),
         discovered_source: get(r, 10, at)?,

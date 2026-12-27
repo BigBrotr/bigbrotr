@@ -1088,14 +1088,9 @@ async fn list_is_one_read_a_table() {
         );
         db.query_log(&sql, 1).await
     };
-    // What the checks say of the relays, with their documents; the months that collect read, for `seen_on_no_other`; and
-    // of `checks` itself the countries of the addresses alone.
-    for (table, reads) in [
-        ("check_day", 1),
-        ("docs", 1),
-        ("tried_day", 1),
-        ("checks", 1),
-    ] {
+    // What the checks say of the relays, with their documents; and of `checks` itself the countries of the addresses and
+    // the months that collect read, for `seen_on_no_other`.
+    for (table, reads) in [("check_day", 1), ("docs", 1), ("checks", 2)] {
         let sent = lookups(table).await;
         assert_eq!(sent.len(), reads, "{table}: {sent:#?}");
     }

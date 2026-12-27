@@ -97,11 +97,11 @@ pub(crate) async fn clear_marks(db: &TempDb) {
         .unwrap();
 }
 
-// Property: a start of the engine or of the host gives the small tables of the views, `collect_span`, `session_span`,
-// `tried_day` and `check_day`, the rows that they lost, those of the last 40 days in `check_day`, from those of `sessions` and `checks`, and adds nothing to the rows that are there; a check
-// with no start since the last one does not. Each statement that fills them has the limits of a job
+// Property: a start of the engine or of the host gives the small tables of the views, `collect_span`, `session_span` and
+// `check_day`, the rows that they lost, those of the last 40 days in `check_day`, from those of `sessions` and `checks`,
+// and adds nothing to the rows that are there; a check with no start since the last one does not. Each statement that fills them has the limits of a job
 // (docs/spec/flow.md#jobs-limits) and reads the sessions of one month alone, so its memory does not grow with the record.
-// Source of truth: docs/spec/data.md#collect-span, #session-span, #tried-day and #check-day, and the rows written here.
+// Source of truth: docs/spec/data.md#collect-span, #session-span and #check-day, and the rows written here.
 #[tokio::test]
 async fn the_tables_of_the_views_are_whole_after_a_restart() {
     let db = TempDb::new().await;
@@ -155,11 +155,6 @@ async fn the_tables_of_the_views_are_whole_after_a_restart() {
     let mut all = kept.clone();
     all.insert(0, (5, D - 41, 1));
     assert_eq!(days().await, all);
-    let tried = async || -> Vec<(u32, u16)> {
-        let sql = "SELECT DISTINCT relay, day FROM tried_day ORDER BY relay";
-        ch.query(sql).fetch_all().await.unwrap()
-    };
-    assert_eq!(tried().await, [(8, 0)]);
     let whole = vec![(7, 1000, 6_000_001), (8, 5000, 5000)];
     assert_eq!(rows().await, whole);
     let covered = [(7, 50, 60), (7, 60, 70), (7, 70, 80)];
@@ -173,7 +168,6 @@ async fn the_tables_of_the_views_are_whole_after_a_restart() {
         if lost {
             run("TRUNCATE TABLE collect_span").await;
             run("TRUNCATE TABLE session_span").await;
-            run("TRUNCATE TABLE tried_day").await;
             run("TRUNCATE TABLE check_day").await;
         }
         repair::run(db.store(), boot, now).await.unwrap();
@@ -182,8 +176,6 @@ async fn the_tables_of_the_views_are_whole_after_a_restart() {
         assert_eq!(spans().await, covered, "{boot}");
         let kept = if found.is_empty() { &[][..] } else { &kept };
         assert_eq!(days().await, kept, "{boot}");
-        let has_tried = !tried().await.is_empty();
-        assert_eq!(has_tried, !kept.is_empty(), "{boot}");
     }
     let fills: Vec<(String, u64)> = db
         .query_log(

@@ -149,7 +149,7 @@ pub struct RelayItem {
     pub state_reason: String,
     /// How the last rounds went; null while the census does not run, with `not_measured` in `missing`.
     pub health: Option<Health>,
-    /// The first failed round of a relay that is `down`, with no answer since; null for any other health.
+    /// The first failed round of a relay that is `down` or `dormant`, with no answer since; null for any other relay.
     pub down_since_ms: Option<i64>,
     /// The failed checks of the last 24 h of a relay that is `up`; null with none.
     pub failing: Option<Failing>,
@@ -406,6 +406,8 @@ pub struct RelayDoc {
     // docs/spec/census.md#alias-row.
     /// The target that the registry keeps for this alias (`alias_of`); null unless `state` is `alias`.
     pub alias_of: Option<String>,
+    /// When the last test, an import or the operator said so, in Unix milliseconds; null unless `state` is `alias`.
+    pub alias_at_ms: Option<i64>,
     /// How the relay came into the registry.
     pub discovered: Discovered,
     pub refused: Refused,

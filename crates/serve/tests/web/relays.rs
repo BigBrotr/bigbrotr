@@ -1,0 +1,508 @@
+//! The list of relays (docs/spec/web.md#relay-list), over a socket, against `/v1/relays`.
+
+use std::net::SocketAddr;
+
+use bigbrotr_core::Level;
+use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_serve::{http, web};
+use serde_json::Value;
+
+use crate::common::{OPS, asked, get, private, query_storing, start};
+use crate::first_day::first_hour;
+use crate::markup::{Tag, within};
+use crate::watched::{ALIAS, ONION, cell, hrefs, page, percent, rows, serve, watched, words};
+
+type Row = Vec<(String, String)>;
+
+/// The rows of the list, by the address of their relay.
+fn list(page: &[Tag]) -> Vec<(String, Row)> {
+    let rows = rows(within(page, "list")).into_iter();
+    let named = rows.map(|row| {
+        let named = |(label, _): &&(String, String)| label.is_empty();
+        (row.iter().find(named).unwrap().1.clone(), row)
+    });
+    named.collect()
+}
+
+fn row<'a>(list: &'a [(String, Row)], url: &str) -> &'a Row {
+    let found = list.iter().find(|(name, _)| name == url);
+    &found
+        .unwrap_or_else(|| panic!("no row of {url}: {list:?}"))
+        .1
+}
+
+/// The labels of the cells of the first row.
+fn labels(list: &[(String, Row)]) -> Vec<&str> {
+    let first = &list.first().unwrap().1;
+    first.iter().map(|(label, _)| label.as_str()).collect()
+}
+
+/// The addresses that a page sorts, filters and turns by, with the parameters in any order.
+fn has_link(page: &[Tag], href: &str) -> bool {
+    hrefs(page).contains(&href)
+}
+
+async fn json(addr: SocketAddr, target: &str) -> Value {
+    asked(addr, target, OPS).await.ok()
+}
+
+// Property (`web::relay_list_fields`): each cell of the view `collection` says its field of `/v1/relays`: a relay that
+// refuses since 3 days waits with its last check, one that refuses since 10 says so in the place of its health, one with
+// no evidence that still holds is `unknown` with the time of its last check, one that nobody audited is "not audited", and
+// a relay behind a CDN has its health like any other. The number of the relays that covered the month stands once, in the
+// head of the column, and each count of relays has its addresses and its CDN addresses beside it. Source of truth:
+// `/v1/relays` over the same socket, and the words of docs/spec/census.md#refusals for the two refusals of `watched`.
+#[tokio::test]
+async fn relay_list_fields() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let answer = asked(addr, "/relays?view=collection&limit=100", OPS).await;
+    let page = page(&answer);
+    let doc = json(addr, "/v1/relays?sort=events_30d&limit=100").await;
+    let items = doc["items"].as_array().unwrap();
+    let list = list(&page);
+    assert_eq!(list.len(), items.len());
+    let columns = [
+        "",
+        "health",
+        "events seen, 30 d",
+        "on no other relay",
+        "gone with no cause",
+        "history covered",
+        "last check",
+    ];
+    assert_eq!(labels(&list), columns);
+    for (item, (url, row)) in items.iter().zip(&list) {
+        assert_eq!(item["relay"], url.as_str());
+        let since = item["live"]["refused_since_ms"].as_i64();
+        let health = cell(row, "health");
+        match url.as_str() {
+            "wss://r4.example" => assert!(health.starts_with("refuses this installation since 20")),
+            "wss://r2.example" => {
+                let of = &item["failing"];
+                let (failed, checks) = (&of["failed"], &of["checks"]);
+                let says = format!("up {failed} of {checks} checks failed since ");
+                assert!(health.starts_with(&says), "{says}: {health}");
+            }
+            "wss://r6.example" => {
+                assert!(health.starts_with("unknown last check at 20"), "{health}");
+                assert_eq!(item["health"], "unknown");
+            }
+            _ => assert_eq!(item["health"], health, "{url}"),
+        }
+        assert_eq!(
+            since.is_some(),
+            ["wss://r3.example", "wss://r4.example"].contains(&url.as_str())
+        );
+        let events = item["events_30d"].as_u64().unwrap().to_string();
+        assert_eq!(cell(row, "events seen, 30 d"), events);
+        let alone = item["seen_on_no_other"]["share"].as_f64().map(percent);
+        let shown = cell(row, "on no other relay").trim_end_matches(" low coverage");
+        if let Some(alone) = alone {
+            assert_eq!(shown, alone, "{url}");
+        } else {
+            assert!(!shown.contains('%'), "{url}: {shown}");
+        }
+        assert_eq!(item["removals"], Value::Null);
+        assert_eq!(cell(row, "gone with no cause"), "not audited");
+        match &item["history"] {
+            Value::Null => assert_eq!(cell(row, "history covered"), "not asked"),
+            history => {
+                let share = percent(history["covered_share"].as_f64().unwrap());
+                assert!(cell(row, "history covered").starts_with(&share));
+            }
+        }
+        let check = cell(row, "last check");
+        match item["last_check_ms"].as_i64() {
+            None => assert_eq!(check, "—", "{url}"),
+            Some(_) => assert!(check.starts_with(|c: char| c.is_ascii_digit()), "{check}"),
+        }
+        let reason = item["last_check_reason"].as_str();
+        assert_eq!(check.contains('·'), reason.is_some(), "{url}: {check}");
+        assert!(check.contains(reason.unwrap_or_default()));
+        // under seven days of refusals the relay waits, and its health stays as it was
+        let waits = check.contains("waiting (rate limit) until ");
+        assert_eq!(waits, url == "wss://r3.example", "{url}: {check}");
+    }
+    let covered = items
+        .iter()
+        .find_map(|item| item["seen_on_no_other"]["relays_covered"].as_u64());
+    let among = format!("among {} covering", covered.unwrap());
+    let whole = words(&page);
+    assert_eq!(whole.matches(&among).count(), 1, "{whole}");
+
+    let c = &doc["counts"];
+    let main = words(within(&page, "main"));
+    for (count, of) in [("collected", "collected"), ("known", "known")] {
+        let n = |field: &str| c["addresses"][field].as_u64().unwrap();
+        let addresses = if n(of) == 1 { "address" } else { "addresses" };
+        let cdn = format!("{of}_cdn");
+        let edges = if n(&cdn) == 1 { "address" } else { "addresses" };
+        let line = format!(
+            "{} {count}, on {} {addresses} and {} CDN {edges}",
+            c[count],
+            n(of),
+            n(&cdn)
+        );
+        assert!(main.contains(&line), "{line}: {main}");
+    }
+    let totals = format!(
+        "{} candidates{} alias{} waiting (rate limit){} refuses this installation",
+        c["candidates"], c["aliases"], c["paused"], c["refusing"]
+    );
+    assert!(main.contains(&totals), "{totals}: {main}");
+    assert_eq!(
+        (&c["aliases"], &c["paused"], &c["refusing"]),
+        (&1.into(), &1.into(), &1.into())
+    );
+}
+
+// Property (`web::directory_fields`): each cell of the view `directory` says its field of `/v1/relays`: the time to a CDN
+// is "edge" and a time over Tor is "tor", the reachable share has its hours beside it, and the strong NIPs are exactly
+// those that were seen to work. Source of truth: `/v1/relays` over the same socket.
+#[tokio::test]
+async fn directory_fields() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let answer = asked(addr, "/relays?view=directory&limit=100", OPS).await;
+    let found = page(&answer);
+    let doc = json(addr, "/v1/relays?sort=reachable_share&limit=100").await;
+    let items = doc["items"].as_array().unwrap();
+    let list = list(&found);
+    let urls: Vec<&str> = list.iter().map(|(url, _)| url.as_str()).collect();
+    let wanted: Vec<&str> = items
+        .iter()
+        .map(|item| item["relay"].as_str().unwrap())
+        .collect();
+    assert_eq!(urls, wanted);
+    for (item, (url, row)) in items.iter().zip(&list) {
+        let reach = cell(row, "reachable, 30 d");
+        match &item["reach"] {
+            Value::Null => assert!(
+                !reach.contains(|c: char| c.is_ascii_digit()),
+                "{url}: {reach}"
+            ),
+            of => {
+                let hours = (of["measured_s"].as_f64().unwrap() / 3_600.0).round();
+                let share = percent(of["reachable_share"].as_f64().unwrap());
+                assert_eq!(reach, format!("{share} of {hours} h"));
+            }
+        }
+        let open = cell(row, "open, median 24 h");
+        match item["open_p50_ms"].as_u64() {
+            None => assert_eq!(open, "—", "{url}"),
+            Some(ms) if ms < 1_000 => {
+                let edge = if item["cdn"].is_null() { "" } else { " edge" };
+                assert_eq!(open, format!("{ms} ms{edge}"));
+            }
+            // 1,940 ms of the relay 2, and 2,340 ms of the one on Tor
+            Some(_) if url == ONION => assert_eq!(open, "2.3 s tor"),
+            Some(_) => assert_eq!(open, "1.9 s"),
+        }
+    }
+    let of_cdn = row(&list, "wss://r5.example");
+    assert_eq!(cell(of_cdn, "open, median 24 h"), "12 ms edge");
+
+    // a time compares only inside one network: with two the list has no way to sort by it
+    assert!(
+        !hrefs(&found)
+            .iter()
+            .any(|href| href.contains("open_p50_ms"))
+    );
+    let one = asked(addr, "/relays?view=directory&network=clearnet", OPS).await;
+    let one = page(&one);
+    assert!(has_link(
+        &one,
+        "/relays?view=directory&network=clearnet&sort=open_p50_ms"
+    ));
+}
+
+// Property (`web::directory_missing_columns`): a view has no column of a field that no relay has, and no empty one: with
+// no reach the directory is sorted by the events seen and shows them. Source of truth: `/v1/relays` over the same socket.
+#[tokio::test]
+async fn directory_missing_columns() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let with = page(&asked(addr, "/relays?view=directory", OPS).await);
+    let with = list(&with);
+    let columns = labels(&with);
+    assert!(columns.contains(&"reachable, 30 d") && !columns.contains(&"events seen, 30 d"));
+    for field in ["access", "writes", "keeps", "declared by"] {
+        assert!(!columns.contains(&field), "{field}");
+    }
+    crate::world::ch(&db, "TRUNCATE TABLE relay_reach").await;
+    let addr = serve(&db).await;
+    let found = page(&asked(addr, "/relays?view=directory&limit=100", OPS).await);
+    let without = list(&found);
+    let columns = labels(&without);
+    assert!(!columns.contains(&"reachable, 30 d"), "{columns:?}");
+    assert!(columns.contains(&"events seen, 30 d"));
+    let doc = json(addr, "/v1/relays?sort=events_30d&limit=100").await;
+    let items = doc["items"].as_array().unwrap().iter();
+    let wanted: Vec<&str> = items.map(|item| item["relay"].as_str().unwrap()).collect();
+    let urls: Vec<&str> = without.iter().map(|(url, _)| url.as_str()).collect();
+    assert_eq!(urls, wanted);
+    // every column has a value in some row
+    for label in columns {
+        let mut cells = without.iter().map(|(_, row)| cell(row, label));
+        assert!(
+            label == "compare" || cells.any(|cell| cell != "—"),
+            "{label}"
+        );
+    }
+}
+
+// Property (`web::directory_default_view`): the list opens on what a relay offers for a reader without a token, and on
+// what this installation has for the operator; each view leads to the other one with the filters of the page and without
+// its order. Source of truth: docs/spec/web.md#relay-list.
+#[tokio::test]
+async fn directory_default_view() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let here = |page: &[Tag]| -> String {
+        let mut on = page
+            .iter()
+            .filter(|t| t.get("aria-current") == Some("true"));
+        on.next().unwrap().text.clone()
+    };
+    let visitor = page(&get(addr, "/relays?network=clearnet&sort=relay").await);
+    let operator = page(&asked(addr, "/relays?network=clearnet&sort=relay", OPS).await);
+    assert_eq!(here(&visitor), "Directory");
+    assert_eq!(here(&operator), "Collection");
+    for (page, other) in [(&visitor, "collection"), (&operator, "directory")] {
+        assert!(has_link(
+            page,
+            &format!("/relays?network=clearnet&view={other}")
+        ));
+    }
+}
+
+// Property (`web::directory_presets_and_form`): each ready filter is a link that `/v1/relays` accepts, and so is each
+// value of a filter on what a relay declares; the ticked rows go to the comparison as `r=`, each with the whole address of its
+// relay. Source of truth: docs/spec/web.md#relay-list and the status of the document.
+#[tokio::test]
+async fn directory_presets_and_form() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let found = page(&asked(addr, "/relays?view=directory", OPS).await);
+    let from = found.iter().position(|t| t.is("presets")).unwrap();
+    let end = found[from..].iter().position(|t| t.name == "/nav").unwrap();
+    let links = &found[from..from + end];
+    let presets: Vec<(&str, &str)> = links
+        .iter()
+        .filter_map(|t| Some((t.text.as_str(), t.get("href")?)))
+        .collect();
+    let wanted = [
+        ("Tor", "network=tor"),
+        ("NIP-77 tested", "nip=77"),
+        ("Search (NIP-50)", "nip=50"),
+        ("Paid", "requires=payment"),
+        ("Largest", "sort=events_30d"),
+    ];
+    for (name, query) in wanted {
+        let link = format!("/relays?view=directory&{query}");
+        assert!(presets.contains(&(name, &link)), "{name}: {presets:?}");
+    }
+    assert_eq!(presets.len(), wanted.len());
+    let declared = [
+        "requires=auth",
+        "software=strfry",
+        "nip=42",
+        "nip=45",
+        "software=khatru&writes=kept",
+    ];
+    for query in wanted.map(|(_, query)| query).into_iter().chain(declared) {
+        let answer = asked(addr, &format!("/v1/relays?{query}"), OPS).await;
+        assert_eq!(answer.status, 200, "{query}");
+    }
+    for query in &declared[..4] {
+        assert!(
+            has_link(&found, &format!("/relays?view=directory&{query}")),
+            "{query}: {:?}",
+            hrefs(&found)
+        );
+    }
+    // a filter that the page has no list of stands on it while the request has it
+    let filtered = page(&asked(addr, "/relays?view=directory&writes=kept", OPS).await);
+    assert!(filtered.iter().any(|t| t.text == "kept"));
+    assert!(!found.iter().any(|t| t.text == "kept"));
+
+    let form = found
+        .iter()
+        .position(|t| t.name == "form" && t.is("listform"))
+        .unwrap();
+    assert_eq!(found[form].get("action"), Some("/relays/compare"));
+    assert_ne!(found[form].get("method"), Some("post"));
+    let end = found[form..]
+        .iter()
+        .position(|t| t.name == "/form")
+        .unwrap();
+    let boxes = found[form..form + end].iter();
+    let boxes = boxes.filter(|t| t.get("type") == Some("checkbox"));
+    let boxes: Vec<(&str, &str)> = boxes
+        .map(|t| (t.get("name").unwrap(), t.get("value").unwrap()))
+        .collect();
+    assert_eq!(boxes.len(), list(&found).len());
+    assert!(boxes.contains(&("r", ONION)) && boxes.iter().all(|(name, _)| *name == "r"));
+    let ticked = asked(
+        addr,
+        "/relays/compare?r=wss%3A%2F%2Fr1.example&r=wss%3A%2F%2Fr2.example",
+        OPS,
+    );
+    let ticked = words(&page(&ticked.await));
+    assert!(ticked.contains("2 relays side by side"), "{ticked}");
+}
+
+// Property: the pages of the list follow each other in one order and hold each relay once, the size of a page and a part
+// of a host stay in every link, an empty field of the form is no filter, and a filter that no relay has says so. Source
+// of truth: the 23 relays of `watched`, by hand.
+#[tokio::test]
+async fn relay_list_pages() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let mut target = "/relays?view=directory&scope=known&q=&limit=5".to_owned();
+    let mut seen: Vec<String> = Vec::new();
+    loop {
+        let found = page(&asked(addr, &target, OPS).await);
+        let of_page = list(&found);
+        assert!(of_page.len() <= 5);
+        seen.extend(of_page.into_iter().map(|(url, _)| url));
+        let next = found.iter().find(|t| t.text == "Next page");
+        let Some(next) = next else {
+            assert!(words(&found).contains("the end of the list"));
+            let first = found.iter().find(|t| t.text == "First page").unwrap();
+            let first = first.get("href").unwrap();
+            assert!(
+                first.contains("limit=5") && !first.contains("cursor="),
+                "{first}"
+            );
+            break;
+        };
+        target = next.get("href").unwrap().to_owned();
+        assert!(target.contains("limit=5") && target.contains("sort=") && !target.contains("q="));
+    }
+    let mut once = seen.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!((seen.len(), once.len()), (23, 23), "{seen:?}");
+    let known = page(&asked(addr, "/relays?scope=known&limit=100", OPS).await);
+    let known = list(&known);
+    assert_eq!(cell(row(&known, ALIAS), "state"), "alias");
+    assert_eq!(
+        cell(row(&known, "wss://r19.example"), "state"),
+        "dormant down"
+    );
+
+    let part = page(&asked(addr, "/relays?q=r1.example", OPS).await);
+    let field = part.iter().find(|t| t.get("id") == Some("f-q")).unwrap();
+    assert_eq!(field.get("value"), Some("r1.example"));
+    assert_eq!(list(&part).len(), 2);
+    let none = page(&asked(addr, "/relays?q=nowhere", OPS).await);
+    assert!(words(&none).contains("No relay here has all of these filters"));
+    for wrong in [
+        "/relays?limit=501",
+        "/relays?view=map",
+        "/relays?wrong=1",
+        "/relays?sort=fast",
+    ] {
+        assert_eq!(asked(addr, wrong, OPS).await.status, 400, "{wrong}");
+    }
+}
+
+// Property: before the first closed day the collection says once that the daily counts are not here yet, and has no
+// column of them; every relay still has its row. Source of truth: docs/spec/web.md#relay-list, and the first hour of
+// `first_day`, by hand.
+#[tokio::test]
+async fn relay_list_before_the_first_closed_day() {
+    let db = first_hour().await;
+    let addr = serve(&db).await;
+    let doc = asked(addr, "/v1/relays?limit=50", OPS).await.ok();
+    let items = doc["items"].as_array().unwrap();
+    assert!(!items.is_empty());
+    assert!(items.iter().all(|item| item["events_30d"].is_null()));
+    let found = page(&asked(addr, "/relays?view=collection", OPS).await);
+    let rows = list(&found);
+    assert_eq!(rows.len(), items.len());
+    let labels = labels(&rows);
+    assert!(!labels.contains(&"events seen, 30 d"), "{labels:?}");
+    assert!(!labels.contains(&"on no other relay"), "{labels:?}");
+    let says = words(within(&found, "list"));
+    let once = "With no value here: events seen, 30 d; on no other relay. not yet: after the next closed day";
+    assert_eq!(
+        says.matches("not yet: after the next closed day").count(),
+        1,
+        "{says}"
+    );
+    assert!(says.contains(once), "{says}");
+}
+
+// Property: the SQL of the closed part gives the relays of the page, the aliases among them, and a list with a filter that
+// SQL does not have here names none. Source of truth: the rows that ClickHouse gives for the SQL, and `/v1/relays`.
+#[tokio::test]
+async fn relay_list_sql_is_the_list() {
+    let db = watched().await;
+    // the import has a pseudo relay, which is no relay of the registry
+    let logged = "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, reason) \
+        SELECT id, now64(3), 'active', multiIf(id = 22, 'alias', id IN (19, 20), 'dormant', 'active'), if(id = 7, 'down', 'up'), 'x' \
+        FROM relays FINAL WHERE network != 'import'";
+    crate::world::ch(&db, logged).await;
+    let addr = serve(&db).await;
+    for query in [
+        "",
+        "scope=known",
+        "scope=known&state=alias",
+        "state=dormant",
+        "network=tor",
+    ] {
+        let found = page(&asked(addr, &format!("/relays?{query}"), OPS).await);
+        let mut texts = found.iter().map(|t| t.text.as_str());
+        let sql = texts.find(|text| text.starts_with("SELECT url"));
+        let sql = sql.unwrap_or_else(|| panic!("no SQL: {query}"));
+        let rows: Vec<String> = db
+            .clickhouse()
+            .query(&format!(
+                "SELECT url FROM ({})",
+                sql.replace("bb.", &format!("{}.bb_", db.name()))
+            ))
+            .fetch_all()
+            .await
+            .unwrap();
+        let doc = json(addr, &format!("/v1/relays?sort=relay&limit=100&{query}")).await;
+        let items = doc["items"].as_array().unwrap().iter();
+        let mut wanted: Vec<&str> = items.map(|item| item["relay"].as_str().unwrap()).collect();
+        wanted.sort_unstable();
+        assert_eq!(rows, wanted, "{query}: {sql}");
+    }
+    let store = db.store_as(&db.reader().await).await;
+    let core = query_storing(&db, store, KindPolicy::all(Level::Skip)).await;
+    let pages = web::with_api(web::pages());
+    let off = start(private(&db, core).await, http::api(), pages).await;
+    for (addr, query) in [
+        // the view says `up` of r4, which refuses, and of r6, whose check is too old
+        (addr, "health=up"),
+        (addr, "nip=77"),
+        (addr, "q=r1"),
+        (addr, "requires=auth"),
+        (off, "scope=collected"),
+    ] {
+        let found = page(&asked(addr, &format!("/relays?{query}"), OPS).await);
+        assert!(
+            !found.iter().any(|t| t.text.starts_with("SELECT url")),
+            "{query}"
+        );
+    }
+}
+
+// Property: the filter on a relay with a secret path leads to that relay, and its text hides the path. Source of truth: the
+// address of the request, and docs/spec/api.md#access for the `/…` form.
+#[tokio::test]
+async fn relay_filter_with_a_secret_path() {
+    let db = watched().await;
+    let path = "0123456789abcdef".repeat(4);
+    let target = format!("/relays?relay=wss://r1.example/{path}");
+    let found = page(&asked(serve(&db).await, &target, OPS).await);
+    let here = "/relays?relay=wss:%2F%2Fr1.example%2F".to_owned() + &path;
+    let link = found.iter().position(|t| t.get("href") == Some(&here));
+    let link = link.unwrap_or_else(|| panic!("no {here}: {:?}", hrefs(&found)));
+    assert!(words(&found[link..=link + 1]).contains("wss://r1.example/…"));
+}
