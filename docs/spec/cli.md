@@ -684,9 +684,9 @@ A row begins with the id of the event, which `event` takes, and its author: in a
 
 `coverage` reads the coverage tables `coverage_month` and `coverage_span` ([statistics.md](statistics.md)), the same core function as `GET /v1/coverage` ([api.md#res-coverage](api.md#res-coverage)), with the same filters: `--by relay|month`, `--relay`, `--network`, `--state`, `--method`, `--status`, `--since`, `--until`, `--month`, `--limit`, `--cursor`. `--json` prints a `bigbrotr.coverage/1` page.
 
-Screens: [coverage/month.txt](../../crates/bigbrotr/screens/coverage/month.txt), [coverage/relay.txt](../../crates/bigbrotr/screens/coverage/relay.txt).
+Screens: [coverage/month.txt](../../crates/bigbrotr/screens/coverage/month.txt), [coverage/relay.txt](../../crates/bigbrotr/screens/coverage/relay.txt), [coverage/one.txt](../../crates/bigbrotr/screens/coverage/one.txt).
 
-The columns are the fields of `bigbrotr.coverage/1` with `by=month`, and they add up to `relays_collected`. The words are those of the presence reasons: `refused` and `not_asked` mean the same on both resources ([api.md#res-coverage](api.md#res-coverage)). A month whose `relays_covered / relays_collected` or `weighted_share` is below `low_coverage_ratio` (0.8) has a line "low coverage" under its row, with the weighted share. Without `--by month` the command prints one row per relay and method, with its newest windows under it; a pipe has all of them in the last column. A pipe has the shares of the document in place of the percent.
+The columns are the fields of `bigbrotr.coverage/1` with `by=month`, and they add up to `relays_collected`. The words are those of the presence reasons: `refused` and `not_asked` mean the same on both resources ([api.md#res-coverage](api.md#res-coverage)). A month whose `relays_covered / relays_collected` or `weighted_share` is below `low_coverage_ratio` (0.8) has a line "low coverage" under its row, with the weighted share. Without `--by month` the command prints one row per relay, with its newest windows under it; a pipe has all of them in the last column. An answer with one relay has a row for each of its methods under that of the relay. A pipe has the shares of the document in place of the percent.
 
 Release: v0.4
 
@@ -700,7 +700,7 @@ Release: v0.4
 | `stats events` | how many events, by day or month, and by kind, NIP or family | `/v1/stats/events` | v0.4 |
 | `stats replication` | on how many relays the events of a month were seen holding at any time; `--count-by held_at_last_audit\|content_groups` for the other counts | `/v1/stats/replication` | v0.4; `held_at_last_audit` v0.5 |
 | `stats authors` | keys that signed an event, per day, week and month, one-time keys apart | `/v1/stats/authors` | v0.4 |
-| `stats cited` | the events that the most different authors replied to, quoted, reacted to, reposted or zapped on one insert day: `--day` (the same as `--as-of`; the last closed day if none is given); `--reference reply\|quote\|reaction\|repost\|zap` counts one kind of reference | `/v1/stats/cited` | v0.8 |
+| `stats cited` | the events that the most different authors replied to, quoted, reacted to, reposted or zapped on one insert day: `--day` (the same as `--as-of`; the last closed day if none is given); `--reference reply\|quote\|reaction\|repost\|zap` counts one kind of reference; `--only stored` leaves out the events that are not in this record | `/v1/stats/cited` | v0.8 |
 | `stats delay` | how long after `created_at` an event first arrives (live only), by kind; late first live arrivals by class | `/v1/stats/delay` | v0.5 |
 | `stats deletions` | deletion and vanish requests and how many stored events they mark | `/v1/stats/deletions` | v0.4 |
 | `stats overlap` | which relays hold the same events: Jaccard and containment per pair | `/v1/stats/overlap` | v0.4 |

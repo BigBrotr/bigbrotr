@@ -197,10 +197,10 @@ fn end_label(
         }
         parts.push(("val", number(last.v)));
         if unit && !beside {
-            parts.push(("u", format!(" {}", plot.unit)));
+            parts.push(("u", format!(" {}", plot.unit_of(last.v))));
         }
         if last.k + 1 < n && !beside {
-            parts.push(("word", " on ".to_owned()));
+            parts.push(("word", plot.x.joint().to_owned()));
             parts.push(("val", plot.x.short(last.k)));
         }
         parts
