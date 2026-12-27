@@ -90,7 +90,8 @@ fn progress(s: &mut Screen<'_>, c: &CollectStatus, style: &Style) {
     let mut came: Vec<String> = Vec::new();
     came.extend((h.received_events).map(|n| format!("{} events", count(style, n))));
     came.extend(
-        (h.received_bytes.filter(|_| style.detail)).map(|n| format!("{} of answers", disk_size(n))),
+        (h.received_bytes.filter(|_| style.detail))
+            .map(|n| format!("{} without the events asked by id", disk_size(n))),
     );
     came.push(format!(
         "{:.1} MB/s in the last hour",
@@ -100,11 +101,11 @@ fn progress(s: &mut Screen<'_>, c: &CollectStatus, style: &Style) {
     let w = &h.waits;
     let waits: Vec<String> = [
         (w.asked, "asked now"),
-        (w.host_pace, "wait for the pace of their host"),
-        (w.hourly_connections, "wait for a new connection"),
+        (w.host_pace, "held by the pace of the host"),
+        (w.hourly_connections, "without a new connection"),
         (w.relay_wait, "failed, asked again later"),
-        (w.memory, "wait for memory"),
-        (w.sockets, "wait for a free place"),
+        (w.memory, "without memory"),
+        (w.sockets, "without a free place"),
     ]
     .into_iter()
     .filter(|(relays, _)| *relays > 0)
@@ -119,6 +120,7 @@ fn progress(s: &mut Screen<'_>, c: &CollectStatus, style: &Style) {
 /// (docs/spec/flow.md#history-limit). `bandwidth`: the limit of the configuration, bytes a second.
 pub(super) fn why_no_faster(c: &CollectStatus, bandwidth: Option<u64>, style: &Style) -> String {
     const NO_KEY: &str = "No setting makes it faster.";
+    const MEMORY: &str = "A higher memory in bigbrotr.toml makes it faster.";
     let w = &c.history.waits;
     let wait = |n: u32| {
         let wait = if n == 1 { "waits" } else { "wait" };
@@ -130,9 +132,14 @@ pub(super) fn why_no_faster(c: &CollectStatus, bandwidth: Option<u64>, style: &S
         Some("transfer") => {
             "History waits: it has used the traffic that transfer_per_month gives it.".to_owned()
         }
-        Some("memory") => "History is as fast as the memory allows.".to_owned(),
-        Some("database") => "History is as fast as the database writes.".to_owned(),
-        Some("processor") => "History is as fast as the processor checks signatures.".to_owned(),
+        Some("memory") => format!("History is as fast as the memory allows. {MEMORY}"),
+        Some("database") => {
+            format!("History is as fast as the database writes. A faster disk helps. {MEMORY}")
+        }
+        Some("processor") => {
+            "History is as fast as the processor checks signatures. More cores make it faster."
+                .to_owned()
+        }
         Some("bandwidth") => {
             let limit = bandwidth.map_or_else(String::new, |b| format!(", {}/s", size::text(b)));
             format!("History is as fast as your limit allows: bandwidth{limit}.")
@@ -143,7 +150,7 @@ pub(super) fn why_no_faster(c: &CollectStatus, bandwidth: Option<u64>, style: &S
             wait(w.sockets)
         ),
         Some("host_pace") => {
-            let key = if w.host_pace_at_key * 2 > w.host_pace {
+            let key = if w.host_pace_at_key > w.host_pace / 2 {
                 "A higher requests_per_minute in bigbrotr.toml can make it faster."
             } else {
                 NO_KEY

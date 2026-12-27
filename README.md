@@ -40,8 +40,6 @@ notify    on · heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup
 ```
 
-The days left of the history, on the line `history`, are not built yet: #2139.
-
 ## What it costs
 
 Two sizes of an installation; every number is an estimate, and `init` prints those of your answers. The seed list is the

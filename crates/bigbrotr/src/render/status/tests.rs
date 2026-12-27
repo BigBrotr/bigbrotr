@@ -58,7 +58,9 @@ fn first_start() -> StatusDoc {
         "history": 1812, "history_done": 0
     });
     collect["ingest"]["events_per_s"] = json!(61.2);
-    collect["history"] = json!({ "days_left": null, "end": null });
+    for key in ["days_left", "end"] {
+        collect["history"][key] = Value::Null;
+    }
     roles["census"]["last_check_ms"] = Value::Null;
     roles["maintain"]["next"] = json!([{ "job": "compaction", "at_ms": now + 58 * 60_000 }]);
     doc["stored"] = json!(7_204);
@@ -415,7 +417,12 @@ fn first_history() -> HistoryDoc {
     let mut doc = history_with_credit();
     doc.credit_bytes = doc.credit_cap_bytes;
     let c = doc.collect.as_mut().unwrap();
-    (c.relays.history_done, c.history.days_left) = (0, None);
+    c.relays.history_done = 0;
+    let h = &mut c.history;
+    (h.days_left, h.end, h.received_events) = (None, None, Some(1_204_113));
+    h.reached = Some("2027-05-18".to_owned());
+    (h.waits.relay_wait, h.waits.sockets) = (0, 1_490);
+    h.held_by = Some("sockets".to_owned());
     doc
 }
 
@@ -1135,6 +1142,54 @@ fn a_late_collect_can_hang() {
         assert_eq!(to, fix);
     }
     assert_eq!(super::late(RoleState::Running, 601, None), None);
+}
+
+// Property: each word for what holds history has one sentence, and the sentence names the key that makes history faster,
+// or says that no setting does: `requests_per_minute` only while most of the hosts that hold are at it. A full disk has a
+// command. Source of truth: the table and the rule of docs/spec/flow.md#history-limit.
+#[test]
+fn what_holds_history_and_the_key() {
+    let of = |word: Option<&str>, at_key: u32| {
+        let mut doc = stages();
+        let h = &mut doc.collect.as_mut().unwrap().history;
+        h.held_by = word.map(str::to_owned);
+        h.waits.host_pace_at_key = at_key;
+        collect(&doc, &PIPE).lines().next().unwrap().to_owned()
+    };
+    let keys = [
+        "bandwidth",
+        "memory",
+        "requests_per_minute",
+        "transfer_per_month",
+    ];
+    for (word, at_key, want) in [
+        ("disk", 0, &[][..]),
+        ("transfer", 0, &["transfer_per_month"]),
+        ("memory", 0, &["memory"]),
+        ("bandwidth", 0, &["bandwidth"]),
+        ("database", 0, &["memory"]),
+        ("processor", 0, &[]),
+        ("answers", 0, &[]),
+        // 96 relays wait for the pace of their host.
+        ("host_pace", 48, &[]),
+        ("host_pace", 49, &["requests_per_minute"]),
+        ("hourly_connections", 0, &[]),
+        ("relay_wait", 0, &[]),
+        ("sockets", 0, &["bandwidth", "memory"]),
+    ] {
+        let said = of(Some(word), at_key);
+        let named: Vec<&str> = keys.into_iter().filter(|key| said.contains(key)).collect();
+        assert_eq!(named, want, "{word}: {said}");
+        let none = ["answers", "hourly_connections", "relay_wait"].contains(&word) || at_key == 48;
+        assert_eq!(said.contains("No setting makes it faster."), none, "{said}");
+    }
+    assert!(of(None, 0).contains("No history is left to fetch."));
+    let disk = {
+        let mut doc = stages();
+        doc.collect.as_mut().unwrap().history.held_by = Some("disk".to_owned());
+        collect(&doc, &PIPE)
+    };
+    assert!(disk.contains("\nfix\tbigbrotr status disk\n"), "{disk}");
 }
 
 fn largest_history() -> HistoryDoc {

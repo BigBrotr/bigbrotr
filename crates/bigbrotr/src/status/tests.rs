@@ -115,7 +115,12 @@ pub(crate) fn part(at_ms: i64) -> Value {
                     "repeated_bodies_share": 0.0002 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.9 },
         "memory": { "used_bytes": 2_100_000_000u64, "limit_bytes": 2_478_704_579u64 },
-        "history": { "since": "all", "months": 152208, "months_done": 98204 },
+        "history": { "since": "all", "months": 152208, "months_done": 98204,
+                     "received": { "events": 8_604_118_000u64, "bytes": 9_104_000_000_000u64 },
+                     "bytes_per_s_1h": 2.1e6, "reached": "2024-03-01",
+                     "waits": { "asked": 214, "host_pace": 96, "host_pace_at_key": 41, "hourly_connections": 12,
+                                "relay_wait": 138, "memory": 0, "sockets": 141 },
+                     "ends": { "host": "relay.example.com", "host_days": 19.2, "all_days": 6.4 } },
         "stages": {
             "sockets": { "live": 1744, "live_bytes_per_s": 10.2e6, "read_pause_s": 0.0, "out_of_live": 0,
                          "history_requests": 214, "history_bytes_per_s": 2.0e6, "history_bytes_60s": 120_000_000u64 },
@@ -405,7 +410,7 @@ fn wanted_against_the_bound_of_the_row() {
         (v.doc.roles.collect.unwrap().bottleneck, stages, credit)
     };
     let full = governor(NOW, None).credit;
-    let full_speed = "answer\tHistory goes on at full speed.";
+    let full_speed = "answer\tHistory is as fast as the relays answer. No setting makes it faster.";
     for (bound, max) in [(Some(1_142_086), 1_142_086), (None, 5_000_000)] {
         let (bottleneck, stages, credit) = at(bound, max + 1, full);
         assert_eq!(bottleneck, "wanted");
@@ -494,7 +499,9 @@ fn history_part_names_what_holds() {
     let calm = build(&rows(governor(NOW, Some(part(NOW)))), &d.limits(), NOW).unwrap();
     let out = text::history(&calm.history_part().unwrap(), &TTY);
     assert!(
-        out.starts_with("History goes on at full speed. Nothing to do.\n"),
+        out.starts_with(
+            "History is as fast as the relays answer. No setting makes it faster. Nothing to do.\n"
+        ),
         "{out}"
     );
 }
@@ -817,7 +824,7 @@ fn history_says_when_traffic_goes_on() {
     }
     let out = capped(may_10, [1_000, 4, 40, 4]);
     assert!(
-        out.starts_with("answer\tHistory goes on at full speed. Nothing to do.\n"),
+        out.starts_with("answer\tHistory is as fast as the relays answer. No setting makes it faster. Nothing to do.\n"),
         "{out}"
     );
 }

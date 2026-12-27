@@ -1775,8 +1775,9 @@ impl Runner {
         lacks.extend(of_revisits);
         self.lacks = lacks;
         let class = |r: &RelayId| probes.get(r).and_then(|p| p.probe.class);
+        let runs: HashSet<RelayId> = self.runs.values().map(|r| r.relay).collect();
         progress.left = (left.into_keys())
-            .map(|r| (r, self.wait(r, &waits, class(&r), inputs.nip77)))
+            .map(|r| (r, self.wait(r, &runs, &waits, class(&r), inputs.nip77)))
             .collect();
         self.parts.tally.history(progress);
         Ok(())

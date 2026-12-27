@@ -1,7 +1,7 @@
 //! What the runner tells the stage summary at each step of the plan: how far the history of each relay is, what the
 //! relays with work left wait for, and when history ends (docs/spec/flow.md#history-progress).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Duration;
 
 use bigbrotr_core::url::RelayUrl;
@@ -29,7 +29,7 @@ impl Runner {
         if held.is_some_and(|u| self.parts.table.paused(u).is_some()) {
             return Some(Wait::Host);
         }
-        if self.probing.contains(&relay) {
+        if self.probing.contains(&relay) || self.asked.get(&relay).is_some_and(|a| a.late) {
             return Some(Wait::Asked);
         }
         let later = u64::try_from(now_ms).unwrap_or(0);
@@ -39,15 +39,17 @@ impl Runner {
         (!can).then_some(Wait::Connection)
     }
 
-    /// What `relay` waits for once the plan gave its sessions out: `before` it, a relay waited for one of `waits`.
+    /// What `relay` waits for once the plan gave its sessions out: `runs` are the relays with one, `waits` what
+    /// `wait_of` said before, and `lists` whether a NIP-77 session may start.
     pub(super) fn wait(
         &self,
         relay: RelayId,
+        runs: &HashSet<RelayId>,
         waits: &HashMap<RelayId, Wait>,
         class: Option<Class>,
         lists: bool,
     ) -> Wait {
-        if self.coming.contains_key(&relay) || self.runs.values().any(|r| r.relay == relay) {
+        if self.coming.contains_key(&relay) || runs.contains(&relay) {
             return Wait::Asked;
         }
         waits.get(&relay).copied().unwrap_or_else(|| {
@@ -77,16 +79,15 @@ impl Runner {
             .unwrap_or_default();
         let mut months = Months::default();
         let relays: Vec<ends::Relay> = (inputs.relays.iter())
-            .map(|r| {
+            .filter_map(|r| {
                 let own = plan::months(r, inputs);
                 months += own;
-                let url = self.parts.board.url(r.id);
-                ends::Relay {
-                    host: url.map_or_else(String::new, |u| u.host().to_owned()),
+                Some(ends::Relay {
+                    host: self.parts.board.url(r.id)?.host().to_owned(),
                     months: own,
                     events: coverage.map_or(0, |c| c.events(r.id)),
                     of_span: paced.get(&r.id).copied().unwrap_or(0),
-                }
+                })
             })
             .collect();
         let span = since_ms.map(|s| Duration::from_millis(now_ms.abs_diff(s)));

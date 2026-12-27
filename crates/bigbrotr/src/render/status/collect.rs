@@ -92,9 +92,13 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
         );
     }
     let (speed, cause, fix) = limit(doc, c, style);
+    let next = match c.history.held_by.as_deref() {
+        Some("disk") => Next::Run(vec!["bigbrotr status disk".to_owned()]),
+        _ => Next::Nothing,
+    };
     let Some(lag) = doc.lag.live_p95_s else {
         let why = "Collect waits for new events: none came in the last minute.";
-        return (format!("{why} {speed}"), Next::Nothing);
+        return (format!("{why} {speed}"), next);
     };
     let after = duration(whole((lag * 1000.0).round()));
     let after = format!("a new event is stored {after} after it arrives");
@@ -102,7 +106,7 @@ fn answer(doc: &CollectDoc, style: &Style) -> (String, Next) {
         let why = format!("Collect is behind: {after}. {cause}");
         return (why, Next::Run(vec![fix.to_owned()]));
     }
-    (format!("Collect keeps up: {after}. {speed}"), Next::Nothing)
+    (format!("Collect keeps up: {after}. {speed}"), next)
 }
 
 /// What limits collect now: how fast history is, while live keeps up; else why live is late, by the stage of the
