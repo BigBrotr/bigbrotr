@@ -1177,7 +1177,7 @@ async fn look(ch: &str, pg: &str, metrics: &StoreMetrics) -> Result<Store, Error
     Ok(store.with_places(Places::COLLECT_TICKS))
 }
 
-/// `connect` for the known reads, which wait for no read of the history runner (docs/spec/collect.md#wanted-line).
+/// `connect` for the known reads, which wait for no read of the history runner (docs/spec/collect.md#nip77).
 async fn known_reads(ch: &str, pg: &str, metrics: &StoreMetrics) -> Result<Store, Error> {
     let store = connect(ch, pg).await?.with_metrics(metrics);
     Ok(store.with_places(Places::KNOWN_READS))
@@ -1600,7 +1600,7 @@ mod tests {
     }
 
     // Property: a known read waits for no read of the history runner, which can take minutes: with every place of the runner
-    // taken it answers. Source of truth: docs/spec/collect.md#wanted-line; the reads that take the places end with the
+    // taken it answers. Source of truth: docs/spec/collect.md#nip77; the reads that take the places end with the
     // test alone.
     #[tokio::test]
     async fn a_known_read_waits_for_no_read_of_the_runner() {

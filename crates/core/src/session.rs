@@ -59,7 +59,7 @@ impl Status {
     }
 
     /// The final row of a session with this status writes `t_from = t_to`. A `neg` session covers a stretch only when it
-    /// ends `ok`, or when the room of `wanted` cut it (`no_credit`): docs/spec/collect.md#sessions. The status alone does
+    /// ends `ok`, or when its visit ended before its window did (`no_credit`): docs/spec/collect.md#sessions. The status alone does
     /// not say it, so the caller decides.
     pub fn covers_nothing(self) -> bool {
         matches!(

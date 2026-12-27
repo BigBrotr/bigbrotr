@@ -224,10 +224,6 @@ struct Wiring {
     discovered: bool,
     /// The seed list, in its order.
     seeds: Vec<RelayUrl>,
-    /// The PostgreSQL URL of the store of the runner, else that of the test: the stage has a store of its own.
-    runner_pg: Option<String>,
-    /// The hosts of these relays are paused for the whole test.
-    paused: Vec<RelayUrl>,
     /// `Role::hold_chain` from before the first row.
     hold_chain: bool,
 }
@@ -301,8 +297,6 @@ impl Default for Wiring {
             runner_starts: false,
             discovered: false,
             seeds: Vec::new(),
-            runner_pg: None,
-            paused: Vec::new(),
             hold_chain: false,
         }
     }
@@ -345,9 +339,6 @@ struct Tapped {
     took: HashMap<SessionId, u64>,
     /// The same for each piece that the stage took.
     pieces: Vec<u64>,
-    /// The ends of NEG sessions with a need list that the tap did not pass while `hold_neg_end` held, until the
-    /// test releases their relay (`Role::release`).
-    held: Vec<SessionEnd>,
     /// From the report that its trigger names on, the tap holds every report of the relay, in order, until the test
     /// releases it.
     hold_from: Vec<(RelayId, Trigger)>,
@@ -368,7 +359,7 @@ struct Tapped {
     /// whose clock the runner gave the ladder for that end.
     ended: Vec<(RelayId, Status, u64)>,
     /// The first end of a NEG session with a need list of each of these relays reaches the stage with this status, as
-    /// the end of a session that failed a check would, and is never held: the relay's samples passed, so a failed
+    /// the end of a session that failed a check would: the relay's samples passed, so a failed
     /// check comes only this way.
     fail_first: Vec<(RelayId, Status)>,
     /// The first end of a walk (`req`) of each of these relays reaches the stage with this status, in the same way.
@@ -486,8 +477,6 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
 
 /// collect's history as the role wires it, on the plan clock of the test.
 struct Role {
-    /// The dedupe map of the stage.
-    map: admit::SharedMap,
     account: Account,
     acks: Lanes<watch::Receiver<Option<Ack>>>,
     /// What the runner tells the stage summary.
@@ -499,15 +488,6 @@ struct Role {
     spot_checks: Family<SpotLabel, Counter>,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
-    /// While true, nobody reads the rows that the stage sends to the chains: they pile up, and the stage takes no
-    /// report of history.
-    hold_items: watch::Sender<bool>,
-    /// The rows that wait there.
-    queued: watch::Receiver<usize>,
-    /// While true, the tap keeps the end of each NEG session with a need list from the stage.
-    hold_neg_end: watch::Sender<bool>,
-    /// While true, no final row of the runner reaches the stage: each waits after its entry in `Tapped::ended`.
-    hold_finals: watch::Sender<bool>,
     /// The tap gives the stage the held ends of this relay, and the later ones at once.
     release: mpsc::UnboundedSender<RelayId>,
     tapped: Arc<Mutex<Tapped>>,
@@ -566,10 +546,8 @@ impl Role {
             .filter(|p| p.probe.broad_filters_refused == Some(true))
             .map(|p| p.relay)
             .collect();
-        let pg = wiring.runner_pg.unwrap_or_else(|| db.postgres_url());
-        let store = Arc::new(db.store_on("collect", &pg).await);
+        let store = Arc::new(db.store_as("collect").await);
         let (items, mut items_rx) = testkit::rows();
-        let queued = items_rx.queued();
         let Chains {
             rows: to_chain,
             acks,
@@ -578,7 +556,6 @@ impl Role {
             run: chain,
         } = testkit::chains(writers);
         let (hold_chain, mut held) = watch::channel(wiring.hold_chain);
-        let (hold_items, mut unread) = watch::channel(false);
         // The items wait here while the test holds the chain: the stage never waits on them.
         let forward = tokio::spawn(async move {
             let mut queue = std::collections::VecDeque::new();
@@ -595,12 +572,11 @@ impl Role {
                     return;
                 }
                 tokio::select! {
-                    i = items_rx.recv(), if open && !*unread.borrow() => match i {
+                    i = items_rx.recv(), if open => match i {
                         Some(i) => queue.push_back(i),
                         None => open = false,
                     },
                     _ = held.changed() => {}
-                    _ = unread.changed() => {}
                 }
             }
         });
@@ -649,7 +625,6 @@ impl Role {
             fail_walk: wiring.fail_walk,
             ..Tapped::default()
         }));
-        let (hold_neg_end, hold_end) = watch::channel(false);
         let (release, mut released) = mpsc::unbounded_channel::<RelayId>();
         let steps = Arc::new(AtomicU64::new(wiring.first_step));
         let tap = {
@@ -667,16 +642,11 @@ impl Role {
                             free.insert(relay);
                             let reports: Vec<Report> = {
                                 let mut t = tapped.lock().unwrap();
-                                let (go, stay) = std::mem::take(&mut t.held).into_iter().partition(|e| e.relay == relay);
-                                t.held = stay;
                                 let (from, stay) = std::mem::take(&mut t.held_from)
                                     .into_iter()
                                     .partition::<Vec<_>, _>(|(of, _)| *of == relay);
                                 t.held_from = stay;
-                                go.into_iter()
-                                    .map(Report::SessionEnd)
-                                    .chain(from.into_iter().map(|(_, r)| r))
-                                    .collect()
+                                from.into_iter().map(|(_, r)| r).collect()
                             };
                             for r in reports {
                                 if stage_tx.send(r).await.is_err() {
@@ -748,17 +718,6 @@ impl Role {
                                 .or_default()
                                 .extend(ids.iter().copied());
                         }
-                        Report::SessionEnd(e)
-                            if e.method == Method::Neg
-                                && *hold_end.borrow()
-                                && !free.contains(&e.relay)
-                                && tapped.lock().unwrap().need.contains_key(&e.session) =>
-                        {
-                            if let Report::SessionEnd(e) = r {
-                                tapped.lock().unwrap().held.push(e);
-                            }
-                            continue;
-                        }
                         Report::SessionEnd(e) if e.method == Method::Neg => {
                             tapped.lock().unwrap().compared.push(e.relay);
                         }
@@ -809,13 +768,6 @@ impl Role {
         shared.table = Table::new(Arc::new(clock(true)), &NetMetrics::default());
         shared.table.own_hosts(wiring.own_hosts.clone());
         shared.clock = Arc::new(clock(false));
-        for url in &wiring.paused {
-            let pause = Pause {
-                until_ms: crate::date::now_ms() + 10 * 365 * 86_400_000,
-                wait_s: 3_600,
-            };
-            shared.table.pause(url, pause);
-        }
         let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
         pool.credit().set(wiring.credit);
         let actors: Actors = Arc::new(RwLock::new(
@@ -875,11 +827,9 @@ impl Role {
         // send. The runner logs each end in its own task before it sends the row, and reads the plan's clock only at a
         // step of that task: the step of that line is the step whose clock it gave the ladder for that end.
         let (finals, mut finals_rx) = mpsc::channel::<Report>(512);
-        let (hold_finals, mut finals_held) = watch::channel(false);
-        let (to_waits, mut waits) = mpsc::unbounded_channel();
         let finals_task = {
             let (tapped, steps) = (Arc::clone(&tapped), Arc::clone(&steps));
-            let sink = sink.clone();
+            let (sink, stage_tx) = (sink.clone(), stage_tx.clone());
             tokio::spawn(async move {
                 while let Some(r) = finals_rx.recv().await {
                     // The runner asks for the echo behind the last report of an actor (`Runner::end_actor`): it goes
@@ -896,18 +846,6 @@ impl Role {
                         let step = line.map_or_else(|| steps.load(Ordering::SeqCst), |l| l.0);
                         tapped.ended.push((e.relay, e.status, step));
                     }
-                    if to_waits.send(r).is_err() {
-                        return;
-                    }
-                }
-            })
-        };
-        let held_finals_task = {
-            let stage_tx = stage_tx.clone();
-            tokio::spawn(async move {
-                while let Some(r) = waits.recv().await {
-                    // The role that ends drops the sender: nothing holds the row then.
-                    let _ = finals_held.wait_for(|held| !held).await;
                     if stage_tx.send(r).await.is_err() {
                         return;
                     }
@@ -924,7 +862,7 @@ impl Role {
             Shares::default(),
             config::COLD_PER_RELAY,
         ));
-        let tasks = vec![forward, tap, finals_task, held_finals_task];
+        let tasks = vec![forward, tap, finals_task];
         let tally = crate::collect::stages::Tally::default();
         let runner = Runner::new(
             Parts {
@@ -976,7 +914,6 @@ impl Role {
         });
         let runner = tokio::spawn(runner.run(runner_stopped, checks).with_subscriber(lines));
         Role {
-            map,
             account,
             acks,
             tally,
@@ -984,10 +921,6 @@ impl Role {
             board: stage_board,
             spot_checks,
             hold_chain,
-            hold_items,
-            queued,
-            hold_neg_end,
-            hold_finals,
             release,
             tapped,
             steps,
@@ -1070,22 +1003,6 @@ impl Role {
         let w = acks.borrow().map(|a| a.w_ms);
         self.until("an epoch", || async { acks.borrow().map(|a| a.w_ms) > w })
             .await;
-    }
-
-    /// `step`, once a message of each of `relays` came on its history socket after this call: the relays answer from the
-    /// step before to this one.
-    async fn step_with_bytes(&mut self, relays: &[RelayId]) {
-        let actors = Arc::clone(&self.actors);
-        let bytes = |relay: &RelayId| {
-            let status = read_actors(&actors).get(relay).map(|a| a.status());
-            status.map(|s| (s.day, s.served_today))
-        };
-        let before: Vec<_> = relays.iter().map(bytes).collect();
-        self.until("a message of each relay", || async {
-            relays.iter().zip(&before).all(|(r, b)| bytes(r) != *b)
-        })
-        .await;
-        self.step().await;
     }
 
     /// The plan's clock, in Unix seconds, from the read of step `n` (1 is the first read) until the next read.

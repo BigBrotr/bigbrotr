@@ -16,7 +16,6 @@ use sha2::{Digest, Sha256};
 use chain_common::*;
 
 mod chain {
-    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     use bigbrotr_store::chain::{self, Inputs, Item, Rows};

@@ -8,73 +8,6 @@ use bigbrotr_store::migrations::Target;
 
 use super::*;
 
-/// One signed event of 2023-11 for each kind of `kinds`, each with an id that starts with an even byte, so
-/// `Hostile::HideFromSet` leaves it out of its NIP-77 set (the rule of that mode); one of kind 1059 has a `p` tag, as a
-/// gift wrap has. The same kinds give the same events.
-pub(super) fn hidden(kinds: &[u16]) -> Vec<Event> {
-    let keys = fixtures::keys();
-    let to = hex::encode(keys[1].x_only_public_key().0.to_byte_array());
-    let mut out = Vec::new();
-    let mut n = 0u64;
-    for (i, &kind) in kinds.iter().enumerate() {
-        let tags = if kind == 1059 {
-            vec![vec!["p".to_owned(), to.clone()]]
-        } else {
-            Vec::new()
-        };
-        loop {
-            n += 1;
-            let e = fixtures::signed(
-                &keys[i % keys.len()],
-                SYNTHETIC_BASE + n,
-                Kind(kind),
-                tags.clone(),
-                format!("unserved {n}"),
-            );
-            if e.id.0[0].is_multiple_of(2) {
-                out.push(e);
-                break;
-            }
-        }
-    }
-    out
-}
-
-/// A replay server whose first relays announce `corpus` and serve none of it by id, each by its mode of `announcers`
-/// (`AdvertisePopular`, which holds none of it, or `AuthIds`, which refuses each request by id), and whose last relay
-/// holds it out of its NIP-77 set and serves on its live socket what the test publishes; the relays with their ids.
-pub(super) async fn announcers_and_source(
-    db: &TempDb,
-    corpus: Vec<Event>,
-    announcers: &[Hostile],
-) -> (bigbrotr_replay::Handle, Vec<(RelayId, RelayUrl)>) {
-    let mut hostile = announcers.to_vec();
-    hostile.push(Hostile::HideFromSet { broad_req: false });
-    let net = bigbrotr_replay::Server::spawn(Config {
-        corpus,
-        relays: 0,
-        rate: Rate::off(),
-        hostile,
-        classes: Vec::new(),
-        served_log: None,
-    })
-    .await
-    .unwrap();
-    let relays = relays(db, &net).await;
-    (net, relays)
-}
-
-/// Waits until the NEG session of 2023-11 of the source relay `source` (`Hostile::HideFromSet`) is over, before the
-/// test publishes an event of that month there. A session that starts when the live copy is in the record has the event
-/// in its local set and does not find it in the relay's, so its have sample asks it by id and gets a `req` copy of
-/// `source` (docs/spec/collect.md#spot-checks).
-pub(super) async fn source_reconciled(role: &mut Role, db: &TempDb, source: RelayId) {
-    role.until("the final row of 2023-11 of the source relay", || async {
-        november_neg(db, source).await.is_some()
-    })
-    .await;
-}
-
 /// The answer of `bb.presence` for `id` on the relay of `url` now, read as `reader`. The relay map that the view
 /// reads loads as the user `canon_loader`, which reads the map of this test's database.
 pub(super) async fn presence(db: &TempDb, url: &RelayUrl, id: &EventId) -> String {
@@ -1024,42 +957,41 @@ struct Ended {
     t_from: u64,
     t_to: u64,
     missing: u64,
-    remote_ids: u64,
 }
 
 /// The closed NEG sessions of `relay` in 2023-11, in the order of their starts.
 async fn november(db: &TempDb, relay: RelayId) -> Vec<Ended> {
     db.clickhouse()
         .query(
-            "SELECT toString(status), t_from, t_to, missing, remote_ids FROM sessions FINAL \
+            "SELECT toString(status), t_from, t_to, missing FROM sessions FINAL \
              WHERE relay = ? AND method = 'neg' AND status != 'open' AND t_from >= ? AND t_to <= ? \
              ORDER BY id",
         )
         .bind(relay.0)
         .bind(NOV_1)
         .bind(DEC_1)
-        .fetch_all::<(String, u64, u64, u64, u64)>()
+        .fetch_all::<(String, u64, u64, u64)>()
         .await
         .unwrap()
         .into_iter()
-        .map(|(status, t_from, t_to, missing, remote_ids)| Ended {
+        .map(|(status, t_from, t_to, missing)| Ended {
             status,
             t_from,
             t_to,
             missing,
-            remote_ids,
         })
         .collect()
 }
 
-/// `rows` cover 2023-11: each stretch starts right below the last, and each is `ok`.
+/// `rows` cover 2023-11: each stretch starts right below the last, and only the final one is `ok`.
 fn assert_chain(rows: &[Ended]) {
     let mut top = DEC_1;
     let covers: Vec<&Ended> = rows.iter().filter(|r| r.t_from < r.t_to).collect();
-    for r in covers {
+    for r in &covers {
         assert_eq!(r.t_to, top, "a stretch that is not right below: {rows:?}");
-        assert_eq!(r.status, "ok", "{rows:?}");
         top = r.t_from;
+        let last = r.t_from == NOV_1;
+        assert_eq!(r.status, if last { "ok" } else { "no_credit" }, "{rows:?}");
     }
     assert_eq!(top, NOV_1, "{rows:?}");
 }
@@ -1081,7 +1013,7 @@ fn some_of(events: &[Event], n: usize, take: usize) -> Vec<EventId> {
 
 // neg::cut_session_covers_its_pieces (docs/spec/collect.md#nip77, "Pieces"). Property: a window that a relay does not
 // serve in one visit comes to its end over sessions that each cover the pieces they finished, with and without `COUNT`
-// and over a restart: each stretch starts right below the last, each session is `ok`, and each body is asked once, but
+// and over a restart: each stretch starts right below the last, the final session is `ok`, and each body is asked once, but
 // for two reasons that the record gives: a check sampled the id, or the stop cut the request that asked it, so its body
 // was not stored then. The stop comes when a body request has just gone out. With `COUNT` the relay names at most half
 // again as many ids as it has. The events lie in 84 minutes of the month, so the first cuts by length do not split them.
@@ -1457,7 +1389,7 @@ async fn unserved_by_two_hosts_is_no_violation() {
         role.stop().await;
         let (interrupted, ok) = (("interrupted".to_owned(), 20), ("ok".to_owned(), 20));
         assert_eq!(ends(&db, first).await[0], interrupted, "{order:?}");
-        assert_eq!(ends(&db, second).await, [ok.clone()], "{order:?}");
+        assert_eq!(ends(&db, second).await, std::slice::from_ref(&ok), "{order:?}");
         assert_eq!(ends(&db, first).await.last(), Some(&ok), "{order:?}");
     }
 }
@@ -1519,7 +1451,10 @@ async fn made_up_ids_end_violation() {
     let rows = november(&db, a).await;
     let failed = rows.iter().position(|r| r.status == "interrupted").unwrap();
     assert!(failed > 0, "{rows:?}");
-    assert!(rows[..failed].iter().all(|r| r.status == "ok"), "{rows:?}");
+    assert!(
+        rows[..failed].iter().all(|r| r.status == "no_credit"),
+        "{rows:?}"
+    );
     assert_eq!(rows[failed + 1].status, "violation", "{rows:?}");
     assert!(rows[failed].missing >= 10, "{rows:?}");
     let steps: Vec<u64> = started.iter().map(|(step, _)| *step).collect();

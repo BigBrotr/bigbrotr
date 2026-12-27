@@ -477,7 +477,8 @@ fn history_is_woken_when_it_may_start_more() {
     );
     // What comes before the runner looks, each as the governor's credit, and whether the cold total holds; then whether
     // the runner is woken, and the credit that it finds.
-    let cases: [(&str, &[(u64, bool)], bool, u64); 8] = [
+    type Change = (u64, bool);
+    let cases: [(&str, &[Change], bool, u64); 8] = [
         ("no read of the engines", &[(0, false)], false, 0),
         ("the credit comes", &[(50, false)], true, 50),
         ("the credit grows", &[(100, false)], false, 100),
@@ -1458,12 +1459,10 @@ fn from_row(t: &relay_status::Tick) -> Vec<String> {
 
 // Property: the governor of collect closes every live subscription at the collection guard, reading the engines as
 // the SQL user `collect`; after PostgreSQL ends its connections and takes no new one for two ticks, the first tick
-// after writes the row again. The history runner gets the governor's `neg` of each tick: `hold` before the first,
-// `may_start` with no `wanted` row, `hold` at a tick that cannot read PostgreSQL, `may_start` again after it. The
+// after writes the row again. The
 // connection of the schema lock ends with the others: the ticks go on while the lock is taken again, and nothing asks
 // the role to end. Source of truth: docs/spec/flow.md#governor (the collection guard closes every live
-// subscription; the row every tick), docs/spec/flow.md#neg (`hold` after a start until the first read and after a tick
-// that cannot read the engines), docs/spec/deploy.md#upgrade (a hold lost by a restart is taken again); the guard of a
+// subscription; the row every tick), docs/spec/deploy.md#upgrade (a hold lost by a restart is taken again); the guard of a
 // free space below `disk_free_min` = 1 EiB by hand; pg_locks. Hostile: PostgreSQL ends the connections of the
 // governor; restricted: the user `collect`.
 #[tokio::test]
@@ -2084,7 +2083,7 @@ async fn paused_role_waits_without_the_lock() {
 }
 
 // Property: at each tick every relay's `relay_status` row holds the snapshot of its actor and collect's own values
-// (the cold bytes that the writer publishes, the `wanted` rows that the runner counted, no seen-on-no-other share under
+// (the cold bytes that the writer publishes, the ids without a body that the runner counted, no seen-on-no-other share under
 // the floor of the sample), and the probe fields that the runner wrote keep
 // their values; a quiet tick changes no row (`at` stays); after PostgreSQL ends collect's connections, the next tick
 // writes the rows and the `governor` row again; at the stop each row holds the last snapshot of its actor. Source of
@@ -2119,7 +2118,7 @@ async fn status_rows_tick() {
         role.status(first).live_event_at_ms.is_some()
     })
     .await;
-    // A history page of the corpus gives the first relay cold rows; the runner counted 7 `wanted` rows of it.
+    // A history page of the corpus gives the first relay cold rows; the runner counted 7 ids without a body of it.
     role.pool.credit().set(1 << 20);
     read_actors(&role.actors)[&first].history(
         bigbrotr_core::Window {
