@@ -87,7 +87,7 @@ pub(crate) struct Job {
     go_ahead: bool,
     /// The job can run for hours, or waits in a run for the go-ahead, and it takes a turn (`With::turns`) for each of its
     /// steps: a due backup that waited for its end as long as it can (`Jobs::backup_waits`) starts beside it and goes
-    /// between two of them. At the history guard its run ends, but that of `statistics`.
+    /// between two of them, and so do the marked days. At the history guard its run ends, but that of `statistics`.
     turns: bool,
 }
 
@@ -156,8 +156,8 @@ impl Job {
 /// the backup,
 /// before the jobs that can run for hours, and its verify after it. A backup that is due while a job with `turns` runs
 /// waits for its end, so that one heavy job works on the disk; shortly before the backup would be late it goes between
-/// two steps of the job. The marked days, seconds each, are before the whole rebuilds, so the marks of a whole
-/// locator wait for no more than the run of `locators` that goes on. `keep` waits for the go-ahead itself, but not
+/// two steps of the job. The marked days, seconds each, go between two steps of such a job at once, for it can wait
+/// for live, and no search has a whole answer until then. `keep` waits for the go-ahead itself, but not
 /// under a disk guard, which only a removal ends: so it never waits behind a heavy job that the guard holds. The
 /// compaction, the rewrite of a heavy migration and the build of the text index each run one partition at a time, for
 /// hours or days, and each job before them that is due goes before the next one. `refetch` is last, as it is due
@@ -781,12 +781,14 @@ impl Jobs {
         let mut bulk = None;
         for job in self.table {
             let mut same = self.running.iter().filter(|r| r.job.heavy == job.heavy);
-            let beside = job.work == Work::Backup && same.clone().any(|r| r.job.turns);
+            let between = matches!(job.work, Work::Backup | Work::MarkedDays);
+            let beside = between && same.clone().any(|r| r.job.turns);
             let busy = same.any(|r| !(beside && r.job.turns));
             if !self.loaded || busy || !self.exists(job) || self.due(job, now_ms) > now_ms {
                 continue;
             }
-            if beside && backup_waits(self.last.get(job.name).copied(), now_ms) {
+            let last = self.last.get(job.name).copied();
+            if beside && job.work == Work::Backup && backup_waits(last, now_ms) {
                 let of = self.running.iter().find(|r| r.job.turns);
                 self.waiting.extend(of.map(|r| wait(job, r.job.name)));
                 continue;

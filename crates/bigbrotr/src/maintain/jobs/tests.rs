@@ -635,6 +635,57 @@ async fn jobs_go_between_two_partitions() {
     .await;
 }
 
+// Property: a marked day does not wait behind a job that waits for a late live: its rebuild goes between two steps of the
+// statistics of the day, which stand still, and the locator has its rows again. Source of truth: docs/spec/flow.md#jobs-wait,
+// the `governor` row written here, the rows of `marked_day`, and a count of `events` against `id_index`.
+#[tokio::test]
+async fn a_marked_day_goes_beside_a_job_that_waits() {
+    const DAY: &[Job] = &[
+        Job {
+            every: Every::Checks,
+            turns: true,
+            ..daily("statistics", Work::Statistics)
+        },
+        Job {
+            every: Every::Needed,
+            ..daily("marked_days", Work::MarkedDays)
+        },
+    ];
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let of_day = [seen(&synthetic_at(5, JANUARY), relay)];
+    Box::pin(import_at(&db, NOW - DAY_MS, of_day)).await;
+    events(&db, JANUARY, 5).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    clean_stop(&db).await;
+    let mut m = with_table(&db, &no_target(), DAY, 1).await;
+    let with = Arc::clone(&m.jobs.with);
+    // The statistics wait for their first block until live is late.
+    let turn = with.turns.take().await;
+    live_is_late(&db, false).await;
+    m.tick(at(NOW)).await;
+    assert_eq!(running(&m), ["statistics"]);
+    lose_id_index(&db).await;
+    mark(&db, Locator::IdIndex).await;
+    let beside = Box::pin(beside_live(&db, true, async {
+        drop(turn);
+        m.tick(at(NOW + TICK_MS)).await;
+        assert_eq!(running(&m), ["statistics", "marked_days"]);
+        within("the marked day is rebuilt", async {
+            while !marked(&db).await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        // The five of the insert day before, which has no mark.
+        assert_eq!(unfound(&db).await, 5);
+        assert!(!m.jobs.running[0].task.is_finished());
+    }));
+    beside.await;
+    m.stop(at(NOW + TICK_MS)).await;
+}
+
 // Property: a compaction that finds a late live is due again a minute after its end, and one that a pause of the engine
 // stopped an hour after it. Source of truth: docs/spec/flow.md#jobs-wait, docs/spec/code.md#maintain-jobs, the
 // `governor` row written here.
