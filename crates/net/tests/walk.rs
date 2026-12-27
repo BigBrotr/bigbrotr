@@ -3319,11 +3319,16 @@ async fn large_pages_share_the_pool() {
     }
     assert_eq!(pool.in_use(PoolKind::History), 15 * page);
     last.actor.history(w, Class::Paged, SessionId(101), None);
-    // Each copy gives its bytes back at once, as an acknowledged epoch does.
+    // Each copy gives its bytes back at once, as an acknowledged epoch does. The clock is held from the first one on: the
+    // dial before it waits for its turn on the address.
     let mut copies = 0;
+    let mut clock = None;
     let end = loop {
         match last.next().await {
-            Report::Copy { .. } => copies += 1,
+            Report::Copy { .. } => {
+                copies += 1;
+                clock.get_or_insert_with(hold_clock);
+            }
             Report::Checkpoint { session, .. } => last.actor.check(session, Vec::new()),
             Report::SessionEnd(e) => break e,
             _ => {}
@@ -3453,8 +3458,10 @@ async fn stated_limits_are_held() {
         t_from: SYNTHETIC_BASE,
         t_to: SYNTHETIC_BASE + 3_000,
     };
+    let clock = hold_clock();
     run.actor.history(w, Class::Paged, SessionId(101), None);
     let (_, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+    drop(clock);
     assert_eq!((end.status, end.window), (Status::Ok, w));
     assert_eq!(run.actor.status().page, None);
     let walked = tap.history().len();

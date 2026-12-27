@@ -668,6 +668,45 @@ impl Target {
     }
 }
 
+/// The statements that replace an object which the reads in flight hold: the CPU resource and the workloads.
+const REPLACES: [&str; 2] = ["CREATE OR REPLACE RESOURCE", "CREATE OR REPLACE WORKLOAD"];
+
+/// Runs `sql`, a statement of a ClickHouse file as `Target::statement` gives it. The resource or a workload that the
+/// engine holds with this same definition stays as it is: also a replace that changes nothing and the reads in flight
+/// wait for each other, for seconds, and a read can end by its time limit (docs/spec/data.md#global-objects). The
+/// engine compares: `create_query` is the statement in its own formatting.
+async fn run_statement(store: &Store, sql: &str) -> Result<(), clickhouse::error::Error> {
+    let ch = store.clickhouse();
+    if REPLACES.iter().any(|r| code(sql).starts_with(r)) {
+        let held: u64 = ch
+            .query(
+                "SELECT count() FROM (SELECT create_query FROM system.resources \
+                 UNION ALL SELECT create_query FROM system.workloads) \
+                 WHERE create_query = replaceOne(formatQuerySingleLine(?), 'CREATE OR REPLACE ', 'CREATE ')",
+            )
+            .bind(sql)
+            .fetch_one()
+            .await?;
+        if held > 0 {
+            return Ok(());
+        }
+    }
+    ch.query_raw(sql)
+        // A user that the file creates takes the password of the engine URL (docs/spec/code.md#isolation).
+        .param("password", &store.ch_password)
+        .execute()
+        .await
+}
+
+/// A statement without its comment lines, trimmed.
+fn code(statement: &str) -> String {
+    let lines: Vec<&str> = statement
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("--"))
+        .collect();
+    lines.join(" ").trim().to_owned()
+}
+
 /// ClickHouse has no transaction: the statements run one by one, and the ledger row is written after the last, so
 /// a file that stopped half way is not recorded as applied. Each statement of a file is safe to run again
 /// (`CREATE TABLE IF NOT EXISTS`, `CREATE OR REPLACE DICTIONARY`, `CREATE OR REPLACE VIEW`, `CREATE ... IF NOT
@@ -682,10 +721,7 @@ async fn apply_clickhouse(store: &Store, m: &Migration, target: &Target) -> Resu
     set_mark(ch, &mark(m)).await?;
     // A heavy file: its schema part only; the rewrite waits for `--confirm` (`Migration::parts`).
     for (i, statement) in statements(m.parts().0).into_iter().enumerate() {
-        ch.query_raw(&target.statement(statement))
-            // A user that the file creates takes the password of the engine URL (docs/spec/code.md#isolation).
-            .param("password", &store.ch_password)
-            .execute()
+        run_statement(store, &target.statement(statement))
             .await
             .map_err(ch_error(format!(
                 "migrations/clickhouse/{} statement {}",
