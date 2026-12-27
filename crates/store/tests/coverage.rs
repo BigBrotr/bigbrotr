@@ -1790,10 +1790,10 @@ async fn history_received() {
 
 // Property: a revisit, the row whose `filter` says `"revisit":true`, is told from a history session by that note alone.
 // Refused, it is no refused session and gives no top of the range, also when its top lies inside the window of a later
-// live recovery; it counts in nothing that history received; what it covers is covered; it is an end of its relay with its mark. The last
-// revisit of a relay is its newest closed one by its start, with the asked window of its filter also when it covered a
-// part; an open one, one that ended before the instant and one whose filter names no window are not it. A note that is
-// no `true` marks nothing. A refused session of history that asked two months stops nothing either, and still gives the
+// live recovery; it counts in nothing that history received; what it covers is covered; it is an end of its relay with
+// its mark. The last revisit of a relay is its newest closed one by its start, with the asked window of its filter also
+// when it covered a part; an open one, one that ended before the instant and one whose filter names no window are not
+// it. A note that is no `true` marks nothing. A refused session of history that asked two months stops nothing either, and still gives the
 // top of the range. Read as the user `collect`. Source of truth: the rows below, by hand from
 // docs/spec/collect.md#sessions, #recent-walk and #ranges.
 #[tokio::test]

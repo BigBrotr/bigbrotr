@@ -216,7 +216,7 @@ fn received(role: &Role) -> Option<(u64, u64)> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_received() {
     let db = TempDb::new().await;
-    let notes = (0..30).map(|i| bigbrotr_replay::sized_at(400, OCT_15 + i));
+    let notes = (0..30).map(|i| bigbrotr_replay::fixtures::sized_at(400, OCT_15 + i));
     let net = bigbrotr_replay::Server::spawn(Config {
         corpus: notes.collect(),
         relays: 3,
