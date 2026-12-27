@@ -253,11 +253,16 @@ async fn a_question_keeps_its_form() {
 
 // Property (`web::a_question_with_no_number_says_why`): before the first closed day the page answers with the word of the
 // closed list and when the first number comes, and shows no zero. Source of truth: docs/spec/web.md#states, "First day",
-// and the refusal of the API.
+// the hour of a record that begins on 2099-02-28, by hand, and the refusal of the API.
 #[tokio::test]
 async fn a_question_with_no_number_says_why() {
     let db = world_with(&[]).await;
-    ch(&db, "TRUNCATE TABLE derived_state").await;
+    for table in ["derived_state", "config_log", "imports"] {
+        ch(&db, &format!("TRUNCATE TABLE {table}")).await;
+    }
+    let start_of_record = "INSERT INTO config_log (at, provenance, levels, since) \
+                           VALUES ('2099-02-28 13:00:00', 'all', '{\"default\":\"full\"}', 0)";
+    ch(&db, start_of_record).await;
     let addr = start(app(&db).await, http::api(), web::with_api(web::pages())).await;
     let page = get(addr, "/stats/events").await;
     assert_eq!(page.status, 200, "{}", page.text());
@@ -270,7 +275,8 @@ async fn a_question_with_no_number_says_why() {
     // the same words as every surface
     let refused = get(addr, "/v1/stats/events").await;
     let refused: Value = serde_json::from_str(refused.text()).unwrap();
-    let when = refused["detail"].as_str().unwrap();
+    let when = "the first full day is counted at 2099-03-01 00:30 UTC, in ";
+    assert!(refused["detail"].as_str().unwrap().starts_with(when));
     assert!(text.contains(when), "{when}: {text}");
     assert!(
         page.iter().all(|tag| !tag.is("ans") && !tag.is("chart")),

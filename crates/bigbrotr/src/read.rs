@@ -544,7 +544,7 @@ pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
             let doc = stats::relay(&core, ask, budget).await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
             if !out.style().tty {
-                under(out, &doc, &mut Vec::new());
+                under(out, &doc, false, &mut Vec::new());
             }
             Ok(out.document(&doc, |style| render::stats::relay(&doc, style)))
         }

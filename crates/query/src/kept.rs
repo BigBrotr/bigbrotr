@@ -218,7 +218,8 @@ impl Query {
     /// A hash of the state of every table of the statistics, at most `Kept::good_for` old; `None`: it cannot be read. The
     /// job of a table writes its state after its rows (docs/spec/statistics.md#checkpoint), so an answer that was read
     /// after a state has at least the rows of that state. The headline log has no state and gets its rows after those of
-    /// the tables, in one insert: its last day stands for it.
+    /// the tables, in one insert: its last day stands for it. An answer about a role that is off and never counted ends
+    /// yesterday, so the day is of the state too.
     async fn state_of_tables(&self, kept: &Kept, budget: Budget) -> Option<u64> {
         let mut look = kept.look.lock().await;
         if let Some((_, state)) = look.filter(|(at, _)| at.elapsed() < kept.good_for) {
@@ -226,7 +227,8 @@ impl Query {
         }
         let sql = "SELECT sipHash64(arraySort(groupArray((toString(tbl), done_ins, epoch, canon, \
                    ifNull(canon_removed, 0), kept_months, toString(state), toUnixTimestamp64Milli(updated)))), \
-                   assumeNotNull((SELECT max(insert_day) FROM bigbrotr.headline_log))) \
+                   assumeNotNull((SELECT max(insert_day) FROM bigbrotr.headline_log)), \
+                   intDiv(toUnixTimestamp(now()), 86400)) \
                    FROM bigbrotr.derived_state FINAL";
         let at = Instant::now();
         let read = self.read::<u64>(sql, "state of every table", Rest::of(budget));

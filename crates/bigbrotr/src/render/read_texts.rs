@@ -1552,6 +1552,12 @@ fn bars_of_a_walk_are_of_one_table() {
     };
     let text = walk(&[of(&[8_000, 4_000]), of(&[400, 300]), of(&[200])], &WIDE);
     assert_eq!(bars(&text), [20, 10, 1, 1, 1], "{text}");
+    for width in [60, 71, 72] {
+        let text = page(&of(&[8_000, 4_000]), &Style { width, ..TTY });
+        let longest = text.lines().map(|line| line.chars().count()).max();
+        assert!(longest <= Some(width), "{longest:?} of {width}\n{text}");
+        assert_eq!(text.contains("  KIND  "), width == 72, "{text}");
+    }
     let rows = text.lines().filter(|line| line.contains("5c83da77"));
     let ends: Vec<usize> = rows.map(|line| line.chars().count()).collect();
     assert_eq!(ends.len(), 5, "{text}");
@@ -1569,15 +1575,24 @@ fn bars_of_a_walk_are_of_one_table() {
         })
     };
     // a first page that has the largest first by chance is no ranking: the next one has a larger number
-    let more = |events: &[u64], order: &str| {
+    let more = |events: &[u64], link: &str| {
         let mut doc = of(events);
         doc.page.next = Some("eyJrIjpb".to_owned());
-        doc.page.links.self_ += order;
+        doc.page.links.self_ = Some(link.to_owned());
         doc
     };
-    let text = walk(&[more(&[100, 50], ""), of(&[400, 200])], &WIDE);
+    let text = walk(
+        &[more(&[100, 50], "/v1/stats/events"), of(&[400, 200])],
+        &WIDE,
+    );
     assert!(bars(&text).is_empty(), "{text}");
-    let text = walk(&[more(&[400, 200], "&sort=events"), of(&[100, 50])], &WIDE);
+    let text = walk(
+        &[
+            more(&[400, 200], "/v1/stats/events?month=2026-11&sort=events"),
+            of(&[100, 50]),
+        ],
+        &WIDE,
+    );
     assert_eq!(bars(&text), [20, 10, 5, 3], "{text}");
     let text = walk(&[of(&[5, 900, 7]), of(&[90, 4])], &WIDE);
     assert!(bars(&text).is_empty(), "{text}");

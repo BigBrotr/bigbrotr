@@ -466,7 +466,8 @@ impl Paged for StatsEventsDoc {
         let columns = (self.params.by, start, &*numbers);
         let events = self.items.iter().flatten().map(|i| i.numbers.events);
         // `sort=events` has the most first on every page; any other order can have a larger number on a later one
-        let mut asked = self.page.links.self_.split(['?', '&']);
+        let asked = self.page.links.self_.as_deref().unwrap_or_default();
+        let mut asked = asked.split(['?', '&']);
         let is_ranking = self.next().is_none() || asked.any(|arg| arg == "sort=events");
         let events: Vec<u64> = events.filter(|_| is_ranking).collect();
         grouped(s, style, columns, rows, &events, listing);
@@ -696,7 +697,6 @@ impl Paged for CitedDoc {
             right: &[0, 1, 2, 3, 4, 5, 6],
             from: &[(6, 72)],
             cut: Some(7),
-            ..PLAIN
         };
         let authors: Vec<u64> = self.items.iter().flatten().map(|i| i.authors).collect();
         ranked(s, style, &columns, rows, (0, &authors), listing);
