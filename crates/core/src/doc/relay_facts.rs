@@ -61,14 +61,15 @@ impl RelayAccess {
 }
 
 /// The name of a software that a relay states, as a person reads it: `strfry` of
-/// `git+https://github.com/hoytech/strfry.git`. A text that is no URL is its own name.
+/// `git+https://github.com/hoytech/strfry.git`. A text that is no URL is its own name, and so is a URL with none in it.
 pub fn software_name(stated: &str) -> &str {
     if !stated.contains("://") {
         return stated;
     }
     let way = stated.trim_end_matches('/');
     let last = way.rsplit('/').next().unwrap_or(way);
-    last.trim_end_matches(".git")
+    let name = last.trim_end_matches(".git");
+    if name.trim().is_empty() { stated } else { name }
 }
 
 // docs/spec/census.md#write-probe.

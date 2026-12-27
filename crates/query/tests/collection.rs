@@ -911,7 +911,7 @@ async fn facts_of_a_choice() {
         ],
     )
     .await;
-    // of B with no horizon, of A that failed, of the old address of C with one
+    // of B with no horizon over 3 days, of A that failed, of the old address of C with one
     audit(&db, 21, 2, at, "ok", 100).await;
     audit(&db, 22, 1, at, "violation", 100).await;
     audit(&db, 23, 5, at, "ok", 40).await;
@@ -925,7 +925,14 @@ async fn facts_of_a_choice() {
         &[
             &horizon(5, "anon", at, at - 9 * DAY),
             &horizon(5, "anon", at - DAY, at - 30 * DAY),
-            &horizon(3, "auth", at, at - 90 * DAY),
+            &horizon(3, "auth", at, at - 40 * DAY),
+            // the oldest events of a window are gone: 3 days or less are no limit
+            &format!(
+                "5, {at}, 23, 'anon', {}, {}, 1",
+                at - 5 * DAY,
+                at - 5 * DAY + 60
+            ),
+            &format!("2, {at}, 21, 'anon', {}, {}, 1", at - 5 * DAY, at - 2 * DAY),
         ],
     )
     .await;
