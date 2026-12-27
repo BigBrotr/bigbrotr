@@ -12,6 +12,8 @@ use crate::render::mark::Mark;
 
 /// More NIPs, errors or addresses than this are a number.
 const NAMED: usize = 16;
+/// The start of the code of a field that takes too many bytes to be a fact.
+const LONG: &str = "long:";
 
 /// The name of the check in the first column.
 pub(crate) fn name(kind: CheckType) -> String {
@@ -121,23 +123,31 @@ fn nip11(style: &Style, c: &CheckItem) -> Vec<String> {
     if c.status != CheckStatus::Ok {
         return Vec::new();
     }
+    let codes = c.conformance_errors.as_deref().unwrap_or_default();
+    let stated = (c.software.as_deref(), c.version.as_deref());
     let mut facts = vec![
-        software(style, c.software.as_deref(), c.version.as_deref()),
-        nips(style, c.declared_nips.as_deref()),
+        software(style, stated, codes),
+        nips(style, c.declared_nips.as_deref(), codes),
     ];
     facts.extend(limits(style, c.limitation.as_ref()));
-    facts.push(retention(style, c.retention.as_deref()));
-    facts.extend(errors(
-        style,
-        c.conformance_errors.as_deref().unwrap_or_default(),
-    ));
+    facts.push(retention(style, c.retention.as_deref(), codes));
+    facts.extend(errors(style, codes));
     facts
 }
 
+/// Why no value of the field `field` is shown: the document states none, `none`, or one of more bytes than a fact keeps
+/// (docs/spec/census.md#nip11-rules).
+fn absent(errors: &[String], field: &str, named: &str, none: &str) -> String {
+    match errors.iter().any(|e| e.strip_prefix(LONG) == Some(field)) {
+        true => format!("{named} over 4,096 bytes: not kept"),
+        false => none.to_owned(),
+    }
+}
+
 /// `declares NIPs 1 11 42`.
-pub(crate) fn nips(style: &Style, nips: Option<&[u16]>) -> String {
+pub(crate) fn nips(style: &Style, nips: Option<&[u16]>, errors: &[String]) -> String {
     match nips {
-        None | Some([]) => "declares no NIP".to_owned(),
+        None | Some([]) => absent(errors, "supported_nips", "declared NIPs", "declares no NIP"),
         Some(nips) if nips.len() > NAMED => {
             let n = nips.len().try_into().unwrap_or(u64::MAX);
             format!("declares {} NIPs", count(style, n))
@@ -149,21 +159,29 @@ pub(crate) fn nips(style: &Style, nips: Option<&[u16]>) -> String {
     }
 }
 
-/// What the document breaks of NIP-11.
+/// What the document breaks of NIP-11, which has no limit of a field: those over one are said where the field stands.
 pub(crate) fn errors(style: &Style, errors: &[String]) -> Option<String> {
-    let shown = errors.iter().take(NAMED).map(|e| inert_field(style, e));
+    let broken = errors.iter().filter(|e| !e.starts_with(LONG));
+    let shown = broken.take(NAMED).map(|e| inert_field(style, e));
     let shown: Vec<String> = shown.collect();
     (!shown.is_empty()).then(|| format!("errors of NIP-11: {}", shown.join(", ")))
 }
 
 /// `strfry 1.0.4`: the last part of a software that is a URL, without its `.git`.
-pub(crate) fn software(style: &Style, software: Option<&str>, version: Option<&str>) -> String {
+pub(crate) fn software(
+    style: &Style,
+    (software, version): (Option<&str>, Option<&str>),
+    errors: &[String],
+) -> String {
     let Some(software) = software.filter(|s| !s.is_empty()) else {
-        return "software not stated".to_owned();
+        return absent(errors, "software", "software", "software not stated");
     };
     let last = software.trim_end_matches('/').rsplit('/').next();
     let name = last.unwrap_or(software).trim_end_matches(".git");
-    let version = version.map_or(String::new(), |v| format!(" {v}"));
+    let version = match version {
+        Some(version) => format!(" {version}"),
+        None => absent(errors, "version", ", version", ""),
+    };
     inert_field(style, &format!("{name}{version}"))
 }
 
@@ -188,7 +206,11 @@ pub(crate) fn limits(style: &Style, limits: Option<&Limitation>) -> Vec<String> 
 }
 
 /// The declared `retention`: how long the relay says that it keeps which kinds.
-pub(crate) fn retention(style: &Style, retention: Option<&[RetentionEntry]>) -> String {
+pub(crate) fn retention(
+    style: &Style,
+    retention: Option<&[RetentionEntry]>,
+    errors: &[String],
+) -> String {
     let entry = |e: &RetentionEntry| {
         let kinds = e
             .kinds
@@ -218,7 +240,7 @@ pub(crate) fn retention(style: &Style, retention: Option<&[RetentionEntry]>) -> 
         }
     };
     match retention {
-        None | Some([]) => "retention not stated".to_owned(),
+        None | Some([]) => absent(errors, "retention", "retention", "retention not stated"),
         Some(all) if all.len() > NAMED => {
             format!(
                 "retention stated in {} entries",
@@ -306,4 +328,57 @@ pub(crate) fn network(
     facts.extend(asn.map(|n| format!("AS{n}")));
     facts.extend(org.into_iter().chain(prefix).map(|t| inert_field(style, t)));
     facts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::screens::TTY;
+
+    // Property: a field that the document states in more bytes than a fact keeps is said where the field stands, never as
+    // one that is not stated and not as an error of NIP-11, which has no such limit. Source of truth:
+    // docs/spec/census.md#nip11-rules.
+    #[test]
+    fn a_field_over_the_bound_is_not_unstated() {
+        let codes = |codes: &[&str]| codes.iter().map(|c| (*c).to_owned()).collect::<Vec<_>>();
+        let long = codes(&[
+            "cors",
+            "long:retention",
+            "long:software",
+            "long:supported_nips",
+        ]);
+        let of = |codes: &[String]| {
+            [
+                software(&TTY, (None, None), codes),
+                nips(&TTY, None, codes),
+                retention(&TTY, None, codes),
+            ]
+        };
+        assert_eq!(
+            of(&long),
+            [
+                "software over 4,096 bytes: not kept",
+                "declared NIPs over 4,096 bytes: not kept",
+                "retention over 4,096 bytes: not kept",
+            ]
+        );
+        assert_eq!(
+            errors(&TTY, &long).as_deref(),
+            Some("errors of NIP-11: cors")
+        );
+        let version = codes(&["long:version"]);
+        assert_eq!(
+            software(
+                &TTY,
+                (Some("https://example.org/strfry.git"), None),
+                &version
+            ),
+            "strfry, version over 4,096 bytes: not kept"
+        );
+        assert_eq!(errors(&TTY, &version), None);
+        assert_eq!(
+            of(&version)[..2],
+            ["software not stated", "declares no NIP"]
+        );
+    }
 }

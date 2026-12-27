@@ -156,9 +156,11 @@ fn keeps(style: &Style, doc: &RelayDoc) -> Vec<Vec<String>> {
     };
     let mut measured = vec![k.measured_label()];
     measured.extend(k.audited_ms.map(|at| format!("audited {}", day(at))));
+    let nip11 = doc.latest.nip11.as_ref();
+    let codes = nip11.map_or(&[][..], |n| &n.conformance_errors);
     vec![
         measured,
-        vec![checked::retention(style, k.declared.as_deref())],
+        vec![checked::retention(style, k.declared.as_deref(), codes)],
     ]
 }
 
@@ -275,10 +277,18 @@ fn setup(style: &Style, doc: &RelayDoc) -> Vec<Line> {
         let at = format!("fetched {} UTC", minute(n.at_ms));
         if n.status == CheckStatus::Ok {
             let first = vec![
-                checked::software(style, n.software.as_deref(), n.version.as_deref()),
+                checked::software(
+                    style,
+                    (n.software.as_deref(), n.version.as_deref()),
+                    &n.conformance_errors,
+                ),
                 at,
             ];
-            let mut nips = vec![checked::nips(style, n.declared_nips.as_deref())];
+            let mut nips = vec![checked::nips(
+                style,
+                n.declared_nips.as_deref(),
+                &n.conformance_errors,
+            )];
             nips.extend(tested(&doc.tested_nips));
             let limits = checked::limits(
                 style,
