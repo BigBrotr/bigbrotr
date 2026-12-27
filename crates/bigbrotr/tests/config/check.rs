@@ -3487,6 +3487,15 @@ fn errors_v03() {
             "alerts.url",
         ),
         (
+            "alert target as the name of a key",
+            format!(
+                "[collect]\n{relays}{res}[alerts]\n\"https://hooks.example.com/secret-path\" = \"all\"\n"
+            ),
+            "alert-target",
+            6,
+            "alerts.…",
+        ),
+        (
             "alerts as a line",
             format!("alerts = \"https://hooks.example.com/secret-path\"\n[collect]\n{relays}{res}"),
             "alert-target",

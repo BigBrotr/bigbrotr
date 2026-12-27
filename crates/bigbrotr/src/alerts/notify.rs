@@ -42,8 +42,8 @@ const HEARTBEAT_MS: i64 = 300_000;
 /// A request with no answer in this time failed: a target that hangs never holds a task for long.
 pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
-/// The most characters of the line for a chat: a Discord webhook refuses a post with a longer `content`, and the list of
-/// relays of `ListedRelayDown` has no bound.
+/// The most characters of the line for a chat: a Discord webhook refuses a post with a longer `content`, and a value has
+/// no bound of its own.
 const LINE_MAX: usize = 2_000;
 
 /// The name of the target of `notify_url`, in the logs (docs/spec/security.md#logs); that of `heartbeat_url` is
@@ -445,7 +445,8 @@ impl Courier {
         now_ms: i64,
     ) {
         if let (Some((changes, verdict)), Some(_)) = (evaluated, &self.targets.notify) {
-            let is_message = |c: &&Change| self.sends == Notify::All || c.asks_to_act();
+            let is_message =
+                |c: &&Change| self.sends == Notify::All || c.rule.sends || c.ends_a_message();
             for change in changes.iter().filter(is_message) {
                 let doc = Box::new(NotifyDoc::of(change, verdict, &self.instance));
                 // The newer change says all that a waiting post of its alert said: that post goes.

@@ -616,8 +616,7 @@ fn a_long_value_fits_a_chat() {
 
 // alerts::only_what_needs_a_person. Property: a live lag that ends by itself sends no message, at its start and at its
 // end, while its row says that it fires, as `status` reads it; a role that is down and a late backup send one each, and
-// one each when they end; the one relay of an installation that does not answer sends none, although `NothingLive` is a
-// `critical` rule. With `[alerts] notify = "all"` each rule sends. Source of truth: docs/spec/flow.md#sent, the posts
+// one each when they end; so does the one relay of an installation that does not answer, a `warn`. With `[alerts] notify = "all"` each rule sends. Source of truth: docs/spec/flow.md#sent, the posts
 // that wait in the courier.
 #[tokio::test]
 async fn only_what_needs_a_person() {
@@ -637,7 +636,7 @@ async fn only_what_needs_a_person() {
     type Edit = fn(&mut Inputs);
     let cases: [(&str, Edit, bool); 4] = [
         ("LiveLagHigh", |i| i.live_lag_p95_s = Some(9.0), false),
-        ("NothingLive", |i| i.live = Some((0, 1)), false),
+        ("NothingLive", |i| i.live = Some((0, 1)), true),
         ("NothingLive", |i| i.live = Some((0, 2)), true),
         (
             "BackupLate",
@@ -707,6 +706,128 @@ async fn only_what_needs_a_person() {
     assert_eq!(every, RULES.iter().map(|r| r.name).collect::<Vec<_>>());
     let down = names(sent(&mut courier(target(), None), &e, NOW));
     assert!(down.contains(&"RoleDown".to_owned()) && !down.contains(&"RoleLate".to_owned()));
+}
+
+/// An installation whose maintain goes on, or starts again with another `[alerts] notify`: its courier, the state of its
+/// rules and the requests that the target got.
+struct Host {
+    courier: Courier,
+    previous: Previous,
+    undelivered: Vec<Change>,
+    got: mpsc::UnboundedReceiver<Got>,
+    url: Uri,
+}
+
+impl Host {
+    async fn new(sends: Notify) -> Host {
+        let (url, got) = receiver(Answering::Status(200)).await;
+        Host {
+            courier: sending(sends, Some(url.clone()), None),
+            previous: Previous::default(),
+            undelivered: Vec::new(),
+            got,
+            url,
+        }
+    }
+
+    fn starts_again(&mut self, sends: Notify) {
+        let stored = self.previous.rows().into_iter().cloned().collect();
+        self.previous = Previous::restore(stored);
+        self.undelivered = self.previous.undelivered();
+        self.courier = sending(sends, Some(self.url.clone()), None);
+    }
+
+    /// The posts of the tick on `i` at `now`, each answered: the alert and the type.
+    async fn posts(&mut self, i: &Inputs, now: i64) -> Vec<(String, Kind)> {
+        let e = evaluate(i, &self.previous, now);
+        self.previous = e.next.clone();
+        let mut changes = std::mem::take(&mut self.undelivered);
+        changes.extend(e.changes.iter().cloned());
+        tick(&mut self.courier, Some((&changes, &e.verdict)), now);
+        while !self.courier.in_flight.is_empty() {
+            let a = self.courier.answer().await;
+            if let Sent::Notify { doc, change_ms, .. } = a.sent {
+                self.previous
+                    .delivered(&doc.alert, change_ms, a.at_ms, a.error);
+            }
+        }
+        let mut posts = Vec::new();
+        while let Ok(g) = self.got.try_recv() {
+            let doc: NotifyDoc = serde_json::from_slice(&g.body).unwrap();
+            posts.push((doc.alert, doc.kind));
+        }
+        posts
+    }
+}
+
+// alerts::nothing_live_is_told. Property: no live relay for 10 min is one message, and its end is one, whatever the
+// number of relays to ask: with one relay, and with a relay that is blocked or added while the alert fires. Source of
+// truth: docs/spec/flow.md#sent, the requests that the receiver read.
+#[tokio::test]
+async fn nothing_live_is_told() {
+    let live = |live| Inputs {
+        live: Some(live),
+        ..calm()
+    };
+    let one = |kind| vec![("NothingLive".to_owned(), kind)];
+    let mut seen = Vec::new();
+    let cases = [(2, 2), (1, 1), (2, 1), (1, 2)];
+    for (first, then) in cases {
+        let mut host = Host::new(Notify::Action).await;
+        let mut posts = Vec::new();
+        for (minute, relays) in [
+            (0, (0, first)),
+            (10, (0, first)),
+            (11, (0, then)),
+            (12, (1, then)),
+        ] {
+            posts.push(host.posts(&live(relays), NOW + minute * 60_000).await);
+        }
+        seen.push(posts);
+    }
+    let want = [
+        Vec::new(),
+        one(Kind::Firing),
+        Vec::new(),
+        one(Kind::Resolved),
+    ];
+    assert_eq!(seen, cases.map(|_| want.to_vec()), "{cases:?}");
+}
+
+// alerts::the_end_goes_where_the_start_went. Property: the end of an alert is a message exactly when its start was one,
+// also when maintain starts again with another `[alerts] notify`: `LiveLagHigh`, no message by itself, fires through that
+// start. Source of truth: docs/spec/flow.md#sent, the requests that the receiver read.
+#[tokio::test]
+async fn the_end_goes_where_the_start_went() {
+    let lag = |s| Inputs {
+        live_lag_p95_s: Some(s),
+        ..calm()
+    };
+    let one = |kind| vec![("LiveLagHigh".to_owned(), kind)];
+    let none = Vec::new;
+    let mut seen = Vec::new();
+    let cases = [
+        (Notify::All, Notify::Action),
+        (Notify::Action, Notify::All),
+        (Notify::Action, Notify::Action),
+        (Notify::All, Notify::All),
+    ];
+    for (before, after) in cases {
+        let mut host = Host::new(before).await;
+        assert_eq!(host.posts(&lag(9.0), NOW).await, none());
+        let start = host.posts(&lag(9.0), NOW + 300_000).await;
+        host.starts_again(after);
+        let again = host.posts(&lag(9.0), NOW + 310_000).await;
+        seen.push([start, again, host.posts(&lag(1.0), NOW + 320_000).await]);
+    }
+    let (start, end) = (|| one(Kind::Firing), || one(Kind::Resolved));
+    let want = [
+        [start(), none(), end()],
+        [none(), start(), end()],
+        [none(), none(), none()],
+        [start(), none(), end()],
+    ];
+    assert_eq!(seen, want, "{cases:?}");
 }
 
 // notify_has_no_relay_bytes. Property: with secret markers in the path and the query of a relay URL, in its last error (a

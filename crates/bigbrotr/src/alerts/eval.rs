@@ -68,17 +68,22 @@ pub(crate) struct Change {
 }
 
 impl Change {
-    /// Whether a person must act on it (`Rule::sends`). A `critical` rule whose row is `warn` asks for nothing: the one
-    /// relay of an installation is down, and comes back or not without its operator.
-    pub(crate) fn asks_to_act(&self) -> bool {
-        let is_critical = self.row.severity == alert_state::Severity::Critical;
-        self.rule.sends && (is_critical || self.rule.severity != Severity::Critical)
+    /// Whether it ends an alert whose start went out: whoever read the start waits for the end, also when an earlier
+    /// process sent it with another `[alerts] notify`.
+    pub(crate) fn ends_a_message(&self) -> bool {
+        self.row.resolved_at.is_some() && start_sent(&self.row)
     }
 
     /// When the change happened, Unix ms: the end of a resolved row, else its `since`.
     pub(crate) fn at_ms(&self) -> i64 {
         change_ms(&self.row)
     }
+}
+
+/// A post for the start of `row` went out, or was tried.
+fn start_sent(row: &Alert) -> bool {
+    let times = row.since.zip(row.notified_at);
+    times.is_some_and(|(since, sent)| sent >= since)
 }
 
 /// When the last change of `row` happened, Unix ms: its end when resolved, else its `since`; 0 for none.
@@ -133,11 +138,7 @@ impl Previous {
                     && row
                         .notified_at
                         .is_some_and(|t| crate::date::unix_ms(t) >= change_ms(row));
-                let told = row.state == State::Firing
-                    || row
-                        .since
-                        .zip(row.notified_at)
-                        .is_some_and(|(since, sent)| sent >= since);
+                let told = row.state == State::Firing || start_sent(row);
                 (told && !delivered).then(|| Change {
                     rule: r,
                     row: row.clone(),

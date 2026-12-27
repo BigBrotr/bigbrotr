@@ -1177,6 +1177,10 @@ impl File {
             let is_alerts = path.is_empty() && name == ALERTS;
             let is_other =
                 path.strip_suffix('.') == Some(ALERTS) && keys::find(ALERTS, name).is_none();
+            // A name in quotes can be the URL itself.
+            let is_word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
+            let is_shown = !is_other || name.bytes().all(is_word);
+            let name = if is_shown { name } else { "…" };
             if is_alerts && !matches!(item.get_ref(), DeValue::Table(_)) {
                 self.unread(
                     ALERTS.to_owned(),
