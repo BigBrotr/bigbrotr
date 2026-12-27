@@ -1010,6 +1010,8 @@ The NIP-77 client (`net::neg`) and the replay server use the same `negentropy` c
 
 Two names of one strfry, one with each class in the registry, give NIP-77 and paged history of the same events. What strfry showed: it keeps the reconciliation of its whole database ready, and for a filter with no more than `since` and `until` it uses that one and refuses no size; `maxSyncEvents` (1,000,000) holds for a filter with kinds.
 
+<a id="real-client"></a>**Clients that we did not write** read the [archive relay](api.md#archive-relay), in the module `relay` of the serve tests of `bigbrotr`: `strfry sync --dir down` takes the events by NIP-77 (`strfry_syncs_from_archive_relay`), and nak, a command-line client, sends `REQ`, `COUNT` and an `AUTH` (`nak_reads_it`). nak is the service `nak` of `compose.yaml`, which each call runs as a container of its own on the network of the host. The project has no image of nak, so the service is built from its release binary, version 0.23.0, pinned by its SHA-256. The strictest client is our own collect, as a second installation (`judged_by_collect`).
+
 Release: v0.1 server (paged REQ and live); v0.2 NIP-77 serving (with the `negentropy` crate, for set reconciliation only) and the served log; hostile modes as in the table.
 
 <a id="load-test"></a>

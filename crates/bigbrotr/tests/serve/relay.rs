@@ -4,13 +4,15 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::net::SocketAddr;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::{Event, Kind};
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::{Class, Event, Kind};
 use bigbrotr_replay::Rate;
 use bigbrotr_replay::fixtures::{keys, signed};
+use bigbrotr_store::pg::Probe;
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -19,14 +21,16 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{WebSocketStream, client_async};
 
 use super::common::closed_port;
+use super::common::history::{days_of_last_month, read_down_to};
 use super::common::proxy::Proxy;
 use super::common::role::{Collect as Role, RELAYS_AT, count, env, replay, urls, wait_until};
 use super::common::strfry::Strfry;
 use super::rows::{ALL, INS, database, rebuild, run};
 use super::{Folder, installed, ops, serving, with};
 
-const DAY: u64 = 86_400;
-/// The notes, reposts, comments and reactions of the record, over 90 days.
+const HOUR: u64 = 3_600;
+const DAY: u64 = 24 * HOUR;
+/// The notes, reposts, comments and reactions of the record, over two days of one month.
 const EVENTS: usize = 3_000;
 /// Of a kind that this installation keeps without content.
 const REACTION: u16 = 7;
@@ -92,8 +96,9 @@ struct Archive {
     _folder: Folder,
     role: Role,
     addr: SocketAddr,
-    /// The first second of the record.
+    /// The first second of the two days of the record, and its date.
     start: u64,
+    since: String,
     /// What the relay serves to a client with no key.
     served: Vec<Event>,
 }
@@ -107,7 +112,7 @@ fn record(start: u64) -> Vec<(Event, &'static str, bool)> {
         let tags = tags.iter().map(|t| t.map(str::to_owned).to_vec()).collect();
         signed(&keys[key], at, Kind(kind), tags, text.to_owned())
     };
-    let step = 90 * DAY / u64::try_from(EVENTS + 100).unwrap();
+    let step = 2 * DAY / u64::try_from(EVENTS + 100).unwrap();
     let mut events = Vec::new();
     for (n, i) in (0..EVENTS).zip(0u64..) {
         let kind = [1, 6, 1_111, REACTION][n % 4];
@@ -124,23 +129,23 @@ fn record(start: u64) -> Vec<(Event, &'static str, bool)> {
         events.push((event, if is_whole { "full" } else { "lean" }, is_whole));
     }
     for version in 0..3 {
-        let at = start + version * 20 * DAY;
+        let at = start + version * 20 * HOUR;
         let page = by(0, at, 30_023, &[["d", "page"]], "a page");
         let profile = by(1, at + 1, 0, &[], "{}");
         events.extend([page, profile].map(|e| (e, "full", version == 2)));
     }
-    let whole = by(2, start + DAY, 1, &[], "deleted, and stored whole");
-    let lowered = by(2, start + 2 * DAY, 1, &[], "deleted, and lowered");
+    let whole = by(2, start + HOUR, 1, &[], "deleted, and stored whole");
+    let lowered = by(2, start + 2 * HOUR, 1, &[], "deleted, and lowered");
     let targets = [hex(&whole), hex(&lowered)];
     let request = by(
         2,
-        start + 3 * DAY,
+        start + 3 * HOUR,
         5,
         &targets.each_ref().map(|id| ["e", id]),
         "",
     );
     let to = hex::encode(whole.pubkey.0);
-    let message = by(3, start + 4 * DAY, 4, &[["p", &to]], "secret");
+    let message = by(3, start + 4 * HOUR, 4, &[["p", &to]], "secret");
     events.extend([
         (whole, "full", true),
         (lowered, "lean", false),
@@ -154,7 +159,7 @@ impl Archive {
     /// The record, served with the lines `serve` of `[serve]` and `more` in the environment.
     async fn new(serve: &str, more: &[(&'static str, &str)], tokens: &str) -> Archive {
         let db = database().await;
-        let start = now_s() - 91 * DAY;
+        let (start, since) = days_of_last_month(&db).await;
         let record = record(start);
         for part in record.chunks(500) {
             let rows = part.iter().map(|(e, level, _)| {
@@ -196,6 +201,7 @@ impl Archive {
             role,
             addr,
             start,
+            since,
             served: served.map(|(e, ..)| e).collect(),
         }
     }
@@ -240,11 +246,13 @@ async fn strfry_syncs_from_archive_relay() {
     archive.stop().await;
 }
 
-/// A second installation whose one relay is `archive`, by a name that its dial guard takes.
+/// A second installation that has the relay of `archive` under two names: its own probe finds the class of the first, so it
+/// reads that one by NIP-77, and the second is `paged` in its registry, so it reads the same events by `REQ`.
 struct Second {
     db: TempDb,
     env: Vec<(&'static str, String)>,
-    proxy: Proxy,
+    relays: Vec<u32>,
+    _proxy: Proxy,
 }
 
 impl Second {
@@ -252,54 +260,102 @@ impl Second {
         let to = Arc::new(Mutex::new(archive.addr.to_string()));
         let proxy = Proxy::on(RELAYS_AT, to).await;
         let db = TempDb::new().await;
-        let url = format!("ws://archive.test:{}/relay", proxy.addr.port());
-        let env = env(&db, &[url]);
+        let port = proxy.addr.port();
+        let urls = ["probed", "paged"].map(|name| format!("ws://{name}.test:{port}/relay"));
+        let mut relays = Vec::new();
+        for url in &urls {
+            let url = canonical(url).unwrap();
+            relays.push(db.store().relay_id(&url, "operator").await.unwrap());
+        }
+        let paged = Probe {
+            class: Some(Class::Paged),
+            probed_at: Some(SystemTime::now()),
+            auth_required: Some(false),
+            broad_filters_refused: None,
+        };
+        let written = db.store().write_probe(relays[1], SystemTime::now(), &paged);
+        written.await.unwrap();
+
+        let env = env(&db, &urls);
         let (_, file) = env
             .iter()
             .find(|(name, _)| *name == "BIGBROTR_CONFIG")
             .unwrap();
+        let since = format!("[collect]\nsince = \"{}\"\n", archive.since);
         let text = fs::read_to_string(file).unwrap();
-        let text = text.replacen("[collect]\n", "[collect]\nsince = \"100 days\"\n", 1);
-        fs::write(file, text).unwrap();
-        Second { db, env, proxy }
+        fs::write(file, text.replacen("[collect]\n", &since, 1)).unwrap();
+        let relays = relays.iter().map(|relay| relay.0).collect();
+        Second {
+            db,
+            env,
+            relays,
+            _proxy: proxy,
+        }
     }
 
-    /// Runs collect until sessions of history that ended well cover the record up to `to`, and it wants no body more.
-    async fn collected(&self, archive: &Archive, to: u64) -> Role {
-        let role = Role::spawn(&self.env, &[], std::process::Stdio::null());
-        let from = archive.start;
+    /// Runs collect until a session of each name that ended well holds the record, and it wants no body more.
+    async fn collected(&self, archive: &Archive) -> Role {
+        let (from, to) = (archive.start, archive.start + 2 * DAY);
+        read_down_to(&self.db, &self.relays, to).await;
+        let role = Role::spawn(&self.env, &[], Stdio::null());
         let covered = format!(
-            "SELECT toUInt64(sum(least(t_to, {to}) - greatest(t_from, {from}))) FROM sessions FINAL \
-             WHERE method IN ('req', 'neg') AND status = 'ok' AND t_from < {to} AND t_to > {from}"
+            "SELECT count() FROM (SELECT relay FROM sessions FINAL WHERE method IN ('req', 'neg') AND status = 'ok' \
+             AND t_from < {to} AND t_to > {from} GROUP BY relay \
+             HAVING sum(least(t_to, {to}) - greatest(t_from, {from})) = {})",
+            to - from
         );
-        wait_until("history covers the record", &role, || async {
+        wait_until("history holds the record by both ways", &role, || async {
             let wanted = "SELECT count(*) FROM wanted";
-            let wanted: i64 = self
-                .db
-                .postgres()
-                .query_one(wanted, &[])
-                .await
-                .unwrap()
-                .get(0);
-            count(&self.db, &covered).await >= to - from && wanted == 0
+            let wanted = self.db.postgres().query_one(wanted, &[]).await.unwrap();
+            count(&self.db, &covered).await == 2 && wanted.get::<_, i64>(0) == 0
         })
         .await;
         role
     }
 
-    async fn stored(&self) -> BTreeSet<String> {
-        let sql = "SELECT DISTINCT lower(hex(id)) FROM events";
-        let ids = self.db.clickhouse().query(sql).fetch_all::<String>().await;
-        ids.unwrap().into_iter().collect()
+    /// The ids of the record that the relay with this number has a sighting of.
+    async fn sighted(&self, relay: u32) -> BTreeSet<String> {
+        let sql = "SELECT DISTINCT lower(hex(id)) FROM sightings WHERE relay = ?";
+        let ids = self.db.clickhouse().query(sql).bind(relay);
+        ids.fetch_all::<String>()
+            .await
+            .unwrap()
+            .into_iter()
+            .collect()
+    }
+
+    /// The sessions of history that hold a fault of the relay.
+    async fn faults(&self) -> u64 {
+        let sql = "SELECT count() FROM sessions FINAL WHERE status IN ('violation', 'inconsistent') OR missing > 0 \
+                   OR missing_known > 0 OR notEmpty(rejected)";
+        count(&self.db, sql).await
+    }
+}
+
+/// Every event that the relay gives to `REQ`s of 500 between two seconds, page after page.
+async fn asked(client: &mut Ws, since: u64, mut until: u64) -> BTreeSet<String> {
+    let mut all = BTreeSet::new();
+    loop {
+        let page = json!({ "since": since, "until": until, "limit": 500 });
+        let (events, end) = client.req(&page).await;
+        for event in &events {
+            let event = bigbrotr_core::parse(event.as_bytes()).unwrap().event;
+            until = event.created_at;
+            all.insert(hex(&event));
+        }
+        if end[2] == json!(["finish"]) {
+            return all;
+        }
     }
 }
 
 // Property (`relay::judged_by_collect`): the collector that judges every other relay finds nothing wrong with this one. Its
-// probe gives the class `nip77` and no flag of refused broad filters; no session ends `violation` or `inconsistent`; by
-// `REQ`, NIP-77 and live it gets exactly the events that a `REQ` to the relay serves, among them a deleted one and one
-// that arrives while it runs, and none that is hidden, which it does not call missing either. A second run whose sessions
-// are gone (`relay::second_run_downloads_nothing`) compares all of it by NIP-77 again and asks for no body but those of its
-// samples. Source of truth: the events signed here, the answer of `REQ`, and the rows of the second installation.
+// probe gives the class `nip77` and no flag of refused broad filters, and a page is 500 events; no session ends `violation`
+// or `inconsistent`, and none misses or rejects an event. By NIP-77, by `REQ` and live it gets exactly the events that a
+// `REQ` to the relay serves: a deleted one and one that arrives meanwhile too, and none that is hidden.
+// Property (`relay::second_run_downloads_nothing`): with the sessions gone and the events there, the session of NIP-77
+// compares all of them again and brings no new row, and its bytes are a small part of those events.
+// Source of truth: the events signed here, the answers to `REQ`, and the rows of the second installation.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn judged_by_collect() {
     let archive = Archive::public().await;
@@ -307,91 +363,71 @@ async fn judged_by_collect() {
     // the collector of the first installation, which brings what is new
     let first = Role::start(&archive.db, &urls(&net));
     let second = Second::of(&archive).await;
-    let to = archive.served.iter().map(|e| e.created_at).max().unwrap() + 1;
-    let role = second.collected(&archive, to).await;
+    let role = second.collected(&archive).await;
     let mut want = ids(&archive.served);
-
     let mut client = Ws::open(archive.addr).await;
-    let mut asked = BTreeSet::new();
-    let mut until = to;
-    loop {
-        let page = json!({ "since": archive.start, "until": until, "limit": 500 });
-        let (events, end) = client.req(&page).await;
-        let events = events
-            .iter()
-            .map(|e| bigbrotr_core::parse(e.as_bytes()).unwrap().event);
-        let events: Vec<Event> = events.collect();
-        until = events.last().map_or(until, |e| e.created_at);
-        asked.extend(ids(&events));
-        if end[2] == json!(["finish"]) {
-            break;
-        }
-    }
+    let asked = asked(&mut client, archive.start, archive.start + 2 * DAY).await;
     assert!(asked == want, "{} of {}", asked.len(), want.len());
-    let stored = second.stored().await;
-    assert!(
-        stored == want,
-        "{} of {}: {}",
-        stored.len(),
-        want.len(),
-        role.log()
-    );
 
     wait_until("both collectors read live", &role, || async {
-        let live = "SELECT count() FROM sessions FINAL WHERE method = 'live'";
-        count(&archive.db, live).await > 0 && count(&second.db, live).await > 0
+        let live = "SELECT uniqExact(relay) FROM sessions FINAL WHERE method = 'live'";
+        count(&archive.db, live).await == 1 && count(&second.db, live).await == 2
     })
     .await;
     let news = signed(&keys()[5], now_s(), Kind(1), Vec::new(), "news".to_owned());
     net.publish(0, news.clone());
     let came = format!(
-        "SELECT count() FROM sightings WHERE method = 'live' AND id = unhex('{}')",
+        "SELECT uniqExact(relay) FROM sightings WHERE method = 'live' AND id = unhex('{}')",
         hex(&news)
     );
     wait_until("the new event comes live", &role, || async {
-        count(&second.db, &came).await == 1
+        count(&second.db, &came).await == 2
     })
     .await;
     want.insert(hex(&news));
-
-    let faults = "SELECT count() FROM sessions FINAL WHERE status IN ('violation', 'inconsistent') OR missing > 0 \
-                  OR notEmpty(rejected)";
-    let said =
-        "SELECT class, page, broad_filters_refused, auth_required, last_error FROM relay_status";
-    let row = second.db.postgres().query_one(said, &[]).await.unwrap();
-    let (class, page): (Option<String>, Option<i32>) = (row.get(0), row.get(1));
-    assert_eq!(class.as_deref(), Some("nip77"));
-    assert!(page.is_none_or(|page| page == 500), "{page:?}");
-    assert_eq!(
-        (row.get::<_, Option<bool>>(2), row.get::<_, Option<bool>>(3)),
-        (Some(false), Some(false))
-    );
     let (status, log) = role.term().await;
     assert_eq!(status.code(), Some(0), "{log}");
-    assert_eq!(count(&second.db, faults).await, 0, "{log}");
-    let of_neg = "SELECT count() FROM sessions FINAL WHERE method = 'neg' AND status = 'ok' AND remote_ids > 0";
-    assert!(count(&second.db, of_neg).await > 0, "{log}");
-    assert_eq!(second.stored().await, want);
+    assert_eq!(second.faults().await, 0, "{log}");
+    for relay in &second.relays {
+        let got = second.sighted(*relay).await;
+        assert!(got == want, "{} of {}: {log}", got.len(), want.len());
+    }
+
+    let said =
+        "SELECT class, page, broad_filters_refused, auth_required FROM relay_status ORDER BY relay";
+    let rows = second.db.postgres().query(said, &[]).await.unwrap();
+    let class = |i: usize| rows[i].get::<_, Option<String>>(0);
+    assert_eq!(
+        (class(0).as_deref(), class(1).as_deref()),
+        (Some("nip77"), Some("paged"))
+    );
+    let page = rows[1].get::<_, Option<i32>>(1);
+    assert_eq!(page, Some(500), "the walk by REQ met the limit of a page");
+    let flags = [2, 3].map(|column| rows[0].get::<_, Option<bool>>(column));
+    assert_eq!(flags, [Some(false); 2]);
 
     let rows = "SELECT count() FROM events";
     let before = count(&second.db, rows).await;
     run(&second.db, "TRUNCATE TABLE sessions").await;
-    let role = second.collected(&archive, to).await;
+    let role = second.collected(&archive).await;
     let (status, log) = role.term().await;
     assert_eq!(status.code(), Some(0), "{log}");
-    assert_eq!(count(&second.db, faults).await, 0, "{log}");
+    assert_eq!(second.faults().await, 0, "{log}");
     assert_eq!(count(&second.db, rows).await, before, "{log}");
-    let compared = "SELECT toUInt64(sum(remote_ids)) FROM sessions FINAL WHERE method = 'neg' AND status = 'ok'";
-    assert!(count(&second.db, compared).await >= u64::try_from(archive.served.len()).unwrap());
-    // the samples of a session are 20 bodies of each side
-    let bytes = "SELECT toUInt64(sum(bytes)) FROM sessions FINAL WHERE method IN ('req', 'neg')";
+    let of_neg = |what: &str| {
+        format!(
+            "SELECT toUInt64(sum({what})) FROM sessions FINAL WHERE method = 'neg' AND t_from >= {}",
+            archive.start
+        )
+    };
+    let compared = count(&second.db, &of_neg("remote_ids")).await;
+    assert_eq!(compared, u64::try_from(archive.served.len()).unwrap());
+    let read = count(&second.db, &of_neg("bytes")).await;
     let bodies: usize = archive.served.iter().map(|e| e.to_json().len()).sum();
-    let read = count(&second.db, bytes).await;
     assert!(
         read < u64::try_from(bodies / 4).unwrap(),
         "{read} of {bodies}"
     );
-    drop(second.proxy);
     assert_eq!(first.term().await.0.code(), Some(0));
     archive.stop().await;
 }
@@ -442,8 +478,12 @@ async fn nak_reads_it() {
         u64::try_from(notes.len()).unwrap()
     );
     let out = nak(&["count", "-k", "1", &url]);
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(said.contains(&notes.len().to_string()), "{out:?}");
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        said.trim_end()
+            .ends_with(&format!("{url}: {}", notes.len())),
+        "{out:?}"
+    );
     let out = nak(&["req", "--ids-only", "-k", "30023", "-k", "0", &url]);
     let said = String::from_utf8_lossy(&out.stdout);
     let current = archive
