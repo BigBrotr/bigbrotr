@@ -3,7 +3,9 @@
 
 use bigbrotr_jobs::stats::monthly::Run;
 use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_store::coverage::{Count, denominators};
 
+use crate::coverage::config;
 use crate::month::TABLES;
 use crate::overlap::{MONTH, START, monthly_rows, table};
 use crate::rig::{self, D, DAY, Rig, T};
@@ -233,6 +235,63 @@ async fn relays_that_drop_kinds_fit() {
         assert!(
             *now <= 2 * before,
             "{kind}: {now} B, {before} B with no kind"
+        );
+    }
+}
+
+/// One read of the smallest installation (docs/spec/flow.md#reader-limits), bytes.
+const READ: u64 = 256 << 20;
+
+// Property: the denominators of the last 12 months, the range of an answer that names none, are read at the memory of the
+// smallest installation when 50 relays drop 20 kinds each, with a horizon of each kind on each of 30 days. The relays
+// covered every month, but for these kinds in the one of the audits, where the horizon of each takes 12 days. Source of
+// truth: the counts by hand.
+#[tokio::test]
+async fn denominators_with_dropped_kinds_fit() {
+    const OF: u32 = 50;
+    let rig = Rig::new().await;
+    let since = START - 335 * DAY;
+    config(&rig, since, since, r#"{"default":"full"}"#).await;
+    for sql in [
+        format!(
+            "INSERT INTO relays (id, url, network) SELECT 100 + number, concat('wss://d', toString(number), '.example'), 'clearnet' \
+             FROM numbers({OF})"
+        ),
+        format!(
+            "INSERT INTO relay_day (relay, day, ins, n) SELECT 100 + number, toDate(toDateTime({since}) - 86400), {D}, 1 FROM numbers({OF})"
+        ),
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, t_from, t_to, started, ended, status, compared) \
+             SELECT number + 1, 100 + number, 'anon', 'neg', {since}, {START} + 30 * {DAY}, \
+                    toDateTime64({T} + 60, 3, 'UTC'), toDateTime64({T} + 120, 3, 'UTC'), 'ok', 1000 FROM numbers({OF})"
+        ),
+        format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+             SELECT 100 + r, toDateTime64({T} + i * 600, 3, 'UTC'), 1000 + i * {OF} + r, 'anon', {START}, \
+                    {START} + if(k = 0, 3600, 12 * {DAY}), 1, \
+                    if(k = 0, arrayMap(x -> (toUInt16(1000 + x), toUInt16(1000 + x)), range(1, {KINDS} + 1)), \
+                       [(0, toUInt16(1000 + k - 1)), (toUInt16(1000 + k + 1), {LAST})]) \
+             FROM (SELECT number % {OF} AS r, intDiv(number, {OF}) AS i FROM numbers({OF} * {AUDITS})) \
+             ARRAY JOIN range({KINDS} + 1) AS k"
+        ),
+    ] {
+        rig.ch(&sql).await;
+    }
+    let store = limited(&rig, &memory(READ)).await;
+    let months: Vec<u32> = std::iter::once(202_512).chain(202_601..=MONTH).collect();
+    let counts: Vec<Count> = (months.iter())
+        .flat_map(|month| [(*month, None), (*month, Some(1)), (*month, Some(1_001))])
+        .collect();
+    let found = denominators(&store, &counts, u16::try_from(D).unwrap()).await;
+    let found = found.unwrap();
+    for (month, kind) in counts {
+        let of = found[&(month, kind)];
+        let lost = month == MONTH && kind != Some(1);
+        let covered = if lost { 0 } else { OF.into() };
+        assert_eq!(
+            (of.relays_collected, of.relays_covered),
+            (OF.into(), covered),
+            "{month} {kind:?}"
         );
     }
 }

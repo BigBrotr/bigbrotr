@@ -2184,15 +2184,7 @@ SELECT c.month AS month, c.relay AS relay, h.before[c.month] AS weight,
                             arrayMap(x -> greatest(x.1, c.w_from),
                                      arrayFilter(x -> x.1 < c.w_to AND x.2 > c.w_from, g.gone) AS of_month),
                             arrayMap(x -> least(x.2, c.w_to), of_month)) <= 0.1 * (c.w_to - c.w_from),
-          arrayMap(k -> arrayConcat(k, arrayMap(x -> (x, x), arrayFilter(
-                     of -> arrayReduce('intervalLengthSum',
-                                       arrayMap(x -> greatest(x.1, c.w_from),
-                                                arrayFilter(x -> x.3 = of AND x.1 < c.w_to AND x.2 > c.w_from, g.of_kinds)),
-                                       arrayMap(x -> least(x.2, c.w_to),
-                                                arrayFilter(x -> x.3 = of AND x.1 < c.w_to AND x.2 > c.w_from, g.of_kinds)))
-                             > 0.1 * (c.w_to - c.w_from),
-                     arrayDistinct(g.of_kinds.3)))),
-                   arrayFilter((k, s) -> s >= 0.9 * (c.w_to - c.w_from), v.kinds, v.covered)), []) AS covering,
+          arrayMap(k -> arrayConcat(k, d.kinds), arrayFilter((k, s) -> s >= 0.9 * (c.w_to - c.w_from), v.kinds, v.covered)), []) AS covering,
        skipped
 FROM (SELECT month, m_from, m_to, w_from, w_to, x.1 AS relay FROM months
       LEFT ARRAY JOIN arrayFilter(x -> x.2 >= toDateTime64(month, 3, 'UTC'), collected) AS x) AS c
@@ -2206,9 +2198,20 @@ LEFT JOIN (SELECT relay, toDateOrZero(toString(m.month * 100 + 1)) AS month, gro
            FROM bigbrotr.coverage_month AS m FINAL GROUP BY relay, month) AS v
        ON v.relay = c.relay AND v.month = c.month
 LEFT JOIN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.relay), r.relay) AS relay,
-                  groupArrayIf((t_from, t_min), r.kind IS NULL) AS gone,
-                  groupArrayIf((t_from, t_min, assumeNotNull(r.kind)), r.kind IS NOT NULL) AS of_kinds
-           FROM bigbrotr.retention AS r WHERE at < cut AND t_from < t_min GROUP BY relay) AS g ON g.relay = c.relay
+                  groupArray((t_from, t_min)) AS gone
+           FROM bigbrotr.retention AS r WHERE at < cut AND t_from < t_min AND r.kind IS NULL GROUP BY relay) AS g ON g.relay = c.relay
+-- of each relay and month the kinds whose own horizons take more: no month carries the rows, one for each kind and audit
+LEFT JOIN (SELECT relay, month, arraySort(groupArray((of, of))) AS kinds
+           FROM (SELECT h.relay AS relay, h.of AS of, m.month AS month
+                 FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.relay), r.relay) AS relay,
+                              assumeNotNull(r.kind) AS of, r.t_from AS a, max(r.t_min) AS b
+                       FROM bigbrotr.retention AS r WHERE at < cut AND t_from < t_min AND r.kind IS NOT NULL
+                       GROUP BY relay, of, a) AS h
+                 CROSS JOIN months AS m
+                 WHERE h.a < m.w_to AND h.b > m.w_from
+                 GROUP BY relay, of, month, m.w_from, m.w_to
+                 HAVING intervalLengthSum(greatest(h.a, m.w_from), least(h.b, m.w_to)) > 0.1 * (m.w_to - m.w_from))
+           GROUP BY relay, month) AS d ON d.relay = c.relay AND d.month = c.month
 SETTINGS join_use_nulls = 0;
 
 -- The coverage of each month of created_at from 2020, whatever the kind: a relay covered it when one access and method
