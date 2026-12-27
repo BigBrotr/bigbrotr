@@ -222,6 +222,54 @@ async fn range_ends_where_our_set_ends() {
     assert_eq!(asked[2..], [(OCT_1, from), (aug, OCT_1), (bottom, aug)]);
 }
 
+// walk::false_ids_in_the_month_that_was_left. Property: a NIP-77 range of 2 months that does not fit is judged as its
+// newest month alone: 90 known ids that the relay announces there and does not serve end it `violation` and give no `neg`
+// sighting, and only that month waits as a failed one, so the next session asks the month below it. Hostile: the relay
+// serves none of the ids that it lists (`Hostile::AdvertisePopular`), and refuses a list of more than 100. Source of
+// truth: docs/spec/collect.md#ranges, #nip77 ("Unserved ids"), #history-wait; the windows by hand; `sightings` and
+// `sessions FINAL` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn false_ids_in_the_month_that_was_left() {
+    let db = TempDb::new().await;
+    let mut corpus = synthetic_at(90, NOV_1 + 10 * 86_400);
+    corpus.extend(synthetic_at(90, OCT_1 + 10 * 86_400));
+    let nip77 = Nip77 {
+        max_sync: 100,
+        ..Nip77::default()
+    };
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: corpus.clone(),
+        relays: 0,
+        rate: Rate::off(),
+        hostile: vec![Hostile::AdvertisePopular],
+        classes: vec![ReplayClass::Nip77(nip77)],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let other = elsewhere(&db).await;
+    let given: Vec<(&Event, RelayId)> = corpus.iter().map(|e| (e, other)).collect();
+    sightings_by_writer(&db, &given).await;
+    let mut role = Role::start(&db, &relays, OCT_1).await;
+    role.until("two failed sessions", || async {
+        sessions(&db, relay).await.len() >= 3
+    })
+    .await;
+    role.stop().await;
+    let rows = sessions(&db, relay).await;
+    let asked = |n: usize| (rows[n].0.as_str(), rows[n].1);
+    assert_eq!(
+        super::spot::sightings_by(&db, relay, "neg").await.len(),
+        0,
+        "{rows:?}"
+    );
+    assert_eq!(asked(1), ("violation", (NOV_1, DEC_1)), "{rows:?}");
+    assert_eq!(asked(2), ("violation", (OCT_1, NOV_1)), "{rows:?}");
+}
+
 // walk::hole_in_one_month_of_a_range. Property: a range of 4 months with one month whose events the relay hides from
 // pages and lists, and serves by id, ends `inconsistent` and covers no month. The month of the served ids is then asked
 // alone. By NIP-77 the others beside it are covered while it still fails. By pages the `ok` months above it make its

@@ -1376,6 +1376,7 @@ impl Stage {
             Report::Samples {
                 session,
                 window,
+                cut,
                 reply,
             } => {
                 // An actor opens each session before it reports on it; a dropped reply gives the actor no ids.
@@ -1383,7 +1384,7 @@ impl Stage {
                 if let Some(open) = self.sessions.get_mut(&session)
                     && let Some(claims) = open.claims.as_mut()
                 {
-                    claims.cut = window.t_from > open.asked.window().t_from;
+                    claims.cut = cut;
                     let (sampled, have, named) = claims.samples();
                     let check = SpotCheck {
                         session,
@@ -2739,16 +2740,6 @@ impl Asked {
                     .and_then(|runs| serde_json::from_value(runs.clone()).ok())
                     .unwrap_or_default(),
             },
-        }
-    }
-
-    /// The asked window of a history session, whose `since` and `until` are both included.
-    fn window(&self) -> bigbrotr_core::Window {
-        let t_from = self.since.unwrap_or(0);
-        let top = self.until.map_or(t_from, |u| u.saturating_add(1));
-        bigbrotr_core::Window {
-            t_from,
-            t_to: top.max(t_from),
         }
     }
 

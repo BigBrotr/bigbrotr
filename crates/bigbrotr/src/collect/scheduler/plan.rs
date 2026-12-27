@@ -920,6 +920,7 @@ mod tests {
                 fit,
                 covered,
                 holes: BTreeSet::new(),
+                own_close: false,
             };
             ranges.end(r.id, end);
             r.range = ranges.of(r.id);
@@ -1265,6 +1266,7 @@ mod tests {
                         Window::EMPTY
                     },
                     holes: BTreeSet::new(),
+                    own_close: false,
                 };
                 self.ranges.end(*relay, end);
                 r.range = self.ranges.of(*relay);

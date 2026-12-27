@@ -4,7 +4,7 @@
 //! Every `READ_EVERY` (`Setup::every`), and at once when history may start more than before (`flow::Steer::credit`), it
 //! reads the registry, the probe fields and the coverage, stops the actor of each relay that is no longer `active`
 //! (`registry::stops`), gives the live places (`relays::place`), starts an actor for each relay that has none, also at
-//! the start of the role, probes each relay with no class, and runs `plan::next`. Each `Assign::History` becomes
+//! the start of the role, probes each relay with no class, and runs `plan::next`. Each `plan::Start` becomes
 //! `Handle::history`; a NIP-77 session first gets its local set, on a task of its own (`Runner::prepare`).
 //!
 //! A session starts only when its lists fit the memory of history (`memory::Account`), and while the memory of collect
@@ -334,9 +334,7 @@ struct Run {
     class: Class,
     /// The class of the relay when it began.
     of: Class,
-    /// The asked window.
-    window: Window,
-    /// The range that the plan gave. The window is its newest part when the local set had no room for all of it.
+    /// The range that the plan gave. The session asks its newest part when the local set had no room for all of it.
     range: Window,
     /// The bodies that came for this session.
     came: u64,
@@ -1198,6 +1196,7 @@ impl Runner {
             let samples = Report::Samples {
                 session,
                 window,
+                cut: false,
                 reply,
             };
             if stage.send(samples).await.is_ok() {
@@ -1779,7 +1778,6 @@ impl Runner {
                 relay,
                 class,
                 of,
-                window,
                 range,
                 came: 0,
                 ended: None,
@@ -2376,6 +2374,7 @@ impl Runner {
                     fit: e.fit,
                     covered: written,
                     holes: self.parts.hub.take_holes(session),
+                    own_close: run.own_close,
                 },
             );
         }
@@ -2397,7 +2396,7 @@ impl Runner {
         }
         if !run.stopped && !of_length {
             let of = if history {
-                ladder::Of::History(run.of, run.window)
+                ladder::Of::History(run.of, in_the_end)
             } else {
                 ladder::Of::Revisit(written)
             };

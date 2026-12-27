@@ -64,6 +64,8 @@ pub(crate) struct End {
     pub(crate) covered: Window,
     /// The months of the ids that the relay served to the spot check of the session.
     pub(crate) holes: BTreeSet<Partition>,
+    /// The connection of the relay ended it: an `interrupted` end without it is of our own store.
+    pub(crate) own_close: bool,
 }
 
 /// The ranges of the relays that had one.
@@ -95,6 +97,7 @@ impl Ranges {
                 // Its answer did not fit, our own side stopped it, or the host waits: no word of the length.
                 Status::Ok | Status::Saturated | Status::NoCredit | Status::Refused => false,
                 Status::Inconsistent => end.holes.is_empty(),
+                Status::Interrupted => end.own_close,
                 _ => true,
             };
         if refused || end.fit == Fit::Silent {
@@ -153,6 +156,7 @@ mod tests {
             fit: if whole { Fit::Whole } else { Fit::Cut },
             covered,
             holes: BTreeSet::new(),
+            own_close: true,
         }
     }
 
@@ -210,6 +214,12 @@ mod tests {
             ranges.end(RELAY, ended(months(202_605, 202_612), status, false));
             assert_eq!(ranges.of(RELAY), Range::default());
         }
+        // Nor does a check that our own store refused.
+        let mut ranges = Ranges::default();
+        let mut unproved = ended(months(202_605, 202_612), Status::Interrupted, true);
+        unproved.own_close = false;
+        ranges.end(RELAY, unproved);
+        assert_eq!(ranges.of(RELAY), Range::default());
     }
 
     // range::a_month_with_a_hole_goes_alone. Property: the months of the ids that a relay served to the check of a

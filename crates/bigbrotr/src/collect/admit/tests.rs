@@ -595,6 +595,7 @@ async fn neg_session(s: &mut Stage, hub: &Hub, n: u64, relay: RelayId) {
     let samples = Report::Samples {
         session: SessionId(n),
         window: ALL,
+        cut: false,
         reply,
     };
     assert!(s.report(samples).await.is_ok());
@@ -2603,6 +2604,7 @@ async fn need_split() {
     let samples = Report::Samples {
         session: SessionId(3),
         window: ALL,
+        cut: false,
         reply,
     };
     assert!(s.report(samples).await.is_ok());

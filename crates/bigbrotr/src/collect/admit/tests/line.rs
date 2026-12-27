@@ -222,6 +222,7 @@ async fn ids_of_two_pieces_count_once() {
     let samples = Report::Samples {
         session: SessionId(7),
         window: ALL,
+        cut: false,
         reply,
     };
     assert!(s.report(samples).await.is_ok());

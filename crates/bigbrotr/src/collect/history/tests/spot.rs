@@ -75,7 +75,7 @@ pub(super) async fn asked_at(
 }
 
 /// The sightings of `relay` by `method`.
-async fn sightings_by(db: &TempDb, relay: RelayId, method: &str) -> BTreeSet<EventId> {
+pub(super) async fn sightings_by(db: &TempDb, relay: RelayId, method: &str) -> BTreeSet<EventId> {
     db.clickhouse()
         .query("SELECT DISTINCT lower(hex(id)) FROM sightings WHERE relay = ? AND toString(method) = ?")
         .bind(relay.0)
@@ -894,7 +894,7 @@ async fn samples_rows_match_outcomes() {
     }
 }
 
-/// 2020-01-01 00:00: the top of the window before 2020, one window of 18,262 days (`plan::month`).
+/// 2020-01-01 00:00: the top of the window before 2020, one partition of 18,262 days (`plan::months`).
 const Y2020: u64 = 1_577_836_800;
 
 // spot::known_reads_are_bounded. Property: the known ids of a window are read in at most 32 spans that follow each

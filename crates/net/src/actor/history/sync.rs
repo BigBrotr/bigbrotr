@@ -1027,6 +1027,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let samples = Report::Samples {
             session,
             window: stretch,
+            cut: stretch.t_from > s.filter.since.unwrap_or(0),
             reply,
         };
         self.ctx.report(samples).await;

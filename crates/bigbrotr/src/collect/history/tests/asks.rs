@@ -1124,7 +1124,7 @@ async fn fetch_at_credit_0_is_no_credit() {
         runner
             .runs
             .values()
-            .any(|r| r.relay == relay && r.window == end.window),
+            .any(|r| r.relay == relay && r.range == end.window),
         "the relay waits"
     );
     for a in read_actors(&runner.parts.actors).values() {

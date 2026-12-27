@@ -340,6 +340,8 @@ pub enum Report {
     Samples {
         session: SessionId,
         window: Window,
+        /// The window is a part of what the session asked in the end: the session goes on below it.
+        cut: bool,
         reply: oneshot::Sender<Samples>,
     },
     /// What came of each id of a spot check of `session` that collect gave (`Handle::check`, the reply of `Samples`, or

@@ -1232,8 +1232,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// Whether the relay has a new connection left for history. A request that found its socket closed, and the next request
-    /// of a session whose socket ended, go out only on such a one: the wait for the next one would hold the session, its
-    /// window and its month till then (docs/spec/collect.md#history-reach).
+    /// of a session whose socket ended, go out only on such a one: the wait for the next one would hold the session
+    /// and its window till then (docs/spec/collect.md#history-reach).
     fn redials(&self) -> bool {
         self.ctx.shared.table.reach(&self.ctx.url) != Reach::Wait
     }
