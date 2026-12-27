@@ -351,7 +351,7 @@ The text that a command prints for people is a rendering of its document and not
 | `bigbrotr.stats.relay_reach/1`, `.zaps/1` | relay reach; zap receipt amounts | `bigbrotr stats relay-reach`, `zaps` (v0.10) | `GET /v1/stats/relay-reach`, `/v1/stats/zaps` | page ([Statistics](#res-stats)) |
 | `bigbrotr.rank/1` | the newest converged ranking run and its keys | `bigbrotr rank`, `bigbrotr rank <pubkey>` (v0.10) | `GET /v1/rank` | page ([Rank](#res-rank)) |
 | `bigbrotr.rank_estimate/1` | the ranking from one key, estimated by walks over the graph of that run | `bigbrotr rank --from <key>` (v0.10) | `GET /v1/rank?from=<pubkey>` | object ([Rank](#res-rank)) |
-| `bigbrotr.checks/1` | the checks of one relay | `bigbrotr relay show <url> --checks [--since 30d]` (v0.3: the `open` and `read` checks); `bigbrotr relay check <url>` (v0.5: the rows of that run) | `GET /v1/relays/{relay}/-/checks` | page |
+| `bigbrotr.checks/1` | the checks of one relay | `bigbrotr relay show <url> --checks [--since 30d]` (v0.3: the `open` and `read` checks) | `GET /v1/relays/{relay}/-/checks` | page |
 | `bigbrotr.nip11/1` | the NIP-11 versions of one relay | `bigbrotr relay show <url> --nip11` | `GET /v1/relays/{relay}/-/nip11` | page |
 | `bigbrotr.relay_counts/1` | relays per state, health, network or country | `bigbrotr relay list --count-by <field>` (`state`, `health`, `network` or `country`; v0.6) | `GET /v1/relays/count` | object |
 | `bigbrotr.meta/1` | what this installation is and has | `bigbrotr meta` (v0.6) | `GET /v1/meta` | object ([Meta](#res-meta)) |

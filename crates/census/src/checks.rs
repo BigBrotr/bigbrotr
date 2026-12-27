@@ -779,7 +779,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     stands(r, step);
                     continue;
                 }
-                (RelayState::Active, Health::Unknown) if !self.first_done.contains(&r.id) => {
+                // A relay that a user unblocked meanwhile is a new one again.
+                (RelayState::Active, Health::Unknown)
+                    if !self.first_done.contains(&r.id)
+                        || last.is_some_and(|last| last < unix_ms(r.state_at)) =>
+                {
                     Some(begins)
                 }
                 (RelayState::Active, _) if self.delivers(&r, last) => {

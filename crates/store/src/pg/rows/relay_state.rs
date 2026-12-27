@@ -142,6 +142,21 @@ pub async fn recheck(c: &impl GenericClient, relay: i32, at: SystemTime) -> Resu
     Ok(changed == 1)
 }
 
+/// Whether `relay` was `active` when it was blocked last.
+pub async fn was_active(c: &impl GenericClient, relay: i32) -> Result<bool, Error> {
+    let at = "read the state before a block";
+    let row = c
+        .query_opt(
+            "SELECT from_state IS NOT DISTINCT FROM $2 FROM relay_state_log \
+             WHERE relay = $1 AND to_state = 'blocked' ORDER BY at DESC LIMIT 1",
+            &[&relay, &state_word(RelayState::Active)],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let was = row.map(|r| r.try_get(0)).transpose();
+    Ok(was.map_err(pg_error(at))?.unwrap_or(false))
+}
+
 /// Inserts the log row of a user transition or of an entry (`validated`, `alias-test`, `relay-block`,
 /// `relay-unblock`): no round wrote it, and the health after it is `unknown` (docs/spec/data.md#relays). `alias_of`:
 /// the target of a relay that enters as an alias.

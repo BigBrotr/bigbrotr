@@ -28,7 +28,7 @@ use bigbrotr_census::canary::Canary;
 use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::installation::Installation;
 use bigbrotr_core::asks::Asks;
-use bigbrotr_core::doc::{CheckItem, CheckStatus, CheckType, ProblemType};
+use bigbrotr_core::doc::{CheckItem, CheckStatus, CheckType, ProblemDoc, ProblemType};
 use bigbrotr_core::pace::{HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::refusal::Refusal;
@@ -45,6 +45,7 @@ use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, UrlRow};
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::pg::Probe;
+use bigbrotr_store::writer::{CheckKind, CheckRow};
 use bigbrotr_store::{Error, Store, engine_hosts};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -112,8 +113,8 @@ pub(crate) struct ProbeDoc {
     pub(crate) steps: Vec<StepDoc>,
     /// `nip77`, `paged` or `live` (no history served); null when the probe gave none.
     pub(crate) class: Option<Class>,
-    /// Why there is no class, in words; null with one.
-    pub(crate) no_class: Option<String>,
+    /// Why there is no class, as the problem that says it; null with a class.
+    pub(crate) no_class: Option<ProblemDoc>,
     /// The class of the relay before this check; null when it had none.
     pub(crate) was: Option<Class>,
     /// The class, the access and the broad-filters flag are written, so the next collect starts with them.
@@ -369,10 +370,6 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let ids = step_ids(&store, relay, now, seed)
             .await
             .map_err(Fail::Store)?;
-        let opened = checked
-            .items
-            .iter()
-            .any(|c| c.kind == CheckType::Open && c.status == CheckStatus::Ok);
         let before = match budget.relay(&url).await.map_err(Fail::Store)? {
             RelayLookup::Row(row) => Some(row.tick),
             RelayLookup::NoRow | RelayLookup::NoRelay => None,
@@ -380,20 +377,20 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let was = before
             .and_then(|t| t.class.map(Class::from))
             .filter(|_| relay.is_some());
-        let of = Checked {
+        let mut of = Checked {
             relay,
             was,
             ..checked
         };
-        if !opened {
-            return Ok(Ok(without_class(&url, of, NOT_OPENED.to_owned())));
+        if let Some(no) = of.not_opened.take() {
+            return Ok(Ok(without_class(&url, of, &no, counts.is_some())));
         }
         let row_of = match admitted(&budget, &url, SystemTime::now(), own)
             .await
             .map_err(Fail::Store)?
         {
             Ok(row_of) => row_of,
-            Err(no) => return Ok(Ok(without_class(&url, of, title(&url, &no)))),
+            Err(no) => return Ok(Ok(without_class(&url, of, &no, counts.is_some()))),
         };
         let (probed, sent) =
             probe(url.clone(), guard, resolver, ids, DEADLINE, interrupted()).await;
@@ -404,7 +401,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let probed = match probed {
             Ok(probed) => probed,
             Err(no @ NoClass::Interrupted) => return Ok(Err((no, row_of.is_some()))),
-            Err(no) => return Ok(Ok(without_class(&url, of, title(&url, &no)))),
+            Err(no) => return Ok(Ok(without_class(&url, of, &no, counts.is_some()))),
         };
         let written = match relay {
             // A collect that starts right here reads the class of this write or the one before it, and both are
@@ -535,13 +532,12 @@ struct Checked {
     items: Vec<CheckItem>,
     nip11_since_ms: Option<i64>,
     canary: CanaryDoc,
+    /// Why the relay is not asked for its class: its `open` failed.
+    not_opened: Option<NoClass>,
     /// The relay when the registry holds it, and its class before.
     relay: Option<RelayId>,
     was: Option<Class>,
 }
-
-/// Why a relay whose `open` failed has no class.
-const NOT_OPENED: &str = "no connection opened, so the relay was not asked for its class";
 
 /// Every check of the census on the relay of `named`, once, beside the probe of the canary (`census::by_hand`). Its
 /// connections count in the shared budget, as those of the census.
@@ -580,6 +576,15 @@ async fn checks(
         Some(_) => since().await?,
         None => None,
     };
+    let failed = |r: &&CheckRow| r.kind == CheckKind::Open && r.status != CheckStatus::Ok;
+    let not_opened = found.rows.iter().find(failed).map(|open| {
+        let refusal = open.http_status;
+        let refusal = refusal.and_then(|s| Refusal::from_upgrade(s, open.retry_after.is_some()));
+        refusal.map_or(NoClass::Nothing, |refusal| NoClass::Refused {
+            refusal,
+            retry_after_s: None,
+        })
+    });
     let (asked, answered) = found.canary.relays();
     Ok(Checked {
         items,
@@ -592,6 +597,7 @@ async fn checks(
             answered: u32::try_from(answered).unwrap_or(u32::MAX),
             dns: found.canary.dns(),
         },
+        not_opened,
         relay: None,
         was: None,
     })
@@ -604,14 +610,10 @@ async fn interrupted() {
     }
 }
 
-/// The title of the failure `no`, the words of a document with no class.
-fn title(url: &RelayUrl, no: &NoClass) -> String {
-    failure(url, no, true).problem.title
-}
-
-/// The document of a relay that got its checks and gave no class: `why`.
-fn without_class(url: &RelayUrl, of: Checked, why: String) -> ProbeDoc {
+/// The document of a relay that got its checks and gave no class: `no`, after dials that are `counted` or not.
+fn without_class(url: &RelayUrl, of: Checked, no: &NoClass, counted: bool) -> ProbeDoc {
     ProbeDoc {
+        no_class: Some(*failure(url, no, counted).problem),
         format: ProbeFormat::V1,
         ok: false,
         url: url.to_string(),
@@ -622,7 +624,6 @@ fn without_class(url: &RelayUrl, of: Checked, why: String) -> ProbeDoc {
         canary: of.canary,
         steps: Vec::new(),
         class: None,
-        no_class: Some(why),
         was: of.was,
         stored: false,
         next_probe_ms: None,
@@ -644,7 +645,7 @@ fn document(url: &RelayUrl, p: &Probed, of: Checked, written: Option<SystemTime>
         auth_required: p.probe.auth_required,
         frame_limit_bytes: (p.probe.class == Class::Nip77).then_some(p.probe.frame_limit),
         broad_filters_refused: broad_filters(p),
-        ..without_class(url, of, String::new())
+        ..without_class(url, of, &NoClass::Nothing, true)
     }
 }
 
@@ -1009,13 +1010,10 @@ pub(crate) fn text(doc: &ProbeDoc, style: &Style) -> String {
         let (label, facts) = step_facts(step, style);
         s.row(&format!("  {label}"), &[facts]);
     }
-    if let Some(why) = &doc.no_class {
-        let why = format!(
-            "{} no class: {}",
-            Mark::Refused.show(style),
-            inert_line(why)
-        );
-        s.row("  class", &[vec![why]]);
+    if let Some(no) = &doc.no_class {
+        let title = inert_line(&no.title);
+        let why = format!("{} no class: {title}", Mark::Refused.show(style));
+        s.row("  class", &[vec![why], vec![inert_line(&no.detail)]]);
         return s.end();
     }
     let class = match was {
@@ -1183,8 +1181,8 @@ pub(crate) mod tests {
     use tokio::time::Instant;
 
     use super::{
-        CanaryDoc, Checked, DEADLINE, NOT_OPENED, NoClass, ProbeDoc, Sent, admitted, document,
-        guarded, probe, step_ids, without_class,
+        CanaryDoc, Checked, DEADLINE, NoClass, ProbeDoc, Sent, admitted, document, guarded, probe,
+        step_ids, without_class,
     };
     use crate::cli::Style;
     use crate::collect::history::tests::sightings_by_writer;
@@ -1762,6 +1760,7 @@ pub(crate) mod tests {
                 answered: 3,
                 dns: true,
             },
+            not_opened: None,
             relay,
             was,
         }
@@ -1789,6 +1788,7 @@ pub(crate) mod tests {
         let refused = Checked {
             items: items(DOWN),
             nip11_since_ms: None,
+            not_opened: None,
             canary: CanaryDoc {
                 ok: true,
                 asked: 3,
@@ -1798,7 +1798,7 @@ pub(crate) mod tests {
             relay: known,
             was: last,
         };
-        let down = without_class(&url, refused, NOT_OPENED.to_owned());
+        let down = without_class(&url, refused, &NoClass::Nothing, true);
         let far = canonical(&format!("wss://nos.lol/{}", "a".repeat(180))).unwrap();
         [
             document(&url, &served(), checked_as(known, last), Some(at)),

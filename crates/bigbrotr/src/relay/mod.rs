@@ -601,8 +601,8 @@ fn relay_line(url: &str, relay: Option<u32>) -> String {
     relay.map_or(url.clone(), |relay| format!("{url} · relay {relay}"))
 }
 
-/// `relay unblock <relay>`: a `blocked` relay becomes `dormant` with the same id, and the census checks it at once; a
-/// relay in another state is not written; a URL that is no relay exits 4.
+/// `relay unblock <relay>`: a `blocked` relay goes back, `active` when it was so before the block and else `dormant`, with
+/// the same id, and is checked at once; a relay in another state is not written; a URL that is no relay exits 4.
 pub(crate) fn unblock(input: &str, out: &Out) -> u8 {
     let url = match relay_reference(input, out) {
         Ok(url) => url,
@@ -616,7 +616,7 @@ pub(crate) fn unblock(input: &str, out: &Out) -> u8 {
         Err(code) => return code,
     };
     let (relay, state, changed) = match unblocked {
-        Unblocked::Dormant(relay) => (relay, RelayState::Dormant, true),
+        Unblocked::Back(relay, state) => (relay, state, true),
         Unblocked::NotBlocked { relay, state } => (relay, state, false),
         Unblocked::NoRelay => return Failure::no_relay(&url).print(out),
     };
@@ -634,9 +634,15 @@ pub(crate) fn unblock(input: &str, out: &Out) -> u8 {
 fn unblocked_text(doc: &UnblockDoc, style: &Style) -> String {
     let relay = relay_line(&doc.url, Some(doc.relay_id));
     if doc.changed {
+        let state = render::form::word(&doc.state);
+        let of = |state| match state {
+            RelayState::Active => "collect connects to it at its next registry read",
+            _ => "the census checks it in its next round",
+        };
         format!(
-            "{} {relay} · dormant · the census checks it again now\n",
-            style.ok()
+            "{} {relay} · {state} · unblocked, being checked\n  {}\n",
+            style.ok(),
+            of(doc.state)
         )
     } else {
         format!(

@@ -20,7 +20,8 @@ async fn live_rows(db: &TempDb) -> Vec<(String, i64, i64)> {
 // Property: a collect with `relays = "discovered"` starts on an empty registry and follows it with no restart: a relay
 // that `relay add` puts there gets its live socket, one that turns `dormant` loses its socket at the next read and its
 // open session ends `interrupted`, one that turns `active` again gets a new live session, whose first request asks the
-// time between from the end of the old one − 120 s, and one that `relay block` blocks loses its socket as well. Source
+// time between from the end of the old one − 120 s, and one that `relay block` blocks loses its socket as well; after
+// `relay unblock` it is active again and collect connects to it at its next read (`relay::unblock_goes_back`). Source
 // of truth: docs/spec/collect.md#relays (the read of every 30 s) and #live ("Recovery after a gap"); the live
 // subscriptions and the requests that the replay relay counted, and `sessions FINAL` by SQL. Race: the relay turns
 // `dormant` while its live session runs.
@@ -90,6 +91,14 @@ async fn registry_change() {
     let rows = live_rows(&db).await;
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[1].0, "interrupted");
+
+    let upgrades = net.counters(0).upgrades.len();
+    cli(&["relay", "unblock", &listed[0]]);
+    let sql = "SELECT state, health FROM relay";
+    let row = db.postgres().query_one(sql, &[]).await.unwrap();
+    assert_eq!((row.get(0), row.get(1)), ("active", "unknown"));
+    live_open(&db, &c, 1).await;
+    assert!(net.counters(0).upgrades.len() > upgrades);
     let (status, log) = c.term().await;
     assert!(status.success(), "{log}");
 }

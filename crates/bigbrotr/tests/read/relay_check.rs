@@ -188,8 +188,11 @@ async fn check_prints_not_stores() {
     let (url, env) = command_env(&db, &net, "prints", &[OTHER]).await;
     record::registry(&db, &[R::active(7, &url, 1, "up")], record::now_ms()).await;
     let stored = async || -> (u64, u64, u64) {
-        let sql = "SELECT (SELECT count() FROM rounds), (SELECT count() FROM checks), (SELECT count() FROM docs)";
-        db.clickhouse().query(sql).fetch_one().await.unwrap()
+        let of = async |table: &str| -> u64 {
+            let sql = format!("SELECT count() FROM {table}");
+            db.clickhouse().query(&sql).fetch_one().await.unwrap()
+        };
+        (of("rounds").await, of("checks").await, of("docs").await)
     };
     let before = stored().await;
 
@@ -249,7 +252,7 @@ async fn check_prints_not_stores() {
     assert_eq!(code, Some(1), "{text}");
     let lines = [&types[..], &["canary", "class"]].concat();
     assert_eq!(printed(&text), lines, "{text}");
-    assert!(text.contains("no class: no connection opened"), "{text}");
+    assert!(text.contains("gave no answer to measure"), "{text}");
     assert_eq!(stored().await, before);
 }
 
@@ -414,7 +417,10 @@ async fn no_write_while_collect_uses() {
     let class = async || row(&db, 7).await["class"].clone();
 
     let lock = db.store().collect_lock().await.unwrap();
+    // Each check takes 3 of the 12 connections of the relay: this test makes more checks than an hour gives.
+    let rested = || record::pg(&db, "UPDATE relay_status SET conns_full = NULL");
     for env in [&listed, &discovered, &missing] {
+        rested().await;
         let doc = check("7", env, 0).await;
         assert_eq!(
             (&doc["class"], &doc["stored"], &doc["next_probe_ms"]),
@@ -426,6 +432,7 @@ async fn no_write_while_collect_uses() {
     let problem = check("7", &broken, 2).await;
     assert_eq!(problem["type"], "/docs/problems#config", "{problem}");
     assert_eq!(net.counters(0).upgrades.len(), dials);
+    rested().await;
     let set = listed.clone();
     let (code, shown) = tokio::task::spawn_blocking(move || {
         terminal::run(&["relay", "check", "7"], "", |script| {
@@ -445,6 +452,7 @@ async fn no_write_while_collect_uses() {
     assert_eq!(class().await, Value::Null);
 
     let (_, other) = command_env(&db, &net, "other", &[OTHER]).await;
+    rested().await;
     let doc = check("7", &other, 0).await;
     assert_eq!(
         (&doc["class"], &doc["stored"]),
@@ -528,6 +536,10 @@ async fn counts() -> [Counts; 3] {
     assert_eq!(
         (&doc["ok"], &doc["steps"]),
         (&json!(false), &json!([])),
+        "{doc}"
+    );
+    assert_eq!(
+        doc["no_class"]["type"], "/docs/problems#relay-refused",
         "{doc}"
     );
     [

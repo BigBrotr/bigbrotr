@@ -135,10 +135,15 @@ impl Failing {
     }
 }
 
+/// The reason of the state that `relay unblock` gives a relay.
+pub const UNBLOCKED: &str = "relay-unblock";
+
 /// What a surface knows of a relay for its `sentence`.
 #[derive(Clone, Copy, Debug)]
 pub struct Standing<'a> {
     pub state: RelayState,
+    /// The reason of its state.
+    pub reason: &'a str,
     /// The word that the surface shows: `unknown` also when the census says nothing now, none with the census off.
     pub health: Option<Health>,
     /// The URL of the target of an alias.
@@ -150,6 +155,21 @@ pub struct Standing<'a> {
     /// It asked for a login the last time that this installation read, and gave nothing since.
     pub login: bool,
     pub failing: Option<Failing>,
+}
+
+/// Whether `relay unblock` gave the relay its state and nothing has checked it since.
+pub fn waits_for_its_check(
+    state: RelayState,
+    reason: &str,
+    health: Option<Health>,
+    silent_since_ms: Option<i64>,
+) -> bool {
+    let unchecked = match state {
+        RelayState::Active => health == Some(Health::Unknown),
+        RelayState::Dormant => silent_since_ms.is_none(),
+        RelayState::Alias | RelayState::Blocked => false,
+    };
+    reason == UNBLOCKED && unchecked
 }
 
 /// What a relay is to this installation now, in one sentence (docs/spec/census.md#sentence): every surface that says it
@@ -167,6 +187,9 @@ pub fn sentence(s: &Standing<'_>) -> String {
             return "it asks for a login (NIP-42): nothing can be read without it".to_owned();
         }
         _ => {}
+    }
+    if waits_for_its_check(s.state, s.reason, s.health, s.silent_since_ms) {
+        return "unblocked, being checked".to_owned();
     }
     match (s.state, s.health) {
         (RelayState::Active, Some(Health::Up)) => s.failing.map_or_else(

@@ -264,8 +264,14 @@ async fn header_names_url_and_number() {
     );
     let unblock = first(run(&["relay", "unblock", "18"], &env));
     assert!(
-        unblock.starts_with("ok wss://nos.lol:8080 · relay 18 · dormant"),
+        unblock.starts_with("ok wss://nos.lol:8080 · relay 18 · active · unblocked, being checked"),
         "{unblock}"
+    );
+    // the relay was active: nothing says that it gave no answer
+    let show = run(&["relay", "show", "18"], &env);
+    assert!(
+        !show.contains("answer for days") && !show.contains("does not answer"),
+        "{show}"
     );
 }
 

@@ -500,6 +500,7 @@ So `up`, `down` and `unknown` add up to the `active` relays that the census meas
 | `blocked` | "you blocked it" |
 | in a run of refusals ([refusals](#refusals)) | "it refuses this installation since 2026-11-02 14:05 UTC (HTTP 403)", from the first refused round, with the last answer |
 | `active`, `up` or `unknown` or with the census off, that asked for a login the last time that a session or a check read it | "it asks for a login (NIP-42): nothing can be read without it"; `relay show` adds that this version answers no such request, until collect applies `[collect] auth` ([collect.md#auth](collect.md#auth)) |
+| after `relay unblock`, before the first check: `active` with the health `unknown`, or `dormant` with no failed round | "unblocked, being checked" |
 | `active`, `up` | "it answers", or "it answers, but 2 of 3 checks failed since 2026-12-09 14:05 UTC" ([a failure](#failing)) |
 | `active`, `down`, and `dormant` | "it does not answer since 2026-12-09 14:05 UTC", from the first failed round after its last answer; without the time when no round tells it |
 | `active`, `unknown` | "not known yet" |
@@ -549,7 +550,8 @@ stateDiagram-v2
   active --> blocked: relay block
   dormant --> blocked: relay block
   alias --> blocked: relay block
-  blocked --> dormant: relay unblock, re-check at once
+  blocked --> active: relay unblock of a relay that was active
+  blocked --> dormant: relay unblock of any other, re-check at once
 ```
 
 | From | To | Rule (start values) | Evidence |
@@ -571,7 +573,8 @@ stateDiagram-v2
 | `alias` | `active` · `unknown` | a re-test says separate and validation passes (the attempt ladder of [validation](#validation)) | |
 | `alias` | `alias` | a re-test says separate, but all 5 validation attempts fail: the row stays an alias and the next re-test comes after 30 days | |
 | candidate `waiting` or `expired`, `active`, `dormant`, `alias` | `blocked` | `relay block` by the user only; a candidate row is removed and a `blocked` relay row takes its place | |
-| `blocked` | `dormant` | `relay unblock` by the user: same id, `recheck_at` = now, so the dormant re-check runs at once | [cadence](#cadence) |
+| `blocked` | `active` · `unknown` | `relay unblock` by the user of a relay that was `active` when it was blocked: same id; collect connects to it at its next read of the registry, and the census checks it in its next round | [cadence](#cadence) |
+| `blocked` | `dormant` | `relay unblock` by the user of any other relay: same id, `recheck_at` = now, so the dormant re-check runs in the next round | [cadence](#cadence) |
 | `active` or `dormant` | `alias` | `relay alias <url> --of <target>` by the user (from v0.4): `alias_of` = the target, `alias_method = operator`, reason `operator`. The target must be a relay of the registry that is not an alias, inside the [scope of an alias](#scheme-pair): on the same endpoint, or the address on the `ws` endpoint of a scheme pair and the target on its `wss` endpoint. Otherwise the command changes nothing and exits 2 (4 when a URL is not in the registry) | a new mapping version, [what a relay is](#relay-identity) |
 | `alias` | `active` · `unknown` | `relay alias <url> --none` by the user (from v0.4): `alias_of` cleared, reason `operator`; the first round comes as soon as possible | a new mapping version |
 | `active` | no change | a refused or `limited` round, or a round that failed the canary or the mass-failure guard | [check result](#check-result), [canary](#canary) |
@@ -672,25 +675,9 @@ Rules:
 - **A failure is never 0 ms.** A phase not reached has no `ms`.
 - **Declared and tested NIPs.** `declared_nips` is the NIP-11 `supported_nips` of the latest `nip11` check: what the document says. It is often a copy of a template, and a static file on a proxy can serve it without the relay process. `tested_nips` holds the NIPs whose behaviour this installation saw: 11 (the latest `nip11` check is `ok`), 42 (an `AUTH` challenge in a `read` row of either writer in the last 30 days, start value, or a `write` `ok` with `after-auth`), 77 (relay class `nip77`: the probe completed a NIP-77 session, [collect.md#class](collect.md#class)). A filter on a NIP of `tested_nips` uses the tested value; a filter on any other NIP uses the declared value, and the surfaces say "declared".
 
-```
-$ bigbrotr relay check wss://relay.example.com
-wss://relay.example.com · clearnet · relay 4127 · active (up)
-  check   status  result                                                 time
-  open    ok      203.0.113.45 v4 (no AAAA) · dns 18 · tcp 61 · tls 72 · upgrade 54   187 ms
-  read    ok      1 event before EOSE                                    243 ms
-  write   skip    disabled (write_probe = false)
-  nip11   ok      strfry 1.0.4 · declared NIPs 1 2 4 9 11 22 28 40 70 77 211 ms
-                  tested NIPs 11 77 · max_limit 500 · max_message_length 131072
-                  auth_required false · retention not stated
-                  document unchanged since 2026-11-02 (sha256 9f1c…e2a0)
-  http    ok      101 · server nginx/1.26.2
-  dns     ok      A 203.0.113.45 · AAAA none · NS 2 (host check, 2 relays)  18 ms
-  ssl     ok      verify ok · Let's Encrypt · TLSv1.3 · expires 2027-01-28 (50 d)
-  net     skip    no-database (asn_database empty)
-  geo     skip    no-database (geo_database empty)
-  canary  ok      3 of 3 canary relays and DNS reachable
-one-off check: printed, not stored.
-```
+Screens: [relay/check.txt](../../crates/bigbrotr/screens/relay/check.txt), [relay/check-down.txt](../../crates/bigbrotr/screens/relay/check-down.txt).
+
+**One relay by hand.** `relay check` makes every check of the census on one relay once, whatever is due, and prints one line of each: `open`, `read`, `write`, `nip11`, `http`, `dns`, `ssl`, `net`, `geo`, then `canary`, the probe of the own network of this host, then the line "one-off check: printed, not stored". A check that did not run says why: `write` with `write_probe = false`; `net` and `geo` with no address database; with the probe on, the census still writes its one event a day and the check by hand writes none. After a canary that failed no failure says anything of the relay: it is "not known". The `GET` and the handshake come 1 s after the open before, as in the CLI, not 20 s. Its connections count in the shared budget ([collect.md#limits](collect.md#limits)): 3 of the 12 of a `ws://` relay with the class probe that follows, 4 of a `wss://` one.
 
 Release: v0.3 (`open`, `read`), v0.5 (the other checks).
 
