@@ -3997,10 +3997,11 @@ WITH
   sight AS (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
                    countIf(method NOT IN ('neg', 'neg_auth')) AS served,
                    countIf(method IN ('neg', 'neg_auth')) AS announced,
+                   -- a row behind AUTH only when no reader without a key got the event
                    argMin(tuple(replaceOne(toString(method), '_auth', ''),
-                                if(endsWith(toString(method), '_auth'), 'auth', 'anon'), nullIf(src, 0),
+                                if(endsWith(toString(method), '_auth'), 'auth', 'anon') AS by, nullIf(src, 0),
                                 toUnixTimestamp64Milli(first_seen)),
-                          tuple(method IN ('neg', 'neg_auth'), first_seen)) AS first,
+                          tuple(method IN ('neg', 'neg_auth'), by = 'auth', first_seen)) AS first,
                    max(first_seen) AS last
             FROM (SELECT relay, method, src, min(first_seen) AS first_seen, min(ins) AS ins
                   FROM bigbrotr.sightings WHERE created_at = ca AND id = eid AND known = 1

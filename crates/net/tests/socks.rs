@@ -19,7 +19,8 @@ mod socks {
     use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_core::session::Status;
     use bigbrotr_core::url::{RelayUrl, canonical};
-    use bigbrotr_core::{Class, SessionId, Window};
+    use bigbrotr_core::{Class, Method, SessionId, Window};
+    use bigbrotr_net::actor::status::{Fault, Socket};
     use bigbrotr_net::actor::{FirstAnswer, Report};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_RELAY, Kind, LIVE_SOCKETS, OPENS_PER_SECOND, Table, TokioClock,
@@ -609,6 +610,63 @@ mod socks {
         assert!(end.window.t_from > asked.t_from, "{:?}", end.window);
         assert_eq!(run.actor.status().silence_closes, 1);
         assert!(run.lookups.try_recv().is_err(), "a lookup");
+    }
+
+    /// Property: while no proxy listens a Tor relay waits with `tor: proxy not reachable`, 2 s doubling up to 15 min for
+    /// as long as it lasts, and has no session; once a proxy is there the relay connects at
+    /// the end of its wait. Source of truth: the port that nothing
+    /// listens on, the times of the paused clock; docs/spec/collect.md#tor ("Proxy down").
+    #[tokio::test(start_paused = true)]
+    async fn a_proxy_that_is_down_is_no_failure_of_the_relay() {
+        let net = replay(config(synthetic(1), 0, Vec::new())).await;
+        let proxy = fake::Proxy::to(net.addr(0)).await;
+        let (url, addr) = (Proxy::parse(&proxy.url()).unwrap(), proxy.addr);
+        drop(proxy);
+        tokio::task::yield_now().await;
+        let mut run = spawn_onion(ONION, url, net.addr(0));
+        let mut waits = Vec::new();
+        let mut next = None;
+        while waits.len() < 14 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let s = run.actor.status();
+            if s.next_attempt_ms.is_some() && s.next_attempt_ms != next {
+                let now = run.clock.unix_ms_at(Instant::now());
+                waits.push((s.next_attempt_ms.unwrap() - now + 1_000) / 1_000);
+                next = s.next_attempt_ms;
+                assert_eq!(s.last_error, Some(Fault::Proxy));
+                assert_eq!(
+                    s.last_error.unwrap().to_string(),
+                    "tor: proxy not reachable"
+                );
+                assert_eq!(s.socket, Socket::Backoff);
+            }
+        }
+        for (n, wait) in waits.iter().enumerate() {
+            let full = 900.min(2_i64 << n);
+            assert!(
+                (full * 4 / 5 - 1..=full * 6 / 5 + 1).contains(wait),
+                "{n}: {waits:?}"
+            );
+        }
+        while let Ok(report) = run.reports.try_recv() {
+            assert!(!matches!(report, Report::SessionOpen(_)), "{report:?}");
+        }
+
+        let listener = TcpListener::bind(addr).await.unwrap();
+        let play = Play {
+            greeting: NO_AUTH.to_vec(),
+            reply: Some(CONNECTED.to_vec()),
+            then: Then::To(net.addr(0)),
+        };
+        let proxy = fake::Proxy::on(listener, play);
+        loop {
+            if let Report::SessionOpen(open) = run.next().await {
+                assert_eq!(open.method, Method::Live);
+                break;
+            }
+        }
+        assert!(run.lookups.try_recv().is_err(), "a lookup");
+        drop(proxy);
     }
 
     /// Property: the first answer of a live `REQ` to a Tor relay is `Silence` after the same 90 s.

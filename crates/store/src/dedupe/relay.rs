@@ -1,5 +1,5 @@
-//! The local set of a history session (docs/spec/collect.md#nip77): the ids that a relay gave this installation, without
-//! those that an `ok` session recorded as removed there (docs/spec/collect.md#audit, "Returns"). Whether an id is removed
+//! The local set of a history session (docs/spec/collect.md#nip77): the ids that a relay gave this installation with no
+//! AUTH, without those that an `ok` session recorded as removed there (docs/spec/collect.md#audit, "Returns"). Whether an id is removed
 //! is the rule of docs/spec/data.md#presence: a removal of it, a `gone` row or a horizon above its `created_at`, has no
 //! `back` after it and is newer than the first time of the id with each method.
 
@@ -9,6 +9,7 @@ use bigbrotr_core::{EventId, Kind, RelayId};
 use serde::Deserialize;
 
 use crate::client::RowStream;
+use crate::coverage::ANONYMOUS;
 use crate::{Error, Store, ch_error};
 
 /// The ids of the newest part of a range of `created_at`, down to `from`, a whole number of seconds: each once, sorted by
@@ -114,7 +115,7 @@ async fn relay_rows(
             .clickhouse()
             .query(&format!(
                 "SELECT {columns} FROM sightings \
-                 WHERE created_at >= ? AND created_at < ? AND relay = ? AND src = 0{} \
+                 WHERE created_at >= ? AND created_at < ? AND relay = ? AND src = 0 AND {ANONYMOUS}{} \
                  ORDER BY created_at DESC, id DESC LIMIT ?",
                 of_kinds(kinds)
             ))

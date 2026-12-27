@@ -633,11 +633,15 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         return (format!("This relay {is}. {why}"), fix);
     }
     if asks_login && doc.state == RelayState::Active && doc.refused.words.is_none() {
-        let none = "this version of bigbrotr answers no such request";
-        return (
-            format!("This relay {is}, and {none}. Nothing to do."),
-            Vec::new(),
-        );
+        return if shown.auth {
+            let key = "Collect answers with the identity key of this installation (bigbrotr key show), which this relay \
+                       does not let read: its operator has to admit that key.";
+            (format!("This relay {is}. {key}"), Vec::new())
+        } else {
+            let none = "Collect answers no login: with auth = \"on\" in [collect] it answers with the identity key, \
+                        which some relays let read and others only once their operator admits it.";
+            (format!("This relay {is}. {none}"), Vec::new())
+        };
     }
     let read = match doc.live.as_ref().map(|l| l.socket.as_str()) {
         _ if doc.state == RelayState::Dormant => ": it is checked once a day",

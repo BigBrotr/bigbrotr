@@ -21,6 +21,7 @@ use bigbrotr_core::verify;
 use bigbrotr_core::{Event, EventId, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Stop};
 use bigbrotr_net::addr::{Clock as NetClock, Table, TokioClock};
+use bigbrotr_net::auth::Identity;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
@@ -267,6 +268,8 @@ struct Wiring {
     credit_at: Option<fn(u64) -> u64>,
     /// The kind policy of the actors and the runner.
     policy: KindPolicy,
+    /// With `Some`: `[collect] auth = "on"`, and the actors answer with it.
+    auth: Option<Identity>,
     /// What the lists of the sessions may hold (`config::Collect::lists`).
     room: u64,
     /// The live budget and the history pool.
@@ -355,6 +358,7 @@ impl Default for Wiring {
             credit: CREDIT,
             credit_at: None,
             policy: KindPolicy::all(Level::Full),
+            auth: None,
             room: ROOM,
             sockets: SOCKETS,
             shares: flow::Shares::default(),
@@ -902,7 +906,7 @@ impl Role {
             (
                 (Limits::start(512 << 10), Arc::new(wiring.policy.clone())),
                 None,
-                None,
+                wiring.auth.clone(),
             ),
             admit::fingerprints(&map),
             (
@@ -1119,7 +1123,7 @@ impl Role {
                 sockets: wiring.sockets,
                 since: Some(since),
                 provenance: true,
-                auth: false,
+                auth: wiring.auth.is_some(),
                 every: wiring.every,
                 visit: wiring.visit,
                 slow: wiring.slow,

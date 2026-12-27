@@ -141,6 +141,9 @@ pub enum Hostile {
     /// the subscription is not open after it. A connection that authenticated, with any key, gets the answers of a
     /// normal relay of its class, and so does every other request.
     AuthRead,
+    /// `AuthRead` for a `NEG-OPEN` too, which gets `NEG-ERR`; after the `AUTH` the restricted kinds go as with
+    /// `AuthorOnly`.
+    AuthReadOwn,
     /// An nginx-like proxy before the relay: at most `per_address` open connections per client address, a NIP-11
     /// GET too while it lives; a connection past the limit gets `over`, a GET too. The open ones are served as usual.
     /// A place is free before the answer of its GET or the close frame of its socket goes out, so a client that
@@ -314,7 +317,9 @@ pub(crate) fn refused_req(
     filters: &[Filter],
 ) -> Option<Vec<u8>> {
     match mode {
-        Some(Hostile::AuthRead) if !authed => Some(wire::closed_msg(sub, AUTH_READ)),
+        Some(Hostile::AuthRead | Hostile::AuthReadOwn) if !authed => {
+            Some(wire::closed_msg(sub, AUTH_READ))
+        }
         Some(Hostile::RefuseOld { before })
             if filters
                 .iter()
@@ -339,8 +344,20 @@ pub(crate) fn refused_req(
 }
 
 /// Whether the relay playing `mode` refuses `filter` for what it does not name.
-pub(crate) fn refuses_open(mode: Option<&Hostile>, filter: &Filter) -> bool {
+fn refuses_open(mode: Option<&Hostile>, filter: &Filter) -> bool {
     matches!(mode, Some(Hostile::RefuseOpen)) && filter.is_open()
+}
+
+/// `refused_req` for a `NEG-OPEN` with `filter`: the reason of the `NEG-ERR`.
+pub(crate) fn refused_neg(
+    mode: Option<&Hostile>,
+    authed: bool,
+    filter: &Filter,
+) -> Option<&'static str> {
+    match mode {
+        Some(Hostile::AuthReadOwn) if !authed => Some(AUTH_READ),
+        _ => refuses_open(mode, filter).then_some(BLOCKED_OPEN),
+    }
 }
 
 /// The most events the relay playing `mode` sends for filter `f` of a `REQ`.
@@ -500,7 +517,9 @@ impl View<'_> {
                     !hide || !hidden(e) || (by_ids && access == Access::Req)
                 }
                 Some(Hostile::EmptyAnswer) => by_ids,
-                Some(Hostile::AuthorOnly) => !e.kind.is_restricted() || self.party(e),
+                Some(Hostile::AuthorOnly | Hostile::AuthReadOwn) => {
+                    !e.kind.is_restricted() || self.party(e)
+                }
                 Some(Hostile::DepthLimit { .. }) => by_ids || e.created_at >= self.depth_from,
                 Some(Hostile::TwoPorts(Pair::Split)) => usize::from(e.id.0[0] % 2) == self.port,
                 Some(Hostile::WriteAuth { challenge }) => !challenge,
@@ -591,9 +610,12 @@ pub(crate) fn admit_write(
 /// Whether the relay playing `mode` sends an `AUTH` challenge on a new connection of listener `port`.
 pub(crate) fn challenges(mode: Option<&Hostile>, port: usize) -> bool {
     match mode {
-        Some(Hostile::AuthorOnly | Hostile::AuthRead | Hostile::WriteAuth { challenge: true }) => {
-            true
-        }
+        Some(
+            Hostile::AuthorOnly
+            | Hostile::AuthRead
+            | Hostile::AuthReadOwn
+            | Hostile::WriteAuth { challenge: true },
+        ) => true,
         Some(Hostile::TwoPorts(Pair::AuthSecond)) => port == 1,
         _ => false,
     }

@@ -865,8 +865,8 @@ async fn local_set_excludes_removed() {
 
 // Property (#2513): the read of the ids of one relay gets from ClickHouse the rows of that relay with `src = 0` and no
 // other, and gives each id once, in `created_at` then id order, also an id with rows of more than one method and one in
-// two parts not merged. A relay with imports alone, and a range
-// with no row, give an empty set. The reads run as the user `collect`. Source of truth: `result_rows` of each read in
+// two parts not merged. An id that the relay gave only behind AUTH is none of them. A relay with imports and such ids alone,
+// and a range with no row, give an empty set. The reads run as the user `collect`. Source of truth: `result_rows` of each read in
 // `system.query_log` against the rows counted by SQL; the ids by SQL.
 #[tokio::test]
 async fn relay_ids_reads_the_rows_of_one_relay() {
@@ -886,6 +886,10 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
         ("live", 0, 2, "numbers(20000)"),
         ("import", 5, 1, "numbers(390, 100)"),
         ("import", 5, 3, "numbers(100)"),
+        // Ids that the relays gave only behind AUTH, and one that relay 1 gave without it too.
+        ("req_auth", 0, 1, "numbers(5000, 100)"),
+        ("live_auth", 0, 1, "numbers(1)"),
+        ("neg_auth", 0, 3, "numbers(100)"),
     ];
     for (method, src, relay, ids) in parts {
         ch.query(&format!(
@@ -907,7 +911,7 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
             &db,
             &format!(
                 "SELECT DISTINCT created_at, hex(id) FROM sightings WHERE created_at >= {from} AND created_at < {to} \
-                 AND relay = {} AND src = 0 ORDER BY created_at, id",
+                 AND relay = {} AND src = 0 AND NOT endsWith(toString(method), '_auth') ORDER BY created_at, id",
                 r.0
             ),
         )
@@ -917,7 +921,7 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
         let rows: u64 = ch
             .query(&format!(
                 "SELECT count() FROM (SELECT 1 FROM sightings WHERE created_at >= {from} AND created_at < {to} \
-                 AND relay = {} AND src = 0)",
+                 AND relay = {} AND src = 0 AND NOT endsWith(toString(method), '_auth'))",
                 r.0
             ))
             .fetch_one()

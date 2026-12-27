@@ -1,0 +1,362 @@
+//! How collect reaches a relay that asks for a login and one on Tor, as a process (docs/spec/collect.md#auth, #tor). Sources
+//! of truth: the frames and the counters of the replay relay, the SOCKS5 server of the tests, and the record read with SQL.
+
+use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use bigbrotr_core::Kind;
+use bigbrotr_replay::fixtures::{keys, signed};
+use bigbrotr_replay::tap::{Play, Tap, Up};
+
+use super::common::closed_port;
+use super::common::role::{RELAYS_AT, clickhouse_url, env as env_of};
+use super::*;
+use crate::socks::Proxy;
+
+/// The secret of `fixtures::keys()[0]`, in the form of a key file.
+const SECRET: &str = "0101010101010101010101010101010101010101010101010101010101010101";
+const NO: &str = "auth-required: this relay is for members";
+
+/// The environment of collect with the lines `lines` under `[collect]` of its file, and the identity key `SECRET`.
+fn env_with(db: &TempDb, urls: &[String], lines: &str) -> Vec<(&'static str, String)> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut env = env_of(db, urls);
+    let config = &mut env
+        .iter_mut()
+        .find(|(k, _)| *k == "BIGBROTR_CONFIG")
+        .unwrap()
+        .1;
+    let text = std::fs::read_to_string(&*config).unwrap();
+    let path = config.replace(".toml", "-reach.toml");
+    std::fs::write(
+        &path,
+        text.replacen("[collect]\n", &format!("[collect]\n{lines}\n"), 1),
+    )
+    .unwrap();
+    let key = config.replace(".toml", "-identity_key");
+    let mut file = std::fs::OpenOptions::new();
+    let mut file = file
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&key)
+        .unwrap();
+    file.write_all(SECRET.as_bytes()).unwrap();
+    *config = path;
+    env.push(("BIGBROTR_IDENTITY_KEY_FILE", key));
+    env
+}
+
+/// `bigbrotr args` as the reader of the database.
+async fn read(db: &TempDb, env: &[(&str, String)], args: &[&str]) -> Output {
+    let reader = db.reader().await;
+    Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(args)
+        .envs(env.iter().map(|(k, v)| (*k, v)))
+        .env("BIGBROTR_CLICKHOUSE_URL", clickhouse_url(db, &reader))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+/// `net`, whose relay 0 closes each live `REQ` before an `AUTH` with `NO`, and serves every other request.
+async fn members_only(net: &bigbrotr_replay::Handle) -> (Tap, Vec<String>) {
+    let member = AtomicBool::new(false);
+    let play = Play {
+        up: Box::new(move |text| {
+            if text.starts_with(r#"["AUTH""#) {
+                member.store(true, Ordering::SeqCst);
+            }
+            if text.starts_with(r#"["REQ","live""#) && !member.load(Ordering::SeqCst) {
+                return Up::Answer(format!(r#"["CLOSED","live","{NO}"]"#));
+            }
+            Up::Pass(text.to_owned())
+        }),
+        ..Play::pass()
+    };
+    let tap = Tap::play(net.addr(0), play).await;
+    let url = format!("ws://r0.replay.test:{}", tap.addr.port());
+    (tap, vec![url])
+}
+
+/// The text frames of the actor at `tap` that begin with `verb`.
+fn sent(tap: &Tap, verb: &str) -> usize {
+    let begins = format!(r#"["{verb}""#);
+    let log = tap.log().into_iter().filter(|f| f.out);
+    log.filter(|f| f.text.starts_with(&begins)).count()
+}
+
+/// The live sessions of the record in their order: `status access`.
+async fn live_sessions(db: &TempDb) -> Vec<String> {
+    db.clickhouse()
+        .query(
+            "SELECT concat(toString(status), ' ', toString(access)) FROM sessions FINAL WHERE method = 'live' \
+             ORDER BY id",
+        )
+        .fetch_all()
+        .await
+        .unwrap()
+}
+
+/// `n` events of one hour ago by the key of the identity, of `kind`.
+fn own(kind: u16, n: u64) -> Vec<Event> {
+    let at = recent(1)[0].created_at - 3_600;
+    (0..n)
+        .map(|i| {
+            signed(
+                &keys()[0],
+                at + i,
+                Kind(kind),
+                Vec::new(),
+                format!("{kind} {i}"),
+            )
+        })
+        .collect()
+}
+
+// Property: with `auth = "on"` a relay that refuses the live `REQ` gets one `AUTH` of the identity key and the request
+// again as a session of its own: the first ends `refused_auth`, the second has `access = auth`, and the direct message that
+// the relay gives to its author alone has one sighting, `live_auth`. The anonymous side does not have it: the history session
+// of that time, which no login opened, ends `ok` without it and claims no absence, another message of the author, which no
+// login showed, is not in the record, and the one sighting that `event` shows of the message names its access. The secret key is in no log line and no document. Source of truth: the replay mode `AuthorOnly`,
+// which checks the `AUTH`; docs/spec/collect.md#auth, #restricted; docs/spec/data.md#presence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auth_session_apart() {
+    let db = TempDb::new().await;
+    let [hidden, message] = own(4, 2).try_into().unwrap();
+    let mut corpus = own(1, 3);
+    corpus.push(hidden.clone());
+    let net = replay(1, corpus, Rate::off()).await;
+    net.set_hostile(0, Some(Hostile::AuthorOnly)).unwrap();
+    let (tap, urls) = members_only(&net).await;
+    let env = env_with(&db, &urls, "auth = \"on\"\nsince = \"3 days\"");
+    let c = Collect::spawn(&env, &["-vv"], Stdio::null());
+    wait_until("the live session after the login is open", &c, || async {
+        live_sessions(&db).await == ["refused_auth anon", "open auth"]
+    })
+    .await;
+    net.publish(0, message.clone());
+    let at = message.created_at;
+    wait_until("the message and an anonymous session of its time", &c, || async {
+        count(&db, "SELECT count() FROM sightings WHERE method = 'live_auth'").await == 1
+            && count(
+                &db,
+                &format!(
+                    "SELECT count() FROM sessions FINAL WHERE method IN ('req', 'neg') AND status = 'ok' \
+                     AND access = 'anon' AND t_from <= {at} AND {at} < t_to"
+                ),
+            )
+            .await
+                > 0
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_eq!(sent(&tap, "AUTH"), 1);
+    let auths = net.counters(0).auths;
+    assert_eq!(auths[0].pubkey, message.pubkey, "the identity key");
+
+    let methods: Vec<(String, String)> = db
+        .clickhouse()
+        .query("SELECT lower(hex(id)), toString(method) FROM sightings FINAL WHERE kind = 4")
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(
+        methods,
+        [(hex::encode(message.id.0), "live_auth".to_owned())]
+    );
+    let id = hex::encode(message.id.0);
+    let mut shown = log;
+    let mut docs = Vec::new();
+    for args in [
+        &["event", &id, "--json"][..],
+        &["event", &id, "--relays", "--json"],
+    ] {
+        let out = read(&db, &env, args).await;
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        docs.push(serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap());
+        shown.push_str(&String::from_utf8(out.stdout).unwrap());
+    }
+    let presence = &docs[0]["presence"];
+    assert_eq!(
+        (&presence["served"], &presence["absent"]),
+        (&1.into(), &0.into()),
+        "{presence}"
+    );
+    let [relay] = docs[1]["items"].as_array().unwrap().as_slice() else {
+        panic!("want one relay: {}", docs[1]);
+    };
+    let [sighting] = relay["sightings"].as_array().unwrap().as_slice() else {
+        panic!("want one sighting: {relay}");
+    };
+    assert_eq!(
+        (&sighting["method"], &sighting["access"]),
+        (&"live".into(), &"auth".into())
+    );
+    assert!(!shown.contains(SECRET), "the secret key is shown");
+}
+
+// Property: with `auth = "off"` the same relay gets one live `REQ`, one session `refused_auth` and no `AUTH`, and collect
+// goes on: `relay show` says that the relay asks for a login, and what the setting would do. Restricted: the relay refuses
+// each of the filters of live. Source of truth: the frames at the relay; docs/spec/census.md#sentence.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn auth_off_refused() {
+    let db = TempDb::new().await;
+    let net = replay(1, own(1, 3), Rate::off()).await;
+    net.set_hostile(0, Some(Hostile::AuthRead)).unwrap();
+    let (tap, urls) = members_only(&net).await;
+    let env = env_with(&db, &urls, "since = \"3 days\"");
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    wait_until("the relay waits for its next probe", &c, || async {
+        let row = db
+            .postgres()
+            .query_opt(
+                "SELECT 1 FROM relay_status WHERE socket = 'probe' AND auth_required AND probed_at IS NOT NULL",
+                &[],
+            )
+            .await
+            .unwrap();
+        row.is_some()
+            && count(&db, "SELECT count() FROM sessions FINAL WHERE method = 'live' AND status != 'open'").await > 0
+    })
+    .await;
+    let out = read(&db, &env, &["relay", "show", &urls[0]]).await;
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("asks for a login (NIP-42)"), "{text}");
+    assert!(words.contains(r#"auth = "on" in [collect]"#), "{text}");
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    let sessions: Vec<String> = db
+        .clickhouse()
+        .query(
+            "SELECT DISTINCT concat(toString(status), ' ', toString(access)) FROM sessions FINAL",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(sessions, ["refused_auth anon"]);
+    assert_eq!(live_sessions(&db).await.len(), 1);
+    assert_eq!(sent(&tap, "AUTH"), 0);
+    assert_eq!(net.counters(0).auths.len(), 0);
+}
+
+/// `ws://<56 characters>.onion:<port>`.
+fn onion(c: char, port: u16) -> String {
+    format!("ws://{}d.onion:{port}", c.to_string().repeat(55))
+}
+
+/// The environment of a collect with Tor on, behind the proxy on `port`.
+fn on_tor(db: &TempDb, urls: &[String], since: &str, port: u16) -> Vec<(&'static str, String)> {
+    let lines = format!("networks = [\"clearnet\", \"tor\"]\nsince = \"{since}\"");
+    let mut env = env_with(db, urls, &lines);
+    env.push(("BIGBROTR_TOR_PROXY", format!("socks5h://127.0.0.1:{port}")));
+    env
+}
+
+// Property: collect starts with a Tor proxy that does not listen: a clearnet relay gets its session, and both Tor relays wait
+// with the reason `tor: proxy not reachable`, with no session and no row of a check but `unknown`, which counts for nothing; the start says how many wait. Once the proxy listens they connect by themselves. Source of truth: the port that
+// nothing listens on, then the SOCKS5 server of the tests; docs/spec/collect.md#tor ("Proxy down").
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn tor_proxy_down() {
+    let db = TempDb::new().await;
+    let net = replay(2, Vec::new(), Rate::off()).await;
+    let port = closed_port();
+    let mut urls = urls(&net)[..1].to_vec();
+    urls.extend([onion('a', 80), onion('b', 80)]);
+    let env = on_tor(&db, &urls, "none", port);
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    let waiting = || async {
+        let rows = db
+            .postgres()
+            .query(
+                "SELECT s.last_error, s.socket::text FROM relay_status s JOIN relay r ON r.id = s.relay \
+                 WHERE r.network = 'tor' AND s.last_error IS NOT NULL",
+                &[],
+            )
+            .await
+            .unwrap();
+        let said = rows.iter().map(|r| (r.get(0), r.get(1)));
+        said.collect::<Vec<(String, String)>>()
+    };
+    let down = ("tor: proxy not reachable".to_owned(), "backoff".to_owned());
+    wait_until("both Tor relays wait for the proxy", &c, || async {
+        waiting().await == [down.clone(), down.clone()] && live_sessions(&db).await == ["open anon"]
+    })
+    .await;
+    assert_eq!(
+        c.count("tor: proxy not reachable, 2 relays waiting"),
+        1,
+        "{}",
+        c.log()
+    );
+    let of_tor = "relay IN (SELECT id FROM relays WHERE network = 'tor')";
+    for against in [
+        format!("sessions WHERE {of_tor}"),
+        format!("checks WHERE {of_tor} AND (status != 'unknown' OR reason != 'monitor')"),
+    ] {
+        let rows = count(&db, &format!("SELECT count() FROM {against}")).await;
+        assert_eq!(rows, 0, "{against}");
+    }
+
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let _proxy = Proxy::on(
+        listener,
+        crate::socks::Play {
+            greeting: crate::socks::NO_AUTH.to_vec(),
+            reply: Some(crate::socks::CONNECTED.to_vec()),
+            then: crate::socks::Then::To(net.addr(1)),
+        },
+    );
+    live_open(&db, &c, 3).await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+}
+
+// Property: a relay on Tor is read as any other: its live session opens, its history sessions end `ok` with the events
+// of the relay, and every connection to it goes through the proxy with the onion name, never resolved here: the name
+// has an address in `BB_TEST_HOSTS`, that of a listener that counts who comes, and nobody does. Source of truth: the
+// requests as the SOCKS5 server read them, the listener, and the corpus of the relay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn onion_through_proxy() {
+    let db = TempDb::new().await;
+    let events = own(1, 5);
+    let net = replay(1, events.clone(), Rate::off()).await;
+    let proxy = Proxy::to(net.addr(0)).await;
+    let trap = tokio::net::TcpListener::bind((RELAYS_AT, 0)).await.unwrap();
+    let port = trap.local_addr().unwrap().port();
+    let urls = vec![onion('c', port)];
+    // `env` gives each name the address of the trap.
+    let env = on_tor(&db, &urls, "3 days", proxy.addr.port());
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    wait_until("live is open and history has the events", &c, || async {
+        live_sessions(&db).await == ["open anon"]
+            && count(&db, "SELECT uniqExact(id) FROM sightings").await == 5
+            && count(
+                &db,
+                "SELECT count() FROM sessions FINAL WHERE method IN ('req', 'neg') AND status = 'ok'",
+            )
+            .await
+                > 0
+    })
+    .await;
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+    assert_eq!(live_sessions(&db).await, ["ok anon"]);
+    let requests = proxy.requests();
+    assert!(requests.len() >= 2, "{requests:?}");
+    let name = onion('c', port);
+    for r in &requests {
+        // Address type 3 is a name: the proxy resolves it.
+        assert_eq!((r.head[3], r.port), (3, port));
+        assert_eq!(format!("ws://{}:{}", r.name, r.port), name);
+    }
+    let came = tokio::time::timeout(Duration::from_millis(1), trap.accept()).await;
+    assert!(came.is_err(), "a connection past the proxy");
+}

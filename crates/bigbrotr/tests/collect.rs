@@ -33,6 +33,8 @@ mod live;
 mod memory;
 #[path = "collect/pause.rs"]
 mod pause;
+#[path = "collect/reach.rs"]
+mod reach;
 #[path = "collect/real.rs"]
 mod real;
 #[path = "collect/relays.rs"]
@@ -41,6 +43,8 @@ mod relays;
 mod restored;
 #[path = "collect/served.rs"]
 mod served;
+#[path = "../../net/tests/common/socks.rs"]
+mod socks;
 #[path = "collect/start.rs"]
 mod start;
 #[path = "collect/stop.rs"]

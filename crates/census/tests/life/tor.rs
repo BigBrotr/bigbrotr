@@ -153,5 +153,6 @@ async fn silent_tor_of_collect_is_no_failure() {
     let mut want = vec![["unknown", "unknown"]; 6];
     want.extend([["up", "unknown"]; 3]);
     want.push(["up", "down"]);
-    assert_eq!(health, want);
+    let rows = checks(&w, &gone, T0, T0 + 10 * SLICE_MS).await;
+    assert_eq!(health, want, "{rows:?}");
 }

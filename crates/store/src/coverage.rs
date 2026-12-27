@@ -64,6 +64,10 @@ pub const ASKED: &str = "if(t_from >= t_to AND JSONType(filter, 'since') IN ('In
 const CHECKED: &str = "kind NOT IN ? AND kind NOT IN (0, 3) AND kind NOT BETWEEN 10000 AND 19999 \
      AND kind NOT BETWEEN 30000 AND 39999";
 
+/// The sightings of a copy that the relay gave to a reader with no key. What a relay gave behind AUTH alone
+/// (docs/spec/collect.md#auth) is no id that an anonymous session has to find.
+pub(crate) const ANONYMOUS: &str = "method NOT IN ('live_auth', 'req_auth', 'neg_auth')";
+
 /// The closed history sessions of one relay in one month: the sums of their `found`, `bytes` and `pages`, and their
 /// number (docs/spec/data.md#sessions). A sum stops at `u64::MAX`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -198,17 +202,18 @@ impl Store {
     /// The id of the newest sighting of `relay` that this installation made (`src = 0`) with `created_at` at or below
     /// `until`, of a kind outside the restricted set, the largest id on a tie: the "newest known id of that relay" of
     /// the class probe, step 4 (docs/spec/collect.md#class). A kind with versions too: a relay can be known by such ids
-    /// alone. An imported sighting is no proof that the relay served the id here, and no probe samples a restricted kind
+    /// alone. An imported sighting is no proof that the relay served the id here, one behind AUTH none that it serves
+    /// the id to every reader (`ANONYMOUS`), and no probe samples a restricted kind
     /// (docs/spec/collect.md#restricted, rule 1). `None`: the relay has no such sighting. The statement reads
     /// `sightings` backwards on its key order from `until` and stops at the first match; the skip index `relay_set`
     /// passes the granules without a row of `relay`, so a relay with no sighting costs the read of the index alone.
     pub async fn newest_id(&self, relay: RelayId, until: u64) -> Result<Option<EventId>, Error> {
         let row: Option<Id> = self
             .clickhouse()
-            .query(
+            .query(&format!(
                 "SELECT id FROM sightings WHERE created_at <= ? AND relay = ? AND src = 0 AND kind NOT IN ? \
-                 ORDER BY created_at DESC, id DESC LIMIT 1",
-            )
+                 AND {ANONYMOUS} ORDER BY created_at DESC, id DESC LIMIT 1",
+            ))
             .bind(until)
             .bind(relay.0)
             .bind(RESTRICTED.map(|k| k.0))

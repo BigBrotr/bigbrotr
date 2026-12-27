@@ -35,6 +35,8 @@ mod relay_list;
 mod restore;
 #[path = "read/seeds.rs"]
 mod seeds;
+#[path = "../../net/tests/common/socks.rs"]
+mod socks;
 #[path = "read/statistics.rs"]
 mod statistics;
 #[path = "read/upgrade.rs"]

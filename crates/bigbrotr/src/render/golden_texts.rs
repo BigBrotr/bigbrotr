@@ -159,7 +159,8 @@ fn relay_references() -> Vec<Reference> {
             &alias(),
             relay,
         ),
-        Reference::new("relay/show-login", show, &login_relay(), relay),
+        Reference::new("relay/show-login", show, &login_relay(false), relay),
+        Reference::new("relay/show-login-refused", show, &login_relay(true), relay),
         Reference::new("relay/show-limited", show, &limited_relay(), relay),
         Reference::new(
             "relay/show-dormant",
@@ -207,15 +208,18 @@ fn empty_page() -> RelaysDoc {
     page
 }
 
-/// A relay that asked for a login each time that it was read, and has a session open.
-fn login_relay() -> RelayShown {
+/// A relay that asked for a login each time that it was read, and has a session open; `auth`: collect answers it.
+fn login_relay(auth: bool) -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["health"] = "unknown".into();
     relay["refused"]["by"] = json!({ "login": 9, "rate": 0, "payment": 1, "blocked": 0 });
     relay["refused"]["login_ms"] = (READ_AT - 12 * MINUTE).into();
     relay["received"] = json!({ "last_24h": 0, "total": 0, "rejected": 0,
         "announced": { "last_24h": 0, "total": 0 }, "open_sessions": 1 });
-    shown(serde_json::from_value(relay).unwrap())
+    RelayShown {
+        auth,
+        ..shown(serde_json::from_value(relay).unwrap())
+    }
 }
 
 /// A relay that refuses this installation, with a failed check, an alert and the answer of its refusal.
@@ -249,6 +253,7 @@ fn shown(relay: RelayDoc) -> RelayShown {
         relay,
         now,
         collect,
+        auth: false,
     }
 }
 
@@ -277,6 +282,7 @@ fn new_relay() -> RelayShown {
         relay: doc,
         now: None,
         collect: Some(of_status::collect_now()),
+        auth: false,
     }
 }
 

@@ -167,6 +167,9 @@ fn said(rows: &[Row], relay: u32) -> Said {
     let covered = union(asks.iter().chain(&revisits).filter_map(covers).collect());
     let mut refused = BTreeMap::new();
     for r in &asks {
+        if r.filter.contains(r#""retry":true"#) {
+            continue;
+        }
         let status = match r.status {
             "refused_age" => Status::RefusedAge,
             "refused_auth" => Status::RefusedAuth,
@@ -369,17 +372,23 @@ fn cases() -> Vec<Row> {
     ];
     // A refused window asked again after a probe: the same top twice, by start.
     rows.push(req(16, 1, 1_000, 1_000, AT - 30 * H, "refused_auth"));
+    // Refused before a login that asks the same window again: it stops nothing.
+    rows.push(Row {
+        filter: r#"{"since":1400,"until":1499,"retry":true}"#.to_owned(),
+        ..req(17, 1, 1_500, 1_500, AT - 5 * H, "refused_auth")
+    });
     rows
 }
 
 // Property: per relay, the union of the written windows of the closed history sessions, the tops that `refused_age`,
-// `refused_auth` or `refused_size` ended, each with its newest start, the top of the first history session with an
+// `refused_auth` or `refused_size` ended, each with its newest start, but for a refusal whose window is asked again with a
+// key (`"retry":true`), the top of the first history session with an
 // answer, and the bytes of the sessions that ended in the 24 h up to the read and to 2 s after it,
 // equal the fold of the same rows: with open, empty-window and replaced rows, a live session that ended and one that
 // runs, a `refused_auth` live recovery, a session that ended 24 h and 1 s before the read, and odd values (two sums
 // past `u64::MAX`, `t_from` above `t_to`, a `t_to` of `u64::MAX`, a start before 1970, an end after the read, relay
 // `u32::MAX`). Read as the user `collect`, with its real grants. Source of truth: the fold above, from
-// docs/spec/collect.md#history-asks, #sessions and rule 3, and docs/spec/data.md#sessions.
+// docs/spec/collect.md#history-asks, #auth, #sessions and rule 3, and docs/spec/data.md#sessions.
 #[tokio::test]
 async fn reads_sessions() {
     let db = TempDb::new().await;

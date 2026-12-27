@@ -768,9 +768,10 @@ mod auth {
         let closed = format!(r#"["CLOSED","{}",{refuse}"#, sub(&req));
         ws.send(Message::text(closed)).await.unwrap();
         let first = run.open().await;
-        ended(&run.end().await, &first, Status::RefusedAuth);
+        // The row of the refused session names the next one, so it waits for the `OK`.
         let auth = text(&mut ws).await;
         ws.send(Message::text(ok(&auth, true, ""))).await.unwrap();
+        ended(&run.end().await, &first, Status::RefusedAuth);
         let req = sub(&text(&mut ws).await);
         let second = run.open().await;
         assert_eq!(second.access, Access::Auth);
@@ -994,11 +995,14 @@ mod auth {
                 let open = run.open().await;
                 ended(&run.end().await, &open, Status::RefusedAuth);
             }
-            // What comes after the work of the first socket: a fetch of nothing, the live session of the next socket.
+            // What comes after the work of the socket: a fetch of nothing, the wait for a probe.
             if history {
                 run.actor.fetch(Vec::new(), SessionId(101));
+                run.next().await;
+            } else {
+                turn().await;
+                assert_eq!(run.actor.status().socket, Socket::Probe);
             }
-            run.next().await;
             assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "{accepted} {history}");
         }
         let text = lines.text();
