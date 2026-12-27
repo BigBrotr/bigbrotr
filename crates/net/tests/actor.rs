@@ -3621,6 +3621,93 @@ mod actor {
         assert_eq!(gap_span(&next).0, request_s - 120);
     }
 
+    /// Property: live reads a relay since the instant at which its subscription has its `EOSE` and no recovery is left,
+    /// for as long as both hold: not before the recovery of a gap is answered, not while the socket is down, and from a
+    /// new instant once the next recovery is. A relay that never sends `EOSE` is not known to be read, whatever events
+    /// come. Source of truth: docs/spec/collect.md#hourly-window; the frames written here by hand and the paused clock.
+    #[tokio::test(start_paused = true)]
+    async fn live_reads_since_its_last_break() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(
+            Some(listener.local_addr().unwrap()),
+            Some(BASE_MS - 3_600_000),
+        );
+        let since = |run: &Run| run.actor.status().live_since_ms;
+        let mut last = None;
+        for _ in 0..2 {
+            let (mut relay, _) = reconnect(&listener).await;
+            write(&mut relay, r#"["EOSE","live"]"#).await;
+            drain(&mut run).await;
+            assert_eq!(since(&run), None, "the recovery has no answer yet");
+            tokio::time::advance(Duration::from_secs(5)).await;
+            write(&mut relay, r#"["EOSE","gap"]"#).await;
+            drain(&mut run).await;
+            let began = since(&run);
+            assert!(began > last && began.is_some_and(|ms| ms <= run.clock.unix_ms()));
+            tokio::time::advance(Duration::from_secs(20)).await;
+            write(&mut relay, &event_msg(&fixtures::synthetic(1)[0])).await;
+            drain(&mut run).await;
+            assert_eq!(since(&run), began, "no break");
+            last = began;
+            drop(relay);
+            drain(&mut run).await;
+            assert_eq!(since(&run), None, "the socket is down");
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(Some(listener.local_addr().unwrap()), None);
+        let (mut tx, mut texts) = split_relay(&listener).await;
+        assert_eq!(next_text(&mut texts).await, r#"["REQ","live",{"limit":0}]"#);
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        let event = event_msg(&fixtures::synthetic(1)[0]);
+        tx.send(Message::text(event)).await.unwrap();
+        let reports = drain(&mut run).await;
+        assert!(
+            reports.iter().any(|r| matches!(r, Report::Copy { .. })),
+            "{reports:?}"
+        );
+        assert_eq!(since(&run), None, "no `EOSE`");
+        tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
+        drain(&mut run).await;
+        assert!(since(&run).is_some());
+    }
+
+    /// Property: a live subscription with `since` does not read the relay, whatever its answers. Failing input: a relay
+    /// that ignored `limit:0` obeys it now, so a probe clears the mark, and the `REQ` that runs still has its `since`: an
+    /// event of 30 h ago that comes then is in no live answer. Source of truth: docs/spec/collect.md#live, "Events arrive
+    /// before `EOSE`"; the frames written here by hand.
+    #[tokio::test(start_paused = true)]
+    async fn a_subscription_from_now_reads_no_late_event() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut run = spawn_at(
+            Some(listener.local_addr().unwrap()),
+            Some(BASE_MS - 3_600_000),
+        );
+        let (mut relay, _) = reconnect(&listener).await;
+        let an_hour_ago = u64::try_from(BASE_MS / 1000 - 3_600).unwrap();
+        for event in fixtures::synthetic_at(200, an_hour_ago) {
+            write(&mut relay, &event_msg(&event)).await;
+        }
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        drain(&mut run).await;
+        assert!(run.actor.status().limit_zero_ignored);
+        drop(relay);
+        drain(&mut run).await;
+
+        let (mut tx, mut texts) = split_relay(&listener).await;
+        for (sub, asks) in [
+            ("live", r#"["REQ","live",{"since":"#),
+            ("gap", r#"["REQ","gap","#),
+        ] {
+            let request = next_text(&mut texts).await;
+            assert!(request.starts_with(asks), "{request}");
+            let eose = format!(r#"["EOSE","{sub}"]"#);
+            tx.send(Message::text(eose)).await.unwrap();
+            drain(&mut run).await;
+        }
+        assert_eq!(run.actor.status().live_since_ms, None);
+    }
+
     /// Property (#1409): the session of a 24 h renewal does not end a gap that it did not read. The pause limit ends
     /// the live session while the first recovery waits for its slot; that recovery goes out with reads held and gets
     /// its `EOSE` while the 60 s restart waits, so no live `REQ` waits for an answer. The restart's recovery is

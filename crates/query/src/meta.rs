@@ -82,7 +82,7 @@ struct Recorded {
     imports: Vec<ImportRun>,
 }
 
-/// A row of `config_log`: a start of collect.
+/// A row of `config_log`: a start of collect, or a move of the bottom of history.
 #[derive(clickhouse::Row, Deserialize)]
 struct Start {
     ms: i64,
