@@ -86,7 +86,7 @@ type Answer<T> = Result<T, (String, Vec<i32>)>;
 
 fn answer<T>(answer: Result<T, ReadError>) -> Answer<T> {
     answer.map_err(|e| match e {
-        ReadError::IndexIncomplete { locator, days } => (locator.to_owned(), days),
+        ReadError::IndexIncomplete(lacks) => (lacks.locator.as_str().to_owned(), lacks.days),
         e => (e.problem().kind, Vec::new()),
     })
 }
