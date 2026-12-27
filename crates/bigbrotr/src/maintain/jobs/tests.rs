@@ -2773,6 +2773,7 @@ async fn nip85_after_converged_run_only() {
                 relays: vec![canonical("wss://out.example.com").unwrap()],
                 controller: None,
                 name: None,
+                kinds: KindPolicy::all(Level::Full),
             }),
             bound: 1 << 30,
             threads: NonZeroUsize::MIN,

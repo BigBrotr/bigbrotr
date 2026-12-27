@@ -272,6 +272,7 @@ pub(super) mod tests {
             ok: true,
             as_of_ms: as_of,
             verdict: Some(Verdict::ok()),
+            measures: true,
             running_since_ms: Some(since),
             round: Some(RoundItem {
                 number: 1748,
@@ -401,6 +402,26 @@ pub(super) mod tests {
             "{text}"
         );
         assert!(!text.contains("fix: "), "{text}");
+
+        // With no relay in the file nothing is on its way, whether the census sends events or does not run.
+        doc.measures = false;
+        for (ok, says) in [
+            (
+                true,
+                "The file names no relay to check. The census runs only to send the signed events of this \
+                 installation. Nothing to do.\n",
+            ),
+            (
+                false,
+                "The census has nothing to do here: the file names no relay. Nothing to do.\n",
+            ),
+        ] {
+            doc.ok = ok;
+            let text = status(&doc, &tty());
+            assert_eq!(text.replace('\n', " ").contains(&says.replace('\n', " ")), true, "{text}");
+            assert!(!text.contains(" yet") && !text.contains("fix: "), "{text}");
+        }
+        (doc.ok, doc.measures) = (true, true);
 
         let pipe = Style {
             tty: false,
