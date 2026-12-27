@@ -2385,17 +2385,20 @@ async fn the_due_time_stands() {
     let waits = (RankSurface::ComputedAnew, Some(due));
     for now in [due, due + HOUR_MS + MINUTE_MS] {
         assert_eq!(step(&mut m, now).await, Some("rank"));
+        // the tick that sees the failure
+        assert_eq!(step(&mut m, now + TICK_MS).await, None);
         assert_eq!(shown().await, waits);
     }
     let start = due + 2 * HOUR_MS;
     m.stop(at(start)).await;
     unlock(m).await;
     let mut m = ranking(start).await;
-    assert_eq!(step(&mut m, start + MINUTE_MS).await, Some("rank"));
+    assert_eq!(step(&mut m, start).await, Some("rank"));
+    assert_eq!(step(&mut m, start + TICK_MS).await, None);
     assert_eq!(shown().await, waits);
 
     run("RENAME TABLE away TO rank_edges").await;
-    let again = start + HOUR_MS + 2 * MINUTE_MS;
+    let again = start + HOUR_MS + MINUTE_MS;
     assert_eq!(step(&mut m, again).await, Some("rank"));
     assert_eq!(step(&mut m, again + TICK_MS).await, None);
     assert_eq!(shown().await, (RankSurface::Ready, None));
