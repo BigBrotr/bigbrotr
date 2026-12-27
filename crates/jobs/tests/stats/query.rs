@@ -232,7 +232,7 @@ async fn relay_collection() {
             json!(doc.missing),
             json!({
                 "access": "not_measured", "writes": "not_tested", "reach": "not_yet",
-                "keeps.audited_ms": "not_audited",
+                "keeps.audited_ms": "not_audited", "collection.removals": "not_audited",
             }),
             "{url}"
         );
