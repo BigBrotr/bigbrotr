@@ -18,13 +18,17 @@ Options:
                              the declared one
       --software <SOFTWARE>  The software of NIP-11
       --requires <REQUIRES>  Relays that require it [auth, payment]
+      --writes <WRITES>      Words of the write probe, comma-separated: what the
+                             relay did with a test event [refused, no_answer,
+                             accepted, stored, not_readable_yet, kept, gone,
+                             readable_late, not_readable]
       --country <CODE>       Countries, comma-separated: the code of two
                              letters, as DE
       --q <TEXT>             A part of the host
       --count-by <FIELD>     Count the relays per value of this field instead
                              [state, health, network, country]
       --sort <SORT>          The order [events_30d, relay, open_p50_ms,
-                             last_check_ms, reachable_share]
+                             last_check_ms, reachable_share, unexplained_share]
       --limit <LIMIT>        Rows of one page, 1 to 500 (default 100)
       --cursor <CURSOR>      The next value of the page before
       --all                  Every row, page after page; with --json one page

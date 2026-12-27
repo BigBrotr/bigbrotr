@@ -226,7 +226,12 @@ async fn relay_collection() {
     let mut events = Vec::new();
     for (relay, url) in [(1, A), (2, B), (5, FIVE), (6, SIX), (7, NEVER)] {
         let doc = q.relay(&canonical(url).unwrap(), ANSWER).await.unwrap();
-        assert!(doc.missing.0.is_empty(), "{url}: {:?}", doc.missing);
+        // no census check and no audit here: what only they know is missing, all that a job writes is there
+        assert_eq!(
+            json!(doc.missing),
+            json!({ "access": "not_measured", "writes": "not_tested", "keeps.audited_ms": "not_audited" }),
+            "{url}"
+        );
         let got = doc.collection.unwrap();
         let of_list = item(url);
         assert_eq!(of_list.events_30d, got.events_30d, "{url}");
