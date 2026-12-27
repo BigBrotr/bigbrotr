@@ -22,8 +22,9 @@ use bigbrotr_jobs::io::import::report::{
 };
 use bigbrotr_jobs::io::import::{ImportCmd, Plan, Run, Said, What, Writing};
 use bigbrotr_jobs::io::{Error, Name};
+use bigbrotr_jobs::stats::day;
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Job;
-use bigbrotr_jobs::stats::{day, rebuild};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::interrupt;
 use bigbrotr_store::lookup::{self, LookupError};
@@ -1045,11 +1046,11 @@ async fn never_local() {
 
     let (report, _) = here.import(&folder, None).await.unwrap();
     assert_eq!((report.events.known, report.relays.known), (6, 1));
-    // The folder brought an alias, so the import loaded another relay map: maintain counts by it before the next day.
-    let later = now + Duration::from_secs(2 * 86_400);
-    let moved = Box::pin(rebuild::trigger(job, later, ONE)).await;
-    let moved = moved.unwrap().unwrap();
+    // The folder brought an alias, so the import loaded another relay map, and the table counts by it before its next day.
+    let moved = rebuild::run(job, &["relay_span"], Removed::Keep, now, ONE);
+    let moved = Box::pin(moved).await.unwrap().unwrap();
     assert!(moved.failed.is_empty(), "{:?}", moved.failed);
+    let later = now + Duration::from_secs(2 * 86_400);
     closed(later).await;
     assert_eq!(here.ch(LOCAL).await, rows);
     assert_eq!(

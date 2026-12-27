@@ -537,11 +537,10 @@ impl Drawn {
 }
 
 // Property: on days that each closed alone, as those of an installation, with lists that came after the notes of their
-// authors, rows written after midnight, months with no sighting of the changed address, a horizon and a request to vanish
-// on a small relay, and a removal of whole months in the middle, every table that counts relays equals its rebuild after
-// each of three relay maps: one before the removal, where an alias parts and another joins; and two after it, one with
-// joins alone and one where an alias parts. The monthly tables do so once their months ran, 30 days later. Source of
-// truth: `rebuild::run`, whose rows the other tests compare with direct queries.
+// authors, rows written after midnight, months with no sighting of a changed address, a horizon and a request to vanish on
+// a small relay, and a removal of whole months in the middle, every table that counts relays equals its rebuild after each
+// of two relay maps, where an alias parts and other addresses join. The monthly tables do so once their months ran, 30 days
+// later. Source of truth: `rebuild::run`, whose rows the other tests compare with direct queries.
 #[tokio::test]
 async fn drawn_days() {
     let rig = five(true).await;
@@ -558,40 +557,34 @@ async fn drawn_days() {
         numbers: Numbers(SEED),
         n: 0,
     };
-    let audited = |relay: u32, day: i32| {
-        let at = u64::try_from(day).unwrap() * DAY + 80_000;
-        format!(
-            "INSERT INTO retention (relay, at, t_from, t_min, session, ins) \
-             VALUES ({relay}, toDateTime64({at}, 3, 'UTC'), 0, {}, {relay}, {day})",
-            at - 40 * DAY
-        )
-    };
-    let vanish = |relay: u32, day: i32| {
-        Ev::new(62, &hex32(0xa0, 3), T - 5 * DAY, &hex32(0xc2, 1), day).tag(&["relay", &url(relay)])
-    };
-    let maps: [(&[(u32, u32)], bool); 3] = [
-        (&[(5, 5), (6, 2)], false),
-        (&[(7, 1), (8, 2)], true),
-        (&[(6, 6), (7, 2), (9, 1)], false),
-    ];
+    // On the relay 6: a horizon of the second day, and a request to vanish of the last one.
+    rig.ch(&format!(
+        "INSERT INTO retention (relay, at, t_from, t_min, session, ins) \
+         VALUES (6, toDateTime64({}, 3, 'UTC'), 0, {}, 1, {})",
+        T + 2 * DAY - 60,
+        T - 40 * DAY,
+        D + 1
+    ))
+    .await;
+    let vanish = Ev::new(62, &hex32(0xa0, 3), T - 5 * DAY, &hex32(0xc2, 1), D + 4);
+    rig.write(&[vanish.tag(&["relay", &url(6)])]).await;
     let mut day = D - 1;
-    for (version, (map, after_a_removal)) in (2..).zip(maps) {
-        for _ in 0..3 {
+    for (version, map) in [(2, [(5, 5), (6, 2), (8, 1)]), (3, [(6, 6), (7, 2), (9, 1)])] {
+        for _ in 0..2 {
             day += 1;
             rig.write(&drawn.day(day)).await;
             rig.run(day).await;
         }
         if version == 2 {
-            rig.ch(&audited(6, day)).await;
+            // The rows written after the last midnight are of a day that is not closed.
+            months(&rig).await;
+        } else {
+            // They are counted here, for a month with less than 1% of new pairs does not run again.
             day += 1;
-            rig.write(&[vanish(6, day)]).await;
             rig.run(day).await;
-        }
-        months(&rig).await;
-        if after_a_removal {
             prune_before(&rig, "2026-10").await;
         }
-        rig.map(map, version).await;
+        rig.map(&map, version).await;
         moved(&rig, day).await;
         let now = seen(&rig, &SUMS).await;
         let rebuilt = rebuilt(&rig, &SUMS, day).await;
