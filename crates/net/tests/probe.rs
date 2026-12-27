@@ -15,6 +15,7 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::{KindClass, KindList, Kinds, LiveLists, Selector};
 use bigbrotr_core::refusal::{Pause, Refusal};
 use bigbrotr_core::session::Status;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_core::{
     Access, Class, Event, EventId, Kind, KindPolicy, Level, Method, SessionId, Window,
 };
@@ -25,7 +26,7 @@ use bigbrotr_net::probe::{Answers, End, Form, History, Live, Probe, Probed, Reco
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
 use bigbrotr_replay::{Class as ReplayClass, Hostile, Nip77, Over, Refusal as Mode};
 use common::actor::{
-    BASE_MS, Counter, POOL_BYTES, Run, config, replay, spawn, spawn_admitting, spawn_at,
+    BASE_MS, Counter, POOL_BYTES, Run, config, identity, replay, spawn, spawn_admitting, spawn_at,
     spawn_probe, spawn_stored, spawn_with, turn,
 };
 use common::tap::{Frame, Play, Tap, Up};
@@ -2174,6 +2175,40 @@ async fn open_filter_refused_asks_with_kinds() {
             assert_eq!(end.filter.contains(&named), refuses, "{}", end.filter);
         }
         assert_eq!(refused(), usize::from(refuses));
+        run.stop(Stop::Clean).await;
+    }
+}
+
+/// Property: a relay that serves live and NIP-77 to anyone and older events only after a login is `paged` with a key, as
+/// only a walk answers its challenge: step 3 is refused, the `AUTH` goes out, and steps 1 and 3 pass behind it. With no
+/// key it stays `nip77`, by its step 2. Source of truth: the refusals of the tap and its log; docs/spec/collect.md#class.
+#[tokio::test(start_paused = true)]
+async fn history_behind_a_login_is_paged() {
+    let mut cfg = config(old_events(30), 0, vec![Hostile::AuthorOnly]);
+    cfg.classes = vec![ReplayClass::Nip77(Nip77::default())];
+    let net = replay(cfg).await;
+    for (key, class) in [(true, Class::Paged), (false, Class::Nip77)] {
+        let mut play = Play::pass();
+        let authed = AtomicBool::new(false);
+        play.up = Box::new(move |text| {
+            if text.starts_with(r#"["AUTH""#) {
+                authed.store(true, Ordering::Relaxed);
+            }
+            let sub = text.split('"').nth(3).unwrap_or("");
+            let old = text.starts_with(r#"["REQ""#) && text.contains(r#""until""#);
+            if old && !authed.load(Ordering::Relaxed) {
+                return Up::Answer(format!(r#"["CLOSED","{sub}","auth-required: old events"]"#));
+            }
+            Up::Pass(text.to_owned())
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let signer = key.then(|| identity(Signer::from_secret([3; 32]).unwrap(), None));
+        let run = spawn_stored(Some(tap.addr), shut(None), signer, None);
+        let got = probed(&run, Vec::new()).await.unwrap();
+        assert_eq!((got.probe.class, got.probe.auth_required), (class, false));
+        let log = tap.log().into_iter();
+        let auths = log.filter(|f| f.out && f.text.starts_with(r#"["AUTH""#));
+        assert_eq!(auths.count(), usize::from(key));
         run.stop(Stop::Clean).await;
     }
 }

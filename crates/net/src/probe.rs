@@ -202,6 +202,10 @@ impl Answers {
                     // An event above `until` shows a relay that ignores `until`: no pass, whatever else came. An event
                     // that failed admission is no pass, and no empty answer either.
                     answers.history = if below > 0 && above == 0 {
+                        if asks.access == Access::Auth {
+                            // Only a walk answers a challenge: NIP-77 would leave out what the relay keeps for a login.
+                            answers.nip77 = None;
+                        }
                         History::Passed
                     } else if end == End::Eose && events == 0 {
                         History::Empty(None)

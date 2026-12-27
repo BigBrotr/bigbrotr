@@ -97,26 +97,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let now = unix_s(self.ctx.shared.clock.unix_ms());
         let mut steps = Vec::with_capacity(4);
         let mut tries = self.ctx.history.tries();
-        let mut stored = self.live(&mut tries, Access::Anon, &mut steps).await?;
-        let last = steps.last();
-        let is_auth = matches!(
-            last,
-            Some(Step::Live {
-                end: End::Closed { access: true, .. },
-                ..
-            })
-        );
-        if is_auth && self.authenticate().await == Authenticated::Yes {
-            // The relay reads the key: it took the filter that the policy has. Steps 2 and 4 are for the anonymous
-            // reader: a NIP-77 session answers no challenge (docs/spec/collect.md#auth), so the class is `paged` at most.
-            tries = self.ctx.history.tries();
-            stored = self.live(&mut tries, Access::Auth, &mut steps).await?;
-            self.history(&mut tries, Access::Auth, now, &mut steps)
-                .await?;
-            self.leave_auth().await;
+        let stored = self.live(&mut tries, Access::Anon, &mut steps).await?;
+        if let Some(stored) = self.behind_auth(now, &mut steps).await? {
             return Ok((steps, stored));
         }
-        self.leave_auth().await;
 
         if let Some(step) = self.nip77(now, tries).await? {
             steps.push(step);
@@ -126,6 +110,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             .history(&mut tries, Access::Anon, now, &mut steps)
             .await?
         {
+            return Ok((steps, stored));
+        }
+        if self.behind_auth(now, &mut steps).await?.is_some() {
             return Ok((steps, stored));
         }
 
@@ -159,6 +146,31 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             });
         }
         Ok((steps, stored))
+    }
+
+    /// Steps 1 and 3 once more after the `AUTH` of the socket, when the relay refused the last step for it. Steps 2 and 4
+    /// are for the anonymous reader: a NIP-77 session answers no challenge (docs/spec/collect.md#auth). As `live`; `None`:
+    /// the last step was not refused so, or the relay does not take the key.
+    async fn behind_auth(
+        &mut self,
+        now: u64,
+        steps: &mut Vec<Step>,
+    ) -> Result<Option<Option<bool>>, NoResult> {
+        let end = match steps.last() {
+            Some(Step::Live { end, .. } | Step::History { end, .. }) => *end,
+            _ => return Ok(None),
+        };
+        if !matches!(end, End::Closed { access: true, .. }) {
+            return Ok(None);
+        }
+        let mut stored = None;
+        if self.authenticate().await == Authenticated::Yes {
+            let mut tries = self.ctx.history.tries();
+            stored = Some(self.live(&mut tries, Access::Auth, steps).await?);
+            self.history(&mut tries, Access::Auth, now, steps).await?;
+        }
+        self.leave_auth().await;
+        Ok(stored)
     }
 
     /// Step 1 by the first filter of `tries` that the relay does not refuse for good; `tries` starts there after it, and
