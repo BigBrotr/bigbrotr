@@ -886,7 +886,7 @@ pub struct Raises {
 
 /// The tables that keep numbers over the tags of events, which a raise brings only into their next rebuild
 /// (docs/spec/statistics.md#level-raise).
-const RAISED: [&str; 5] = ["deletion", "author_counts", "list_span", "cited_day", "relay_list_stats"];
+const RAISED: [&str; 4] = ["deletion", "author_counts", "list_span", "cited_day"];
 
 /// Whether a refetch of one of `kinds`, whose tags `table` reads, has ended since the last rebuild of that table began:
 /// the table can lack tags that it brought (docs/spec/statistics.md#level-raise, rule 5).
@@ -950,7 +950,9 @@ pub async fn raises(
     let mut raises = Raises::default();
     for row in open {
         let name: String = get(&row, 0, at)?;
-        raises.open.extend(name.strip_prefix("rebuild:").map(str::to_owned));
+        raises
+            .open
+            .extend(name.strip_prefix("rebuild:").map(str::to_owned));
     }
     for row in rows {
         let name: String = get(&row, 0, at)?;
@@ -965,10 +967,14 @@ pub async fn raises(
                 raises.rebuilt.insert(table.to_owned(), raise);
             }
             Some(("import", run)) => {
-                raises.ended.extend(run.parse().ok().map(|run| (run, raise.ended)));
+                raises
+                    .ended
+                    .extend(run.parse().ok().map(|run| (run, raise.ended)));
             }
             Some(("refetch", kind)) if is_served => {
-                raises.served.extend(kind.parse().ok().map(|kind| (kind, raise)));
+                raises
+                    .served
+                    .extend(kind.parse().ok().map(|kind| (kind, raise)));
             }
             _ => {}
         }

@@ -49,7 +49,7 @@ pub struct RankAsk {
 pub(crate) struct Run {
     pub(crate) run: u32,
     pub(crate) as_of: u16,
-    started_ms: i64,
+    pub(crate) started_ms: i64,
     ended_ms: i64,
     seeds: Vec<[u8; 32]>,
     pub(crate) seeds_hash: [u8; 32],

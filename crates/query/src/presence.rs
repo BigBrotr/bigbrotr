@@ -5,20 +5,18 @@
 
 use std::collections::HashMap;
 
+use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
     Cost, Costed, EventDoc, EventItem, EventRelaysDoc, Missing, MissingWord, PresenceWord,
     References, Sought,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::Time;
-use bigbrotr_core::{EventId, Kind, Level};
 use bigbrotr_store::Error;
 use bigbrotr_store::chain::{Clock, Wall};
-use bigbrotr_store::config_log::policy;
 use bigbrotr_store::lookup::{self, EventRelayFilter, FirstRelays, Head, LookupError, Seen};
-use bigbrotr_store::pg::rows::job::Raises;
+use bigbrotr_store::periods::{Of, PeriodRow, Periods};
 use bigbrotr_store::pg::rows::marked_day::Locator;
-use serde::Deserialize;
 
 use crate::cost::costed;
 use crate::doors::{Rest, USE_SQL, refused, rows};
@@ -31,171 +29,6 @@ pub(crate) const DELETION: u16 = 5;
 pub(crate) const VANISH: u16 = 62;
 /// The kinds that `references` counts: notes, reposts, reactions, reposts of other kinds and zaps.
 const CITING: [u16; 5] = [1, 6, 7, 16, 9735];
-/// The kinds whose tags a count of a document reads: those of `CITING`, and the follow lists, the reports and the mute
-/// lists of an author.
-const TAGGED: [u16; 8] = [1, 3, 6, 7, 16, 1984, 9735, 10_000];
-
-/// What wrote rows into the record and left kinds of `TAGGED`, or the two of a request, at `meta`: a period of
-/// `config_log`, from one start of collect to the next, an import, and a prune. A raise from `meta` leaves the stored rows
-/// of the kind with no tags (docs/spec/config.md#change-level), so the level of today does not say that the record has
-/// them.
-pub(crate) struct Periods {
-    writers: Vec<Writer>,
-    raises: Raises,
-    /// When the last removal of an import ended, or its last step so far, in Unix milliseconds; 0: none was removed.
-    import_removed: i64,
-}
-
-struct Writer {
-    /// The kinds that it left at `meta`: every one where that is not known.
-    meta: Vec<u16>,
-    end: End,
-}
-
-/// The time after which the writer wrote no more, in Unix milliseconds, or the import run that has it. `Rebuild`: every
-/// event has its tags, and `deletion` lacks some until its next rebuild.
-enum End {
-    At(i64),
-    Import(u16),
-    Rebuild,
-}
-
-/// A list of kinds as `imports` and `prune_log` name them: a null says that they are not known.
-type Named = Vec<Option<u16>>;
-
-/// The `arg` of a prune (docs/spec/data.md#small-record).
-#[derive(Default, Deserialize)]
-struct Pruned {
-    meta: Option<Named>,
-    unread: Option<Named>,
-    kinds: Option<Named>,
-    to: Option<String>,
-    marked: Option<bool>,
-}
-
-/// A row of `Periods::SQL`: what it is, its text, its number and a time in Unix milliseconds.
-pub(crate) type PeriodRow = (String, String, u64, u64);
-
-/// The kinds whose tags an answer can ask for.
-fn asked() -> impl Iterator<Item = u16> {
-    TAGGED.into_iter().chain([DELETION, VANISH])
-}
-
-/// Those of `named`; every one with a null in it.
-fn at_meta(named: &Named) -> Vec<u16> {
-    let is_named = |kind: &u16| named.iter().any(|n| n.is_none_or(|n| n == *kind));
-    asked().filter(is_named).collect()
-}
-
-impl Writer {
-    /// The writers of `rows`, those of `Periods::SQL`. The kinds at `meta` of an import are in its `imports` row
-    /// (docs/spec/data.md#import-meta-kinds); those that the imports removed by a prune left are in the last `prune_log`
-    /// row that names them, and a prune to `meta` names its kinds. The prune of the marked events is none of them: it took
-    /// the tags of events that their authors deleted or let expire, and the counts are those of the others.
-    fn of(rows: Vec<PeriodRow>) -> Vec<Writer> {
-        let millis = |ms: u64| i64::try_from(ms).unwrap_or(i64::MAX);
-        let (mut starts, mut writers) = (Vec::new(), Vec::new());
-        let mut left: Option<(u64, Writer)> = None;
-        for (source, text, n, ms) in rows {
-            let is_done = source.ends_with(" done");
-            match source.split(' ').next().unwrap_or_default() {
-                "config" => starts.push((ms, text)),
-                "run" => writers.push(Writer {
-                    meta: at_meta(&serde_json::from_str(&text).unwrap_or(vec![None])),
-                    end: End::Import(u16::try_from(n).unwrap_or(0)),
-                }),
-                "import" => {
-                    let arg: Pruned = serde_json::from_str(&text).unwrap_or_default();
-                    writers.push(Writer {
-                        meta: at_meta(&arg.unread.unwrap_or_default()),
-                        end: End::Rebuild,
-                    });
-                    let is_last = left.as_ref().is_none_or(|(id, _)| *id < n);
-                    if is_last && (is_done || arg.meta.is_some()) {
-                        let meta = at_meta(&arg.meta.unwrap_or(vec![None]));
-                        let end = End::At(millis(ms));
-                        left = Some((n, Writer { meta, end }));
-                    }
-                }
-                _ => {
-                    let arg: Pruned = serde_json::from_str(&text).unwrap_or_default();
-                    if arg.to.as_deref() == Some("meta") && arg.marked.is_none() {
-                        writers.push(Writer {
-                            meta: at_meta(&arg.kinds.unwrap_or(vec![None])),
-                            end: End::At(if is_done { millis(ms) } else { i64::MAX }),
-                        });
-                    }
-                }
-            }
-        }
-        starts.sort();
-        let ends = starts.iter().skip(1).map(|(ms, _)| millis(*ms));
-        let ends = ends.chain([i64::MAX]).collect::<Vec<_>>();
-        // the levels of a hundred starts are mostly the same, so each is read once, with its last end
-        let levels: HashMap<String, i64> = starts.into_iter().map(|(_, l)| l).zip(ends).collect();
-        writers.extend(levels.into_iter().map(|(levels, end)| {
-            let levels = policy(&levels);
-            let is_meta = |kind: &u16| {
-                let levels = levels.as_ref();
-                levels.is_none_or(|levels| levels.level(Kind(*kind)) == Level::Meta)
-            };
-            Writer {
-                meta: asked().filter(is_meta).collect(),
-                end: End::At(end),
-            }
-        }));
-        writers.extend(left.map(|(_, writer)| writer));
-        writers.retain(|writer| !writer.meta.is_empty());
-        writers
-    }
-}
-
-impl Periods {
-    /// The rows of the writers as they stand: three plain reads, because a rule in SQL costs its plan at each request
-    /// (`Writer::of`).
-    pub(crate) const SQL: &str = "\
-        SELECT 'config', levels, 0, toUInt64(toUnixTimestamp64Milli(at)) FROM bigbrotr.config_log \
-        UNION ALL SELECT 'run', toJSONString(meta_kinds), toUInt64(id), 0 FROM bigbrotr.imports FINAL \
-        UNION ALL SELECT concat(toString(what), ' ', toString(state)), arg, id, toUInt64(toUnixTimestamp64Milli(updated)) \
-        FROM bigbrotr.prune_log FINAL WHERE what IN ('import', 'level')";
-
-    /// Whether the record can lack the tags of a row of `kind`, as at levels that this build does not read: no raise that
-    /// is served started after the end of each writer of such rows.
-    fn left_out_tags(&self, kind: u16) -> bool {
-        self.lacks(kind, false)
-    }
-
-    /// The same of `deletion`, which has the tags of a raised request only from its next rebuild on
-    /// (docs/spec/statistics.md#level-raise).
-    fn left_out_requests(&self, kind: u16) -> bool {
-        self.lacks(kind, true)
-    }
-
-    /// The time, in Unix milliseconds, before which a count of the requests can lack tags that `deletion` has now, or can
-    /// have the requests of an import that was removed: the start of its last rebuild where a writer left a request with
-    /// none, or the end of the removal; 0: every count stands.
-    pub(crate) fn requests_from(&self) -> i64 {
-        let is_request = |kind: &u16| matches!(*kind, DELETION | VANISH);
-        let mut writers = self.writers.iter();
-        let was_left_out = writers.any(|writer| writer.meta.iter().any(is_request));
-        let raised = self.raises.rebuilt.filter(|_| was_left_out).unwrap_or(0);
-        raised.max(self.import_removed)
-    }
-
-    fn lacks(&self, kind: u16, in_deletion: bool) -> bool {
-        let is_read = !in_deletion || self.raises.in_deletion.contains(&kind);
-        let served = self.raises.served.get(&kind).filter(|_| is_read);
-        self.writers.iter().any(|writer| {
-            let is_after = |end: &i64| served.is_some_and(|served| served > end);
-            let is_over = match &writer.end {
-                End::At(ms) => is_after(ms),
-                End::Import(run) => self.raises.ended.get(run).is_some_and(is_after),
-                End::Rebuild => !in_deletion || self.raises.is_rebuilt,
-            };
-            writer.meta.contains(&kind) && !is_over
-        })
-    }
-}
 
 /// `CITING` as the values of a list in SQL.
 fn citing() -> String {
@@ -371,37 +204,20 @@ impl Query {
         self.periods_of(rows).await.map_err(LookupError::Store)
     }
 
-    /// The periods of `rows`, those of `Periods::SQL`. Where a writer can have left rows with no tags of a kind that the
-    /// installation stores with them today, with the raises that brought them back since.
+    /// The periods of `rows`, those of `Periods::SQL`, with what the raises say of them.
     pub(crate) async fn periods_of(&self, rows: Vec<PeriodRow>) -> Result<Periods, Error> {
-        let removed = rows.iter().filter(|row| row.0.starts_with("import "));
-        let removed = removed.map(|row| row.3).max().unwrap_or(0);
-        let mut periods = Periods {
-            import_removed: i64::try_from(removed).unwrap_or(i64::MAX),
-            writers: Writer::of(rows),
-            raises: Raises::default(),
+        let periods = Periods::of(rows);
+        let Some((kinds, runs)) = periods.undecided(&self.kinds) else {
+            return Ok(periods);
         };
-        let kinds: Vec<u16> = asked()
-            .filter(|kind| self.keeps_tags(*kind) && periods.left_out_requests(*kind))
-            .collect();
-        if !kinds.is_empty() {
-            let runs = periods
-                .writers
-                .iter()
-                .filter_map(|writer| match writer.end {
-                    End::Import(run) => Some(run),
-                    End::At(_) | End::Rebuild => None,
-                });
-            let runs: Vec<u16> = runs.collect();
-            periods.raises = self.coordination.lock().await.raises(&kinds, &runs).await?;
-        }
-        Ok(periods)
+        let raises = self.coordination.lock().await.raises(&kinds, &runs).await?;
+        Ok(periods.raised(raises))
     }
 
     /// The word of `references` where the record can hold an event of a kind that it counts with no tags.
     fn can_count(&self, periods: &Periods) -> Result<(), MissingWord> {
-        let unknown = CITING.iter().find(|kind| !self.has_tags(**kind, periods));
-        unknown.map_or(Ok(()), |kind| Err(self.not_known(*kind)))
+        let mut kinds = CITING.iter();
+        kinds.try_for_each(|kind| periods.known(&self.kinds, *kind, Of::Events))
     }
 
     /// The page of the collected relays of the event at `at` that `filter` names, with the summary of all of them, after the
@@ -446,34 +262,28 @@ impl Query {
         kind: u16,
         periods: &Periods,
     ) -> Option<bool> {
-        found.filter(|is_requested| *is_requested || self.has_requests(kind, periods))
+        found.filter(|is_requested| *is_requested || self.knows_requests(kind, periods).is_ok())
     }
 
     /// The marks that are `null` in some item of a page, with the reason that they share: the installation does not have
     /// each request, or the job has not closed the day on which the item arrived.
     pub(crate) fn unknown_of(&self, items: &[EventItem], asked: Asked) -> Missing {
         let mut missing = Missing::default();
-        let [has_deletions, has_vanishes] = asked.has;
-        for (field, kind, has, is_null) in [
+        let [deletions, vanishes] = asked.requests;
+        for (field, known, is_null) in [
             (
                 "items.marks.deletion_requested",
-                DELETION,
-                has_deletions,
+                deletions,
                 items.iter().any(|i| i.marks.deletion_requested.is_none()),
             ),
             (
                 "items.marks.vanish_requested",
-                VANISH,
-                has_vanishes,
+                vanishes,
                 items.iter().any(|i| i.marks.vanish_requested.is_none()),
             ),
         ] {
             if is_null {
-                let word = if has {
-                    MissingWord::NotYet
-                } else {
-                    self.not_known(kind)
-                };
+                let word = known.err().unwrap_or(MissingWord::NotYet);
                 missing.0.push((field.to_owned(), word));
             }
         }
@@ -484,26 +294,9 @@ impl Query {
         missing
     }
 
-    /// Whether the installation stores the events of this kind and the record has the tags of each.
-    pub(crate) fn has_tags(&self, kind: u16, periods: &Periods) -> bool {
-        self.keeps_tags(kind) && !periods.left_out_tags(kind)
-    }
-
-    /// The same for a kind of request and the table `deletion`.
-    pub(crate) fn has_requests(&self, kind: u16, periods: &Periods) -> bool {
-        self.keeps_tags(kind) && !periods.left_out_requests(kind)
-    }
-
-    fn keeps_tags(&self, kind: u16) -> bool {
-        matches!(self.kinds.level(Kind(kind)), Level::Lean | Level::Full)
-    }
-
-    /// Why an answer over the tags of the events of this kind is not known.
-    pub(crate) fn not_known(&self, kind: u16) -> MissingWord {
-        match self.kinds.level(Kind(kind)) {
-            Level::Skip => MissingWord::NotCollected,
-            _ => MissingWord::NotMeasured,
-        }
+    /// Whether `deletion` has the targets of each stored request of `kind`; else the word.
+    pub(crate) fn knows_requests(&self, kind: u16, periods: &Periods) -> Result<(), MissingWord> {
+        periods.known(&self.kinds, kind, Of::Table("deletion"))
     }
 
     /// The stored events that cite `id` (lower-case hex) with an `e` tag, by their rows in `tags`. The word where the

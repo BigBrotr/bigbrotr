@@ -11,6 +11,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::coverage::{HISTORY, REVISIT};
 use bigbrotr_store::lookup::{Collections, Part};
+use bigbrotr_store::periods::Of;
 use clickhouse::Row;
 use serde::Deserialize;
 
@@ -40,6 +41,7 @@ const TABLES: [&str; 5] = [
 const DIRECT: [u16; 2] = [4, 1059];
 /// The relay list of an author (NIP-65).
 const RELAY_LIST: u16 = 10_002;
+const DAY_MS: i64 = 86_400_000;
 
 /// The relays whose values a document asks for.
 #[derive(Clone, Copy, Debug)]
@@ -79,18 +81,26 @@ pub(crate) async fn collections(
     };
     let (history, audited) = history(r, relay).await?;
     all.keeps = keeps(r, relay, &audited).await?;
-    if q.never_collects(&[RELAY_LIST]) {
-        all.declared_by = Err(MissingWord::NotCollected);
-    } else if let Some(day) = closed.day("relay_list_stats") {
-        all.declared_by = Ok(declared_by(r, relay, day).await?);
-        all.no_author = Some(DeclaredBy {
-            authors: 0,
-            events_share: None,
-            as_of: date(day.into()),
-        });
-    } else {
-        all.declared_by = Err(MissingWord::NotYet);
-    }
+    all.declared_by = match closed.day("relay_list_stats") {
+        _ if q.never_collects(&[RELAY_LIST]) => Err(MissingWord::NotCollected),
+        None => Err(MissingWord::NotYet),
+        Some(day) => {
+            let periods = r.periods().await?;
+            // the job of a day counts the lists as they stand after its end
+            let counted = (i64::from(day) + 1) * DAY_MS;
+            match periods.known(&q.kinds, RELAY_LIST, Of::EventsAt(counted)) {
+                Err(word) => Err(word),
+                Ok(()) => {
+                    all.no_author = Some(DeclaredBy {
+                        authors: 0,
+                        events_share: None,
+                        as_of: date(day.into()),
+                    });
+                    Ok(declared_by(r, relay, day).await?)
+                }
+            }
+        }
+    };
     if !is_collected {
         // its document shows them when collect began to read it meanwhile
         let fields = [

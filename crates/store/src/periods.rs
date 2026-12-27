@@ -13,8 +13,8 @@ use crate::config_log::policy;
 use crate::pg::rows::job::{Raise, Raises};
 
 /// The kinds whose tags a number reads: the notes, reposts, reactions, comments and zaps that cite an event, the requests
-/// to delete and to vanish, the reports, and the follow and mute lists.
-const TAGGED: [u16; 11] = [1, 3, 5, 6, 7, 16, 62, 1111, 1984, 9735, 10_000];
+/// to delete and to vanish, the reports, and the follow, mute and relay lists.
+const TAGGED: [u16; 12] = [1, 3, 5, 6, 7, 16, 62, 1111, 1984, 9735, 10_000, 10_002];
 
 /// The kinds of a request (NIP-09, NIP-62), whose targets `deletion` holds.
 const REQUESTS: [u16; 2] = [5, 62];
@@ -28,6 +28,8 @@ const DAY_MS: i64 = 86_400_000;
 pub enum Of<'a> {
     /// The events, as they stand.
     Events,
+    /// The events as they stood at this time, in Unix milliseconds: a table that a job counts anew each day.
+    EventsAt(i64),
     /// A table that a job made of them, as it stands. It has the tags of a raised event only from its next rebuild on
     /// (docs/spec/statistics.md#level-raise).
     Table(&'a str),
@@ -243,7 +245,11 @@ impl Periods {
     ) -> Result<(), MissingWord> {
         let from = i64::from(day) * DAY_MS;
         let to = from + DAY_MS;
-        let of_day: Vec<&Span> = self.spans.iter().filter(|s| s.from < to && from < s.to).collect();
+        let of_day: Vec<&Span> = self
+            .spans
+            .iter()
+            .filter(|s| s.from < to && from < s.to)
+            .collect();
         // Before the first start of collect the events came by imports, which follow the file.
         let is_skipped = match of_day.is_empty() {
             true => now.level(Kind(kind)) == Level::Skip,
@@ -254,8 +260,14 @@ impl Periods {
         }
         let raise = self.raise(kind, Of::Table(table));
         let is_over = |end: i64| raise.is_some_and(|raise| raise.started > end);
-        let rebuilt = self.raises.rebuilt.get(table).map_or(0, |rebuild| rebuild.ended);
-        let lacks = of_day.iter().any(|span| span.is_bare(kind) && !is_over(span.to))
+        let rebuilt = self
+            .raises
+            .rebuilt
+            .get(table)
+            .map_or(0, |rebuild| rebuild.ended);
+        let lacks = of_day
+            .iter()
+            .any(|span| span.is_bare(kind) && !is_over(span.to))
             || self.writers.iter().any(|writer| {
                 let touches = match writer.end {
                     End::Import(run) => {
@@ -282,13 +294,18 @@ impl Periods {
     pub fn requests_from(&self) -> i64 {
         let was_left_out = REQUESTS.iter().any(|kind| self.names(*kind));
         let rebuilt = self.raises.rebuilt.get(DELETION).filter(|_| was_left_out);
-        rebuilt.map_or(0, |rebuild| rebuild.started).max(self.import_removed)
+        rebuilt
+            .map_or(0, |rebuild| rebuild.started)
+            .max(self.import_removed)
     }
 
     /// Whether a period can have left an event of `kind` with no tags, also when a raise brought them back.
     fn names(&self, kind: u16) -> bool {
         self.spans.iter().any(|span| span.is_bare(kind))
-            || self.writers.iter().any(|writer| writer.meta.contains(&kind))
+            || self
+                .writers
+                .iter()
+                .any(|writer| writer.meta.contains(&kind))
     }
 
     /// The refetch that brought the tags of `kind` back, when `of` has them.
@@ -296,6 +313,7 @@ impl Periods {
         let raise = self.raises.served.get(&kind).copied()?;
         let (table, at) = match of {
             Of::Events => return Some(raise),
+            Of::EventsAt(at) => return Some(raise).filter(|raise| raise.ended <= at),
             Of::Table(table) => (table, i64::MAX),
             Of::TableAt(table, at) => (table, at),
         };
@@ -309,11 +327,15 @@ impl Periods {
         let raise = self.raise(kind, of);
         let is_over = |end: i64| raise.is_some_and(|raise| raise.started > end);
         let is_of_deletion = matches!(of, Of::Table(DELETION) | Of::TableAt(DELETION, _));
-        self.spans.iter().any(|span| span.is_bare(kind) && !is_over(span.to))
+        self.spans
+            .iter()
+            .any(|span| span.is_bare(kind) && !is_over(span.to))
             || self.writers.iter().any(|writer| {
                 let is_done = match writer.end {
                     End::Prune(end) | End::Removal(end) => is_over(end),
-                    End::Import(run) => self.raises.ended.get(&run).is_some_and(|end| is_over(*end)),
+                    End::Import(run) => {
+                        self.raises.ended.get(&run).is_some_and(|end| is_over(*end))
+                    }
                     End::Rebuild => !is_of_deletion || !self.raises.open.contains(DELETION),
                 };
                 writer.meta.contains(&kind) && !is_done

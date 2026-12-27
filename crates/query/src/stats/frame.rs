@@ -15,6 +15,7 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::Engine;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations;
+use bigbrotr_store::periods::Periods;
 use clickhouse::{Row, RowOwned, RowRead};
 use serde::Deserialize;
 
@@ -91,6 +92,14 @@ impl<'q> Reads<'q> {
     ) -> Result<Vec<T>, ReadError> {
         self.within(self.q.read_with(sql, params, what, self.rest))
             .await
+    }
+
+    /// What tells whether a number over the tags of a kind is known.
+    pub(super) async fn periods(&self) -> Result<Periods, ReadError> {
+        let rows = self
+            .rows("levels of the periods", Periods::SQL, &[])
+            .await?;
+        Ok(self.q.periods_of(rows).await?)
     }
 
     /// The database of the tables.

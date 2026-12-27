@@ -52,6 +52,7 @@ async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
         states.extend(self::states(r, &[&tables], is_off).await?.0);
     }
     let done = |table: &str| states.get(table).map_or(0, |state| state.done_ins);
+    let periods = r.periods().await?;
     // why there is no number of `kinds` from `source`, as `Frame::known` says it; `None`: it is known that none exists
     let cause = |source: &Source, kinds: &[u16]| {
         let is_skipped = |k: &u16| q.kinds.level(Kind(*k)) == Level::Skip;
@@ -73,7 +74,7 @@ async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
     }
     let with_items = with_items(r, &can_have).await?;
     let log = Log::read(r, u16::MAX).await?;
-    let not_yet: BTreeMap<_, _> = log.not_yet(r).await?.into_iter().collect();
+    let lacking: BTreeMap<_, _> = log.missing(r).await?.into_iter().collect();
 
     let mut missing = Missing::default();
     let mut items = Vec::new();
@@ -86,9 +87,10 @@ async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
         let newest = source.tables.newest(built.question, &written, done);
         let newest = needed.all(|table| done(table) > 0).then_some(newest);
         let of_census = source.tables.origin == Origin::Census;
-        // its references are in the tags of their events
+        // the references and the targets are in the tags of their events
         let unread = match built.question {
-            Question::Cited => cited::unknown(q, Reference::Any),
+            Question::Cited => cited::unknown(q, &periods, done("cited_day"), Reference::Any),
+            Question::DeletionCompliance => deletion_compliance::unknown(q, &periods),
             _ => None,
         };
         let why = if newest.is_none() {
@@ -104,7 +106,7 @@ async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
         // The number of a question that cannot be answered is missing with it.
         let no_now = built.headline.filter(|_| now.is_none() && why.is_none());
         let no_now = no_now.and_then(|(name, args)| {
-            let word = cause(source, &kinds_of(args)).or(not_yet.get(&name).copied())?;
+            let word = cause(source, &kinds_of(args)).or(lacking.get(&name).copied())?;
             Some((format!("{}.now", built.question.word()), word))
         });
         let links = QuestionLinks {

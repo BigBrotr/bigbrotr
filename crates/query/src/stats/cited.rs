@@ -3,11 +3,12 @@
 
 use std::collections::HashMap;
 
+use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{
     AuthorRankRun, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, Denominator,
     EventItem, Missing, MissingWord, Only, Question, Reference,
 };
-use bigbrotr_core::{EventId, Kind, Level};
+use bigbrotr_store::periods::Periods;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use clickhouse::Row;
 use serde::Deserialize;
@@ -108,10 +109,11 @@ pub async fn cited(
     found.truncate(frame.limit);
     let mut last = found.last().map(|c| c.place);
 
+    let periods = r.periods().await?;
     let mut missing = Missing::default();
     let mut ranking = None;
     let mut known = |(field, reference): (&str, Reference)| {
-        let word = unknown(q, reference);
+        let word = unknown(q, &periods, frame.day, reference);
         missing.0.extend(word.map(|word| (field.to_owned(), word)));
         word.is_none()
     };
@@ -176,16 +178,24 @@ pub async fn cited(
     .await
 }
 
-/// Why no reference of this kind is known: no event of its kinds is stored with its tags.
-pub(super) fn unknown(q: &Query, reference: Reference) -> Option<MissingWord> {
-    let levels = reference.kinds().iter().map(|k| q.kinds.level(Kind(*k)));
-    let levels: Vec<Level> = levels.collect();
-    if levels.iter().all(|level| *level == Level::Skip) {
-        return Some(MissingWord::NotCollected);
+/// Why no reference of this kind is known on the insert day `day`: of none of its kinds the events of that day are all
+/// stored with their tags.
+pub(super) fn unknown(
+    q: &Query,
+    periods: &Periods,
+    day: u16,
+    reference: Reference,
+) -> Option<MissingWord> {
+    let mut word = None;
+    for kind in reference.kinds() {
+        match periods.known_on(&q.kinds, *kind, day, TABLES.needed[0]) {
+            Ok(()) => return None,
+            // that events came and were not counted says more than that some never came
+            Err(why) if word != Some(MissingWord::NotMeasured) => word = Some(why),
+            Err(_) => {}
+        }
     }
-    let has_no_tags = |level: &Level| matches!(level, Level::Skip | Level::Meta);
-    let is_unknown = levels.iter().all(has_no_tags);
-    is_unknown.then_some(MissingWord::NotMeasured)
+    word
 }
 
 /// The stored events among `found`, by id, and what is not known of their marks. An event that is not here is proved

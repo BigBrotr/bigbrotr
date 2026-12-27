@@ -652,7 +652,7 @@ async fn needed(
             Table::Day(step) => is_pruned(job, session, step).await?,
             _ => false,
         };
-        let tags_of = lists.or((name == "deletion").then_some(OF_DELETION));
+        let tags_of = lists.or(tags_of(name));
         let is_asked = asked.contains(&lock_of(name))
             || match tags_of {
                 Some(kinds) => job::lacks_refetched(&session.pg, name, kinds).await?,
@@ -668,8 +668,16 @@ async fn needed(
     Ok(needed)
 }
 
-/// The kinds whose tags `deletion` reads.
-const OF_DELETION: &[u16] = &[5, 62];
+/// The kinds whose tags the table `name`, which holds no lists, keeps numbers over (docs/spec/statistics.md#level-raise,
+/// rule 5).
+fn tags_of(name: &str) -> Option<&'static [u16]> {
+    match name {
+        "deletion" => Some(&[5, 62]),
+        "author_counts" => Some(&[1, 7, 1984]),
+        "cited_day" => Some(&[1, 6, 7, 16, 1111, 9735]),
+        _ => None,
+    }
+}
 
 /// Whether a prune action took lists of `step` since its last rebuild: until the next one a day would count by them.
 pub(super) async fn is_pruned(job: Job<'_>, session: &Session, step: &Step) -> Result<bool, Error> {

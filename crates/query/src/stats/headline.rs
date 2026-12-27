@@ -20,6 +20,7 @@ use crate::cost::answered;
 use crate::denominator::{month_name, month_of};
 use crate::doors::rows;
 use crate::error::date;
+use crate::provenance::Days;
 use crate::{Budget, Query, ReadError};
 
 /// A value that moved by this many percent of itself or more is a revision (start value).
@@ -30,6 +31,8 @@ const COVERAGE: u8 = 5;
 const DAYS: u16 = 7;
 /// The periods of a series at most.
 const SERIES: usize = 13;
+/// The days from the first one of the last ended month to the newest insert day, at most.
+const BACK: u16 = 62;
 
 /// The tables of the headlines that say which relay map and which days the numbers are of.
 const TABLES: [&str; 3] = ["coverage_month", "kind_day", "replication"];
@@ -41,6 +44,23 @@ pub struct SummaryAsk {
     pub range: Range,
     /// An insert day, days since 1970-01-01: the log up to it.
     pub as_of: Option<u16>,
+}
+
+/// The kinds that a headline counts alone; none for every kind.
+fn kinds(name: Headline) -> &'static [u16] {
+    match name {
+        Headline::AuthorsNoteMonth | Headline::OneRelayShare | Headline::RelaysP50 => &[1],
+        _ => &[],
+    }
+}
+
+/// Whether the headline counts the relays that events arrived from.
+fn counts_arrivals(name: Headline) -> bool {
+    use Headline::{OneRelayShare, Relays90, RelaysHalf, RelaysMonth, RelaysP50};
+    matches!(
+        name,
+        RelaysMonth | RelaysHalf | Relays90 | OneRelayShare | RelaysP50
+    )
 }
 
 /// The headline numbers of each period, as shown first and as shown last.
@@ -127,7 +147,7 @@ pub async fn summary(
         };
         // An older cut is one of a past day, which gets no more headlines.
         let missing = match day == newest {
-            true => log.not_yet(r).await?.into_iter(),
+            true => log.missing(r).await?.into_iter(),
             false => Vec::new().into_iter(),
         };
         let missing = missing.filter(|(name, _)| is_named(name));
@@ -289,28 +309,37 @@ impl Log {
         Log { entries, unknown }
     }
 
-    /// The headlines that the log, read up to its newest day, does not have and that a job can still bring, each with
-    /// the word for it. One that had its turn and has no row has no event in its periods.
-    pub(super) async fn not_yet(
+    /// The headlines that the log, read up to its newest day, does not have, each with the word for it. One that had its
+    /// turn, whose events come here and whose arrivals were recorded, has no event in its periods and no word.
+    pub(super) async fn missing(
         &self,
         r: Reads<'_>,
     ) -> Result<Vec<(Headline, MissingWord)>, ReadError> {
         let lacks = |name: &Headline| self.newest(*name).is_none();
-        let mut lacking: Vec<Headline> = Headline::ALL.iter().copied().filter(lacks).collect();
+        let lacking: Vec<Headline> = Headline::ALL.iter().copied().filter(lacks).collect();
         if lacking.is_empty() {
             return Ok(Vec::new());
         }
         let turns = r.within(async { Ok(r.q.coordination.lock().await.headlines().await?) });
         let turns = turns.await?;
-        lacking.retain(|name| !turns.written.contains(name.as_str()));
         let has_census = !Origin::Census.is_off(r).await?;
-        let word = |name| match name {
-            Headline::RelaysAnswered if !has_census => MissingWord::NotMeasured,
-            Headline::RelaysAnswered => MissingWord::NotYet,
-            _ if !r.q.collect.runs => MissingWord::NotCollected,
-            _ => MissingWord::NotYet,
+        let off = r.within(r.q.unrecorded_days(r.rest)).await?;
+        let day = u16::try_from(turns.day).unwrap_or(0);
+        let is_off = |(first, last): &Days| *first <= day && *last >= day.saturating_sub(BACK);
+        let word = |name: Headline| match name {
+            Headline::RelaysAnswered if !has_census => Some(MissingWord::NotMeasured),
+            _ if name != Headline::RelaysAnswered && r.q.never_collects(kinds(name)) => {
+                Some(MissingWord::NotCollected)
+            }
+            _ if !turns.written.contains(name.as_str()) => Some(MissingWord::NotYet),
+            Headline::EventsOnRelaysTotal => Some(MissingWord::NotRecorded),
+            _ => (counts_arrivals(name) && off.iter().any(is_off))
+                .then_some(MissingWord::NotRecorded),
         };
-        Ok(lacking.into_iter().map(|name| (name, word(name))).collect())
+        let lacking = lacking.into_iter();
+        Ok(lacking
+            .filter_map(|name| Some((name, word(name)?)))
+            .collect())
     }
 
     /// The periods of `name`, the oldest first.

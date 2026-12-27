@@ -8,6 +8,7 @@ use bigbrotr_core::doc::{
     DeletionComplianceItem, DeletionComplianceMeaning, Missing, MissingWord, NoParams, Question,
 };
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_store::periods::Periods;
 use clickhouse::Row as ChRow;
 use serde::Deserialize;
 
@@ -120,14 +121,15 @@ pub async fn deletion_compliance(
         };
         let items = rows.into_iter().map(item).collect::<Result<Vec<_>, _>>();
         let items = items.map_err(broken(VIEW))?;
-        // with no request stored there is no target, whatever its kind
-        let needs = if q.never_collects(&REQUESTS) {
-            &REQUESTS[..]
-        } else {
-            &kinds
-        };
         let mut missing = Missing::default();
-        let items = frame.known(q, items, ("items", needs), &mut missing);
+        // a request with no tags names no target, and with none stored there is none, whatever its kind
+        let items = match unknown(q, &r.periods().await?) {
+            Some(word) => {
+                missing.0.push(("items".to_owned(), word));
+                None
+            }
+            None => frame.known(q, items, ("items", &kinds), &mut missing),
+        };
         let params = NoParams {};
         let page = frame.page(next);
         Ok(q.give(DeletionComplianceDoc {
@@ -143,6 +145,13 @@ pub async fn deletion_compliance(
         }))
     })
     .await
+}
+
+/// Why the targets of the requests are not known.
+pub(super) fn unknown(q: &Query, periods: &Periods) -> Option<MissingWord> {
+    REQUESTS
+        .iter()
+        .find_map(|kind| q.knows_requests(*kind, periods).err())
 }
 
 /// The rows of the page of `frame` that the condition `of` takes, and one more when others follow.
