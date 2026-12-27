@@ -9,11 +9,17 @@ use super::{ops, page, record};
 /// Property: while collect lives and has written no row, the command, `/v1/status` and the page say `starting` in the
 /// same words at once, with exit 0 and `200`, and that the disk is not known yet; what a script asks, `health`, is not
 /// ready, and `doctor` does not say that nothing is to do. A part that draws the row alone, and all of them once collect
-/// is gone, answer `no-status`. Source of truth: docs/spec/cli.md#status and docs/spec/api.md#problems; the session of
-/// collect, which this test holds in its place.
+/// is gone, answer `no-status`; but on tables that are new collect has no session yet, and it is `starting` too. Source
+/// of truth: docs/spec/cli.md#status and docs/spec/api.md#problems; the session of collect, which this test holds in its
+/// place, and the time in the ledger.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn starting_on_every_surface() {
     let db = record::database().await;
+    let made = async |ago: &str| {
+        let sql = format!("UPDATE schema_migrations SET applied = now() - interval '{ago}'");
+        db.postgres().batch_execute(&sql).await.unwrap();
+    };
+    made("1 day").await;
     let surfaces = Surfaces::new(&db).await;
     let bearer = format!("Authorization: Bearer {}", ops());
     let served = |path: &str| page(surfaces.addr, path, &[&bearer]);
@@ -69,4 +75,10 @@ async fn starting_on_every_surface() {
     assert_eq!(gone.0, 503, "{}", gone.2);
     assert_eq!(json(&gone.2)["type"], "/docs/problems#no-status");
     no_status(&["status"]);
+
+    made("5 seconds").await;
+    let (exit, out, _) = surfaces.run(&["status", "--json"]);
+    assert_eq!((exit, &json(&out)["verdict"]), (Some(0), &verdict), "{out}");
+    let (code, _, api) = served("/v1/status");
+    assert_eq!((code, &json(&api)["verdict"]), (200, &verdict), "{api}");
 }
