@@ -289,6 +289,15 @@ mod tests {
         );
         let numbers = days.numbers.as_str();
         assert!(numbers.contains("9 of 24 hours counted") && numbers.contains("so far"));
+        // in the first hour of a day the last count is of the day before
+        let days = movement(&doc(Last::Month, vec![of(24), of(9), row(None)]), |_| {
+            String::new()
+        });
+        let days = days.charts[0].chart.figure.as_str();
+        assert!(
+            days.contains(" in part") && !days.contains("so far"),
+            "{days}"
+        );
         // two weeks each from 2026-12-08 on: a tick has its month and its year
         let long = movement(&doc(Last::All, vec![row(Some(7)); 28]), |_| String::new());
         let long = long.charts[2].chart.figure.as_str();

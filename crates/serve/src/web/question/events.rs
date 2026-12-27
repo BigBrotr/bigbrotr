@@ -18,7 +18,7 @@ use bigbrotr_query::stats::{
     self, EventsAsk, GroupsAsk, Paging, Range, Since, Sort, When, insert_day,
 };
 
-use super::over_time::{MOST_DAYS, OverTime};
+use super::over_time::{OverTime, is_long, most_days};
 use super::{Counted, Field, Question, TIMES, silent};
 use crate::http::Problem;
 use crate::http::api::stats::{paging, range};
@@ -58,6 +58,8 @@ struct Asked {
     ask: EventsAsk,
     /// Days since 1970-01-01.
     today: i64,
+    /// The days of the chart at most.
+    days: u16,
 }
 
 /// The documents of the page.
@@ -113,14 +115,16 @@ pub(in crate::web) async fn events(
         as_of: p.one("as_of", insert_day),
         without_disk: true,
     };
+    let days = most_days(&own);
     let mut of_page = p.page();
     if !own.has("limit") {
-        of_page.limit = MOST_DAYS;
+        of_page.limit = days;
     }
     let asked = Asked {
         own,
         ask,
         today: unix_ms(SystemTime::now()).div_euclid(DAY_MS),
+        days,
     };
     let read = match p.read() {
         Ok(()) => asked.read(&visit, paging(&of_page)).await,
@@ -317,7 +321,17 @@ impl Asked {
 
     /// The question with what can be asked of it, and no number.
     fn question(&self, notices: Vec<Html>) -> Question<'_> {
-        let field = |name: &'static str, label, hint| Field {
+        let mut fields = vec![
+            ("since", "From", "2026-01, 2026-11-28, all"),
+            ("until", "To", "2026-12, 2026-12-08"),
+            ("month", "Only the month", "2026-11"),
+            ("kinds", "Only the kinds", "1, 30023"),
+            ("as_of", "As counted on", "2026-12-08"),
+        ];
+        if is_long(&self.own) {
+            fields.push(("period", "One column", "day, month"));
+        }
+        let field = |(name, label, hint): (&'static str, _, _)| Field {
             id: format!("f-{name}"),
             name: name.to_owned(),
             label,
@@ -334,13 +348,7 @@ impl Asked {
             notices,
             errors: &[],
             choices: self.choices(),
-            fields: vec![
-                field("since", "From", "2026-01, 2026-11-28, all"),
-                field("until", "To", "2026-12, 2026-12-08"),
-                field("month", "Only the month", "2026-11"),
-                field("kinds", "Only the kinds", "1, 30023"),
-                field("as_of", "As counted on", "2026-12-08"),
-            ],
+            fields: fields.into_iter().map(field).collect(),
             chart: None,
             next: None,
             under: None,
@@ -351,6 +359,17 @@ impl Asked {
 
     fn choices(&self) -> Choices {
         let own = &self.own;
+        let every = Choice {
+            text: "every kind".to_owned(),
+            href: own.to(PATH, &["kinds", "family", "cursor"], &[]),
+            is_here: false,
+        };
+        if is_long(own) {
+            // each other link would have the filter once more: the form, which is open, has it once
+            return Choices {
+                groups: vec![("Kinds", vec![every])],
+            };
+        }
         // so many months, the one that still runs with them: the same start by day and by month
         let back = |months: i64| Some(month_of(month_before(self.newest(), months - 1)));
         // the one with no start is what a request with none has
@@ -384,11 +403,6 @@ impl Asked {
         });
         let mut groups = vec![("Period", spans.into()), ("One column", by.into())];
         if let Some(which) = self.of_which() {
-            let every = Choice {
-                text: "every kind".to_owned(),
-                href: own.to(PATH, &["kinds", "family", "cursor"], &[]),
-                is_here: false,
-            };
             let these = Choice {
                 text: which,
                 href: own.to(PATH, &["cursor"], &[]),
@@ -464,6 +478,7 @@ impl Asked {
             what: "Events seen",
             unit: "events",
             span,
+            most_days: self.days,
             values: points.iter().map(|p| (p.start, value(p))).collect(),
             none: "no event seen",
         }
@@ -651,7 +666,8 @@ impl Asked {
             ..Source::new(&views, as_of_ms).of_list(context.json(json))
         };
         let mut sources = vec![source(counted.document.clone(), self.sql(span))];
-        if let Some(of) = &read.month {
+        // a long filter is not written once more for each of the others
+        if let Some(of) = read.month.as_ref().filter(|_| !is_long(&self.own)) {
             let without = ["tables", "since", "until", "limit", "cursor"];
             let of_month = |by, last| {
                 let with = [("by", by), ("period", "month"), ("month", &*of.month), last];
@@ -667,7 +683,7 @@ impl Asked {
     /// The address of the document of the chart.
     fn document(&self) -> String {
         let period = if self.is_by_month() { "month" } else { "day" };
-        let limit = MOST_DAYS.to_string();
+        let limit = self.days.to_string();
         let limit = self.given("limit").unwrap_or(&limit);
         let with = [
             ("by", "all"),
@@ -748,6 +764,7 @@ mod tests {
             own: Address(Vec::new()),
             ask: EventsAsk::default(),
             today: 20_797,
+            days: 400,
         };
         let failed = || {
             Err(ReadError::SearchBuilding {

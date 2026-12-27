@@ -51,7 +51,8 @@ pub use timeline::{Arrival, timeline};
 pub enum Value {
     /// Counted for its whole period.
     Whole(f64),
-    /// Counted for a part of its period, with the words that say which: "until 09:14 UTC". A column is an outline.
+    /// Counted for a part of its period, with the words that say which: "so far" or "until 09:14 UTC" in the period of now,
+    /// "from 14:20 UTC" or "9 of 24 hours counted" in one that has ended. A column is an outline.
     Part(f64, String),
     /// Counted with low coverage: a hatched column with its height, and no point of a line, because the step to it is
     /// mostly the collector.
@@ -88,6 +89,17 @@ impl Value {
             Value::Whole(v) | Value::Part(v, _) => Some(*v),
             Value::Low(_) | Value::None(_) => None,
         }
+    }
+
+    /// The words of a label for a value of a part of its period.
+    fn of_part(&self) -> Option<&'static str> {
+        let Value::Part(_, words) = self else {
+            return None;
+        };
+        let is_now = ["so far", "until "]
+            .iter()
+            .any(|now| words.starts_with(now));
+        Some(if is_now { "so far" } else { "in part" })
     }
 
     /// The words beside the value.

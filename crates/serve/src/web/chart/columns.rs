@@ -191,15 +191,16 @@ pub(super) fn bars(drawing: &mut Drawing, scale: &Scale, values: &[Value], wide:
     drawing.push_paths(field, [Path::line("bar".to_owned(), path)]);
 }
 
-/// The last value: "so far" for a part of a period, its period when a gap follows it. Before a gap there is no room for
+/// The last value: "so far" or "in part" for a part of a period, its period when a gap follows it. Before a gap there is no room for
 /// "low coverage" too: the key names the hatch.
 pub(super) fn last(plot: &Plot<'_>, values: &[Value], n: usize) -> Option<Last> {
     let (k, v) = known(values).pop()?;
     let mut parts = vec![("val", number(v))];
-    match values.get(k) {
-        Some(Value::Part(..)) => parts.push(("word", " so far".to_owned())),
-        Some(Value::Low(_)) if k + 1 == n => parts.push(("word", format!(" {LOW}"))),
-        _ => {}
+    let value = values.get(k);
+    if let Some(words) = value.and_then(Value::of_part) {
+        parts.push(("word", format!(" {words}")));
+    } else if let Some(Value::Low(_)) = value.filter(|_| k + 1 == n) {
+        parts.push(("word", format!(" {LOW}")));
     }
     if k + 1 < n {
         parts.push(("word", plot.x.joint().to_owned()));

@@ -29,6 +29,14 @@ impl Address {
         Address(given.iter().filter_map(clean).collect())
     }
 
+    /// The bytes of the parameters.
+    pub(super) fn bytes(&self) -> usize {
+        self.0
+            .iter()
+            .map(|(name, value)| name.len() + value.len() + 2)
+            .sum()
+    }
+
     pub(super) fn has(&self, name: &str) -> bool {
         self.0.iter().any(|(n, _)| n == name)
     }
