@@ -1440,7 +1440,8 @@ async fn after_removals(db: &TempDb, n: u64, hour: i64, ms: i64) -> Vec<(String,
 // created_at, makes the answer `absent` with its cause and its end from its own millisecond on, until a later `back` or
 // a sighting at or after it, by any method; the newest removal counts, and a horizon is the cause before any other. An
 // event at the horizon is not below it. A horizon proves absence also on a relay that never gave the event; a session
-// that proves absence has no cause. A kind of the restricted set has no removal and no absence. An event that a prune
+// that proves absence has no cause, and proves none of a replaced version. A kind of the restricted set has no removal
+// and no absence. An event that a prune
 // removed is `unknown` also after a gone row, and one that came again after the prune has its removals. bb.presence_of
 // gives the answers of bb.presence. Source of truth: docs/spec/data.md#presence and the rows written here, answered by
 // hand.
@@ -1837,6 +1838,8 @@ async fn presence_reads_removals() {
         let c = match n {
             7 => "unknown restricted_kind - -",
             12 | 13 => "unknown removed - -",
+            // The record holds a newer profile, so the walk of the relay says nothing of this one.
+            9 => "unknown not_provable - -",
             _ => "absent - - 2",
         };
         let want = [

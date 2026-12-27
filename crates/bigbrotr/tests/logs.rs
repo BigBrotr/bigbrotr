@@ -17,6 +17,8 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
 mod common;
+#[path = "common/record.rs"]
+mod record;
 
 use common::role::{
     Collect, DEADLINE, count, env, epochs, live_open, recent, replay, replay_at, urls, wait_until,
@@ -333,7 +335,8 @@ async fn epoch_line_is_debug() {
 async fn relay_events_are_debug() {
     const RELAYS: usize = 20;
     const CLOSED: usize = 10;
-    let db = TempDb::new().await;
+    // With the relay map, as an installation has it: a read that fails is a line of the role.
+    let db = record::database().await;
     let net = replay(RELAYS, Vec::new(), Rate::off()).await;
     let c = Collect::spawn(&env(&db, &urls(&net)), &["-v"], Stdio::null());
     live_open(&db, &c, 20).await;

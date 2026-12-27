@@ -1974,7 +1974,8 @@ async fn revisits_apart() {
 
 // Property: an audit, the revisit whose `filter` says `"audit":true` too, is no last revisit of its relay, and it is what
 // `compared_since` gives, beside the NIP-77 sessions of history: of each relay and each asked bottom the start of the
-// newest one that ended `ok` at or after the instant and covered a window down to that bottom. Neither a walk, a revisit
+// newest one that ended `ok` at or after the instant and covered a window that holds that bottom, also of a window over
+// more than one of them. Neither a walk, a revisit
 // of the recent window, a session with another end, one that covered nothing, one that stopped above the bottom nor an
 // earlier one is it. `last_ok` is the newest history session of a relay that ended `ok` and started before an instant,
 // whatever its method. Read as the user `collect`. Source of truth: the rows below, by hand from
@@ -2007,6 +2008,10 @@ async fn audits_apart() {
         row(9, 2, "neg", audit, october, 60, "ok"),
         row(10, 2, "neg", audit, october, 5, "open"),
         row(11, 3, "neg", audit, november, 48, "ok"),
+        Row {
+            t_to: november + 1,
+            ..row(12, 4, "neg", "{}", october - 1, 4, "ok")
+        },
     ];
     insert_unmerged(&db, &rows).await;
     let collect = db.store_as("collect").await;
@@ -2018,6 +2023,8 @@ async fn audits_apart() {
         (RelayId(1), october, hour(21)),
         (RelayId(1), november, hour(26)),
         (RelayId(3), november, hour(49)),
+        (RelayId(4), october, hour(5)),
+        (RelayId(4), november, hour(5)),
     ];
     assert_eq!(found, want);
     let revisited = collect.revisits(since).await.unwrap();
@@ -2031,7 +2038,7 @@ async fn audits_apart() {
         Some(hour(11))
     );
     assert_eq!(collect.last_ok(RelayId(2), hour(61)).await.unwrap(), None);
-    assert_eq!(collect.last_ok(RelayId(4), hour(0)).await.unwrap(), None);
+    assert_eq!(collect.last_ok(RelayId(5), hour(0)).await.unwrap(), None);
 }
 
 // Property: `pruned_partitions` names the months that a prune by whole months, by provenance or by `keep` took, and the

@@ -819,7 +819,7 @@ mod tests {
                 labels += 1;
             }
         }
-        // 5 x 3 spot checks with two labels each; the 12 verdicts of admission; one answer; one table in each of the two
+        // 6 x 3 spot checks with two labels each; the 12 verdicts of admission; one answer; one table in each of the two
         // table families; the lane and the step on each of the 13 bucket samples, the sum and the count of the chain
         // histogram; one lane of the commit limit;
         // one pool in each of the two permit families; one method of the received bytes; one socket state; one state
@@ -828,7 +828,7 @@ mod tests {
         let rules = crate::alerts::RULES.len();
         assert_eq!(
             labels,
-            15 * 2 + 12 + 1 + 2 + (13 + 2) * 2 + 1 + 2 + 1 + 1 + 2 + 1 + rules + 2 + 5 + 2
+            18 * 2 + 12 + 1 + 2 + (13 + 2) * 2 + 1 + 2 + 1 + 1 + 2 + 1 + rules + 2 + 5 + 2
         );
     }
 

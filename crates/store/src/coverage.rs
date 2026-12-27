@@ -359,8 +359,8 @@ impl Store {
     }
 
     /// The NIP-77 sessions that ended `ok` at or after `since` and compared the set of their relay down to one of
-    /// `bottoms`, the first seconds that history asks of the months: an audit or a session of history. Per relay and bottom
-    /// the start of the newest, in Unix seconds.
+    /// `bottoms`, the first seconds that history asks of the months, or below it: an audit or a session of history. Per
+    /// relay and bottom the start of the newest, in Unix seconds.
     pub async fn compared_since(
         &self,
         since: SystemTime,
@@ -369,10 +369,12 @@ impl Store {
         let rows: Vec<(u32, u64, u32)> = self
             .clickhouse()
             .query(&format!(
-                "SELECT relay, t_from, toUnixTimestamp(max(started)) FROM sessions FINAL \
-                 WHERE method = 'neg' AND status = 'ok' AND t_from < t_to AND t_from IN ? \
+                "SELECT relay, arrayJoin(arrayFilter(b -> t_from <= b AND b < t_to, ?)) AS bottom, \
+                   toUnixTimestamp(max(started)) \
+                 FROM sessions FINAL \
+                 WHERE method = 'neg' AND status = 'ok' AND t_from < t_to \
                    AND ended >= fromUnixTimestamp64Milli(?) AND ({AUDIT} OR NOT {REVISIT}) \
-                 GROUP BY relay, t_from"
+                 GROUP BY relay, bottom"
             ))
             .bind(bottoms)
             .bind(unix_ms(since))
