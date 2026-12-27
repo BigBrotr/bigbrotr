@@ -11,7 +11,7 @@
   {%- for row in rows -%}
   <tr><th scope="row">{{ fmt::said(row.name) }}</th>
   {%- if let Some(all) = row.all -%}<td colspan="{{ columns.len() }}"><span class="muted">{{ all }}</span></td>
-  {%- else -%}{% for cell in row.cells %}<td>{% if let Some(cell) = cell %}<span class="say">{{ cell }}</span>{% else %}<span class="na">–</span>{% endif %}</td>{% endfor %}{% endif -%}
+  {%- else -%}{% for cell in row.cells %}<td class="w">{% if let Some(cell) = cell %}{{ cell }}{% else %}<span class="na">–</span>{% endif %}</td>{% endfor %}{% endif -%}
   </tr>
   {%- endfor -%}
   </tbody>
