@@ -880,6 +880,9 @@ async fn status_without_clickhouse() {
     let count = "/v1/events/count?kinds=1";
     assert_eq!(answer(addr, count).await.ok()["count"], 0);
     governor::upsert(db.postgres(), &tick()).await.unwrap();
+    // On the tables of a new installation collect would be on its way.
+    let old = "UPDATE schema_migrations SET applied = now() - interval '1 day'";
+    db.postgres().batch_execute(old).await.unwrap();
     // maintain has evaluated the rules at its tick
     let roles = "INSERT INTO role_status \
         SELECT role, now(), 'running', now(), \
