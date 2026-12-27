@@ -801,13 +801,20 @@ async fn deletion_of_today() {
 mod lookup {
     use super::*;
 
-    /// The kind 5 of the stored events as the job reads them: its own statement, as this crate may not depend on the
-    /// crate of the jobs. The vanish requests with `ALL_RELAYS` beside them.
+    /// The kind 5 of the stored events as the job reads them: its own statement for one slice of all of them, as this
+    /// crate may not depend on the crate of the jobs. The vanish requests with `ALL_RELAYS` beside them.
     async fn requests(db: &TempDb) {
         let sql = include_str!("../../jobs/sql/deletion.sql")
-            .replace("INSERT INTO deletion_next", "INSERT INTO deletion")
+            .replace("INSERT INTO deletion_slice", "INSERT INTO deletion")
             .replace("FROM day_new", "FROM (SELECT *, 0 AS readded FROM events)");
-        run(db, &sql).await;
+        (db.clickhouse().query(&sql))
+            .param("a", 0)
+            .param("b", u64::MAX)
+            .param("i", "00".repeat(32))
+            .param("j", "ff".repeat(32))
+            .execute()
+            .await
+            .unwrap();
         let vanish = "INSERT INTO deletion (tk, target, author, scope, del_ca) \
                       SELECT 'v', toString(pubkey), pubkey, '', max(created_at) FROM events \
                       WHERE kind = 62 AND has(tags, ['relay', 'ALL_RELAYS']) GROUP BY pubkey";

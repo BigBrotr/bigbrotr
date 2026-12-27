@@ -30,6 +30,7 @@ FROM (
               SELECT kind, author, created_at, id FROM list_versions
               WHERE tags_known = 1 AND author BETWEEN unhex({p:String}) AND unhex({q:String}))
             AND t[1] = 'p' AND match(key, '^[0-9a-f]{64}$') AND key != repeat('0', 64) AND unhex(key) != pubkey
+          SETTINGS max_block_size = 128, use_query_condition_cache = 0  -- as in day_bodies.sql
         ) AS e
         INNER JOIN (
           SELECT kind, author, now, created_at, id, n FROM list_versions
