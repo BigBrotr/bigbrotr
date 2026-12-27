@@ -528,7 +528,8 @@ async fn replaced_in_the_same_audit() {
 }
 
 // Property: an audit that its visit ends is whole, and the next one goes on below it: the audits of a month lie end to end
-// down to its bottom, each `ok`, also over a restart in the middle, with `compared` the local ids in its own window; an id that the relay lost gets its
+// down to its bottom, each `ok`, also over a restart in the middle, with `compared` the ids that the relay had given in its
+// own window before it began, also those that came to an audit which the stop cut; an id that the relay lost gets its
 // `gone` row from the audit whose window holds it, or is in the horizon of that audit when it is older than all that the
 // relay has there. The bodies that the audit itself got count as held: the relay gets 60 old events after history covered
 // the month, and nothing asks it for them before the audit. Hostile: a visit of 0, so each audit has one piece.
@@ -566,7 +567,8 @@ async fn a_visit_leaves_the_rest_of_the_month() {
     }
     role.skip(DAY);
     audited(&mut role, &db, r, 1).await;
-    let first_step = role.steps();
+    // The plan goes on while the role stops: the next one starts after all that came to this one.
+    let first_step = role.steps() + 2 * HOUR_S / STEP_S;
     role.stop().await;
     let mut role = Role::start_with(
         &db,
@@ -601,8 +603,21 @@ async fn a_visit_leaves_the_rest_of_the_month() {
                 .filter(|e| (a.covered.0..a.covered.1).contains(&e.created_at));
             of.map(|e| (*e).clone()).collect()
         };
-        let known: Vec<&Event> = held.iter().chain(&lost).collect();
-        assert_eq!(a.compared, u64::try_from(within(&known).len()).unwrap());
+        let local: u64 = db
+            .clickhouse()
+            .query(
+                "SELECT uniqExact(id) FROM sightings WHERE relay = ? AND created_at >= ? AND created_at < ? \
+                 AND first_seen < (SELECT started FROM sessions FINAL WHERE relay = ? AND id = ?)",
+            )
+            .bind(r.0)
+            .bind(a.covered.0)
+            .bind(a.covered.1)
+            .bind(r.0)
+            .bind(a.id)
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(a.compared, local, "{audits:?}");
         let holds = within(&held.iter().chain(&late).collect::<Vec<_>>());
         let oldest = holds.iter().map(|e| e.created_at).min();
         let t_min = oldest.unwrap_or(a.covered.1);
