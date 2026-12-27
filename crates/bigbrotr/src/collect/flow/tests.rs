@@ -1068,6 +1068,13 @@ fn history_on(clock: &Manual) -> Clocks {
     }
 }
 
+/// The clocks of a test that looks at cold rows of history: that lane seals no epoch before the end of its input. An
+/// epoch of history takes cold rows also before they are due (docs/spec/flow.md#epoch, "Hot and cold months"), so
+/// under a clock that runs they can be gone at each look.
+fn history_held() -> Clocks {
+    history_on(&Manual::new(now_ms()))
+}
+
 struct Wiring {
     /// The hot months of the chain; the other months wait as cold rows.
     hot: Hot,
@@ -1087,14 +1094,17 @@ struct Wiring {
 }
 
 impl Role {
-    /// `hot`: the hot months of the chain; the other months wait as cold rows. The chain has the largest cold quota
-    /// and the wall clock.
+    /// `hot`: the hot months of the chain; the other months wait as cold rows, those of history until the stop. The
+    /// chain has the largest cold quota and, but for that, the wall clock.
     async fn start(db: &TempDb, ids: Arc<dyn Ids>, limits: governor::Limits, hot: Hot) -> Role {
         let wiring = Wiring {
             hot,
             cold_quota: store_chain::COLD_QUOTA_MAX,
             cold_per_relay: config::COLD_PER_RELAY,
-            clock: wall(),
+            clock: match hot {
+                Hot::Every => wall(),
+                Hot::Recent => history_held(),
+            },
             stage: Arc::new(store_chain::Wall),
             checks: false,
             table: None,
@@ -2433,7 +2443,7 @@ async fn status_rows_pinned_and_invalid() {
         hot: Hot::Recent,
         cold_quota: store_chain::COLD_QUOTA_MAX,
         cold_per_relay: config::COLD_PER_RELAY,
-        clock: wall(),
+        clock: history_held(),
         stage: Arc::new(store_chain::Wall),
         checks: true,
         table: None,
