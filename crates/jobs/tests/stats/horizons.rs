@@ -112,10 +112,11 @@ const STATEMENT: u64 = 454 << 20;
 
 /// A month of 40,000 events of `KINDS` kinds, each on five of `RELAYS` relays, whose audits found every day another
 /// horizon of the whole relay and, with `by_kind`, one of each kind; each day the row of the whole relay leaves out other
-/// kinds.
+/// kinds. Half of the 500 authors asked every relay to vanish, after it gave their events.
 async fn drops(by_kind: bool) -> Rig {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
+    rig.checkpoint("relay_day", D, "ok").await;
     rig.ch(&format!(
         "INSERT INTO relays (id, url, network) SELECT 100 + number, concat('wss://d', toString(number), '.example'), 'clearnet' \
          FROM numbers({RELAYS})"
@@ -136,6 +137,27 @@ async fn drops(by_kind: bool) -> Rig {
          FROM (SELECT {event}) ARRAY JOIN range(5) AS n"
     ))
     .await;
+    let request = format!(
+        "toFixedString(toString(number), 32) AS author, {START} + 29 * {DAY} AS at, \
+         sipHash128('v', number) || sipHash128(number) AS request FROM numbers(250)"
+    );
+    for sql in [
+        format!(
+            "INSERT INTO deletion (tk, target, author, scope, del_ca, last) \
+             SELECT 'v', substring(author, 1, 32), author, '', at, (at, request) FROM (SELECT {request})"
+        ),
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+             SELECT 62, author, at, request, 'full', {D} FROM (SELECT {request})"
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT at, request, 100 + r, 'live', 0, toDateTime64({T} + 7200, 3, 'UTC'), {D}, 62 \
+             FROM (SELECT {request}) ARRAY JOIN range({RELAYS}) AS r"
+        ),
+    ] {
+        rig.ch(&sql).await;
+    }
     let audits = format!(
         "SELECT 100 + number % {RELAYS} AS relay, intDiv(number, {RELAYS}) AS i, \
                 toDateTime64({T} + i * 600 + relay, 3, 'UTC') AS at, number + 1 AS session \
@@ -197,9 +219,11 @@ async fn relays_that_drop_kinds_fit() {
             let ran = rig::month(rig.job_on(&store), &session, table(name), MONTH, 1_200_000).await;
             assert!(matches!(ran.unwrap(), Some(Run::Done { .. })), "{name}");
         }
-        for kind in ["month_events", "selective_absence", "deletion_compliance"] {
+        for kind in ["month_events", "absence_pairs", "deletion_compliance"] {
             let all = sent(&rig, kind, 1).await;
             assert!(all.iter().all(|s| s.code == 0), "{kind}: {all:?}");
+            let rows: u64 = all.iter().map(|s| s.rows).sum();
+            assert!(rows > 1_000, "{kind}: {rows} rows");
             held.push((by_kind, kind, most(&rig, kind).await));
         }
     }
