@@ -55,7 +55,7 @@ fn holds_within(limit: u64) {
 pub(crate) async fn crowd(rig: &Rig, n: u64, from: u64) {
     let url = |i: &str| format!("concat('WSS://relay', toString({i} % 5000), '.example/')");
     let lists = |events: u64, relays: u64, author: &str, seed: &str| {
-        let url = url(&format!("(number * 7 + i)"));
+        let url = url("(number * 7 + i)");
         format!(
             "SELECT 10002 AS kind, {author} AS pubkey, {from} + number % {DAY} AS created_at, \
              toFixedString(unhex(hex(sipHash128('{seed}', {from}, number))), 32) AS id, \

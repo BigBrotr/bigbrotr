@@ -1,11 +1,11 @@
 -- The {places} most cited events of the insert day {d} among the targets {p} to {q}, by the different authors of all
 -- references and of each kind of them (docs/spec/statistics.md#cited-day), from cited_day_part, whose key gives the
--- targets one after the other. Where a day does not fit, the statement takes it in ranges of targets, and
--- cited_day_places keeps the places of the day. The
--- author of the event itself does not count: id_index names it by 4 bytes of its key, and every key that begins so is
--- taken for it, together one author. An event of a restricted kind counts as one that the record does not hold: these rows
--- go to everybody, and a missing author would say that it is here and whose it is. An event so loses one author at most: only the events whose count is at most one
--- below that of the last place can have a place, and only these are looked up.
+-- targets one after the other. A day that does not fit goes in ranges of targets, and cited_day_places keeps the places
+-- of the day. The author of the event itself does not count: id_index names it by 4 bytes of its key, and every key that
+-- begins so is taken for it, together one author. An event of a restricted kind counts as one that the record does not
+-- hold: these rows go to everybody, and a missing author would say that it is here and whose it is. An event so loses one
+-- author at most: only the events whose count is at most one below that of the last place can have a place, and only
+-- these are looked up.
 INSERT INTO cited_day_slice
 WITH counted AS (
   SELECT target, [uniqExact(pk8), uniqExactIf(pk8, bitTest(refs, 0)), uniqExactIf(pk8, bitTest(refs, 1)),
