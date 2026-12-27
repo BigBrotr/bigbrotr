@@ -70,8 +70,8 @@ pub use coverage::{
     Window,
 };
 pub use cut::{
-    Citation, Cited, Complete, CountBy, Cut, Denominator, KeptMonth, Question, Rebuilding, Source,
-    thousands,
+    Citation, Cited, Complete, CountBy, Cut, Denominator, KeptMonth, METHODS, Question, Rebuilding,
+    Source, thousands,
 };
 
 pub use event::{

@@ -17,6 +17,7 @@ mod http;
 mod index;
 mod links;
 mod lists;
+mod methods;
 mod openapi;
 mod problem;
 mod public;

@@ -74,7 +74,7 @@ pub enum Question {
 }
 
 /// The page that says how each question is counted (docs/spec/api.md#resources).
-pub(super) const METHODS: &str = "/docs/methods";
+pub const METHODS: &str = "/docs/methods";
 
 impl Question {
     /// The word of `bigbrotr stats <word>`.

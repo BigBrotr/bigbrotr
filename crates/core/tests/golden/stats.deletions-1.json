@@ -49,5 +49,9 @@
   "cost": {
     "rows": 59164,
     "ms": 184
+  },
+  "links": {
+    "self": "/v1/stats/deletions?month=2026-11&as_of=2026-12-09",
+    "methods": "/docs/methods#deletions"
   }
 }

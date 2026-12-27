@@ -26,5 +26,8 @@
       "tables_bytes": 312311206000,
       "memory_bytes": 1210000000
     }
-  ]
+  ],
+  "links": {
+    "self": "/v1/status/hours?last=day"
+  }
 }

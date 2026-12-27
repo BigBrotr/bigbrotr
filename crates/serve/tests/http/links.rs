@@ -2,7 +2,7 @@
 
 use std::net::SocketAddr;
 
-use bigbrotr_serve::http::{self, Pages};
+use bigbrotr_serve::http;
 use bigbrotr_serve::web;
 use bigbrotr_store::pg::rows::governor;
 use serde_json::{Value, json};
@@ -27,8 +27,8 @@ pub(crate) async fn repeated(addr: SocketAddr, target: &str) -> (Value, String) 
 }
 
 // Property (`links::self_repeats`): the `links.self` of the document of each `GET` route gives the same document, with
-// the same link, byte for byte without `as_of_ms` and `cost`; that of a statistic with a cut names the insert day of its
-// cut, and `links.methods` of each statistic is a block of the page. The next page of a list has a link of its own, with
+// the same link, byte for byte without `as_of_ms` and `cost`; that of a statistic kept per insert day names the day of
+// its cut, and `links.methods` of each statistic is a block of the page. The next page of a list has a link of its own, with
 // its cursor. A filter that came in a body has no link. Source of truth: docs/spec/api.md#documents, the routes of
 // `/openapi.json`, and the answers themselves.
 #[tokio::test]
@@ -40,6 +40,13 @@ async fn self_repeats() {
     let app = crate::common::seeded(&db).await;
     let addr = start(app, http::api(), web::with_api(web::base())).await;
     let methods = get(addr, "/docs/methods").await;
+    let index = answer(addr, "/v1/stats").await.ok();
+    let of_index = index["items"].as_array().unwrap().iter();
+    let kept = of_index.filter(|question| question["as_of"] == "per_insert_day");
+    let kept = kept.filter_map(|question| question["links"]["self"].as_str());
+    let kept: Vec<&str> = kept
+        .chain(["/v1/stats/summary", "/v1/stats/relays/"])
+        .collect();
 
     let document = document();
     let paths = document["paths"].as_object().unwrap();
@@ -51,7 +58,8 @@ async fn self_repeats() {
         let target = filled(path).replace("{sha256}", &sha256);
         let (doc, link) = repeated(addr, &target).await;
         linked += 1;
-        if let Some(as_of) = doc["cut"]["as_of"].as_str() {
+        if kept.iter().any(|question| path.contains(question)) {
+            let as_of = doc["cut"]["as_of"].as_str().unwrap();
             assert!(link.contains(&format!("as_of={as_of}")), "{link}");
             cuts += 1;
         }
