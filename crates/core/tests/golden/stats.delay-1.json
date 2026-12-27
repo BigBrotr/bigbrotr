@@ -2,6 +2,11 @@
   "format": "bigbrotr.stats.delay/1",
   "meaning": "Published events by kind and month of created_at, by the time from created_at to their first live arrival at this installation, by the clock of its host, also while that clock was wrong.",
   "params": {},
+  "range": {
+    "since": "2026-11",
+    "until": "2026-11",
+    "wider": null
+  },
   "not_recorded": [],
   "items": [
     {
