@@ -1,16 +1,17 @@
-//! The local set of a history session (docs/spec/collect.md#nip77): the ids that a relay gave this installation, without
-//! those that an `ok` session recorded as removed there (docs/spec/collect.md#audit, "Returns"); and the ones of a session
-//! that such a set left out (`lost_ids`). Whether an id is removed is the rule of docs/spec/data.md#presence: a removal of
-//! it, a `gone` row or a horizon above its `created_at` whose audit asked its kind, has no `back` after it and is newer than
-//! the first time of the id with each method. An anonymous horizon takes no id that only authenticated sessions got.
+//! The local set of a history session (docs/spec/collect.md#nip77): the ids that a relay gave this installation, to a
+//! session with no key those that it gave with no AUTH, without those that an `ok` session recorded as removed there
+//! (docs/spec/collect.md#audit, "Returns"); and the ones of a session that such a set left out (`lost_ids`). Whether an
+//! id is removed is the rule of docs/spec/data.md#presence: a removal of it, a `gone` row or a horizon above its
+//! `created_at` whose audit asked its kind, has no `back` after it and is newer than the first time of the id with each
+//! method. An anonymous horizon takes no id that only authenticated sessions got.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use bigbrotr_core::{EventId, Kind, RelayId};
+use bigbrotr_core::{Access, EventId, Kind, RelayId};
 use serde::Deserialize;
 
 use crate::client::RowStream;
-use crate::writer::AUTHENTICATED;
+use crate::writer::{AUTHENTICATED, unseen};
 use crate::{Error, Store, ch_error};
 
 /// The ids of the newest part of a range of `created_at`, down to `from`, a whole number of seconds: each once, sorted by
@@ -72,12 +73,13 @@ fn of_kinds(kinds: Option<&[Kind]>) -> String {
 }
 
 /// The ids that `relay` gave this installation (`src = 0`) and still has, as far as the record knows, of the kinds
-/// `kinds`: those of the newest part of `[from, to)` that takes at most `most` rows. ClickHouse drops the rows of the
-/// other relays, so they cost no transfer and no memory here, and it stops where the list ends.
+/// `kinds`, that a session of `access` has to find (`unseen`): those of the newest part of `[from, to)` that takes at
+/// most `most` rows. ClickHouse drops the rows of the other relays, so they cost no transfer and no memory here, and it
+/// stops where the list ends.
 pub async fn relay_ids(
     store: &Store,
     (from, to): (u64, u64),
-    relay: RelayId,
+    (relay, access): (RelayId, Access),
     kinds: Option<&[Kind]>,
     most: usize,
 ) -> Result<NewestIds, Error> {
@@ -85,7 +87,7 @@ pub async fn relay_ids(
     let first = relay_rows(
         store,
         (from, to),
-        relay,
+        (relay, access),
         kinds,
         most.saturating_add(1),
         &removals,
@@ -94,7 +96,8 @@ pub async fn relay_ids(
         Ok(part) => Ok(part),
         Err(second) => {
             let range = (second, second + 1);
-            let rows = relay_rows(store, range, relay, kinds, usize::MAX, &removals);
+            let of = (relay, access);
+            let rows = relay_rows(store, range, of, kinds, usize::MAX, &removals);
             Ok(rows.await?.whole(second))
         }
     }
@@ -104,7 +107,7 @@ pub async fn relay_ids(
 async fn relay_rows(
     store: &Store,
     (from, to): (u64, u64),
-    relay: RelayId,
+    (relay, access): (RelayId, Access),
     kinds: Option<&[Kind]>,
     limit: usize,
     removals: &Removals,
@@ -116,13 +119,15 @@ async fn relay_rows(
             .clickhouse()
             .query(&format!(
                 "SELECT {columns} FROM sightings \
-                 WHERE created_at >= ? AND created_at < ? AND relay = ? AND src = 0{} \
+                 WHERE created_at >= ? AND created_at < ? AND relay = ? AND src = 0 \
+                   AND NOT has(?, toInt8(method)){} \
                  ORDER BY created_at DESC, id DESC LIMIT ?",
                 of_kinds(kinds)
             ))
             .bind(from)
             .bind(to)
             .bind(relay.0)
+            .bind(unseen(access))
             .bind(limit)
     };
     // Most relays lost nothing in the range: then the read takes no column of the removals.
@@ -142,12 +147,12 @@ async fn relay_rows(
 /// The seconds of one statement of `lost_ids`, under the 262,144 bytes of a statement (`max_query_size`).
 const SECONDS: usize = 10_000;
 
-/// The ids that `relay` lost, by the record, with a `created_at` among `seconds` of `[from, to)`: `relay_ids` leaves them
-/// out, so a session that finds one of them on the relay is the proof of its return. `seconds` is not made for a relay
-/// that lost nothing there.
+/// The ids that `relay` lost, by the record, with a `created_at` among `seconds` of `[from, to)`: `relay_ids` of the
+/// same `access` leaves them out, so a session that finds one of them on the relay is the proof of its return.
+/// `seconds` is not made for a relay that lost nothing there.
 pub async fn lost_ids(
     store: &Store,
-    relay: RelayId,
+    (relay, access): (RelayId, Access),
     (from, to): (u64, u64),
     seconds: impl FnOnce() -> BTreeSet<u64>,
 ) -> Result<Vec<(u64, EventId)>, Error> {
@@ -166,10 +171,12 @@ pub async fn lost_ids(
             .clickhouse()
             .query(
                 "SELECT created_at, id, kind, method, first_seen FROM sightings \
-                 WHERE created_at IN ? AND relay = ? AND src = 0 ORDER BY created_at, id",
+                 WHERE created_at IN ? AND relay = ? AND src = 0 AND NOT has(?, toInt8(method)) \
+                 ORDER BY created_at, id",
             )
             .bind(seconds)
             .bind(relay.0)
+            .bind(unseen(access))
             .fetch::<Sighting>();
         let mut open = Open::default();
         while let Some(s) = rows.next().await.map_err(ch_error(at))? {

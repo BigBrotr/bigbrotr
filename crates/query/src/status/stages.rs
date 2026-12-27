@@ -32,6 +32,9 @@ pub struct Collect {
     /// The sample of the seen-on-no-other shares; `None` in a part that does not say it.
     #[serde(default)]
     pub no_other: Option<NoOther>,
+    /// The offset of the clock of the host that keeps collect from answering an AUTH, seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_clock_off_s: Option<i64>,
     pub relays: CollectRelays,
     pub ingest: Ingest,
     pub lag: Lag,

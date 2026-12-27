@@ -1126,13 +1126,15 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.disk/1",
         "a part prints the state of its role, `status` and `status collect` its work",
-        "/collect/bottleneck /collect/config_applied /collect/governor /collect/history /collect/ingest \
+        "/collect/auth_clock_off_s /collect/bottleneck /collect/config_applied /collect/governor /collect/history \
+         /collect/ingest \
          /collect/relays /collect/since_ms",
     ),
     (
         "bigbrotr.status.history/1",
         "a part prints the state of its role, `status` and `status collect` its work",
-        "/collect/bottleneck /collect/config_applied /collect/governor /collect/ingest /collect/since_ms",
+        "/collect/auth_clock_off_s /collect/bottleneck /collect/config_applied /collect/governor \
+         /collect/ingest /collect/since_ms",
     ),
     (
         "bigbrotr.status.census/1",

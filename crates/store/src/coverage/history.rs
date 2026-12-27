@@ -9,7 +9,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::{RelayId, SessionId, Window, unix_ms};
 use serde::Deserialize;
 
-use super::REVISIT;
+use super::{RETRY, REVISIT};
 use crate::writer::SessionMethod;
 use crate::{Error, Store, ch_error};
 
@@ -27,6 +27,8 @@ pub struct Closed {
     /// history of its relay: it stops nothing and gives no top, and only what it covers history does not ask again. No
     /// window and no clock tells it apart from a session of history.
     pub revisit: bool,
+    /// Refused for AUTH, and asked again (`retry` of its `filter`): the refusal stops nothing.
+    pub retry: bool,
     /// `since` of its `filter`: the bottom of the window that it asked.
     pub since: Option<u64>,
     /// The written window: exactly what the session covers.
@@ -150,7 +152,8 @@ impl History {
         if !matches!(
             s.status,
             Status::RefusedAge | Status::RefusedAuth | Status::RefusedSize
-        ) || asked.spans_months()
+        ) || s.retry
+            || asked.spans_months()
         {
             return;
         }
@@ -308,6 +311,7 @@ pub(crate) struct Row {
     pub(crate) of_method: i8,
     pub(crate) of_status: i8,
     pub(crate) revisit: bool,
+    pub(crate) retry: bool,
     pub(crate) since: Option<u64>,
     pub(crate) t_from: u64,
     pub(crate) t_to: u64,
@@ -323,6 +327,8 @@ pub(crate) struct Note {
     pub(crate) since: Option<u64>,
     #[serde(default)]
     pub(crate) revisit: bool,
+    #[serde(default)]
+    pub(crate) retry: bool,
 }
 
 impl Row {
@@ -341,6 +347,7 @@ impl Row {
             },
             status,
             revisit: self.revisit,
+            retry: self.retry,
             since: self.since,
             window: Window {
                 t_from: self.t_from,
@@ -363,7 +370,7 @@ impl Store {
         let mut rows = self
             .clickhouse()
             .query(&format!(
-                "SELECT id, relay, toInt8(method) AS of_method, toInt8(status) AS of_status, {REVISIT} AS revisit, \
+                "SELECT id, relay, toInt8(method) AS of_method, toInt8(status) AS of_status, {REVISIT} AS revisit, {RETRY} AS retry, \
                    if(JSONType(filter, 'since') IN ('Int64', 'UInt64'), \
                      JSONExtract(filter, 'since', 'Nullable(UInt64)'), NULL) AS since, \
                    t_from, t_to, toUnixTimestamp64Milli(started) AS started_ms, \

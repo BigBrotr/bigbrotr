@@ -28,6 +28,7 @@ async fn store_at(db: &TempDb, copies: &[(&Event, RelayId)], level: Level) {
             relay: *relay,
             session: SessionId(1),
             method: Method::Req,
+            access: bigbrotr_core::Access::Anon,
             raw: e.to_json().into(),
             recv_ms: at,
             permit: pool.try_take(PoolKind::Live, 1).unwrap(),
