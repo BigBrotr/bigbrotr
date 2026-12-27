@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use bigbrotr_core::doc::{RoleState, TextIndex, TextIndexStop};
+use bigbrotr_core::num::whole;
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::search::TEXT_INDEX;
@@ -30,6 +31,7 @@ use crate::status::stages::{CHAIN_HOT, LIVE_LAG_S, PARTS_HOT};
 use crate::status::{self, GovernorRow, PRUNE, Rows, STALE_MS, Unread};
 
 pub(crate) use bigbrotr_query::status::Severity;
+use bigbrotr_query::status::relay_of;
 use bigbrotr_query::status::roles::{
     CAUSES, CLICKHOUSE_BUSY, CLICKHOUSE_RESTARTS, COLLECTION_PAUSED, ENGINE_DOWN, Life, MAINTAIN,
     POSTGRES_RESTARTS, role_name,
@@ -53,6 +55,9 @@ const INSERT_REJECTED: &str = "InsertRejected";
 const REFUSED_MS: i64 = 600_000;
 /// The rule that is `warn` where collect asks one relay: one relay that is down is no fault of the installation.
 const NOTHING_LIVE: &str = "NothingLive";
+/// `LiveStopped`: a live copy waits for longer than this, seconds (start value). It holds for 5 min too: after an engine
+/// that was down as long, the copies that waited are stored in some minutes.
+const LIVE_STOPPED_S: f64 = 1_800.0;
 /// A collect that asks no relay for this long after its start has none to ask.
 const STARTS_MS: i64 = 10 * 60_000;
 /// The first words of a `DiskLow` value that the growth fired, for the same reason.
@@ -72,6 +77,9 @@ const DISK_DAYS: u64 = 14;
 pub(crate) struct Rule {
     pub(crate) name: &'static str,
     pub(crate) severity: Severity,
+    /// A person must act on it, so its start and its end are messages: it is `critical`, or it lasts until somebody does
+    /// something. The others end by themselves, and are messages with `[alerts] notify = "all"` alone.
+    pub(crate) sends: bool,
     /// The sentence of the condition, with its start value and its hold time, for `schema alerts`.
     pub(crate) when: &'static str,
     /// The value as shown while the condition holds now, else `None`.
@@ -103,8 +111,7 @@ impl Rule {
     }
 }
 
-/// One listed relay with no answer since a failed round, by its id alone: the value of a rule goes into the log of
-/// maintain, which names a relay by its id (docs/spec/security.md#logs).
+/// One listed relay with no answer since a failed round.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RelayDown {
     pub(crate) relay: u32,
@@ -242,6 +249,8 @@ pub(crate) struct Inputs {
     /// The addresses that the relay map gives themselves although they are aliases, by id: a cycle, or a chain that is
     /// too long.
     pub(crate) map_broken: Vec<u32>,
+    /// The host of each relay by its id, for the relays that a value can name.
+    pub(crate) hosts: BTreeMap<u32, String>,
     /// The broken or unexpected parts of record tables in `system.detached_parts`; `None` while not read.
     pub(crate) record_parts_broken: Option<u64>,
     /// The events of maintain's last weekly scrub sample whose id or signature does not verify; `None` before one.
@@ -260,6 +269,15 @@ impl Inputs {
             disk_free: Some(free),
             guards: Some(guards),
             ..Inputs::default()
+        }
+    }
+
+    /// The relay `id` as the value of a rule names it: its host and never the rest of its URL, which can hold a secret,
+    /// with the id beside it, which tells two relays of one host apart (docs/spec/security.md#outbound).
+    fn relay(&self, id: u32) -> String {
+        match self.hosts.get(&id) {
+            Some(host) => format!("{host} (relay {id})"),
+            None => format!("relay {id}"),
         }
     }
 
@@ -285,6 +303,8 @@ pub(crate) struct Beside {
     /// last share until the next tick of collect.
     pub(crate) collected: BTreeSet<i32>,
     pub(crate) map_broken: Vec<u32>,
+    /// `Inputs::hosts`.
+    pub(crate) hosts: BTreeMap<u32, String>,
     pub(crate) record_parts_broken: Option<u64>,
     pub(crate) scrub_failed: Option<u64>,
     pub(crate) behind: Option<Behind>,
@@ -305,14 +325,24 @@ fn says(w: &Alert, word: &str) -> bool {
     w.value.as_deref().is_some_and(|v| v.contains(word))
 }
 
-/// The relay that the value of `SeenOnNoOtherHigh` in the row `w` names.
-fn relay_of(w: &Alert) -> Option<i32> {
-    let (relay, _) = w
-        .value
-        .as_deref()?
-        .strip_prefix("relay ")?
-        .split_once(':')?;
-    relay.parse().ok()
+/// `value` with each relay by its id alone, `relay 45 down` for `relay.example.com (relay 45) down`: a line of the log and
+/// a report for a stranger name no host of a relay (docs/spec/security.md#logs).
+pub(crate) fn by_id(value: &str) -> String {
+    const NAMED: &str = " (relay ";
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some((before, after)) = rest.split_once(NAMED) {
+        let Some((id, after)) = after.split_once(')') else {
+            break;
+        };
+        // no host holds a space
+        let host = before.rfind(' ').map_or(0, |at| at + 1);
+        out += &before[..host];
+        out += "relay ";
+        out += id;
+        rest = after;
+    }
+    out + rest
 }
 
 fn with_collect(i: &Inputs) -> bool {
@@ -333,8 +363,8 @@ fn restarted(service: &str, restarts: Option<usize>) -> Option<String> {
     ))
 }
 
-/// How many addresses `RelayMapCycle` names.
-const NAMED: usize = 20;
+/// How many relays a value names: a list can hold every relay, and an import can break any number of aliases.
+const RELAYS_NAMED: usize = 3;
 /// How many users `ClickHouseBusy` names.
 const USERS_NAMED: usize = 5;
 /// How many tables `DerivedLag` names: after a restore each of them waits.
@@ -346,6 +376,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: COLLECTION_PAUSED,
         severity: Severity::Critical,
+        sends: true,
         when: "the free space is below the collection guard of the disk, or collect has closed its live subscriptions at it",
         condition: |i| {
             let (free, guards) = (i.disk_free?, i.guards?);
@@ -365,6 +396,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: ENGINE_DOWN,
         severity: Severity::Critical,
+        sends: true,
         when: "ClickHouse has not answered a tick of maintain for 60 s",
         condition: |i| {
             let silent = i.engine_silent_ms;
@@ -385,6 +417,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: POSTGRES_RESTARTS,
         severity: Severity::Critical,
+        sends: true,
         when: "PostgreSQL started again more than once in 10 min",
         condition: |i| restarted("postgres", i.postgres_restarts),
         hold_s: 0,
@@ -400,6 +433,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: CLICKHOUSE_RESTARTS,
         severity: Severity::Critical,
+        sends: true,
         when: "ClickHouse started again more than once in 10 min",
         condition: |i| restarted("clickhouse", i.clickhouse_restarts),
         hold_s: 0,
@@ -415,6 +449,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: CLICKHOUSE_BUSY,
         severity: Severity::Critical,
+        sends: true,
         when: "ClickHouse has refused a statement of a role for 60 s, because it runs as many as it takes",
         condition: |i| i.busy.value(),
         hold_s: 0,
@@ -430,6 +465,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: NOTHING_LIVE,
         severity: Severity::Critical,
+        sends: true,
         when: "collect asks relays and none has a live subscription for 10 min",
         condition: |i| {
             let (_, asked) = i.live.filter(|(live, asked)| *live == 0 && *asked > 0)?;
@@ -444,8 +480,27 @@ pub(crate) const RULES: &[Rule] = &[
         fix: "`bigbrotr status relays` gives the reason of each relay; if connections fail, check the network and the DNS of this host first",
     },
     Rule {
+        name: "LiveStopped",
+        severity: Severity::Critical,
+        sends: true,
+        when: "live lag above 30 min for 5 min",
+        condition: |i| {
+            let lag = i.live_lag_p95_s.filter(|s| *s > LIVE_STOPPED_S)?;
+            Some(format!("live {} behind", age(whole(lag * 1_000.0))))
+        },
+        hold_s: 5 * 60,
+        at_once: None,
+        exists: with_collect,
+        because: &CAUSES,
+        read: |i, _| i.live_lag_p95_s.is_some(),
+        says: "live stands still: what the relays send now is not stored",
+        fix: "`docker compose logs collect --tail 50` has the error of the write that is sent again; `bigbrotr status \
+              collect` names the stage that holds it",
+    },
+    Rule {
         name: "LiveLagHigh",
         severity: Severity::Warn,
+        sends: false,
         when: "live lag above 5 s for 5 min",
         condition: |i| {
             let lag = i.live_lag_p95_s.filter(|s| *s > LIVE_LAG_S)?;
@@ -462,6 +517,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "HistoryCreditZero",
         severity: Severity::Warn,
+        sends: false,
         when: "the history credit is 0 for 30 min",
         condition: |i| (i.credit? == 0).then(|| "history speed 0 %".to_owned()),
         hold_s: 30 * 60,
@@ -476,6 +532,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: INSERT_REJECTED,
         severity: Severity::Critical,
+        sends: true,
         when: "any rejected insert; it ends 10 min after the last one",
         condition: |i| {
             let n = i.refused?;
@@ -494,6 +551,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "DerivedLag",
         severity: Severity::Warn,
+        sends: true,
         when: "at once when maintain was killed 2 times in a row in the same job of the statistics; else a closed insert \
                day that the statistics lack ended more than 24 h ago, or a table of them or a read index is not whole for \
                more than 24 h, or a marked day of a read index waits longer, for 60 min",
@@ -542,6 +600,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "DiskLow",
         severity: Severity::Warn,
+        sends: true,
         when: "the growth of the last 7 days reaches the history guard in less than 14 days, or the free space \
               below 2 × `disk_free_min` for 10 min",
         condition: |i| {
@@ -564,6 +623,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ClockOffset",
         severity: Severity::Warn,
+        sends: true,
         when: "the absolute offset of the host clock above 60 s",
         condition: |i| {
             let s = i.clock_offset_s.filter(|s| !may_sign(Some(*s)))?;
@@ -577,11 +637,10 @@ pub(crate) const RULES: &[Rule] = &[
         says: "nothing is signed for the network, and each arrival time is wrong by the offset",
         fix: "check time synchronisation on the host (`timedatectl status`)",
     },
-    // The relay by its id alone: its URL holds bytes that a relay list chose, and no notification carries them
-    // (docs/spec/security.md#outbound, `notify_has_no_relay_bytes`).
     Rule {
         name: "SeenOnNoOtherHigh",
         severity: Severity::Warn,
+        sends: false,
         when: "the seen-on-no-other share of one relay above 25%",
         condition: |i| {
             let (relay, share) = i
@@ -591,10 +650,8 @@ pub(crate) const RULES: &[Rule] = &[
                     Some((relay, share.filter(|s| *s > SEEN_ON_NO_OTHER_HIGH)?))
                 })
                 .max_by(|a, b| a.1.total_cmp(&b.1))?;
-            Some(format!(
-                "relay {relay}: seen on no other {:.1}%",
-                share * 100.0
-            ))
+            let relay = i.relay(u32::try_from(*relay).ok()?);
+            Some(format!("{relay}: seen on no other {:.1}%", share * 100.0))
         },
         hold_s: 0,
         at_once: None,
@@ -602,7 +659,9 @@ pub(crate) const RULES: &[Rule] = &[
         because: &[],
         // The share of the relay that fired it, or the news that collect asks that relay no more: `relay block`.
         read: |i, w| {
-            relay_of(w).is_none_or(|relay| i.shares.get(&relay).is_none_or(Option::is_some))
+            let relay = w.value.as_deref().and_then(relay_of);
+            let relay = relay.and_then(|relay| i32::try_from(relay).ok());
+            relay.is_none_or(|relay| i.shares.get(&relay).is_none_or(Option::is_some))
         },
         says: "past the history guard its live subscription closes first; keep, ask for fewer kinds, or block: the \
                person decides",
@@ -611,6 +670,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "RefusedHigh",
         severity: Severity::Warn,
+        sends: false,
         when: "more than 5% of the active hosts refused this installation more than once on the current UTC day",
         condition: |i| {
             let (refused, hosts) = i.refused_hosts;
@@ -629,6 +689,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "BackupLate",
         severity: Severity::Warn,
+        sends: true,
         when: "a backup target is set, and the last good backup is more than 26 h old; with no backup yet, the \
               target was set more than 26 h ago; or a partition of the newest backup has had no passed proof for 33 days",
         condition: |i| {
@@ -657,6 +718,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: ROLE_DOWN,
         severity: Severity::Critical,
+        sends: true,
         when: "the last sign of life of a role that did not stop cleanly is older than 3 ticks (30 s), or its process \
               lives and gave no tick for 10 min, or a census that lives has ended no round of checks for 30 min, or \
               it has no status row 2 min after the start of collect, or it restarted more than 3 times in 10 min",
@@ -673,6 +735,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: ROLE_LATE,
         severity: Severity::Warn,
+        sends: false,
         when: "the process of a role lives, and its last tick is more than 30 s old, for 1 min",
         condition: |i| roles_late(&i.roles),
         hold_s: 60,
@@ -686,14 +749,12 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ListedRelayDown",
         severity: Severity::Warn,
+        sends: false,
         when: "with an explicit `[collect] relays` list: a listed relay gives no answer for 5 min",
         condition: |i| {
-            let down: Vec<String> = i
-                .listed_down
-                .iter()
-                .map(|r| format!("relay {} {}", r.relay, r.word))
-                .collect();
-            (!down.is_empty()).then(|| down.join(", "))
+            let down = i.listed_down.iter();
+            let down = down.map(|r| format!("{} {}", i.relay(r.relay), r.word));
+            (down.len() > 0).then(|| few(down, RELAYS_NAMED))
         },
         hold_s: LISTED_DOWN_HOLD_S,
         at_once: None,
@@ -706,11 +767,11 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "RelayMapCycle",
         severity: Severity::Warn,
+        sends: false,
         when: "the relay map holds an alias chain longer than 8 steps or a cycle",
         condition: |i| {
-            // An import can bring any number of them.
-            let broken = i.map_broken.iter().map(|relay| format!("relay {relay}"));
-            (broken.len() > 0).then(|| few(broken, NAMED))
+            let broken = i.map_broken.iter().map(|relay| i.relay(*relay));
+            (broken.len() > 0).then(|| few(broken, RELAYS_NAMED))
         },
         hold_s: 0,
         at_once: None,
@@ -723,6 +784,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "BackupVerifyFailed",
         severity: Severity::Warn,
+        sends: true,
         when: "a step of `bigbrotr backup verify` found a piece that does not restore, or counts that differ, and the \
                partition of the record is whole",
         condition: |i| {
@@ -742,6 +804,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "RecordPartBroken",
         severity: Severity::Critical,
+        sends: true,
         when: "`system.detached_parts` holds a broken or unexpected part of a record table, or a step of `bigbrotr backup \
                verify` found a damaged one on the data disk",
         condition: |i| {
@@ -772,6 +835,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ScrubFailed",
         severity: Severity::Critical,
+        sends: true,
         when: "the weekly scrub sample of maintain found a stored event whose id or signature does not verify",
         condition: |i| {
             let n = i.scrub_failed.filter(|n| *n > 0)?;
@@ -790,6 +854,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "CommitSlow",
         severity: Severity::Warn,
+        sends: false,
         when: "the limit of the epoch transaction above 5 s for 10 min",
         condition: |i| {
             let ms = i.commit_limit_ms.filter(|ms| *ms > 5_000)?;
@@ -808,6 +873,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "TextIndexStopped",
         severity: Severity::Warn,
+        sends: true,
         when: "maintain stopped the text index, because an insert, a merge or its build failed on memory, and the key \
                is still on",
         condition: |i| i.index_stop.as_ref().map(status::index_stopped),
@@ -823,6 +889,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "PartsHigh",
         severity: Severity::Warning,
+        sends: false,
         when: "the parts of one partition above 300 for 10 min",
         condition: |i| {
             let p = i.parts.filter(|p| *p > PARTS_HOT)?;
@@ -839,6 +906,7 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ChainSlow",
         severity: Severity::Warning,
+        sends: false,
         when: "the chain of history above 50% of its epoch for 10 min",
         condition: |i| {
             let l = i.chain.filter(|l| *l > CHAIN_HOT)?;
@@ -1048,6 +1116,7 @@ pub(crate) fn inputs(
         backup: beside.backup.clone(),
         listed_down: beside.listed.clone(),
         map_broken: beside.map_broken.clone(),
+        hosts: beside.hosts.clone(),
         record_parts_broken: beside.record_parts_broken,
         scrub_failed: beside.scrub_failed,
         behind: beside.behind.clone(),
