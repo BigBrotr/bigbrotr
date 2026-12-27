@@ -298,7 +298,7 @@ async fn steps(
         months: Vec::new(),
     };
     // Step 1: while `state` is `rebuilding`, a miss in the table answers "index incomplete" (docs/spec/data.md#locators).
-    lock.state(store, tbl, State::Rebuilding).await?;
+    lock.state(store, tbl, State::Rebuilding, &[]).await?;
     lock.prove().await?;
     let ch = store.clickhouse();
     let limited = bulk::limited(ch);
@@ -363,8 +363,7 @@ async fn steps(
         lock.built(&jobs, share(i + 1, months.len())).await?;
     }
     // Step 7.
-    lock.state(store, tbl, State::Ok).await?;
-    job::end(&lock.0, &jobs, true, SystemTime::now()).await?;
+    lock.state(store, tbl, State::Ok, &jobs).await?;
     lock.release(&name).await?;
     Ok(Rebuild::Done(doc))
 }
@@ -689,13 +688,19 @@ impl Lock {
     }
 
     /// `state` of the `derived` row of `tbl`: first to `derived_state` in ClickHouse, then to PostgreSQL, the
-    /// authority (docs/spec/statistics.md#checkpoint).
+    /// authority (docs/spec/statistics.md#checkpoint), there with the end of the job rows `done`.
     ///
     /// The state `rebuilding` takes the place of the marked days of `tbl`: the run reads every row of `events` after
     /// it. The marks go in its transaction, not at the end of the run: while a day is marked, a later skip of that day
     /// writes no mark (`marked_day::mark`), and its bodies can land in a month that the run has read. A skip after this
     /// writes a mark, which outlives the run.
-    async fn state(&mut self, store: &Store, tbl: Locator, state: State) -> Result<(), Error> {
+    async fn state(
+        &mut self,
+        store: &Store,
+        tbl: Locator,
+        state: State,
+        done: &[i64],
+    ) -> Result<(), Error> {
         let row = with_state(&self.0, tbl, state).await?;
         self.prove().await?;
         copy_state(store, &row).await?;
@@ -706,7 +711,7 @@ impl Lock {
                 .await
                 .map_err(at())?;
         }
-        derived::put(&tx, &row).await?;
+        derived::put_with(&tx, &row, done).await?;
         tx.commit().await.map_err(at())
     }
 
