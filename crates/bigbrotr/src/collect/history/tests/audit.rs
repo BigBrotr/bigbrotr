@@ -394,11 +394,21 @@ async fn horizon_hole_return() {
 // its `gone` row from the audit whose window holds it, or is in the horizon of that audit when it is older than all that
 // the relay has there. The bodies that the audit itself got count as held: the relay gets 60 old events after history
 // covered the month, and nothing asks it for them before the audits. Hostile: a visit of 0, so each audit has one piece;
-// a stop in the middle of an audit. Oracles: the events that the relay holds and lost, and those of the relay that the
+// a stop in the middle of an audit; a plan that is 1 h and 7 h on at its start, which moves the windows, as a slow host
+// does. Oracles: the events that the relay holds and lost, and those of the relay that the
 // first role left in `events`; `sessions FINAL`, `retention` and `transitions`, read with SQL of these tests;
 // docs/spec/collect.md#audit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_visit_leaves_the_rest_of_the_month() {
+    for lag in [HOUR_S, 7 * HOUR_S] {
+        a_visit_leaves_the_rest(lag).await;
+    }
+}
+
+/// The case of a plan that is `lag` seconds on when history starts.
+async fn a_visit_leaves_the_rest(lag: u64) {
+    // A pass that takes over a day begins again at its top: with these steps a day of the plan takes over a minute.
+    const STEP: u64 = 60;
     let db = TempDb::new().await;
     let at = |halves: u64| shown_at(DEC_1 + 900 * halves);
     let held: Vec<Event> = [80, 120].into_iter().map(at).collect();
@@ -413,13 +423,14 @@ async fn a_visit_leaves_the_rest_of_the_month() {
         ReplayClass::Nip77(Nip77::default()),
     )
     .await;
-    // While `cuts`, the second audit that asks bodies gets them, and then no answer about its samples.
+    // While `cuts`: from the second audit that asks an id on, the first one that asks bodies and samples gets its bodies
+    // and no answer about its samples. The last window of the month always asks both, so there is one.
     let (cuts, is_cut) = (
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
     );
     let (on, cut) = (Arc::clone(&cuts), Arc::clone(&is_cut));
-    let (asked, with_bodies) = (AtomicU64::new(0), AtomicU64::new(0));
+    let (asked, asking) = (AtomicU64::new(0), AtomicU64::new(0));
     let port = front(net.addr(0), move |text| {
         if !on.load(Ordering::SeqCst) {
             return Up::Pass(text.to_owned());
@@ -428,9 +439,8 @@ async fn a_visit_leaves_the_rest_of_the_month() {
             asked.store(0, Ordering::SeqCst);
         } else if by_id(text) {
             let first = asked.fetch_add(1, Ordering::SeqCst) == 0;
-            let audits =
-                with_bodies.fetch_add(u64::from(first), Ordering::SeqCst) + u64::from(first);
-            if !first && audits == 2 {
+            let audits = asking.fetch_add(u64::from(first), Ordering::SeqCst) + u64::from(first);
+            if !first && audits >= 2 {
                 cut.store(true, Ordering::SeqCst);
                 return Up::Later(Vec::new());
             }
@@ -445,18 +455,21 @@ async fn a_visit_leaves_the_rest_of_the_month() {
     let wiring = || Wiring {
         visit: Duration::ZERO,
         piece_first: 20,
+        step_s: STEP,
         ..on_the_plan()
     };
     let mut role = Role::start_with(&db, &relays, DEC_1, wiring()).await;
+    role.skip(lag / STEP);
     covered(&mut role, &db, r, DEC_1).await;
     for e in &late {
         net.publish(0, e.clone());
     }
     cuts.store(true, Ordering::SeqCst);
-    role.skip(DAY);
-    role.until("the samples of the second audit with bodies", || async {
-        is_cut.load(Ordering::SeqCst)
-    })
+    role.skip(DAY_S / STEP + 1);
+    role.until(
+        "the samples of an audit after the first with bodies",
+        || async { is_cut.load(Ordering::SeqCst) },
+    )
     .await;
     let first_step = role.steps();
     role.stop().await;
