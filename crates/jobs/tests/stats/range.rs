@@ -7,8 +7,8 @@ use crate::rig::{D, ONE, Rig, T, after};
 use crate::run::{apart, limited, memory, sent, slice};
 
 /// The events of the insert day whose spread the step of `D` counts, and those of the other days beside them.
-const OF_THE_DAY: u64 = 20_000;
-const BESIDE: u64 = 200_000;
+const OF_THE_DAY: u64 = 80_000;
+const BESIDE: u64 = 800_000;
 
 // Property: `arrival_spread` cuts by the rows of the days that it reads. With ten times as many sightings of other days
 // at the same times, a statement that does not fit is sent again for halves of the rows of the day: no more statements

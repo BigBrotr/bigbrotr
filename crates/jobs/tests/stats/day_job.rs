@@ -242,8 +242,8 @@ async fn second_run_changes_nothing() {
 
 // Property: a run that stopped between two steps goes on with the steps that have no checkpoint, and the day is in each
 // table once, also in one whose rows went in place just before the stop: `author_kind`, `author_day` and `current`
-// have their checkpoint, the others not, though their rows are there. Source of truth: the content of a run that did
-// not stop, and the steps of the report.
+// have their checkpoint, the others not, though their rows are there. The working tables still hold the pass. Source of
+// truth: the content of a run that did not stop, and the steps of the report.
 #[tokio::test]
 async fn stopped_run_goes_on() {
     let rig = Rig::new().await;
@@ -257,7 +257,7 @@ async fn stopped_run_goes_on() {
     }
     let report = rig.run(D).await;
     assert_eq!(steps(&report), [(D, left)]);
-    assert!(report.days[0].pass.is_some());
+    assert!(report.days[0].pass.is_none());
     assert_eq!(content(&rig).await, whole);
 
     // A whole table alone reads no working table, so there is no pass.
@@ -325,9 +325,9 @@ pub(crate) async fn working(rig: &Rig) -> [Vec<String>; 4] {
 
 // Property: a day with rows in two months and one hour above K gives the same working tables in slices of 1,000 rows as
 // in one slice; every statement of a slice names its bounds, the slices do not overlap, and each holds at most K rows;
-// `day_new` has each event new on the day once, with the level and the tags of the richest row. A second fill begins on
-// new tables: nothing of the first one stays. Source of truth: the rows written here, counted by the test's own SQL,
-// and `system.query_log`.
+// `day_new` has each event new on the day once, with the level of the richest row, the tags of a request to delete and
+// the `d` of an addressable event. A second fill begins on new tables: nothing of the first one stays. Source of truth:
+// the rows written here, counted by the test's own SQL, and `system.query_log`.
 #[tokio::test]
 async fn slices_equal_one_pass() {
     const K: u64 = 1_000;
@@ -384,13 +384,14 @@ async fn slices_equal_one_pass() {
     pass.await.unwrap();
     assert_eq!(working(&rig).await, one);
 
-    let new = "SELECT count(), uniqExact(id), countIf(level = 'full'), countIf(kind = 30023 AND length(tags) = 2) \
+    let new = "SELECT count(), uniqExact(id), countIf(level = 'full'), countIf(kind = 5 AND length(tags) = 2), \
+                      countIf(notEmpty(tags)), countIf(kind = 30023 AND d = 'x'), countIf(d != '') \
                FROM day_new";
-    assert_eq!(rig.read(new).await, ["3000 3000 3000 600"]);
+    assert_eq!(rig.read(new).await, ["3000 3000 3000 600 600 600 600"]);
     let pairs = rig.read("SELECT count() FROM day_pairs").await;
     assert_eq!(pairs, ["6000"], "the alias makes no pair of its own");
 
-    let logged: Vec<(String, String)> = rig.db.query_log(slices, 4 + 4 * 8).await;
+    let logged: Vec<(String, String)> = rig.db.query_log(slices, 4 + 3 * 3 + 8).await;
     let bounds = |kind: &str| -> Vec<(u64, u64)> {
         logged[4..]
             .iter()
@@ -398,26 +399,30 @@ async fn slices_equal_one_pass() {
             .map(|(_, query)| bounds(query))
             .collect()
     };
-    let slices = bounds("day_pairs");
-    assert_eq!(bounds("day_events"), slices);
-    assert_eq!(bounds("day_new"), slices);
-    assert_eq!(bounds("day_tags"), slices);
-    assert!(slices.len() > 8, "{slices:?}");
-    let mut rows = 0;
-    for pair in slices.windows(2) {
-        assert!(pair[0].1 < pair[1].0, "{slices:?}");
-    }
-    for (a, b) in &slices {
-        let count = format!(
-            "SELECT (SELECT count() FROM sightings WHERE created_at BETWEEN {a} AND {b}) \
-             + (SELECT count() FROM events WHERE created_at BETWEEN {a} AND {b})"
-        );
-        let n: u64 = rig.read(&count).await[0].parse().unwrap();
-        assert!(n <= K, "{a} to {b}: {n} rows");
-        rows += n;
-    }
+    // The three that read in the order of the keys take 4 K rows at once.
+    let wide = bounds("day_pairs");
+    assert_eq!(bounds("day_events"), wide);
+    assert_eq!(bounds("day_new"), wide);
+    let narrow = bounds("day_tags");
+    assert!(narrow.len() > 8 && wide.len() > 2, "{narrow:?} {wide:?}");
     let all = "SELECT (SELECT count() FROM sightings) + (SELECT count() FROM events)";
-    assert_eq!(rig.read(all).await, [rows.to_string()]);
+    let all = rig.read(all).await;
+    for (slices, most) in [(narrow, K), (wide, 4 * K)] {
+        let mut rows = 0;
+        for pair in slices.windows(2) {
+            assert!(pair[0].1 < pair[1].0, "{slices:?}");
+        }
+        for (a, b) in &slices {
+            let count = format!(
+                "SELECT (SELECT count() FROM sightings WHERE created_at BETWEEN {a} AND {b}) \
+                 + (SELECT count() FROM events WHERE created_at BETWEEN {a} AND {b})"
+            );
+            let n: u64 = rig.read(&count).await[0].parse().unwrap();
+            assert!(n <= most, "{a} to {b}: {n} rows");
+            rows += n;
+        }
+        assert_eq!(all, [rows.to_string()]);
+    }
 }
 
 /// The one range of `created_at` that every read of `query` names. The log holds the value of a parameter as
@@ -639,8 +644,8 @@ async fn a_table_that_waits_holds_the_export() {
 }
 
 // Property: maintain that is killed in the middle of a day goes on from the last table that ended: the next run makes
-// each other table and none of those again, and fills only the working tables that these need. Source of truth: the
-// checkpoints at the kill, and the steps of the next run.
+// each other table and none of those again, from the working tables that the pass of the killed run filled. Source of
+// truth: the checkpoints at the kill, and the report of the next run.
 #[tokio::test]
 async fn a_killed_day_goes_on() {
     let rig = Rig::new().await;
@@ -659,11 +664,79 @@ async fn a_killed_day_goes_on() {
         steps(&report).last().map(|(day, made)| (*day, made.len())),
         Some((D, left.len()))
     );
+    assert!(report.days.iter().all(|done| done.pass.is_none()));
     assert_eq!(rig.checkpoints().await, all_at(D));
+    assert_eq!(rig.read("SELECT sum(n) FROM author_kind").await, ["6"]);
+}
+
+// Property: a step that failed costs the next run that step and those that read its table, and no second pass: the
+// working tables are the ones of the run before. Once they or the record are not as that pass left them, a pass is made
+// again, and it fills only what the tables left need: after a loss of rows, a removal, a rebuild that filled them for
+// its months, under another relay map, with other statements, and after a pass that ended half way. Source of truth: the
+// report, the content of the tables after the first two runs, and the rows of the working tables.
+#[tokio::test]
+async fn a_failed_step_needs_no_second_pass() {
+    let rig = Rig::new().await;
+    rig.write(&one_of_each(D, 1)).await;
+    rig.ch("ALTER TABLE current ADD CONSTRAINT held CHECK kind > 60000")
+        .await;
+    let report = rig.run_k(D, ONE).await;
+    assert_eq!(failed(&report), [("current", D)]);
+    assert!(report.days[0].pass.is_some());
+
+    rig.ch("ALTER TABLE current DROP CONSTRAINT held").await;
+    let report = rig.run(D).await;
+    let left = vec!["current", "relay_removal_month", "relay_list_stats"];
+    assert_eq!(steps(&report), [(D, left)]);
+    assert!(report.days.iter().all(|done| done.pass.is_none()));
+    assert_eq!(rig.checkpoints().await, all_at(D));
+    assert_eq!(rig.read("SELECT sum(versions) FROM current").await, ["4"]);
+    let whole = content(&rig).await;
+
+    let kind_day = async || {
+        rig.checkpoint("kind_day", D - 1, "ok").await;
+        let report = rig.run(D).await;
+        assert_eq!(steps(&report), [(D, vec!["kind_day"])]);
+        assert_eq!(content(&rig).await, whole);
+        report.days[0].pass.is_some()
+    };
+    assert!(!kind_day().await);
+    rig.ch("TRUNCATE TABLE day_new").await;
+    assert!(kind_day().await, "rows are lost");
     let filled = "SELECT (SELECT count() FROM day_pairs), (SELECT count() FROM day_tags), \
                   (SELECT count() > 0 FROM day_new)";
     assert_eq!(rig.read(filled).await, ["0 0 1"]);
-    assert_eq!(rig.read("SELECT sum(n) FROM author_kind").await, ["6"]);
+    assert!(!kind_day().await);
+    rig.ch(
+        "INSERT INTO prune_log VALUES (7, now64(3), 'author', '\"\"', ['events'], 'done', 0, 0, now64(3))",
+    )
+    .await;
+    assert!(kind_day().await, "after a removal");
+    let rebuilt = rebuild::run(rig.job(), &["kind_day"], Removed::Keep, after(D), ONE).await;
+    assert!(rebuilt.unwrap().unwrap().failed.is_empty());
+    assert!(kind_day().await, "after a rebuild");
+
+    rig.map(&[(77, 78)], 8).await;
+    assert!(kind_day().await, "by another relay map");
+    assert!(!kind_day().await);
+    rig.pg(
+        "UPDATE job SET checkpoint = jsonb_set(checkpoint, '{by,statements}', '\"\"') WHERE name = 'day_pass'",
+    )
+    .await;
+    assert!(kind_day().await, "by other statements");
+
+    // a pass that ends half way leaves the bodies and no new event
+    rig.ch("ALTER TABLE day_new ADD CONSTRAINT held CHECK kind > 60000")
+        .await;
+    rig.ch("TRUNCATE TABLE day_bodies").await;
+    rig.checkpoint("kind_day", D - 1, "ok").await;
+    let run = Box::pin(day::run(rig.job(), after(D), ONE));
+    let ran = rig.beside_collect(run).await;
+    assert!(ran.is_err(), "{ran:?}");
+    let left = "SELECT (SELECT count() > 0 FROM day_bodies), (SELECT count() FROM day_new)";
+    assert_eq!(rig.read(left).await, ["1 0"]);
+    rig.ch("ALTER TABLE day_new DROP CONSTRAINT held").await;
+    assert!(kind_day().await, "after a pass that failed");
 }
 
 async fn queued(rig: &Rig) -> Vec<String> {
