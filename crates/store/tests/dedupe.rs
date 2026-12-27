@@ -18,7 +18,7 @@ use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::fallback::{BATCH, Found, Key, resolve};
 use bigbrotr_store::dedupe::known::{known_ids, stored};
-use bigbrotr_store::dedupe::{NewestIds, Recent, Seen, relay_ids, stored_ids};
+use bigbrotr_store::dedupe::{NewestIds, Recent, Seen, lost_ids, relay_ids, stored_ids};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Epoch;
 use proptest::prelude::*;
@@ -764,9 +764,11 @@ async fn local_set_is_the_newest_part() {
 // a `gone` row with no later `back`, or a `created_at` in the range `[t_from, t_min)` of a horizon. Not lost: an id
 // below the start of the audited window, one at `t_min`, one that came back, one that the relay gave after the removal
 // or in the same millisecond, by a method that had not given it before, a kind of the restricted set below a horizon,
-// and an id that another relay lost. A `back` in the millisecond of a removal is not after it. An id that only an
-// import gave is not in it. So also for a part of the range, and with a bound. Source of truth: the lists below, made
-// by hand from docs/spec/data.md#presence.
+// one of a kind that the audit of the horizon did not ask, one that only authenticated sessions got below an anonymous
+// horizon, and an id that another relay lost. A `back` in the millisecond of a removal is not after it. An id that only an
+// import gave is not in it. So also for a part of the range, and with a bound. `lost_ids` gives the others that the relay
+// gave, of the seconds that it is asked, and asks for no second of a relay that lost nothing. Source of truth: the lists
+// below, made by hand from docs/spec/data.md#presence.
 #[tokio::test]
 async fn local_set_excludes_removed() {
     const FROM: u64 = 1_796_688_000;
@@ -786,7 +788,11 @@ async fn local_set_excludes_removed() {
     // The event `n`: `created_at` is `FROM + n`, each byte of its id is `n`.
     let key = |n: u8| (FROM + u64::from(n), EventId([n; 32]));
     let sighting = async |n: u8, relay: u32, method: &str, src: u16, seen: i64| {
-        let kind = if n == 3 { 1059 } else { 1 };
+        let kind = match n {
+            3 => 1059,
+            20 => 7,
+            _ => 1,
+        };
         ch.query(&format!(
             "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
              SELECT {FROM} + {n}, unhex(repeat('{n:02x}', 32)), {relay}, '{method}', {src}, \
@@ -840,10 +846,34 @@ async fn local_set_excludes_removed() {
     transition(14, 1, T[3], "gone").await;
     transition(15, 2, T[1], "gone").await;
 
+    // Relay 3 has an anonymous horizon above 20 to 23 whose audit asked no kind 7, and an authenticated one above 24.
+    for (n, method) in [
+        (20, "req"),
+        (21, "req"),
+        (22, "live_auth"),
+        (23, "live_auth"),
+        (23, "neg"),
+        (24, "req_auth"),
+    ] {
+        sighting(n, 3, method, 0, T[0]).await;
+    }
+    for (access, skipped, from) in [("anon", "[(7, 7)]", 20), ("auth", "[(20000, 29999)]", 24)] {
+        let to = if from == 20 { 24 } else { 25 };
+        ch.query(&format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) \
+             SELECT 3, fromUnixTimestamp64Milli({}), 2, '{access}', {FROM} + {from}, {FROM} + {to}, 1, {skipped}",
+            T[1]
+        ))
+        .execute()
+        .await
+        .unwrap();
+    }
+
     let keys = |ns: &[u8]| ns.iter().map(|&n| key(n)).collect::<Vec<_>>();
     let lists = [
         (RelayId(1), keys(&[0, 1, 3, 4, 5, 6, 9, 10, 11, 13, 15, 17])),
         (RelayId(2), keys(&(0..15).collect::<Vec<u8>>())),
+        (RelayId(3), keys(&[20, 22])),
     ];
     let collect = db.store_as("collect").await;
     for (from, to) in [(FROM, FROM + 100), (FROM + 3, FROM + 9)] {
@@ -861,6 +891,25 @@ async fn local_set_excludes_removed() {
         ids: keys(&[15, 17]),
     };
     assert_eq!(got.unwrap(), want);
+
+    let whole = (FROM, FROM + 100);
+    for (relay, seconds, lost) in [
+        (1, 0..100, &[2, 7, 8, 12, 14][..]),
+        (1, 7..13, &[7, 8, 12]),
+        (1, 9..12, &[]),
+        (2, 0..100, &[15]),
+        (3, 0..100, &[21, 23, 24]),
+    ] {
+        let seconds = || seconds.map(|n| FROM + n).collect();
+        let got = lost_ids(&collect, RelayId(relay), whole, seconds).await;
+        assert_eq!(got.unwrap(), keys(lost), "{relay}");
+    }
+    let part = (FROM + 10, FROM + 14);
+    let got = lost_ids(&collect, RelayId(2), part, || {
+        panic!("it lost nothing here")
+    })
+    .await;
+    assert_eq!(got.unwrap(), []);
 }
 
 // Property (#2513): the read of the ids of one relay gets from ClickHouse the rows of that relay with `src = 0` and no
