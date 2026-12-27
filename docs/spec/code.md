@@ -165,7 +165,7 @@ config/                                           example bigbrotr.toml, kinds.t
 tests/load/, tests/acceptance/                    load test (run), crash drill (crash-drill); held-out release checks, the oracles, run vX.Y
 gates/                                            studies that inform the layout before the v1.0 freeze (gates/density/run); the seed and CDN range builder (gates/seeds/); the project tool of the test corpus (gates/corpus/)
 compose.yaml                                      the development engines of the tests and the gate
-docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md; guide/ (the user pages of the project site), blog/ (its posts)
+docs/                                             spec/, ARCHITECTURE.md, CODEMAP.md; guide/ (the user pages of the project site), blog/ (its posts, from the first one on)
 tools/                                            gate, hooks/pre-push, longrun, status, merge-train, promote, next, tick, profile, signs, publish-issues
 ```
 
