@@ -494,9 +494,9 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "DerivedLag",
         severity: Severity::Warn,
-        when: "a closed insert day that the statistics lack ended more than 24 h ago, or a table of them or a read index \
-               is not whole for more than 24 h, or a marked day of a read index waits longer, for 60 min; or maintain \
-               was killed 2 times in a row in the same job of the statistics",
+        when: "at once when maintain was killed 2 times in a row in the same job of the statistics; else a closed insert \
+               day that the statistics lack ended more than 24 h ago, or a table of them or a read index is not whole for \
+               more than 24 h, or a marked day of a read index waits longer, for 60 min",
         condition: |i| {
             let behind = i.behind.as_ref()?;
             let is_late = |ms: i64| ms > DERIVED_MS;
