@@ -30,7 +30,7 @@ use bigbrotr_store::interrupt;
 use bigbrotr_store::lookup::{self, LookupError};
 use bigbrotr_store::ops::stop::Stop;
 use bigbrotr_store::ops::{Hooks, LOCATORS, repair};
-use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::governor::Bulk;
 use bigbrotr_store::pg::rows::registry::{self as rows, Discovery};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
@@ -40,7 +40,7 @@ use tokio_postgres::Client;
 
 use crate::fixture::{
     self, CUT, Dir, NOON, NOV, NPUB, OCT, SECRET, Stored, close_day, command, exec, export,
-    put_events, put_sightings, stored,
+    governor, put_events, put_sightings, stored,
 };
 use crate::pages;
 use crate::rig::ONE;
@@ -540,28 +540,6 @@ async fn waiting(pg: &Client, table: &str) {
         .unwrap()
         .get::<_, bool>(0)
     {}
-}
-
-/// Writes a fresh `governor` row with the go-ahead `bulk`.
-async fn governor(pg: &Client, bulk: Bulk) {
-    let row = Governor {
-        at: SystemTime::now(),
-        credit: 0,
-        cap: 1,
-        live: Live::Reading,
-        bulk,
-        guard: Guard::None,
-        p: None,
-        m: None,
-        l: None,
-        delayed: 0,
-        rejected: 0,
-        disk_free: 1,
-        wanted: 0,
-        reason: "test".to_owned(),
-        stages: json!({}),
-    };
-    governor::upsert(pg, &row).await.unwrap();
 }
 
 /// Writes the ticks of collect, whose lock `collect` holds, with the go-ahead `bulk`, until the import `run` waits for

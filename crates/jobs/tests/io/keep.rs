@@ -18,17 +18,16 @@ use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Recent, Seen};
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::governor::{self as go, Bulk, Disk, Live};
+use bigbrotr_store::governor::{self as go, Bulk};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::compact::snapshot;
 use bigbrotr_store::ops::doctor::{self, DoctorDoc};
 use bigbrotr_store::ops::prune::{self, Month, statistics};
 use bigbrotr_store::ops::{Hooks, LOCATORS, OpsReport, rebuild, repair};
-use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{SessionMethod, SessionRow};
 
-use crate::fixture::{CUT, Dir, close_day, command, export, export_beside};
+use crate::fixture::{CUT, Dir, close_day, command, export, export_beside, governor};
 
 /// The first second of each month, by `date -u -d 2026-01-01 +%s` and so on.
 const MONTHS: [(&str, u64); 6] = [
@@ -1438,28 +1437,6 @@ async fn waits_for_the_statistics() {
     let round = round().await;
     assert_eq!(round.removed.unwrap().0, month("2026-02"));
     assert_eq!(round.not_counted_by, ["relay_day"]);
-}
-
-/// Writes a fresh `governor` row, with no disk guard.
-async fn governor(pg: &tokio_postgres::Client, bulk: Bulk) {
-    let row = row::Governor {
-        at: SystemTime::now(),
-        credit: 0,
-        cap: 1,
-        live: Live::Reading,
-        bulk,
-        guard: Disk::None,
-        p: None,
-        m: None,
-        l: None,
-        delayed: 0,
-        rejected: 0,
-        disk_free: 1,
-        wanted: 0,
-        reason: "test".to_owned(),
-        stages: serde_json::json!({}),
-    };
-    row::upsert(pg, &row).await.unwrap();
 }
 
 /// Returns once a session waits for the table `governor`, which `pg` holds.
