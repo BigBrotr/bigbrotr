@@ -1,9 +1,11 @@
 //! The archive relay (docs/spec/api.md#archive-relay): a read-only Nostr relay at one path of the listener of serve,
 //! over the same query core and the same access check as HTTP. `connect` is the route: the upgrade, the NIP-11 document
 //! (`nip11`), and the places of the connections. `session` runs one connection, `frame` holds its messages, `history` the
-//! stored events of a `REQ`, `sync` the sessions of NIP-77 and `auth` the proof of NIP-42.
+//! stored events of a `REQ`, `floor_sets` the places of its largest answers, `sync` the sessions of NIP-77 and `auth` the
+//! proof of NIP-42.
 
 mod auth;
+mod floor_sets;
 mod frame;
 mod history;
 mod nip11;
@@ -30,6 +32,7 @@ use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 
 use crate::access::Ticket;
 use crate::http::{App, Client, Open, Pages, Peer, Problem};
+use floor_sets::FloorSets;
 use frame::{Reason, reason};
 
 /// The path of the relay interface.
@@ -55,6 +58,13 @@ pub struct Limits {
     pub sessions: Caps,
     /// The sessions of one client address.
     pub sessions_per_address: usize,
+    /// The reads at once that take a whole floor set (docs/spec/nip85.md#serve), and how long one waits for its place.
+    pub floor_sets: usize,
+    pub floor_set_wait: Duration,
+    /// Such an answer ends when its client has not taken a page of it in the first time, or all of it in the second: it
+    /// holds one of few places.
+    pub floor_set_page: Duration,
+    pub floor_set_time: Duration,
     /// A connection to a `private` installation that has proven nothing ends after this: a person may have to allow it.
     pub auth_time: Duration,
 }
@@ -79,6 +89,10 @@ impl Limits {
         subscriptions: 20,
         sessions: Caps::START,
         sessions_per_address: 4,
+        floor_sets: 2,
+        floor_set_wait: Duration::from_secs(10),
+        floor_set_page: Duration::from_secs(30),
+        floor_set_time: Duration::from_secs(300),
         auth_time: Duration::from_secs(120),
     };
 }
@@ -97,6 +111,7 @@ pub(crate) struct Relay {
     places: Places,
     syncs: ServerSet,
     sync_places: Places,
+    floor_sets: FloorSets,
     /// The connections so far, for the number of each.
     conns: AtomicU64,
     document: nip11::Kept,
@@ -118,6 +133,7 @@ impl Relay {
             places: Places::default(),
             syncs: ServerSet::new(limits.sessions),
             sync_places: Places::default(),
+            floor_sets: FloorSets::new(limits.floor_sets, limits.floor_set_time),
             conns: AtomicU64::new(0),
             limits,
             document: nip11::Kept::default(),
@@ -234,6 +250,17 @@ impl Reader {
             }
         }
         Ok(())
+    }
+
+    /// A place among the answers with a whole floor set, until it drops.
+    async fn floor_set(&self) -> Result<floor_sets::Place, Reason> {
+        let relay = self.app.relay();
+        let wait = relay.limits.floor_set_wait;
+        let place = relay.floor_sets.place(self.address, wait).await;
+        place.ok_or_else(|| Reason {
+            wait_ms: Some(u64::try_from(wait.as_millis()).unwrap_or(u64::MAX)),
+            ..Reason::new("rate-limited: floor set busy")
+        })
     }
 
     /// One read as one request of HTTP: with the token as it stands now, in the queue of its class, under its quotas and

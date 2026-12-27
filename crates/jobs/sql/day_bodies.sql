@@ -9,7 +9,8 @@
 INSERT INTO day_bodies_slice
 WITH
   -- the events that an event refers to: the parent of a note or a comment by its marker, else its last e tag (NIP-10,
-  -- NIP-22), the last e tag of a reaction (NIP-25), the first one of a repost and of a zap receipt, and each quote
+  -- NIP-22), the last e tag of a reaction (NIP-25), the first one of a repost and of a zap receipt, and the first 100
+  -- quotes
   arrayFilter(t -> t[1] IN ('e', 'q') AND match(t[2], '^[0-9a-f]{64}$'),
               if({facets:Bool} AND kind IN (1, 6, 7, 16, 1111, 9735), tags, [])) AS refs,
   arrayFilter(t -> t[1] = 'e', refs) AS cites,
@@ -76,7 +77,8 @@ SELECT kind, pubkey, created_at, id, content_len, level,
            kind IN (1, 1111), arrayConcat(arrayFilter(t -> t[4] = 'reply', cites), arrayFilter(t -> t[4] = 'root', cites),
                                           arrayReverse(arrayFilter(t -> t[4] != 'mention', cites))),
            kind = 7, arrayReverse(cites), cites), 1, 1)),
-         arrayMap(t -> concat('q', unhex(t[2])), arrayFilter(t -> t[1] = 'q' AND kind IN (1, 1111), refs)))),
+         arrayMap(t -> concat('q', unhex(t[2])), arraySlice(
+           arrayFilter(t -> t[1] = 'q' AND kind IN (1, 1111), refs), 1, 100)))),
        if(kind = 1984, arrayMap(t -> ('reported', unhex(t[2])), arrayFilter(
             t -> t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{64}$') AND unhex(t[2]) != pubkey, tags)), [])))),
      -- the facets of the content

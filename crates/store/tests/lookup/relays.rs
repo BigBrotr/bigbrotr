@@ -8,7 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
-    CheckStatus, CheckType, Health, Missing, MissingWord, Network, RelayDoc, RelayScope,
+    Asks, CheckStatus, CheckType, Health, Missing, MissingWord, Network, RelayDoc, RelayScope,
     RelayState, RelaysBy, RelaysDoc,
 };
 use bigbrotr_core::pace::OwnHosts;
@@ -19,8 +19,7 @@ use bigbrotr_core::{Access, Method};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup::{
-    self, CheckFilter, Collect, LookupError, RelayFilter, Relays, Requires, Scope, SessionFilter,
-    Sort,
+    self, CheckFilter, Collect, LookupError, RelayFilter, Relays, Scope, SessionFilter, Sort,
 };
 use bigbrotr_store::pg::rows::candidate::Status as CandidateStatus;
 use bigbrotr_store::pg::rows::health::Words;
@@ -1129,6 +1128,47 @@ fn fifty_rows(relays: &[R]) -> Vec<Chk> {
     rows
 }
 
+// Property: the list and the document of a relay say the same when the rows of `checks` come one by one, the newest
+// first, and each a second time, as after a lost answer of the engine. Source of truth: docs/spec/data.md#check-day, and
+// the answers on the same rows inserted once.
+#[tokio::test]
+async fn checks_in_any_order_and_twice() {
+    let relays = fifty();
+    let mut rows = fifty_rows(&relays);
+    // a relay that is up, with one failed check among its answers
+    rows.push(Chk::census("open", 3, 3, NOW - 90 * MIN, "fail").reason("timeout"));
+    rows.push(Chk::census("read", 3, 3, NOW - 90 * MIN, "skip").reason("dependency"));
+    let filter = RelayFilter {
+        scope: Scope::Known,
+        ..RelayFilter::default()
+    };
+    let mut said = Vec::new();
+    for is_mixed in [false, true] {
+        let db = fixture::database().await;
+        registry(&db, &relays).await;
+        if is_mixed {
+            let mut late = rows.clone();
+            late.sort_by_key(|c| std::cmp::Reverse(c.at));
+            for some in late.chunks(rows.len().div_ceil(8)) {
+                world::checks(&db, some).await;
+            }
+            ch(&db, "INSERT INTO checks SELECT * FROM checks").await;
+        } else {
+            world::checks(&db, &rows).await;
+        }
+        let store = reader(&db).await;
+        let list = lookup::relays(&store, &discovered(), &filter, 100, None, NOW).await;
+        let items = list.unwrap().items;
+        assert_eq!(items.len(), 50);
+        assert!(items.iter().any(|i| i.open_p50_ms.is_some()));
+        assert!(items.iter().any(|i| i.failing.is_some()));
+        let one = lookup::relay(&store, &url("wss://r06.example"), &discovered(), NOW).await;
+        let one = one.unwrap();
+        said.push((items, one.access, one.tested_nips, one.latency));
+    }
+    assert_eq!(said[0], said[1]);
+}
+
 /// Every URL of `filter`, page by page with `limit`, and `matching` of each page.
 async fn walk(
     store: &Store,
@@ -1311,15 +1351,15 @@ async fn relay_list_filters() {
         ),
         (
             known(RelayFilter {
-                requires: Some(Requires::Auth),
+                requires: Some(Asks::Auth),
                 ..RelayFilter::default()
             }),
             urls_of(&db, "s.auth_required").await,
         ),
-        // no NIP-11 before v0.5: a declared NIP, a software and a payment match no relay
+        // no relay has a NIP-11 document here: a declared NIP, a software and a payment match none
         (
             known(RelayFilter {
-                requires: Some(Requires::Payment),
+                requires: Some(Asks::Payment),
                 ..RelayFilter::default()
             }),
             Vec::new(),
@@ -1448,10 +1488,14 @@ async fn relay_list_filters() {
         (Some(NOW - 30 * MIN), Some("timeout"))
     );
     assert_eq!(item(4).open_p50_ms, None);
-    assert_eq!(item(4).missing.0, Vec::new());
+    // the write probe is off
+    let not_tested = ("writes".to_owned(), MissingWord::NotTested);
+    assert_eq!(item(4).missing.0, [not_tested]);
     let dormant = item(7);
     assert!(!dormant.collected);
-    assert_eq!(dormant.missing.0.len(), 4);
+    let words = dormant.missing.0.iter().map(|(_, word)| *word);
+    let not_collected = words.filter(|w| *w == MissingWord::NotCollected);
+    assert_eq!(not_collected.count(), 4);
 
     // collect off: no relay is collected
     let off = Collect {

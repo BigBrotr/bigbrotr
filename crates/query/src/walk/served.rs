@@ -4,6 +4,7 @@
 //! its events are few; where they are many it is one scan of `events`, because each event of a walk costs a granule.
 
 use std::cmp::Reverse;
+use std::collections::HashSet;
 
 use bigbrotr_core::doc::EventBody;
 use bigbrotr_core::policy::KindClass;
@@ -85,11 +86,12 @@ pub(crate) fn json(event: &EventBody) -> Result<String, ReadError> {
 }
 
 impl Reads<'_> {
-    /// The first `limit` events of `parts` after `page`, newest first, and the position after them; `None` when no part has
-    /// more. They have at most `bytes`, or are one event.
+    /// The first `limit` events of `parts` and of the service keys of `ranks` after `page`, newest first, and the position
+    /// after them; `None` when there are no more. They have at most `bytes`, or are one event.
     pub(crate) async fn served(
         mut self,
         parts: &[Part],
+        ranks: Option<&Filter>,
         limit: u16,
         page: Option<Key>,
         bytes: u64,
@@ -102,6 +104,11 @@ impl Reads<'_> {
             self.turn_to(part);
             let read = self.page_of(&part.filter, page).await;
             let (more, end) = read.map_err(|e| self.of_party(e))?;
+            events.extend(more);
+            reached = reached.into_iter().chain(end).min_by_key(|key| place(*key));
+        }
+        if let Some(f) = ranks {
+            let (more, end) = self.ranks(f, page).await?;
             events.extend(more);
             reached = reached.into_iter().chain(end).min_by_key(|key| place(*key));
         }
@@ -174,16 +181,21 @@ impl Reads<'_> {
             }
             let held = self.held(owned, &rows).await?;
             rows.retain(|row| row.version().is_none_or(|copy| !held.has_for(&copy)));
+            // the copies of events with no versions, such as a deletion
+            let ids: HashSet<&str> = own.iter().map(|own| own.id.as_str()).collect();
+            rows.retain(|row| !ids.contains(row.id.as_str()));
         }
         let mut events = Vec::with_capacity(own.len() + rows.len());
         for own in own {
             // the copy of a newer version comes first, and `held` has dropped the older ones
             let taken = |row: &Body| {
-                let of = |v: Versioned<'_>| (v.pubkey.to_owned(), v.address());
-                row.version().map(of) == own.version().map(of)
+                let same = |(a, b): (Versioned<'_>, Versioned<'_>)| {
+                    a.pubkey == b.pubkey && a.address() == b.address()
+                };
+                row.version().zip(own.version()).is_some_and(same)
             };
             if !rows.iter().any(taken) {
-                events.push((own.key(), own.json));
+                events.push((own.key, own.json));
             }
         }
         for row in rows {
@@ -192,13 +204,20 @@ impl Reads<'_> {
         Ok((events, next))
     }
 
-    /// The number of the events of `parts`.
-    pub(crate) async fn served_count(mut self, parts: &[Part]) -> Result<u64, ReadError> {
+    /// The number of the events of `parts` and `ranks`.
+    pub(crate) async fn served_count(
+        mut self,
+        parts: &[Part],
+        ranks: Option<&Filter>,
+    ) -> Result<u64, ReadError> {
         let mut n = 0u64;
         for part in parts {
             self.turn_to(part);
             let count = self.count_of(&part.filter).await;
             n = n.saturating_add(count.map_err(|e| self.of_party(e))?);
+        }
+        if let Some(f) = ranks {
+            n = n.saturating_add(self.rank_count(f).await?);
         }
         self.none_missed().await?;
         Ok(n)
@@ -228,10 +247,11 @@ impl Reads<'_> {
         Ok(u64::try_from(n).unwrap_or(u64::MAX))
     }
 
-    /// The `created_at` and the id of the events of `parts`, in no order; more than `most` when there are more.
+    /// The `created_at` and the id of the events of `parts` and `ranks`, in no order; more than `most` when there are more.
     pub(crate) async fn served_ids(
         mut self,
         parts: &[Part],
+        ranks: Option<&Filter>,
         most: usize,
     ) -> Result<Vec<(u64, EventId)>, ReadError> {
         let mut ids = Vec::new();
@@ -242,6 +262,9 @@ impl Reads<'_> {
             self.turn_to(part);
             let more = self.ids_of(&part.filter, most).await;
             ids.extend(more.map_err(|e| self.of_party(e))?);
+        }
+        if let Some(f) = ranks {
+            ids.extend(self.rank_ids(f, most).await?);
         }
         self.none_missed().await?;
         Ok(ids)

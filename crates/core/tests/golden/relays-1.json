@@ -45,6 +45,33 @@
         11,
         77
       ],
+      "access": {
+        "asks": [],
+        "stated": [],
+        "seen": []
+      },
+      "writes": {
+        "word": "kept",
+        "age_s": 86412,
+        "reason": null,
+        "at_ms": 1796780112000
+      },
+      "keeps": {
+        "audited_ms": 1796771000000,
+        "horizon_s": null,
+        "observed_ms": null,
+        "declared": [
+          {
+            "time": 31536000
+          }
+        ]
+      },
+      "declared_by": {
+        "authors": 212,
+        "events_share": 0.41,
+        "as_of": "2026-12-08"
+      },
+      "dm_without_auth": null,
       "open_p50_ms": 1904,
       "last_check_ms": 1796812800000,
       "last_check_reason": null,
@@ -85,7 +112,9 @@
       "reach": {
         "reachable_share": 0.971,
         "measured_s": 2505600,
-        "unknown_s": 86400
+        "unknown_s": 86400,
+        "place": 88,
+        "places": 641
       },
       "missing": {},
       "links": {
@@ -114,6 +143,28 @@
       "tested_nips": [
         11
       ],
+      "access": {
+        "asks": [
+          "payment"
+        ],
+        "stated": [
+          "payment"
+        ],
+        "seen": null
+      },
+      "writes": null,
+      "keeps": {
+        "audited_ms": null,
+        "horizon_s": null,
+        "observed_ms": null,
+        "declared": null
+      },
+      "declared_by": {
+        "authors": 0,
+        "events_share": null,
+        "as_of": "2026-12-08"
+      },
+      "dm_without_auth": null,
       "open_p50_ms": null,
       "last_check_ms": 1796812740000,
       "last_check_reason": "timeout",
@@ -125,6 +176,9 @@
       "history": null,
       "reach": null,
       "missing": {
+        "writes": "not_tested",
+        "keeps.audited_ms": "not_audited",
+        "dm_without_auth": "not_collected",
         "events_30d": "not_collected",
         "seen_on_no_other": "not_collected",
         "removals": "not_collected",
