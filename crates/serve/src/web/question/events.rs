@@ -784,7 +784,12 @@ mod tests {
             ask: EventsAsk::default(),
             today: 20_797,
         };
-        let failed = || Err(ReadError::SearchBuilding { progress: 3 });
+        let failed = || {
+            Err(ReadError::SearchBuilding {
+                progress: 3,
+                from: None,
+            })
+        };
         let of = OfMonth {
             month: "2026-11".to_owned(),
             total: failed(),

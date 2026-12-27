@@ -12,7 +12,7 @@ use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Manifest;
-use bigbrotr_jobs::io::keep::{self, Keep, Limit, Plan, Removal, Round};
+use bigbrotr_jobs::io::keep::{self, Keep, Limit, Plan, Removal, Round, Stays};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
@@ -740,6 +740,62 @@ async fn an_announced_month_is_exported() {
             .unwrap(),
     );
     rig.removes(&four, JULY + 2 * DAY, "2026-02").await;
+}
+
+// Property: the bottom of history (docs/spec/collect.md#history-asks) is the start of the first month that a duration
+// keeps, or of the month after the newest one that a round announced or removed. It rises with the announcement, stays
+// after the removal, when the data is below the size again, and with `off`; an announcement that no round takes back
+// counts until 7 days past its time. With no round and no duration it is 0. Source of truth: the months planted here and
+// the rounds of this test; docs/spec/config.md#keep.
+#[tokio::test]
+async fn bottom_of_history() {
+    let rig = Rig::new().await;
+    rig.fill_others().await;
+    let bottom = async |keep: &Keep, now: u64| {
+        let read = keep::bottom(rig.db.store(), 0, keep, at(now)).await;
+        read.unwrap()
+    };
+    let start = |name: &str| month(name).start_s();
+    assert_eq!(bottom(&off(), JULY).await, 0);
+    assert_eq!(bottom(&months(4), JULY - 1).await, start("2026-02"));
+    assert_eq!(bottom(&months(4), JULY).await, start("2026-03"));
+    assert_eq!(bottom(&months(1_200), JULY).await, 0);
+
+    let keep = size(rig.bytes().await - rig.bytes_of(&["202601"]).await / 2);
+    assert_eq!(bottom(&keep, JULY).await, 0);
+    rig.quiet(&keep, JULY).await;
+    assert_eq!(bottom(&keep, JULY).await, start("2026-02"));
+    assert_eq!(bottom(&keep, JULY + 8 * DAY).await, start("2026-02"));
+    assert_eq!(bottom(&keep, JULY + 8 * DAY + 1).await, 0);
+    assert_eq!(bottom(&off(), JULY).await, 0);
+
+    rig.removes(&keep, JULY + DAY, "2026-01").await;
+    assert_eq!(rig.announced().await, None);
+    for keep in [&keep, &size(u64::MAX), &off()] {
+        assert_eq!(bottom(keep, JULY + DAY).await, start("2026-02"), "{keep:?}");
+    }
+    assert_eq!(bottom(&months(4), JULY + DAY).await, start("2026-03"));
+    // The later of it and `since`.
+    for (since, want) in [("2026-01", "2026-03"), ("2026-04", "2026-04")] {
+        let read = keep::bottom(rig.db.store(), start(since), &months(4), at(JULY + DAY)).await;
+        assert_eq!(read.unwrap(), start(want), "{since}");
+    }
+}
+
+// Property: with no record beside it, a file has the bottom of a record that grows: a duration keeps the running month and
+// that many before it, the 3 newest at least, a size and `off` keep every month, and a later `since` stays. Source of
+// truth: docs/spec/config.md#keep, the months by hand.
+#[test]
+fn bottom_of_a_file() {
+    let start = |name: &str| month(name).start_s();
+    let of = |keep: &Keep, since: u64| keep.bottom(since, Stays::by_calendar(at(JULY)));
+    assert_eq!(of(&months(4), 0), start("2026-03"));
+    assert_eq!(of(&months(1), 0), start("2026-05"));
+    assert_eq!(of(&months(4), start("2026-06")), start("2026-06"));
+    assert_eq!(of(&months(1_200), 0), 0);
+    for keep in [size(1), off()] {
+        assert_eq!(of(&keep, 5), 5, "{keep:?}");
+    }
 }
 
 // Property: `plan` and a round refuse a duration below 3 months with exit 2, and the round removes nothing; at 3 months

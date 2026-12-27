@@ -168,6 +168,9 @@ pub(crate) struct RelayListArgs {
     /// Relays that require it
     #[arg(long, value_enum)]
     pub(crate) requires: Option<Requires>,
+    /// Words of the write probe, comma-separated: what the relay did with a test event
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub(crate) writes: Vec<Written>,
     /// Countries, comma-separated: the code of two letters, as DE
     #[arg(long, value_name = "CODE", value_delimiter = ',', value_parser = country_code)]
     pub(crate) country: Vec<String>,
@@ -188,7 +191,7 @@ pub(crate) struct RelayListArgs {
     pub(crate) file: AsFile,
     /// List the URLs that are found and not validated instead: no relays, so no filter and no order of relays
     #[arg(long, conflicts_with_all = [
-        "scope", "state", "health", "socket", "network", "nip", "software", "requires", "country", "q", "sort", "format",
+        "scope", "state", "health", "socket", "network", "nip", "software", "requires", "writes", "country", "q", "sort", "format",
     ])]
     pub(crate) candidates: bool,
 }
@@ -354,6 +357,20 @@ pub(crate) enum Requires {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[value(rename_all = "snake_case")]
+pub(crate) enum Written {
+    Refused,
+    NoAnswer,
+    Accepted,
+    Stored,
+    NotReadableYet,
+    Kept,
+    Gone,
+    ReadableLate,
+    NotReadable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum RelaysBy {
     State,
     Health,
@@ -361,7 +378,7 @@ pub(crate) enum RelaysBy {
     Country,
 }
 
-/// The orders of the relay list; `unexplained_share` is v0.5.
+/// The orders of the relay list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 #[value(rename_all = "snake_case")]
 pub(crate) enum Sort {
@@ -372,8 +389,6 @@ pub(crate) enum Sort {
     OpenP50Ms,
     LastCheckMs,
     ReachableShare,
-    // No build prints this order yet.
-    #[value(hide = true)]
     UnexplainedShare,
 }
 

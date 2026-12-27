@@ -54,14 +54,15 @@ use bigbrotr_store::locator::Look;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::marked_day::Locator;
+pub use bigbrotr_store::pg::rows::own_events::Publication;
 use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
 use crate::error::date;
 
 pub use bigbrotr_store::lookup::{
-    CheckFilter, Collect, EventRelayFilter, FirstRelays, RelayFilter, Relays, Requires, Scope,
-    SessionFilter, Socket, Sort,
+    CheckFilter, Collect, EventRelayFilter, FirstRelays, RelayFilter, Relays, Scope, SessionFilter,
+    Socket, Sort,
 };
 pub use bigbrotr_store::reading::{RowCount, in_a_slot};
 pub use count::Number;
@@ -155,8 +156,8 @@ pub struct Query {
     limits_in_profile: bool,
     /// Whether the callers see no secret path of a relay (docs/spec/api.md#access).
     hides_paths: bool,
-    /// The events that the installation signs are among those that a relay serves.
-    serves_own: bool,
+    /// The publications whose events, which the installation signs, are among those that a relay serves.
+    own: Arc<[Publication]>,
     /// The same reads as `reader`, for a core of `reader_public`, from whom the engine hides the events of the restricted
     /// kinds (docs/spec/security.md#public-mode).
     whole: Option<Arc<Query>>,
@@ -186,7 +187,7 @@ impl Query {
             coordination: Arc::new(Mutex::new(coordination)),
             limits_in_profile: false,
             hides_paths: false,
-            serves_own: false,
+            own: Arc::default(),
             whole: None,
             kept: None,
         })
@@ -214,7 +215,7 @@ impl Query {
             coordination: Arc::clone(&self.coordination),
             limits_in_profile: self.limits_in_profile,
             hides_paths: true,
-            serves_own: self.serves_own,
+            own: Arc::clone(&self.own),
             whole: self.whole.clone(),
             // the answers of another class of callers
             kept: self.kept.as_ref().map(|kept| Arc::new(kept.beside())),
@@ -251,11 +252,11 @@ impl Query {
         }
     }
 
-    /// This core, for an installation that signs events for the network: a relay serves them too.
+    /// This core, for an installation that signs events for the network: a relay serves those of `publications` too.
     #[must_use]
-    pub fn with_own_events(self) -> Query {
+    pub fn with_own_events(self, publications: &[Publication]) -> Query {
         Query {
-            serves_own: true,
+            own: publications.into(),
             ..self
         }
     }
@@ -314,11 +315,23 @@ impl Query {
         };
         costed(self, budget, async {
             let (fixed, page, f) = &self.admit(f, after)?;
-            let question = self.question(f).await?;
+            let question = f.search.as_deref().map(Question::parse).transpose()?;
+            let part = match question {
+                Some(_) => self.built_part(f).await?,
+                None => None,
+            };
+            let searched_from = part.map(|part| part.from);
+            // The filter of the document and of its cursor stays the one of the request: a later page can read the months
+            // that are built by then.
+            let read = &Filter {
+                since: searched_from.or(f.since),
+                ..f.clone()
+            };
             let mut doc = EventsDoc {
                 format: EventsFormat::V1,
                 items: None,
                 matching_at_most: None,
+                searched_from,
                 skipped_kinds: self.skipped(f),
                 restricted_kinds: self.left_out(&f.kinds),
                 not_found: None,
@@ -342,8 +355,8 @@ impl Query {
             }
             let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
             let page = match fixed {
-                Some(Plan::Arrival) => reads.by_arrival(f, *page).await?,
-                _ => reads.by_created_at(f, *page, path).await?,
+                Some(Plan::Arrival) => reads.by_arrival(read, *page).await?,
+                _ => reads.by_created_at(read, *page, path).await?,
             };
             // a page by arrival has no `created_at` down to which it is whole
             if page.plan != Plan::Arrival {
@@ -409,10 +422,11 @@ impl Query {
         budget: Budget,
     ) -> Result<Served, ReadError> {
         let (_, page, f) = &self.admit(f, after)?;
-        let parts = self.parts(f, party).await?;
+        let (parts, ranks) = self.parts(f, party).await?;
         let reads = self.reads_served(f, budget).await?;
         // the future of a whole read is large, as in `costed`
-        let (events, next) = Box::pin(reads.served(&parts, f.limit, *page, bytes)).await?;
+        let read = reads.served(&parts, ranks.as_ref(), f.limit, *page, bytes);
+        let (events, next) = Box::pin(read).await?;
         Ok(Served {
             events,
             next: next.map(|key| Cursor::after(f, key)),
@@ -430,7 +444,7 @@ impl Query {
     ) -> Result<ServedCount, ReadError> {
         let rest = doors::Rest::of(budget);
         let (_, _, f) = &self.admit(f, None)?;
-        let mut parts = self.parts(f, party).await?;
+        let (mut parts, ranks) = self.parts(f, party).await?;
         let (open, budget) = match f.is_of_all() {
             true => (self.stored(true, rest).await?, rest.left()),
             false => (None, budget),
@@ -439,7 +453,7 @@ impl Query {
             parts.retain(|part| part.share != Share::Open);
         }
         let reads = self.reads_served(f, budget).await?;
-        let exact = Box::pin(reads.served_count(&parts)).await?;
+        let exact = Box::pin(reads.served_count(&parts, ranks.as_ref())).await?;
         Ok(ServedCount {
             count: open.unwrap_or(0).saturating_add(exact),
             is_about: open.is_some(),
@@ -455,14 +469,33 @@ impl Query {
         budget: Budget,
     ) -> Result<Vec<(u64, EventId)>, ReadError> {
         let (_, _, f) = &self.admit(f, None)?;
-        let parts = self.parts(f, party).await?;
+        let (parts, ranks) = self.parts(f, party).await?;
         let reads = self.reads_served(f, budget).await?;
-        Box::pin(reads.served_ids(&parts, most)).await
+        Box::pin(reads.served_ids(&parts, ranks.as_ref(), most)).await
     }
 
-    /// The parts of `f` for `party`. A search finds the kinds of the text index, also where it is read by another field.
-    async fn parts(&self, f: &Filter, party: &Party) -> Result<Vec<Part>, ReadError> {
-        let mut parts = party.parts(f);
+    /// The parts of `f` for `party`, and the filter of its service keys, whose events the table of own events alone has. A
+    /// search finds the kinds of the text index, also where it is read by another field.
+    async fn parts(
+        &self,
+        f: &Filter,
+        party: &Party,
+    ) -> Result<(Vec<Part>, Option<Filter>), ReadError> {
+        let keys = self.service_keys(f).await?;
+        let others = f.authors.iter().copied().filter(|a| !keys.contains(a));
+        let rest = Filter {
+            authors: others.collect(),
+            ..f.clone()
+        };
+        let ranks = (!keys.is_empty()).then(|| Filter {
+            authors: keys,
+            ..f.clone()
+        });
+        // with no author left the filter would be of everybody
+        if ranks.is_some() && rest.authors.is_empty() {
+            return Ok((Vec::new(), ranks));
+        }
+        let mut parts = party.parts(&rest);
         if f.search.is_some() && parts.iter().any(|part| part.share != Share::Open) {
             let index = self.text_index().await?;
             let is_held = |kind: &u16| {
@@ -475,7 +508,7 @@ impl Query {
             }
             parts.retain(|part| part.share == Share::Open || !part.filter.kinds.is_empty());
         }
-        Ok(parts)
+        Ok((parts, ranks))
     }
 
     async fn reads_served(&self, f: &Filter, budget: Budget) -> Result<walk::Reads<'_>, ReadError> {
@@ -496,13 +529,19 @@ impl Query {
         !f.kinds.is_empty() && !f.kinds.iter().any(is_full)
     }
 
-    /// The key that signs the own events; `None` while there are none to serve.
+    /// The key that signs the events of the monitor; `None` while there are none to serve.
     pub async fn own_key(&self) -> Result<Option<PubKey>, ReadError> {
-        if !self.serves_own {
+        if !self.own.contains(&Publication::Nip66) {
             return Ok(None);
         }
         let signer = self.coordination.lock().await.own_signer().await?;
         Ok(signer.map(PubKey))
+    }
+
+    /// Whether there are NIP-85 events of this installation to serve.
+    pub async fn serves_ranks(&self) -> Result<bool, ReadError> {
+        let ranks = Publication::Nip85;
+        Ok(self.own.contains(&ranks) && self.coordination.lock().await.has_own(ranks).await?)
     }
 
     /// The one plan of `f` when it has one, the position of `after`, and `f` with the window of its page 1: the checks

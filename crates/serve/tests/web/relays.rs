@@ -287,8 +287,42 @@ async fn directory_default_view() {
     }
 }
 
-// Property (`web::directory_presets_and_form`): each ready filter is a link that `/v1/relays` accepts, and one that the
-// list cannot answer is not on the page; the ticked rows go to the comparison as `r=`, each with the whole address of its
+// Property: the command under the list has every filter of the request, so it prints the same relays. Source of truth: the
+// options of `relay list` in docs/spec/cli.md#relay, by hand.
+#[tokio::test]
+async fn the_command_has_each_filter() {
+    let db = watched().await;
+    let addr = serve(&db).await;
+    let given = [
+        ("scope", "known"),
+        ("state", "active,dormant"),
+        ("health", "up"),
+        ("socket", "connected,probe"),
+        ("network", "clearnet"),
+        ("nip", "77"),
+        ("software", "strfry"),
+        ("requires", "auth"),
+        ("writes", "kept,stored"),
+        ("country", "DE"),
+        ("q", "example"),
+        ("sort", "relay"),
+    ];
+    let query = given
+        .map(|(name, value)| format!("{name}={value}"))
+        .join("&");
+    let found = page(&asked(addr, &format!("/relays?{query}"), OPS).await);
+    let command = found
+        .iter()
+        .find(|t| t.text.starts_with("bigbrotr relay list"))
+        .unwrap();
+    for (name, value) in given {
+        let option = format!("--{name} {value}");
+        assert!(command.text.contains(&option), "{option}: {}", command.text);
+    }
+}
+
+// Property (`web::directory_presets_and_form`): each ready filter is a link that `/v1/relays` accepts, and so is each
+// value of a filter on what a relay declares; the ticked rows go to the comparison as `r=`, each with the whole address of its
 // relay. Source of truth: docs/spec/web.md#relay-list and the status of the document.
 #[tokio::test]
 async fn directory_presets_and_form() {
@@ -310,17 +344,32 @@ async fn directory_presets_and_form() {
         ("Largest", "sort=events_30d"),
     ];
     for (name, query) in wanted {
-        let is_answered = asked(addr, &format!("/v1/relays?{query}"), OPS)
-            .await
-            .status
-            == 200;
-        let link = (name, format!("/relays?view=directory&{query}"));
-        let shown = presets
-            .iter()
-            .any(|(n, href)| (*n, (*href).to_owned()) == link);
-        assert_eq!(shown, is_answered, "{name}: {presets:?}");
+        let link = format!("/relays?view=directory&{query}");
+        assert!(presets.contains(&(name, &link)), "{name}: {presets:?}");
     }
-    assert!(presets.len() >= 3);
+    assert_eq!(presets.len(), wanted.len());
+    let declared = [
+        "requires=auth",
+        "software=strfry",
+        "nip=42",
+        "nip=45",
+        "software=khatru&writes=kept",
+    ];
+    for query in wanted.map(|(_, query)| query).into_iter().chain(declared) {
+        let answer = asked(addr, &format!("/v1/relays?{query}"), OPS).await;
+        assert_eq!(answer.status, 200, "{query}");
+    }
+    for query in &declared[..4] {
+        assert!(
+            has_link(&found, &format!("/relays?view=directory&{query}")),
+            "{query}: {:?}",
+            hrefs(&found)
+        );
+    }
+    // a filter that the page has no list of stands on it while the request has it
+    let filtered = page(&asked(addr, "/relays?view=directory&writes=kept", OPS).await);
+    assert!(filtered.iter().any(|t| t.text == "kept"));
+    assert!(!found.iter().any(|t| t.text == "kept"));
 
     let form = found
         .iter()

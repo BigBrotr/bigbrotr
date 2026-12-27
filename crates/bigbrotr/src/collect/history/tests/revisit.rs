@@ -595,6 +595,185 @@ async fn nip77_relay_asked_each_hour() {
     }
 }
 
+/// The revisits of `relay` that ended `ok`, oldest first.
+async fn ok_revisits(db: &TempDb, relay: RelayId) -> Vec<Ended> {
+    let mut rows = ended(db, relay).await;
+    rows.retain(|r| r.revisit && r.status == "ok");
+    rows
+}
+
+// Property: a NIP-77 relay that live reads is asked its last 48 h until live has read it, and got an event, since the top
+// of such a revisit: the first one is before that, as a top is 10 min before the clock. Then, each hour, it is asked only
+// the time from 1 h below its last top. Its twin, which answers every ping and `REQ` and sends no live event, is asked
+// 48 h each time: it can be mute. Source of truth: `sessions FINAL`, read with SQL of these tests;
+// docs/spec/collect.md#hourly-window, the windows by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nip77_live_relay_asked_from_its_top() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(20, START_S - 60),
+        relays: 2,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77::default()); 2],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    for (relay, _) in &relays {
+        write_class(&db, *relay, Class::Nip77).await;
+    }
+    let (talks, mute) = (relays[0].0, relays[1].0);
+    let wiring = Wiring {
+        plan_net: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring).await;
+    let (of, on) = (&db, &net);
+    let key = bigbrotr_replay::fixtures::keys()[0];
+    let mut sent = 0;
+    role.until("six revisits of each relay", move || {
+        sent += 1;
+        let text = format!("live {sent}");
+        let kind = bigbrotr_core::Kind(1);
+        let event = bigbrotr_replay::fixtures::signed(&key, START_S - 30, kind, Vec::new(), text);
+        on.publish(0, event);
+        async move { ok_revisits(of, talks).await.len() >= 6 && ok_revisits(of, mute).await.len() >= 6 }
+    })
+    .await;
+    role.stop().await;
+    let is_whole = |r: &Ended| r.asked.0 == r.asked.1 - 48 * HOUR_S;
+    let rows = ok_revisits(&db, talks).await;
+    let whole = rows.iter().take_while(|r| is_whole(r)).count();
+    assert!((1..=3).contains(&whole), "{rows:?}");
+    for pair in rows[whole - 1..].windows(2) {
+        assert_eq!(pair[1].asked.0, pair[0].asked.1 - HOUR_S, "{rows:?}");
+        assert!(pair[1].asked.1 >= pair[0].asked.1 + HOUR_S, "{rows:?}");
+    }
+    let rows = ok_revisits(&db, mute).await;
+    assert!(rows.iter().all(is_whole), "{rows:?}");
+}
+
+// Property: a relay that goes mute in live after an event of the day is asked its last 48 h again within two revisits, not
+// at the next day only. Failing input: a day of short windows from one event on, in which an event of 30 h ago that comes
+// to the mute relay is in no window. Source of truth: `sessions FINAL`, read with SQL of these tests;
+// docs/spec/collect.md#hourly-window, the windows by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nip77_relay_that_goes_mute() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic_at(20, START_S - 60),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77::default())],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    let relay = relays[0].0;
+    write_class(&db, relay, Class::Nip77).await;
+    let wiring = Wiring {
+        plan_net: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring).await;
+    let is_whole = |r: &Ended| r.asked.0 == r.asked.1 - 48 * HOUR_S;
+    let (of, on) = (&db, &net);
+    let key = bigbrotr_replay::fixtures::keys()[0];
+    let mut sent = 0;
+    role.until("a short window", move || {
+        sent += 1;
+        let text = format!("live {sent}");
+        let kind = bigbrotr_core::Kind(1);
+        let event = bigbrotr_replay::fixtures::signed(&key, START_S - 30, kind, Vec::new(), text);
+        on.publish(0, event);
+        async move { !ok_revisits(of, relay).await.iter().all(is_whole) }
+    })
+    .await;
+    // One revisit can run, and the last event can be newer than its top.
+    let mute = ok_revisits(&db, relay).await.len() + 2;
+    role.until("three more", || async {
+        ok_revisits(&db, relay).await.len() >= mute + 3
+    })
+    .await;
+    role.stop().await;
+    let rows = ok_revisits(&db, relay).await;
+    assert!(rows[mute..].iter().all(is_whole), "{rows:?}");
+}
+
+// Property: a NIP-77 relay with a live place that live does not read is asked its last 48 h by each revisit: one flagged
+// `broad filters refused`, which gets no live subscription; one that ignores `limit:0`, whose live `REQ` asks from now;
+// and one that closes the socket of each live `REQ`. Failing input: an event of 30 h ago comes to such
+// a relay after the whole revisit of the day, and no window of the hour reaches it. Source of truth: `sessions FINAL`,
+// read with SQL of these tests; docs/spec/collect.md#hourly-window, the windows by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn relays_that_live_does_not_read() {
+    let db = TempDb::new().await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        // 200 old events in the answer to `limit:0` mark a relay that ignores it.
+        corpus: synthetic_at(250, START_S - 3_000),
+        relays: 3,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Nip77(Nip77::default()); 3],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let ignores = front(net.addr(1), |text| {
+        Up::Pass(text.replace(r#""limit":0}"#, r#""limit":500}"#))
+    })
+    .await;
+    let closes = front(net.addr(2), |text| {
+        if text.contains(r#""limit":0}"#) {
+            Up::Close
+        } else {
+            Up::Pass(text.to_owned())
+        }
+    })
+    .await;
+    let mut relays = Vec::new();
+    for port in [net.addr(0).port(), ignores, closes] {
+        let url = canonical(&format!("ws://r{port}.replay.test:{port}")).unwrap();
+        let relay = db.store().relay_id(&url, "operator").await.unwrap();
+        write_class(&db, relay, Class::Nip77).await;
+        relays.push((relay, url));
+    }
+    let start = UNIX_EPOCH + Duration::from_secs(START_S);
+    let flagged = bigbrotr_store::pg::Probe {
+        class: Some(Class::Nip77),
+        probed_at: Some(start),
+        auth_required: Some(false),
+        broad_filters_refused: Some(true),
+    };
+    db.store()
+        .write_probe(relays[0].0, start, &flagged)
+        .await
+        .unwrap();
+    let wiring = Wiring {
+        plan_net: true,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, START_S - HOUR_S, wiring).await;
+    role.until("four revisits of each relay", || async {
+        let mut all = true;
+        for (relay, _) in &relays {
+            all &= ok_revisits(&db, *relay).await.len() >= 4;
+        }
+        all
+    })
+    .await;
+    role.stop().await;
+    for (i, (relay, _)) in relays.iter().enumerate() {
+        for r in ok_revisits(&db, *relay).await {
+            assert_eq!(r.asked.0, r.asked.1 - 48 * HOUR_S, "relay {i}: {r:?}");
+        }
+    }
+}
+
 // Property: the local set of a NIP-77 revisit is the newest part of its window that fits the ids it may hold, with
 // exactly the ids that the record has of the relay there: of 300 ids, one each 576 s of 48 h but for the last 5, which
 // share the last second, from the whole window at 300 down to that second, which stays whole when it holds more than it
