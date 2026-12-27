@@ -70,7 +70,7 @@ fn of<'d>(index: &'d Value, question: &str) -> &'d Value {
 }
 
 /// The questions that a request can ask with no parameter.
-const ALONE: [&str; 14] = [
+const ALONE: [&str; 15] = [
     "events",
     "replication",
     "authors",
@@ -85,6 +85,7 @@ const ALONE: [&str; 14] = [
     "no-holder-left",
     "selective-absence",
     "relay-reach",
+    "zaps",
 ];
 
 /// Each question of `index` against its own document: the sentence, whether it has a list of items, the word that says
@@ -270,7 +271,7 @@ async fn available_as_the_documents() {
         let q = query_storing(&db, policy).await;
         let index = index(&q).await;
         let missing = as_the_documents(&db, &q, &index).await;
-        assert_eq!(missing, json!({"cited": word}));
+        assert_eq!(missing, json!({"cited": word, "zaps": word}));
     }
 
     // one table behind: the day of the question is that of its document
@@ -303,6 +304,8 @@ async fn available_as_the_documents() {
         "no_holder_left",
         "selective_absence",
         "relay_reach",
+        "zap_month",
+        "zap_signer_month",
     ] {
         run(&db, &format!("TRUNCATE TABLE {table}")).await;
     }
@@ -322,7 +325,7 @@ async fn available_as_the_documents() {
     let empty = index(&census).await;
     let missing = as_the_documents(&db, &census, &empty).await;
     // every question but the reach, which the census measures
-    assert_eq!(missing.as_object().unwrap().len(), 14, "{missing}");
+    assert_eq!(missing.as_object().unwrap().len(), 15, "{missing}");
     assert_eq!(
         (&missing["relay"], &missing["relay-reach"]),
         (&json!(never), &Value::Null)
@@ -333,7 +336,7 @@ async fn available_as_the_documents() {
     run(&db, "TRUNCATE TABLE derived_state").await;
     let before = index(&q).await;
     let missing = as_the_documents(&db, &q, &before).await;
-    assert_eq!(missing.as_object().unwrap().len(), 15, "{missing}");
+    assert_eq!(missing.as_object().unwrap().len(), 16, "{missing}");
     assert_eq!(before["missing"], missing);
     assert!(!before.to_string().contains("1970"), "{before}");
 
@@ -345,7 +348,7 @@ async fn available_as_the_documents() {
     // its census runs, and waits for its first ended day
     let mut words = missing.as_object().unwrap().clone();
     assert_eq!(words.remove("relay-reach"), Some(json!("not_yet")));
-    assert_eq!(words.len(), 14, "{missing}");
+    assert_eq!(words.len(), 15, "{missing}");
     assert!(words.values().all(|word| word == never), "{missing}");
     // that day is an answer of the reach, and says nothing of the events
     done(&db, "relay_reach", D, "ok").await;
