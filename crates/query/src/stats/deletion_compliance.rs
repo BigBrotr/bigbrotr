@@ -18,7 +18,7 @@ use super::frame::{Frame, Origin, Reads, Start, Tables, canonical, kept_months};
 use super::months::{Row, broken, list, not_recorded};
 use super::place::{ADDRESSES, after_relay, urls};
 use super::relay::{and_relay, is_collected};
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::month_name;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -67,7 +67,7 @@ pub async fn deletion_compliance(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<DeletionComplianceDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let kinds = unrestricted(&ask.kinds)?;
         let mut filter = Filter::default();

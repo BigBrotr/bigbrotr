@@ -14,7 +14,7 @@ use super::ask::{Filter, Paging, Range, kinds};
 use super::events::of_kinds;
 use super::frame::{Frame, Origin, Reads, Start, Tables};
 use super::months::{Row, broken, list, not_recorded};
-use crate::cost::costed;
+use crate::cost::answered;
 use crate::denominator::month_name;
 use crate::{Budget, Query, ReadError};
 
@@ -52,7 +52,7 @@ pub async fn arrival_spread(
     page: Paging<'_>,
     budget: Budget,
 ) -> Result<ArrivalSpreadDoc, ReadError> {
-    costed(q, budget, async {
+    answered(q, (ask, page), budget, async {
         ask.range.check()?;
         let kinds = kinds(&ask.kinds)?;
         let mut filter = Filter::default();

@@ -262,8 +262,8 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
 }
 
 /// What the start path leaves for the run: the store that holds the lock, the writer, the schema lock in shared mode,
-/// the live gaps of the relays, and the months whose sightings do not tell every stored id. The history runner starts
-/// the actors, at its first read of the registry.
+/// the live gaps of the relays, and the bottom of history. The history runner starts the actors, at its first read of the
+/// registry.
 struct Started {
     store: Store,
     writers: Lanes<Writer>,
@@ -271,6 +271,8 @@ struct Started {
     /// The live `pos` of each `active` relay that collect reads, when it has one: the start of the gap that its first
     /// live subscription asks.
     gaps: Vec<(RelayId, Option<i64>)>,
+    /// The first second that history asks, as the `config_log` row of this start has it.
+    bottom: Option<u64>,
 }
 
 /// The byte pools of the actors and the room of their NIP-77 lists, the limits of the governor that sets their credit,
@@ -411,6 +413,7 @@ impl Inputs<'_> {
             writers,
             schema,
             gaps,
+            bottom,
         } = started;
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(Recent::new(share.map_bytes)));
@@ -547,6 +550,7 @@ impl Inputs<'_> {
         let runner = history::Runner::new(
             history::Parts {
                 store: Arc::clone(&store),
+                bottom,
                 hub,
                 toward,
                 stage: sinks.history.clone(),
@@ -1059,6 +1063,7 @@ async fn start(
         writers,
         schema,
         gaps,
+        bottom,
     })
 }
 
@@ -1679,7 +1684,11 @@ mod tests {
         let of = (0, now_s - 3);
         let covered = bigbrotr_store::coverage::window(db.store(), of, &[], Some(7), now).await;
         let covered = covered.unwrap().unwrap();
-        assert_eq!((covered.relays_covered, covered.since), (1, bottom), "{covered:?}");
+        assert_eq!(
+            (covered.relays_covered, covered.since),
+            (1, bottom),
+            "{covered:?}"
+        );
     }
 
     // Property: each run of the role, the first or one after a pause, starts its tally with none of the state that the

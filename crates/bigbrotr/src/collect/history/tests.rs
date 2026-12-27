@@ -1085,6 +1085,7 @@ impl Role {
         let runner = Runner::new(
             Parts {
                 store: Arc::clone(&store),
+                bottom: None,
                 hub,
                 toward,
                 stage: finals,

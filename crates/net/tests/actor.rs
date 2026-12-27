@@ -3662,7 +3662,10 @@ mod actor {
         let event = event_msg(&fixtures::synthetic(1)[0]);
         tx.send(Message::text(event)).await.unwrap();
         let reports = drain(&mut run).await;
-        assert!(reports.iter().any(|r| matches!(r, Report::Copy { .. })), "{reports:?}");
+        assert!(
+            reports.iter().any(|r| matches!(r, Report::Copy { .. })),
+            "{reports:?}"
+        );
         assert_eq!(since(&run), None, "no `EOSE`");
         tx.send(Message::text(r#"["EOSE","live"]"#)).await.unwrap();
         drain(&mut run).await;

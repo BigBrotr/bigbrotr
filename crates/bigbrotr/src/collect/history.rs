@@ -80,7 +80,7 @@ use bigbrotr_net::probe::{End as StepEnd, Probed, Step};
 use bigbrotr_net::walk::PAGE_START;
 use bigbrotr_store::Store;
 use bigbrotr_store::config_log::ConfigStart;
-use bigbrotr_store::coverage::{Closed, Coverage, Cut, Held, HistoryEnd, Revisited};
+use bigbrotr_store::coverage::{Closed, Coverage, Cut, HistoryEnd, Revisited};
 use bigbrotr_store::dedupe::{self, NewestIds};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::pg;
@@ -92,7 +92,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::MissedTickBehavior;
 
 use super::admit::{Hub, NegCheck, SharedMap, SpotCheck, Toward};
-use super::elsewhere::{Elsewhere, OWN_S};
+use super::elsewhere::Elsewhere;
 use super::flow::{Acting, Actors, Shares, read_actors};
 use super::memory::{self, Charge, Lists};
 use super::relays::{self, Candidate, Given, Placement, Reason, Sockets, Standing};
@@ -246,6 +246,8 @@ impl Setup {
 /// The parts of the role that the runner drives.
 pub(super) struct Parts {
     pub(super) store: Arc<Store>,
+    /// The first second that history asks, as the start wrote it; `None`: not read, or it asks nothing.
+    pub(super) bottom: Option<u64>,
     pub(super) hub: Hub,
     pub(super) toward: mpsc::UnboundedReceiver<Toward>,
     /// The report channel of the stage: the final rows of the runner's sessions go there.
@@ -556,8 +558,8 @@ pub(super) struct Runner {
     stated_at: Option<SystemTime>,
     /// The events of the last closed day by relay, and the time of their last read; `None` before the first.
     gave: (Option<SystemTime>, HashMap<RelayId, u64>),
-    /// The first second that history asks, and when it was read; `None` before the first read (`bottom`).
-    bottom: Option<(SystemTime, u64)>,
+    /// When this run read the first second that history asks, and that second (`bottom`).
+    bottom: (Option<SystemTime>, Option<u64>),
     /// The clock at the last step.
     now: SystemTime,
     spread: RandomState,
@@ -616,7 +618,7 @@ impl Runner {
             sweep: Sweep::default(),
             stated_at: None,
             gave: (None, HashMap::new()),
-            bottom: None,
+            bottom: (None, parts.bottom),
             now: UNIX_EPOCH,
             spread: RandomState::new(),
         }
@@ -1145,26 +1147,26 @@ impl Runner {
     }
 
     /// The first second that history asks, read again each `STATED_EVERY`: a round announces and removes months while
-    /// collect runs, and a duration moves with the calendar. A new one goes into `config_log`, where the coverage reads
-    /// it. While it cannot be read the last one stays; `None` before the first read, and with nothing to ask.
+    /// collect runs, and a duration moves with the calendar. While it cannot be read the last one stays; `None` before
+    /// the first read, and when history asks nothing.
     async fn bottom(&mut self) -> Option<u64> {
-        let is_new = |(at, _)| self.now < at + STATED_EVERY;
-        if !self.bottom.is_some_and(is_new) && self.setup.since.is_some() {
-            match self.read_bottom().await {
-                Ok(bottom) => self.bottom = bottom.map(|b| (self.now, b)),
+        let (read, was) = self.bottom;
+        if read.is_none_or(|at| self.now >= at + STATED_EVERY) {
+            match self.read_bottom(was).await {
+                Ok(bottom) => self.bottom = (Some(self.now), bottom),
                 Err(e) => {
                     tracing::warn!(error = %e, "the first month of history is not read; read again at the next step");
                 }
             }
         }
-        self.bottom.map(|(_, bottom)| bottom)
+        self.bottom.1
     }
 
-    async fn read_bottom(&self) -> Result<Option<u64>, bigbrotr_store::Error> {
+    /// The bottom now. One that differs from the last, `was`, goes into `config_log`, where each coverage reads it.
+    async fn read_bottom(&self, was: Option<u64>) -> Result<Option<u64>, bigbrotr_store::Error> {
         let store = &self.parts.store;
         let bottom = self.setup.bottom(store, self.now).await?;
-        // The start wrote the first one.
-        if self.bottom.is_some_and(|(_, was)| Some(was) != bottom) {
+        if was.is_some() && was != bottom {
             self.setup.log(store, unix_ms(self.now), bottom).await?;
         }
         Ok(bottom)
@@ -1927,7 +1929,8 @@ impl Runner {
             .filter_map(|r| {
                 let revisited = self.revisited.as_ref().and_then(|all| all.get(&r.id));
                 let last = revisit::Last {
-                    whole: (self.wholes.get(&r.id).copied()).filter(|top| self.live_reads(r.id, *top)),
+                    whole: (self.wholes.get(&r.id).copied())
+                        .filter(|top| self.live_reads(r.id, *top)),
                     ..revisit::Last::of(r, revisited, left.contains_key(&r.id))
                 };
                 let window = revisit::due(r.class, self.live_brings(r.id, r.class), last, clock)?;
@@ -3206,49 +3209,13 @@ impl Checker {
         if window.is_empty() {
             return Ok((known, Vec::new()));
         }
-        let elsewhere = if window.t_to - window.t_from > OWN_S {
-            let claimed = |id: &EventId| self.hub.open_in(check.session, id);
-            let stretch = (&check.stretch, window);
-            let pools = &mut self.pools;
-            pools
-                .sample(check.relay, stretch, claimed, (seed, now_ms()))
-                .await?
-        } else {
-            let held = self.near(check, window, seed).await?;
-            let mut ids = samples::elsewhere(&held, window, seed);
-            ids.truncate(samples::SAMPLE);
-            ids
-        };
+        let claimed = |id: &EventId| self.hub.open_in(check.session, id);
+        let stretch = (&check.stretch, window);
+        let elsewhere = self
+            .pools
+            .sample(check.relay, stretch, claimed, (seed, now_ms()))
+            .await?;
         Ok((known, elsewhere))
-    }
-
-    /// The ids of `window`, of at most `OWN_S`, that other relays gave and the relay of `check` did not. The store cuts
-    /// its answer at a limit, the most replicated first, before the ids that the session itself named leave it: those
-    /// are popular ids most of all, so each read asks for as many more, and for more again while fewer than a sample
-    /// are left of a cut answer.
-    async fn near(
-        &self,
-        check: &SpotCheck,
-        window: Window,
-        seed: u64,
-    ) -> Result<Vec<Held>, bigbrotr_store::Error> {
-        let stretch = &check.stretch;
-        let mut limit = stretch.named.within(window).saturating_add(samples::SAMPLE);
-        loop {
-            let asked = u32::try_from(limit).unwrap_or(u32::MAX);
-            let mut held = self
-                .store
-                .held_elsewhere(check.relay, window, asked, seed)
-                .await?;
-            let whole = held.len() < limit;
-            stretch.absent(&mut held);
-            // A wanted id of the session whose body another relay gave since: the relay announced it.
-            held.retain(|h| !self.hub.open_in(check.session, &h.id));
-            if whole || held.len() >= samples::SAMPLE {
-                return Ok(held);
-            }
-            limit = limit.saturating_mul(4);
-        }
     }
 }
 
