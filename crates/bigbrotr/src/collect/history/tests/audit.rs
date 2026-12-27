@@ -489,6 +489,82 @@ async fn a_visit_leaves_the_rest_of_the_month() {
     assert_eq!((horizons, rows), (below, gone));
 }
 
+// Property: while the ids that an audit proves gone are read, its relay gets no other audit: with them read, the next one
+// goes on below it, and with a read that failed none starts, as its own part is asked again in an hour. So no part of a
+// month is left out of its pass or counts twice. The end of the audit is that of a visit that stopped a day above the
+// bottom of the month. Source of truth: docs/spec/collect.md#audit-schedule; the places of the reads, which this test
+// holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_audit_waits_for_the_rows_of_the_one_above() {
+    for fails in [false, true] {
+        let db = TempDb::new().await;
+        let net = replay(Vec::new(), Vec::new(), ReplayClass::Nip77(Nip77::default())).await;
+        let (mut runner, mut reports, relays) = asks::runner_alone(&db, &net, Some(DEC_1)).await;
+        let r = relays[0];
+        asks::write_class(&db, r, Class::Nip77).await;
+        asks::covered_by(
+            &db,
+            1,
+            r,
+            &[(DEC_1, START_S)],
+            (START_S, SessionMethod::Req),
+        )
+        .await;
+        runner.setup.clock = Arc::new(|| UNIX_EPOCH + Duration::from_secs(START_S));
+        runner.parts.credit.set(64 << 20);
+        let audits = |runner: &Runner| -> Vec<(SessionId, Window)> {
+            let audit = |r: &Run| r.revisit.as_ref().filter(|r| r.audit).map(|r| r.window);
+            let runs = runner.runs.iter();
+            runs.filter_map(|(id, r)| Some((*id, audit(r)?))).collect()
+        };
+        asks::whole_step(&mut runner).await;
+        let first = audits(&runner);
+        let [(session, asked)] = first[..] else {
+            panic!("one audit, got {first:?}")
+        };
+        assert_eq!(asked.t_from, DEC_1);
+        let mut end = loop {
+            if let Report::SessionEnd(e) = asks::next_report(&mut reports).await
+                && e.session == session
+            {
+                break e;
+            }
+        };
+        assert_eq!((end.status, end.window), (Status::Ok, asked));
+        end.window.t_from = DEC_1 + DAY_S;
+
+        let places = Arc::clone(&runner.gone_reads);
+        let held = places
+            .acquire_many(u32::try_from(GONE_READS).unwrap())
+            .await
+            .unwrap();
+        runner.parts.hub.audited(session, Audited::default());
+        runner.ended(end, false).await;
+        asks::whole_step(&mut runner).await;
+        assert_eq!(audits(&runner), [], "the rows are not read");
+
+        let next = if fails {
+            runner.proved(session, None).await;
+            None
+        } else {
+            drop(held);
+            let (of, proved) = runner.gone_rx.recv().await.unwrap();
+            assert!(of == session && proved.is_some());
+            runner.proved(of, proved).await;
+            Some(Window {
+                t_from: DEC_1,
+                t_to: DEC_1 + DAY_S,
+            })
+        };
+        asks::whole_step(&mut runner).await;
+        let got = audits(&runner).into_iter().map(|(_, w)| w);
+        assert_eq!(got.collect::<Vec<_>>(), Vec::from_iter(next));
+        for a in read_actors(&runner.parts.actors).values() {
+            a.stop(Stop::Removed);
+        }
+    }
+}
+
 // audit::failed_sessions_write_nothing. Property: an audit that does not end `ok` writes no `gone`, `back` or `retention`
 // row and has `compared` 0: `interrupted` (the socket closes at each `NEG-OPEN` for the month, not at one for the recent window: a relay with no
 // NIP-77 at all changes its class), `violation` (12 announced ids of the
