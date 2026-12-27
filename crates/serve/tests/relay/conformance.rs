@@ -4,7 +4,6 @@
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::Path;
 
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Digest, Kind, Level, Sha256};
@@ -17,7 +16,7 @@ use super::{Client, common, serve};
 use crate::record::fixture::quote;
 use crate::record::{ALL, INS, T0, database, done, rebuild, run};
 
-const FILTERS: &str = include_str!("../data/filters-1000.jsonl");
+const FILE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/filters-1000.jsonl");
 const EVENTS: usize = 2_000;
 /// The clients at once.
 const CLIENTS: usize = 8;
@@ -235,7 +234,7 @@ async fn world() -> TempDb {
         let asked = "INSERT INTO deletion (tk, target, author, scope, del_ca)";
         run(&db, &format!("{asked} SELECT {row}")).await;
     }
-    done(&db, "deletion", INS, "done").await;
+    done(&db, "deletion", INS, "ok").await;
     rebuild(&db, &ALL).await;
     db
 }
@@ -351,18 +350,24 @@ fn drawn(record: &[Ev]) -> String {
 }
 
 // Property (`conformance::filters_cover_read_paths`): the file holds 1,000 filters, at least 50 of each read path that a
-// NIP-01 filter can take, and it is the one that `drawn` makes of the record of this module. Source of truth:
+// NIP-01 filter can take, and it is the one that `drawn` makes of the record of this module; with
+// `BIGBROTR_FILTERS=write` the test writes it first. Source of truth:
 // docs/spec/api.md#read-paths and #relay-equals-http.
 #[test]
 fn filters_cover_read_paths() {
     let drawn = drawn(&record());
-    if drawn != FILTERS {
-        let made = Path::new(env!("CARGO_TARGET_TMPDIR")).join("filters-1000.jsonl");
-        std::fs::write(&made, &drawn).unwrap();
-        panic!("cp {} crates/serve/tests/data/", made.display());
+    match std::env::var("BIGBROTR_FILTERS").as_deref() {
+        Err(_) => {}
+        Ok("write") => std::fs::write(FILE, &drawn).unwrap(),
+        Ok(other) => panic!("BIGBROTR_FILTERS={other}: its one value is `write`"),
     }
+    let filters = std::fs::read_to_string(FILE).unwrap();
+    assert!(
+        drawn == filters,
+        "the file is not what this module draws; BIGBROTR_FILTERS=write with this test writes it"
+    );
     let mut paths: BTreeMap<&str, usize> = BTreeMap::new();
-    for line in FILTERS.lines() {
+    for line in filters.lines() {
         let filter: Value = serde_json::from_str(line).unwrap();
         assert!(
             filter
@@ -371,7 +376,7 @@ fn filters_cover_read_paths() {
         );
         *paths.entry(path(&filter)).or_default() += 1;
     }
-    assert_eq!(FILTERS.lines().count(), 1_000);
+    assert_eq!(filters.lines().count(), 1_000);
     assert_eq!(paths, BTreeMap::from(PATHS));
     assert!(paths.values().all(|n| *n >= 50), "{paths:?}");
 }
@@ -500,7 +505,8 @@ async fn relay_equals_http() {
     let app = common::private(&db, core).await;
     let addr = serve(app, &[Surface::Api, Surface::Relay]).await;
     let token = format!("Bearer {}", common::OPS);
-    let filters: Vec<Value> = FILTERS
+    let filters: Vec<Value> = std::fs::read_to_string(FILE)
+        .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();

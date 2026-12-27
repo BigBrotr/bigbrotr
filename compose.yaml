@@ -128,6 +128,27 @@ services:
       start_interval: 200ms
       interval: 30s
 
+  # nak, a Nostr client that this project did not write, for the test that reads the archive relay with it
+  # (docs/spec/code.md#real-client); never in the release Compose. docker compose run gives each test its own container.
+  # It has no image of its own, so this is its release binary, pinned by its hash, on the one base with the C library
+  # that every test host already has.
+  nak:
+    profiles: [test]   # out of every other command; run names it
+    build:
+      dockerfile_inline: |
+        FROM postgres:18
+        ADD --checksum=sha256:3b1c429aff08c299642a28ba1e1b9173ec9d50a1d84703ebd40c2125071dc19c --chmod=755 \
+            https://github.com/fiatjaf/nak/releases/download/v0.23.0/nak-nodb-v0.23.0-linux-amd64 /nak
+        USER postgres
+        ENTRYPOINT ["/nak"]
+    image: bigbrotr-dev/nak:0.23.0
+    platform: linux/amd64
+    network_mode: host   # it reaches a relay that a test serves on 127.0.0.1
+    extra_hosts: ["archive.test:127.0.0.1"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+
   # The roles of v0.1 (docs/spec/deploy.md#services). One image; settings of docs/spec/security.md, container settings.
   migrate:
     <<: *bigbrotr

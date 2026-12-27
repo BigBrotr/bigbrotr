@@ -42,6 +42,9 @@ tracing-subscriber.workspace = true
 bigbrotr-net = { workspace = true, features = ["test-dial"] }
 bigbrotr-replay.workspace = true
 bigbrotr-store = { workspace = true, features = ["testkit"] }
+# A client of the archive relay.
+futures-util.workspace = true
+tokio-tungstenite = { workspace = true, features = ["handshake"] }
 proptest.workspace = true
 # test-util: the retry of the engine hosts runs on a paused tokio clock (docs/spec/code.md#tests: no sleep).
 tokio = { workspace = true, features = ["test-util"] }
