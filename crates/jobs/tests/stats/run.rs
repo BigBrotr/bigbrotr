@@ -282,6 +282,47 @@ async fn a_statement_that_does_not_fit_is_cut() {
     }
 }
 
+// Property: a copy of 35,000 bodies of two months in statements of 10,000 rows at most gives each body once and the rows
+// of a copy in one statement: the first month in one, and three ranges of the authors of the other one, each of which reads
+// no more than its rows and the granules at its ends. Source of truth: the events written here, the pass in one slice, and
+// `system.query_log`.
+#[tokio::test]
+async fn bodies_are_copied_in_pieces() {
+    let rig = Rig::new().await;
+    for (n, from) in [(30_000, T), (5_000, T - 40 * DAY)] {
+        rig.ch(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+             SELECT 1, toFixedString(unhex(hex(sipHash128('author', number))), 32), {from} + number % 3600, \
+                    toFixedString(unhex(hex(sipHash128({from}, number))), 32), [], 1, 'full', {D} FROM numbers({n})"
+        ))
+        .await;
+    }
+    let day = u16::try_from(D).unwrap();
+    let session = Session::open(rig.job()).await.unwrap();
+    let copied = "SELECT count(), uniqExact(id), sum(cityHash64(*)) FROM day_bodies";
+    let mut found = Vec::new();
+    for k in [ONE, 1_000] {
+        let pass = day::pass(rig.job(), &session, &["day_new"], (day, day), k);
+        pass.await.unwrap();
+        found.push(rig.read(copied).await);
+    }
+    assert!(found[0][0].starts_with("35000 35000 "), "{found:?}");
+    assert_eq!(found[0], found[1]);
+    let sends = "SELECT read_rows, written_rows FROM system.query_log \
+                 WHERE type = 'QueryFinish' AND current_database = ? AND match(query_id, '^bulk:[^:]+:day_bodies[.]') \
+                   AND written_rows > 0 ORDER BY event_time_microseconds";
+    let sends: Vec<(u64, u64)> = rig.db.query_log(sends, 5).await;
+    assert_eq!(sends[0].1, 35_000);
+    assert_eq!(sends[1..].len(), 4, "{sends:?}");
+    assert_eq!(sends[1].1, 5_000);
+    for (read, written) in &sends[2..] {
+        assert!(
+            (9_000..11_000).contains(written) && *read <= written + 4 * 1_024,
+            "{sends:?}"
+        );
+    }
+}
+
 // Property: a run of events whose tags are hundreds of times longer than those of the events beside them, in granules
 // that the engine took for small ones, stops no copy of the bodies: 512 of these events have 35 MB of tags, which do not
 // fit, and the copy that is sent again with fewer events at a time gives each body once. Source of truth: the codes in

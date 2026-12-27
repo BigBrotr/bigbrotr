@@ -82,6 +82,8 @@ const BLOCKS_OF_A_COPY: [(u32, u32); 3] = [(512, 262_144), (64, 4_096), (8, 2_04
 /// A piece of a copy has this part of the rows of a slice, for one long statement gives the engine back to the live
 /// writes at its end alone (docs/spec/statistics.md#one-copy, start value).
 const PIECES_OF_A_SLICE: u64 = 8;
+/// And this many rows at least: a statement has a cost of its own (start value).
+const LEAST_PIECE: u64 = 10_000;
 
 /// The events of one statement of a copy of the bodies: whole months, or a part of the authors of one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,7 +103,7 @@ pub(in crate::stats) async fn pieces(
     k: u64,
 ) -> Result<Vec<Piece>, Error> {
     let counts = count(job, &[events], days, range.clone(), u64::MAX).await?;
-    let mut pieces = packed(&counts.hours, (k / PIECES_OF_A_SLICE).max(1));
+    let mut pieces = packed(&counts.hours, (k / PIECES_OF_A_SLICE).max(LEAST_PIECE));
     for Piece { slice, .. } in &mut pieces {
         slice.a = slice.a.max(*range.start());
         slice.b = slice.b.min(*range.end());
