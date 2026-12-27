@@ -16,7 +16,7 @@ use crate::stats::rebuild::loaded;
 use crate::stats::run::place::{Next, Target};
 use crate::stats::run::{
     self, Cut, FROM_SIGHTINGS, Job, Keys, Limits, Params, Session, Slice, Sliced, Statement, count,
-    in_parts, place, sliced, slices,
+    each_sliced, in_parts, place, sliced, slices,
 };
 use crate::stats::sql;
 
@@ -47,11 +47,11 @@ enum Fill {
     },
     /// The statements of a table of facets, with the bound of free text.
     Facets(&'static [&'static str]),
-    /// One statement per slice of the working tables, for a step that joins two of them: the join of a whole day does not
-    /// fit one statement. The rows go into `<table>_part` (docs/spec/statistics.md#parts).
+    /// One statement per slice of the working tables, for a step that joins two of them or holds the authors of the day:
+    /// a whole day does not fit one statement (docs/spec/statistics.md#parts).
     Slices(&'static str),
     /// One statement on `day_new` for a step whose rows are few beside those that a slice counts; it is cut in two where
-    /// it does not fit. The rows go into `<table>_part` too.
+    /// it does not fit, in the same way.
     Cut(&'static str),
     /// One statement per period: `{period}` is `day`, `week` and `month`.
     Periods(&'static str),
@@ -172,7 +172,8 @@ impl Step {
     }
 
     /// What follows the name of `<table>_part` in its `CREATE TABLE`, for a table of which two statements of one fill, for
-    /// two slices or for two months of a rebuild, can write the same key (docs/spec/statistics.md#parts).
+    /// two slices or for two months of a rebuild, can write the same key (docs/spec/statistics.md#parts). `None`: the
+    /// table makes one row of the two itself.
     pub(in crate::stats) fn part(&self) -> Option<&'static str> {
         match self.table {
             "author_relay" => {
@@ -204,6 +205,15 @@ impl Step {
                 Some("AS zap_signer_month ENGINE = MergeTree ORDER BY (month, signer, ins)")
             }
             _ => None,
+        }
+    }
+
+    /// The table that the statements of a fill in slices write.
+    fn target(&self) -> Target {
+        if self.part().is_some() {
+            Target::Part(self.table)
+        } else {
+            Target::Next(self.table)
         }
     }
 
@@ -243,8 +253,6 @@ pub(in crate::stats) struct Rows<'a> {
     pub(in crate::stats) seconds: (u64, u64),
     /// The first and the last `asked_at` month of the samples, `YYYYMM`.
     pub(in crate::stats) asked: (u32, u32),
-    /// The table that gets them: `<table>_next`, or the `<table>_part` of a rebuild.
-    pub(in crate::stats) into: &'a str,
     /// The removed months, as partition values, whose rows the fill leaves out (`rebuild --drop-removed`).
     pub(in crate::stats) without: &'a [u32],
     pub(in crate::stats) limits: Limits,
@@ -268,7 +276,8 @@ const OF_RECEIPT: &str =
 const OF_PERIOD: &str =
     "multiIf(start < '2020-01-01', 0, start >= '2040-01-01', 1, toYYYYMM(start))";
 
-/// Every step, each one below the steps of `after`: the whole tables last.
+/// Every step, each one below the steps of `after`: those that a headline waits for first (docs/spec/statistics.md#headline-log),
+/// the whole tables last.
 pub(in crate::stats) const STEPS: &[Step] = &[
     Step {
         table: "kind_day",
@@ -308,15 +317,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::File("seen_day"),
     },
     Step {
-        table: "relay_span",
-        pass: &[PAIRS],
-        relays: true,
-        month: None,
-        after: &[],
-        place: Place::Attach,
-        fill: Fill::File("relay_span"),
-    },
-    Step {
         table: "replication",
         pass: &[PAIRS, EVENTS],
         relays: true,
@@ -324,24 +324,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         after: &[],
         place: Place::Attach,
         fill: Fill::File("replication"),
-    },
-    Step {
-        table: "author_kind",
-        pass: &[NEW],
-        relays: false,
-        month: None,
-        after: &[],
-        place: Place::Once,
-        fill: Fill::File("author_kind"),
-    },
-    Step {
-        table: "coverage_span",
-        pass: &[],
-        relays: true,
-        month: None,
-        after: &[],
-        place: Place::Attach,
-        fill: Fill::Sessions("coverage_span"),
     },
     Step {
         table: "coverage_month",
@@ -353,22 +335,13 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::Sessions("coverage_month"),
     },
     Step {
-        table: "id_checks",
-        pass: &[],
-        relays: true,
-        month: Some("month"),
-        after: &[],
-        place: Place::Attach,
-        fill: Fill::Samples("id_checks"),
-    },
-    Step {
         table: "author_day",
         pass: &[NEW],
         relays: false,
         month: Some(OF_DAY),
         after: &[],
         place: Place::Attach,
-        fill: Fill::File("author_day"),
+        fill: Fill::Slices("author_day"),
     },
     Step {
         table: "active_authors",
@@ -380,13 +353,58 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::Periods("active_authors"),
     },
     Step {
+        table: "relay_census_day",
+        pass: &[],
+        relays: true,
+        month: None,
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Census("relay_census_day"),
+    },
+    Step {
+        table: "relay_span",
+        pass: &[PAIRS],
+        relays: true,
+        month: None,
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("relay_span"),
+    },
+    Step {
+        table: "author_kind",
+        pass: &[NEW],
+        relays: false,
+        month: None,
+        after: &[],
+        place: Place::Once,
+        fill: Fill::Slices("author_kind"),
+    },
+    Step {
+        table: "coverage_span",
+        pass: &[],
+        relays: true,
+        month: None,
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Sessions("coverage_span"),
+    },
+    Step {
+        table: "id_checks",
+        pass: &[],
+        relays: true,
+        month: Some("month"),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Samples("id_checks"),
+    },
+    Step {
         table: "current",
         pass: &[PAIRS, EVENTS, NEW],
         relays: false,
         month: None,
         after: &[],
         place: Place::Once,
-        fill: Fill::File("current"),
+        fill: Fill::Slices("current"),
     },
     Step {
         table: "deletion",
@@ -399,7 +417,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     },
     Step {
         table: "list_span",
-        pass: &[NEW],
+        pass: &[PAIRS, EVENTS, NEW],
         relays: false,
         month: None,
         after: &[],
@@ -408,7 +426,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     },
     Step {
         table: "write_relay_span",
-        pass: &[NEW],
+        pass: &[PAIRS, EVENTS, NEW],
         relays: false,
         month: None,
         after: &[],
@@ -422,7 +440,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         month: None,
         after: &[],
         place: Place::Attach,
-        fill: Fill::File("author_relay"),
+        fill: Fill::Slices("author_relay"),
     },
     Step {
         table: "arrival_spread",
@@ -524,7 +542,7 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         month: None,
         after: &[],
         place: Place::Attach,
-        fill: Fill::File("author_counts"),
+        fill: Fill::Slices("author_counts"),
     },
     Step {
         table: "zap_invoice",
@@ -562,15 +580,6 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         after: &[],
         place: Place::Attach,
         fill: Fill::Census("relay_reach"),
-    },
-    Step {
-        table: "relay_census_day",
-        pass: &[],
-        relays: true,
-        month: None,
-        after: &[],
-        place: Place::Attach,
-        fill: Fill::Census("relay_census_day"),
     },
     Step {
         table: "relay_list_stats",
@@ -698,7 +707,6 @@ pub(in crate::stats) async fn made(
         days,
         seconds: (0, u64::MAX),
         asked: (0, u32::MAX),
-        into: &format!("{}_next", step.table),
         without: &[],
         limits,
         slices,
@@ -725,14 +733,10 @@ pub(in crate::stats) async fn fill(
 ) -> Result<(), Error> {
     let (d1, d2) = rows.days;
     let days = [("d1", d1.into()), ("d2", d2.into())];
+    let kinds = RESTRICTED.map(|kind| kind.0).to_vec();
+    let restricted = [("restricted", kinds.into())];
     match step.fill {
-        Fill::File(file) => {
-            let own = [
-                ("into", rows.into.into()),
-                ("restricted", RESTRICTED.map(|kind| kind.0).to_vec().into()),
-            ];
-            send(job, session, file, &[&days[..], &own].concat()).await
-        }
+        Fill::File(file) => send(job, session, file, &[&days[..], &restricted].concat()).await,
         Fill::Range {
             file,
             of,
@@ -745,7 +749,7 @@ pub(in crate::stats) async fn fill(
             let gone: Vec<u32> = gone.iter().map(|r| r.0).collect();
             let every = [("every", (d1 == 0).into()), ("removed_sg", gone.into())];
             let fill = Sliced {
-                target: Target::Part(step.table),
+                target: step.target(),
                 sql: sql::load(file)?,
                 params: &[&days[..], &every, &source].concat(),
                 tables: &[if of == Source::RECORD.sightings {
@@ -774,22 +778,18 @@ pub(in crate::stats) async fn fill(
             Ok(())
         }
         Fill::Slices(file) => {
-            let counted = rows.source.counted();
-            for &slice in rows.slices {
-                let fill = Sliced {
-                    target: Target::Part(step.table),
-                    sql: sql::load(file)?,
-                    params: &days,
-                    tables: &counted,
-                    days: rows.days,
-                };
-                sliced(job, session, fill, slice).await?;
-            }
-            Ok(())
+            let fill = Sliced {
+                target: step.target(),
+                sql: sql::load(file)?,
+                params: &[&days[..], &restricted].concat(),
+                tables: &rows.source.counted(),
+                days: rows.days,
+            };
+            each_sliced(job, session, &[fill], rows.slices, rows.limits.k).await
         }
         Fill::Cut(file) => {
             let fill = Sliced {
-                target: Target::Part(step.table),
+                target: step.target(),
                 sql: sql::load(file)?,
                 params: &days,
                 tables: &[BODIES],
@@ -845,7 +845,7 @@ pub(in crate::stats) async fn fill(
         Fill::Deletion => {
             // Two parts can have rows of one key: the table keeps the largest of each.
             let fill = Sliced {
-                target: Target::Next(step.table),
+                target: step.target(),
                 sql: sql::load(step.table)?,
                 params: &[],
                 tables: &[BODIES],
@@ -918,8 +918,8 @@ async fn cited(
         params,
     };
     let cut = |part: Keys| -> Cut<'_, Keys> { Box::pin(async move { Ok(part.halves()) }) };
-    let parts = in_parts(job, session, statement, Keys::ALL, Keys::bounds, cut).await?;
-    if parts > 1 {
+    let cuts = in_parts(job, session, statement, Keys::ALL, Keys::bounds, cut).await?;
+    if cuts > 0 {
         send(job, session, "cited_day_places", params).await?;
     }
     Ok(())
@@ -1088,9 +1088,34 @@ mod tests {
         }
     }
 
+    // Property: no table comes before one that a headline waits for, but one that such a table reads, so the slowest
+    // tables hold no headline back. Source of truth: docs/spec/statistics.md#headline-log, the tables written here.
+    #[test]
+    fn the_tables_of_the_headlines_come_first() {
+        let first = [
+            "kind_day",
+            "relay_day",
+            "relay_kind_month",
+            "seen_day",
+            "replication",
+            "coverage_month",
+            "author_day",
+            "active_authors",
+            "relay_census_day",
+        ];
+        let steps: Vec<&str> = STEPS.iter().map(|step| step.table).collect();
+        assert_eq!(steps[..first.len()], first);
+        for source in crate::stats::headline::sources() {
+            assert!(
+                first.contains(&source) || !steps.contains(&source),
+                "{source}"
+            );
+        }
+    }
+
     // Property: a step names in `pass` each working table that a file of it reads, so a rebuild never runs a file on a
     // working table that it left empty, and it fills no table for nothing; a file that reads `day_events` also needs the
-    // table that it is made from, `current` those that give an event its arrival, and the tables of the facets what
+    // table that it is made from, `current` and the lists those that give an event its arrival, and the tables of the facets what
     // `day_tags` is made from. Source of truth: the files of `sql/`, and docs/spec/statistics.md#rebuild.
     #[test]
     fn a_step_names_the_working_tables_of_its_files() {
@@ -1113,7 +1138,7 @@ mod tests {
             };
             let read: Vec<&str> = TABLES.into_iter().filter(reads).collect();
             let expected: &[&str] = match step.table {
-                "current" => &[PAIRS, EVENTS, NEW],
+                "current" | "list_span" | "write_relay_span" => &[PAIRS, EVENTS, NEW],
                 "replication" | "relay_first" => &[PAIRS, EVENTS],
                 "facet_month" | "facet_day" => &[NEW, FACETS, TAGS],
                 "author_counts" | "cited_day" => &[NEW, FACETS],

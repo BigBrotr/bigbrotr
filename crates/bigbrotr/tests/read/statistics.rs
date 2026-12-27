@@ -92,8 +92,8 @@ fn cite(question: &str, env: &Env) -> (String, Value) {
     (doc["cite"].as_str().unwrap().to_owned(), doc)
 }
 
-// Property: each answer prints its `cite` field unchanged, on a terminal over some lines and in a pipe as the last line
-// of stderr with the rows alone on stdout; the command that it ends with gives the same text again. It starts with the
+// Property: with `--cite` each answer prints its `cite` field unchanged, on a terminal over some lines and in a pipe as
+// the last line of stderr with the rows alone on stdout; the command that it ends with gives the same text again. It starts with the
 // source: the name and the npub, the npub alone, or "unnamed installation" with both keys of `cut.source` null. Source of
 // truth: the field, docs/spec/api.md#cut.
 #[tokio::test]
@@ -131,7 +131,8 @@ async fn cite_line() {
         );
         assert_eq!(doc["cut"]["source"]["npub"], NPUB, "{question}");
 
-        let piped = bigbrotr(&args(question), &both, "");
+        let cited = [args(question), vec!["--cite"]].concat();
+        let piped = bigbrotr(&cited, &both, "");
         assert_eq!(
             piped.status.code(),
             Some(0),
@@ -156,7 +157,7 @@ async fn cite_line() {
             assert_eq!(code, Some(0), "{args:?}: {shown}");
             shown.replace('\r', "")
         };
-        let shown = on_terminal(&args(question));
+        let shown = on_terminal(&cited);
         let (_, lines) = shown.split_once("\ncite\n").unwrap();
         let lines: Vec<&str> = lines.lines().collect();
         assert_eq!(lines.join(" "), cite, "{shown}");
@@ -166,8 +167,9 @@ async fn cite_line() {
             .strip_prefix("bigbrotr ")
             .unwrap()
             .split(' ')
+            .chain(["--cite"])
             .collect();
-        assert_eq!(on_terminal(&again), shown, "{command}");
+        assert_eq!(but_all(&on_terminal(&again)), but_all(&shown), "{command}");
     }
     let (cite_of_npub, _) = cite(QUESTIONS[0], &of_npub);
     assert!(
@@ -185,6 +187,13 @@ async fn cite_line() {
         "{source}"
     );
     drop(db);
+}
+
+/// `shown` without the command for more periods, which has the insert day of its own answer.
+fn but_all(shown: &str) -> String {
+    let (before, after) = shown.split_once("\ncite\n").unwrap();
+    let before = before.split("\nall  ").next().unwrap();
+    format!("{before}\ncite\n{after}")
 }
 
 // Property: the answers hold the rows written: the events of the day by kind, the published events of the author, and

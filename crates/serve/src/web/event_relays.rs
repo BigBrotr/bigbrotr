@@ -123,11 +123,16 @@ fn row(context: &Context, item: &EventRelay) -> Row {
             || Html::text("–"),
             |ms| Html::text(&fmt::moment(ms, To::Minute)),
         ),
-        why: Html::of(&Why {
-            item,
-            reason: item.reason.map(why),
-        }),
+        why: why_of(item),
     }
+}
+
+/// `Why` of `item`.
+pub(super) fn why_of(item: &EventRelay) -> Html {
+    Html::of(&Why {
+        item,
+        reason: item.reason.map(why),
+    })
 }
 
 /// What proves the word of a relay, or why there is none.

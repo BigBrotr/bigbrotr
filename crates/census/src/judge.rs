@@ -347,6 +347,39 @@ impl Judge {
         }
     }
 
+    /// Takes the silent connections of collect to Tor relays out of `found`, when nothing shows that Tor worked in the
+    /// whole round (docs/spec/census.md#canary, "Tor"): it did not at the start (`worked`), or no Tor relay gave
+    /// another result, to the census (`proved`) or to collect. Returns whether one gave one to collect.
+    pub(crate) fn without_silent_tor(
+        &self,
+        worked: bool,
+        proved: bool,
+        found: &mut HashMap<RelayId, Evidence>,
+    ) -> bool {
+        let on_tor = |id: &RelayId| {
+            let of = self.known.get(id);
+            of.is_some_and(|k| k.url.network() == Network::Tor)
+        };
+        let silent = |a: &Attempt| {
+            a.writer == Writer::Collect
+                && a.open.status == CheckStatus::Fail
+                && a.open.reason.is_some_and(crate::canary::silent_tor)
+        };
+        // A dial that the proxy did not take (`unknown`) is no result of a relay.
+        let of_collect = |a: &Attempt| {
+            a.writer == Writer::Collect && a.open.status != CheckStatus::Unknown && !silent(a)
+        };
+        let reached = found
+            .iter()
+            .any(|(id, e)| on_tor(id) && (!e.live.is_empty() || e.attempts.iter().any(of_collect)));
+        if !(proved || (worked && reached)) {
+            for (_, e) in found.iter_mut().filter(|(id, _)| on_tor(id)) {
+                e.attempts.retain(|a| !silent(a));
+            }
+        }
+        reached
+    }
+
     /// Judges `span` with the evidence `found` of it, and writes nothing: each relay with a row in it, and in a slice
     /// stored `unknown` each relay that the census knows, whose runs of failures it ends. The same evidence gives the
     /// same decision: the caller can judge a slice again as `unknown`.

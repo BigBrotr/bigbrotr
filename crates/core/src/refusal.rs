@@ -15,6 +15,9 @@ pub enum Refusal {
     Http(u16),
     /// `CLOSED` with the prefix `rate-limited:`.
     ClosedRateLimited,
+    /// `CLOSED` with the prefix `blocked:` that answers the live `REQ` of collect or the `read` of the census
+    /// (`from_read`): a relay uses the prefix for one filter too.
+    ClosedBlocked,
     /// A `NOTICE` with a rate word and no other answer to the request.
     Notice(RateWord),
 }
@@ -56,6 +59,15 @@ impl Refusal {
         (Closed::parse(message) == Closed::RateLimited).then_some(Refusal::ClosedRateLimited)
     }
 
+    /// `from_closed` for the `CLOSED` of a request that any reader may send, the live `REQ` of collect or the `read` of
+    /// the census: `blocked:` refuses the reader there, not the filter (docs/spec/collect.md#backoff, rule 8).
+    pub fn from_read(message: &str) -> Option<Refusal> {
+        match Closed::parse(message) {
+            Closed::Blocked => Some(Refusal::ClosedBlocked),
+            _ => Refusal::from_closed(message),
+        }
+    }
+
     /// The class of a `NOTICE`, by its words only: a refusal when the text contains `rate`, `limit` or `slow` and
     /// the request got no other answer (`answered` false). The text is relay input: it is counted, never kept.
     pub fn from_notice(text: &str, answered: bool) -> Option<Refusal> {
@@ -72,7 +84,11 @@ impl Refusal {
 
     /// A flat no: a run of 7 days of nothing else puts the relay under the 403 rule (docs/spec/census.md#refusals).
     pub fn is_no(self) -> bool {
-        matches!(self, Refusal::Http(status) if NO.contains(&status))
+        match self {
+            Refusal::Http(status) => NO.contains(&status),
+            Refusal::ClosedBlocked => true,
+            Refusal::ClosedRateLimited | Refusal::Notice(_) => false,
+        }
     }
 
     /// The name of the answer in the refusal counters and in the reason of a refused outcome
@@ -87,19 +103,21 @@ impl Refusal {
             // The class holds one more status (`from_upgrade`).
             Refusal::Http(_) => "503",
             Refusal::ClosedRateLimited => "rate-limited",
+            Refusal::ClosedBlocked => "blocked",
             Refusal::Notice(RateWord::Rate) => "notice_rate",
             Refusal::Notice(RateWord::Limit) => "notice_limit",
             Refusal::Notice(RateWord::Slow) => "notice_slow",
         }
     }
 
-    /// The part of the relay's own value (`Pause::next`) that a pause obeys: up to 24 h; a `NOTICE` carries none.
+    /// The part of the relay's own value (`Pause::next`) that a pause obeys: up to 24 h; a `NOTICE` and `blocked:`
+    /// carry none.
     pub fn obeyed_s(self, own_value_s: Option<u32>) -> u32 {
         match self {
             Refusal::Http(_) | Refusal::ClosedRateLimited => {
                 own_value_s.unwrap_or(0).min(OWN_MAX_S)
             }
-            Refusal::Notice(_) => 0,
+            Refusal::ClosedBlocked | Refusal::Notice(_) => 0,
         }
     }
 }
@@ -165,6 +183,15 @@ impl Closed {
             | Closed::Error
             | Closed::Other => Status::Interrupted,
         }
+    }
+
+    /// An answer that does not change by waiting (docs/spec/collect.md#backoff, rule 8): the relay refuses this reader,
+    /// or this filter from it.
+    pub fn is_fixed(self) -> bool {
+        matches!(
+            self,
+            Closed::AuthRequired | Closed::Restricted | Closed::Blocked
+        )
     }
 
     /// The reason of docs/spec/census.md#check-result: the prefix, and `error` for no prefix of the list ("An unknown

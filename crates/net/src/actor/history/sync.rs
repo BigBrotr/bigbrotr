@@ -310,10 +310,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     ) {
         // The kinds of the history sessions when they are listed (docs/spec/config.md#filters): collect gives a local
         // set of those kinds only, so a local id of another kind is no `have` id.
-        let kinds = self.ctx.history_kinds.asked();
-        let no_kind = kinds.as_ref().is_some_and(|k| k.is_empty());
+        let asks = local.asks.unwrap_or_else(|| self.ctx.history.now());
+        let no_kind = asks.kinds().is_some_and(|k| k.is_empty());
         let mut s = self
-            .open_window(w, (session, None), Method::Neg, kinds, note)
+            .open_window(w, (session, None), Method::Neg, asks, note)
             .await;
         if no_kind {
             // No history kind is kept (each kept kind is ephemeral, or none is): no `COUNT` and no `NEG-OPEN`, as a walk
@@ -612,7 +612,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let msg = ClientMsg::Count {
             sub: sub.clone(),
             filter: Filter {
-                kinds: self.ctx.history_kinds.asked(),
+                kinds: (s.as_ref())
+                    .map_or_else(|| self.ctx.history.now().kinds(), |s| s.kinds.asked()),
                 since: Some(p.w.t_from),
                 until: Some(p.w.t_to - 1),
                 limit: None,
@@ -830,7 +831,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Ok(permit) => Some(permit),
             Err(answer) => return Reconciled::End(unsent(&answer)),
         };
-        let open = client.open(self.ctx.history_kinds.asked()).encode();
+        let open = client.open(s.kinds.asked()).encode();
         let mut socket = match self.request(open, Method::Neg, Some(s), &mut reserve).await {
             Ok(socket) => socket,
             Err(status) => return Reconciled::End(status),

@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Against, AuthorVolumeMeaning, By, Compare, KindGroup, MonthCoverage, share};
-use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
+use crate::doc::{AnswerRange, Citation, Complete, KeptMonth, Missing, StatsPage};
 
 use crate::doc::page::costed;
 format_word!(AuthorVolumeFormat, "bigbrotr.stats.author_volume/1");
@@ -17,6 +17,7 @@ pub struct AuthorVolumeDoc {
     pub format: AuthorVolumeFormat,
     pub meaning: AuthorVolumeMeaning,
     pub params: ByParams,
+    pub range: AnswerRange,
     // docs/spec/api.md#res-stats, "An empty answer".
     /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<AuthorVolume>>,

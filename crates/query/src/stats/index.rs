@@ -28,13 +28,22 @@ pub fn questions() -> impl Iterator<Item = (&'static StatsQuestion, &'static Bui
 
 /// Every question that the build answers.
 pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
-    let read = Box::pin(read(q, budget));
-    q.kept("the index", Rests::OnClosedDays, budget, read).await
+    let r = Reads::new(q, budget);
+    let read = Box::pin(read(r));
+    let mut doc = q
+        .kept("the index", Rests::OnClosedDays, budget, read)
+        .await?;
+    // a question of a role that is off is complete to yesterday with no day counted
+    if !doc.items.iter().any(|i| i.available) {
+        // the wait is of now, so no kept answer has it
+        doc.first_count = Some(r.within(q.first_count(r.rest)).await?);
+    }
+    Ok(doc)
 }
 
-/// `index` from the tables. The headline log is read once for all of the questions.
-async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
-    let r = Reads::new(q, budget);
+/// `index` from the tables, with no `first_count`. The headline log is read once for all of the questions.
+async fn read(r: Reads<'_>) -> Result<StatsIndexDoc, ReadError> {
+    let q = r.q;
     let of: Vec<(&StatsQuestion, &Built, Source)> = questions_of_the_build()
         .filter_map(|(question, built)| Some((question, built, Source::of(built.question)?)))
         .collect();
@@ -73,6 +82,7 @@ async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
     }
     let with_items = with_items(r, &can_have).await?;
     let log = Log::read(r, u16::MAX).await?;
+    let not_yet: BTreeMap<_, _> = log.not_yet(r).await?.into_iter().collect();
 
     let mut missing = Missing::default();
     let mut items = Vec::new();
@@ -100,12 +110,10 @@ async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
             cause(source, source.kinds)
         };
         let now = now(&log, built);
-        // The number of a question that cannot be answered is missing with it. Once the log has a day, a number that it
-        // does not have is of periods with no event: no later day is sure to bring it.
+        // The number of a question that cannot be answered is missing with it.
         let no_now = built.headline.filter(|_| now.is_none() && why.is_none());
-        let no_now = no_now.and_then(|(_, args)| {
-            let word = cause(source, &kinds_of(args));
-            let word = word.or(log.is_empty().then_some(MissingWord::NotYet))?;
+        let no_now = no_now.and_then(|(name, args)| {
+            let word = cause(source, &kinds_of(args)).or(not_yet.get(&name).copied())?;
             Some((format!("{}.now", built.question.word()), word))
         });
         let links = QuestionLinks {
@@ -116,6 +124,7 @@ async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
         items.push(IndexItem {
             question: word.to_owned(),
             theme: question.theme,
+            asks: question.asks.to_owned(),
             meaning: question.meaning.to_owned(),
             counts: question.counted,
             axis: built.axis,
@@ -140,6 +149,7 @@ async fn read(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
         format: StatsIndexFormat::V1,
         items,
         missing,
+        first_count: None,
         links: IndexOfStatsLinks::default(),
     })
 }

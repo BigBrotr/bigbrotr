@@ -199,7 +199,7 @@ async fn selective_absence_equals_direct() {
             format!("(unhex('{}'), 'wss://r{relay}.example', '', 0, repeat('l', 32), 18446744073709551615, 1)", author(who))
         }));
         rig.ch(&format!(
-            "INSERT INTO write_relay_span VALUES {}",
+            "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known) VALUES {}",
             rows.join(", ")
         ))
         .await;

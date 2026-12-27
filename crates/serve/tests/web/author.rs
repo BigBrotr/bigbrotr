@@ -49,7 +49,10 @@ pub(crate) async fn listed(db: &TempDb) {
     let list: Vec<String> = list.collect();
     let key = &AUTHOR[..16];
     for sql in [
-        format!("INSERT INTO write_relay_span VALUES {}", list.join(", ")),
+        format!(
+            "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known) VALUES {}",
+            list.join(", ")
+        ),
         format!(
             "INSERT INTO author_relay VALUES (unhex('{key}'), 1, {D}, 0, 1200), (unhex('{key}'), 4, {D}, 0, 7)"
         ),

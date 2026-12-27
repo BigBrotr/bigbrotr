@@ -24,11 +24,12 @@ pub(crate) const TTY: Style = Style {
     color: false,
     quiet: false,
     detail: false,
+    cite: false,
     width: 80,
 };
 const WIDE: Style = Style { width: 120, ..TTY };
 /// With `-v`.
-const DETAIL: Style = Style {
+pub(crate) const DETAIL: Style = Style {
     detail: true,
     ..TTY
 };
@@ -99,10 +100,17 @@ impl Reference {
         }
     }
 
-    /// The text of `doc`, or why it is no document of this screen. A command that is typed with `-v` has its detail.
+    /// The text of `doc`, or why it is no document of this screen. A command that is typed with `-v` has its detail, and
+    /// one with `--cite` its citation.
     pub(crate) fn of(&self, doc: &Value, style: &Style) -> Result<String, String> {
         let detail = style.detail || self.typed.ends_with(" -v");
-        (self.render)(doc, &Style { detail, ..*style })
+        let cite = style.cite || self.typed.ends_with(" --cite");
+        let style = Style {
+            detail,
+            cite,
+            ..*style
+        };
+        (self.render)(doc, &style)
     }
 
     pub(crate) fn text(&self, style: &Style) -> String {
@@ -650,6 +658,11 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "",
+        "the command that gives more periods is one form for all, which `stats/events-recent` and `stats/summary` show",
+        "/range/wider",
+    ),
+    (
+        "",
         "the terminal reads as the operator, who gets every kind: the list is always empty there",
         "/restricted_kinds",
     ),
@@ -740,7 +753,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.stats.events/1",
         "a row has the group that `--by` asks for",
-        "/items/*/family /items/*/nip",
+        "/items/*/nip",
     ),
     (
         "bigbrotr.stats.no_holder_left/1",
@@ -1103,13 +1116,15 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.disk/1",
         "a part prints the state of its role, `status` and `status collect` its work",
-        "/collect/bottleneck /collect/config_applied /collect/governor /collect/history /collect/ingest \
+        "/collect/auth_clock_off_s /collect/bottleneck /collect/config_applied /collect/governor /collect/history \
+         /collect/ingest \
          /collect/relays /collect/since_ms",
     ),
     (
         "bigbrotr.status.history/1",
         "a part prints the state of its role, `status` and `status collect` its work",
-        "/collect/bottleneck /collect/config_applied /collect/governor /collect/history/days_left /collect/history/end \
+        "/collect/auth_clock_off_s /collect/bottleneck /collect/config_applied /collect/governor \
+         /collect/history/days_left /collect/history/end \
          /collect/ingest /collect/since_ms",
     ),
     (

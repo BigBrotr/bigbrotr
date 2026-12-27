@@ -62,7 +62,6 @@ async fn few_parts_are_not_merged() {
     let one = "max_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1";
     for (table, column) in [
         ("day_bodies", "created_at"),
-        ("day_known", "created_at"),
         ("day_pairs", "created_at"),
         ("day_events", "created_at"),
         ("day_new", "created_at"),

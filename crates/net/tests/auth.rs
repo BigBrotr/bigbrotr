@@ -21,8 +21,11 @@ mod auth {
     use bigbrotr_core::url::canonical;
     use bigbrotr_core::verify::admit;
     use bigbrotr_core::{Access, Class, Event, Kind, KindPolicy, Level, Method, SessionId, Window};
-    use bigbrotr_net::actor::{LiveSub, Report, SessionEnd, SessionOpen, Stop};
-    use bigbrotr_net::auth::{CHALLENGE_MAX, OK_WAIT, event};
+    use bigbrotr_net::actor::status::Socket;
+    use bigbrotr_net::actor::{
+        LiveSub, OwnFault, Report, Retry, SessionEnd, SessionOpen, Stop, Stored,
+    };
+    use bigbrotr_net::auth::{CHALLENGE_MAX, Identity, OK_WAIT, event};
     use bigbrotr_replay::fixtures::{
         SYNTHETIC_BASE, keys, received, signed, synthetic, synthetic_at,
     };
@@ -32,7 +35,8 @@ mod auth {
     use tokio_tungstenite::tungstenite::Message;
 
     use super::common::actor::{
-        BASE_MS, Run, config, replay, spawn_auth, spawn_history_auth, spawn_listing, turn, unix_s,
+        BASE_MS, Run, config, identity, replay, spawn_auth, spawn_history_auth,
+        spawn_history_identity, spawn_listing, spawn_stored, turn, unix_s,
     };
     use super::common::log::Lines;
     use super::common::raw::{Conn, Raw, frame};
@@ -140,7 +144,8 @@ mod auth {
         loop {
             match run.next().await {
                 Report::Copy { copy, .. } => {
-                    assert_eq!(copy.session(), open.session);
+                    let of = (copy.session(), copy.access());
+                    assert_eq!(of, (open.session, open.access));
                     ids.push(copy.event().id.0);
                 }
                 Report::Checkpoint { session, .. } => {
@@ -277,6 +282,34 @@ mod auth {
         assert_eq!(net.counters(0).upgrades.len(), 1, "on the same socket");
     }
 
+    /// Property: live reads a relay for the readers with no key only while its socket has no login
+    /// (docs/spec/collect.md#hourly-window). The same socket reads on with no gap after the `AUTH`, and its status names no
+    /// time from then on. Source of truth: the replay relay, which refuses the anonymous session and takes the `AUTH`.
+    #[tokio::test(start_paused = true)]
+    async fn live_behind_a_login_reads_for_no_one_else() {
+        let net = replay(config(Vec::new(), 0, vec![Hostile::AuthorOnly])).await;
+        let mut run = spawn_auth(net.addr(0), None, Some(signer()));
+        let first = run.open().await;
+        is(&first, Method::Live, Access::Anon);
+        net.publish(0, synthetic(1).remove(0));
+        copy(&mut run, &synthetic(1)[0], first.session).await;
+        assert!(run.actor.status().live_since_ms.is_some());
+
+        net.closed(0, "restricted: members only");
+        ended(&run.end().await, &first, Status::RefusedAuth);
+        let gap = run.open().await;
+        is(&gap, Method::Req, Access::Auth);
+        let live = run.open().await;
+        is(&live, Method::Live, Access::Auth);
+        copy(&mut run, &synthetic(1)[0], gap.session).await;
+        let end = run.end().await;
+        ended(&end, &gap, Status::Interrupted);
+        assert_eq!(end.gap_from_ms, Some(None), "the recovery got its answer");
+        net.publish(0, private(2));
+        copy(&mut run, &private(2), live.session).await;
+        assert_eq!(run.actor.status().live_since_ms, None);
+    }
+
     /// A relay for members (`AuthRead`): the window that it refused is walked once more from its top with
     /// `access = auth`, as a session that names the refused one, and covers the whole window with every event. The
     /// authenticated socket ends with the window: the next window asks anonymously again on a new connection, and a
@@ -338,11 +371,9 @@ mod auth {
         let mut run = spawn_auth(tap.addr, None, None);
         let live = run.open().await;
         ended(&run.end().await, &live, Status::RefusedAuth);
-        // The next connection of the ladder is refused the same way.
-        let again = run.open().await;
-        is(&again, Method::Live, Access::Anon);
-        ended(&run.end().await, &again, Status::RefusedAuth);
-        assert_eq!(net.counters(0).upgrades.len(), 2);
+        turn().await;
+        assert_eq!(run.actor.status().socket, Socket::Probe);
+        assert_eq!(net.counters(0).upgrades.len(), 1);
 
         let mut history = spawn_history_auth(tap.addr, None);
         history
@@ -354,7 +385,7 @@ mod auth {
         let auths = |f: &super::common::tap::Frame| f.out && f.head().0 == "AUTH";
         assert_eq!(tap.log().iter().filter(|f| auths(f)).count(), 0);
         let challenged = |f: &super::common::tap::Frame| !f.out && f.head().0 == "AUTH";
-        assert_eq!(tap.log().iter().filter(|f| challenged(f)).count(), 3);
+        assert_eq!(tap.log().iter().filter(|f| challenged(f)).count(), 2);
     }
 
     /// What the relay answers to the `AUTH`.
@@ -362,7 +393,7 @@ mod auth {
 
     /// An `AUTH` that the relay does not accept re-sends nothing, on either socket: `OK false` ends the wait at once;
     /// silence, an `OK true` of another event and one that is not of its shape end it after `OK_WAIT`. The live socket
-    /// closes with the reason of its refusal; the history session stays the only one of its window.
+    /// closes with the reason of its refusal and no other opens; the history session stays the only one of its window.
     #[tokio::test(start_paused = true)]
     async fn refused_auth_sends_nothing_again() {
         let other = |_: &str| vec![format!(r#"["OK","{}",true,""]"#, "0".repeat(64))];
@@ -401,22 +432,19 @@ mod auth {
             let live = run.open().await;
             let end = run.end().await;
             ended(&end, &live, Status::RefusedAuth);
-            // The next session is of the next connection: the socket closed at the end of the wait, then the first
-            // wait of the ladder, 4 to 6 s.
-            let next = run.open().await;
-            is(&next, Method::Live, Access::Anon);
-            let gone =
-                Duration::from_millis(u64::try_from(next.started_ms - end.ended_ms).unwrap());
-            assert!(gone >= wait, "case {case}: {gone:?}");
-            assert!(
-                gone < wait + Duration::from_secs(10),
-                "case {case}: {gone:?}"
-            );
+            // The socket closed at the end of the wait. No other connection follows before a probe
+            // (docs/spec/collect.md#backoff, rule 8).
+            tokio::time::sleep(wait + Duration::from_secs(1)).await;
+            let s = run.actor.status();
+            assert_eq!(s.socket, Socket::Probe, "case {case}");
             assert_eq!(
-                run.actor.status().last_error,
-                Some(CheckReason::AuthRequired),
+                s.last_error,
+                Some(CheckReason::AuthRequired.into()),
                 "case {case}"
             );
+            assert_eq!(s.auth_required, Some(true), "case {case}");
+            tokio::time::sleep(Duration::from_secs(86_400)).await;
+            assert_eq!(run.metrics.connections_opened.get(), 1, "case {case}");
             assert_eq!(sent(&tap, 0, "REQ").len(), 1, "case {case}");
             assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "case {case}");
             drop((run, net));
@@ -433,6 +461,370 @@ mod auth {
             assert!(matches!(next, Report::Fetched { .. }), "{case}: {next:?}");
             assert_eq!(sent(&tap, 0, "REQ").len(), 1, "case {case}");
             assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "case {case}");
+        }
+    }
+
+    /// The next session that opens, past the evidence of the actor.
+    async fn opened(run: &mut Run) -> SessionOpen {
+        loop {
+            if let Report::SessionOpen(open) = run.next().await {
+                return open;
+            }
+        }
+    }
+
+    /// Property: while the clock of the host is off by more than 60 s, a relay that asks for AUTH gets no `AUTH`. Its
+    /// live session ends `refused_auth`, with no failure of the relay and no wait for a probe: it gets no connection
+    /// more until the clock is right, and then one at once. Its window says that it is asked again (`Retry::Clock`, the
+    /// key `retry`). At 60 s off both are answered. A relay that sent no challenge gets no `AUTH` with any clock, so
+    /// its refusal is the last word. Source of truth: the frames; `core::sign::may_sign`;
+    /// docs/spec/collect.md#own-fault.
+    #[tokio::test(start_paused = true)]
+    async fn clock_off_signs_nothing() {
+        for (offset_s, signs) in [(61, false), (-61, false), (60, true), (-60, true)] {
+            let net = replay(config(synthetic(3), 0, vec![Hostile::AuthRead])).await;
+            let tap = Tap::spawn(net.addr(0), None).await;
+            let key = || Some(identity(signer(), Some(offset_s)));
+            let (clock, offset) = tokio::sync::watch::channel(Some(offset_s));
+            let live_key = Some(Identity::new(Arc::new(signer()), offset));
+            let mut run = spawn_stored(Some(tap.addr), Stored::default(), live_key, None);
+            let first = opened(&mut run).await;
+            let end = loop {
+                if let Report::SessionEnd(end) = run.next().await {
+                    break end;
+                }
+            };
+            ended(&end, &first, Status::RefusedAuth);
+            let is_kept = |run: &Run| run.actor.own_fault() == Some(OwnFault::Clock);
+            if !signs {
+                tokio::time::sleep(Duration::from_secs(86_400)).await;
+                let frames = [(0, "AUTH"), (1, "REQ")].map(|(c, verb)| sent(&tap, c, verb).len());
+                assert_eq!(frames, [0, 0], "{offset_s}");
+                let s = run.actor.status();
+                assert_eq!((s.socket, s.attempts), (Socket::Backoff, 0));
+                assert!(is_kept(&run) && run.actor.is_held(), "{offset_s}");
+                clock.send_replace(Some(0));
+            }
+            let right = tokio::time::Instant::now();
+            let next = loop {
+                let open = opened(&mut run).await;
+                if open.access == Access::Auth {
+                    break open;
+                }
+            };
+            is(&next, Method::Live, Access::Auth);
+            assert!(right.elapsed() < Duration::from_secs(1), "{offset_s}");
+            let auths: usize = (0..3).map(|c| sent(&tap, c, "AUTH").len()).sum();
+            assert_eq!(auths, 1, "{offset_s}");
+            assert!(!is_kept(&run), "{offset_s}");
+            let s = run.actor.status();
+            assert_eq!((s.attempts, s.auth_required), (0, None), "{offset_s}");
+            run.stop(Stop::Clean).await;
+
+            let tap = Tap::spawn(net.addr(0), None).await;
+            let mut run = spawn_history_identity(tap.addr, key());
+            let asked = SessionId(100);
+            run.actor.history(WINDOW, Class::Paged, asked, None);
+            let window = run.open().await;
+            let (_, end) = walked(&mut run, &window).await;
+            ended(&end, &window, Status::RefusedAuth);
+            assert!(end.filter.contains(r#""retry":true"#), "{}", end.filter);
+            if signs {
+                let next = run.open().await;
+                assert_eq!(end.retry, Some(Retry::Auth(next.session)));
+                assert_eq!(next.retries, Some(asked));
+                let (_, end) = walked(&mut run, &next).await;
+                assert_eq!((end.status, end.retry), (Status::Ok, None));
+            } else {
+                assert_eq!(end.retry, Some(Retry::Clock));
+            }
+            assert_eq!(sent(&tap, 0, "AUTH").len(), usize::from(signs));
+        }
+
+        // It sends no challenge.
+        let hostile = Hostile::RefuseOld { before: u64::MAX };
+        let net = replay(config(synthetic(3), 0, vec![hostile])).await;
+        let mut run = spawn_history_identity(net.addr(0), Some(identity(signer(), Some(61))));
+        run.actor
+            .history(WINDOW, Class::Paged, SessionId(100), None);
+        let window = run.open().await;
+        let (_, end) = walked(&mut run, &window).await;
+        assert_eq!((end.status, end.retry), (Status::RefusedAuth, None));
+        assert!(!end.filter.contains("retry"), "{}", end.filter);
+    }
+
+    /// Property: a live `REQ` that the relay took and closes later for AUTH waits for the clock too, and not on the failure
+    /// ladder: no connection for a day while the clock is wrong, and one at once when it is right. Source of truth: the
+    /// connections that the relay got; docs/spec/collect.md#own-fault.
+    #[tokio::test(start_paused = true)]
+    async fn a_taken_read_closed_for_auth_waits_for_the_clock() {
+        let relay = Raw::bind().await;
+        let (clock, offset) = tokio::sync::watch::channel(Some(61));
+        let key = Some(Identity::new(Arc::new(signer()), offset));
+        let run = spawn_stored(Some(relay.addr), Stored::default(), key, None);
+        let mut conn = challenged(&relay, "c").await;
+        let req = hear(&mut conn).await;
+        let sub = req.split('"').nth(3).unwrap();
+        say(&mut conn, &format!(r#"["EOSE","{sub}"]"#)).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let closed = format!(r#"["CLOSED","{sub}","auth-required: members"]"#);
+        say(&mut conn, &closed).await;
+        let next = tokio::time::timeout(Duration::from_secs(86_400), relay.accept()).await;
+        assert!(next.is_err(), "a connection while the clock is wrong");
+        assert_eq!(run.actor.own_fault(), Some(OwnFault::Clock));
+        let s = run.actor.status();
+        assert_eq!((s.socket, s.attempts), (Socket::Backoff, 0));
+        clock.send_replace(Some(0));
+        let next = tokio::time::timeout(Duration::from_secs(1), relay.accept()).await;
+        assert!(next.is_ok(), "no connection once the clock is right");
+    }
+
+    /// Property: an `OK` that nobody reads, as the credit fell to 0, is no refusal of the key: the probe gives no
+    /// result, and the row of the window says that it is asked again. Source of truth: the frames of a relay that takes
+    /// the key; docs/spec/collect.md#own-fault.
+    #[tokio::test(start_paused = true)]
+    async fn an_ok_left_unread_is_no_refusal() {
+        for probes in [true, false] {
+            let relay = Raw::bind().await;
+            let mut run = spawn_history_identity(relay.addr, Some(identity(signer(), None)));
+            let probed = probes.then(|| run.actor.probe(Vec::new()));
+            if !probes {
+                run.actor
+                    .history(WINDOW, Class::Paged, SessionId(100), None);
+            }
+            let mut conn = challenged(&relay, "c").await;
+            let req = hear(&mut conn).await;
+            let sub = req.split('"').nth(3).unwrap();
+            let closed = format!(r#"["CLOSED","{sub}","auth-required: members"]"#);
+            say(&mut conn, &closed).await;
+            let auth = hear(&mut conn).await;
+            run.pool.credit().set(0);
+            say(&mut conn, &ok(&auth, true, "")).await;
+            if let Some(probed) = probed {
+                assert!(probed.await.is_err());
+                continue;
+            }
+            let window = run.open().await;
+            let (_, end) = walked(&mut run, &window).await;
+            let said = (end.status, end.retry);
+            assert_eq!(said, (Status::RefusedAuth, Some(Retry::Unread)));
+            assert!(end.filter.contains(r#""retry":true"#), "{}", end.filter);
+        }
+    }
+
+    /// The next frame of the actor is a `REQ`, refused with a request to log in; the `AUTH` that answers it.
+    async fn refused(conn: &mut Conn) -> String {
+        let req = hear(conn).await;
+        let sub = req.split('"').nth(3).unwrap();
+        say(
+            conn,
+            &format!(r#"["CLOSED","{sub}","auth-required: members"]"#),
+        )
+        .await;
+        hear(conn).await
+    }
+
+    /// `relay` serves one old event, on `conn` and on each connection after it, and knows no NIP-77.
+    async fn serves(relay: Raw, mut conn: Conn) {
+        loop {
+            while let Some(text) = heard(&mut conn).await {
+                let Some(sub) = text.strip_prefix(r#"["REQ",""#) else {
+                    continue;
+                };
+                let sub = sub.split('"').next().unwrap();
+                if !text.contains(r#""limit":0"#) {
+                    let old = synthetic_at(1, unix_s(BASE_MS) - 7_200);
+                    say_event(&mut conn, sub, &old[0]).await;
+                }
+                say(&mut conn, &format!(r#"["EOSE","{sub}"]"#)).await;
+            }
+            conn = relay.accept().await;
+        }
+    }
+
+    /// Property: a probe whose login ends before its last step leaves nothing of that login behind: the next one asks on a
+    /// new socket and finds the class. The first one gives no result as the credit falls to 0 before the `OK`, and as the
+    /// relay closes the socket at step 1 behind the login, the class of a step that did not pass. Source of truth: the
+    /// connections that the relay got; docs/spec/collect.md#own-fault, #class.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_leaves_no_login_behind() {
+        for (unread, class) in [(true, None), (false, Some(Class::Live))] {
+            let relay = Raw::bind().await;
+            let run = spawn_history_identity(relay.addr, Some(identity(signer(), None)));
+            let first = run.actor.probe(Vec::new());
+            let mut conn = challenged(&relay, "c").await;
+            let auth = refused(&mut conn).await;
+            if unread {
+                run.pool.credit().set(0);
+            }
+            say(&mut conn, &ok(&auth, true, "")).await;
+            if !unread {
+                hear(&mut conn).await;
+            }
+            drop(conn);
+            let got = first.await.ok().map(|p| p.probe);
+            assert_eq!(got.as_ref().map(|p| p.class), class, "unread {unread}");
+            assert!(got.is_none_or(|p| p.auth_required));
+            run.pool.credit().set(1 << 30);
+            let next = run.actor.probe(Vec::new());
+            let conn = tokio::time::timeout(Duration::from_secs(3_600), relay.accept()).await;
+            let conn = conn.unwrap_or_else(|_| panic!("unread {unread}: no later connection"));
+            tokio::spawn(serves(relay, conn));
+            let class = next.await.map(|p| p.probe.class);
+            assert_eq!(class.ok(), Some(Class::Paged), "unread {unread}");
+        }
+    }
+
+    /// Property: a probe behind a login takes one new connection of the budget of its relay, whether the relay takes the key
+    /// or answers `OK false`, and one `AUTH`. At its end it gives the place of its socket back, and the next window asks
+    /// anonymously first on a new one, with an `AUTH` of its own. Source of truth: the connections and the frames of the
+    /// tap; the table that every dial goes through; docs/spec/collect.md#auth, #limits.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_behind_a_login_takes_one_connection() {
+        for taken in [true, false] {
+            let old = synthetic_at(1, unix_s(BASE_MS) - 7_200);
+            let net = replay(config(old, 0, vec![Hostile::AuthRead])).await;
+            let play = Play {
+                up: Box::new(move |text| match text.starts_with(r#"["AUTH""#) {
+                    true if !taken => {
+                        let no = ok(text, false, "restricted: not a member");
+                        Up::Later(vec![(Duration::ZERO, no)])
+                    }
+                    _ => Up::Pass(text.to_owned()),
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let mut run = spawn_history_identity(tap.addr, Some(identity(signer(), None)));
+            let counted = run.table.new_connections();
+            let got = run.actor.probe(Vec::new()).await.unwrap().probe;
+            // The relay asks no login for NIP-77, and only a probe that the login lets in leaves that step out.
+            let class = if taken { Class::Paged } else { Class::Nip77 };
+            assert_eq!((got.class, got.auth_required), (class, true));
+            assert_eq!(run.metrics.connections_opened.get(), 1, "taken {taken}");
+            assert_eq!(counted.len(), 1, "taken {taken}");
+            assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "taken {taken}");
+
+            // A fetch of nothing asks nothing, and its report comes when the probe is done with its socket.
+            run.actor.fetch(Vec::new(), SessionId(99));
+            let next = run.next().await;
+            assert!(matches!(next, Report::Fetched { .. }), "{taken}: {next:?}");
+            assert_eq!(run.table.host_sockets(&run.url), 0, "taken {taken}");
+
+            run.actor
+                .history(WINDOW, Class::Paged, SessionId(100), None);
+            let window = run.open().await;
+            assert_eq!(window.access, Access::Anon, "taken {taken}");
+            let end = run.end().await;
+            ended(&end, &window, Status::RefusedAuth);
+            assert_eq!(end.retry.is_some(), taken, "{:?}", end.retry);
+            assert_eq!(run.metrics.connections_opened.get(), 2, "taken {taken}");
+            assert_eq!(sent(&tap, 1, "AUTH").len(), 1, "taken {taken}");
+        }
+    }
+
+    /// Property: a login that the relay does not take once ends the window that asked for it and no other. A range of
+    /// several months gets `OK false`; the single month after it goes out on a new socket with an `AUTH` of its own, and the
+    /// relay, which takes that one, gives the month. Source of truth: the corpus, all in that month; the frames of the
+    /// tap; docs/spec/collect.md#auth.
+    #[tokio::test(start_paused = true)]
+    async fn a_login_refused_once_is_tried_by_the_next_window() {
+        // November 2023, which holds every synthetic event, and the range that starts three months before it.
+        let month = Window {
+            t_from: 1_698_796_800,
+            t_to: 1_701_388_800,
+        };
+        let range = Window {
+            t_from: 1_690_848_000,
+            ..month
+        };
+        let corpus = synthetic(3);
+        let mut want: Vec<[u8; 32]> = corpus.iter().map(|e| e.id.0).collect();
+        want.sort_unstable();
+        let net = replay(Config {
+            classes: vec![Serves::Paged],
+            ..config(corpus, 0, vec![Hostile::AuthRead])
+        })
+        .await;
+        let refused = AtomicBool::new(false);
+        let play = Play {
+            up: Box::new(move |text| {
+                if text.starts_with(r#"["AUTH""#) && !refused.swap(true, Ordering::Relaxed) {
+                    let no = ok(text, false, "error: try again later");
+                    return Up::Later(vec![(Duration::ZERO, no)]);
+                }
+                Up::Pass(text.to_owned())
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_history_auth(tap.addr, Some(signer()));
+
+        run.actor.history(range, Class::Paged, SessionId(100), None);
+        let several = run.open().await;
+        let end = run.end().await;
+        ended(&end, &several, Status::RefusedAuth);
+        assert_eq!(end.retry, None);
+
+        run.actor.history(month, Class::Paged, SessionId(101), None);
+        let first = run.open().await;
+        is(&first, Method::Req, Access::Anon);
+        let end = run.end().await;
+        ended(&end, &first, Status::RefusedAuth);
+        assert_eq!(sent(&tap, 1, "AUTH").len(), 1, "a login of its own");
+        let second = run.open().await;
+        assert_eq!(end.retry, Some(Retry::Auth(second.session)));
+        assert_eq!(
+            (second.access, second.method, second.retries),
+            (Access::Auth, Method::Req, Some(first.session))
+        );
+        let (mut ids, end) = walked(&mut run, &second).await;
+        ids.sort_unstable();
+        assert_eq!(ids, want);
+        ended(&end, &second, Status::Ok);
+        assert_eq!(end.window, month);
+        assert_eq!(sent(&tap, 0, "AUTH").len(), 1);
+    }
+
+    /// Property: what the relay serves to the key only is never an anonymous copy, also after a probe that ended with no
+    /// result behind its login (a `CLOSED` with `rate-limited:`): the next window reads anonymously on a socket that sent
+    /// no `AUTH`. Source of truth: the frames of each connection; docs/spec/collect.md#auth.
+    #[tokio::test(start_paused = true)]
+    async fn a_login_of_a_probe_is_not_read_as_anonymous() {
+        let relay = Raw::bind().await;
+        let mut run = spawn_history_identity(relay.addr, Some(identity(signer(), None)));
+        let probe = run.actor.probe(Vec::new());
+        let mut conn = challenged(&relay, "c").await;
+        let auth = refused(&mut conn).await;
+        say(&mut conn, &ok(&auth, true, "")).await;
+        // Step 1 behind the login passes, step 3 is too much for the relay.
+        for answer in [
+            r#"["EOSE","{}"]"#,
+            r#"["CLOSED","{}","rate-limited: slow down"]"#,
+        ] {
+            let req = loop {
+                let text = hear(&mut conn).await;
+                if text.starts_with(r#"["REQ""#) {
+                    break text;
+                }
+            };
+            let sub = req.split('"').nth(3).unwrap();
+            say(&mut conn, &answer.replace("{}", sub)).await;
+        }
+        assert!(probe.await.is_err());
+        while run.table.paused(&run.url).is_some() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        run.actor
+            .history(WINDOW, Class::Paged, SessionId(100), None);
+        let on_the_login = tokio::time::timeout(Duration::from_secs(5), heard(&mut conn)).await;
+        if let Ok(Some(text)) = on_the_login {
+            let access = loop {
+                if let Report::SessionOpen(open) = run.next().await {
+                    break open.access;
+                }
+            };
+            panic!("on the socket of the login, as {access:?}: {text}");
         }
     }
 
@@ -651,11 +1043,14 @@ mod auth {
         say_event(&mut conn, "live", &events[0]).await;
         say(&mut conn, &ok(&auth, true, "")).await;
         say_event(&mut conn, "live", &events[1]).await;
-        let mut ids = Vec::new();
+        let (mut ids, mut accesses) = (Vec::new(), Vec::new());
         let mut waited = Vec::new();
         let opened = loop {
             match run.next().await {
-                Report::Copy { copy, .. } => ids.push((copy.event().id, copy.session())),
+                Report::Copy { copy, .. } => {
+                    ids.push((copy.event().id, copy.session()));
+                    accesses.push(copy.access());
+                }
                 Report::SessionOpen(open) if open.access == Access::Anon => waited.push(open),
                 Report::SessionEnd(end) if end.access == Access::Anon => {
                     ended(&end, &waited[0], Status::Ok);
@@ -678,6 +1073,7 @@ mod auth {
         assert_eq!((ids[0].0, ids[1].0), (events[0].id, events[1].id));
         assert_ne!(ids[0].1, opened.session);
         assert_eq!(ids[1].1, opened.session);
+        assert_eq!(accesses, [Access::Anon, Access::Auth]);
     }
 
     /// The authenticated history socket is lost between two pages: the session with `access = auth` ends there and asks
@@ -696,9 +1092,10 @@ mod auth {
         let closed = format!(r#"["CLOSED","{}",{refuse}"#, sub(&req));
         ws.send(Message::text(closed)).await.unwrap();
         let first = run.open().await;
-        ended(&run.end().await, &first, Status::RefusedAuth);
+        // The row of the refused session names the next one, so it waits for the `OK`.
         let auth = text(&mut ws).await;
         ws.send(Message::text(ok(&auth, true, ""))).await.unwrap();
+        ended(&run.end().await, &first, Status::RefusedAuth);
         let req = sub(&text(&mut ws).await);
         let second = run.open().await;
         assert_eq!(second.access, Access::Auth);
@@ -922,11 +1319,15 @@ mod auth {
                 let open = run.open().await;
                 ended(&run.end().await, &open, Status::RefusedAuth);
             }
-            // What comes after the work of the first socket: a fetch of nothing, the live session of the next socket.
+            // What comes after the work of the socket: a fetch of nothing, the wait for a probe.
             if history {
                 run.actor.fetch(Vec::new(), SessionId(101));
+                run.next().await;
+            } else {
+                while run.actor.status().socket != Socket::Probe {
+                    turn().await;
+                }
             }
-            run.next().await;
             assert_eq!(sent(&tap, 0, "AUTH").len(), 1, "{accepted} {history}");
         }
         let text = lines.text();

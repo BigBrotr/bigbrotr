@@ -85,6 +85,7 @@ fn main() -> ExitCode {
     caller::follow();
     let out = Out::new(&cli.global)
         .of_strangers(cli.command.shows_strangers())
+        .of_citation(cli.command.cites())
         .of_command(&cli.command.words());
     if let Some(role) = cli.command.role() {
         out.role(role);
@@ -890,6 +891,7 @@ mod tests {
                 color: tty,
                 quiet: false,
                 detail: false,
+                cite: false,
                 width: 80,
             };
             assert_eq!(

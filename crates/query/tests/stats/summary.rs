@@ -303,12 +303,102 @@ async fn summary_says_unknown_names() {
     assert_eq!(index["items"][0]["now"]["value"], 20);
 }
 
+// Property: a headline whose tables are not done is `not_yet` under `missing`, by its name, while the ones that are done
+// have their items; one that had its turn and has no row has no event in its periods, and no word. So it is for the names
+// and the periods that a request asks for, and at the newest cut alone: a past day gets no more headlines. A number of a
+// role that does not run waits for no job. Source of truth: the rows by hand; docs/spec/api.md#res-stats-summary.
+#[tokio::test]
+async fn summary_names_what_is_to_come() {
+    let db = world().await;
+    let none = summary_of(&query(&db).await, &SummaryAsk::default()).await;
+    let named = |doc: &Value| doc["missing"].as_object().unwrap().len();
+    assert_eq!(named(&none), Headline::ALL.len());
+
+    let (day, before, c) = ("2026-12-09", "2026-12-08", (2, 3));
+    shown(
+        &db,
+        &[
+            (before, "authors_day", before, 3.0, c),
+            (day, "events_total", ALL_TIME, 31.0, NONE),
+            (day, "events_day", day, 4.0, c),
+        ],
+    )
+    .await;
+    let done = [
+        Headline::EventsTotal,
+        Headline::EventsDay,
+        Headline::EventsMonth,
+    ];
+    turns(&db, &done).await;
+    let q = query(&db).await;
+    let doc = summary_of(&q, &SummaryAsk::default()).await;
+    assert_eq!(doc["items"].as_array().unwrap().len(), 3);
+    assert_eq!(named(&doc), Headline::ALL.len() - 3, "{}", doc["missing"]);
+    let words = doc["missing"].as_object().unwrap();
+    assert_eq!(words["authors_month"], "not_yet");
+    for name in ["events_month", "events_total", "events_day"] {
+        assert!(!words.contains_key(name), "{name}");
+    }
+
+    let asked = [Headline::EventsMonth, Headline::RelaysP50];
+    let doc = summary_of(&q, &of(&asked)).await;
+    assert_eq!(
+        (&doc["items"], &doc["missing"]),
+        (&json!([]), &json!({"relays_p50": "not_yet"}))
+    );
+    let of_days = SummaryAsk {
+        names: vec![Headline::AuthorsTotal, Headline::AuthorsWeek],
+        range: Range {
+            since: Since::At(When::Day(D)),
+            until: None,
+        },
+        ..SummaryAsk::default()
+    };
+    // a total has no period
+    let doc = summary_of(&q, &of_days).await;
+    assert_eq!(doc["missing"], json!({"authors_week": "not_yet"}));
+    let past = SummaryAsk {
+        as_of: Some(D - 1),
+        ..SummaryAsk::default()
+    };
+    assert_eq!(summary_of(&q, &past).await["missing"], json!({}));
+
+    // The number of the day before stands, and the word says that it is not the one of the newest day.
+    let of_keys = async || summary_of(&q, &of(&[Headline::AuthorsDay])).await;
+    let doc = of_keys().await;
+    assert_eq!(doc["complete_to"], day);
+    assert_eq!(doc["items"][0]["last"]["as_of"], before);
+    assert_eq!(doc["missing"], json!({"authors_day": "not_yet"}));
+    let next = "UPDATE job SET checkpoint = $1::text::jsonb WHERE name = 'headline'";
+    for (of_day, written, missing) in [
+        (D, json!(["authors_day"]), json!({})),
+        // The job of the next day began: none of this day comes any more.
+        (D + 1, json!([]), json!({})),
+    ] {
+        let mark = json!({ "day": of_day, "written": written }).to_string();
+        db.postgres().execute(next, &[&mark]).await.unwrap();
+        assert_eq!(of_keys().await["missing"], missing, "{mark}");
+    }
+
+    let census = Collect {
+        runs: false,
+        own_hosts: Default::default(),
+        relays: Relays::Discovered,
+    };
+    let asked = of(&[Headline::RelaysP50, Headline::RelaysAnswered]);
+    let doc = summary_of(&query_of(&db, census).await, &asked).await;
+    assert_eq!(
+        doc["missing"],
+        json!({"relays_p50": "not_collected", "relays_answered": "not_yet"})
+    );
+}
+
 // Property: the pages of a walk hold each item of the whole answer once, by headline in the order of the list and then
 // from the oldest period; a total of authors whose first month a removal moved is one item, with the oldest month that
 // it still covers; `since`, `until` and `month` keep the periods that start in them and leave out what has no period;
 // `links.now` is null where no question has the headline. A cursor of another request, and of a cut that the log does not
-// have, is refused. An empty log has an empty list, and before the first closed day there is no answer. Source of truth:
-// the rows by hand; docs/spec/api.md#res-stats-summary and #pagination.
+// have, is refused. An empty log has an empty list and every headline to come, and before the first closed day there is no
+// answer. Source of truth: the rows by hand; docs/spec/api.md#res-stats-summary and #pagination.
 #[tokio::test]
 async fn summary_pages() {
     let db = world().await;
@@ -390,12 +480,10 @@ async fn summary_pages() {
     let november = ranged(Range::month(202_611));
     let doc = summary_of(&q, &november).await;
     assert_eq!(keys(&doc), want[5..]);
-    assert_eq!(
-        (&doc["params"]["since"], &doc["params"]["until"]),
-        (&json!("2026-11"), &json!("2026-11"))
-    );
+    let range = json!({"since": "2026-11", "until": "2026-11", "wider": null});
+    assert_eq!(doc["range"], range);
     let since = ranged(Range {
-        since: Some(When::Day(D)),
+        since: Since::At(When::Day(D)),
         until: None,
     });
     assert_eq!(keys(&summary_of(&q, &since).await), want[3..4]);
@@ -415,7 +503,11 @@ async fn summary_pages() {
     run(&db, "TRUNCATE TABLE headline_log").await;
     let doc = summary_of(&q, &SummaryAsk::default()).await;
     assert_eq!((&doc["items"], &doc["changes"]), (&json!([]), &json!([])));
-    assert_eq!((&doc["missing"], &doc["next"]), (&json!({}), &Value::Null));
+    let to_come: BTreeMap<&str, &str> = (Headline::ALL.iter())
+        .map(|name| (name.as_str(), "not_yet"))
+        .collect();
+    assert_eq!(doc["missing"], json!(to_come));
+    assert_eq!(doc["next"], Value::Null);
     run(&db, "TRUNCATE TABLE derived_state").await;
     let (kind, _) = refused(stats::summary(&q, &SummaryAsk::default(), WHOLE, ANSWER).await);
     assert_eq!(kind, "statistics-unavailable");
