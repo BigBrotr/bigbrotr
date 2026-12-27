@@ -31,7 +31,6 @@ use bigbrotr_net::dial::{self, Dns, Guard, Resolve, Socket};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::msg::RelayMsg;
 use bigbrotr_net::validate::READ_TIMEOUT;
-use bigbrotr_replay::fixtures;
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup;
@@ -535,8 +534,8 @@ pub(crate) struct Collect {
 
 impl Collect {
     /// A new live connection to `r` at `at_ms`: its `open` row, and the `read` row of the first answer to its live
-    /// `REQ` when it opened: with the kinds of the fixtures, as collect names the kinds that it knows, a filter that every
-    /// relay which serves this installation answers. The socket stays open.
+    /// `REQ` when it opened: with kinds, the filter that every relay which serves this installation answers. The socket
+    /// stays open.
     pub(crate) async fn connect(&mut self, r: &Relay, at_ms: i64) -> Vec<CheckRow> {
         let url = canonical(&r.url).unwrap();
         let subject = Subject {
@@ -565,11 +564,11 @@ impl Collect {
             ],
             Ok(dialed) => {
                 let mut socket = dialed.socket;
-                let live = format!(
-                    r#"["REQ","live",{{"kinds":{:?},"limit":0}}]"#,
-                    fixtures::SYNTHETIC_KINDS
-                );
-                socket.ws.send(Message::text(live)).await.unwrap();
+                socket
+                    .ws
+                    .send(Message::text(r#"["REQ","live",{"kinds":[1],"limit":0}]"#))
+                    .await
+                    .unwrap();
                 let answer = tokio::time::timeout(DEADLINE, socket.ws.next()).await;
                 assert!(
                     matches!(&answer, Ok(Some(Ok(Message::Text(t)))) if t.starts_with(r#"["EOSE""#)),

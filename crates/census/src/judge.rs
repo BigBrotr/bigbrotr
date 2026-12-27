@@ -365,7 +365,10 @@ impl Judge {
                 && a.open.status == CheckStatus::Fail
                 && a.open.reason.is_some_and(crate::canary::silent_tor)
         };
-        let of_collect = |a: &Attempt| a.writer == Writer::Collect && !silent(a);
+        // A dial that the proxy did not take (`unknown`) is no result of a relay.
+        let of_collect = |a: &Attempt| {
+            a.writer == Writer::Collect && a.open.status != CheckStatus::Unknown && !silent(a)
+        };
         let reached = found
             .iter()
             .any(|(id, e)| on_tor(id) && (!e.live.is_empty() || e.attempts.iter().any(of_collect)));

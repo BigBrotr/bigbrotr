@@ -2220,6 +2220,23 @@ async fn history_behind_a_login_is_paged() {
     }
 }
 
+/// Property: the clock of the host keeps the `AUTH` from going out: no fact of the relay
+/// (docs/spec/collect.md#auth), so the probe finds no class that holds until the next one.
+#[tokio::test(start_paused = true)]
+async fn no_class_while_the_clock_is_wrong() {
+    let net = replay(config(old_events(30), 0, vec![Hostile::AuthReadOwn])).await;
+    for (offset_s, class) in [(0, Some(Class::Paged)), (61, None)] {
+        let signer = Some(identity(
+            Signer::from_secret([3; 32]).unwrap(),
+            Some(offset_s),
+        ));
+        let run = spawn_stored(Some(net.addr(0)), shut(None), signer, None);
+        let got = probed(&run, Vec::new()).await;
+        assert_eq!(got.map(|p| p.probe.class), class, "{offset_s} s off");
+        run.stop(Stop::Clean).await;
+    }
+}
+
 /// What the status row says of a relay with this `history_filter`, whose live part keeps out of the way of the counts.
 fn shut(history_filter: Option<ReqFilter>) -> Stored {
     Stored {

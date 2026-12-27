@@ -296,6 +296,75 @@ async fn clock_off_signs_nothing_and_says_so() {
     assert!(!log.contains(SECRET), "the secret key is shown");
 }
 
+// Property: the history of a relay behind a login starts once collect can log in: (a) the setting is turned on
+// after a run with none, (b) the clock comes right. Prints what the record holds after 100 s of the working login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn history_starts_with_the_login() {
+    let mut said = Vec::new();
+    for (first, clock) in [(true, false), (false, false), (false, true)] {
+        let db = TempDb::new().await;
+        let net = replay(1, own(1, 3), Rate::off()).await;
+        net.set_hostile(0, Some(Hostile::AuthReadOwn)).unwrap();
+        let tap = Tap::play(net.addr(0), Play::pass()).await;
+        let urls = vec![format!("ws://r0.replay.test:{}", tap.addr.port())];
+        let class = async || {
+            let sql = "SELECT class::text FROM relay_status WHERE class IS NOT NULL";
+            let row = db.postgres().query_opt(sql, &[]).await.unwrap();
+            row.map(|r| r.get::<_, String>(0))
+        };
+        let on = env_with(&db, &urls, "auth = \"on\"\nsince = \"3 days\"");
+        let c = if first {
+            Collect::spawn(&on, &[], Stdio::null())
+        } else if clock {
+            census_says(&db, 61).await;
+            let c = Collect::spawn(&on, &[], Stdio::null());
+            wait_until("a class", &c, || async {
+                census_says(&db, 61).await;
+                class().await.is_some()
+            })
+            .await;
+            c
+        } else {
+            // `env_with` makes the key file once.
+            let mut off = on.clone();
+            let file = &mut off
+                .iter_mut()
+                .find(|(k, _)| *k == "BIGBROTR_CONFIG")
+                .unwrap()
+                .1;
+            let text = std::fs::read_to_string(&*file).unwrap();
+            *file = file.replace(".toml", "-off.toml");
+            std::fs::write(&*file, text.replace("auth = \"on\"\n", "")).unwrap();
+            let c = Collect::spawn(&off, &[], Stdio::null());
+            wait_until("a class", &c, || async { class().await.is_some() }).await;
+            let (status, log) = c.term().await;
+            assert_eq!(status.code(), Some(0), "log:\n{log}");
+            Collect::spawn(&on, &[], Stdio::null())
+        };
+        wait_until("the live session after the login", &c, || async {
+            census_says(&db, 0).await;
+            live_sessions(&db)
+                .await
+                .last()
+                .is_some_and(|s| s == "open auth")
+        })
+        .await;
+        let mut history = 0;
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            census_says(&db, 0).await;
+            history = count(&db, "SELECT count() FROM sessions FINAL WHERE method = 'req' AND status = 'ok' AND access = 'auth'").await;
+            if history > 0 {
+                break;
+            }
+        }
+        said.push((first, clock, class().await, history));
+        let _ = c.term().await;
+    }
+    println!("{said:?}");
+    assert!(said.iter().all(|s| s.3 > 0), "{said:?}");
+}
+
 /// `ws://<56 characters>.onion:<port>`.
 fn onion(c: char, port: u16) -> String {
     format!("ws://{}d.onion:{port}", c.to_string().repeat(55))
@@ -369,6 +438,35 @@ async fn tor_proxy_down() {
     live_open(&db, &c, 3).await;
     let (status, log) = c.term().await;
     assert_eq!(status.code(), Some(0), "log:\n{log}");
+}
+
+// Property: while collect reads a relay behind its login, `relay show` does not say that the relay does not let the
+// identity key read, whatever the census, which has no key, was asked for. Source of truth: the open live session with
+// `access = auth`; docs/spec/api.md#res-relay (`login_ms`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn page_of_a_relay_that_lets_the_key_read() {
+    let db = record::database().await;
+    let net = replay(1, own(1, 3), Rate::off()).await;
+    net.set_hostile(0, Some(Hostile::AuthReadOwn)).unwrap();
+    let tap = Tap::play(net.addr(0), Play::pass()).await;
+    let urls = vec![format!("ws://r0.replay.test:{}", tap.addr.port())];
+    let env = env_with(&db, &urls, "auth = \"on\"\nsince = \"none\"");
+    let c = Collect::spawn(&env, &[], Stdio::null());
+    wait_until("the live session after the login is open", &c, || async {
+        live_sessions(&db).await == ["refused_auth anon", "open auth"]
+    })
+    .await;
+    let sql = "SELECT id, host FROM relay";
+    let row = db.postgres().query_one(sql, &[]).await.unwrap();
+    let (relay, host): (i32, i32) = (row.get(0), row.get(1));
+    let (relay, host) = (u32::try_from(relay).unwrap(), u32::try_from(host).unwrap());
+    let read_row =
+        record::Chk::census("read", relay, host, record::now_ms(), "fail").reason("auth-required");
+    record::checks(&db, &[read_row]).await;
+    let out = read(&db, &env, &["relay", "show", &urls[0]]).await;
+    let shown = String::from_utf8(out.stdout).unwrap();
+    let _ = c.term().await;
+    assert!(!shown.contains("does not let read"), "{shown}");
 }
 
 // Property: a relay on Tor is read as any other: its live session opens, its history sessions end `ok` with the events

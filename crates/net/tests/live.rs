@@ -890,6 +890,32 @@ mod live {
         }
     }
 
+    /// Property: a list that the relay took and closes later ends the session as any other, and the next
+    /// connection asks it again (docs/spec/collect.md#live-filter, the last sentence of "The filter that a relay took"):
+    /// the relay refused none of the other filters.
+    #[tokio::test(start_paused = true)]
+    async fn a_taken_list_closed_later_is_asked_again() {
+        for why in [
+            "auth-required: the time of guests is over",
+            "restricted: too many reads",
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (_tx, rx) = tokio::sync::watch::channel(lists(&[]));
+            let mut run = spawn_listing(listener.local_addr().unwrap(), None, rx);
+            let mut relay = accept(&listener).await;
+            let known = read(&mut relay).await;
+            write(&mut relay, r#"["EOSE","live"]"#).await;
+            next_live(&mut run).await;
+            write(&mut relay, &format!(r#"["CLOSED","live","{why}"]"#)).await;
+            let again = tokio::time::timeout(DAY, accept(&listener)).await;
+            let s = run.actor.status();
+            let mut relay =
+                again.unwrap_or_else(|_| panic!("{why}: no connection in a day: {s:?}"));
+            assert_eq!(read(&mut relay).await, known, "{why}");
+            run.stop(Stop::Clean).await;
+        }
+    }
+
     /// The `req` rows of the live socket note the kinds as a history row does. Kinds 1 and 24133 are kept: the live
     /// `REQ` and its recovery ask both (docs/spec/collect.md#live-filter), and the live row notes both kept. But
     /// relays do not store ephemeral events, so the history coverage of kind 24133 stays unknown
