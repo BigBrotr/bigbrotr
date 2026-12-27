@@ -13,7 +13,7 @@ pub(super) fn routes(routes: Routes) -> Routes {
     routes.public(__path_coverage, coverage)
 }
 
-/// How much of the past the collected relays gave, per relay and method or per month
+/// How much of the past the collected relays gave, per relay or per month
 #[utoipa::path(
     get,
     path = "/v1/coverage",

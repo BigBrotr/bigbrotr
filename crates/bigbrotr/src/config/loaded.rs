@@ -1,6 +1,9 @@
 //! What the file and its derived values say in a document (docs/spec/api.md#res-status, docs/spec/config.md#config-check):
 //! `bigbrotr.config/1` of a serve, and the parts of it that `config check` prints.
 
+use std::path::Path;
+
+use bigbrotr_query::Shown;
 use bigbrotr_query::config::{
     CollectPlan, DiskPlan, FilterPlan, KeyValue, Loaded, MemoryPart, MemorySplit, Threshold,
     TrafficPlan,
@@ -9,11 +12,38 @@ use bigbrotr_store::disk;
 
 use super::census;
 use super::keys::{self, KEYS};
+use super::seeds::Seeds;
 use super::{
-    Config, Derived, DiskFreeMin, FromKeys, HISTORY_FLOOR, Layout, MESSAGE_POOL, POOL_FLOOR, Part,
-    Relays, SOCKET, Split, WORKING_MEMORY,
+    Config, Derived, DiskFreeMin, Finding, FromKeys, HISTORY_FLOOR, Layout, MESSAGE_POOL,
+    POOL_FLOOR, Part, Relays, SOCKET, Split, WORKING_MEMORY,
 };
+use crate::date::Date;
 use crate::render::form::gb;
+
+/// What serve shows of the whole `bigbrotr.toml` at `path`. With no seed list there is no plan of collect. `Err`: every
+/// error that `config check` prints.
+pub(crate) fn shown(
+    path: &Path,
+    today: Date,
+    seeds: Option<Result<Seeds, String>>,
+) -> Result<Shown, Vec<Finding>> {
+    let checked = super::check(path, today, seeds);
+    if let Some((config, derived)) = &checked.valid {
+        return Ok(Shown {
+            limits: derived.limits(),
+            loaded: loaded(config, derived, Some(derived)),
+        });
+    }
+    if checked.no_seeds.is_none() {
+        return Err(checked.errors);
+    }
+    let sound = checked.sound();
+    let shown = sound.map(|(config, keys)| Shown {
+        limits: keys.limits(),
+        loaded: loaded(&config, &keys, None),
+    });
+    shown.ok_or_else(Vec::new)
+}
 
 /// `config` and what it gives as `bigbrotr.config/1` holds them; `derived` is `None` with no seed list. A key that names
 /// a secret file gives its path, and `[census] directories` the name and the host of each entry, because a query can hold

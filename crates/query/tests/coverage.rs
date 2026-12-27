@@ -7,7 +7,7 @@ mod common;
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    CoverageDoc, CoverageItems, MonthRelayCounts, Network, RelayCoverage, RelayState,
+    CoverageDoc, CoverageItems, MonthRelayCounts, Network, RelayCoverage, RelayState, Window,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
@@ -380,19 +380,27 @@ async fn spans(db: &TempDb, of: &str, spans: &[(u64, u64)], holes: &[u64], faile
 }
 
 /// `(from, to, status)` of each window, in days before `D`; a window of one second as its second.
-fn windows(item: &RelayCoverage) -> Vec<(u64, u64, &'static str)> {
-    let windows = item.windows.iter();
+fn windows(windows: &[Window]) -> Vec<(u64, u64, &'static str)> {
+    let windows = windows.iter();
     windows
         .map(|w| (w.t_from, w.t_to, w.status.as_str()))
         .collect()
 }
 
-// Property: an item joins the rows of every access of a relay and method; a second is `ok` when one of them covers it,
+/// The relay of `item` with its methods.
+fn named(item: &RelayCoverage) -> String {
+    let methods: Vec<&str> = item.methods.iter().map(|of| of.method.as_str()).collect();
+    format!("{} {}", item.relay, methods.join(" "))
+}
+
+// Property: an item joins the rows of every method and access of a relay, and has those of each method inside, `neg` first;
+// a relay that one method read whole is covered, whatever came of the other one. A second is `ok` when a row covers it,
 // `saturated` when it is only a hole, and else has the status of the sessions that asked it in vain; the share counts
 // the `ok` time from the start that history asks for to the end of the last closed day. The filters and the pages take
-// the items by relay and method. Source of truth: the windows by hand from the rows written here.
+// the items by relay; with a method an item is what that one gave. Source of truth: the windows by hand from the rows
+// written here.
 #[tokio::test]
-async fn windows_by_relay() {
+async fn one_row_per_relay() {
     let db = database().await;
     relays(&db, 4).await;
     for sql in [
@@ -451,15 +459,21 @@ async fn windows_by_relay() {
     close(&db).await;
 
     let doc = page(&q, By::Relay, &all, 10, None).await;
-    let [five, neg, req, two] = items(&doc) else {
+    let [five, one, two] = items(&doc) else {
         panic!("{doc:?}");
     };
+    // the whole range by one method: no word of what the other one missed
     assert_eq!(
-        (req.relay.as_str(), req.method, req.refused),
-        ("wss://r1.example", Method::Req, 2)
+        (one.relay.as_str(), one.covered_share, one.refused),
+        ("wss://r1.example", Some(1.0), 2)
     );
+    assert_eq!(windows(&one.windows), [(start(99), END, "ok")]);
+    let [neg, req] = &one.methods[..] else {
+        panic!("{one:?}");
+    };
+    assert_eq!((req.method, req.refused), (Method::Req, 2));
     assert_eq!(
-        windows(req),
+        windows(&req.windows),
         [
             (hole + 1, start(1), "ok"),
             (hole, hole + 1, "saturated"),
@@ -471,11 +485,8 @@ async fn windows_by_relay() {
     // 49 days less a second, of 100
     let days = |n: u32| f64::from(n) * 86_400.0;
     assert_eq!(req.covered_share, Some((days(49) - 1.0) / days(100)));
-    assert_eq!(
-        (neg.relay.as_str(), neg.method, neg.refused),
-        ("wss://r1.example", Method::Neg, 0)
-    );
-    assert_eq!(windows(neg), [(start(99), END, "ok")]);
+    assert_eq!((neg.method, neg.refused), (Method::Neg, 0));
+    assert_eq!(windows(&neg.windows), windows(&one.windows));
     assert_eq!(
         (neg.covered_share, five.covered_share),
         (Some(1.0), Some(0.5))
@@ -486,11 +497,9 @@ async fn windows_by_relay() {
     let one = async |f: CoverageFilter| -> Vec<String> {
         let doc = page(&q, By::Relay, &f, 10, None).await;
         let items = items(&doc).iter();
-        items
-            .map(|i| format!("{} {}", i.relay, i.method.as_str()))
-            .collect()
+        items.map(named).collect()
     };
-    let r1 = ["wss://r1.example neg", "wss://r1.example req"];
+    let r1 = ["wss://r1.example neg req"];
     let relay = |url: &str| CoverageFilter {
         relay: canonical(url).ok(),
         ..CoverageFilter::default()
@@ -530,14 +539,30 @@ async fn windows_by_relay() {
                 method: Some(Method::Neg),
                 ..all.clone()
             },
-            vec![r1[0]],
+            vec!["wss://r1.example neg"],
         ),
+        (
+            CoverageFilter {
+                status: Some(Status::RefusedAuth),
+                ..all.clone()
+            },
+            vec!["wss://r2.example req"],
+        ),
+        // what one method missed is in the item only when it is asked for alone
         (
             CoverageFilter {
                 status: Some(Status::RefusedAge),
                 ..all.clone()
             },
-            vec![r1[1]],
+            vec![],
+        ),
+        (
+            CoverageFilter {
+                method: Some(Method::Req),
+                status: Some(Status::RefusedAge),
+                ..all.clone()
+            },
+            vec!["wss://r1.example req"],
         ),
         (
             CoverageFilter {
@@ -557,10 +582,10 @@ async fn windows_by_relay() {
         ..relay("wss://r1.example")
     };
     let doc = page(&q, By::Relay, &range, 10, None).await;
-    let req = &items(&doc)[1];
-    assert_eq!(windows(req)[0], (hole + 1, start(9), "ok"));
+    let req = &items(&doc)[0].methods[1];
+    assert_eq!(windows(&req.windows)[0], (hole + 1, start(9), "ok"));
     assert_eq!(
-        windows(req).last(),
+        windows(&req.windows).last(),
         Some(&(start(59), start(50), "interrupted"))
     );
     assert_eq!(req.covered_share, Some((days(41) - 1.0) / days(50)));
@@ -574,13 +599,13 @@ async fn windows_by_relay() {
     loop {
         let doc = page(&q, By::Relay, &ok, 1, after.as_deref()).await;
         let page = items(&doc).iter();
-        walked.extend(page.map(|i| format!("{} {}", i.relay, i.method.as_str())));
+        walked.extend(page.map(named));
         after = doc.page.next;
         if after.is_none() {
             break;
         }
     }
-    assert_eq!(walked, ["ws://five.onion req", r1[0], r1[1]]);
+    assert_eq!(walked, ["ws://five.onion req", r1[0]]);
 
     let live = CoverageFilter {
         method: Some(Method::Live),
@@ -645,7 +670,7 @@ async fn day_closes_beside_the_page() {
     );
     let doc = page(&q, By::Relay, &CoverageFilter::default(), 10, None).await;
     for item in items(&doc) {
-        assert_eq!(windows(item), [(NOVEMBER * DAY, END, "ok")]);
+        assert_eq!(windows(&item.windows), [(NOVEMBER * DAY, END, "ok")]);
         assert_eq!(item.covered_share, Some(1.0));
     }
 }
