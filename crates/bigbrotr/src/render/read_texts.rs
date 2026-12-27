@@ -442,7 +442,7 @@ pub(crate) fn references() -> Vec<Reference> {
         doc["params"] = json!({ "by": "all", "period": "month" });
         doc["range"] = json!({
             "since": "2026-01", "until": "2026-12",
-            "wider": "bigbrotr stats events --period month --since all --by all"
+            "wider": "bigbrotr stats events --period month --since all --by all --as-of 2026-12-09"
         });
     });
     let ranked: StatsEventsDoc = changed("stats.events", |doc| {
@@ -1577,6 +1577,22 @@ fn an_answer_names_its_periods() {
             doc["range"] = json!({ "since": since, "until": until, "wider": "bigbrotr stats authors --since all" });
         });
         said(&page(&doc, &TTY), stats::notes(&doc, &PIPE), want);
+    }
+    // the command for every period has the insert day of the answer only where it is not the newest one
+    for (newest, want) in [
+        ("2026-12-09", "--since all"),
+        ("2026-12-10", "--since all --as-of 2026-12-09"),
+    ] {
+        let doc: StatsEventsDoc = changed("stats.events", |doc| {
+            let wider = "bigbrotr stats events --since all --as-of 2026-12-09";
+            doc["range"] = json!({ "since": "2026-01", "until": "2026-12", "wider": wider });
+            doc["complete_to"] = newest.into();
+        });
+        let want = format!("bigbrotr stats events {want}");
+        let text = page(&doc, &TTY);
+        assert!(text.lines().any(|line| line.ends_with(&want)), "{text}");
+        let notes = stats::notes(&doc, &PIPE);
+        assert!(notes.contains(&format!("all\t{want}")), "{notes:?}");
     }
     let doc: StatsRelayDoc = changed("stats.relay", |doc| {
         doc["range"] = json!({ "since": "2026-01", "until": "2026-12", "wider": "bigbrotr stats relay wss://relay.example.com --since all" });

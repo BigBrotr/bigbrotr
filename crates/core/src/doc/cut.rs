@@ -326,7 +326,8 @@ pub struct AnswerRange {
     /// The last period, itself in the answer: the one of the request, else that of the last insert day of the answer.
     pub until: String,
     /// The request named no start, so the answer has the last 30 days, or the last 12 months of a question by week or
-    /// month: the command that gives every period, as `since=all` does over HTTP. Null when a start was named.
+    /// month: the command that gives every period of the same insert day, as `since=all` does over HTTP. Null when a start
+    /// was named.
     pub wider: Option<String>,
 }
 

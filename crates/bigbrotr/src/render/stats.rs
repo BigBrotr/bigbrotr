@@ -54,6 +54,15 @@ pub(crate) struct Frame<'a> {
     cite: &'a str,
 }
 
+impl Frame<'_> {
+    /// The command that gives every period; at the newest insert day it needs no `--as-of`.
+    fn wider(&self) -> Option<String> {
+        let wider = self.range?.wider.as_deref()?;
+        let newest = format!(" --as-of {}", self.complete.complete_to);
+        Some(inert(wider.strip_suffix(&newest).unwrap_or(wider)))
+    }
+}
+
 pub(crate) trait Answer {
     fn frame(&self) -> Frame<'_>;
     /// The facts of this answer alone, each a label and its facts.
@@ -145,8 +154,8 @@ fn end<A: Answer>(s: &mut String, doc: &A, style: &Style, under: &[Fact]) {
     screen.gap();
     rest(&mut screen, under);
     let frame = doc.frame();
-    if let Some(wider) = frame.range.and_then(|range| range.wider.as_ref()) {
-        screen.text(&format!("{:<LABEL$}", "all"), &inert(wider));
+    if let Some(wider) = frame.wider() {
+        screen.text(&format!("{:<LABEL$}", "all"), &wider);
     }
     s.push_str(&screen.end());
     if style.cites() {
@@ -247,8 +256,7 @@ fn periods(range: &AnswerRange, style: &Style) -> Option<Fact> {
 /// The lines of a pipe for stderr, each a record: those of `under`, and the citation unchanged.
 pub(crate) fn notes<A: Answer>(doc: &A, style: &Style) -> Vec<String> {
     let frame = doc.frame();
-    let wider = frame.range.and_then(|range| range.wider.as_ref());
-    let wider = wider.map(|wider| ("all".to_owned(), vec![inert(wider)]));
+    let wider = frame.wider().map(|wider| ("all".to_owned(), vec![wider]));
     let facts = doc
         .before()
         .into_iter()

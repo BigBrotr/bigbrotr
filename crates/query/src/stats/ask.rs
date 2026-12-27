@@ -332,20 +332,14 @@ impl Filter {
     }
 
     /// The periods of the answer to `question`, `range` being this one with its start written out, and the command that
-    /// gives all of them when the request named no start. `day`: the last insert day of the answer, and whether the
-    /// request names it.
-    pub(super) fn answer_range(
-        &self,
-        question: Question,
-        range: Range,
-        (day, is_as_of): (u16, bool),
-    ) -> AnswerRange {
+    /// gives all of them when the request named no start. `day`: the last insert day of the answer.
+    pub(super) fn answer_range(&self, question: Question, range: Range, day: u16) -> AnswerRange {
         let wider = Range {
             since: Since::All,
             ..self.range
         };
         let wider = (self.range.since == Since::Recent).then(|| {
-            let as_of = is_as_of.then(|| date(day.into()));
+            let as_of = question.per_insert_day().then(|| date(day.into()));
             question.command(&self.with(wider).args(), as_of.as_deref())
         });
         let (since, until) = range.ends(self.period, day);
@@ -605,21 +599,18 @@ mod tests {
             named.args(),
             "--period day --since 2026-11-10 --until 2026-12-09 --kinds 1"
         );
-        let range = filter.answer_range(Question::Events, day, (cut, false));
-        assert_eq!(
-            range.wider.as_deref(),
-            Some("bigbrotr stats events --period day --since all --kinds 1")
-        );
-        let as_of = filter.answer_range(Question::Events, day, (cut, true));
-        assert!(as_of.wider.unwrap().ends_with(" --as-of 2026-12-09"));
+        let wider = |question| filter.answer_range(question, day, cut).wider;
+        let every = |word| format!("bigbrotr stats {word} --period day --since all --kinds 1");
+        let as_of = format!("{} --as-of 2026-12-09", every("events"));
+        assert_eq!(wider(Question::Events), Some(as_of));
+        assert_eq!(wider(Question::Authors), Some(every("authors")));
         let all = filter.with(Range {
             since: Since::All,
             until: None,
         });
         assert_eq!(all.words(), "all periods, kinds 1");
         assert_eq!(
-            all.answer_range(Question::Events, all.range, (cut, false))
-                .wider,
+            all.answer_range(Question::Events, all.range, cut).wider,
             None
         );
         assert_eq!(Since::parse("all"), Ok(Since::All));

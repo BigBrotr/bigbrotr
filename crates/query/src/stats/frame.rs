@@ -212,8 +212,6 @@ pub(super) struct Frame<const N: usize> {
     filter: Filter,
     /// That of the filter, with its start written out.
     range: Range,
-    /// The request names its insert day.
-    is_as_of: bool,
     /// The request for the same answer: it names the insert day where an answer at an earlier one is exact.
     link: Link,
     /// The last insert day of the answer.
@@ -341,7 +339,6 @@ impl<const N: usize> Frame<N> {
             question,
             filter,
             range,
-            is_as_of: as_of.is_some(),
             link,
             day,
             days,
@@ -446,8 +443,8 @@ impl<const N: usize> Frame<N> {
 
     /// The periods of the answer, and the command that gives all of them when the request named no start.
     pub(super) fn range(&self) -> AnswerRange {
-        let day = (self.day, self.is_as_of);
-        self.filter.answer_range(self.question, self.range, day)
+        self.filter
+            .answer_range(self.question, self.range, self.day)
     }
 
     pub(super) fn citation(self, denominator: Denominator<'_>) -> Citation {

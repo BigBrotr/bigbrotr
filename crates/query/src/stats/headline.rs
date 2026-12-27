@@ -135,7 +135,7 @@ pub async fn summary(
                 revised_share: REVISED / 100.0,
                 coverage_fell_share: f64::from(COVERAGE) / 100.0,
             },
-            range: filter.answer_range(Question::Summary, range, (day, ask.as_of.is_some())),
+            range: filter.answer_range(Question::Summary, range, day),
             changes: log.changes(),
             unknown_names: log.unknown,
             items,

@@ -920,7 +920,11 @@ async fn cites(commands: &[&str]) {
         assert!(answer["params"].is_object());
         assert_eq!(answer.get("as_of_ms"), None);
         let again = repeat(&db, &q, cite, WHOLE).await.unwrap();
-        assert_eq!(narrow(&again), narrow(&answer), "{command}");
+        assert_eq!(
+            narrow(&again, &answer),
+            narrow(&answer, &answer),
+            "{command}"
+        );
         let kept = is_kept(command);
         assert_eq!(cite.ends_with(" --as-of 2026-12-09"), kept, "{cite}");
         answers.push((command, kept, answer));
@@ -952,15 +956,17 @@ async fn cites(commands: &[&str]) {
                 doc.as_object_mut().unwrap().remove("cite");
             }
         }
-        assert_eq!(narrow(&again), narrow(&first), "{command}");
+        assert_eq!(narrow(&again, &first), narrow(&first, &first), "{command}");
     }
 }
 
-/// The line to cite names the start of the periods, so its answer names no wider one.
-fn narrow(doc: &Value) -> Value {
+/// `doc`, which is `answer` or repeats it. The line to cite names the start of the periods where the request named none:
+/// what it gives has no wider answer, and its link that start.
+fn narrow(doc: &Value, answer: &Value) -> Value {
     let mut doc = doc.clone();
-    if doc.get("range").is_some() {
+    if answer["range"]["wider"].is_string() {
         doc["range"]["wider"] = Value::Null;
+        doc["links"]["self"] = Value::Null;
     }
     doc
 }
@@ -3470,7 +3476,7 @@ async fn hostile_requests() {
     let again = repeat(&db, &q, answer["cite"].as_str().unwrap(), WHOLE)
         .await
         .unwrap();
-    assert_eq!(narrow(&again), narrow(&answer));
+    assert_eq!(narrow(&again, &answer), narrow(&answer, &answer));
 }
 
 // Property: from `prune --import 4` on, the cut of an answer lists the runs that are left, in its field and in `cite`;
