@@ -154,6 +154,14 @@ pub(super) async fn world(db: &TempDb) -> [String; 2] {
         ),
         format!("relay_reach VALUES (1, {day}, 86000, 400, 0, 0, 2, [80, 90], [120])"),
         format!(
+            "relay_census_day VALUES ({day}, 'known', 'software', 'strfry', 1, 2, 1, 0), \
+             ({day}, 'answered', 'all', '', 1, 1, 1, 0)"
+        ),
+        format!(
+            "holder_month VALUES ('2026-11-01', 'cover', '1', 1, 12, 9, 3, {day}), \
+             ('2026-11-01', 'no_other_country', 'relay:1', 0, 7, 5, 7, {day})"
+        ),
+        format!(
             "zap_month VALUES (202611, 'p', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0), \
              (202611, 'P', unhex('{author}'), {day}, 2, 24500, [3500, 21000], 1, 0, 0, 0, 0, 0, 0)"
         ),
@@ -411,7 +419,21 @@ pub(super) fn pairs(event: &str, author: &str, at: i64) -> Vec<Pair> {
             "/items/0/none_left",
             2.into(),
         ),
+        of(
+            "stats.one_group",
+            "stats one-group --month 2026-11 --by country",
+            "/v1/stats/one-group?month=2026-11&by=country".to_owned(),
+            "/items/0/not_known",
+            7.into(),
+        ),
         stats("stats.overlap", "overlap"),
+        of(
+            "stats.relay_census",
+            "stats relay-census --by software --scope known",
+            "/v1/stats/relay-census?by=software&scope=known".to_owned(),
+            "/items/0/share",
+            0.5.into(),
+        ),
         of(
             "stats.relay_reach",
             &format!(

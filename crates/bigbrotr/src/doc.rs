@@ -833,4 +833,104 @@ mod tests {
             .collect();
         assert_eq!(twice, Vec::<&str>::new());
     }
+
+    /// The names in backquotes in `text`, outside its blocks of code.
+    fn names(text: &str) -> impl Iterator<Item = &str> {
+        let prose = text.split("```").step_by(2);
+        let lines = prose.flat_map(str::lines);
+        lines.flat_map(|line| line.split('`').skip(1).step_by(2))
+    }
+
+    fn is_name(text: &str) -> bool {
+        let of_name = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+        text.starts_with(|c: char| c.is_ascii_lowercase()) && text.chars().all(of_name)
+    }
+
+    /// Whether `a.b` is a file, a view, a table or a counter of the kernel.
+    fn is_of_another(name: &str) -> bool {
+        const FILES: [&str; 9] = [
+            ".toml",
+            ".restored",
+            ".md",
+            ".json",
+            ".yaml",
+            ".html",
+            ".txt",
+            ".gz",
+            ".sql",
+        ];
+        const NAMESPACES: [&str; 2] = ["bb.", "system."];
+        const OTHERS: [&str; 2] = ["memory.current", "users.d"];
+        FILES.iter().any(|end| name.ends_with(end))
+            || NAMESPACES.iter().any(|start| name.starts_with(start))
+            || OTHERS.contains(&name)
+    }
+
+    /// Property: each field that the specification of the pages and of the terminal names is a key of a document, so no
+    /// page and no text is drawn from a field that nothing gives: every `a.b`, and every single name of a column
+    /// "Reads" outside its brackets, where the tables are. No field waits for its document. Source of truth: the schemas
+    /// of the documents.
+    #[test]
+    fn every_drawn_field_exists() {
+        let mut paths = HashSet::new();
+        for document in super::documents() {
+            let schema = (document.schema)();
+            let found = bigbrotr_core::doc::keys(schema.as_value()).into_keys();
+            for path in found.map(|path| path.replace("[]", "")) {
+                let ends = path.match_indices('.').map(|(i, _)| path[i + 1..].to_owned());
+                paths.extend(ends.collect::<Vec<_>>());
+                paths.insert(path);
+            }
+        }
+        let web = include_str!("../../../docs/spec/web.md");
+        let cli = include_str!("../../../docs/spec/cli.md");
+        let mut read = 0;
+        for (file, text) in [("web.md", web), ("cli.md", cli)] {
+            assert!(!text.contains("provisional"), "{file}");
+            let dotted = names(text).map(|name| name.replace("[]", "")).filter(|name| {
+                name.contains('.') && name.split('.').all(is_name) && !is_of_another(name)
+            });
+            for name in dotted {
+                assert!(paths.contains(&name), "{file} names the field {name}");
+                read += 1;
+            }
+        }
+        for name in columns_read(web) {
+            assert!(paths.contains(name), "web.md reads the field {name}");
+            read += 1;
+        }
+        assert!(read > 100, "{read}");
+    }
+
+    /// The single names of each column "Reads" of `text`, outside its brackets.
+    fn columns_read(text: &str) -> Vec<&str> {
+        let mut found = Vec::new();
+        let mut place = None;
+        for line in text.lines() {
+            let line = line.trim_start();
+            if !line.starts_with('|') {
+                place = None;
+                continue;
+            }
+            let mut cells = line.split('|').map(str::trim);
+            match place {
+                None => place = Some(cells.position(|cell| cell == "Reads")),
+                Some(None) => {}
+                Some(Some(at)) => {
+                    let cell = cells.nth(at).unwrap_or_default();
+                    // a bracket opens and closes inside one cell
+                    let outside = cell
+                        .split('(')
+                        .enumerate()
+                        .map(|(i, part)| match part.rsplit_once(')') {
+                            Some((_, after)) if i > 0 => after,
+                            None if i > 0 => "",
+                            _ => part,
+                        });
+                    found.extend(outside.flat_map(names).filter(|name| is_name(name)));
+                }
+            }
+        }
+        found
+    }
 }

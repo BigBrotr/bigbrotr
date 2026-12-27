@@ -19,15 +19,15 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::{
     AnnouncedAnswers, ArrivalSpread, ArrivalSpreadDoc, AuthorCell, AuthorDoc, AuthorVolumeDoc,
-    AuthorsDoc, CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, CitedDoc,
+    AuthorsDoc, CensusFact, CensusScope, CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, CitedDoc,
     ClaimedAbsentAnswers, Complete, CountBy, CountDoc, CountError, Counted, CoverageDoc, Cut,
     DOCUMENTS, Delay, DelayBounds, DelayBucket, DeletionCompliance, DeletionComplianceDoc,
     DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc, EventsDoc, GoneByCause,
     IndexDoc, KBand, KindItem, KindsDoc, Late, Limited, LimitedRounds, MetaDoc, MonthRelayCounts,
     MonthRelays, MonthRow, Network, Nip11VersionDoc, Nip11VersionsDoc, Nip85Surface, NoHolderLeft,
-    NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence,
+    NoHolderLeftDoc, NoParams, NotRecorded, OneGroup, OneGroupDoc, OverlapDoc, Pace, PaceFields, Page, Phases, Presence,
     PresenceCounts, ProblemDoc, ProblemField, ProblemType, Proof, QUESTIONS, Question, RankDoc,
-    RankEstimateDoc, RankState, RankSurface, RelayCountsDoc, RelayDoc, RelayReachDoc,
+    RankEstimateDoc, RankState, RankSurface, RelayCensusDoc, RelayCensusParams, RelayCountsDoc, RelayDoc, RelayReachDoc,
     RelayReachParams, RelaysDoc, RemovalCause, Removals, ReplicationDoc, ReplicationNumbers,
     ResolveDoc, SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams,
     SessionsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
@@ -171,6 +171,8 @@ fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::E
         "stats.no_holder_left" => through::<NoHolderLeftDoc>(text, pretty),
         "stats.selective_absence" => through::<SelectiveAbsenceDoc>(text, pretty),
         "stats.relay_reach" => through::<RelayReachDoc>(text, pretty),
+        "stats.relay_census" => through::<RelayCensusDoc>(text, pretty),
+        "stats.one_group" => through::<OneGroupDoc>(text, pretty),
         "stats.zaps" => through::<ZapsDoc>(text, pretty),
         "rank" => through::<RankDoc>(text, pretty),
         "rank_estimate" => through::<RankEstimateDoc>(text, pretty),
@@ -555,8 +557,15 @@ const NO_RANGE: [&str; 2] = ["cited", "relay_reach"];
 /// that section.
 #[test]
 fn statistics_keys_in_order() {
-    let covered = ["events", "replication", "authors", "author_volume"];
+    let covered = [
+        "events",
+        "replication",
+        "authors",
+        "author_volume",
+        "one_group",
+    ];
     let monthly = [
+        "one_group",
         "replication",
         "author_volume",
         "overlap",
@@ -643,7 +652,7 @@ fn statistics_keys_in_order() {
             .collect();
         assert_eq!(required, written, "{}", doc.name);
     }
-    assert_eq!(questions, 17);
+    assert_eq!(questions, 19);
 
     // A month that a removal kept has its day and its note; a document with none says `[]`, not `null`.
     let doc: Value = serde_json::from_str(&golden("stats.no_holder_left")).unwrap();
@@ -792,6 +801,8 @@ fn no_value_absent_zero() {
         ),
         ("stats.delay", vec![]),
         ("stats.relay_reach", vec!["network"]),
+        ("stats.relay_census", vec![]),
+        ("stats.one_group", vec!["by"]),
         ("stats.replication", compare.to_vec()),
         ("stats.selective_absence", vec![]),
         ("stats.relay", vec![]),
@@ -2642,6 +2653,8 @@ fn cite_format() {
         Question::NoHolderLeft,
         Question::SelectiveAbsence,
         Question::RelayReach,
+        Question::RelayCensus,
+        Question::OneGroup,
     ] {
         let c = cut.cite(&Cited {
             question,
@@ -2747,6 +2760,11 @@ fn cite_format() {
     })
     .unwrap();
     assert!(row.contains(&format!("(`{min_answers}`; `{clearnet}`)")));
+    let software = params_slot(&RelayCensusParams {
+        by: CensusFact::Software,
+        scope: CensusScope::Answered,
+    })
+    .unwrap();
     assert!(row.contains(&format!("or `{none}` when `params` is `{{}}`")));
     assert_eq!(shares, "author_share 0.9 · relay_share 0.1");
     assert!(
@@ -2901,6 +2919,29 @@ fn cite_format() {
             },
         ),
         (
+            "stats.relay_census",
+            Cited {
+                question: Question::RelayCensus,
+                filter: "2026-12-08..2026-12-09",
+                args: "--since 2026-12-08 --until 2026-12-09 --by software",
+                oldest_run: None,
+                denominator: Denominator::Params(&software),
+            },
+        ),
+        (
+            "stats.one_group",
+            Cited {
+                question: Question::OneGroup,
+                filter: "2026-10..2026-11",
+                args: "--since 2026-10 --until 2026-11",
+                oldest_run: None,
+                denominator: Denominator::Covered {
+                    covered: 1294,
+                    collected: 1482,
+                },
+            },
+        ),
+        (
             "stats.zaps",
             Cited {
                 question: Question::Zaps,
@@ -2954,6 +2995,8 @@ mod cut {
             Question::NoHolderLeft,
             Question::SelectiveAbsence,
             Question::RelayReach,
+            Question::RelayCensus,
+            Question::OneGroup,
             Question::Zaps,
         ];
         let words: BTreeSet<String> = questions
@@ -4478,6 +4521,7 @@ fn v08_unknown_is_never_zero() {
     month_not_recorded::<DeletionCompliance>("stats.deletion_compliance");
     month_not_recorded::<NoHolderLeft>("stats.no_holder_left");
     month_not_recorded::<SelectiveAbsence>("stats.selective_absence");
+    month_not_recorded::<OneGroup>("stats.one_group");
 }
 
 /// Property: the rows of the v0.8 documents are built and read only when their numbers fit together, so a read
@@ -4619,6 +4663,8 @@ fn v08_rows_fit_together() {
         "stats.no_holder_left",
         "stats.selective_absence",
         "stats.relay_reach",
+        "stats.relay_census",
+        "stats.one_group",
         "stats.zaps",
     ] {
         let (_, back) = golden_with(name, |d| {

@@ -1,0 +1,165 @@
+{
+  "format": "bigbrotr.stats.one_group/1",
+  "meaning": "Published events by month of created_at whose every relay, among those on which this installation saw them, has one host, address, network, country, operator or software in common. Another relay can hold them too.",
+  "params": {},
+  "range": {
+    "since": "2026-10",
+    "until": "2026-11",
+    "wider": null
+  },
+  "items": [
+    {
+      "month": "2026-10",
+      "as_of": null,
+      "by": null,
+      "name": null,
+      "events": null,
+      "notes": null,
+      "on_one_relay": null,
+      "not_known": null,
+      "of_events": null,
+      "share": null,
+      "missing": {
+        "as_of": "not_recorded",
+        "by": "not_recorded",
+        "name": "not_recorded",
+        "events": "not_recorded",
+        "notes": "not_recorded",
+        "on_one_relay": "not_recorded",
+        "not_known": "not_recorded",
+        "of_events": "not_recorded",
+        "share": "not_recorded"
+      }
+    },
+    {
+      "month": "2026-11",
+      "as_of": "2026-12-09",
+      "by": "host",
+      "name": null,
+      "events": 418202,
+      "notes": 96114,
+      "on_one_relay": 402771,
+      "not_known": 0,
+      "of_events": 9104331,
+      "share": 0.045934401989558594,
+      "missing": {}
+    },
+    {
+      "month": "2026-11",
+      "as_of": "2026-12-09",
+      "by": "address",
+      "name": null,
+      "events": 455310,
+      "notes": 101200,
+      "on_one_relay": 402771,
+      "not_known": 12044,
+      "of_events": 9104331,
+      "share": 0.050010264345617485,
+      "missing": {}
+    },
+    {
+      "month": "2026-11",
+      "as_of": "2026-12-09",
+      "by": "asn",
+      "name": null,
+      "events": 690118,
+      "notes": 140772,
+      "on_one_relay": 402771,
+      "not_known": 12044,
+      "of_events": 9104331,
+      "share": 0.07580106654733884,
+      "missing": {}
+    },
+    {
+      "month": "2026-11",
+      "as_of": "2026-12-09",
+      "by": "country",
+      "name": null,
+      "events": 1204882,
+      "notes": 260114,
+      "on_one_relay": 402771,
+      "not_known": 12044,
+      "of_events": 9104331,
+      "share": 0.13234162949479758,
+      "missing": {}
+    },
+    {
+      "month": "2026-11",
+      "as_of": "2026-12-09",
+      "by": "network",
+      "name": null,
+      "events": 9077120,
+      "notes": 1980011,
+      "on_one_relay": 402771,
+      "not_known": 0,
+      "of_events": 9104331,
+      "share": 0.9970112026902361,
+      "missing": {}
+    },
+    {
+      "month": "2026-11",
+      "as_of": "2026-12-09",
+      "by": "operator",
+      "name": null,
+      "events": 431900,
+      "notes": 98210,
+      "on_one_relay": 402771,
+      "not_known": 310448,
+      "of_events": 9104331,
+      "share": 0.04743896064411542,
+      "missing": {}
+    },
+    {
+      "month": "2026-11",
+      "as_of": "2026-12-09",
+      "by": "software",
+      "name": null,
+      "events": 2100450,
+      "notes": 512008,
+      "on_one_relay": 402771,
+      "not_known": 210330,
+      "of_events": 9104331,
+      "share": 0.23070887910380236,
+      "missing": {}
+    }
+  ],
+  "coverage": [
+    {
+      "month": "2026-11",
+      "relays_covered": 1294,
+      "relays_collected": 1482,
+      "weighted_share": 0.91,
+      "low_coverage": false
+    }
+  ],
+  "missing": {},
+  "complete_to": "2026-12-09",
+  "rebuilding": null,
+  "kept": [],
+  "cut": {
+    "as_of": "2026-12-09",
+    "source": {
+      "name": "observatory",
+      "npub": "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj"
+    },
+    "canon": 14,
+    "canon_removed": null,
+    "imports": [
+      1
+    ],
+    "config_hash": "e67d23e7820c",
+    "schema": 8,
+    "software": "0.10.0"
+  },
+  "cite": "observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.10.0 · one-group 2026-10..2026-11 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,294 of 1,482 · bigbrotr stats one-group --since 2026-10 --until 2026-11",
+  "next": null,
+  "plan": "stats.one_group",
+  "cost": {
+    "rows": 20144,
+    "ms": 57
+  },
+  "links": {
+    "self": "/v1/stats/one-group?since=2026-10&until=2026-11",
+    "methods": "/docs/methods#one-group"
+  }
+}

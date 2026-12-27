@@ -10,6 +10,8 @@ mod stats_analytics;
 mod stats_index;
 #[path = "stats/reach.rs"]
 mod stats_reach;
+#[path = "stats/relays.rs"]
+mod stats_relays;
 #[path = "stats/summary.rs"]
 mod stats_summary;
 #[path = "stats/zaps.rs"]
@@ -25,8 +27,8 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
-    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
-    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, Sort, SpotChecksAsk, SummaryAsk,
+    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range, RelayAsk,
+    RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, Sort, SpotChecksAsk, SummaryAsk,
     When, Zapped, ZapsAsk,
 };
 use bigbrotr_query::{Budget, By as CoverageBy, Collect, CoverageFilter, Query, ReadError, Relays};
@@ -55,9 +57,9 @@ const OLD_B: &str = "wss://old.example.com";
 const OUTSIDE: &str = "wss://outside.example.com";
 const DORMANT: &str = "wss://dormant.example.com";
 
-/// The tables that the job of an insert day fills, `relay_reach` by the days of the census, and those of the job of a
-/// month.
-const DAILY: [&str; 18] = [
+/// The tables that the job of an insert day fills, `relay_reach` and `relay_census_day` by the days of the census, and
+/// those of the job of a month.
+const DAILY: [&str; 19] = [
     "kind_day",
     "cited_day",
     "seen_day",
@@ -74,10 +76,12 @@ const DAILY: [&str; 18] = [
     "arrival_spread",
     "id_checks",
     "relay_reach",
+    "relay_census_day",
     "zap_month",
     "zap_signer_month",
 ];
-const MONTHLY: [&str; 10] = [
+const MONTHLY: [&str; 11] = [
+    "holder_month",
     "overlap",
     "replication_month",
     "seen_only_here",
@@ -335,6 +339,7 @@ async fn world() -> TempDb {
     volume_rows(&db).await;
     stats_analytics::fill(&db).await;
     stats_reach::fill(&db).await;
+    stats_relays::fill(&db).await;
     stats_zaps::fill(&db).await;
     insert(
         &db,
@@ -624,6 +629,10 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
         "month" => Period::Month,
         other => panic!("{other}"),
     });
+    // the facts of the relays, which are no groups of kinds
+    let of_relays = matches!(question.as_str(), "relay-census" | "one-group");
+    let fact = of_relays.then(|| flags.remove("--by")).flatten();
+    let scope = flags.remove("--scope");
     let by = flags.remove("--by").map_or(By::Kind, |by| {
         serde_json::from_value(json!(by)).unwrap_or_else(|e| panic!("{by}: {e}"))
     });
@@ -809,6 +818,24 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             };
             serde_json::to_value(stats::relay_reach(q, &ask, page, ANSWER).await?)
         }
+        "relay-census" => {
+            let ask = RelayCensusAsk {
+                range,
+                by: fact.map_or_else(Default::default, |word| {
+                    serde_json::from_value(json!(word)).unwrap()
+                }),
+                scope: scope.map_or_else(Default::default, |word| {
+                    serde_json::from_value(json!(word)).unwrap()
+                }),
+                as_of,
+            };
+            serde_json::to_value(stats::relay_census(q, &ask, page, ANSWER).await?)
+        }
+        "one-group" => {
+            let by = fact.map(|word| serde_json::from_value(json!(word)).unwrap());
+            let ask = OneGroupAsk { range, by, as_of };
+            serde_json::to_value(stats::one_group(q, &ask, page, ANSWER).await?)
+        }
         "zaps" => {
             let ask = ZapsAsk {
                 range,
@@ -845,7 +872,7 @@ async fn whole(db: &TempDb, q: &Query, command: &str) -> Value {
 }
 
 /// A command of each question, and of its filters.
-const COMMANDS: [&str; 49] = [
+const COMMANDS: [&str; 54] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11",
     "events --period day",
@@ -892,6 +919,11 @@ const COMMANDS: [&str; 49] = [
     "relay-reach",
     "relay-reach --days 2 --min-checks 3 --relay wss://old.example.com",
     "relay-reach --network clearnet",
+    "relay-census",
+    "relay-census --since 2026-12-08 --until 2026-12-08 --by software",
+    "relay-census --by software --scope known",
+    "one-group",
+    "one-group --month 2026-11 --by country",
     "zaps",
     "zaps --month 2026-11 --target-type p",
     "zaps --since 2026-10 --target npub1kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcmrvd3kxcs8xte2t",
@@ -909,6 +941,8 @@ fn is_kept(command: &str) -> bool {
         "no-holder-left",
         "selective-absence",
         "relay-reach",
+        "relay-census",
+        "one-group",
     ];
     !last_state.iter().any(|q| command.starts_with(q)) && !command.contains("--count-by")
 }
@@ -946,6 +980,7 @@ async fn cites(commands: &[&str]) {
                 "deletion-compliance",
                 "no-holder-left",
                 "selective-absence",
+                "one-group",
             ]
             .contains(command);
         let days = if has_two_runs {
@@ -975,7 +1010,8 @@ async fn cites(commands: &[&str]) {
     for (command, kept, answer) in answers {
         let cite = answer["cite"].as_str().unwrap();
         let mut again = repeat(&db, &q, cite, WHOLE).await.unwrap();
-        if command.starts_with("authors") || command.starts_with("relay-reach") {
+        let of_one_day = ["authors", "relay-reach", "relay-census"];
+        if of_one_day.iter().any(|q| command.starts_with(q)) {
             assert_eq!(again["cut"]["as_of"], "2026-12-10", "{command}");
             continue;
         }
@@ -1057,6 +1093,7 @@ async fn run_again(db: &TempDb, day: u16) {
         close(db, &[table], day).await;
     }
     stats_analytics::run_again(db, day).await;
+    stats_relays::run_again(db, day).await;
     let pairs = ["1, 1, 11", "2, 2, 5", "1, 2, 5", "2, 1, 5"];
     let pairs = pairs.map(|pair| format!("202610, {pair}, {day}"));
     let pairs = pairs.each_ref().map(String::as_str);
@@ -1127,8 +1164,11 @@ async fn pages_have_one_cut_analytics() {
         "no-holder-left",
         "selective-absence --author-share 0.8 --relay-share 0.2",
         "relay-reach",
+        "relay-census --by software",
+        "one-group",
+        "one-group --by country",
     ]);
-    assert_eq!(Box::pin(refusals).await, 4);
+    assert_eq!(Box::pin(refusals).await, 7);
 }
 
 /// Walks each of `paged`, and gives the number of those whose cursor is refused at the end.
@@ -1166,7 +1206,8 @@ async fn one_cut(paged: &[&str]) -> usize {
     for (command, all, first) in &first_pages {
         let next = first["next"].as_str().unwrap();
         let second = ask(&db, &q, command, page(500, Some(next))).await;
-        if !command.starts_with("authors") && **command != "relay-reach" {
+        let of_one_day = ["authors", "relay-reach", "relay-census"];
+        if !of_one_day.iter().any(|q| command.starts_with(q)) {
             let second = second.unwrap();
             assert_eq!(
                 (&second["cut"], &second["cite"]),
@@ -2703,6 +2744,14 @@ async fn as_of_not_kept() {
             "relay-reach --as-of 2026-12-08",
             "\"/docs/methods#relay-reach\"",
         ),
+        (
+            "relay-census --as-of 2026-12-08",
+            "\"/docs/methods#relay-census\"",
+        ),
+        (
+            "one-group --as-of 2026-12-08",
+            "\"/docs/methods#one-group\"",
+        ),
     ] {
         let answer = ask(&db, &q, command, WHOLE).await;
         assert_eq!(answer.as_ref().unwrap_err().exit_code(), 2);
@@ -3212,6 +3261,7 @@ async fn empty_says_why() {
         "authors --since 2027-01-01 --until 2027-01-31",
         "deletions --month 2026-01",
         "overlap --month 2026-01",
+        "one-group --month 2026-01",
     ];
     let q = query(&db).await;
     for command in nothing {
@@ -3393,6 +3443,7 @@ async fn before_the_first_day() {
         "overlap",
         "author_dist",
         "relay_reach",
+        "relay_census_day",
     ] {
         done(&db, table, 0, "rebuilding").await;
     }
@@ -3501,6 +3552,8 @@ async fn hostile_requests() {
         ("arrival-spread --month 2026-13", "since"),
         ("relay-reach --days 0", "days"),
         ("relay-reach --days 367", "days"),
+        ("relay-census --since 2026-12-09 --until 2026-12-08", "since"),
+        ("one-group --month 2026-13", "since"),
         ("events --month 2026-13", "since"),
         ("replication --until 2026-00", "until"),
         ("overlap --group-containment 1.01", "group_containment"),
@@ -3532,6 +3585,9 @@ async fn hostile_requests() {
             "no-holder-left",
             "selective-absence",
             "relay-reach",
+            "relay-census",
+            "one-group",
+            "one-group --by country",
         ] {
             field(command, limit, "limit").await;
         }

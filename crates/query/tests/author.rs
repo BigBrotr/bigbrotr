@@ -12,8 +12,9 @@ mod fixture;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AuthorDoc, AuthorMarked, DeclaredRelay, Marker, MissingWord, OutboxReason, PresenceWord,
-    RankState, Stored, UnknownReason,
+    AuthorDoc, AuthorMarked, DeclaredRelay, DeletionRequest, DeletionRequests, DeletionTarget,
+    Marker, MissingWord, OutboxReason, PresenceWord, RankState, RelaysBucket, RelaysPerEvent,
+    Stored, UnknownReason,
 };
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey, nip19};
@@ -466,6 +467,26 @@ async fn outbox_share_direct() {
     assert_eq!(doc.last, "90d");
     assert_eq!(doc.complete_to.as_deref(), Some("2026-12-09"));
 
+    // The events of the 90 days that are not restricted: 9 and 17 are on no relay, 1 on three, and 6, 14, 16 and 18 on
+    // two. Each came under a list that names a relay which holds it, but for 9 and 17.
+    let held = |relays, events| RelaysBucket {
+        relays_min: relays,
+        relays_max: relays,
+        events,
+    };
+    assert_eq!(
+        doc.relays_per_event,
+        Some(RelaysPerEvent {
+            events: 14,
+            of_events: 14,
+            not_recorded: 2,
+            buckets: vec![held(1, 7), held(2, 4), held(3, 1)],
+            on_one_relay: 7,
+            declared: 12,
+            on_no_declared: 0,
+        })
+    );
+
     assert_eq!(doc.events.unwrap().total, 17);
     let found = doc.found_on.iter().flatten();
     let found: Vec<_> = found
@@ -532,6 +553,99 @@ async fn outbox_share_direct() {
     close(&db, D + 1).await;
     assert_eq!(outbox(&author(&q, b).await), ["r1 Removed"]);
     assert_eq!(outbox(&author(&q, A).await)[0], "r1 5/7");
+}
+
+// Property: the newest requests to delete each say of what they name which relays did not return it when asked after the
+// request, which still gave it, and of which neither is known: a transition before the request decides nothing, the last
+// one after it does, and with none a sighting that began since does. A coordinate names the newest version up to the
+// request; an id that is not stored, one of another author and a request at `meta` name no event. Source of truth:
+// docs/spec/api.md#res-author ("deletions") and the rows written here.
+#[tokio::test]
+async fn deletions_and_what_followed() {
+    let db = database().await;
+    relays(&db, 1..=5).await;
+    let long = "[['d', 'draft:1']]";
+    for (n, kind, days, tags) in [
+        (1, 1, 30, TAGS),
+        (2, 30_023, 30, long),
+        (3, 30_023, 2, long),
+    ] {
+        event(&db, n, A, kind, ago(days), tags).await;
+    }
+    event(&db, 4, [0xbb; 32], 1, ago(30), TAGS).await;
+    let id = |n: u8| hex::encode([n; 32]);
+    let draft = format!("30023:{}:draft:1", hex::encode(A));
+    let names = |ids: &[String]| {
+        let ids = ids.iter().map(|id| format!("['e', '{id}']"));
+        format!("[{}, ['a', '{draft}'], ['k', '1']]", ids.collect::<Vec<_>>().join(", "))
+    };
+    event(&db, 5, A, 5, ago(10), &names(&[id(1), id(4), id(9)])).await;
+    insert(&db, 6, A, 5, ago(11), TAGS, "meta", D).await;
+    run(
+        &db,
+        "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
+    )
+    .await;
+    // The note is on four relays from the start, and r5 gave it 2 days ago; the draft is on r1.
+    for (n, relay, ins) in [
+        (1, 1, D - 30),
+        (1, 2, D - 30),
+        (1, 3, D - 30),
+        (1, 4, D - 30),
+        (1, 5, D - 2),
+        (2, 1, D - 30),
+    ] {
+        seen(&db, n, relay, ins).await;
+    }
+    // r1 dropped it after the request, r2 had it again, and r3 dropped it long before
+    for (relay, days, state) in [
+        (1, 5, "gone"),
+        (2, 8, "gone"),
+        (2, 4, "back"),
+        (3, 20, "gone"),
+    ] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+                 VALUES ({}, unhex('{}'), {relay}, fromUnixTimestamp64Milli({}), '{state}', 1)",
+                ago(30),
+                id(1),
+                ago(days) * 1_000
+            ),
+        )
+        .await;
+    }
+    close(&db, D).await;
+    let doc = author(&query(&db).await, A).await;
+    let of = |target: &str, found: Option<(u8, u16)>, [not_returned, still_served, not_known]: [u64; 3]| {
+        DeletionTarget {
+            target: target.to_owned(),
+            event: found.map(|(n, _)| id(n)),
+            kind: found.map(|(_, kind)| kind),
+            not_returned,
+            still_served,
+            not_known,
+        }
+    };
+    let targets = vec![
+        of(&id(1), Some((1, 1)), [1, 2, 2]),
+        of(&id(4), None, [0; 3]),
+        of(&id(9), None, [0; 3]),
+        of(&draft, Some((2, 30_023)), [0, 0, 1]),
+    ];
+    let request = |n, days, named, targets| DeletionRequest {
+        id: id(n),
+        created_at: ago(days),
+        named,
+        targets,
+    };
+    let items = vec![
+        request(5, 10, Some(4), targets),
+        request(6, 11, None, Vec::new()),
+    ];
+    assert_eq!(doc.deletions, Some(DeletionRequests { requests: 2, items }));
+    assert_eq!(missing(&doc), []);
 }
 
 /// A key that ends in a zero byte, as an id of zero bytes does: a cast of a fixed string to a text loses them.
@@ -1405,7 +1519,8 @@ async fn one_time_key() {
     assert_eq!((&doc.counts, &doc.follows_change), (&None, &None));
     assert_eq!(
         missing(&doc),
-        ["found_on", "counts", "follows_change"].map(|field| (field, MissingWord::NotMeasured))
+        ["found_on", "counts", "follows_change", "relays_per_event"]
+            .map(|field| (field, MissingWord::NotMeasured))
     );
 
     let doc = author(&q, A).await;
@@ -1523,6 +1638,7 @@ async fn parts_and_their_words() {
         "counts",
         "follows_change",
         "marked",
+        "relays_per_event",
     ]
     .map(|field| (field, MissingWord::NotYet));
     assert_eq!(missing(&doc), not_yet);
@@ -1578,6 +1694,7 @@ async fn parts_and_their_words() {
         "counts.notes",
         "counts.replies",
         "marked",
+        "relays_per_event",
     ];
     assert_eq!(
         missing(&doc),
@@ -1724,8 +1841,8 @@ async fn counts_with_marks() {
     assert_eq!(missing(&doc), words);
 }
 
-// Property: an author with more events than the budget reads has every part of the document but `months` and `marked`,
-// which are `null` with `over_budget`; the time is in `months_with_no_time`. Source of truth: the same document with a
+// Property: an author with more events than the budget reads has every part of the document but `months`, `marked` and
+// `relays_per_event`, which are `null` with `over_budget`; the time is in `months_with_no_time`. Source of truth: the same document with a
 // budget for all of its rows, and the number of rows written here.
 #[tokio::test]
 async fn months_over_the_budget() {
@@ -1760,12 +1877,14 @@ async fn months_over_the_budget() {
     let mut cut = q.author(&PubKey(A), budget(100_000)).await.unwrap();
     assert_eq!(cut.months, None);
     assert_eq!(cut.marked, None);
-    let over = ["months", "marked"].map(|field| (field, MissingWord::OverBudget));
+    let over = ["months", "marked", "relays_per_event"];
+    let over = over.map(|field| (field, MissingWord::OverBudget));
     assert_eq!(missing(&cut), over);
     assert_eq!(outbox(&cut), ["r1 1/2"]);
     assert_eq!(whole.marked.map(|m| (m.expired, m.replaced)), Some((0, 0)));
     whole.months = None;
     whole.marked = None;
+    whole.relays_per_event = None;
     whole.missing = cut.missing.clone();
     cut.as_of_ms = whole.as_of_ms;
     assert_eq!(cut, whole);

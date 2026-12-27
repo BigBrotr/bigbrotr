@@ -4,6 +4,7 @@ use bigbrotr_census::canary::Pools;
 use bigbrotr_census::status::{self, Outward};
 use bigbrotr_core::doc::Verdict;
 use bigbrotr_core::pace::OwnHosts;
+use bigbrotr_core::url::canonical;
 use bigbrotr_store::lookup::Relays;
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Try};
 use bigbrotr_store::testkit::TempDb;
@@ -16,12 +17,17 @@ const EDGE: i64 = T0 - DAY;
 
 /// The document of the census user at `T0`, as `--json` gives it.
 async fn document(db: &TempDb, outward: &Outward) -> Value {
+    document_of(db, outward, &Relays::Discovered).await
+}
+
+/// `document` of an installation that measures `relays`.
+async fn document_of(db: &TempDb, outward: &Outward, relays: &Relays) -> Value {
     let store = db.store_as("census").await;
     db.census_measures(world::at(T0)).await;
-    let read = store.census_status(&Relays::Discovered, world::at(T0), false);
+    let read = store.census_status(relays, world::at(T0), false);
     let read = read.await.unwrap();
     let mut pools = Pools::new(&[], &[]);
-    let beside = status::beside(&store, &read, &mut pools, outward, T0)
+    let beside = status::beside(&store, &read, &mut pools, (outward, relays), T0)
         .await
         .unwrap();
     serde_json::to_value(status::document(&read, &beside, Some(Verdict::ok()), T0)).unwrap()
@@ -495,7 +501,8 @@ async fn probe_and_publish() {
 
 // status::census_not_announced. Property: on a host with 100 `active` relays, where a check comes less often than every
 // 2 h, publication says nothing of the 68 to which collect holds no live socket; with collect stopped, and with every
-// kind at `skip`, of none of the 100, whatever the rows say; a relay on a host of its own is announced each time.
+// kind at `skip`, of none of the 100, whatever the rows say; a relay on a host of its own is announced each time. With a
+// list, no relay outside it is announced, whatever its host.
 // Source of truth: docs/spec/nip66.md#cadence and docs/spec/census.md#host-part, the rows of this test.
 #[tokio::test]
 async fn census_not_announced() {
@@ -554,5 +561,8 @@ async fn census_not_announced() {
     };
     let doc = document(&db, &mine).await;
     assert_eq!(doc["publish"]["not_announced"], 0, "a host of the user");
+    let list = Relays::List(vec![canonical("wss://many.example/7").unwrap()]);
+    let doc = document_of(&db, &mine, &list).await;
+    assert_eq!(doc["publish"]["not_announced"], 100, "one of the 101 is in the list");
     assert!(document(&db, &Outward::default()).await["publish"]["not_announced"].is_null());
 }

@@ -24,7 +24,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_census::by_hand::{ByHand, Counts, Named, OnTor};
-use bigbrotr_census::canary::Canary;
+use bigbrotr_census::canary::{Canary, Probe as CanaryProbe};
 use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::installation::Installation;
 use bigbrotr_core::asks::Asks;
@@ -147,10 +147,11 @@ pub(crate) struct ProbeDoc {
 #[cfg_attr(test, derive(serde::Deserialize))]
 #[derive(Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub(crate) struct CanaryDoc {
-    /// The network of this host works. False: it does not, or no relay was asked, and no failure of `checks` says
-    /// anything of the relay.
+    /// The network of this host works. False: it does not, or that is not known, and no failure of `checks` says anything
+    /// of the relay.
     pub(crate) ok: bool,
-    /// The relays asked. 0 where each one is blocked, paused or has no connection left, and with `relays = []`.
+    /// The other relays asked. 0 where the relay itself answered, where each other one is blocked, paused or has no
+    /// connection left, and with `relays = []`.
     pub(crate) asked: u32,
     /// Those of them that answered.
     pub(crate) answered: u32,
@@ -685,7 +686,7 @@ struct Checked {
     was: Option<Class>,
 }
 
-/// Every check of the census on the relay of `named`, once, beside the probe of the canary (`census::by_hand`). Its
+/// Every check of the census on the relay of `named`, once, then the probe of the canary (`census::by_hand`). Its
 /// connections count in the shared budget, as those of the census, and leave the live sockets the same ones. `None`:
 /// `interrupted` ended them, and what went out is counted.
 async fn checks(
@@ -732,7 +733,8 @@ async fn checks(
         None => None,
     };
     let number = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let (asked, answered) = found.canary.relays();
+    let canary = found.canary.as_ref();
+    let (asked, answered) = canary.map_or((0, 0), CanaryProbe::relays);
     let (tor, tor_asked) = match found.tor {
         None => (None, None),
         Some(OnTor::NoProxy) => (Some(false), None),
@@ -744,10 +746,10 @@ async fn checks(
         items,
         nip11_since_ms,
         canary: CanaryDoc {
-            ok: found.canary.passed(),
+            ok: canary.is_none_or(CanaryProbe::passed),
             asked: number(asked),
             answered: number(answered),
-            dns: found.canary.dns(),
+            dns: canary.and_then(CanaryProbe::dns),
             tor,
             tor_asked: tor_asked.map(number),
         },
@@ -1362,7 +1364,11 @@ fn checked_lines(doc: &ProbeDoc, style: &Style) -> Vec<(String, Vec<String>)> {
         None => "answered",
     };
     let (mark, said) = match (canary.ok, canary.asked) {
-        (_, 0) => (
+        (true, 0) => (
+            Mark::Done,
+            "this relay answered, so the network of this host works".to_owned(),
+        ),
+        (false, 0) => (
             Mark::Attention,
             "no well-known relay was asked: a failure can be one of this host".to_owned(),
         ),
@@ -2127,7 +2133,7 @@ pub(crate) mod tests {
         serde_json::from_value(items.into()).unwrap()
     }
 
-    /// The canary of a host whose network works, with `asked` relays, all of which answered.
+    /// The canary of a relay that failed, with `asked` other relays, all of which answered.
     fn canary(asked: u32) -> CanaryDoc {
         CanaryDoc {
             ok: asked > 0,
@@ -2145,7 +2151,10 @@ pub(crate) mod tests {
             items: items(ANSWERS),
             // 2026-11-02.
             nip11_since_ms: relay.map(|_| 1_793_577_600_000),
-            canary: canary(3),
+            canary: CanaryDoc {
+                ok: true,
+                ..canary(0)
+            },
             no_probe: None,
             relay,
             was,

@@ -340,11 +340,12 @@ async fn broad_filters_flag() {
     assert_eq!(asked(), [ids[2].clone()]);
 }
 
-// Property: a check by hand of any relay, one that the registry does not hold, a `dormant`, a `blocked` and an `active`
+// Property: a check by hand of a relay that answers asks no well-known relay: its answer shows that the network of this
+// host works. A check of one that is silent, one that the registry does not hold, a `dormant`, a `blocked` and an `active`
 // one, opens no connection to a well-known relay that has only the last 5 for its live socket, nor to one with one more,
 // which is for the next probe of the census; with two more it opens one. What it did not ask it does not judge: the
-// document says that no relay was asked. Source of truth: the upgrades that the well-known relay counted, and
-// docs/spec/collect.md#live-only and docs/spec/census.md#canary.
+// document says that no relay was asked, and the failure is `unknown`. Source of truth: the upgrades that the well-known
+// relay counted, and docs/spec/collect.md#live-only and docs/spec/census.md#canary.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_well_known_relays_keep_their_connections() {
     let db = record::database().await;
@@ -365,6 +366,11 @@ async fn the_well_known_relays_keep_their_connections() {
     let (_, names) = env.iter_mut().find(|(k, _)| *k == "BB_TEST_HOSTS").unwrap();
     names.push_str(&format!(",{}", hosts(&relays.clone().map(|r| r.url))));
     record::registry(&db, &relays, record::now_ms()).await;
+    let doc = check(&url, &env, 0).await;
+    let canary = &doc["canary"];
+    assert_eq!((&canary["ok"], &canary["asked"]), (&json!(true), &json!(0)));
+    assert!(asked.counters(0).upgrades.is_empty(), "{doc}");
+    drop(net);
     for (of, spent, goes) in [
         (url.as_str(), 7, 0),
         ("2", 7, 0),
@@ -380,11 +386,12 @@ async fn the_well_known_relays_keep_their_connections() {
         )
         .await;
         let before = asked.counters(0).upgrades.len();
-        let doc = check(of, &env, 0).await;
+        let doc = check(of, &env, 1).await;
         let went = asked.counters(0).upgrades.len() - before;
         assert_eq!(went, goes, "{of} with {spent} used: {doc}");
         assert_eq!(doc["canary"]["asked"], goes, "{doc}");
-        assert_eq!(doc["checks"][0]["status"], "ok", "{doc}");
+        let status = if goes == 0 { "unknown" } else { "fail" };
+        assert_eq!(doc["checks"][0]["status"], status, "{doc}");
     }
 }
 
@@ -399,13 +406,11 @@ async fn no_other_relay_is_asked_with_no_relays() {
     let (_, asked) = well_known(&mut env).await;
     let doc = check(&url, &env, 0).await;
     assert_eq!(doc["class"], "paged", "{doc}");
-    let canary = &doc["canary"];
-    assert_eq!(
-        (&canary["ok"], &canary["asked"], &canary["dns"]),
-        (&json!(false), &json!(0), &Value::Null)
-    );
+    let canary = |doc: &Value| ["ok", "asked", "dns"].map(|key| doc["canary"][key].clone());
+    assert_eq!(canary(&doc), [json!(true), json!(0), Value::Null]);
     drop(net);
     let doc = check(&url, &env, 1).await;
+    assert_eq!(canary(&doc), [json!(false), json!(0), Value::Null]);
     assert_eq!(doc["checks"][0]["status"], "unknown", "{doc}");
     let why = doc["no_class"]["detail"].as_str().unwrap();
     assert!(why.contains("the fault can be one of this host"), "{why}");

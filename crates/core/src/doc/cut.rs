@@ -99,6 +99,10 @@ pub enum Question {
     NoHolderLeft,
     SelectiveAbsence,
     RelayReach,
+    /// The relays as a population, per ended day of the census.
+    RelayCensus,
+    /// The events whose every holder is in one group of relays.
+    OneGroup,
     Zaps,
     /// The headline numbers over time: no question of the statistics index.
     Summary,
@@ -126,6 +130,8 @@ impl Question {
             Question::NoHolderLeft => "no-holder-left",
             Question::SelectiveAbsence => "selective-absence",
             Question::RelayReach => "relay-reach",
+            Question::RelayCensus => "relay-census",
+            Question::OneGroup => "one-group",
             Question::Zaps => "zaps",
             Question::Summary => "summary",
         }
@@ -149,7 +155,9 @@ impl Question {
             | Question::DeletionCompliance
             | Question::NoHolderLeft
             | Question::SelectiveAbsence
-            | Question::RelayReach => false,
+            | Question::RelayReach
+            | Question::RelayCensus
+            | Question::OneGroup => false,
             Question::Events
             | Question::Cited
             | Question::Delay

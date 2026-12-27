@@ -933,7 +933,7 @@ fn census_not_announced() {
     assert_eq!(
         line(&doc),
         "publish on · 2,115 events kept · 4,230 of their sends acknowledged 12 waiting 68 active relays not \
-         announced: checked less often than every 2 h, no live socket"
+         announced: not checked every 2 h, no live socket"
     );
     doc.publish.not_announced = Some(1);
     assert!(line(&doc).contains(" 1 active relay not announced: "));

@@ -32,8 +32,10 @@ mod headline;
 mod index;
 mod meaning;
 mod no_holder_left;
+mod one_group;
 mod overlap;
 mod relay;
+mod relay_census;
 mod relay_reach;
 mod replication;
 mod selective_absence;
@@ -74,18 +76,22 @@ pub use meaning::{
     AUTHOR_SHARE, ArrivalSpreadMeaning, AuthorVolumeMeaning, AuthorsMeaning, Built, CitedMeaning,
     Counted, DelayMeaning, DeletionComplianceMeaning, DeletionsMeaning, EventsMeaning,
     GROUP_CONTAINMENT, GROUP_MIN_SHARED, MIN_ANSWERS, MIN_CHECKS, NoHolderLeftMeaning,
-    OverlapMeaning, QUESTIONS, REACH_DAYS, RELAY_SHARE, RelayMeaning, RelayReachMeaning,
-    ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning, StatsQuestion, Theme,
+    OneGroupMeaning, OverlapMeaning, QUESTIONS, REACH_DAYS, RELAY_SHARE, RelayCensusMeaning,
+    RelayMeaning, RelayReachMeaning, ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning, StatsQuestion, Theme,
     ZapsMeaning, built as questions_of_the_build,
 };
 pub use no_holder_left::{
     NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem,
 };
+pub use one_group::{Common, OneGroup, OneGroupDoc, OneGroupFormat, OneGroupItem, OneGroupParams};
 pub use overlap::{
     ContentGroups, Form, MonthGroups, NotStored, OverlapDoc, OverlapFormat, OverlapPair,
     OverlapParams,
 };
 pub use relay::{ArrivalDelay, KindMonth, RelayOverlap, StatsRelayDoc, StatsRelayFormat};
+pub use relay_census::{
+    CensusFact, CensusScope, RelayCensus, RelayCensusDoc, RelayCensusFormat, RelayCensusParams,
+};
 pub use relay_reach::{
     RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachParams,
 };
@@ -396,7 +402,7 @@ pub struct Items<I>(Vec<I>);
 
 impl<I> Items<I> {
     /// The items, to write one in place: its key stays its own.
-    fn iter_mut(&mut self) -> std::slice::IterMut<'_, I> {
+    pub(in crate::doc) fn iter_mut(&mut self) -> std::slice::IterMut<'_, I> {
         self.0.iter_mut()
     }
 }

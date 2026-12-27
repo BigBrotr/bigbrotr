@@ -1,7 +1,10 @@
 //! The text of `author` (docs/spec/cli.md#author-coverage-query): the summary of one author, a line for each group of
 //! facts. The profile is stranger text: it passes `inert`.
 
-use bigbrotr_core::doc::{AuthorCounts, AuthorDoc, AuthorMarked, DeclaredRelay, Marker, Stored};
+use bigbrotr_core::doc::{
+    AuthorCounts, AuthorDoc, AuthorMarked, DeclaredRelay, DeletionRequest, DeletionRequests,
+    Marker, RelaysPerEvent, Stored,
+};
 use serde_json::Value;
 
 use super::form::{count, counted, day, or_dash, percent, percent_whole, secs_ms, window, word};
@@ -17,6 +20,9 @@ const LABEL: usize = 11;
 const KINDS: usize = 10;
 const MONTHS: usize = 5;
 const FOUND: usize = 5;
+/// The numbers of relays, and the targets of deletion requests, that a terminal names.
+const HELD: usize = 8;
+const ASKED: usize = 5;
 
 /// The npub first: it is what a person copies, and all that `-q` prints.
 pub(crate) fn author(doc: &AuthorDoc, npub: &str, style: &Style) -> String {
@@ -100,6 +106,12 @@ pub(crate) fn author(doc: &AuthorDoc, npub: &str, style: &Style) -> String {
         relays.extend(more(found.len() - shown, "relays").map(|more| vec![more]));
         row("found on", &relays);
     }
+    if let Some(held) = &doc.relays_per_event {
+        row("per event", &per_event(held, &last, style));
+    }
+    if let Some(asked) = &doc.deletions {
+        row("deletions", &deletions(asked, style));
+    }
     if let Some(c) = &doc.counts {
         row("counts", &counts(c, style));
     }
@@ -167,6 +179,85 @@ fn profile(doc: &AuthorDoc, style: &Style) -> Vec<Vec<String>> {
     row.extend(kept);
     lines.push(row);
     lines
+}
+
+/// On how many relays the events of the last days were seen.
+fn per_event(held: &RelaysPerEvent, last: &str, style: &Style) -> Vec<Vec<String>> {
+    let n = |n: u64| count(style, n);
+    if held.events == 0 {
+        return Vec::new();
+    }
+    let mut alone = vec![format!(
+        "{} of {} in {last} on one relay only",
+        n(held.on_one_relay),
+        counted(style, held.events, "event", "events")
+    )];
+    if held.declared > 0 {
+        let none = n(held.on_no_declared);
+        alone.push(format!("{none} on no relay that it declared"));
+    }
+    let shown = match style.tty {
+        true => held.buckets.len().min(HELD),
+        false => held.buckets.len(),
+    };
+    let mut on: Vec<String> = held
+        .buckets
+        .iter()
+        .take(shown)
+        .map(|b| {
+            let relays = counted(style, b.relays_max.into(), "relay", "relays");
+            format!("on {relays}: {}", n(b.events))
+        })
+        .collect();
+    let over = held.buckets.iter().skip(shown).map(|b| b.events);
+    let over: u64 = over.sum();
+    on.extend((over > 0).then(|| format!("on more: {}", n(over))));
+    let unknown = held.not_recorded;
+    let mut left = Vec::new();
+    left.extend((unknown > 0).then(|| format!("{} with no relay in the record", n(unknown))));
+    left.extend(
+        (held.of_events > held.events)
+            .then(|| format!("the newest of {} events", n(held.of_events))),
+    );
+    vec![alone, on, left]
+}
+
+/// The newest requests to delete, with what the record says of the relays of each target since.
+fn deletions(asked: &DeletionRequests, style: &Style) -> Vec<Vec<String>> {
+    if asked.requests == 0 {
+        return Vec::new();
+    }
+    let mut requests = vec![counted(style, asked.requests, "request", "requests")];
+    let read = u64::try_from(asked.items.len()).unwrap_or(u64::MAX);
+    requests.extend((read < asked.requests).then(|| format!("the newest {read} are read")));
+    let targets = |r: &DeletionRequest| -> Vec<Vec<String>> {
+        let at = format!("asked {}", day(secs_ms(r.created_at)));
+        let of = r.targets.iter().map(|t| {
+            let id = t.event.as_ref().unwrap_or(&t.target);
+            let mut facts = vec![inert_field(style, id), at.clone()];
+            facts.extend(t.kind.map(|kind| format!("kind {kind}")));
+            match t.event {
+                None => facts.push("not stored here".to_owned()),
+                Some(_) => facts.extend([
+                    format!("{} did not return it when asked", count(style, t.not_returned)),
+                    format!("{} still served it", count(style, t.still_served)),
+                    format!("{} not known", count(style, t.not_known)),
+                ]),
+            }
+            facts
+        });
+        of.collect()
+    };
+    let every: Vec<Vec<String>> = asked.items.iter().flat_map(targets).collect();
+    let shown = match style.tty {
+        true => every.len().min(ASKED),
+        false => every.len(),
+    };
+    let left = more(every.len() - shown, "things that it asked to delete");
+    let mut rows = vec![requests];
+    rows.extend(every.into_iter().take(shown));
+    rows.extend(left.map(|left| vec![left]));
+    rows
 }
 
 /// A relay that the author declares for writes: how many of the events of the last days it was seen to hold.

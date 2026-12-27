@@ -2,13 +2,13 @@
 
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CountBy, DeletionComplianceDoc,
-    DeletionsDoc, NoHolderLeftDoc, OverlapDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
+    DeletionsDoc, NoHolderLeftDoc, OneGroupDoc, OverlapDoc, RelayCensusDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
     SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
     ZapsDoc,
 };
 use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
-    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
+    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range, RelayAsk, RelayCensusAsk,
     RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, Since, SpotChecksAsk, SummaryAsk, When,
     Zapped, ZapsAsk, insert_day,
 };
@@ -16,7 +16,7 @@ use bigbrotr_query::stats::{
 use bigbrotr_core::time::End;
 
 use super::given::{
-    Against, Answered, AsOf, AskedPeriods, CitedBy, CountedBy, Grouped, Headlines, Kinds, Measured,
+    Against, Answered, AsOf, AskedPeriods, CensusDays, CitedBy, CountedBy, Fact, Grouped, Headlines, InCommon, Kinds, Measured,
     OfKinds, OfRelay, OneRelay, Overlap, PagedOrFile, Periods, StandingOut, ZappedOnes,
 };
 use super::{Answer, Listed};
@@ -42,6 +42,8 @@ pub(super) fn routes(routes: Routes) -> Routes {
         .public(__path_no_holder_left, no_holder_left)
         .public(__path_selective_absence, selective_absence)
         .public(__path_relay_reach, relay_reach)
+        .public(__path_relay_census, relay_census)
+        .public(__path_one_group, one_group)
         .public(__path_zaps, zaps)
 }
 
@@ -391,6 +393,45 @@ async fn relay_reach(caller: Caller, mut p: Params) -> Listed<RelayReachDoc> {
     let page = p.page_or_file();
     p.done()?;
     let doc = stats::relay_reach(caller.query(), &ask, paging(&page), caller.budget());
+    let doc = doc.await?;
+    Ok(List::of(page, caller.query().source(), doc))
+}
+
+/// How many relays there were on each ended day, or of each value of one fact: what they state, and what a check found
+#[utoipa::path(
+    get,
+    path = "/v1/stats/relay-census",
+    params(CensusDays, Fact, AsOf, PagedOrFile)
+)]
+async fn relay_census(caller: Caller, mut p: Params) -> Listed<RelayCensusDoc> {
+    let ask = RelayCensusAsk {
+        range: range(&mut p),
+        by: p.one("by", params::word).unwrap_or_default(),
+        scope: p.one("scope", params::word).unwrap_or_default(),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page_or_file();
+    p.done()?;
+    let doc = stats::relay_census(caller.query(), &ask, paging(&page), caller.budget());
+    let doc = doc.await?;
+    Ok(List::of(page, caller.query().source(), doc))
+}
+
+/// The events of each month that were seen on the relays of one group alone: of one host, one country, one software
+#[utoipa::path(
+    get,
+    path = "/v1/stats/one-group",
+    params(Periods, InCommon, AsOf, PagedOrFile)
+)]
+async fn one_group(caller: Caller, mut p: Params) -> Listed<OneGroupDoc> {
+    let ask = OneGroupAsk {
+        range: range(&mut p),
+        by: p.one("by", params::word),
+        as_of: p.one("as_of", insert_day),
+    };
+    let page = p.page_or_file();
+    p.done()?;
+    let doc = stats::one_group(caller.query(), &ask, paging(&page), caller.budget());
     let doc = doc.await?;
     Ok(List::of(page, caller.query().source(), doc))
 }

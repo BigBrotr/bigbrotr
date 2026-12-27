@@ -6,7 +6,7 @@
 use bigbrotr_core::csv::Items;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, DeletionComplianceDoc, DeletionsDoc,
-    NoHolderLeftDoc, OverlapDoc, RelayReachDoc, RelaysDoc, ReplicationDoc, SelectiveAbsenceDoc,
+    NoHolderLeftDoc, OneGroupDoc, OverlapDoc, RelayCensusDoc, RelayReachDoc, RelaysDoc, ReplicationDoc, SelectiveAbsenceDoc,
     SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsSummaryDoc, ZapTarget, Zaps, ZapsDoc,
 };
 use schemars::JsonSchema;
@@ -160,6 +160,8 @@ fn equals_json() {
     let name = "stats.selective_absence";
     check::<SelectiveAbsenceDoc>(name, &golden(name));
     check::<RelayReachDoc>("stats.relay_reach", &golden("stats.relay_reach"));
+    check::<RelayCensusDoc>("stats.relay_census", &golden("stats.relay_census"));
+    check::<OneGroupDoc>("stats.one_group", &golden("stats.one_group"));
     check::<ZapsDoc>("stats.zaps", &golden("stats.zaps"));
     // a month with no number first: a cell of each number is empty, and `missing` says why
     let mut zaps = golden("stats.zaps");

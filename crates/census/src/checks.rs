@@ -577,6 +577,8 @@ pub struct Checks<'n, R> {
     periodic: HashMap<Periodic, i64>,
     places: Places,
     probes: Probes,
+    /// How often an open round looks for the relays that a user unblocks (`Checks::with_unblocked`).
+    unblocked_every: Option<Duration>,
 }
 
 /// What a probe of the canary knows of a relay.
@@ -672,7 +674,15 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             periodic: HashMap::new(),
             places: Places::default(),
             probes: Probes::new(of),
+            unblocked_every: None,
         }
+    }
+
+    /// A round stays open to its end, looks `every` so often for the relays that a user unblocked since it began, and
+    /// checks each at once (`Checks::unblocked`).
+    pub fn with_unblocked(mut self, every: Duration) -> Checks<'n, R> {
+        self.unblocked_every = Some(every);
+        self
     }
 
     /// The checks with the address databases and the vantage of `places`; without it there is no database.
@@ -718,7 +728,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         if !self.before_read {
             self.read_before(store, started).await?;
         }
+        let read_ms = clock.now_ms();
         let registry = store.census_relays().await.map_err(Error::Store)?;
+        // Those that the read has already are due in this round as any other.
+        let unblocked = registry.relays.iter();
+        let unblocked = unblocked.filter(|r| unix_ms(r.state_at) >= read_ms);
+        let unblocked: HashSet<RelayId> = unblocked.map(|r| r.id).collect();
         let statuses: HashMap<String, RelayStatus> = self
             .net
             .coordination
@@ -787,8 +802,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         // and the loop of rounds runs on a task of its own.
         let mut by_host: BTreeMap<u32, Vec<Due>> = BTreeMap::new();
         let mut lines: HashMap<u32, (HostPlan, Vec<Standing>)> = HashMap::new();
+        let plan = |r: &CensusRelay| {
+            parts.plan(r.url.host(), active_on.get(&r.host).copied().unwrap_or(1))
+        };
         for r in registry.relays {
-            let plan = parts.plan(r.url.host(), active_on.get(&r.host).copied().unwrap_or(1));
+            let plan = plan(&r);
             let interval = i64::from(plan.interval_s) * 1_000;
             let get_ms = i64::from(plan.get_s) * 1_000;
             let last = self.last_open(r.id, begins);
@@ -884,11 +902,21 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 });
             }
         }
-        let (hosts, probes) = tokio::join!(
-            self.hosts(by_host, &probed, clock, finished),
-            self.probes
-                .round(self.net, store, clock, to_probe, started, finished)
+        let (made, is_made) = watch::channel(false);
+        let due = async {
+            let due = tokio::join!(
+                self.hosts(by_host, &probed, clock, finished),
+                self.probes
+                    .round(self.net, store, clock, to_probe, started, finished)
+            );
+            made.send_replace(true);
+            due
+        };
+        let ((mut hosts, probes), back) = tokio::join!(
+            due,
+            self.unblocked(store, clock, (read_ms, finished), unblocked, plan, is_made)
         );
+        hosts.extend(back);
         self.late.clear();
         let mut out = Checked {
             rows: probes,
@@ -930,6 +958,61 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             }
         }
         Ok(out)
+    }
+
+    /// The checks of the relays that a user unblocked from `from` on and that are not `known`, until the round ends at
+    /// `finished`: a person waits for them, and the next round can be 5 min away. The end of the round is asked of the
+    /// clock once the due checks are made (`is_made`).
+    async fn unblocked(
+        &self,
+        store: &Store,
+        clock: &dyn chain::Clock,
+        (from, finished): (i64, i64),
+        mut known: HashSet<RelayId>,
+        plan: impl Fn(&CensusRelay) -> HostPlan,
+        is_made: watch::Receiver<bool>,
+    ) -> Vec<(CensusRelay, Done)> {
+        let mut out = Vec::new();
+        let Some(every) = self.unblocked_every else {
+            return out;
+        };
+        loop {
+            let mut is_made = is_made.clone();
+            let end = async {
+                // The round holds the sender until it is made.
+                let _ = is_made.wait_for(|made| *made).await;
+                clock.until(finished).await;
+            };
+            tokio::select! {
+                biased;
+                () = end => return out,
+                () = tokio::time::sleep(every) => {}
+            }
+            let relays = match store.unblocked_relays(system_time(from)).await {
+                Ok(relays) => relays,
+                Err(e) => {
+                    tracing::warn!(error = %e, "the relays that a user unblocked are not read: read again");
+                    continue;
+                }
+            };
+            let mut by_host: BTreeMap<u32, Vec<Due>> = BTreeMap::new();
+            for relay in relays {
+                let is_listed = self.listed.as_ref().is_none_or(|l| l.contains(&relay.url));
+                if is_listed && self.net.guard.dials(relay.network) && known.insert(relay.id) {
+                    let get_ms = i64::from(plan(&relay).get_s) * 1_000;
+                    by_host.entry(relay.host).or_default().push(Due {
+                        at: clock.now_ms(),
+                        relay,
+                        last: None,
+                        host_only: false,
+                        get_ms,
+                    });
+                }
+            }
+            if !by_host.is_empty() {
+                out.extend(self.hosts(by_host, &HashMap::new(), clock, finished).await);
+            }
+        }
     }
 
     /// Completes `checked`, the checks of a judged round, once every round before is stored: the rows of the documents

@@ -15,10 +15,11 @@ pub(crate) const AUTHOR: &str = "11111111111111111111111111111111111111111111111
 /// The time of the last acknowledged batch: the `as_of_ms` of an answer that reads the record.
 pub(crate) const AS_OF: u64 = 1_796_860_000_000;
 
-const DAILY: [&str; 21] = [
+const DAILY: [&str; 22] = [
     "arrival_spread",
     "id_checks",
     "relay_reach",
+    "relay_census_day",
     "kind_day",
     "seen_day",
     "relay_day",
@@ -38,7 +39,8 @@ const DAILY: [&str; 21] = [
     "zap_month",
     "zap_signer_month",
 ];
-const MONTHLY: [&str; 9] = [
+const MONTHLY: [&str; 10] = [
+    "holder_month",
     "deletion_compliance",
     "no_holder_left",
     "selective_absence",
@@ -281,6 +283,21 @@ async fn statistics(db: &TempDb) {
             "relay_reach (relay, day, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_ms, read_ms)",
             format!(
                 "(1, {D}, 86000, 400, 0, 0, 6, [80, 90], [120]), (2, {D}, 0, 0, 86400, 0, 0, [], [])"
+            ),
+        ),
+        (
+            "relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn)",
+            format!(
+                "({D}, 'answered', 'all', '', 2, 2, 2, 0), ({D}, 'known', 'software', 'strfry', 1, 2, 1, 0), \
+                 ({D}, 'answered', 'software', 'strfry', 1, 1, 1, 0)"
+            ),
+        ),
+        (
+            "holder_month (month, dim, key, position, events, notes, on_one_relay, as_of)",
+            format!(
+                "('2026-11-01', 'cover', '1', 1, 12, 9, 3, {D}), \
+                 ('2026-11-01', 'no_other_country', 'DE', 0, 7, 5, 2, {D}), \
+                 ('2026-11-01', 'no_other_country', 'relay:2', 0, 1, 1, 1, {D})"
             ),
         ),
         (

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use super::common::role::{RELAYS_AT, hosts, urls};
 use super::common::schema::validate;
 use super::common::terminal;
-use super::record::{self, DAY, HOUR, MIN, R};
+use super::record::{self, Chk, DAY, HOUR, MIN, R};
 use super::{bigbrotr, config, env, pages, problem, text};
 
 /// The relays of the host `nos.lol`, each a relay of its own, and one of another host.
@@ -380,6 +380,34 @@ async fn show_says_why_a_relay_is_not_read() {
         let asks = format!("Block {of} (no relay of the registry)?");
         assert_eq!(question.lines().next(), Some(asks.as_str()), "{question}");
     }
+}
+
+// Property (`relay::the_rounds_agree`): the rows `limited` and `rounds` count the same rounds, those of the census: a new
+// connection of collect that failed while its live socket got answers is in neither, and one of the census in both.
+// Source of truth: docs/spec/api.md#res-relay (`limited`, `open_success`) and the rows written here.
+#[tokio::test]
+async fn the_rounds_agree() {
+    let (db, env) = installed().await;
+    let now = record::now_ms();
+    let limited = |at: i64, method: u8| {
+        let open = Chk::census("open", 17, 1, at + MIN, "fail").reason("timeout");
+        let live = Chk::live(17, 1, at, at + 4 * MIN);
+        [Chk { method, ..open }, live]
+    };
+    let rows = [
+        limited(now - 9 * HOUR, 128),
+        limited(now - 8 * HOUR, 128),
+        limited(now - 7 * HOUR, 1),
+    ];
+    record::checks(&db, &rows.concat()).await;
+    let doc = document(&["relay", "show", "17"], &env);
+    let counts = |field: &str| doc[field]["limited"].clone();
+    assert_eq!(doc["limited"]["count"], 1, "{}", doc["limited"]);
+    assert_eq!(counts("open_success"), 1, "{}", doc["open_success"]);
+    let shown = text(&bigbrotr(&["relay", "show", "17"], &env, "").stdout);
+    let row = |label: &str| shown.lines().find(|l| l.starts_with(label)).unwrap();
+    assert!(row("limited\t").contains("1 round in 24"), "{shown}");
+    assert!(row("rounds\t").contains("\t1 limited"), "{shown}");
 }
 
 // Property: `relay check` of a replay relay finds its class: the text holds the class, `--json` prints

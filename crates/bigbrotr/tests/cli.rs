@@ -1481,6 +1481,8 @@ fn stats_flags() {
             None,
         ),
         ("stats relay-reach", "bigbrotr stats relay-reach", None),
+        ("stats relay-census", "bigbrotr stats relay-census", None),
+        ("stats one-group", "bigbrotr stats one-group", None),
     ] {
         let args: Vec<&str> = line.split_whitespace().collect();
         reads_its_arguments(&args);

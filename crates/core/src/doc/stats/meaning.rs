@@ -2,6 +2,7 @@
 //! numbers count, its sentence, the value of `meaning` of its document (what is counted, on which axis and among what),
 //! and, for a question of this build, what a reader can ask of it and which number stands for it.
 
+use crate::doc::{CensusFact, Common};
 use super::headline::Headline;
 use super::{Axis, Period};
 use crate::doc::{CountBy, Question};
@@ -123,6 +124,25 @@ const fn one_of(name: &'static str, values: &'static [&'static str]) -> Param {
     }
 }
 
+/// The words of `CensusFact` and of `Common`.
+const FACTS: &[&str] = &{
+    let mut words = [""; CensusFact::EVERY.len()];
+    let mut i = 0;
+    while i < words.len() {
+        words[i] = CensusFact::EVERY[i].as_str();
+        i += 1;
+    }
+    words
+};
+const COMMON: &[&str] = &{
+    let mut words = [""; Common::EVERY.len()];
+    let mut i = 0;
+    while i < words.len() {
+        words[i] = Common::EVERY[i].as_str();
+        i += 1;
+    }
+    words
+};
 const BY: Param = words("by", "kind", &["kind", "nip", "family", "all"]);
 const SORT: Param = words("sort", "start", &["start", "events"]);
 
@@ -381,6 +401,30 @@ meanings! {
             denominator: Some("reachable_s + unreachable_s, per relay"),
             views: &["bb.relay_reach(days)"],
             field: None,
+            headline: None,
+        });
+    RelayCensusMeaning = "relay_census", Relays, NoEvents, "How many relays answer each day?",
+        "Relays per ended day of the census: those that answered a check of this installation, or every one that it knew, together or by each value of one fact, such as the software that they state. A relay can have several values of a fact, or none.",
+        Some(Built {
+            question: Question::RelayCensus,
+            axis: Axis::CensusDay,
+            periods: &[Period::Day],
+            params: &[words("by", "all", FACTS), words("scope", "answered", &["answered", "known"])],
+            denominator: Some("counted, per day and fact"),
+            views: &["bb.relay_census_day"],
+            field: Some("relays"),
+            headline: None,
+        });
+    OneGroupMeaning = "one_group", Spread, Published, "How many events are on one host only?",
+        "Published events by month of created_at whose every relay, among those on which this installation saw them, has one host, address, network, country, operator or software in common. Another relay can hold them too.",
+        Some(Built {
+            question: Question::OneGroup,
+            axis: Axis::CreatedAt,
+            periods: &[Period::Month],
+            params: &[one_of("by", COMMON)],
+            denominator: PER_MONTH,
+            views: &["bb.holder_month", "bb.coverage_month"],
+            field: Some("share"),
             headline: None,
         });
     ZapsMeaning = "zaps", Money, Published, "How much do zap receipts state?",

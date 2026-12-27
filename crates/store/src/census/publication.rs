@@ -11,7 +11,6 @@ use serde::Deserialize;
 
 use crate::census_reads::{reason, word};
 use crate::coverage::unix_ms;
-use crate::governor::ROW_FRESH;
 use crate::pg::Again;
 use crate::pg::rows::governor;
 use crate::pg::rows::own_events::{self, OwnEvent, Publication, Send, Try};
@@ -321,9 +320,7 @@ impl Store {
     /// that stopped leaves its last socket states in the rows.
     pub async fn collect_runs(&self, now: SystemTime) -> Result<bool, Error> {
         let row = self.postgres_run(Again::Always, governor::read).await?;
-        let ticked = row.and_then(|r| r.stages.get("collect")?.get("at_ms")?.as_i64());
-        let fresh = i64::try_from(ROW_FRESH.as_millis()).unwrap_or(i64::MAX);
-        Ok(ticked.is_some_and(|at| unix_ms(now).saturating_sub(at) <= fresh))
+        Ok(row.is_some_and(|r| r.collect_runs(now)))
     }
 
     /// The relays whose row says that collect holds a live socket to them. A collect that stopped leaves its last

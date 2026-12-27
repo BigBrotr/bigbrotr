@@ -8,8 +8,9 @@ use askama::Template;
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
-    AuthorCounts, AuthorDoc, AuthorRankRun, DeclaredRelay, EventsDoc, FollowsChange, FoundOn,
-    KindEvents, Marker, MissingWord, MonthEvents, OutboxReason, Profile, Stored,
+    AuthorCounts, AuthorDoc, AuthorRankRun, DeclaredRelay, DeletionRequests, EventsDoc,
+    FollowsChange, FoundOn, KindEvents, Marker, MissingWord, MonthEvents, OutboxReason, Profile,
+    RelaysBucket, RelaysPerEvent, Stored,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::created_day;
@@ -42,6 +43,12 @@ const RELAYS: usize = 10;
 const LATEST: u16 = 10;
 /// The months of the chart, to the month of the data: an author can write any date.
 const MONTHS: i64 = 120;
+/// The targets of deletion requests that the page has, those of the newest requests first.
+const TARGETS: usize = 30;
+/// The bytes of a target that this installation does not store: a tag can hold any text.
+const TARGET: usize = 24;
+/// The most relays of each bar of "Relays per event"; the last bar has every number over it.
+const BARS: [u32; 8] = [1, 2, 3, 4, 5, 10, 20, 50];
 /// The bytes of the text of a profile that the page has.
 const ABOUT: usize = 2_000;
 
@@ -119,6 +126,20 @@ struct Activity {
     outside: u64,
 }
 
+/// What a deletion request names, and the relays since the request.
+struct Asked {
+    /// The request: its day and its page.
+    at: String,
+    request: String,
+    /// The event that it names.
+    event: Option<String>,
+    kind: Option<u16>,
+    target: String,
+    not_returned: u64,
+    still_served: u64,
+    not_known: u64,
+}
+
 #[derive(Template)]
 #[template(path = "author.html")]
 struct AuthorPage<'a> {
@@ -133,6 +154,11 @@ struct AuthorPage<'a> {
     /// The kinds as a ranked list, the most events first.
     ranked: Html,
     activity: Option<Activity>,
+    /// The events of 90 days by the number of relays that held them.
+    held: Option<Chart>,
+    /// The newest targets of the deletion requests, and how many the document has beside them.
+    asked: Vec<Asked>,
+    asked_more: usize,
     /// What this page has nothing of, in sentences.
     absent: Vec<String>,
     latest: Html,
@@ -179,12 +205,20 @@ impl<'a> AuthorPage<'a> {
             .collect();
         let months = doc.months.as_deref();
         let activity = months.and_then(|months| activity(months, doc.as_of_ms));
+        let held = doc.relays_per_event.as_ref();
+        let held = held.and_then(|held| relays_per_event(&held.buckets));
+        let asked: Vec<Asked> = doc.deletions.iter().flat_map(asked).collect();
         AuthorPage {
             page: Page {
                 as_of_ms: Some(doc.as_of_ms),
                 place: Some(Place::Events),
                 tables,
-                numbers: activity.iter().map(|a| a.chart.numbers.clone()).collect(),
+                numbers: activity
+                    .iter()
+                    .map(|a| &a.chart)
+                    .chain(&held)
+                    .map(|chart| chart.numbers.clone())
+                    .collect(),
                 method: method(doc),
                 sources: vec![Source {
                     json,
@@ -213,6 +247,9 @@ impl<'a> AuthorPage<'a> {
             ranked: ranked(&kinds),
             kinds,
             activity,
+            held,
+            asked_more: asked.len().saturating_sub(TARGETS),
+            asked: asked.into_iter().take(TARGETS).collect(),
             has_latest: latest.items.as_ref().is_some_and(|items| !items.is_empty()),
             latest: events::latest(&context, latest.items.as_deref().unwrap_or_default()),
             all_events: address(&[]),
@@ -241,6 +278,21 @@ impl<'a> AuthorPage<'a> {
     fn declared_share(&self, found: &FoundOn) -> Html {
         let unknown = || self.unknown("not counted yet");
         found.declared_share.map_or_else(unknown, fmt::share)
+    }
+
+    /// The events of 90 days with the relays that held them, for the lines beside the chart.
+    fn per_event(&self) -> Option<&RelaysPerEvent> {
+        self.doc.relays_per_event.as_ref()
+    }
+
+    /// The deletion requests that the document leaves out, when it does: "the newest 20 of 31 requests".
+    fn newest_requests(&self) -> String {
+        let of = self.doc.deletions.as_ref();
+        let of = of.map(|of| (of.items.len(), of.requests));
+        match of.filter(|(shown, all)| usize::try_from(*all).map_or(true, |all| all > *shown)) {
+            Some((shown, all)) => format!("the newest {shown} of {} requests", fmt::count(all)),
+            None => "the newest first".to_owned(),
+        }
     }
 
     /// Why a field of the document is null.
@@ -465,6 +517,16 @@ fn absent(doc: &AuthorDoc, has_months: bool) -> Vec<String> {
         ),
         ("its events per month", "months", doc.months.is_some()),
         (
+            "the relays of each of its events",
+            "relays_per_event",
+            doc.relays_per_event.is_some(),
+        ),
+        (
+            "what followed its deletion requests",
+            "deletions",
+            doc.deletions.is_some(),
+        ),
+        (
             "its followers and other counts",
             "counts",
             doc.counts.is_some(),
@@ -550,13 +612,84 @@ fn answer(doc: &AuthorDoc) -> Option<Html> {
             ["write relay declared", "write relays declared"],
         )
     });
+    let held = doc.relays_per_event.as_ref();
+    let held = held.filter(|held| held.events > held.not_recorded);
+    let alone = held.map(|held| {
+        let words = match held.on_one_relay {
+            1 => "event of 90 days on one relay only",
+            _ => "events of 90 days on one relay only",
+        };
+        (fmt::number(held.on_one_relay), words.to_owned())
+    });
+    let elsewhere = held.filter(|held| held.declared > 0).map(|held| {
+        let words = "of them on no relay that it declared";
+        (fmt::number(held.on_no_declared), words.to_owned())
+    });
+    let also = had.into_iter().chain(declared);
     let answer = Answer {
         value: fmt::number(events),
         words: Html::text(&words),
         change: None,
-        also: had.into_iter().chain(declared).collect(),
+        also: also.chain(alone).chain(elsewhere).collect(),
     };
     Some(answer.into())
+}
+
+/// The events of each of `BARS`, up to the last bar that has one; none with no event on a relay.
+fn relays_per_event(buckets: &[RelaysBucket]) -> Option<Chart> {
+    let mut bars = [0_u64; BARS.len() + 1];
+    for bucket in buckets {
+        let bar = BARS.iter().position(|most| bucket.relays_max <= *most);
+        if let Some(events) = bars.get_mut(bar.unwrap_or(BARS.len())) {
+            *events += bucket.events;
+        }
+    }
+    let last = bars.iter().rposition(|events| *events > 0)?;
+    let least = [0].iter().chain(&BARS).map(|before| before + 1);
+    let mut names: Vec<String> = least
+        .clone()
+        .zip(BARS)
+        .map(|(least, most)| match least == most {
+            true => least.to_string(),
+            false => format!("{least}–{most}"),
+        })
+        .collect();
+    names.extend(least.last().map(|least| format!("{least} or more")));
+    names.truncate(last + 1);
+    let values = bars.iter().take(last + 1);
+    let values: Vec<Value> = values
+        .map(|events| Value::Whole(fmt::float(*events)))
+        .collect();
+    let frame = Frame {
+        id: "held",
+        what: "Events by the number of relays that held them",
+        is_narrow: false,
+    };
+    let plot = Plot {
+        x: Axis::Buckets { names, log: false },
+        period: "Relays",
+        unit: "events",
+    };
+    Some(chart::columns(&frame, &plot, &values))
+}
+
+/// The targets of `requests`, those of the newest request first.
+fn asked(requests: &DeletionRequests) -> impl Iterator<Item = Asked> + '_ {
+    requests.items.iter().flat_map(|request| {
+        request.targets.iter().map(|target| Asked {
+            at: created_day(request.created_at),
+            request: request.id.clone(),
+            event: target.event.clone(),
+            kind: target.kind,
+            target: match event::cut(&target.target, TARGET) {
+                Some(head) => format!("{}…", fmt::visible(head)),
+                None => fmt::visible(&target.target),
+            },
+            not_returned: target.not_returned,
+            still_served: target.still_served,
+            not_known: target.not_known,
+        })
+    })
 }
 
 /// Days since 1970-01-01, for a `created_at`.
@@ -593,6 +726,20 @@ fn method(doc: &AuthorDoc) -> Vec<Html> {
             "By authors who declare it: the share of the events of the relay whose authors name the relay in their \
              own list. A low share says that other people’s clients send the events there, as to a relay that \
              collects from others, or to one that takes replies for its users.",
+        ),
+        (
+            doc.relays_per_event.is_some(),
+            "Relays per event: the events of the last 90 days, the newest 2,000 of them, by how many relays this \
+             installation saw holding each. On no relay that it declared: the author named relays for its events at \
+             that time, and the event was seen on none of them.",
+        ),
+        (
+            doc.deletions
+                .as_ref()
+                .is_some_and(|asked| asked.requests > 0),
+            "Deletion requests: a relay counts as one that did not return the event when this installation asked it for \
+             the event after the request. A relay may never have got the request, and one that does not return an event \
+             can have dropped it for another reason.",
         ),
         (
             doc.profile.is_some(),

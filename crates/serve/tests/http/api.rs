@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
-    By as CountedPer, CheckType, Compare, CountBy, GroupBy, Headline, Network, Period,
+    By as CountedPer, CensusFact, CensusScope, CheckType, Common, Compare, CountBy, GroupBy, Headline, Network, Period,
     PresenceWord, Reference, RelayState, RelaysBy, ZapTarget,
 };
 use bigbrotr_core::kinds::Family;
@@ -16,8 +16,8 @@ use bigbrotr_core::{EventId, Method, PubKey};
 use bigbrotr_query::meta;
 use bigbrotr_query::stats::{
     self, ArrivalSpreadAsk, AuthorVolumeAsk, AuthorsAsk, CitedAsk, DelayAsk, DeletionComplianceAsk,
-    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OverlapAsk, Paging, Range, RelayAsk,
-    RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, SpotCheckSort, SpotChecksAsk, SummaryAsk,
+    DeletionsAsk, EventsAsk, GroupsAsk, NoHolderLeftAsk, OneGroupAsk, OverlapAsk, Paging, Range, RelayAsk,
+    RelayCensusAsk, RelayReachAsk, ReplicationAsk, SelectiveAbsenceAsk, SpotCheckSort, SpotChecksAsk, SummaryAsk,
     Zapped, ZapsAsk,
 };
 use bigbrotr_query::{
@@ -499,6 +499,29 @@ async fn analytics_routes_equal_query() {
     )
     .await;
 
+    let ask = RelayCensusAsk {
+        range: Range::month(202_612),
+        by: CensusFact::Software,
+        scope: CensusScope::Known,
+        as_of: None,
+    };
+    let doc = stats::relay_census(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/relay-census?month=2026-12&by=software&scope=known";
+    same(addr, target, doc, "\"counted\":2").await;
+    let doc = stats::relay_census(q, &RelayCensusAsk::default(), page, ANSWER).await;
+    same(addr, "/v1/stats/relay-census", doc, "\"by\":\"all\"").await;
+
+    let ask = OneGroupAsk {
+        range,
+        by: Some(Common::Country),
+        as_of: None,
+    };
+    let doc = stats::one_group(q, &ask, page, ANSWER).await;
+    let target = "/v1/stats/one-group?month=2026-11&by=country";
+    same(addr, target, doc, "r2.example").await;
+    let doc = stats::one_group(q, &OneGroupAsk::default(), page, ANSWER).await;
+    same(addr, "/v1/stats/one-group", doc, "\"of_events\":12").await;
+
     let ask = ZapsAsk {
         range,
         target_type: Some(ZapTarget::Sender),
@@ -517,6 +540,8 @@ async fn analytics_routes_equal_query() {
         "no-holder-left",
         "selective-absence",
         "relay-reach",
+        "relay-census",
+        "one-group",
     ] {
         let target = format!("/v1/stats/{question}?as_of=2026-12-09");
         let answer = answer(addr, &target).await;
@@ -775,6 +800,14 @@ async fn refused_by_name() {
             json!(["network", "month"]),
         ),
         ("/v1/stats/relay-reach?days=367".to_owned(), json!(["days"])),
+        (
+            "/v1/stats/relay-census?by=marker&scope=marker&kinds=1".to_owned(),
+            json!(["by", "scope", "kinds"]),
+        ),
+        (
+            "/v1/stats/one-group?by=marker&relay=wss://r1.example".to_owned(),
+            json!(["by", "relay"]),
+        ),
         (
             "/v1/stats/zaps?target=marker&target_type=r&kinds=9735".to_owned(),
             json!(["target_type", "target", "kinds"]),

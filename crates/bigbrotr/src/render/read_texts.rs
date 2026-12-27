@@ -4,7 +4,7 @@ use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
     DeletionComplianceDoc, DeletionsDoc, EventsDoc, FirstCount, KindsDoc, NoHolderLeftDoc,
-    OverlapDoc, RankDoc, RankEstimateDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
+    OneGroupDoc, OverlapDoc, RankDoc, RankEstimateDoc, RelayCensusDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc,
     SpotChecksDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
     Zaps, ZapsDoc,
 };
@@ -175,6 +175,16 @@ fn text_renders_from_document() {
     same(
         "stats relay-reach",
         &golden::<RelayReachDoc>("stats.relay_reach"),
+        page,
+    );
+    same(
+        "stats relay-census",
+        &golden::<RelayCensusDoc>("stats.relay_census"),
+        page,
+    );
+    same(
+        "stats one-group",
+        &golden::<OneGroupDoc>("stats.one_group"),
         page,
     );
     same("stats zaps", &golden::<ZapsDoc>("stats.zaps"), page);
@@ -575,6 +585,34 @@ pub(crate) fn references() -> Vec<Reference> {
         let cite = cite.replace("--since 2026-10 --until 2026-11", "--month 2026-11");
         doc["cite"] = cite.replace("2026-10..2026-11", "2026-11").into();
     });
+    let every_relay: RelayCensusDoc = changed("stats.relay_census", |doc| {
+        doc["params"]["by"] = "all".into();
+        let items = doc["items"].as_array_mut().unwrap();
+        items.dedup_by_key(|item| item["day"].clone());
+        for item in items {
+            item["value"] = Value::Null;
+            (item["relays"], item["share"]) = (item["counted"].clone(), json!(1.0));
+        }
+        let cite = doc["cite"].as_str().unwrap().replace("by software", "by all");
+        doc["cite"] = cite.replace(" --by software", "").into();
+    });
+    let one_country: OneGroupDoc = changed("stats.one_group", |doc| {
+        doc["params"]["by"] = "country".into();
+        let items = doc["items"].as_array_mut().unwrap();
+        items.retain(|item| item["month"] == "2026-11" && item["by"] == "country");
+        let mut unknown = items[0].clone();
+        items[0]["name"] = "US".into();
+        items[0]["not_known"] = 0.into();
+        unknown["name"] = "wss://relay.example.com".into();
+        for field in ["events", "notes", "on_one_relay", "not_known"] {
+            unknown[field] = 3.into();
+        }
+        unknown["share"] = json!(0.0000024);
+        items.push(unknown);
+        let cite = doc["cite"].as_str().unwrap();
+        let cite = cite.replace("--since 2026-10 --until 2026-11", "--month 2026-11 --by country");
+        doc["cite"] = cite.replace("2026-10..2026-11", "2026-11, by country").into();
+    });
     // an installation that runs no census
     let no_census: RelayReachDoc = changed("stats.relay_reach", |doc| {
         (doc["items"], doc["next"]) = (Value::Null, Value::Null);
@@ -802,6 +840,28 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats/relay-reach",
             "stats relay-reach --network clearnet",
             "stats.relay_reach",
+        ),
+        of::<RelayCensusDoc>(
+            "stats/relay-census",
+            "stats relay-census --since 2026-12-08 --until 2026-12-09 --by software",
+            "stats.relay_census",
+        ),
+        Reference::new(
+            "stats/relay-census-all",
+            "bigbrotr stats relay-census --since 2026-12-08",
+            &every_relay,
+            page,
+        ),
+        of::<OneGroupDoc>(
+            "stats/one-group",
+            "stats one-group --since 2026-10 --until 2026-11",
+            "stats.one_group",
+        ),
+        Reference::new(
+            "stats/one-group-country",
+            "bigbrotr stats one-group --month 2026-11 --by country",
+            &one_country,
+            page,
         ),
         Reference::new(
             "stats/reach-not-measured",

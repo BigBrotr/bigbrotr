@@ -301,7 +301,7 @@ pub(crate) enum RelayCmd {
     Alias(RelayAliasArgs),
     /// Stop collecting and checking a relay; its past rows stay
     Block(RelayBlockArgs),
-    /// Make a blocked relay dormant and check it again now
+    /// Give a blocked relay the state that it had, and ask it again now
     Unblock {
         /// A URL, a host (read as wss://) or a relay number
         relay: String,

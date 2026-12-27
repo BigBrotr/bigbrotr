@@ -217,7 +217,7 @@ fn outward(s: &mut Screen<'_>, doc: &CensusStatusDoc, style: &Style) {
             ],
             (silent > 0)
                 .then(|| {
-                    let why = "checked less often than every 2 h, no live socket";
+                    let why = "not checked every 2 h, no live socket";
                     format!("{silent_relays} not announced: {why}")
                 })
                 .into_iter()

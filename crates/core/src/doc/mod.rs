@@ -59,8 +59,9 @@ mod status_hours;
 
 pub use author::{
     AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, AuthorRank, AuthorRankRun,
-    DeclaredRelay, DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents,
-    OutboxError, OutboxReason, Profile, RankState,
+    DeclaredRelay, DeclaredRelayFields, DeletionRequest, DeletionRequests, DeletionTarget,
+    FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxError, OutboxReason,
+    Profile, RankState, RelaysPerEvent,
 };
 pub use count::{
     Behind, CountBasis, CountCoverage, CountDoc, CountFormat, CountGroup, DayCount, GroupBy,
@@ -132,8 +133,8 @@ pub use stats::{
     ArrivalSpreadMeaning, AuthorCell, AuthorCellFields, AuthorVolume, AuthorVolumeDoc,
     AuthorVolumeFormat, AuthorVolumeMeaning, AuthorVolumeNumbers, AuthorVolumeThen, AuthorsDoc,
     AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, AuthorsThen, Axis, Built, By, ByParams,
-    Change, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams, ClaimedAbsentAnswers,
-    Compare, CompareParams, Compared, ContentGroups, Counted, Delay, DelayBounds,
+    CensusFact, CensusScope, Change, CitedDoc, CitedEvent, CitedFormat, CitedMeaning, CitedParams,
+    ClaimedAbsentAnswers, Common, Compare, CompareParams, Compared, ContentGroups, Counted, Delay, DelayBounds,
     DelayBoundsFields, DelayBucket, DelayMeaning, DeletionCompliance, DeletionComplianceDoc,
     DeletionComplianceFields, DeletionComplianceFormat, DeletionComplianceItem,
     DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat, DeletionsMeaning,
@@ -142,9 +143,11 @@ pub use stats::{
     IndexItem, IndexOfStatsLinks, IndexParam, Items, KBand, KeptState, KindGroup, KindMonth, Late,
     MIN_ANSWERS, MIN_CHECKS, Marked, MonthCoverage, MonthGroups, MonthKindCoverage, MonthRow,
     Moved, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem,
-    NoHolderLeftMeaning, NoParams, NotRecorded, NotStored, Now, Number, Only, OverlapDoc,
+    NoHolderLeftMeaning, NoParams, NotRecorded, NotStored, Now, Number, OneGroup, OneGroupDoc,
+    OneGroupFormat, OneGroupItem, OneGroupMeaning, OneGroupParams, Only, OverlapDoc,
     OverlapFormat, OverlapMeaning, OverlapPair, OverlapParams, PageItem, ParamValue, Period,
-    PeriodParams, QUESTIONS, QuestionLinks, REACH_DAYS, RELAY_SHARE, Reference, RelayMeaning,
+    PeriodParams, QUESTIONS, QuestionLinks, REACH_DAYS, RELAY_SHARE, Reference, RelayCensus,
+    RelayCensusDoc, RelayCensusFormat, RelayCensusMeaning, RelayCensusParams, RelayMeaning,
     RelayOverlap, RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat,
     RelayReachMeaning, RelayReachParams, RelaysBucket, Replication, ReplicationDoc,
     ReplicationFormat, ReplicationMeaning, ReplicationNumbers, ReplicationThen, SelectiveAbsence,
@@ -365,6 +368,16 @@ pub const DOCUMENTS: &[Document] = &[
         name: "stats.relay_reach",
         major: 1,
         schema: schema_of::<RelayReachDoc>,
+    },
+    Document {
+        name: "stats.relay_census",
+        major: 1,
+        schema: schema_of::<RelayCensusDoc>,
+    },
+    Document {
+        name: "stats.one_group",
+        major: 1,
+        schema: schema_of::<OneGroupDoc>,
     },
     Document {
         name: "stats.zaps",
