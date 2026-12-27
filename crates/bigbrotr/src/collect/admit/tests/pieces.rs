@@ -370,8 +370,16 @@ async fn live_waits_for_no_memory_of_history() {
     for relay in [B, RelayId(4)] {
         n += 1;
         neg_session(&mut s, &hub, u64::from(n), relay, false).await;
-        assert!(!need_of(&mut s, u64::from(n), day(1), &of(n, 4_001)).await.taken);
-        assert!(need_of(&mut s, u64::from(n), day(1), &of(n, 4_000)).await.taken);
+        assert!(
+            !need_of(&mut s, u64::from(n), day(1), &of(n, 4_001))
+                .await
+                .taken
+        );
+        assert!(
+            need_of(&mut s, u64::from(n), day(1), &of(n, 4_000))
+                .await
+                .taken
+        );
     }
     let event = &synthetic(1)[0];
     let now = now_ms();

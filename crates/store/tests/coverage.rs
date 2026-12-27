@@ -2651,8 +2651,5 @@ async fn lacking_window_is_asked_after_the_next_probe() {
         history.covered(Some(probe)),
         [w(100, 120), w(200, 300), w(400, 500), w(600, 700)]
     );
-    assert_eq!(
-        history.covered(Some(AT)),
-        [w(100, 120), w(200, 300)]
-    );
+    assert_eq!(history.covered(Some(AT)), [w(100, 120), w(200, 300)]);
 }

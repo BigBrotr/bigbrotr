@@ -118,10 +118,16 @@ async fn known_id_gets_neg_sighting() {
         all,
         "O's neg sightings when its final row is read"
     );
-    role.until("an `inconsistent` session of I, a `violation` of V", || async {
-        let ends = |rows: Vec<(String, u64, u64)>, status: &str| rows.iter().any(|(s, ..)| s == status);
-        ends(neg_rows(&db, i).await, "inconsistent") && ends(neg_rows(&db, v).await, "violation")
-    })
+    role.until(
+        "an `inconsistent` session of I, a `violation` of V",
+        || async {
+            let ends = |rows: Vec<(String, u64, u64)>, status: &str| {
+                rows.iter().any(|(s, ..)| s == status)
+            };
+            ends(neg_rows(&db, i).await, "inconsistent")
+                && ends(neg_rows(&db, v).await, "violation")
+        },
+    )
     .await;
     role.stop().await;
 
@@ -204,11 +210,7 @@ async fn need_sample() {
     assert_eq!(sample.len(), 1, "one request: {sample:?}");
     assert_eq!(sample[0].len(), 20);
     assert!(sample[0].is_subset(&known));
-    assert!(
-        asked_with(&net, 0, &new)
-            .iter()
-            .all(|r| r.is_subset(&new))
-    );
+    assert!(asked_with(&net, 0, &new).iter().all(|r| r.is_subset(&new)));
     for id in &known {
         assert!(
             sightings_of(&db, id)
@@ -1043,7 +1045,10 @@ async fn cut_session_covers_its_pieces() {
         let mut named = named(&role);
         role.stop().await;
         let before = november(&db, a).await;
-        assert!(lowest(&before).is_some_and(|t| t > NOV_1), "count {count}: {before:?}");
+        assert!(
+            lowest(&before).is_some_and(|t| t > NOV_1),
+            "count {count}: {before:?}"
+        );
         let ids = || own.asked(0).into_iter().flatten().collect::<Vec<EventId>>();
         let (first_run, came) = (ids().len(), own::seen(&db, a, "req").await);
 
@@ -1143,7 +1148,10 @@ async fn closed_socket_keeps_the_window() {
     );
 
     let rows = november(&db, relay).await;
-    assert!(rows.iter().any(|r| r.t_from == r.t_to), "one session had connections for all: {rows:?}");
+    assert!(
+        rows.iter().any(|r| r.t_from == r.t_to),
+        "one session had connections for all: {rows:?}"
+    );
 }
 
 // neg::bodies_of_one_connection_at_a_time (docs/spec/collect.md#nip77, "An open piece"). Property: a relay
@@ -1386,7 +1394,11 @@ async fn unserved_by_two_hosts_is_no_violation() {
         role.stop().await;
         let (interrupted, ok) = (("interrupted".to_owned(), 20), ("ok".to_owned(), 20));
         assert_eq!(ends(&db, first).await[0], interrupted, "{order:?}");
-        assert_eq!(ends(&db, second).await, std::slice::from_ref(&ok), "{order:?}");
+        assert_eq!(
+            ends(&db, second).await,
+            std::slice::from_ref(&ok),
+            "{order:?}"
+        );
         assert_eq!(ends(&db, first).await.last(), Some(&ok), "{order:?}");
     }
 }
@@ -1528,7 +1540,12 @@ async fn newest_bodies_first() {
     role.stop().await;
     let asked = own.asked(0);
     assert!(asked[0].is_superset(&ids_of(&newest)));
-    assert!(asked.len() >= 6 && !asked[1..].iter().any(|ids| !ids.is_disjoint(&ids_of(&newest))));
+    assert!(
+        asked.len() >= 6
+            && !asked[1..]
+                .iter()
+                .any(|ids| !ids.is_disjoint(&ids_of(&newest)))
+    );
     for e in &newest {
         assert_eq!(body_sigs(&db, &e.id).await.len(), 1);
     }

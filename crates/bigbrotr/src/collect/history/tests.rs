@@ -745,10 +745,7 @@ impl Role {
             Arc::new(Loopback { down: wiring.down }),
             Guard::default(),
             Arc::clone(&ids),
-            (
-                (limits, Arc::new(wiring.policy.clone())),
-                None,
-            ),
+            ((limits, Arc::new(wiring.policy.clone())), None),
             admit::fingerprints(&map),
             (
                 None,

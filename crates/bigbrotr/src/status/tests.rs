@@ -135,7 +135,8 @@ pub(crate) fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
     let mut stages = json!({
         "transfer": { "month": "2027-01" },
         "store": { "tables_bytes": 412_004_118_000u64, "volume_bytes": 3_600_000_000_000u64,
-                   "disk_free_min_bytes": 10_000_000_000u64 }
+                   "disk_free_min_bytes": 10_000_000_000u64,
+                   "wanted_max": 2_308_752 }
     });
     if let Some(c) = collect {
         stages["collect"] = c;

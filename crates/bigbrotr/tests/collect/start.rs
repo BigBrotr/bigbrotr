@@ -1367,7 +1367,8 @@ async fn sigterm_closes_history_at_w() {
     .await;
     wait_until("B's session asks bodies", &c, || async {
         let reqs = b.counters(0).reqs;
-        reqs.iter().any(|q| q.filters.iter().any(|f| f.ids.is_some()))
+        reqs.iter()
+            .any(|q| q.filters.iter().any(|f| f.ids.is_some()))
     })
     .await;
     let (status, log) = c.term_within(CLEAN_STOP).await;

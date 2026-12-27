@@ -385,7 +385,10 @@ pub(super) mod tests {
         let mut before = u64::MAX;
         for n in 0..12 {
             let piece = account.of_piece();
-            assert!(piece >= 4_000 && piece <= before, "{n}: {piece} after {before}");
+            assert!(
+                piece >= 4_000 && piece <= before,
+                "{n}: {piece} after {before}"
+            );
             before = piece;
             let mut charge = account.charge(Lists::Neg);
             charge.set(piece * WAITING);

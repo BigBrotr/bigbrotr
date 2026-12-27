@@ -333,6 +333,7 @@ Why no smaller parts: at `"7GB"` the share is 112 MB. A quarter of it holds 34 w
 
 - **The need and have ids of a running reconciliation**, which its actor keeps to the last round. They have a share of their own, 1/8 of the rest ([#neg-lists](#neg-lists)): this account says how many sessions start, that share how many reconcile at once.
 - **The rows of a refetch** in RAM, at most 18,000 ([collect.md#refetch](collect.md#refetch)).
+- **Which hosts did not serve an id** that they listed ([collect.md#nip77](collect.md#nip77), "Unserved ids"): at most 400,000 hashes, 13 MB.
 - **The ids that a spot check reads**: they last as long as the read, and only the cgroup sees them.
 
 Tests: `memory::over_its_share_history_stops`, `memory::stays_inside_its_share`, `memory::parts_case_table`, `memory::room_of_a_set`, `memory::piece_case_table`, `memory::guard_case_table_of_the_cgroup`, `room::little_memory_for_the_sessions`, `room::sets_that_are_read_start_the_next`, `room::slow_bodies_stop_no_other_relay`, `room::slow_walks_stop_no_nip77_relay`, `room::lists_leave_with_their_holder`, `room::local_set_counts_once`, `room::queued_session_leaves_with_its_actor`, `room::hold_starts_no_session`, `room::step_in_a_hold_starts_nothing`.

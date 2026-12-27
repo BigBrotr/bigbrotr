@@ -789,10 +789,7 @@ async fn final_rows_keep_order() {
         .await
         .ok()
         .unwrap();
-    s.take(gap_end(2, a, true, 3_000, None))
-        .await
-        .ok()
-        .unwrap();
+    s.take(gap_end(2, a, true, 3_000, None)).await.ok().unwrap();
     s.take(gap_end(3, b, false, 3_000, Some(2_500)))
         .await
         .ok()
@@ -823,10 +820,7 @@ async fn final_rows_keep_order() {
         .await
         .ok()
         .unwrap();
-    s.take(gap_end(6, b, true, 6_500, None))
-        .await
-        .ok()
-        .unwrap();
+    s.take(gap_end(6, b, true, 6_500, None)).await.ok().unwrap();
     s.advance(8_000).await.ok().unwrap();
     assert_eq!(sent(&mut chain, &mut w), [(6, Change::Clear)]);
     let read = s.next_read(true).await.ok().flatten();
@@ -1158,18 +1152,10 @@ async fn later_copies_need_no_read() {
                 .is_ok()
         );
     }
-    assert!(
-        s.take(copy(stored, a, 1, Method::Req, 1_100))
-            .await
-            .is_ok()
-    );
+    assert!(s.take(copy(stored, a, 1, Method::Req, 1_100)).await.is_ok());
     assert!(s.next_read(true).await.is_ok_and(|r| r.is_some()));
     for (e, n, relay) in [(stored, 2, b), (new, 1, a), (new, 2, b)] {
-        assert!(
-            s.take(copy(e, relay, n, Method::Req, 1_200))
-                .await
-                .is_ok()
-        );
+        assert!(s.take(copy(e, relay, n, Method::Req, 1_200)).await.is_ok());
     }
     assert_eq!(ids_of(&s.asked), [stored.id]);
     assert_eq!(ids_of(&s.queue), [stored.id, new.id, new.id]);
@@ -1235,7 +1221,11 @@ async fn no_other_counts_dropped_and_needed_copies() {
         t_from,
         t_to: t_from + 1,
     };
-    assert!(need_of(&mut s, 3, w(waits.created_at), &[waits.id]).await.taken);
+    assert!(
+        need_of(&mut s, 3, w(waits.created_at), &[waits.id])
+            .await
+            .taken
+    );
     for e in &events {
         assert!(s.take(copy(e, a, 1, Method::Live, now)).await.is_ok());
     }
@@ -1246,11 +1236,7 @@ async fn no_other_counts_dropped_and_needed_copies() {
     };
     assert_eq!(of_a(), [1.0; 2], "the need list of C before the body came");
 
-    assert!(
-        s.take(copy(dropped, b, 2, Method::Live, now))
-            .await
-            .is_ok()
-    );
+    assert!(s.take(copy(dropped, b, 2, Method::Live, now)).await.is_ok());
     assert_eq!(verdicts(&s.metrics, OUT_OF_FILTER), 1);
     assert_eq!(of_a(), [0.75; 2], "the copy out of B's filter");
 
