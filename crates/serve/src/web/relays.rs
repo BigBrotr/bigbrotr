@@ -804,7 +804,8 @@ fn presets(asked: &Asked) -> Vec<(&'static str, String)> {
 fn in_force(asked: &Asked) -> String {
     let mut words = vec![asked.view.word().to_owned(), asked.scope().to_owned()];
     for name in [
-        "network", "health", "state", "requires", "writes", "software", "nip", "country", "q",
+        "network", "health", "socket", "state", "requires", "writes", "software", "nip", "country",
+        "q",
     ] {
         let given = asked.address.values(name).map(fmt::visible);
         words.extend(
@@ -839,6 +840,9 @@ fn filters(asked: &Asked, doc: &RelaysDoc) -> Html {
     f.several("network", &NETWORKS);
     if asked.runs(CollectionRole::Census) {
         f.several("health", &HEALTH);
+    }
+    if !asked.filter.socket.is_empty() {
+        f.named("socket", "socket", &[]);
     }
     if asked.filter.scope == RelayScope::Known || asked.address.has("state") {
         f.several("state", &STATES);

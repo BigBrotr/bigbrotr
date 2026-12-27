@@ -357,9 +357,12 @@ async fn directory_presets_and_form() {
         );
     }
     // a filter that the page has no list of stands on it while the request has it
-    let filtered = page(&asked(addr, "/relays?view=directory&writes=kept", OPS).await);
-    assert!(filtered.iter().any(|t| t.text == "kept"));
-    assert!(!found.iter().any(|t| t.text == "kept"));
+    for (query, word) in [("writes=kept", "kept"), ("socket=backoff", "backoff")] {
+        let target = format!("/relays?view=directory&{query}");
+        let filtered = page(&asked(addr, &target, OPS).await);
+        assert!(filtered.iter().any(|t| t.text == word), "{query}");
+        assert!(!found.iter().any(|t| t.text == word), "{query}");
+    }
 
     let form = found
         .iter()
