@@ -186,3 +186,169 @@ async fn history_done_by_sql() {
     );
     role.stop().await;
 }
+
+/// The sums of `found` and `bytes` over the closed sessions of history, by SQL.
+async fn received_by_sql(db: &TempDb) -> (u64, u64) {
+    db.clickhouse()
+        .query(
+            "SELECT sum(found), sum(bytes) FROM sessions FINAL \
+             WHERE method IN ('req', 'neg') AND status != 'open' AND NOT JSONExtractBool(filter, 'revisit') \
+               AND t_to <= toUnixTimestamp(started)",
+        )
+        .fetch_one()
+        .await
+        .unwrap()
+}
+
+// stages::history_received. Property: the events and the bytes that history received are the sums over its closed
+// sessions, also those of before a restart: with the sessions of two relays, then after a stop and a start with those of
+// a third one, and each is counted once. Source of truth: the sums of this file over `sessions FINAL`, and the 30 events
+// that each relay holds. Race: the start reads `sessions` once, and the sessions of the third relay come by their
+// acknowledgement alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn history_received() {
+    let db = TempDb::new().await;
+    let notes = (0..30).map(|i| bigbrotr_replay::fixtures::sized_at(400, OCT_15 + i));
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: notes.collect(),
+        relays: 3,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged; 3],
+        served_log: None,
+    })
+    .await
+    .unwrap();
+    let relays = relays(&db, &net).await;
+    for (relay, _) in &relays {
+        write_class(&db, *relay, Class::Paged).await;
+    }
+    for n in [2, 3] {
+        let mut role = Role::start(&db, &relays[..n], OCT_1).await;
+        let tally = role.tally.clone();
+        let part = || tally.collect(now_ms(), &crate::collect::stages::Reading::default());
+        role.until(format!("the history of {n} relays is done"), || async {
+            usize::try_from(part().relays.history_done).unwrap() == n
+        })
+        .await;
+        steps_on(&mut role, 2).await;
+        // The last sessions are done before their epoch is acknowledged.
+        role.until(
+            format!("what {n} relays gave is what `sessions` has"),
+            || async {
+                let (found, bytes) = received_by_sql(&db).await;
+                let received = part().history.received.map(|r| (r.events, r.bytes));
+                found == u64::try_from(30 * n).unwrap() && received == Some((found, bytes))
+            },
+        )
+        .await;
+        role.stop().await;
+    }
+}
+
+// status::history_days_left. Property: `days_left` and `end` of the document are those of the host that takes longest at
+// its pace; under a limit that all relays share they are those of all hosts together, with that limit; both are null with
+// no pace (the first hour, and a limit of each host when none has one), with no history left and while a disk guard stops
+// history, and never one without the other; 0 is less than a day. Source of truth: docs/spec/flow.md#history-days, the
+// days worked by hand from the months and the events of each relay here.
+#[test]
+fn history_days_left() {
+    use bigbrotr_core::doc::HistoryLeft;
+    use bigbrotr_store::coverage::Pace;
+    use bigbrotr_store::pg::rows::governor::{Governor, Guard};
+
+    use crate::collect::scheduler::ends::{Relay, ends};
+    use crate::collect::scheduler::plan::Months;
+    use crate::status::build;
+    use crate::status::tests::{NOW, derived, governor, part, rows};
+
+    let day = Duration::from_secs(86_400);
+    let relay = |host: &str, done, all, events, of_day| Relay {
+        host: host.to_owned(),
+        months: Months { all, done },
+        events,
+        pace: Pace {
+            events: of_day,
+            hours: 0x3f,
+        },
+    };
+    let relays = [
+        // 10 months left of 100 events each, at 50 a day: 20 days.
+        relay("slow.example", 10, 20, 1_000, 50),
+        // 40 months of 1,000, at 10,000 a day: 4 days.
+        relay("large.example", 20, 60, 20_000, 10_000),
+    ];
+    let limits = derived().limits();
+    let bandwidth = limits.bandwidth.unwrap();
+    let left = |change: &dyn Fn(&mut serde_json::Value, &mut Governor)| -> HistoryLeft {
+        let (mut p, mut g) = (part(NOW), governor(NOW, None));
+        p["history"]["ends"] = serde_json::to_value(ends(&relays, day)).unwrap();
+        change(&mut p, &mut g);
+        g.stages["collect"] = p;
+        let doc = build(&rows(g), &limits, NOW).unwrap().doc;
+        doc.roles.collect.unwrap().history
+    };
+    let said = |h: HistoryLeft| (h.days_left, h.end);
+    let of_host = (Some(20), Some("slow.example".to_owned()));
+    assert_eq!(said(left(&|_, _| {})), of_host);
+    // 41,000 events left at 10,050 a day.
+    let rate = |share: u64| bandwidth * share / 100;
+    let full = left(&|p, _| p["history"]["bytes_per_s_1h"] = rate(90).into());
+    assert_eq!(said(full), (Some(4), Some("bandwidth".to_owned())));
+    let below = left(&|p, _| p["history"]["bytes_per_s_1h"] = rate(89).into());
+    assert_eq!(said(below), of_host);
+    // Each other limit that all relays share: a host that ends gives its part to the others too.
+    let of_all = |word: &str| (Some(4), Some(word.to_owned()));
+    let waits = |word: &'static str| {
+        move |p: &mut serde_json::Value, _: &mut Governor| {
+            p["history"]["waits"][word] = 1_700.into()
+        }
+    };
+    assert_eq!(said(left(&waits("sockets"))), of_all("sockets"));
+    assert_eq!(said(left(&waits("memory"))), of_all("memory"));
+    let engine = left(&|_, g| g.p = Some(301.0));
+    assert_eq!(said(engine), of_all("database"));
+    let verify = left(&|p, _| p["stages"]["admission"]["verify_busy_share"] = 0.95.into());
+    assert_eq!(said(verify), of_all("processor"));
+    // 1,799 hosts with 20,000 events left and one with 36 million, which gave as much as each of them: its own pace says
+    // 3,600 days, and all that is left, 71,980,000 at 18,000,000 a day, takes 3.999.
+    let mut many: Vec<Relay> = (1..1_800)
+        .map(|n| relay(&format!("relay{n}.example"), 2, 4, 20_000, 10_000))
+        .collect();
+    many.push(relay("large.example", 1, 61, 600_000, 10_000));
+    let behind = left(&|p, g| {
+        p["history"]["ends"] = serde_json::to_value(ends(&many, day)).unwrap();
+        waits("sockets")(p, g);
+    });
+    assert_eq!(said(behind), of_all("sockets"));
+    // The limits of each host alone.
+    for word in ["asked", "host_pace", "hourly_connections", "relay_wait"] {
+        assert_eq!(said(left(&waits(word))), of_host, "{word}");
+    }
+
+    let not_known = (None, None);
+    let first_hour = left(&|p, _| p["history"]["ends"] = serde_json::Value::Null);
+    assert_eq!(said(first_hour), not_known);
+    let done = left(&|p, g| {
+        p["relays"]["history_done"] = p["relays"]["history"].clone();
+        g.wanted = 0;
+    });
+    assert_eq!(
+        (done.held_by.clone(), said(done)),
+        (None, not_known.clone())
+    );
+    let stopped = left(&|_, g| g.guard = Guard::History);
+    assert_eq!(stopped.held_by.as_deref(), Some("disk"));
+    assert_eq!(said(stopped), not_known);
+    // With no pace of a host, the limits of each host alone give no end, and those that all share do.
+    let no_pace = |word: &'static str| {
+        move |p: &mut serde_json::Value, _: &mut Governor| {
+            p["history"]["ends"]["slowest"] = serde_json::Value::Null;
+            p["history"]["waits"][word] = 1_700.into();
+        }
+    };
+    assert_eq!(said(left(&no_pace("relay_wait"))), not_known);
+    assert_eq!(said(left(&no_pace("sockets"))), of_all("sockets"));
+    let soon = left(&|p, _| p["history"]["ends"]["slowest"]["days"] = 0.4.into());
+    assert_eq!(soon.days_left, Some(0));
+}

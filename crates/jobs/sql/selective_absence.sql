@@ -10,9 +10,6 @@ WITH
     FROM (SELECT relay AS r, t_from, t_to, skipped, audit, max(ended) AS last
           FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) GROUP BY r, t_from, t_to, skipped, audit)
     GROUP BY r),
-  horizons AS (
-    SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, groupArray((t_from, t_min, skipped)) AS rows
-    FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND ins <= {d:UInt16} GROUP BY r),
   limits AS (
     SELECT relay AS r, JSONExtract(facts, 'limitation', 'max_content_length', 'Nullable(UInt64)') AS most FROM nip11_facts),
   pairs AS (
@@ -34,12 +31,12 @@ SELECT p.r, p.author, p.kind, p.created_at, p.id,
 FROM pairs AS p
 LEFT JOIN windows ON windows.r = p.r
 LEFT JOIN limits ON limits.r = p.r
-LEFT JOIN horizons ON horizons.r = p.r
+ASOF LEFT JOIN horizon_kinds(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) AS q ON q.r = p.r AND q.k_from <= p.kind
+ASOF LEFT JOIN horizon_steps(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) AS s
+  ON s.r = p.r AND s.k_from = q.k_from AND s.t_from <= p.created_at
 -- the sessions that asked for the event an hour after it was first seen anywhere, or later
 WHERE notEmpty(arrayFilter(w -> w.1 <= p.created_at AND p.created_at < w.2 AND w.4 >= p.first + toIntervalHour(1)
                                 AND NOT arrayExists(s -> s.1 <= p.kind AND p.kind <= s.2, w.3), windows.rows) AS asked)
   AND NOT hasAny(p.vanished, [0, p.r]) AND ifNull(limits.most >= p.size, 1)
   -- below a horizon in force: any one, for a relay that never gave the event
-  AND p.cause != 'retention' AND (p.reached OR NOT arrayExists(h -> h.1 <= p.created_at AND p.created_at < h.2
-                                                             AND NOT arrayExists(s -> s.1 <= p.kind AND p.kind <= s.2, h.3),
-                                                        horizons.rows))
+  AND p.cause != 'retention' AND (p.reached OR s.last = toDateTime64(0, 3, 'UTC'))
