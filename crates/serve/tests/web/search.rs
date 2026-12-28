@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use bigbrotr_core::KindRuns;
 use bigbrotr_core::doc::thousands;
+use bigbrotr_core::url::escape;
 use bigbrotr_query::Budget;
 use bigbrotr_serve::http::{self, App};
 use bigbrotr_serve::web;
@@ -16,7 +17,7 @@ use serde_json::{Value, json};
 use crate::common::{
     ANSWER, HOUR, OPS, access, app, asked, get, installation, log, query, send, start,
 };
-use crate::markup::{said, tags, within};
+use crate::markup::{Tag, said, tags, within};
 use crate::recorded::{AUTHOR, located};
 
 const FORM: &str = "content-type: application/x-www-form-urlencoded";
@@ -234,4 +235,35 @@ async fn box_routes_free_text() {
         let line = lines.lines().find(|line| line.contains(typed));
         assert_eq!(line, None, "{typed}");
     }
+}
+
+// Property (`web::hostile_content_is_inert`, of a search): markup in the words of a search and in the texts that it finds is
+// text of the page: the page has the same tags as that of a harmless word that finds the same event. Source of truth: the
+// text written here, and docs/spec/security.md#output.
+#[tokio::test]
+async fn hostile_words_and_texts_are_text() {
+    let hostile = r#"zebra"><script>alert(1)</script><img src=x onerror=alert(2)>"#;
+    let db = indexed(&format!(
+        "SELECT 1795000001 AS at, unhex(repeat('01', 32)) AS id, '{hostile}' AS content"
+    ))
+    .await;
+    index_says(&db, "ready", 100, None).await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let page = async |words: &str| {
+        let page = get(addr, &format!("/events?search={}", escape(words))).await;
+        assert_eq!(
+            (page.status, rows(page.text()).len()),
+            (200, 1),
+            "{}",
+            page.text()
+        );
+        tags(page.text())
+    };
+    let (found, harmless) = (page(hostile).await, page("zebra").await);
+    let names = |page: &[Tag]| page.iter().map(|tag| tag.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&found), names(&harmless));
+    let text = said(within(&found, "list"));
+    assert!(text.contains(hostile), "{text}");
+    let field = found.iter().find(|tag| tag.get("id") == Some("f-search"));
+    assert_eq!(field.unwrap().get("value"), Some(hostile));
 }
