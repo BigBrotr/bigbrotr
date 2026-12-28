@@ -13,8 +13,8 @@ TOKEN=$(./bigbrotr token new script | sed -n 's/^secret  //p')
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7070/v1/meta
 ```
 
-A new token works within 10 seconds. Write it down: no command shows it again, and `./bigbrotr token remove script` ends it.
-Without a token the answer is an error, unless the installation is [open to everybody](public.md):
+A new token works within 10 seconds. Keep it in a place of your own (`echo "$TOKEN"`): no command of BigBrotr shows it again.
+`./bigbrotr token remove script` ends it. Without a token the answer is an error, unless the installation is [open to everybody](public.md):
 
 <!-- test: run:install -->
 ```sh
