@@ -1210,6 +1210,7 @@ async fn the_largest_address_has_its_budget() {
         "/stats/relay-reach?limit=500",
         "/stats/relay-census?since=2025-11",
         "/stats/relay-census?since=2025-11&by=software",
+        "/stats/relay-census?since=2025-11&by=software&scope=known",
         "/stats/relay-census?by=software",
         "/stats/relay-census?by=version",
         "/stats/relay-census?since=2026-08&by=tls_issuer&limit=500",

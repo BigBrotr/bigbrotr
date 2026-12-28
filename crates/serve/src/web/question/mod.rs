@@ -296,12 +296,11 @@ async fn answer<Q: Asks>(
     let notice = match read {
         Ok(read) => {
             let (mut question, counted) = asked.shown(&base.context, &read);
-            let next = question.next.clone();
-            if let Some(chart) = question.sources.first_mut() {
+            if let (Some(next), Some(chart)) = (&question.next, question.sources.first_mut()) {
                 // the link under the chart has it already
                 let is_long = over_time::is_long(&asked.own().address);
                 let rows = asked.own().limit(asked.rows());
-                chart.rest = next.map(|next| (rows, (!is_long).then_some(next)));
+                chart.rest = Some((rows, (!is_long).then(|| next.clone())));
             }
             let mut here = None;
             if let Some(word) = question.silent {

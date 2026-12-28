@@ -63,8 +63,11 @@ impl Asks for Alone {
     const NUMBERS: &'static str = "The events on the relays of one group";
     type Read = Read;
 
-    fn of(own: Own, p: &mut Params) -> Alone {
+    fn of(mut own: Own, p: &mut Params) -> Alone {
         let ask = one_group_of(p);
+        // a month has a row for each property, and fewer rows would leave out that of the chart
+        let of_a_month = u16::try_from(Common::EVERY.len()).unwrap_or_default();
+        own.page.limit = own.page.limit.max(of_a_month);
         Alone { own, ask }
     }
 
@@ -497,10 +500,11 @@ impl Alone {
     }
 }
 
-/// The name of a group; that of a relay of which the property is not known is its URL.
+/// The name of a group; that of a relay of which the property is not known is its URL. A relay can state the URL of another
+/// one as its software, so the name alone does not say which of them it is.
 fn group(context: &Context, item: &OneGroup) -> Cell {
     let name = item.name.as_deref().unwrap_or_default();
-    if name.contains("://") {
+    if item.not_known > 0 {
         relay::link(context, name).into()
     } else if item.by == Common::Operator {
         Cell::author(context, name)

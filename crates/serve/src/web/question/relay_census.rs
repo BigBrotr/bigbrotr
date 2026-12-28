@@ -38,7 +38,8 @@ const HOW: [&str; 5] = [
     "A relay answered on a day when a check of the census on that UTC day got an answer from it. Known is every relay that the \
      census had at the end of the day. A day is counted after its end.",
     "Software, version, declared NIPs, requirements, retention and operator are what the relays state in their document \
-     (NIP-11). The others are what a check of this installation got, in the 7 days up to the end of the day.",
+     (NIP-11). State, health, network and source are those of the relay in this installation at the end of the day. The \
+     others are what its newest check got, in the 7 days up to then.",
     "One relay can have several values of a fact, as the NIPs that it declares, or none. So the relays of the values do not \
      add up to all of them.",
     "\u{201c}Of\u{201d} are the relays of which the fact is known: the share is a part of these.",
@@ -178,7 +179,7 @@ impl Asks for Census {
                     CensusFact::All => "No relay is counted".to_owned(),
                     by => format!("No relay has a value here: {}", name(by)),
                 },
-                periods(doc).why_none(&self.own, None, span),
+                self.why_none(doc, span),
             )),
             silent: state::word("items", &doc.missing),
             how: HOW.map(fmt::said).into(),
@@ -187,12 +188,13 @@ impl Asks for Census {
         };
         let next = doc.page.next.as_deref();
         let next = next.map(|next| self.own.to(&[], &[("cursor", next)]));
-        let is_drawn = self.ask.by == CensusFact::All || !self.goes_on(doc);
+        let is_drawn =
+            self.ask.by == CensusFact::All || !self.goes_on(doc) && !items(doc).is_empty();
         if question.silent.is_none() && is_drawn {
             question.draw(self.over_time(read), &counted, next);
-        } else {
-            question.next = next;
-            question.what = Some("list of every day");
+        } else if let Some(file) = question.sources.first_mut() {
+            // the page has no list of the days: the file alone goes on
+            file.rest = next.map(|next| (self.own.limit(self.rows()), Some(next)));
         }
         if self.ask.by != CensusFact::All && self.values(read).next().is_some() {
             let lines = [
@@ -289,6 +291,23 @@ impl Census {
         match self.ask.scope {
             CensusScope::Answered => CensusScope::Known,
             CensusScope::Known => CensusScope::Answered,
+        }
+    }
+
+    /// Why no day of the request, from the first to the last of `span`, has a number.
+    fn why_none(&self, doc: &RelayCensusDoc, (from, to): (i64, i64)) -> String {
+        let cut = Date::parse_day(&doc.citation.cut.as_of).map_or(to, Date::days);
+        let to = to.min(cut);
+        if from > to {
+            return periods(doc).why_none(&self.own, None, (from, to));
+        }
+        let what = match self.ask.by {
+            CensusFact::All => "The census has no number",
+            _ => "None has one",
+        };
+        match (fmt::day_said(from), fmt::day_said(to)) {
+            (from, to) if from == to => format!("{what} on {to}."),
+            (from, to) => format!("{what} from {from} to {to}."),
         }
     }
 
@@ -401,10 +420,14 @@ impl Census {
         let named = self.values(read).find(|item| item.value.is_some());
         let Some(first) = named.or_else(|| self.values(read).next()) else {
             // the days before it have some
-            let words = format!("of the relays has a value on {day}: {}", name(self.ask.by));
+            let of_day = last.values.as_ref().and_then(|doc| doc.as_ref().ok());
+            let (value, words) = match of_day.and_then(|doc| state::word("items", &doc.missing)) {
+                Some(word) => (word.label(), format!("on {day}")),
+                None => ("none", format!("of the relays has a value on {day}")),
+            };
             let none = Answer {
-                value: state::unknown("none"),
-                words: fmt::said(&words),
+                value: state::unknown(value),
+                words: fmt::said(&format!("{words}: {}", name(self.ask.by))),
                 ..Answer::default()
             };
             return (!items(&read.days).is_empty()).then(|| none.into());

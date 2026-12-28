@@ -122,6 +122,18 @@ pub(crate) async fn fill(db: &TempDb, months: u32, relays: u32) {
              SELECT toDate({D} - number), 'answered', 'tls_issuer', concat(repeat('\u{202e}', 60), toString(1000 + k)), \
                     400 - k, 1000, 400 - k, 0 FROM numbers(125) ARRAY JOIN range(4) AS k"
         ),
+        // one value a day for as many days as a chart has, and on the last day as many more as the document has room for
+        format!(
+            "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
+             SELECT toDate({D} - if(number < 400, number, 0)), 'known', 'software', \
+                    concat(repeat('\u{202e}', 60), toString(1000 + greatest(number, 399) - 399)), \
+                    2000 - greatest(number, 399), 2000, 900, 40 FROM numbers(500)"
+        ),
+        // on this day the documents were read, and no relay stated a version
+        format!(
+            "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
+             SELECT toDate({D} - 3), 'answered', 'retention_declared', 'no', 900, 900, 800, 3"
+        ),
         // the operators whose key one relay alone states are one row with no value
         format!(
             "INSERT INTO relay_census_day (day, scope, dim, value, relays, counted, addresses, addresses_cdn) \
@@ -147,6 +159,12 @@ pub(crate) async fn fill(db: &TempDb, months: u32, relays: u32) {
             "INSERT INTO holder_month (month, dim, key, position, events, notes, on_one_relay, as_of) \
              SELECT {first}, 'no_other_software', concat(repeat('\u{202e}', 60), leftPad(toString(k), 4, '0')), 0, 700 - k, 1, 0, {D} \
              FROM numbers({months}) ARRAY JOIN range(120) AS k"
+        ),
+        // what a relay states as its software can look like the URL of another one
+        format!(
+            "INSERT INTO holder_month (month, dim, key, position, events, notes, on_one_relay, as_of) \
+             SELECT {first}, 'no_other_software', s.1, 0, s.2, 1, 0, {D} FROM numbers({months}) \
+             ARRAY JOIN [('wss://r3.example', 900), ('\u{202e}live://x', 800)] AS s"
         ),
     ] {
         ch(
@@ -603,20 +621,56 @@ async fn relays_of_each_day() {
             .any(|tag| tag.get("id") == Some("nums-over-time"))
     );
 
-    // the last day of a request is one of the census, and says when no relay had a value on it
-    let target = "/stats/relay-census?by=version&until=2026-12-08";
-    let silent = page(addr, target).await;
-    let text = words(within(&silent, "main"));
-    let wanted = "none of the relays has a value on 7 December 2026: stated version";
-    assert!(text.contains(wanted), "{text}");
-    // the document has the values of another day
-    assert!(!items(&document(addr, &silent, 0).await).is_empty());
-    for never in [
-        "None has a date",
-        "No relay has a value here",
-        "too many values",
+    // the page has no list of the days that a next page could go on with: the file has one
+    let text = words(within(&many, "main"));
+    assert!(!text.contains("The rest of it"), "{text}");
+    let text = words(within(&many, "cite"));
+    assert!(text.contains("the first 500 rows; the next page"), "{text}");
+
+    // the last day of a request is one of the census, and says when nothing measured the fact on it, which is not "none",
+    // and when no relay had a value
+    for (until, day, wanted) in [
+        (
+            "2026-12-08",
+            "2026-12-07",
+            "not measured by this installation on 7 December 2026: stated version",
+        ),
+        (
+            "2026-12-06",
+            "2026-12-06",
+            "none of the relays has a value on 6 December 2026: stated version",
+        ),
     ] {
-        assert!(!text.contains(never), "{never}: {text}");
+        let target = format!("/stats/relay-census?by=version&until={until}");
+        let silent = page(addr, &target).await;
+        let text = words(within(&silent, "main"));
+        assert!(text.contains(wanted), "{wanted}: {text}");
+        let of_day = format!("/v1/stats/relay-census?by=version&since={day}&until={day}");
+        let of_day = asked(addr, &of_day, OPS).await.ok();
+        assert_eq!(of_day["items"].is_null(), wanted.starts_with("not"));
+        // the document has the values of another day
+        assert!(!items(&document(addr, &silent, 0).await).is_empty());
+        for never in [
+            "None has",
+            "No relay has a value here",
+            "too many values",
+            "The rest of it",
+        ] {
+            assert!(!text.contains(never), "{never}: {text}");
+        }
+    }
+
+    // a day with no census is no day of the past that "is not over", and a relay has no date
+    for (by, wanted) in [
+        ("all", "The census has no number on 8 December 2026."),
+        ("software", "None has one on 8 December 2026."),
+    ] {
+        let target = format!("/stats/relay-census?since=2026-12-08&until=2026-12-08&by={by}");
+        let text = words(within(&page(addr, &target).await, "main"));
+        assert!(text.contains(wanted), "{wanted}: {text}");
+        for never in ["None has a date", "no day or month that is over"] {
+            assert!(!text.contains(never), "{never}: {text}");
+        }
     }
 
     // a row with no value has its words
@@ -748,6 +802,19 @@ async fn events_of_one_group() {
     let many = has_the_form(&db, addr, "one_group", "/stats/one-group?by=software").await;
     assert_eq!(rows(&many, "groups").len(), 50);
     assert!(words(&many).contains("The rows with the most events."));
+    // a software is a text also where it looks like the URL of a relay
+    let seen = rows(&many, "groups");
+    assert_eq!(
+        [&*seen[0][0], &*seen[1][0]],
+        ["wss://r3.example", "\\u{202e}live://x"]
+    );
+    let to = links(within(&many, "groups"));
+    assert!(!to.iter().any(|href| href.starts_with("/relays")), "{to:?}");
+
+    // a document of fewer rows than a month has would leave out the property of the chart
+    let few = page(addr, "/stats/one-group?by=country&limit=3").await;
+    let text = words(within(&few, "main"));
+    assert!(!text.contains("no event seen"), "{text}");
 
     // a property that no relay had is said, and no list with no group
     let none = page(addr, "/stats/one-group?by=asn").await;

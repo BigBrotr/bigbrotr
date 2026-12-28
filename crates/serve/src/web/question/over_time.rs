@@ -23,8 +23,8 @@ const MOST_MONTHS: i64 = 120;
 /// (docs/spec/web.md#speed).
 const TWO_FORMS: usize = 60;
 
-/// The numbers of many columns, of several kinds side by side or with `compare`, are those of the newest periods where the
-/// chart has more than a month of days: a cell takes 30 bytes, and there are up to 36 in a row.
+/// The numbers of many columns, of several kinds or values side by side or with `compare`, are those of the newest periods
+/// where the chart has more than a month of days: a cell takes 30 bytes, and there are up to 36 in a row.
 const MANY_ROWS: usize = 31;
 pub(super) const NEWEST: usize = 24;
 
@@ -264,7 +264,7 @@ impl OverTime<'_> {
             many => chart::multiples(&frame, &plot, many),
         };
         if n > 0 && (is_apart || !self.heads.is_empty()) {
-            let is_cut = n > MANY_ROWS && (is_apart || self.is_compared);
+            let is_cut = n > MANY_ROWS && (series.len() > 1 || self.is_compared);
             let newest_ones = (first..=end).rev().nth(NEWEST - 1);
             let from = newest_ones.filter(|_| is_cut).unwrap_or(first);
             let cells: Vec<Vec<Vec<String>>> = lines
