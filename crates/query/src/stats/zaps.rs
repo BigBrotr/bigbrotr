@@ -7,16 +7,16 @@
 use std::collections::BTreeSet;
 
 use bigbrotr_core::doc::{
-    Missing, MissingWord, NoParams, Period, Question, Reference, Unverified, ZapClass, ZapTarget,
-    Zaps, ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning, share,
+    Missing, MissingWord, NoParams, Period, Question, Unverified, ZapClass, ZapTarget, Zaps,
+    ZapsDoc, ZapsDocFields, ZapsFormat, ZapsMeaning, share,
 };
 use bigbrotr_core::nip19::{Input, decode, encode};
 use bigbrotr_core::{EventId, PubKey};
+use bigbrotr_store::periods::keeps_tags;
 use clickhouse::Row;
 use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range};
-use super::cited::unknown;
 use super::frame::{Frame, Origin, Reads, Start, Tables, bad};
 use super::months::{Row as PageRow, broken, list};
 use crate::cost::{answered, costed};
@@ -31,6 +31,8 @@ pub(super) const TABLES: Tables = Tables {
     origin: Origin::Record,
 };
 const VIEW: &str = "bb.zap_month";
+
+const ZAP_RECEIPT: u16 = 9735;
 
 /// The signers of `top10_signer_share`.
 const LARGEST: usize = 10;
@@ -210,10 +212,10 @@ pub async fn zaps(
             None => by_month(r, &frame, &months).await?,
         };
 
-        let of_kind = unknown(q, Reference::Zap);
+        let of_kind = unknown(q);
         let share = share(of_largest, receipts).filter(|_| of_kind.is_none());
         let mut missing = Missing::default();
-        let items = frame.known(q, items, ("items", Reference::Zap.kinds()), &mut missing)?;
+        let items = frame.known(q, items, ("items", &[ZAP_RECEIPT]), &mut missing)?;
         let of_list = missing.0.pop().map(|(_, word)| word);
         let of_items = of_kind.or(of_list);
         let of_share = of_items.or(has_unknown.then_some(MissingWord::NotMeasured));
@@ -246,6 +248,11 @@ pub async fn zaps(
     } else {
         answered(q, (ask, page), budget, read).await
     }
+}
+
+/// Why no receipt is known: this installation stores none with its tags now. Of an earlier time each month says it.
+pub(super) fn unknown(q: &Query) -> Option<MissingWord> {
+    keeps_tags(&q.kinds, ZAP_RECEIPT).err()
 }
 
 /// The rows of `frame` in a table whose alias is `t`.

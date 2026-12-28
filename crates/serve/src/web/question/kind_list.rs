@@ -24,11 +24,11 @@ use super::count::{Denominator, against, kind_said};
 use super::own::{Own, month_of};
 use super::periods::Periods;
 use super::table::{Cell, Head, Table};
-use super::{Counted, INDEX, behind};
+use super::{Counted, INDEX, behind, no_document, not_yet, unread};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 use crate::web::address::Address;
-use crate::web::blocks::{Choice, Choices, Notice, Pager, Source, Title, failed};
+use crate::web::blocks::{Choice, Choices, Notice, Pager, Source, Title};
 use crate::web::chart::{Axis, Frame, Plot, Series, Sparklines, Tables, Value, sparklines};
 use crate::web::fmt::{self, DAY_MS};
 use crate::web::head::{Share, Visit};
@@ -38,8 +38,9 @@ use crate::web::page::{Page, Place};
 use crate::web::state;
 
 pub(super) const PATH: &str = "/kinds";
-/// The rows of a page: a document has the months of all of them, and so many small lines have room.
-const ROWS: u16 = 40;
+/// The rows of a page: a document has the months of all of them, and so many small lines with their numbers have room
+/// (docs/spec/web.md#speed).
+const ROWS: u16 = 35;
 /// The months of a small line before the month of the rows.
 const BEFORE: i64 = 12;
 
@@ -57,10 +58,16 @@ struct Read {
     /// `2026-11`.
     month: String,
     of_month: StatsEventsDoc,
-    /// The months before it, and the keys of it, for the kinds of the page.
+    /// `None`: the month has no kind.
+    of_kinds: Option<OfKinds>,
+}
+
+/// More of the kinds of the page.
+struct OfKinds {
+    /// The months before that of the rows.
     before: Result<StatsEventsDoc, ReadError>,
     keys: Result<AuthorVolumeDoc, ReadError>,
-    /// What each kind of the page is, and its level here.
+    /// What each kind is, and its level here.
     registry: Vec<KindItem>,
 }
 
@@ -100,14 +107,14 @@ pub(super) async fn kinds(
         tables,
         ..visit.page("Kinds")
     };
-    let not_yet = |text| {
-        let why = Reason { text, fix: None };
-        state::block(NUMBERS, MissingWord::NotYet, &why)
-    };
     let read = match read(&visit, &own, &families).await {
         Ok(Some(read)) => Ok(read),
-        Ok(None) => Err(not_yet("no month of the record has ended".to_owned())),
-        Err(ReadError::NoStatistics(first)) => Err(not_yet(first.when())),
+        Ok(None) => {
+            let text = "no month of the record has ended".to_owned();
+            let why = Reason { text, fix: None };
+            Err(state::block(NUMBERS, MissingWord::NotYet, &why))
+        }
+        Err(ReadError::NoStatistics(first)) => Err(not_yet(NUMBERS, &first)),
         Err(e) => return Err(e.into()),
     };
     let mut silent = None;
@@ -166,6 +173,14 @@ async fn read(visit: &Visit, own: &Own, families: &[Family]) -> Result<Option<Re
     let kinds: Vec<u16> = items(&of_month)
         .filter_map(|item| item.group.kind)
         .collect();
+    // a question with no kind asks for every one
+    if kinds.is_empty() {
+        return Ok(Some(Read {
+            month,
+            of_month,
+            of_kinds: None,
+        }));
+    }
     let groups = GroupsAsk {
         by: By::Kind,
         kinds: kinds.clone(),
@@ -186,22 +201,19 @@ async fn read(visit: &Visit, own: &Own, families: &[Family]) -> Result<Option<Re
     let before = stats::events(q, &before, all(), budget);
     let keys = stats::author_volume(q, &keys, all(), budget);
     let (before, keys) = visit.both(before, keys).await;
-    // a row for each: with none there is nothing to say of any
-    let registry = if kinds.is_empty() {
-        Vec::new()
-    } else {
-        let asks = KindsAsk {
-            kinds,
-            families: Vec::new(),
-        };
-        q.kinds(&asks, unix_ms(SystemTime::now()))?.items
+    let asks = KindsAsk {
+        kinds,
+        families: Vec::new(),
     };
+    let registry = q.kinds(&asks, unix_ms(SystemTime::now()))?.items;
     Ok(Some(Read {
         month,
         of_month,
-        before,
-        keys,
-        registry,
+        of_kinds: Some(OfKinds {
+            before,
+            keys,
+            registry,
+        }),
     }))
 }
 
@@ -296,12 +308,6 @@ fn shown(
         &doc.complete.complete_to,
         unix_ms(SystemTime::now()),
     ));
-    for (of, e) in [
-        ("The months before", read.before.as_ref().err()),
-        ("The keys of the kinds", read.keys.as_ref().err()),
-    ] {
-        page.notices.extend(e.map(|e| failed(of, e)));
-    }
     if doc.items.as_ref().is_some_and(Vec::is_empty) {
         let of = match families {
             [] => String::new(),
@@ -315,19 +321,23 @@ fn shown(
             .into(),
         );
     }
-    let is_silent = silent.is_some();
     page.notices.extend(silent);
-    let rows = items(doc).count();
-    if rows > 0 && !is_silent {
-        let lines = lines(&read, &periods);
+    if let Some(of) = &read.of_kinds {
+        for (what, e) in [
+            ("The months before", of.before.as_ref().err()),
+            ("The keys of the kinds", of.keys.as_ref().err()),
+        ] {
+            page.notices.extend(e.map(|e| no_document(what, e)));
+        }
+        let lines = lines(&read, of, &periods);
         page.page.numbers.push(lines.numbers.clone());
-        page.table = Some(table(own, &read, &lines).into());
+        page.table = Some(table(own, &read, of, &lines).into());
         page.denominator = Denominator::of(&doc.coverage, &read.month).map(|of| of.line(context));
         let next = doc.page.next.as_deref();
         let first = own.page.after().map(|_| own.to(&["cursor"], &[]));
         page.pager = (next.is_some() || first.is_some()).then(|| {
             Pager {
-                rows,
+                rows: items(doc).count(),
                 first,
                 next: next.map(|next| own.to(&[], &[("cursor", next)])),
             }
@@ -336,11 +346,10 @@ fn shown(
     }
     page.page.as_of_ms = Some(counted.as_of_ms());
     page.page.method = HOW.map(fmt::said).into();
-    page.page.sources = sources(visit, own, &read, counted.as_of_ms());
-    page.page.cli = Some(format!(
-        "bigbrotr stats events --month {} --period month --sort events",
-        read.month
-    ));
+    page.page.sources = sources(visit, (own, families), &read, counted.as_of_ms());
+    // the last part of the line is the command that repeats it
+    let command = doc.citation.cite.rsplit_once(" · ");
+    page.page.cli = command.map(|(_, command)| command.to_owned());
     page.page.share = Some(Share {
         path: PATH.to_owned(),
         description: format!(
@@ -370,8 +379,8 @@ fn choices(own: &Own, families: &[Family]) -> Choices {
 }
 
 /// The small line of each row, up to the month of the rows.
-fn lines(read: &Read, periods: &Periods<'_>) -> Sparklines {
-    let before = read.before.as_ref().ok();
+fn lines(read: &Read, of: &OfKinds, periods: &Periods<'_>) -> Sparklines {
+    let before = of.before.as_ref().ok();
     let of = [before, Some(&read.of_month)].into_iter().flatten();
     let coverage: Vec<MonthCoverage> = of
         .clone()
@@ -427,7 +436,7 @@ fn lines(read: &Read, periods: &Periods<'_>) -> Sparklines {
 }
 
 /// The rows of the page.
-fn table(own: &Own, read: &Read, lines: &Sparklines) -> Table<'static> {
+fn table(own: &Own, read: &Read, of: &OfKinds, lines: &Sparklines) -> Table<'static> {
     const HEADS: [Head; 8] = [
         Head::Words("Kind"),
         Head::Words("Defined by"),
@@ -438,7 +447,7 @@ fn table(own: &Own, read: &Read, lines: &Sparklines) -> Table<'static> {
         Head::Number("Keys"),
         Head::Words("13 months"),
     ];
-    let keys = |kind: u16| match &read.keys {
+    let keys = |kind: u16| match &of.keys {
         Ok(doc) => {
             let mut items = doc.items.iter().flatten();
             let item = items.find(|item| item.group.kind == Some(kind));
@@ -452,11 +461,11 @@ fn table(own: &Own, read: &Read, lines: &Sparklines) -> Table<'static> {
                 |item| fmt::number(item.numbers.authors),
             )
         }
-        Err(_) => state::unknown(MissingWord::NotRead.label()),
+        Err(e) => state::unknown(unread(e).label()),
     };
     let row = |(item, line): (&EventsPerPeriod, &Html)| -> Option<Vec<Cell>> {
         let kind = item.group.kind?;
-        let of = read.registry.iter().find(|of| of.kind_min == kind)?;
+        let of = of.registry.iter().find(|of| of.kind_min == kind)?;
         let family = of.family.as_str();
         let nip = of.nip.as_ref();
         let change = against(item.against.as_ref(), |_| String::new()).pop();
@@ -485,7 +494,12 @@ fn table(own: &Own, read: &Read, lines: &Sparklines) -> Table<'static> {
 }
 
 /// The documents of the page.
-fn sources(visit: &Visit, own: &Own, read: &Read, as_of_ms: i64) -> Vec<Source> {
+fn sources(
+    visit: &Visit,
+    (own, families): (&Own, &[Family]),
+    read: &Read,
+    as_of_ms: i64,
+) -> Vec<Source> {
     let context = visit.context();
     let kinds: Vec<String> = items(&read.of_month)
         .filter_map(|item| Some(item.group.kind?.to_string()))
@@ -506,8 +520,14 @@ fn sources(visit: &Visit, own: &Own, read: &Read, as_of_ms: i64) -> Vec<Source> 
         ],
     );
     let views = ["bb.kind_day", "bb.coverage_month"];
+    let of = if families.is_empty() {
+        String::new()
+    } else {
+        let families: Vec<&str> = families.iter().map(|family| family.as_str()).collect();
+        format!(" AND family IN ('{}')", families.join("', '"))
+    };
     let sql = format!(
-        "SELECT kind, sum(events) AS events\nFROM bb.kind_day\nWHERE toStartOfMonth(day) = '{month}-01'\nGROUP BY kind\nORDER BY events DESC, kind"
+        "SELECT kind, sum(events) AS events\nFROM bb.kind_day\nWHERE toStartOfMonth(day) = '{month}-01'{of}\nGROUP BY kind\nORDER BY events DESC, kind"
     );
     let mut sources = vec![Source {
         sql: Some(sql),
@@ -524,10 +544,14 @@ fn sources(visit: &Visit, own: &Own, read: &Read, as_of_ms: i64) -> Vec<Source> 
             ),
         ));
     }
-    sources.push(source(
-        &["bb.author_volume_month", "bb.coverage_month"],
-        format!("/v1/stats/author-volume?month={month}&kinds={kinds}&limit=500"),
-    ));
+    // the address of a document that has no number yet answers an error
+    let keys = read.of_kinds.as_ref().and_then(|of| of.keys.as_ref().err());
+    if keys.is_none_or(|e| unread(e) != MissingWord::NotYet) {
+        sources.push(source(
+            &["bb.author_volume_month", "bb.coverage_month"],
+            format!("/v1/stats/author-volume?month={month}&kinds={kinds}&limit=500"),
+        ));
+    }
     sources.push(Source {
         json: context.json(format!("/v1/kinds?kinds={kinds}")),
         ..Source::default()

@@ -6,15 +6,15 @@ use std::time::SystemTime;
 use askama::Template;
 use axum::extract::{Path, RawQuery};
 use bigbrotr_core::doc::{
-    AuthorVolumeDoc, By, Compare, CountBy, KindItem, MissingWord, Period, ReplicationDoc,
+    AuthorVolumeDoc, By, Compare, CountBy, KindItem, LEFT_OUT, MissingWord, Period, ReplicationDoc,
     StatsDelayDoc, StatsEventsDoc,
 };
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Date;
 use bigbrotr_core::{Level, unix_ms};
-use bigbrotr_query::missing::{self, Part, Reason};
+use bigbrotr_query::missing::{self, Part};
 use bigbrotr_query::stats::{
-    self, AuthorVolumeAsk, DelayAsk, EventsAsk, GroupsAsk, Range, ReplicationAsk, Sort,
+    self, AuthorVolumeAsk, DelayAsk, EventsAsk, GIFT_WRAP, GroupsAsk, Range, ReplicationAsk, Sort,
 };
 use bigbrotr_query::{KindsAsk, ReadError};
 
@@ -25,11 +25,11 @@ use super::kind_list::{self, kept};
 use super::over_time::{Line, MOST_DAYS, OverTime};
 use super::own::Own;
 use super::periods::{Periods, State};
-use super::{Counted, behind, rebuilt};
+use super::{Counted, behind, no_document, not_yet, rebuilt, unread};
 use crate::http::Problem;
 use crate::http::params::{self, Params};
 use crate::web::address::Address;
-use crate::web::blocks::{Notice, Source, Tile, Tiles, Title, failed};
+use crate::web::blocks::{Notice, Source, Tile, Tiles, Title};
 use crate::web::chart::{Chart, Tables};
 use crate::web::fmt::{self, DAY_MS};
 use crate::web::head::{Context, Share, Visit};
@@ -60,7 +60,8 @@ struct OfMonth {
     /// `2026-11`.
     month: String,
     relays: Result<ReplicationDoc, ReadError>,
-    delay: Result<StatsDelayDoc, ReadError>,
+    /// `None`: the question refuses the kind by name.
+    delay: Option<Result<StatsDelayDoc, ReadError>>,
 }
 
 /// A chart in the page.
@@ -142,11 +143,7 @@ pub(super) async fn kind(
                 }
                 None => read = Some(found),
             },
-            Err(ReadError::NoStatistics(first)) => {
-                let (text, fix) = (first.when(), None);
-                let why = Reason { text, fix };
-                notices.push(state::block(NUMBERS, MissingWord::NotYet, &why));
-            }
+            Err(ReadError::NoStatistics(first)) => notices.push(not_yet(NUMBERS, &first)),
             Err(e) => return Err(e.into()),
         }
     }
@@ -205,7 +202,12 @@ async fn read(visit: &Visit, own: &Own, kind: u16) -> Result<Read, ReadError> {
                 as_of: None,
             };
             let relays = stats::replication(q, &relays, all(), budget);
-            let delay = stats::delay(q, &delay, all(), budget);
+            let delay = async {
+                match kind {
+                    GIFT_WRAP => None,
+                    _ => Some(stats::delay(q, &delay, all(), budget).await),
+                }
+            };
             let (relays, delay) = visit.both(relays, delay).await;
             Some(OfMonth {
                 month,
@@ -348,9 +350,12 @@ fn shown(
     for (what, e) in [
         ("The keys", read.keys.as_ref().err()),
         ("The relays of the events", month.relays.as_ref().err()),
-        ("The first live arrival", month.delay.as_ref().err()),
+        (
+            "The first live arrival",
+            month.delay.as_ref().and_then(|delay| delay.as_ref().err()),
+        ),
     ] {
-        notices.extend(e.map(|e| failed(what, e)));
+        notices.extend(e.map(|e| no_document(what, e)));
     }
     page.notices = notices;
     page.is_held = true;
@@ -410,7 +415,7 @@ fn shown(
             draw("keys-by-month", "Keys by month", chart);
         }
     }
-    let sources = sources(context, kind, &month.month, counted.as_of_ms());
+    let sources = sources(context, kind, read, month, counted.as_of_ms());
     page.page.sources.splice(0..0, sources);
     Html::of(&page)
 }
@@ -432,12 +437,14 @@ fn described(of: &KindItem, read: &Read, month: &OfMonth, context: &Context) -> 
         )
     });
     let keys = keys.map(|n| format!(" and {} that signed one", fmt::counted(n, "key")));
+    let state = events_by_month(&read.events).state_of_month(&month.month);
     format!(
-        "{} of kind {} seen{} in {}, by {}.",
+        "{} of kind {} seen{} in {}{}, by {}.",
         fmt::counted(events, "event"),
         of.kind_min,
         keys.unwrap_or_default(),
         month_said(&month.month),
+        state.words(),
         context.installation()
     )
 }
@@ -447,7 +454,7 @@ fn tiles(context: &Context, kind: u16, read: &Read, of: &OfMonth) -> Vec<Tile> {
     let month = &*of.month;
     let start = format!("{month}-01");
     let day = Date::parse_day(&start).map_or(0, Date::days);
-    let not_read = || state::unknown(MissingWord::NotRead.label());
+    let not_there = |e: &ReadError| state::unknown(unread(e).label());
     let tile = |words: &str, state: State, value, question: &str| Tile {
         href: context.to(
             &format!("/stats/{question}"),
@@ -506,7 +513,7 @@ fn tiles(context: &Context, kind: u16, read: &Read, of: &OfMonth) -> Vec<Tile> {
 
     let words = "Keys that signed one";
     let keys = match &read.keys {
-        Err(_) => tile(words, State::Whole, not_read(), "author-volume"),
+        Err(e) => tile(words, State::Whole, not_there(e), "author-volume"),
         Ok(doc) => {
             let periods = Volume::periods(doc);
             let state = periods.state_of_month(month);
@@ -543,13 +550,17 @@ fn tiles(context: &Context, kind: u16, read: &Read, of: &OfMonth) -> Vec<Tile> {
 
     let words = "Relays seen holding one";
     let relays = match &of.relays {
-        Err(_) => tile(words, State::Whole, not_read(), "replication"),
+        Err(e) => tile(words, State::Whole, not_there(e), "replication"),
         Ok(doc) => match doc.items.iter().flatten().next() {
             Some(item) => {
                 let n = &item.numbers;
                 let line = Html::of(&Median {
                     share: fmt::share(n.one_relay_share),
                 });
+                // its coverage is that of the kind
+                let of = doc.coverage.iter().find(|of| of.month == month);
+                let state = events_by_month(&read.events)
+                    .state(&start, of.is_some_and(|of| of.low_coverage));
                 Tile {
                     lines: vec![line],
                     ..tile(words, state, fmt::number(n.relays_p50), "replication")
@@ -558,11 +569,11 @@ fn tiles(context: &Context, kind: u16, read: &Read, of: &OfMonth) -> Vec<Tile> {
             None => {
                 let word = state::word("items", &doc.missing).map(MissingWord::label);
                 let none = if doc.left_out_kinds.contains(&kind) {
-                    bigbrotr_core::doc::LEFT_OUT
+                    LEFT_OUT
                 } else if doc.not_recorded.iter().any(|of| of == month) {
                     MissingWord::NotRecorded.label()
                 } else {
-                    word.unwrap_or("not on any relay")
+                    word.unwrap_or("seen on no relay")
                 };
                 tile(words, State::Whole, state::unknown(none), "replication")
             }
@@ -571,8 +582,12 @@ fn tiles(context: &Context, kind: u16, read: &Read, of: &OfMonth) -> Vec<Tile> {
 
     let words = "First live arrival";
     let delay = match &of.delay {
-        Err(_) => tile(words, State::Whole, not_read(), "delay"),
-        Ok(doc) => {
+        None => Tile {
+            href: None,
+            ..tile(words, State::Whole, state::unknown(LEFT_OUT), "delay")
+        },
+        Some(Err(e)) => tile(words, State::Whole, not_there(e), "delay"),
+        Some(Ok(doc)) => {
             let mut items = doc.items.iter().flatten();
             match items.find(|item| item.events_live > 0) {
                 Some(item) => {
@@ -614,33 +629,53 @@ struct Median {
     share: Html,
 }
 
-/// The documents of the numbers.
-fn sources(context: &Context, kind: u16, month: &str, as_of_ms: i64) -> Vec<Source> {
+/// The documents of the numbers, but one that has none yet: its address answers an error.
+fn sources(context: &Context, kind: u16, read: &Read, of: &OfMonth, as_of_ms: i64) -> Vec<Source> {
     let source =
         |views: &[&str], json: String| Source::new(views, as_of_ms).of_list(context.json(json));
+    let month = &of.month;
     let held = format!(
         "SELECT relay, events\nFROM bb.relay_kind_month(relay = '')\nWHERE kind = {kind} AND month = '{month}-01'\nORDER BY events DESC\nLIMIT 20"
     );
-    vec![
-        source(
-            &["bb.kind_day", "bb.coverage_month"],
-            format!("/v1/stats/events?period=month&kinds={kind}&compare=previous&limit=500"),
+    let is_there = |e: Option<&ReadError>| e.is_none_or(|e| unread(e) != MissingWord::NotYet);
+    let delay = of.delay.as_ref();
+    let documents = [
+        (
+            true,
+            source(
+                &["bb.kind_day", "bb.coverage_month"],
+                format!("/v1/stats/events?period=month&kinds={kind}&compare=previous&limit=500"),
+            ),
         ),
-        source(
-            &["bb.author_volume_month", "bb.coverage_month"],
-            format!("/v1/stats/author-volume?kinds={kind}&compare=previous&limit=500"),
+        (
+            is_there(read.keys.as_ref().err()),
+            source(
+                &["bb.author_volume_month", "bb.coverage_month"],
+                format!("/v1/stats/author-volume?kinds={kind}&compare=previous&limit=500"),
+            ),
         ),
-        source(
-            &["bb.replication"],
-            format!("/v1/stats/replication?kinds={kind}&month={month}"),
+        (
+            is_there(of.relays.as_ref().err()),
+            source(
+                &["bb.replication"],
+                format!("/v1/stats/replication?kinds={kind}&month={month}"),
+            ),
         ),
-        source(
-            &["bb.delay_summary"],
-            format!("/v1/stats/delay?kinds={kind}&month={month}"),
+        (
+            delay.is_some_and(|delay| is_there(delay.as_ref().err())),
+            source(
+                &["bb.delay_summary"],
+                format!("/v1/stats/delay?kinds={kind}&month={month}"),
+            ),
         ),
-        Source {
-            sql: Some(held),
-            ..Source::new(&["bb.relay_kind_month"], as_of_ms)
-        },
-    ]
+        (
+            true,
+            Source {
+                sql: Some(held),
+                ..Source::new(&["bb.relay_kind_month"], as_of_ms)
+            },
+        ),
+    ];
+    let documents = documents.into_iter().filter(|(is_there, _)| *is_there);
+    documents.map(|(_, source)| source).collect()
 }
