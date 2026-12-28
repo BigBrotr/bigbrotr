@@ -731,6 +731,46 @@ mod tests {
         })
     }
 
+    // config::parts_fit_the_share. Property: from 6 to 512 GB, with every layout, count of relays, `bandwidth` and
+    // `connections`, what collect may hold at once is at most its share: the memory of its sockets, the pool of the
+    // messages, the working memory, and the parts of the rest with the lists of the running reconciliations. Source of
+    // truth: the rows of docs/spec/flow.md#permits and #neg-lists, added here by hand.
+    #[test]
+    fn parts_fit_the_share() {
+        let bandwidths = [None, Some(100_000), Some(10_000_000), Some(1_000_000_000)];
+        let connections = [
+            Connections::Auto,
+            Connections::Fixed(1),
+            Connections::Fixed(500),
+            Connections::Fixed(50_000),
+        ];
+        for memory in [6, 7, 8, 12, 16, 24, 32, 64, 128, 256, 512].map(|gb| gb * GB) {
+            for layout in layouts().filter(|l| l.collects && l.least() <= memory) {
+                let share = Split::of(memory, &layout).collect;
+                for relays in [0, 1, 20, 400, 1_812, 5_000, 50_000] {
+                    for bandwidth in bandwidths {
+                        for connections in connections {
+                            let c = Collect::of(share, relays, bandwidth, connections);
+                            let neg_lists = c.rest / 8;
+                            let of_rest = c.map_bytes
+                                + c.live_bytes
+                                + c.history_cap
+                                + c.cold_total
+                                + c.lists
+                                + neg_lists;
+                            let all =
+                                c.sockets() * SOCKET + MESSAGE_POOL + WORKING_MEMORY + of_rest;
+                            assert!(
+                                all <= share,
+                                "{all} of {share}: {memory} {relays} {bandwidth:?} {connections:?} {layout:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Property (#2774): from the least memory of a layout up, each service that runs has what it needs, a part that the
     // file sets is kept to the byte, a service that does not run has none, and together the parts are at most the memory;
     // they are all of it where ClickHouse or collect takes the rest. Below the least memory they are more than it, which

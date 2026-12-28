@@ -200,6 +200,8 @@ struct Wiring {
     step_s: u64,
     /// The real time between two steps.
     every: Duration,
+    /// `Setup::again`: with `None` the steps alone plan, so a test can count them.
+    again: Option<Duration>,
     /// `Limits::visit` and `Limits::piece_first` of the actors.
     visit: Duration,
     piece_first: u64,
@@ -302,6 +304,7 @@ impl Default for Wiring {
         Wiring {
             step_s: STEP_S,
             every: Duration::from_millis(200),
+            again: None,
             visit: Duration::from_secs(900),
             piece_first: 2_000,
             own_hosts: OwnHosts::default(),
@@ -939,6 +942,7 @@ impl Role {
                 provenance: wiring.provenance,
                 auth: wiring.auth.is_some(),
                 every: wiring.every,
+                again: wiring.again,
                 clock: plan_clock,
             },
         );
@@ -2195,6 +2199,7 @@ mod counts;
 mod credit;
 mod endpoints;
 mod failed;
+mod idle;
 mod keep;
 mod neg;
 mod own;

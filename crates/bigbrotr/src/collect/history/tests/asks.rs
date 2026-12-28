@@ -801,6 +801,7 @@ pub(super) async fn runner_over(
             provenance: true,
             auth: has_key,
             every: Duration::from_millis(200),
+            again: None,
             clock: Arc::new(std::time::SystemTime::now),
         },
     );

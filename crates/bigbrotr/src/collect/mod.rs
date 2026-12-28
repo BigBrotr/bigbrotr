@@ -217,6 +217,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         provenance: config.provenance,
         auth: config.auth,
         every: history::READ_EVERY,
+        again: Some(history::AGAIN),
         clock: Arc::new(std::time::SystemTime::now),
     };
     let tally = stages::Tally::new(
@@ -1665,6 +1666,7 @@ mod tests {
             provenance: true,
             auth: config.auth,
             every: history::READ_EVERY,
+            again: None,
             clock: Arc::new(SystemTime::now),
         }
     }
