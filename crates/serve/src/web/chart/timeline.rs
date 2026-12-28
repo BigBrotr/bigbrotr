@@ -222,6 +222,7 @@ fn draw(live: &[(&Arrival<'_>, i64)], narrow: bool) -> Drawing {
                 y: Px(track + 0.5),
                 radius: Px(5.0),
                 class: "c-live".to_owned(),
+                is_ring: false,
             },
         ]);
     }

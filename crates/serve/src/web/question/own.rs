@@ -1,0 +1,297 @@
+//! The request of a question page: its parameters as the reader gave them, the links that change them, and the periods
+//! that they ask for (docs/spec/web.md#stats-page).
+
+use bigbrotr_core::doc::{AnswerRange, Compare, Period};
+use bigbrotr_core::time::Date;
+use bigbrotr_query::stats::{Paging, Range, Since, When};
+
+use crate::http::params;
+use crate::web::address::Address;
+use crate::web::blocks::{Choice, Field};
+use crate::web::fmt;
+use crate::web::home::{last_month, month_before};
+
+/// The parameters that no link to another period keeps.
+const TIMES: [&str; 4] = ["since", "until", "month", "cursor"];
+/// The start of a request for every period.
+const EVERY: &str = "all";
+
+pub(in crate::web) struct Own {
+    pub path: &'static str,
+    pub address: Address,
+    /// Days since 1970-01-01.
+    pub today: i64,
+    pub page: params::Page,
+}
+
+impl Own {
+    /// The value of `name` as the reader gave it.
+    pub(super) fn given(&self, name: &str) -> Option<&str> {
+        let given = self.address.0.iter().find(|(n, _)| n == name);
+        given.map(|(_, value)| &**value)
+    }
+
+    /// This page with other parameters.
+    pub(super) fn to(&self, without: &[&str], with: &[(&str, &str)]) -> String {
+        self.address.to(self.path, without, with)
+    }
+
+    /// The document of this page with these parameters in place of its own.
+    pub(super) fn document(&self, without: &[&str], with: &[(&str, &str)]) -> String {
+        let without: Vec<&str> = without.iter().copied().chain(["tables"]).collect();
+        let path = format!("/v1{}", self.path);
+        self.address.to(&path, &without, with)
+    }
+
+    /// The document of the one month `month`.
+    pub(super) fn of_month(&self, month: &str, with: &[(&str, &str)]) -> String {
+        let with: Vec<(&str, &str)> = [("month", month)]
+            .into_iter()
+            .chain(with.iter().copied())
+            .collect();
+        self.document(&["since", "until", "limit", "cursor"], &with)
+    }
+
+    /// The page of the document, with `limit` rows where the reader asks for no other number.
+    pub(super) fn paging(&self, limit: u16) -> Paging<'_> {
+        Paging {
+            limit: self.limit(limit),
+            after: self.page.after(),
+        }
+    }
+
+    pub(super) fn limit(&self, limit: u16) -> u16 {
+        if self.address.has("limit") {
+            self.page.limit
+        } else {
+            limit
+        }
+    }
+
+    /// The parameter `name` as a field of the form.
+    pub(super) fn field(
+        &self,
+        name: &'static str,
+        label: &'static str,
+        hint: &'static str,
+    ) -> Field {
+        Field {
+            id: format!("f-{name}"),
+            name: name.to_owned(),
+            label,
+            value: self.address.values(name).collect::<Vec<_>>().join(", "),
+            hint,
+            is_wide: false,
+            note: None,
+        }
+    }
+
+    /// The fields of the time of a question.
+    pub(super) fn time_fields(&self, is_kept: bool) -> Vec<Field> {
+        let mut fields = vec![
+            self.field("since", "From", "2026-01, 2026-11-28, all"),
+            self.field("until", "To", "2026-12, 2026-12-08"),
+            self.field("month", "Only the month", "2026-11"),
+        ];
+        // a table that keeps only its last state has no earlier one
+        fields.extend(is_kept.then(|| self.field("as_of", "As counted on", "2026-12-08")));
+        fields
+    }
+
+    /// The day on which the numbers end at the latest: that of `as_of`, or yesterday.
+    fn newest(&self) -> i64 {
+        let as_of = self.given("as_of").and_then(Date::parse_day);
+        as_of.map_or(self.today - 1, Date::days)
+    }
+
+    /// Over the chart: so many months, the one that still runs with them: the same start by day and by month.
+    pub(super) fn spans(&self, period: Period) -> Vec<Choice> {
+        let back = |months: i64| month_of(month_before(self.newest(), months - 1));
+        let year = ("12 months", back(12));
+        // `unnamed`: what a request with no start has
+        let (spans, unnamed) = match period {
+            Period::Day => {
+                let days = ("30 days", fmt::day(self.newest() - 29));
+                ([days, ("3 months", back(3)), year], "30 days")
+            }
+            Period::Week | Period::Month => {
+                let every = ("all", EVERY.to_owned());
+                ([("3 months", back(3)), year, every], "12 months")
+            }
+        };
+        let since = self.given("since");
+        let has_end = self.address.has("until") || self.address.has("month");
+        let spans = spans.map(|(text, start)| {
+            let is_unnamed = text == unnamed;
+            let given = if is_unnamed { "" } else { &*start };
+            Choice {
+                text: text.to_owned(),
+                href: self.to(&TIMES, &[("since", given)]),
+                is_here: !has_end && since.map_or(is_unnamed, |since| since == start),
+            }
+        });
+        spans.into()
+    }
+
+    /// The same question by another period.
+    pub(super) fn by(&self, words: &[(&str, Period)], here: Period, start: Period) -> Vec<Choice> {
+        // the days of the whole record are more than a chart can show
+        let has_every = self.given("since") == Some(EVERY);
+        let of = |(text, period): &(&str, Period)| {
+            let is_long = has_every && *period == Period::Day;
+            let without: &[&str] = if is_long { &TIMES } else { &["cursor"] };
+            let value = if *period == start { "" } else { word(*period) };
+            Choice {
+                text: (*text).to_owned(),
+                href: self.to(without, &[("period", value)]),
+                is_here: here == *period,
+            }
+        };
+        words.iter().map(of).collect()
+    }
+
+    /// The first and the last day of the periods of a document, whose ends are `range`: a week or a month is in it with its
+    /// first day, and then whole.
+    pub(super) fn span(&self, range: &AnswerRange, period: Period) -> (i64, i64) {
+        let from = range.since.as_deref().and_then(fmt::first_of);
+        // the numbers begin with 1970
+        let from = from.unwrap_or_default();
+        let to = fmt::last_day(&range.until).unwrap_or_default();
+        match period {
+            Period::Day => (from, to),
+            Period::Week => {
+                let first = week_of(from);
+                let from = if first == from { from } else { first + 7 };
+                (from, week_of(to) + 6)
+            }
+            Period::Month => {
+                let month = month_before(from, 0);
+                let from = if month == from {
+                    from
+                } else {
+                    month_before(from, -1)
+                };
+                (from, month_before(to, -1) - 1)
+            }
+        }
+    }
+
+    /// The last month, `2026-11`, that is closed at the end of the insert day `as_of` and ends in the request; `None` for a
+    /// request that begins after it, and for a month before 1970, of which no statistics are.
+    pub(super) fn last_month(&self, as_of: &str) -> Option<(String, Range)> {
+        let closed = last_month(as_of)?;
+        let named = self.given("month").or(self.given("until"));
+        let named = named.and_then(last_month);
+        let month = named.map_or(closed.clone(), |named| named.min(closed));
+        let from = self.given("month").or(self.given("since"));
+        if from.and_then(fmt::first_of) > fmt::last_day(&month) {
+            return None;
+        }
+        of_one(&month)
+    }
+
+    /// The newest `most` months of a request that begins before them: the first one, `2025-01`, and `range` from it on.
+    pub(super) fn newest_months(&self, range: Range, most: usize) -> Option<(String, Range)> {
+        let since = self.given("since")?;
+        // `all` is no day
+        let since = fmt::first_of(since).unwrap_or(i64::MIN);
+        let until = self.given("until").and_then(fmt::last_day);
+        let end = until.map_or(self.newest(), |until| until.min(self.newest()));
+        let first = month_before(end, i64::try_from(most).ok()? - 1);
+        let month = month_of(first);
+        let range = Range {
+            since: Since::At(When::parse(&month).ok()?),
+            ..range
+        };
+        (since < first).then_some((month, range))
+    }
+
+    /// The month of the answer (docs/spec/web.md#stats-page, part 2): the last closed one of the request, and while that has
+    /// no number the last one that has one. `counted`: the months of the chart that have one, the oldest first, and after
+    /// them those of the whole request where the document of the chart goes on. `goes_on`: these have a next page too, so
+    /// there can be later ones.
+    pub(super) fn month_of_answer<'a>(
+        &self,
+        as_of: &str,
+        counted: impl Iterator<Item = &'a str>,
+        goes_on: bool,
+    ) -> Option<(String, Range)> {
+        let closed = self.last_month(as_of);
+        let mut newest = None;
+        for month in counted {
+            if closed.as_ref().is_some_and(|(closed, _)| closed == month) {
+                return closed;
+            }
+            newest = Some(month);
+        }
+        // with none at all the parts of the page are still those of the closed month
+        let newest = newest.filter(|_| !goes_on || closed.is_none());
+        newest.and_then(of_one).or(closed)
+    }
+
+    /// A document with a next page can end between two items of one period, which is then on the page after it: that period
+    /// of `starts`, and the way to the page. A document of one period alone is cut nowhere, and its cursor `next` leads on.
+    pub(super) fn cut<'a>(
+        &self,
+        next: Option<&str>,
+        mut starts: impl DoubleEndedIterator<Item = &'a str>,
+    ) -> (Option<&'a str>, Option<String>) {
+        let Some(next) = next else {
+            return (None, None);
+        };
+        let first = starts.next();
+        match starts.next_back() {
+            Some(last) if Some(last) != first => {
+                let href = self.to(&["cursor", "month"], &[("since", last)]);
+                (Some(last), Some(href))
+            }
+            _ => (None, Some(self.to(&[], &[("cursor", next)]))),
+        }
+    }
+
+    /// Against which period each number stands: two more columns of the numbers.
+    pub(super) fn compared(&self) -> Vec<Choice> {
+        let here = self.given("compare").unwrap_or_default();
+        let of = [
+            ("alone", ""),
+            ("against the period before", Compare::Previous.as_str()),
+            ("against a year before", Compare::Year.as_str()),
+        ];
+        let of = of.map(|(text, value)| Choice {
+            text: text.to_owned(),
+            href: self.to(&["cursor"], &[("compare", value)]),
+            is_here: here == value,
+        });
+        of.into()
+    }
+}
+
+/// `month` and the range of it alone.
+fn of_one(month: &str) -> Option<(String, Range)> {
+    let when = When::parse(month).ok()?;
+    let range = Range {
+        since: Since::At(when),
+        until: Some(when),
+    };
+    Some((month.to_owned(), range))
+}
+
+/// The word of a period as a parameter.
+pub(super) fn word(period: Period) -> &'static str {
+    match period {
+        Period::Day => "day",
+        Period::Week => "week",
+        Period::Month => "month",
+    }
+}
+
+/// The Monday of the week of `day`: 1970-01-05 is the first one after the day 0.
+pub(super) fn week_of(day: i64) -> i64 {
+    day - (day - 4).rem_euclid(7)
+}
+
+/// The month of `day`, `2026-11`.
+pub(super) fn month_of(day: i64) -> String {
+    let day = fmt::day(day);
+    day.get(..7).unwrap_or(&day).to_owned()
+}
