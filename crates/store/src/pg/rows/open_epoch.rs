@@ -288,7 +288,7 @@ pub async fn acknowledged(c: &impl GenericClient, epoch: u64) -> Result<(), Erro
 /// The same statement marks the `days` of each row for the four locators: the block stopped after its bodies, perhaps,
 /// and no later run writes their locator rows, as it finds the bodies stored. So the rebuild of the marked days does
 /// (docs/spec/data.md#locators), and until then a read by a locator says that the day is incomplete. The marks go in
-/// the order of `Writer::mark_days`: an epoch of collect that marks the same days waits for them, never in a cycle.
+/// the order of `writer::in_order`: an epoch of collect that marks the same days waits for them, never in a cycle.
 pub async fn release(c: &impl GenericClient, writer: BodyWriter) -> Result<u64, Error> {
     let at = format!("release the epoch numbers of {writer}");
     let row = c

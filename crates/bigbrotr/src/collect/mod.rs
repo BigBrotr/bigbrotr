@@ -1047,7 +1047,9 @@ async fn start(
     let schema = schema(&store, flow::ROLE).await?;
     // The session of the schema lock is the sign of life from here on.
     drop(waiting);
-    let store = store.with_disk(crate::machine::disk_folder().as_deref()).await?;
+    let store = store
+        .with_disk(crate::machine::disk_folder().as_deref())
+        .await?;
     let mut writers = store
         .collect_writers(lock)
         .await?

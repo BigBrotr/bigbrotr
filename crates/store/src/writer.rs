@@ -929,7 +929,8 @@ impl Written {
     /// this one, so they count as those of failed steps.
     fn lost(&mut self, since: Since) {
         self.since = since;
-        self.failed.extend(std::mem::take(&mut self.done).into_keys());
+        self.failed
+            .extend(std::mem::take(&mut self.done).into_keys());
         self.skipped.clear();
     }
 
@@ -979,9 +980,7 @@ impl Written {
             let days: BTreeSet<u16> = raised.map(|b| first_ins(&b.row, &self.found)).collect();
             marks.extend(days.into_iter().map(|d| (Locator::Tags, d)));
         }
-        // One order everywhere, so no two transactions that mark the same days wait in a cycle.
-        marks.sort_unstable_by_key(|&(table, ins)| (ins, table.as_str()));
-        marks
+        in_order(marks)
     }
 
     /// The rows that this epoch writes again over stored keys, by table and month partition: the bodies of stored ids,
@@ -1039,14 +1038,8 @@ impl Writer {
         let bodies = Bodies::new();
         let Lanes { live, bulk } = connections;
         Ok(Lanes {
-            live: Writer::of_lane(
-                clients.live,
-                live,
-                disk.clone(),
-                Lane::Live,
-                bodies.clone(),
-            )
-            .await?,
+            live: Writer::of_lane(clients.live, live, disk.clone(), Lane::Live, bodies.clone())
+                .await?,
             bulk: Writer::of_lane(clients.bulk, bulk, disk, Lane::Bulk, bodies).await?,
         })
     }
@@ -1172,11 +1165,8 @@ impl Writer {
             return Err(Error::CollectLocked);
         }
         let now = SystemTime::now();
-        // The order of `Written::marks`.
-        for ins in days {
-            for table in LOCATORS {
-                marked_day::mark(&tx, table, ins, now).await?;
-            }
+        for (table, ins) in in_order(days.iter().flat_map(|&ins| LOCATORS.map(|t| (t, ins)))) {
+            marked_day::mark(&tx, table, ins, now).await?;
         }
         tx.commit().await.map_err(pg_error(at))?;
         Ok(Completed {
@@ -2027,6 +2017,15 @@ impl Writer {
 struct Copies {
     relays: Vec<u32>,
     hosts: Vec<u32>,
+}
+
+/// The one order of the row locks of `marked_day`: no two transactions that mark the same days wait in a cycle.
+fn in_order<Day: Ord + Copy>(
+    marks: impl IntoIterator<Item = (Locator, Day)>,
+) -> Vec<(Locator, Day)> {
+    let mut marks: Vec<(Locator, Day)> = marks.into_iter().collect();
+    marks.sort_unstable_by_key(|&(table, ins)| (ins, table.as_str()));
+    marks
 }
 
 /// The output of `f` when `run`, else `None` and `f` never runs.

@@ -208,7 +208,9 @@ pub(crate) fn command(args: &RebuildArgs, global: &Global, out: &Out) -> u8 {
     };
     let connected = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await?;
-        store.with_disk(crate::machine::disk_folder().as_deref()).await
+        store
+            .with_disk(crate::machine::disk_folder().as_deref())
+            .await
     });
     let store = match connected {
         Ok(store) => store,

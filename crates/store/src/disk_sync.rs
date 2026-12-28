@@ -283,7 +283,11 @@ async fn prove(ch: &Client, folder: &Path) -> Result<BTreeMap<String, PathBuf>, 
                     continue;
                 };
                 let engine = (disk.free, disk.total);
-                let look = Look { before, engine, after };
+                let look = Look {
+                    before,
+                    engine,
+                    after,
+                };
                 match look.says() {
                     Says::Other => {
                         other.insert(key);
@@ -383,16 +387,27 @@ impl Store {
     pub async fn with_disk(self, folder: Option<&Path>) -> Result<Store, Error> {
         let store = self.on_disk(folder).await?;
         let tables = tables(&store.ch).await?;
-        let open = tables.iter().filter(|t| !t.synced && !t.is_on(&store.proven));
+        let open = tables
+            .iter()
+            .filter(|t| !t.synced && !t.is_on(&store.proven));
         let open: Vec<String> = open.map(|t| t.name.clone()).collect();
         if !open.is_empty() {
             return Err(Error::NotSynced { tables: open });
         }
-        let folders: BTreeSet<_> = store.proven.values().map(|f| f.display().to_string()).collect();
+        let folders: BTreeSet<_> = store
+            .proven
+            .values()
+            .map(|f| f.display().to_string())
+            .collect();
         let folders: Vec<String> = folders.into_iter().collect();
         match folders.is_empty() {
-            true => tracing::info!("the disk: ClickHouse syncs each insert, for no folder here is proven to be on its disk"),
-            false => tracing::info!(folders = folders.join(", "), "the disk: one syncfs for each epoch"),
+            true => tracing::info!(
+                "the disk: ClickHouse syncs each insert, for no folder here is proven to be on its disk"
+            ),
+            false => tracing::info!(
+                folders = folders.join(", "),
+                "the disk: one syncfs for each epoch"
+            ),
         }
         Ok(store)
     }

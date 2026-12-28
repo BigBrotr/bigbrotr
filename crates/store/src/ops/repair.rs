@@ -66,8 +66,7 @@ pub fn boot_id() -> std::io::Result<String> {
 /// Whether the engine or the host started since `stored`: a start of ClickHouse more than 1 s after the stored one (two
 /// reads of one start differ by at most 1 s), or another boot id. With nothing stored no check has run yet, so yes.
 fn started(stored: Option<&Seen>, now: &Seen) -> bool {
-    stored
-        .is_none_or(|s| s.boot_id != now.boot_id || now.clickhouse_start > s.clickhouse_start + 1)
+    stored.is_none_or(|s| s.boot_id != now.boot_id || now.clickhouse_start > s.clickhouse_start + 1)
 }
 
 /// A part that ClickHouse found broken and set aside, of the table `table` in this database.
@@ -177,7 +176,10 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         boot_id: boot_id.to_owned(),
     };
     let stored = checkpoint(store).await?;
-    if let Some(stored) = stored.as_ref().filter(|c| !started(Some(&c.seen), &now_seen)) {
+    if let Some(stored) = stored
+        .as_ref()
+        .filter(|c| !started(Some(&c.seen), &now_seen))
+    {
         let next = Checkpoint {
             seen: stored.seen.clone(),
             broken: stored.broken.clone(),

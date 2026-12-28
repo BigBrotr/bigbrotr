@@ -557,7 +557,10 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         let mut store = store.map_err(UserError::Engine)?;
         if to_disk {
             let folder = machine::disk_folder();
-            store = store.on_disk(folder.as_deref()).await.map_err(UserError::Engine)?;
+            store = store
+                .on_disk(folder.as_deref())
+                .await
+                .map_err(UserError::Engine)?;
         }
         if users {
             whole(&store).await.map_err(UserError::Engine)?;
@@ -574,7 +577,9 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             let secrets = Facts::default().secrets;
             set_users(&store, &secrets, &USERS, machine).await?;
             set_reader(&store, &secrets, POSTGRES_READER).await?;
-            disk_sync::set_form(&store).await.map_err(UserError::Engine)?;
+            disk_sync::set_form(&store)
+                .await
+                .map_err(UserError::Engine)?;
         }
         Ok(report)
     });
