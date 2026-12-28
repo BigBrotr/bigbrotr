@@ -41,7 +41,7 @@ use crate::dial::{DialError, Resolve, Socket};
 use crate::limit::Mark;
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::refused;
-use crate::walk::{CheckResult, EVENT_BYTES_START, Fate, PAGE_START, Step, Walk};
+use crate::walk::{CheckResult, EVENT_BYTES_START, Fate, PAGE_START, Seam, Step, Walk};
 
 /// The history socket closes after this long without work (docs/spec/collect.md#limits).
 const IDLE: Duration = Duration::from_secs(600);
@@ -120,12 +120,16 @@ pub(super) struct History<R> {
     stood: bool,
     /// The request that went out last, while the relay can have closed such a socket before it: until its first frame.
     unheard: Option<Request>,
-    /// The mean size of the events of the last page of a walk that had one, at least `EVENT_BYTES_START`: what a page
-    /// reserves for each (docs/spec/flow.md#permits, item 3).
+    /// What a page of a walk reserves for each event: the mean size of those of the last page that had one, and a quarter
+    /// more, at least `EVENT_BYTES_START` (docs/spec/flow.md#permits, item 3).
     event_bytes: usize,
+    /// The bytes of the last message that credit 0 left without a permit: it is of no event that came.
+    past: u64,
     /// The events that came of the page that credit 0 cut last, until a page comes whole: the next walk starts with a page
     /// of so many (docs/spec/collect.md#page).
     came: Option<usize>,
+    /// Where the credit stopped the last walk of history, and the last revisit, with its access (`Walk::goes_on`).
+    seams: [Option<(Access, Seam)>; 2],
 }
 
 /// One request of the history socket (`History::send`).
@@ -334,7 +338,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             stood: false,
             unheard: None,
             event_bytes: EVENT_BYTES_START,
+            past: 0,
             came: None,
+            seams: [None, None],
         }
     }
 
@@ -606,6 +612,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             false => usize::MAX,
         };
         walk = walk.starts_at(self.came.unwrap_or(usize::MAX).min(fits));
+        let revisit = usize::from(most.is_some());
+        if let Some((access, seam)) = &self.seams[revisit]
+            && *access == s.access
+        {
+            walk = walk.goes_on(seam);
+        }
         if most.is_none() {
             walk = walk.by_month();
         }
@@ -699,7 +711,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         // Credit 0, and the page is larger than its reservation: what came of it counts in no page. The
                         // next walk asks no more than that, with a reservation of its size, so it gets on.
                         Answer::Budget => {
-                            self.measured(events.max(1), bytes);
+                            let past = if events > 0 { self.past } else { 0 };
+                            self.measured(events.max(1), bytes.saturating_sub(past));
                             self.came = Some(events);
                             walk.on_no_credit();
                         }
@@ -744,6 +757,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 let cut = u32::try_from(cut).unwrap_or(u32::MAX);
                 self.ctx.note(|s| s.page = Some(cut));
             }
+        }
+        if let Some(seam) = outcome.seam {
+            self.seams[revisit] = Some((s.access, seam));
         }
         s.window = outcome.window;
         if outcome.whole {
@@ -808,19 +824,22 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The most that one page reserves for events above the start value: 1/16 of the pool, as `page_max` has it, but the
-    /// first page of a walk and any one message fit in it.
+    /// first page of a relay and any two messages fit in it.
     fn page_room(&self) -> usize {
         let part = self.ctx.pool.size(PoolKind::History) / 16;
         usize::try_from(part)
             .unwrap_or(usize::MAX)
             .max(PAGE_START.saturating_mul(EVENT_BYTES_START))
-            .max(self.ctx.shared.limits.message_max)
+            .max(self.ctx.shared.limits.message_max.saturating_mul(2))
     }
 
-    /// A page brought `events` in `bytes`; of a page that brought none, `bytes` are the message that did not fit.
+    /// A page brought `events` in `bytes`; for one that brought none, the event that did not fit. The quarter is for a next
+    /// page with somewhat larger events (start value): with the mean alone each second page would not fit.
     fn measured(&mut self, events: usize, bytes: u64) {
-        let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
-        self.event_bytes = bytes.div_ceil(events).max(EVENT_BYTES_START);
+        let mean = usize::try_from(bytes)
+            .unwrap_or(usize::MAX)
+            .div_ceil(events);
+        self.event_bytes = mean.saturating_add(mean / 4).max(EVENT_BYTES_START);
     }
 
     /// The spot check of a stretch: `ids` asked once by id on the walk's subscription, then its result goes to the
@@ -1603,7 +1622,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 Read::Limit
             }
-            Carved::NoCredit => Read::NoCredit,
+            Carved::NoCredit => {
+                self.past = u64::try_from(text.len()).unwrap_or(u64::MAX);
+                Read::NoCredit
+            }
         }
     }
 

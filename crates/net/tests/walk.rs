@@ -116,6 +116,62 @@ proptest! {
         prop_assert!(run.outcome.cut.is_some() || run.outcome.page >= page);
     }
 
+    /// Rule 7: walks that the credit stops after one whole page each, each from where the one before stopped, end: they cover
+    /// the window second by second, bring every event of it, and at most every second one covers nothing, the one that
+    /// saw a second first. No page of `page` events lies inside one second here: such a second takes a walk with more
+    /// pages. The bound of the walks is two for each second with events, and the last one.
+    #[test]
+    fn one_page_a_walk_gets_on(events in relay_content(), page in 2..=500usize, w in window()) {
+        let mut seconds: HashMap<u64, usize> = HashMap::new();
+        let events: Vec<Ev> = events
+            .into_iter()
+            .filter(|e| {
+                let n = seconds.entry(e.created_at).or_default();
+                *n += 1;
+                *n < page.min(20)
+            })
+            .collect();
+        let relay = FakeRelay::new(&events, page);
+        let (mut left, mut seam, mut ids) = (w, None, HashSet::new());
+        let (mut walks, mut still) = (0, false);
+        while !left.is_empty() {
+            let mut walk = Walk::new(left, None, page);
+            if let Some(seam) = &seam {
+                walk = walk.goes_on(seam);
+            }
+            let mut copies: Option<HashSet<EventId>> = None;
+            let end = loop {
+                match walk.next() {
+                    Step::Request(_) if copies.is_some() => walk.on_no_credit(),
+                    Step::Request(f) => {
+                        let page = relay.answer(&f);
+                        let fates = walk.on_page(&page, true);
+                        let new = page.iter().zip(fates).filter(|(_, f)| *f == Fate::New);
+                        copies = Some(new.map(|(e, _)| e.0).collect());
+                    }
+                    Step::Check { .. } => walk.on_check(CheckResult::Passed),
+                    Step::Done(end) => break end,
+                }
+            };
+            let copies = copies.unwrap();
+            // No known id of what the walk covers is missing in it, so its check has none to ask.
+            for e in events.iter().filter(|e| end.window.contains(e.created_at)) {
+                prop_assert!(copies.contains(&e.id), "{:?} is no copy of its walk", e);
+            }
+            ids.extend(copies);
+            let moved = !end.window.is_empty();
+            prop_assert!(moved || !still, "two walks at {:?} with nothing covered", left);
+            still = !moved;
+            left.t_to = end.window.t_from;
+            seam = end.seam;
+            walks += 1;
+            prop_assert!(walks <= 2 * seconds.len() + 1);
+        }
+        for e in events.iter().filter(|e| asked(e, w, None)) {
+            prop_assert!(ids.contains(&e.id), "lost {:?}", e);
+        }
+    }
+
     /// Rule 12: the walks of a range of five months, each from where the one before ended, down to its bottom. A walk
     /// asks in the end the newest months of its range, whole months but at the bottom, returns every event of them or
     /// names its second in a gap, and covers exactly them, so the range of the next one leaves no event out. The answer
@@ -3966,9 +4022,10 @@ async fn parts_of_the_quota_move_each_walk() {
     }
 }
 
-/// Hostile: each event of the relay has the largest size, 512 KiB, twice a part of the quota. The page of 500 events is
-/// cut, the next walk asks what came of it, and its reservation holds that, so it comes whole whatever the credit does
-/// meanwhile: each part covers more, but for the first, and the history of the relay ends. Source of truth: the corpus.
+/// Hostile: each event of the relay has the largest size, 512 KiB, twice a part of the quota, so each part has one page.
+/// The first one, of 500 events, is cut; the next walk asks what came of it, and its reservation holds that, so it comes
+/// whole whatever the credit does meanwhile: each part but the first covers one second more, and the history of the relay
+/// ends. Source of truth: the corpus.
 #[tokio::test(start_paused = true)]
 async fn event_larger_than_a_part_of_the_quota() {
     const EVENTS: u64 = 12;

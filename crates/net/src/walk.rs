@@ -97,6 +97,21 @@ pub struct Outcome {
     /// The count at which the relay cut an answer of this walk; the size of the last full page, when an answer to a
     /// larger one did not come.
     pub cut: Option<usize>,
+    /// Of a walk that the credit stopped: what the next one has to know (`Walk::goes_on`).
+    pub seam: Option<Seam>,
+}
+
+/// The second at which the credit stopped a walk, and what its last whole page got of it. Rule 2 asks each such second
+/// twice, so walks that get one page each would ask the last second of a window without end if the next one knew nothing
+/// of the page before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seam {
+    second: u64,
+    kinds: Option<Vec<Kind>>,
+    /// Fewer than `CUT_MIN` ids: a second with more is one for a walk with more pages, and can be in doubt.
+    ids: HashSet<EventId>,
+    /// The size of that page, when it was short.
+    short: Option<usize>,
 }
 
 pub struct Walk {
@@ -127,6 +142,9 @@ pub struct Walk {
     acc: Acc,
     /// The ids of the boundary second, the `until` of the request out: asked twice, so they are not new.
     seen: HashSet<EventId>,
+    /// `Seam::ids` of the top second of the window, for the first page: no news of that second, but copies of this session.
+    before: HashSet<EventId>,
+    seam: Option<Seam>,
     /// A short page; a next page with new ids shows that there was more, and one of the same size that the relay cut both
     /// (rule 4).
     short: Option<Short>,
@@ -226,6 +244,8 @@ impl Walk {
             mode,
             acc: Acc::default(),
             seen: HashSet::new(),
+            before: HashSet::new(),
+            seam: None,
             short: None,
             checked: window.t_to,
             pages_since_check: 0,
@@ -249,8 +269,24 @@ impl Walk {
     }
 
     /// The first page asks at most `events`, as more did not fit in what a page reserves; the next ones grow as any other.
+    /// Never one event alone: that can be the one at which the walk before stopped.
     pub fn starts_at(mut self, events: usize) -> Self {
-        self.page = self.page.min(events.max(1));
+        self.page = self.page.min(events.max(2));
+        self
+    }
+
+    /// The walk goes on at the second where one before it, for the same kinds, stopped for the credit (`Outcome::seam`),
+    /// as if it were the same walk. The seam of another second changes nothing.
+    pub fn goes_on(mut self, seam: &Seam) -> Self {
+        if self.window.t_to.checked_sub(1) == Some(seam.second) && self.kinds == seam.kinds {
+            self.before.clone_from(&seam.ids);
+            self.begun = true;
+            let short = seam.short.filter(|count| *count < self.page);
+            self.short = short.map(|count| Short {
+                count,
+                complete: None,
+            });
+        }
         self
     }
 
@@ -355,8 +391,9 @@ impl Walk {
             }
             return Fate::Out;
         }
-        let fate = if boundary != Some(created_at) || !self.seen.contains(&id) {
-            a.new += 1;
+        let at_boundary = boundary == Some(created_at);
+        let fate = if !at_boundary || !self.seen.contains(&id) {
+            a.new += usize::from(!at_boundary || !self.before.contains(&id));
             Fate::New
         } else {
             Fate::Seen
@@ -447,6 +484,16 @@ impl Walk {
             Mode::Split(split) => split.second.saturating_add(1),
             Mode::Check { .. } | Mode::End(_) => self.checked,
         };
+        if let Mode::Walk { until } = self.mode
+            && (1..CUT_MIN).contains(&self.seen.len())
+        {
+            self.seam = Some(Seam {
+                second: until,
+                kinds: self.kinds.clone(),
+                ids: self.seen.clone(),
+                short: self.short.as_ref().map(|short| short.count),
+            });
+        }
         if walked >= self.checked {
             return self.stop(Status::NoCredit);
         }
@@ -499,6 +546,7 @@ impl Walk {
 
     fn end_page(&mut self) {
         let acc = mem::take(&mut self.acc);
+        self.before.clear();
         self.answered = self.answered.max(self.page);
         self.pages_since_check = self.pages_since_check.saturating_add(1);
         self.events_since_check = self.events_since_check.saturating_add(acc.received);
@@ -759,6 +807,7 @@ impl Walk {
             out_of_filter: self.out_of_filter,
             page,
             cut,
+            seam: self.seam.clone(),
         }
     }
 }
