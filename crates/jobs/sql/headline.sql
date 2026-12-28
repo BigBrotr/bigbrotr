@@ -20,8 +20,9 @@ FROM (
   SELECT 'received_bytes_total' AS name, of_all_time, sum(received_bytes), of_all_time
   FROM bb.seen_day HAVING count() > 0
   UNION ALL
+  -- 0: no arrival was recorded, for the record has events
   SELECT 'events_on_relays_total' AS name, of_all_time, sum(events_on_relays), of_all_time
-  FROM bb.seen_day HAVING count() > 0
+  FROM bb.seen_day HAVING sum(events_on_relays) > 0
   UNION ALL
   SELECT 'authors_total' AS name, toDate({kept_from:UInt16}), sumIf(authors, metric = 'events'), of_all_time
   FROM bb.author_dist HAVING count() > 0

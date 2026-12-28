@@ -2718,7 +2718,7 @@ SELECT toDate(t.ins) AS insert_day, t.ref AS reference, lower(hex(t.target)) AS 
        if(t.run = 0, NULL, t.ranked) AS ranked, t.replies AS replies, t.quotes AS quotes, t.reactions AS reactions,
        t.reposts AS reposts, t.zaps AS zaps, nullIf(t.run, 0) AS rank_run, toDate(nullIf(done, 0)) AS as_of
 FROM bigbrotr.cited_day AS t FINAL WHERE t.ins <= done
-COMMENT 'The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time. A removed month leaves it at the next rebuild.';
+COMMENT 'The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. An event stored at meta names no other and is not counted. Read one reference at a time. A removed month leaves it at the next rebuild.';
 
 CREATE OR REPLACE VIEW bb.author_volume_month (
   month       Date             COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',
@@ -3240,7 +3240,7 @@ FROM bigbrotr.deletion_compliance AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.deletion_compliance GROUP BY month)
 GROUP BY t.month, r.url, t.kind
-COMMENT 'What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind.';
+COMMENT 'What each relay did with the targets of the deletion requests that it received. A relay that never had the request is not here, and neither is a target of a restricted kind. A request stored at meta names no target.';
 
 CREATE OR REPLACE VIEW bb.no_holder_left (
   month       Date           COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020.',
@@ -3265,15 +3265,16 @@ CREATE OR REPLACE VIEW bb.selective_absence (
   kind             UInt16            COMMENT 'Event kind.',
   expected         UInt64            COMMENT 'Events that the relay was expected to hold: the denominator of missing_share.',
   refused_or_never UInt64            COMMENT 'Expected events that it never served.',
-  removed          UInt64            COMMENT 'Expected events that it served before and an audit found gone, with no known cause.',
+  removed          Nullable(UInt64)  COMMENT 'Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited.',
   audited          UInt64            COMMENT 'Expected events inside an audit of the relay: the denominator of removed.',
-  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0.',
+  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited.',
   as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
 SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
        r.url AS relay, t.kind AS kind, sum(t.expected) AS expected, sum(t.refused_or_never) AS refused_or_never,
-       sum(t.removed) AS removed, sum(t.audited) AS audited,
-       (refused_or_never + removed) / nullIf(expected, 0) AS missing_share, toDate(any(t.as_of)) AS as_of
+       if(audited = 0 AND expected > 0, NULL, sum(t.removed)) AS removed, sum(t.audited) AS audited,
+       if(isNull(removed) AND refused_or_never = 0, NULL, (refused_or_never + ifNull(removed, 0)) / nullIf(expected, 0)) AS missing_share,
+       toDate(any(t.as_of)) AS as_of
 FROM bigbrotr.selective_absence AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.selective_absence GROUP BY month)
@@ -3288,16 +3289,17 @@ CREATE OR REPLACE VIEW bb.selective_absence_author (
   expected         UInt64            COMMENT 'Events of the author that the relay was expected to hold: 20 or more.',
   days             UInt16            COMMENT 'Distinct created_at days of the expected events: 5 or more.',
   refused_or_never UInt64            COMMENT 'Expected events that it never served.',
-  removed          UInt64            COMMENT 'Expected events that it served before and an audit found gone, with no known cause.',
+  removed          Nullable(UInt64)  COMMENT 'Expected events that it served before and an audit found gone, with no known cause; NULL when none of them was audited.',
   audited          UInt64            COMMENT 'Expected events inside an audit of the relay: the denominator of removed.',
-  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0.',
+  missing_share    Nullable(Float64) COMMENT 'refused_or_never + removed over expected, 0 to 1; NULL when expected is 0, and when none was refused and none audited.',
   as_of            Nullable(Date)    COMMENT 'The insert day of the run that counted the month, UTC.'
 ) AS
 -- one row per key, never summed: the days of two slices do not add
 SELECT toDateOrZero(toString(t.month * 100 + 1)) AS month,
        r.url AS relay, lower(hex(t.author)) AS author, t.kind AS kind, t.expected AS expected, t.days AS days,
-       t.refused_or_never AS refused_or_never, t.removed AS removed, t.audited AS audited,
-       (t.refused_or_never + t.removed) / nullIf(t.expected, 0) AS missing_share, toDate(t.as_of) AS as_of
+       t.refused_or_never AS refused_or_never, if(t.audited = 0, NULL, t.removed) AS removed, t.audited AS audited,
+       if(t.audited = 0 AND t.refused_or_never = 0, NULL, (t.refused_or_never + t.removed) / nullIf(t.expected, 0)) AS missing_share,
+       toDate(t.as_of) AS as_of
 FROM bigbrotr.selective_absence_author AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
 WHERE (t.month, t.as_of) IN (SELECT month, max(as_of) FROM bigbrotr.selective_absence_author GROUP BY month)

@@ -38,7 +38,7 @@ use bigbrotr_query::ReadError;
 use bigbrotr_query::missing::{self, Part, Reason};
 
 use super::address::Address;
-use super::blocks::{Choices, Field, Info, Notice, Source, Title, Tone};
+use super::blocks::{Choices, Field, Info, Notice, Source, Title, Tone, failed};
 use super::chart::{Chart, Tables};
 use super::fmt::{self, DAY_MS, To};
 use super::head::{Context, Share, Visit};
@@ -170,6 +170,28 @@ impl Question {
     }
 }
 
+/// In the place of the numbers `what`: when they are counted for the first time.
+fn not_yet(what: &str, first: &doc::FirstCount) -> Html {
+    let (text, fix) = (first.when(), None);
+    state::block(what, MissingWord::NotYet, &Reason { text, fix })
+}
+
+/// Why a number of a document that gave none is not there: it is still to be counted, or the read failed.
+fn unread(e: &ReadError) -> MissingWord {
+    match e {
+        ReadError::NoStatistics(_) => MissingWord::NotYet,
+        _ => MissingWord::NotRead,
+    }
+}
+
+/// The same in the place of all the numbers `what` of the document.
+fn no_document(what: &str, e: &ReadError) -> Html {
+    match e {
+        ReadError::NoStatistics(first) => not_yet(what, first),
+        e => failed(what, e),
+    }
+}
+
 /// A block under the chart.
 struct Block {
     /// Its own in the page.
@@ -295,10 +317,7 @@ async fn answer<Q: Asks>(
             let page = page::<Q>(&visit, base, asked.own(), question, None, &errors);
             return Ok(super::answer(StatusCode::BAD_REQUEST, page));
         }
-        Err(ReadError::NoStatistics(first)) => {
-            let (text, fix) = (first.when(), None);
-            state::block(Q::NUMBERS, MissingWord::NotYet, &Reason { text, fix })
-        }
+        Err(ReadError::NoStatistics(first)) => not_yet(Q::NUMBERS, &first),
         Err(e) => return Err(e.into()),
     };
     let question = Question {
