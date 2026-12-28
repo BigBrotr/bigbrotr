@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use super::super::marks::winners;
 use super::super::{
-    Body, IN_ORDER, ITEM_BYTES, Item, Reads, by_month, join, one_of, prefix, standing_of,
+    Body, IN_ORDER, Item, Reads, bodies_of, by_month, join, last_with_room, one_of, prefix,
 };
 use super::{Arrival, At, Conditions, is_one, whole_groups};
 use crate::coverage::DAY_S;
@@ -63,13 +63,7 @@ fn full(rows: &[Arrival], new_s: Option<u64>, room: u64) -> String {
     by_key.sort_by_key(|r| (r.created_at / DAY_S, r.kind, &r.pk));
     let by_time = by_time.chunks(rows.len()).map(|rows| run(rows, By::Time));
     let by_key = by_month(&by_key, RUN, |r| r.created_at).map(|rows| run(rows, By::Author));
-    format!(
-        "WITH indexOf([{ids}], substring(e.id, 1, 8)) AS place SELECT {} FROM {} AS e WHERE e.level = 'full' \
-         WINDOW w AS (ORDER BY place) QUALIFY sum(bytes + {ITEM_BYTES}) OVER w <= {room} OR rank() OVER w = 1 \
-         ORDER BY place, id",
-        Body::COLUMNS,
-        standing_of(by_time.chain(by_key))
-    )
+    bodies_of::<Body>(by_time.chain(by_key), "e.level = 'full'", Some(ids), room)
 }
 
 /// The conditions of the bodies of `rows`: the ids decide. The key has one for each kind, because the engine takes longer
@@ -167,8 +161,7 @@ impl Reads<'_> {
         let growth = if n < rows.len() { 1 } else { 2 };
         // Its own time too: a page that the time ends here would be asked again without end.
         self.deadline = Instant::now() + self.budget.max_time;
-        let read = u64::try_from(bodies.len()).unwrap_or(u64::MAX);
-        if let Some(last) = bodies.last().filter(|last| last.found() > read) {
+        if let Some(last) = last_with_room(&bodies) {
             let last = prefix(last.id());
             let last = rows.iter().position(|r| r.idp == last);
             n = last.map_or(n, |last| whole_groups(&rows, last + 1, is_one));

@@ -7,6 +7,7 @@
 mod tail;
 
 use std::collections::{HashMap, HashSet};
+use std::iter;
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventItem;
@@ -16,8 +17,8 @@ use serde::Deserialize;
 
 use super::estimate::of_keys;
 use super::{
-    Absent, BATCH, Body, Fetched, Group, IN_ORDER, Item, Loc, Member, OF_BODY, OF_SEEN, RUN, Read,
-    Reads, body_reads, one_of, prefix, sightings, unhex, whole_groups, window,
+    Absent, BATCH, Body, Group, IN_ORDER, Item, Loc, Member, OF_BODY, OF_SEEN, Order, RUN, Read,
+    Reads, body_read, last_with_room, one_of, prefix, sightings, unhex, whole_groups, window,
 };
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
@@ -439,33 +440,30 @@ impl Reads<'_> {
         let member = c.member();
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
         let of_seen = if f.relay.is_some() { OF_SEEN } else { 0 };
-        let (mut asked, mut room) = (rows.len(), self.room());
-        let (n, found, is_all) = loop {
-            let bodies = |n: usize, run: usize| {
-                body_reads::<Body>(f, None, "", (&locs[..n], run), &member, room)
-            };
-            let (n, run) = self
-                .fitting(
-                    f,
-                    &groups[..asked],
-                    (RUN, of_keys(asked, OF_BODY + of_seen)),
-                    |n, run| bodies(n, run).into_iter().chain(seen(n)).collect(),
-                )
-                .await?;
-            let fetched: Fetched<Body> = self.fetch_bodies(f, &bodies(n, run), room).await?;
-            if !fetched.is_cut {
-                break (n, fetched.rows, n == asked);
-            }
-            // The bodies come by `created_at`, so those of a cut are not the first ones by arrival: read fewer rows.
-            let ends = |i: &usize| groups[*i] != groups[i - 1];
-            let fewer = (1..=fetched.rows.len().min(n / 2)).rev().find(ends);
-            match fewer.or_else(|| (1..n).find(ends)) {
-                Some(fewer) => asked = fewer,
-                None if self.held == 0 => room = u64::MAX,
-                // the next event is for the next page
-                None => return Ok(0),
-            }
+        let room = self.room();
+        let bodies = |n: usize, run: usize| {
+            body_read::<Body>(f, Order::Asked, "", (&locs[..n], run), &member, room)
         };
+        let (mut n, run) = self
+            .fitting(
+                f,
+                &groups,
+                (RUN, of_keys(rows.len(), OF_BODY + of_seen)),
+                |n, run| iter::once(bodies(n, run)).chain(seen(n)).collect(),
+            )
+            .await?;
+        let is_all = n == rows.len();
+        let found: Vec<Body> = self.read(&bodies(n, run), f).await?;
+        let bytes = found.iter().map(Item::bytes).fold(0, u64::saturating_add);
+        if bytes > room && self.held > 0 {
+            // the first event is over the room, so it is for the next page
+            return Ok(0);
+        }
+        let last = last_with_room(&found).map(|last| prefix(&last.id));
+        let last = last.and_then(|last| rows.iter().position(|r| r.idp == last));
+        if let Some(last) = last {
+            n = whole_groups(rows, last + 1, is_one);
+        }
         let found = self.seen_on_relay(f, found).await?;
 
         let mut of: HashMap<(String, u16, u64, String), Vec<&Body>> = HashMap::new();
