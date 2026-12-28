@@ -315,10 +315,11 @@ impl Query {
         Some(hash.finish())
     }
 
-    /// A hash of the state of every table of the statistics. The job of a table writes its state after its rows (docs/spec/statistics.md#checkpoint), so an answer that was read
-    /// after a state has at least the rows of that state. The headline log has no state: the turns of its names stand for
-    /// it, which the job marks after their rows, also for a name that got none. An answer about a role that is off and
-    /// never counted ends yesterday, so the day is of the state too.
+    /// A hash of the state of every table of the statistics. The job of a table writes its state after its rows
+    /// (docs/spec/statistics.md#checkpoint), so an answer that was read after a state has at least the rows of that
+    /// state. The headline log has no state: the turns of its names stand for it, which the job marks after their rows,
+    /// also for a name that got none. An answer about a role that is off and never counted ends yesterday, so the day
+    /// is of the state too.
     async fn state_of_tables(&self, budget: Budget) -> Option<u64> {
         let sql = "SELECT sipHash64(arraySort(groupArray((toString(tbl), done_ins, epoch, canon, \
                    ifNull(canon_removed, 0), kept_months, toString(state), toUnixTimestamp64Milli(updated)))), \
