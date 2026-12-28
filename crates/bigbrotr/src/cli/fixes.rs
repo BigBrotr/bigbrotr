@@ -77,13 +77,12 @@ static SERVICES: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 /// Literals that start with the name of this program or of Compose and go on as a sentence or a title, with the command
 /// that each names.
-const SENTENCES: [(&str, &str); 14] = [
+const SENTENCES: [(&str, &str); 13] = [
     ("bigbrotr has another version", "bigbrotr"),
     (
         "bigbrotr init {}{DOT}this folder becomes an installation",
         "bigbrotr init",
     ),
-    ("bigbrotr {command} does not run yet", "bigbrotr {command}"),
     (
         "bigbrotr prune [OPTIONS] --before",
         "bigbrotr prune --before <YYYY-MM>",
