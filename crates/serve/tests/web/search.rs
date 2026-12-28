@@ -78,11 +78,12 @@ fn ids(doc: &Value) -> Vec<String> {
         .collect()
 }
 
-// Property (`web::search_page`): the list of a search has the items of `/v1/events?search=` in their order, for words and
-// for a phrase, with the most that match over it; a query with no word shows the text of the refusal and keeps the form;
-// with no words there is no search. While no month of the index is built, and with the search off, the page says so, with
-// the share that is built or the forms that the box takes, and never that nothing matches. Source of truth: the texts
-// written here, `/v1/events` over the same socket, and docs/spec/web.md#search.
+// Property (`web::search_page`): the list of a search has the items of `/v1/events?search=` in their order, for
+// words and for a phrase, with their number over it, or the most that match where the list goes on; a query with no
+// word shows the text of the refusal and keeps the form; with no words there is no search. While no month of the
+// index is built, and with the search off, the page says so, with the share that is built or the forms that the box
+// takes, and never that nothing matches. Source of truth: the texts written here, `/v1/events` over the same socket,
+// and docs/spec/web.md#search.
 #[tokio::test]
 async fn search_page() {
     let db = five().await;
@@ -102,12 +103,16 @@ async fn search_page() {
             (found.clone(), found),
             "{doc}"
         );
-        let most = thousands(doc["matching_at_most"].as_u64().unwrap());
+        // one page holds them all, so their number is exact; that of a list that goes on is the one of the index
         let text = said(&tags(page.text()));
-        assert!(
-            text.contains(&format!("At most {most} events match")),
-            "{text}"
+        let all = format!(
+            "{} events match",
+            thousands(doc["matching_at_most"].as_u64().unwrap())
         );
+        assert!(text.contains(&all) && !text.contains("At most"), "{text}");
+        let first = get(addr, &format!("/events?search={words}&limit=1")).await;
+        let text = said(&tags(first.text()));
+        assert!(text.contains(&format!("At most {all}")), "{text}");
     }
     let no_word = get(addr, "/events?search=%21%21").await;
     let text = said(&tags(no_word.text()));

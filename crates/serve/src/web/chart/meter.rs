@@ -61,7 +61,7 @@ struct Drawn {
 
 #[derive(Template)]
 #[template(
-    source = r#"<div class="meter" role="img" aria-label="{{ what }}"{% if let Some(id) = id %} aria-describedby="nums-{{ id }}"{% endif %}>{% for part in parts %}{% if !part.width.is_empty() %}<i class="{{ part.share.class() }} {{ part.width }}" title="{{ part.name }} {{ part.count }}"></i>{% endif %}{% endfor %}</div>"#,
+    source = r#"<span class="meter" role="img" aria-label="{{ what }}"{% if let Some(id) = id %} aria-describedby="nums-{{ id }}"{% endif %}>{% for part in parts %}{% if !part.width.is_empty() %}<i class="{{ part.share.class() }} {{ part.width }}" title="{{ part.name }} {{ part.count }}"></i>{% endif %}{% endfor %}</span>"#,
     ext = "html"
 )]
 struct Bar<'a> {
