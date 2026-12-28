@@ -440,7 +440,7 @@
       ]
     },
     "Broken": {
-      "description": "The addresses that a broken path does not reach.",
+      "description": "The addresses that a broken path does not reach. A closed list.",
       "oneOf": [
         {
           "description": "Every address.",
