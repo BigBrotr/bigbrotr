@@ -43,7 +43,7 @@
   <p class="cap">This page ends here, at the most that one request may read: every event of the filter that was created after {{ read_to }} is on this page or on one before it.</p>
   {%- endif %}
   {%- if !list.restricted_kinds.is_empty() %}
-  <p class="cap">The kinds {{ self.left_out() }} (private messages and the data of applications) are left out, stored or not: this installation shows them only with a token.</p>
+  <p class="cap">The {{ self.left_out() }} (private messages and the data of applications) are left out, stored or not: this installation shows them only with a token.</p>
   {%- endif %}
   <div class="pager"><span>{% if is_at_end %}the end of the data at {{ self.at() }}{% else %}{{ fmt::number(rows) }} on this page{% if next.is_none() %}&nbsp;· the end of the list{% endif %}{% endif %}</span><span class="pager-r"><span class="sizes">{% for (n, href) in sizes %}{% if !loop.first %}&nbsp;· {% endif %}<a href="{{ href }}"><span class="d">{{ n }}</span></a>{% endfor %} rows</span>
   {%- if !is_first %}<a class="btn" href="{{ first }}">First page</a>{% endif %}

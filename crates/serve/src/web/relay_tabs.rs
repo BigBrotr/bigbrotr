@@ -509,15 +509,32 @@ struct Removed {
 }
 
 impl Removed {
-    /// `missing`: that of the document of the relay.
-    fn new(r: &Removals, missing: &Missing) -> Removed {
+    /// The newest months: those of the statistics, else the last one, which the document of the relay has. Each document
+    /// says of its own months why one has no number of `deleted`.
+    fn months(doc: &RelayDoc, stats: Option<&StatsRelayDoc>) -> Vec<Removed> {
+        let of_stats = stats.and_then(|stats| Some((stats.removals.as_ref()?, &stats.missing)));
+        let (mut removals, path, missing): (Vec<&Removals>, _, _) = match of_stats {
+            Some((months, missing)) => (months.iter().collect(), "removals.deleted", missing),
+            None => {
+                let last = doc.collection.as_ref().and_then(|c| c.removals.as_ref());
+                let last = last.into_iter().collect();
+                (last, "collection.removals.deleted", &doc.missing)
+            }
+        };
+        removals.sort_by(|a, b| b.month.cmp(&a.month));
+        let newest = removals.into_iter().take(MONTHS);
+        newest.map(|r| Removed::new(r, path, missing)).collect()
+    }
+
+    /// `path`: where `missing` has the word of `deleted`.
+    fn new(r: &Removals, path: &str, missing: &Missing) -> Removed {
         let deleted = r.deleted.map(fmt::number);
         Removed {
             month: r.month.clone(),
             causes: [
                 fmt::number(r.retention),
                 fmt::number(r.superseded),
-                state::value(deleted, "collection.removals.deleted", missing),
+                state::value(deleted, path, missing),
                 fmt::number(r.expired),
                 fmt::number(r.unexplained),
                 fmt::number(r.back),
@@ -573,11 +590,6 @@ fn of_collection(
     coverage: &CoverageDoc,
 ) -> Part {
     let collection = doc.collection.as_ref();
-    let one = collection.and_then(|c| c.removals.as_ref());
-    let months = stats.and_then(|stats| stats.removals.as_deref());
-    let mut removals: Vec<&Removals> =
-        months.map_or_else(|| one.into_iter().collect(), |m| m.iter().collect());
-    removals.sort_by(|a, b| b.month.cmp(&a.month));
     let history = collection.and_then(|c| c.history.as_ref());
     let nip11 = doc.latest.nip11.as_ref();
     let declared = nip11.and_then(|nip11| cells::retention(nip11.retention.as_deref()?));
@@ -594,11 +606,7 @@ fn of_collection(
     let html = Html::of(&Collection {
         missing: (!doc.collected)
             .then(|| state::block("What the record has of this relay", word, &why(word))),
-        removals: removals
-            .into_iter()
-            .take(MONTHS)
-            .map(|r| Removed::new(r, &doc.missing))
-            .collect(),
+        removals: Removed::months(doc, stats),
         declared,
         delays: delays(
             stats
@@ -957,12 +965,16 @@ mod tests {
     }
 
     fn collection(removals: &[Removals], buckets: &[ArrivalDelay]) -> Html {
-        let path = "collection.removals.deleted".to_owned();
-        let missing = Missing(vec![(path, MissingWord::NotCollected)]);
-        let removals = removals.iter().map(|r| Removed::new(r, &missing));
+        let path = "removals.deleted";
+        let missing = Missing(vec![(path.to_owned(), MissingWord::NotCollected)]);
+        let removals = removals.iter().map(|r| Removed::new(r, path, &missing));
+        page(removals.collect(), buckets)
+    }
+
+    fn page(removals: Vec<Removed>, buckets: &[ArrivalDelay]) -> Html {
         Html::of(&Collection {
             missing: None,
-            removals: removals.collect(),
+            removals,
             declared: None,
             delays: delays(buckets),
             vantage: None,
@@ -1000,6 +1012,41 @@ mod tests {
         assert_eq!(found[0], "2026-11|41|7|5|2|3|11|1,000|0.3 %|");
         assert!(found[1].starts_with("2026-10|41|7|5|2|3|0|0|"), "{found:?}");
         assert!(found[1].ends_with("not audited|"), "{found:?}");
+    }
+
+    // Property: a month with no number of `deleted` has the word of the document that has the month: that of the statistics
+    // for each of their months, whatever the relay document says of its last one, and that of the relay document when no
+    // statistics came. Source of truth: the golden documents of docs/spec/api.md, with the words written here.
+    #[test]
+    fn a_month_has_the_word_of_its_document() {
+        let word = |path: &str, word| Missing(vec![(path.to_owned(), word)]);
+        let text = include_str!("../../../core/tests/golden/relay-1.json");
+        let mut doc: RelayDoc = serde_json::from_str(text).unwrap();
+        doc.missing = word("collection.removals.deleted", MissingWord::NotCollected);
+        let of_no_request = |month: &str| {
+            let gone = GoneByCause {
+                retention: 0,
+                superseded: 2_611,
+                deleted: None,
+                expired: 41,
+                unexplained: 112,
+            };
+            Removals::new(month.to_owned(), &gone, 12, 1_220_400)
+        };
+        doc.collection.as_mut().unwrap().removals = Some(of_no_request("2026-11"));
+        let text = include_str!("../../../core/tests/golden/stats.relay-1.json");
+        let mut stats: StatsRelayDoc = serde_json::from_str(text).unwrap();
+        stats.missing = word("removals.deleted", MissingWord::NotMeasured);
+        let months = stats.removals.as_mut().unwrap();
+        months.insert(0, of_no_request("2026-10"));
+
+        let found = rows(&page(Removed::months(&doc, Some(&stats)), &[]));
+        assert!(found[0].starts_with("2026-11|0|2,611|340|"), "{found:?}");
+        let older = "2026-10|0|2,611|not measured by this installation|";
+        assert!(found[1].starts_with(older), "{found:?}");
+        let found = rows(&page(Removed::months(&doc, None), &[]));
+        let last = "2026-11|0|2,611|not collected|";
+        assert!(found[0].starts_with(last) && found.len() == 1, "{found:?}");
     }
 
     // Property: a bucket of the arrival delay is in the part that its start is in, a part is a share of the events of its

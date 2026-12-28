@@ -32,7 +32,7 @@
 <section class="block" id="deletion" aria-labelledby="h-deletion">
   <div class="head"><h2 id="h-deletion">What the author asked</h2></div>
   {%- for request in requests %}
-  <p class="say">The author asked to {{ request.words }} on {{ request.at }} (kind <span class="d">{{ request.kind }}</span> event <a href="{{ request.path }}">{{ request.id }}</a>).
+  <p class="say">The author asked to {{ request.words }} on {{ request.at }} (kind {{ page.context.kind_link(*request.kind) }} event <a href="{{ request.path }}">{{ request.id }}</a>).
   {%- if let Some([gone, served, announced, unknown]) = request.since %} Since then: {% if *gone > 0 %}<a href="#gone">not returned when asked</a>{% else %}not returned when asked{% endif %} by {{ fmt::relays(gone) }}&nbsp;· still served by {{ fmt::number(served) }}&nbsp;· still announced by {{ fmt::number(announced) }}&nbsp;· unknown {{ fmt::number(unknown) }}.{% endif %}</p>
   {%- endfor %}
 </section>

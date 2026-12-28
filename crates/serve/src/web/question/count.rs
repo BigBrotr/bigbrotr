@@ -180,7 +180,7 @@ impl<'a> Denominator<'a> {
             collected: fmt::number(self.collected),
             href: context.to("/coverage", &format!("?month={}", self.month)),
             month: month_said(self.month),
-            kind: self.kind.map(|kind| Html::text(&kind.to_string())),
+            kind: self.kind.map(|kind| context.kind_link(kind)),
             is_low: self.is_low,
         })
     }

@@ -792,6 +792,13 @@ async fn presence_by_session_and_prune() {
         let cases = beside_a_prune(&db, state).await;
         judge(&db, &mut t, &cases).await;
     }
+    // A later removal of the author that found nothing, so names no table, took none of these away.
+    let nothing = format!(
+        "INSERT INTO prune_log VALUES (3, fromUnixTimestamp64Milli({AT}), 'author', '\"{P1}\"', [], 'done', 3, 0, now64(3))"
+    );
+    db.clickhouse().query_raw(&nothing).execute().await.unwrap();
+    let cases = beside_a_prune(&db, "done").await;
+    judge(&db, &mut t, &cases).await;
 }
 
 async fn session_parts(db: &TempDb) -> u64 {

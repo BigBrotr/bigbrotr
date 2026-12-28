@@ -382,6 +382,7 @@ fn ranked(countries: &[&RelayCount], scope: &str) -> Chart {
     let rows: Vec<Rank<'_>> = named
         .iter()
         .map(|(name, link, value)| Rank {
+            counted: None,
             name,
             link: link.as_deref(),
             value: *value,

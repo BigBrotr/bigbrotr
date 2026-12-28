@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::unix_ms;
 use serde::Deserialize;
 
-use super::{Lock, room};
+use super::{Lock, author, room};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::ops::bulk;
@@ -367,34 +367,37 @@ pub async fn copies(store: &Store, table: &str) -> Result<Vec<Copied>, Error> {
         .map_err(ch_error("read the copies of removed months"))
 }
 
-/// The statement that puts the rows of `copies`, copies of `table`, into `into`, a table with the same columns.
+/// The statement that puts the rows of `copies`, copies of `table`, into `into`, a table with the same columns, without
+/// those of an author whose removal ended after the copy.
 pub async fn back(
     store: &Store,
     table: &str,
     into: &str,
     copies: &[Copied],
 ) -> Result<String, Error> {
-    let row: String = store
+    let columns: Vec<(String, String)> = store
         .clickhouse()
         .query(
-            "SELECT concat('Tuple(', arrayStringConcat(groupArray(type), ', '), ')') FROM ( \
-               SELECT type FROM system.columns WHERE database = currentDatabase() AND table = ? \
-               AND default_kind NOT IN ('ALIAS', 'MATERIALIZED') ORDER BY position)",
+            "SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = ? \
+             AND default_kind NOT IN ('ALIAS', 'MATERIALIZED') ORDER BY position",
         )
         .bind(table)
-        .fetch_one()
+        .fetch_all()
         .await
         .map_err(ch_error(format!("read the columns of {table}")))?;
-    let row = row.replace('\\', "\\\\").replace('\'', "\\'");
-    let of: Vec<(u32, u64)> = copies.iter().map(|c| (c.month, c.at)).collect();
-    Ok(format!(
-        "INSERT INTO {into} SELECT untuple(CAST(row, '{row}')) FROM {COPIES} \
+    let types: Vec<&str> = columns.iter().map(|(_, of)| of.as_str()).collect();
+    let row = types.join(", ").replace('\\', "\\\\").replace('\'', "\\'");
+    let of: Vec<String> = copies
+        .iter()
+        .map(|c| format!("({}, {})", c.month, c.at))
+        .collect();
+    let rows = format!(
+        "SELECT CAST(row, 'Tuple({row})') AS r, at FROM {COPIES} \
          WHERE tbl = '{table}' AND row != '' AND (month, at) IN ({})",
-        of.iter()
-            .map(|(month, at)| format!("({month}, {at})"))
-            .collect::<Vec<_>>()
-            .join(", ")
-    ))
+        of.join(", ")
+    );
+    let rows = author::since_removal(table, &columns, &rows);
+    Ok(format!("INSERT INTO {into} {rows}"))
 }
 
 /// Forgets the copies of `months` of `table`: a person asked that nothing counts them (`rebuild --drop-removed`).
