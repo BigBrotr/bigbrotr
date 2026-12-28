@@ -170,6 +170,29 @@ fn reads_at_once(release: &Release, made: &mut Made) {
     );
 }
 
+/// Property: `status` says one thing of the record in every container: the line `stored` of each role is that of the
+/// reads, with the number of sightings or the same reason for none. Each container has the password of its own user
+/// alone. Source of truth: it is one installation.
+fn one_count_in_each_container(release: &Release) {
+    let stored = |service: &str| {
+        let out = release.compose(&[&EXEC[..], &[service, "bigbrotr", "status"]].concat());
+        let text = String::from_utf8(out.stdout).unwrap();
+        let (_, rest) = text
+            .split_once("\nstored")
+            .unwrap_or_else(|| panic!("{service}: {text}{}", String::from_utf8_lossy(&out.stderr)));
+        let lines = rest.lines().enumerate();
+        let own = lines.take_while(|(n, line)| *n == 0 || line.starts_with(' '));
+        // the first day has the time of its read
+        let own = own.map(|(_, line)| line.split(", at ").next().unwrap().trim());
+        own.collect::<Vec<_>>().join("\n")
+    };
+    let of_reads = stored("reader");
+    assert!(of_reads.contains("sightings"), "{of_reads}");
+    for role in ["collect", "census", "maintain", "serve"] {
+        assert_eq!(stored(role), of_reads, "{role}");
+    }
+}
+
 /// Property: an answer larger than the memory of the service goes through it as it comes, beside other reads. Source of
 /// truth: the bytes that came, `mem_limit` of its container and the exit codes.
 fn a_large_answer_goes_through(release: &Release) {
@@ -650,6 +673,9 @@ pub(super) fn cases(release: &Release) {
     let mut cases = Cases::default();
     let made = &mut Made::of(release);
     cases.run("reads_at_once", || reads_at_once(release, made));
+    cases.run("one_count_in_each_container", || {
+        one_count_in_each_container(release);
+    });
     cases.run("a_large_answer_goes_through", || {
         a_large_answer_goes_through(release);
     });

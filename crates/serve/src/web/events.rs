@@ -873,16 +873,18 @@ fn skipped(list: &EventsDoc) -> Option<Html> {
     Some(notice.into())
 }
 
-/// The notice in the place of the list, for a filter whose every kind needs a token.
+/// The kinds of the filter that need a token, where there is no list with a line for them.
 fn restricted(list: &EventsDoc) -> Option<Html> {
-    let is_else = list.items.is_some() || !list.untagged_kinds.is_empty();
-    if is_else || list.restricted_kinds.is_empty() {
-        return None;
-    }
+    let kinds: Vec<String> = list.restricted_kinds.iter().map(u16::to_string).collect();
+    let kinds = match (&list.items, kinds.as_slice()) {
+        (Some(_), _) | (None, []) => return None,
+        (None, [kind]) => format!("kind {kind}"),
+        (None, kinds) => format!("kinds {}", kinds.join(", ")),
+    };
     let line = "They are private messages, gift wraps and the data of applications. This page does not say whether there \
                 are any.";
     let notice = Notice {
-        lead: "Events of these kinds are shown only with a token".to_owned(),
+        lead: format!("Events of {kinds} are shown only with a token"),
         lines: vec![Html::text(line)],
         ..Notice::default()
     };
@@ -1227,6 +1229,15 @@ mod tests {
         let lead = format!("Not measured by this installation: {why}");
         assert!(page.contains(&lead), "{page}");
         assert!(!page.contains("id=\"list\""), "{page}");
+        assert!(!page.contains("only with a token"), "{page}");
+        // with no list the page still names the kinds that need a token
+        let beside = |doc: &mut EventsDoc| {
+            none(doc);
+            doc.restricted_kinds = vec![4];
+        };
+        let page = page_of("kinds=1,4,7", beside, None);
+        let token = "Events of kind 4 are shown only with a token";
+        assert!(page.contains(&lead) && page.contains(token), "{page}");
         let some = |doc: &mut EventsDoc| doc.untagged_kinds = vec![KindRange::One(7)];
         let page = page_of("kinds=1,7", some, Some(Total::AtLeast(2)));
         let lead = format!("There can be more events with this tag: {why}");
@@ -1258,7 +1269,7 @@ mod tests {
             doc.items = None;
         };
         let page = page_of("kinds=4", none, None);
-        let lead = "Events of these kinds are shown only with a token";
+        let lead = "Events of kind 4 are shown only with a token";
         assert!(page.contains(lead), "{page}");
         assert!(
             !page.contains("id=\"list\"") && !page.contains("not collected"),

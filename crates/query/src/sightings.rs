@@ -24,8 +24,8 @@ const FIRST_DAY: u64 = 2_000_000;
 type Arrivals = (u64, Option<i64>, Option<i64>);
 
 /// Up to the last closed insert day, from the statistics, which hold no row of a sighting; before the first one, what
-/// a read of `FIRST_DAY` rows can count of the record. `ch`: the client of a user that takes a setting, as `reader`
-/// does and `reader_public` does not.
+/// a read of `FIRST_DAY` rows can count of the record. `ch`: the client of a user that takes a setting, as that of each
+/// role does and `reader_public` does not.
 pub async fn sightings(ch: &Client) -> Sightings {
     let ends = Instant::now() + WITHIN;
     match timeout_at(ends, closed(ch)).await {
@@ -74,14 +74,16 @@ async fn closed(ch: &Client) -> Result<Option<Sightings>, Error> {
 }
 
 /// Of every sighting now, by the rules of the statistics: the pseudo relay of an import is no relay, and its time is
-/// none of this installation.
+/// none of this installation. The map of the relays is read as a table: the users of collect and census have no
+/// `dictGet`.
 async fn so_far(ch: &Client) -> Result<Sightings, Error> {
     let sql = format!(
         "SELECT assumeNotNull((SELECT count() FROM (SELECT 1 FROM events LIMIT 1))), count(), {} FROM ( \
-           SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canon, \
-             minOrNullIf(first_seen, src = 0) AS at \
-           FROM sightings WHERE relay NOT IN (SELECT id FROM relays WHERE network = 'import') \
-           GROUP BY created_at, id, canon) \
+           SELECT if(c.canonical = 0, s.relay, c.canonical) AS canon, minOrNullIf(s.first_seen, s.src = 0) AS at \
+           FROM sightings AS s \
+           LEFT ANY JOIN (SELECT toUInt32(relay) AS relay, canonical FROM canon) AS c ON c.relay = s.relay \
+           WHERE s.relay NOT IN (SELECT id FROM relays WHERE network = 'import') \
+           GROUP BY s.created_at, s.id, canon) \
          SETTINGS max_rows_to_read = {FIRST_DAY}, max_execution_time = {}",
         arrivals("canon", "at", "at"),
         WITHIN.as_secs()

@@ -190,9 +190,14 @@ impl Asks for Summary {
             first: None,
             until: super::own::month_of(first - 1),
         });
+        let is_empty = doc.items.is_empty();
         let mut words = doc.missing.0.iter().map(|(_, word)| *word);
-        let is_not_yet = doc.items.is_empty() && words.clone().any(|w| w == MissingWord::NotYet);
-        let word = words.next().filter(|_| doc.items.is_empty());
+        let is_not_yet = is_empty && words.any(|word| word == MissingWord::NotYet);
+        // one word for the page only where each of its numbers has it
+        let of = |name: Headline| state::word(name.as_str(), &doc.missing);
+        let mut words = self.names().into_iter().map(of);
+        let word = words.next().flatten();
+        let word = word.filter(|word| is_empty && words.all(|of| of == Some(*word)));
         let question = Question {
             silent: word.filter(|_| !is_not_yet),
             // the word is of a month that will come, and of one before the first count, which will not

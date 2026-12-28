@@ -70,6 +70,18 @@ pub(crate) fn clickhouse(
     })
 }
 
+/// The users that may count the record, the one with the fewest rights first.
+const COUNTS: [User; 4] = [User::Reader, User::Census, User::Collect, User::Admin];
+
+/// `clickhouse` for a command that counts the record in the container of any role (docs/spec/cli.md#status), each of
+/// which has the password of its own user: the first of `COUNTS` that has one here. `None`: there is no login.
+pub(crate) fn clickhouse_that_counts(env: &impl Fn(&str) -> Option<String>) -> Option<String> {
+    let logins = COUNTS
+        .into_iter()
+        .map(|user| clickhouse(user, env).ok().flatten());
+    logins.flatten().next()
+}
+
 /// `BIGBROTR_POSTGRES_URL` of `env`, with its password when it names a user of the installation and no password.
 pub(crate) fn postgres(env: &impl Fn(&str) -> Option<String>) -> Result<Option<String>, Refused> {
     let user = |login: Option<&str>| POSTGRES.into_iter().find(|user| login == Some(*user));
@@ -179,6 +191,26 @@ mod tests {
             "postgres://bigbrotr:p%3Fq%23r%20%C3%A9@postgres:5432/bigbrotr"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    // Property: a command that counts takes the login that its container has, that of the reads before each other one,
+    // and none where no file is there. Source of truth: the services of docs/spec/deploy.md#services, each with the
+    // secret of its own user.
+    #[test]
+    fn a_count_takes_the_login_that_is_there() {
+        for (test, there, user) in [
+            ("reads", &["ch_reader", "ch_admin"][..], Some("reader")),
+            ("collect", &["ch_collect"][..], Some("collect")),
+            ("census", &["ch_census"][..], Some("census")),
+            ("maintain", &["ch_admin"][..], Some("admin")),
+            ("none", &["pg_bigbrotr"][..], None),
+        ] {
+            let files: Vec<_> = there.iter().map(|name| (*name, "p", 0o600)).collect();
+            let (dir, env) = env(&format!("counts-{test}"), &files, RELEASE.0, RELEASE.1);
+            let want = user.map(|user| format!("http://{user}:p@clickhouse:8123/bigbrotr"));
+            assert_eq!(clickhouse_that_counts(&env), want, "{test}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
     }
 
     #[test]

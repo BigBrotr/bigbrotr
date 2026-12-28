@@ -83,6 +83,7 @@ pub use presence::{FoundEvent, SeenEvent};
 pub use rank::{MOST_ESTIMATED, RankAsk, Walked, Walks, walk};
 pub use sightings::sightings;
 pub use so_far::KindsSoFar;
+pub use untagged::Lacks;
 
 use filter::invalid;
 use kept::Kept;

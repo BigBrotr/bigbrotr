@@ -233,9 +233,7 @@ impl Engines {
     fn of_env() -> Result<Engines, Failure> {
         Ok(Engines {
             postgres: crate::postgres_url()?,
-            clickhouse: crate::login::clickhouse(User::Reader, &crate::env)
-                .ok()
-                .flatten(),
+            clickhouse: crate::login::clickhouse_that_counts(&crate::env),
         })
     }
 }
@@ -276,7 +274,10 @@ pub(crate) async fn view(
 
 /// The one count of sightings, from the ClickHouse of the URL `clickhouse`.
 pub(crate) async fn sightings(clickhouse: Option<&str>) -> Sightings {
-    match clickhouse.and_then(bigbrotr_store::clickhouse_at) {
+    let Some(url) = clickhouse else {
+        return Sightings::none(MissingWord::NoLogin);
+    };
+    match bigbrotr_store::clickhouse_at(url) {
         Some(ch) => bigbrotr_query::sightings(&ch).await,
         None => Sightings::none(MissingWord::NotRead),
     }
