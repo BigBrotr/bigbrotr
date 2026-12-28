@@ -588,16 +588,18 @@ impl Hub {
     }
 
     /// Takes out of the end `e` of a session what `unproved` said of it: the session covers only what lies above that
-    /// top, so a NIP-77 session nothing, and is not `ok`.
-    pub(super) fn cut_unproved(&self, e: &mut SessionEnd) {
-        if let Some(top) = self.state().unproved.remove(&e.session)
-            && e.window.t_from < top
-        {
+    /// top, so a NIP-77 session nothing, and is not `ok`. `false`: it said nothing.
+    pub(super) fn cut_unproved(&self, e: &mut SessionEnd) -> bool {
+        let Some(top) = self.state().unproved.remove(&e.session) else {
+            return false;
+        };
+        if e.window.t_from < top {
             e.window.t_from = top.min(e.window.t_to);
             if e.status == Status::Ok {
                 e.status = Status::Interrupted;
             }
         }
+        true
     }
 
     /// The end that the actor reported: `None` when it went to the runner, else the end to write. It is sent under the
