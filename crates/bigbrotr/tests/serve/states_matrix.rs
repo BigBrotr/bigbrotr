@@ -10,7 +10,7 @@ use bigbrotr_core::doc::MissingWord;
 use bigbrotr_core::{PubKey, nip19};
 use bigbrotr_jobs::stats::run::{Job, Session};
 use bigbrotr_jobs::stats::{day, monthly};
-use bigbrotr_serve::Surface;
+use bigbrotr_serve::settings::Surface;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::testkit::TempDb;
 use serde::Deserialize;
