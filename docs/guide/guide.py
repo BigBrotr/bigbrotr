@@ -117,6 +117,52 @@ def commands(lang, body):
     return out
 
 
+# What the build puts in the place of a line of a page: a text that the binary has, so that no page holds a second copy of
+# it: the definition of a statistic, the line to cite one with, and the example answer of the API at an address.
+FILL = re.compile(r"^<!-- (meaning|cite|answer): (\S+) -->$", re.M)
+# A folder that `bigbrotr export` wrote: a test compares it with what this version writes.
+EXPORT = "crates/jobs/tests/io/golden/jsonl/MANIFEST.json"
+
+
+def filling(root, document, what, name):
+    """The text for one such line, from the OpenAPI document of the binary, or for `cite: export` from a folder of the tree;
+    None when there is none."""
+    schemas = document["components"]["schemas"]
+    if (what, name) == ("cite", "export"):
+        return "```text\n%s\n```" % json.loads((root / EXPORT).read_text(encoding="utf-8"))["cite"]
+    if what == "meaning":
+        # one word alone: the sentence is the same in every answer of a release
+        meaning = schemas.get(name, {}).get("properties", {}).get("meaning", {}).get("$ref")
+        return meaning and schemas[meaning.rpartition("/")[2]]["enum"][0]
+    for path, methods in document["paths"].items():
+        for operation in methods.values():
+            answer = operation["responses"]["200"]
+            example = answer["content"]["application/json"]["example"]
+            if what == "cite" and answer["description"] == "bigbrotr.%s/1" % name and "cite" in example:
+                return "```text\n%s\n```" % example["cite"]
+            if what == "answer" and path == name:
+                return "```json\n%s\n```" % json.dumps(example, indent=2, ensure_ascii=False)
+    return None
+
+
+def fill_errors(guide, root, document):
+    """The lines FILL of a guide that nothing fills, and in the guide of the tree the statistics that no page defines."""
+    errors, defined = [], []
+    for page in pages(guide):
+        text = page.read_text(encoding="utf-8")
+        for m in FILL.finditer(text):
+            if filling(root, document, *m.groups()) is None:
+                errors.append("%s:%d: the binary has no %s of %s" % (
+                    page.relative_to(guide), text[:m.start()].count("\n") + 1, *m.groups()))
+            elif m[1] == "meaning":
+                defined.append(m[2])
+    questions = [name for name in document["components"]["schemas"] if filling(root, document, "meaning", name)]
+    if defined:
+        errors += ["%s: %d pages of the guide define it, not one" % (name, defined.count(name))
+                   for name in questions if defined.count(name) != 1]
+    return errors
+
+
 def squash(text):
     return " ".join(text.split())
 
@@ -202,6 +248,7 @@ def check(guide, root=ROOT, binary=None):
       the guide, so such a block names no test itself;
     - with a binary: each bigbrotr command line, and each inline code span that starts with "bigbrotr ", parses with
       that binary, so a page that names a command or a flag that does not exist fails;
+    - with a binary: it has the text for each line FILL, and a guide that defines one statistic defines each one once;
     - every page of the book is in SUMMARY.md, so no page is left out of the site."""
     errors = []
     for page in pages(guide):
@@ -247,13 +294,15 @@ def check(guide, root=ROOT, binary=None):
                     err = parses(binary, args)
                     if err:
                         errors.append("%s: bigbrotr does not take %r: %s" % (where, c, err))
+    if binary is not None and any(FILL.search(page.read_text(encoding="utf-8")) for page in pages(guide)):
+        errors += fill_errors(guide, root, json.loads(run(binary, "schema", "openapi")))
     readme = root / "README.md"
     if guide == root / "docs/guide":
-        run = {squash(c) for _, _, c in session_commands(guide)}
+        typed = {squash(c) for _, _, c in session_commands(guide)}
         for page in [p for p in (readme, *(guide / name for name in SITE_PAGES)) if p.is_file()]:
             for line_no, lang, body, _ in blocks(page.read_text(encoding="utf-8")):
                 for c in commands(lang, body):
-                    if squash(c) not in run:
+                    if squash(c) not in typed:
                         errors.append("%s:%d: no block run:<name> of the guide holds the command: %s" % (page.name, line_no, c))
     if (root / "Cargo.toml").is_file():
         version = workspace_version(root)
@@ -788,11 +837,13 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin, before):
     if errors:
         raise SystemExit("build: docs/guide/check fails for %s:\n%s" % (label, "\n".join(errors)))
     src = work / "src"
+    document = json.loads(run(binary, "schema", "openapi"))
     for page in pages(guide):
         rel = page.relative_to(guide).as_posix()
         if rel not in SITE_PAGES:
             (src / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(page, src / rel)
+            text = FILL.sub(lambda m: filling(root, document, *m.groups()), page.read_text(encoding="utf-8"))
+            (src / rel).write_text(text, encoding="utf-8")
     ref = src / "reference"
     ref.mkdir(parents=True, exist_ok=True)
     (ref / "commands.md").write_text(reference_commands(binary), encoding="utf-8")
