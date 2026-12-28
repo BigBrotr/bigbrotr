@@ -596,13 +596,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut s = self
             .open_window(w, (session, retries), Method::Req, asks, (note, false))
             .await;
+        let (page, page_max) = (self.ctx.page.load(Ordering::Relaxed), self.ctx.page_max());
         let mut walk = Walk::new(
             w,
             kinds.map(|k| k.to_vec()),
-            self.ctx.at_most(self.ctx.page.load(Ordering::Relaxed)),
+            self.ctx.at_most(page.min(page_max)),
         );
         if self.ctx.status.borrow().page.is_none() {
-            walk = walk.up_to(self.ctx.at_most(self.ctx.shared.limits.page_max));
+            walk = walk.up_to(self.ctx.at_most(page_max));
         }
         let fits = match self.event_bytes > EVENT_BYTES_START {
             true => self.page_room() / self.event_bytes,
@@ -1244,17 +1245,22 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// to 0 while it waits: the governor removed the credit, and a history session closes `no_credit` at the point
     /// reached (docs/spec/collect.md#scheduler, "Budget"). `Err`: `NoPermit` at credit 0, `Lost` at `stop`.
     async fn reserve(&mut self, bytes: usize) -> Result<Permit, Answer> {
-        let size = self.ctx.pool.size(PoolKind::History);
-        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX).min(size);
-        let taken = tokio::select! {
-            biased;
-            () = stop_signal(&mut self.stopped) => return Err(Answer::Lost),
-            taken = self.ctx.take(&mut self.samples, bytes) => taken,
-        };
-        match taken {
-            Carved::Permit(permit) => Ok(permit),
-            // A take of at most the pool fits it, so `TooLarge` does not come.
-            Carved::TooLarge | Carved::NoCredit => Err(Answer::NoPermit),
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        loop {
+            let size = self.ctx.pool.size(PoolKind::History);
+            let bytes = bytes.min(size);
+            let taken = tokio::select! {
+                biased;
+                () = stop_signal(&mut self.stopped) => return Err(Answer::Lost),
+                taken = self.ctx.take(&mut self.samples, bytes) => taken,
+            };
+            match taken {
+                Carved::Permit(permit) => return Ok(permit),
+                // The pool got smaller since its size was read: at most the pool of now.
+                Carved::TooLarge if self.ctx.pool.size(PoolKind::History) < size => {}
+                // Beside the reservation of the samples the whole pool is too much.
+                Carved::TooLarge | Carved::NoCredit => return Err(Answer::NoPermit),
+            }
         }
     }
 

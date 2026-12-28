@@ -91,9 +91,11 @@ async fn governor_ticks(db: &TempDb) {
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
         "memory": { "used_bytes": 402_653_184u64, "limit_bytes": 1_638_924_288u64 },
         "history": { "since": "all", "months": 85, "months_done": 7 },
+        "sizes": { "live_connections": 1, "history_connections": 1, "live_pool_bytes": 16000000,
+                   "cold_quota_bytes": 16000000, "cold_per_relay_bytes": 2097152 },
         "stages": {
             "sockets": { "live": 1, "live_bytes_per_s": 1.0e5, "read_pause_s": 0.0, "out_of_live": 0,
-                         "history_requests": 1, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
+                         "history": 1, "history_requests": 1, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
             "hosts": { "paused": 0, "refusing_24h": 0, "hosts": 1, "holding": 0 },
             "permits": { "live_bytes": 1_000_000u64, "history_bytes": 10_000_000u64 },
             "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "received_per_s": 43.1, "new_share": 0.15,

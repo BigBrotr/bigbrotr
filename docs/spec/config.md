@@ -672,9 +672,10 @@ working memory  = 0.5 GB
 pool floor      = 0.2 GB                # the least rest: the map, the pools, the lists (flow.md#permits)
 history floor   = 20 sockets
 socket room     = (collect part − message pool − working memory − pool floor) ÷ R
-live sockets    = min(active relays in networks with at most 32 per non-CDN address,
+live sockets    = min(active relays in networks with at most 32 per non-CDN address
+                      that `transfer_per_month` leaves live,
                       socket room − history floor)
-history pool    = min(relays, max(80 per MB/s of bandwidth, history floor),
+history pool    = min(active relays, max(80 per MB/s of bandwidth, history floor),
                       socket room − live sockets)                                   # 400 at 5MB/s
 sockets         = live sockets + history pool                                       # connections = "auto"
 rule            socket room ≥ history floor, else an error (below)
@@ -682,7 +683,7 @@ computed need   = needs + (what (active relays + min(relays, max(80 per MB/s, hi
                    + message pool + working memory + pool floor is above 786 MB) ÷ 0.31
 ```
 
-The computed need gives every active relay a live socket and the full history pool, and is never below `needs`: that is the smallest `memory`, 3 GB at the default keys. With less memory than the computed need the installation stays correct: the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and `config check` and `status` name them. With `"discovered"` and more active relays in the registry than on the seed list, `config check` names the `memory` for the registry (test `check::memory_follows_the_registry`). A `collect` part set by hand never goes below the fixed parts and 40 sockets, so the history floor always fits. Where every kind is `skip`, collect does not run ([the questions](#questions)): the relays bring no event, the computed need is the sum of the other parts, 2.08 GB, and `init` writes `"3GB"`.
+The computed need gives every active relay a live socket and the full history pool, and is never below `needs`: that is the smallest `memory`, 3 GB at the default keys. With less memory than the computed need the installation stays correct: the relays beyond the live sockets get the daily `req` revisit ([Which relays](#which-relays)), and `config check` and `status` name them. Where `config check` reads the registry, it counts its active relays in place of those of the list, as collect does ([flow.md#sizes-follow](flow.md#sizes-follow)); what its warning says to write gives each of them a live socket and history its full pool (test `check::the_connections_follow_the_registry`). A `collect` part set by hand never goes below the fixed parts and 40 sockets, so the history floor always fits. Where every kind is `skip`, collect does not run ([the questions](#questions)): the relays bring no event, the computed need is the sum of the other parts, 2.08 GB, and `init` writes `"3GB"`.
 
 The events a day do not change the need: what the rest holds of the dedupe map is a part of the memory, and an id that it lost costs a read of the record ([collect.md#dedupe-map](collect.md#dedupe-map)).
 

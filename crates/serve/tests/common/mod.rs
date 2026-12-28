@@ -187,8 +187,6 @@ pub(crate) async fn named(url: &str, name: Option<&str>) -> Installation {
 pub(crate) fn shown() -> Shown {
     let limits = status::Limits {
         bandwidth: None,
-        live_pool: 16_000_000,
-        cold_quota: 200_000_000,
         transfer_per_month: None,
         new_connections_per_second: 20,
         collect_memory: 2_000_000_000,
