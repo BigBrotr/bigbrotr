@@ -159,7 +159,7 @@ async fn read(visit: &Visit, own: &Own, families: &[Family]) -> Result<Option<Re
         ..by_month.clone()
     };
     let paging = Paging {
-        limit: ROWS,
+        limit: rows_of(own),
         after: own.page.after(),
     };
     let of_month = stats::events(q, &of_month, paging, budget).await?;
@@ -203,6 +203,11 @@ async fn read(visit: &Visit, own: &Own, families: &[Family]) -> Result<Option<Re
         keys,
         registry,
     }))
+}
+
+/// The rows that the reader asks for, as many as there is room for.
+fn rows_of(own: &Own) -> u16 {
+    own.limit(ROWS).min(ROWS)
 }
 
 fn items(doc: &StatsEventsDoc) -> impl Iterator<Item = &EventsPerPeriod> {
@@ -489,7 +494,7 @@ fn sources(visit: &Visit, own: &Own, read: &Read, as_of_ms: i64) -> Vec<Source> 
     let month = &*read.month;
     let source =
         |views: &[&str], json: String| Source::new(views, as_of_ms).of_list(context.json(json));
-    let own = own.address.to(
+    let rows = own.address.to(
         "/v1/stats/events",
         &["tables", "limit"],
         &[
@@ -497,7 +502,7 @@ fn sources(visit: &Visit, own: &Own, read: &Read, as_of_ms: i64) -> Vec<Source> 
             ("month", month),
             ("sort", "events"),
             ("compare", "previous"),
-            ("limit", &ROWS.to_string()),
+            ("limit", &rows_of(own).to_string()),
         ],
     );
     let views = ["bb.kind_day", "bb.coverage_month"];
@@ -506,7 +511,7 @@ fn sources(visit: &Visit, own: &Own, read: &Read, as_of_ms: i64) -> Vec<Source> 
     );
     let mut sources = vec![Source {
         sql: Some(sql),
-        ..source(&views, own)
+        ..source(&views, rows)
     }];
     if kinds.is_empty() {
         return sources;

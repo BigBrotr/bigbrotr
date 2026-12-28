@@ -148,6 +148,21 @@ async fn kinds_table() {
             assert!(links(within(&page, "list")).contains(&&*href), "{href}");
         }
     }
+    // two pages of the list: the rows of the second go on after those of the first
+    let name = |row: &Vec<String>| row[0].clone();
+    let all: Vec<String> = rows(&page(addr, "/kinds").await, "list")
+        .iter()
+        .map(name)
+        .collect();
+    let first = page(addr, "/kinds?limit=5").await;
+    let next = links(&first)
+        .into_iter()
+        .find(|href| href.contains("cursor=") && href.starts_with("/kinds"));
+    let second = page(addr, next.unwrap()).await;
+    let both = [rows(&first, "list"), rows(&second, "list")].concat();
+    let both: Vec<String> = both.iter().map(name).collect();
+    assert_eq!(both, all);
+
     let of = page(addr, "/kinds?family=machine").await;
     assert!(words(&of).contains("No event of a kind of the family seen in November 2026"));
     assert_eq!(asked(addr, "/kinds?family=notes", OPS).await.status, 400);
