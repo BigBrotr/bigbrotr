@@ -2587,7 +2587,8 @@ fn timeline_live_only() {
 }
 
 // Property: a delay under 2 s has one place, a sighting later than a day has its mark on an axis that goes on, one
-// before `created_at` stands at the start with a minus, 500 sightings all have a mark in a drawing that stays short, and
+// before `created_at` stands at the start with a minus, of 500 sightings each has a mark on its place or less than half a
+// percent of the axis from it, in a drawing that stays short, with the first ten in the numbers, and
 // an event with no live sighting has no axis. Source of truth: "under 2 s is one value" of docs/spec/api.md#conventions
 // and the page limit of the resource.
 #[test]
@@ -2620,13 +2621,17 @@ fn timeline_of_odd_delays() {
     for (form, width) in [("chart-w", 720.0), ("chart-n", 236.0)] {
         let rug = marks(&found, form, width);
         let rug = rug.iter().filter(|m| m.class.starts_with("line"));
-        assert_eq!(dots(&found, form).len() + rug.count(), 500, "{form}");
+        let (own, shared) = (dots(&found, form).len(), rug.count());
+        assert!(
+            own == 10 && (50..=250).contains(&shared),
+            "{form}: {own}, {shared}"
+        );
         let from = found.iter().position(|t| t.is(form)).unwrap();
         let svg = found[from..].iter().find(|t| t.name == "svg").unwrap();
         assert!(svg.px("height") < 1_100.0, "{form}");
     }
-    assert!(words(&found).contains("476 more sightings"));
-    assert_eq!(table(&found).len(), 500);
+    assert!(words(&found).contains("490 more sightings"));
+    assert_eq!(table(&found).len(), 10);
 
     let found = draw(&[arrival("wss://a.example", Method::Req, 0)]);
     assert!(found.iter().any(|t| t.text == "No live sighting to draw."));

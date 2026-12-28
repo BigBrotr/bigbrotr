@@ -1,5 +1,7 @@
 //! The timeline of an event: when each relay first gave it live, as a time after `created_at` on a log axis.
 
+use std::collections::BTreeSet;
+
 use bigbrotr_core::Method;
 
 use super::axis::{self, Tick, index};
@@ -7,11 +9,14 @@ use super::draw::{
     Across, Anchor, Drawing, FIELD, Mark, NAME, Part, Path, Pc, Px, Text, cut, width,
 };
 use super::{Cell, Chart, Frame, Head, both, figure, message, no_rows, single, table};
+use crate::web::blocks::First;
 use crate::web::fmt::{self, To};
 use crate::web::html::Html;
 
 /// So many sightings have a row each, and the marks of the later ones share the last row.
-const ROWS: usize = 24;
+const ROWS: usize = 10;
+/// The places of a mark on the shared row: two marks on one place are one.
+const PLACES: f64 = 250.0;
 
 /// The first sighting of an event on one relay by one method (docs/spec/api.md#res-event-relays).
 #[derive(Clone, Debug)]
@@ -52,7 +57,16 @@ pub fn timeline(frame: &Frame<'_>, created_at: u64, sightings: &[Arrival<'_>]) -
         });
         both(frame, forms, &below(created_at))
     };
-    figure(Html::default(), body, numbers(frame, sightings))
+    let shown = First::of(sightings.iter(), ROWS, |s| s.relay.len());
+    let more = shown.line(&["sighting", "sightings"], None);
+    #[derive(askama::Template)]
+    #[template(source = "{{ table }}{{ more }}", ext = "html")]
+    struct Numbered {
+        table: Html,
+        more: Html,
+    }
+    let table = numbers(frame, &shown);
+    figure(Html::default(), body, Html::of(&Numbered { table, more }))
 }
 
 fn below(created_at: u64) -> Html {
@@ -240,8 +254,11 @@ fn draw(live: &[(&Arrival<'_>, i64)], narrow: bool) -> Drawing {
             y: Px(track + 0.5),
             class: "track",
         });
-        let marks = later.iter().map(|(_, delay)| {
-            let x = Px(log.place(*delay) * FIELD);
+        let place =
+            |(_, delay): &(&Arrival<'_>, i64)| fmt::whole((log.place(*delay) * PLACES).round());
+        let places: BTreeSet<u64> = later.iter().map(place).collect();
+        let marks = places.iter().map(|place| {
+            let x = Px(fmt::float(*place) / PLACES * FIELD);
             format!("M{x} 0 L{x} {FIELD}")
         });
         drawing.marks.push(Mark::Paths {
@@ -277,9 +294,9 @@ fn characters(room: f64) -> usize {
     usize::try_from(fmt::whole(room)).unwrap_or(0).max(3)
 }
 
-fn numbers(frame: &Frame<'_>, sightings: &[Arrival<'_>]) -> Html {
+fn numbers(frame: &Frame<'_>, shown: &First<&Arrival<'_>>) -> Html {
     let words = ["Relay", "Presence", "Method", "First seen (UTC)"];
-    let rows = sightings.iter().map(|s| {
+    let rows = shown.rows.iter().map(|s| {
         let after = match (s.method, s.delay_ms) {
             (Method::Live, Some(delay)) => Cell::Quantity(fmt::quantities(&fmt::delay(delay))),
             (Method::Live, None) => Cell::Missing(super::NO_NUMBER),
