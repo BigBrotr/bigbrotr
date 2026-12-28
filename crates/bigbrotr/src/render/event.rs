@@ -7,7 +7,7 @@ use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
     EventDoc, EventRelay, EventRelaysDoc, MissingWord, Presence, PresenceWord, Proof, Provenance,
-    RelaySighting, Verified,
+    RelaySighting, RemovalCause, Verified,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::policy::KindClass;
@@ -176,7 +176,23 @@ fn presence_lines(style: &Style, at_ms: i64, p: &Presence) -> String {
         second(at_ms)
     ));
     let reasons = reasons(p, style);
-    let last_check = vec!["at the last check".to_owned()];
+    let of = &p.gone_by_cause;
+    let causes: Vec<String> = [
+        (RemovalCause::Retention, of.retention),
+        (RemovalCause::Superseded, of.superseded),
+        (RemovalCause::Deleted, of.deleted),
+        (RemovalCause::Expired, of.expired),
+        (RemovalCause::Unexplained, of.unexplained),
+    ]
+    .iter()
+    .filter(|(_, v)| *v > 0)
+    .map(|(cause, v)| format!("{} {}", word(cause), n(*v)))
+    .collect();
+    let gone = match &causes[..] {
+        [] => "gone 0".to_owned(),
+        causes => format!("gone {}: {}", n(p.gone), causes.join(", ")),
+    };
+    let last_check = vec!["at the last check".to_owned(), gone];
     for ((mark, word), relays, facts) in [
         (SERVED, p.served, Vec::new()),
         (ANNOUNCED, p.announced, Vec::new()),
@@ -349,15 +365,16 @@ fn proof(item: &EventRelay, style: &Style) -> String {
             word(&p.status)
         ),
         (Some(Proof::Transition(t)), _) => {
-            let cause = t.cause.map_or_else(String::new, |c| {
-                format!(" ({})", word(&c).replace('_', " "))
-            });
+            let cause = t
+                .cause
+                .map_or_else(String::new, |c| format!(" ({})", word(&c)));
             removed(t.at_ms, format!("gone in session {}{cause}", t.session))
         }
         (Some(Proof::Retention(r)), _) => removed(
             r.at_ms,
             format!(
-                "below the horizon {} of session {} ({})",
+                "below the {}horizon {} of session {} ({})",
+                r.kind.map_or_else(String::new, |k| format!("kind {k} ")),
                 second(secs_ms(r.t_min)),
                 r.session,
                 word(&r.cause)

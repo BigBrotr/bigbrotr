@@ -577,7 +577,8 @@ pub const TABLES: [Table; 9] = [
     },
     Table {
         name: "retention",
-        what: "One row per audit session that found a horizon of a relay: it held nothing older in the audited window.",
+        what: "One row per horizon that an audit session found on a relay: it held nothing older in the audited window, of the kinds \
+               that the row speaks of (kinds_skipped).",
         monthly: false,
         parquet: &[
             RELAY,
@@ -596,8 +597,8 @@ pub const TABLES: [Table; 9] = [
             col(
                 "t_min",
                 "UBIGINT",
-                "The horizon: the relay held no event with created_at in [t_from, t_min) of the kinds that the audit asked \
-                 for.",
+                "The horizon: the relay held no event with created_at in [t_from, t_min), of the kinds outside \
+                 kinds_skipped.",
             ),
             col(
                 "gone_events",
@@ -607,8 +608,8 @@ pub const TABLES: [Table; 9] = [
             col(
                 "kinds_skipped",
                 "STRUCT(first USMALLINT, last USMALLINT)[]",
-                "Kinds that the audit did not ask for, as runs (first, last), both included: the horizon says nothing of \
-                 them.",
+                "Kinds of which the row says nothing, as runs (first, last), both included: the audit did not ask for \
+                 them, or they have a horizon of their own.",
             ),
         ],
         jsonl: None,

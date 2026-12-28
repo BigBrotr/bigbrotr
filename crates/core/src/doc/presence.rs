@@ -19,12 +19,12 @@ pub struct PresenceCounts {
     pub announced: u64,
     /// The relays that are proven not to have it.
     pub absent: u64,
-    /// The relays among `absent` whose proof is a removal after they served the event; null before the audit.
-    pub gone: Option<u64>,
+    /// The relays among `absent` whose proof is a removal after they served the event.
+    pub gone: u64,
     /// The relays of which nothing tells.
     pub unknown: u64,
-    /// `gone` by removal cause; null with `gone`.
-    pub gone_by_cause: Option<GoneByCause>,
+    /// `gone` by removal cause.
+    pub gone_by_cause: GoneByCause,
     pub unknown_by_reason: UnknownByReason,
 }
 
@@ -65,21 +65,15 @@ impl TryFrom<PresenceCounts> for Presence {
             r.removed,
         ];
         add_up("unknown_by_reason", "unknown", c.unknown, &reasons)?;
-        match (c.gone, &c.gone_by_cause) {
-            (None, None) => {}
-            (Some(gone), Some(s)) => {
-                let causes = [
-                    s.retention,
-                    s.superseded,
-                    s.deleted,
-                    s.expired,
-                    s.unexplained,
-                ];
-                add_up("gone_by_cause", "gone", gone, &causes)?;
-            }
-            // The audit gives both or neither.
-            _ => return Err(CountError::OneNull),
-        }
+        let g = &c.gone_by_cause;
+        let causes = [
+            g.retention,
+            g.superseded,
+            g.deleted,
+            g.expired,
+            g.unexplained,
+        ];
+        add_up("gone_by_cause", "gone", c.gone, &causes)?;
         Ok(Presence(c))
     }
 }
@@ -102,7 +96,7 @@ pub struct UnknownByReason {
 
 // docs/spec/statistics.md#removal-causes.
 /// The relays that dropped the event, by cause.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GoneByCause {
     /// The relays that dropped it with every older event: it was older than they keep.
     pub retention: u64,
@@ -208,8 +202,6 @@ pub enum CountError {
         /// `None`: the sum is past u64.
         sum: Option<u64>,
     },
-    /// One of `gone` and `gone_by_cause` is null and the other is not.
-    OneNull,
 }
 
 impl fmt::Display for CountError {
@@ -227,9 +219,6 @@ impl fmt::Display for CountError {
                     "{parts} add up to more than u64 holds, not to {total} ({want})"
                 ),
             },
-            CountError::OneNull => {
-                f.write_str("gone and gone_by_cause are both null or both counts")
-            }
         }
     }
 }

@@ -6,14 +6,15 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use bigbrotr_core::doc::{
-    Cost, EventBody, EventRelay, EventRelaysDoc, EventRelaysFormat, Link, Links, Missing,
-    MissingWord, NamesRelays, Presence, PresenceCounts, PresenceWord, Proof, ProofSession,
-    Provenance, RelaySighting, RetentionProof, Transition, UnknownByReason, UnknownReason,
+    Cost, EventBody, EventRelay, EventRelaysDoc, EventRelaysFormat, GoneByCause, Link, Links,
+    Missing, MissingWord, NamesRelays, Presence, PresenceCounts, PresenceWord, Proof, Provenance,
+    RelaySighting, RemovalCause, Transition, TransitionState, UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::time::{End, Time};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Access, Method};
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 
 use super::cursor::{self, Place, RelayPlace};
 use super::{Head, LookupError, Reads, event, lists};
@@ -104,6 +105,10 @@ pub(super) struct Answer {
     reason: Option<UnknownReason>,
     absent_as_of_ms: Option<i64>,
     proof: Option<Proof>,
+    /// With `absent` by a removal after a sighting: its cause.
+    gone: Option<RemovalCause>,
+    /// Every `gone` and `back` up to the instant, by `at_ms`.
+    transitions: Vec<Transition>,
 }
 
 #[derive(clickhouse::Row, Deserialize)]
@@ -113,24 +118,27 @@ struct WordRow {
     reason: Option<String>,
     absent_as_of: Option<i64>,
     proof: String,
+    moves: Vec<(String, i64, u64, String)>,
 }
 
 /// The proof of `absent` as the view writes it: beside a removal it names the sighting before it, which the document has
-/// among the sightings of the relay.
+/// among the sightings of the relay; `null` for a relay that never gave the event.
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum AbsentProof {
-    Session { session: ProofSession },
-    Transition { transition: Transition },
-    Retention { retention: RetentionProof },
+struct AbsentProof {
+    #[serde(flatten)]
+    proof: Proof,
+    #[serde(default)]
+    served_before: Option<IgnoredAny>,
 }
 
-impl From<AbsentProof> for Proof {
-    fn from(proof: AbsentProof) -> Self {
-        match proof {
-            AbsentProof::Session { session } => Self::Session(session),
-            AbsentProof::Transition { transition } => Self::Transition(transition),
-            AbsentProof::Retention { retention } => Self::Retention(retention),
+impl AbsentProof {
+    /// The cause of a removal after the relay gave the event.
+    fn gone(&self) -> Option<RemovalCause> {
+        self.served_before.as_ref()?;
+        match &self.proof {
+            Proof::Session(_) => None,
+            Proof::Transition(t) => t.cause,
+            Proof::Retention(_) => Some(RemovalCause::Retention),
         }
     }
 }
@@ -148,16 +156,15 @@ fn bad(view: &'static str, detail: String) -> LookupError {
 impl WordRow {
     fn answer(self) -> Result<Answer, LookupError> {
         let bad = |detail: String| bad("bb.presence_of", detail);
-        let (mut reason, mut proof) = (None, None);
+        let (mut reason, mut proof, mut gone) = (None, None, None);
         let word = match (self.presence.as_str(), self.reason.as_deref()) {
             ("served", None) => PresenceWord::Served,
             ("announced", None) => PresenceWord::Announced,
             ("absent", None) if self.absent_as_of.is_some() => {
                 let read = serde_json::from_str::<AbsentProof>(&self.proof);
-                proof = Some(
-                    read.map_err(|e| bad(format!("proof {}: {e}", self.proof)))?
-                        .into(),
-                );
+                let read = read.map_err(|e| bad(format!("proof {}: {e}", self.proof)))?;
+                gone = read.gone();
+                proof = Some(read.proof);
                 PresenceWord::Absent
             }
             ("unknown", Some(why)) => {
@@ -178,12 +185,35 @@ impl WordRow {
                 )));
             }
         };
+        let moved = |(change, at_ms, session, cause): (String, i64, u64, String)| {
+            let (change, cause) = match change.as_str() {
+                "gone" => {
+                    let cause = serde_json::from_value(cause.into());
+                    let cause = cause.map_err(|e| bad(format!("cause of a gone row: {e}")))?;
+                    (TransitionState::Gone, Some(cause))
+                }
+                "back" => (TransitionState::Back, None),
+                other => return Err(bad(format!("change {other}"))),
+            };
+            Ok(Transition {
+                change,
+                at_ms,
+                session,
+                cause,
+            })
+        };
         Ok(Answer {
             relay: self.relay,
             word,
             reason,
             absent_as_of_ms: self.absent_as_of,
             proof,
+            gone,
+            transitions: self
+                .moves
+                .into_iter()
+                .map(moved)
+                .collect::<Result<_, _>>()?,
         })
     }
 }
@@ -231,7 +261,7 @@ pub(super) async fn answers(
     );
     let rows: Vec<WordRow> = reads
         .query(&format!(
-            "SELECT relay, presence, reason, toUnixTimestamp64Milli(absent_as_of) AS absent_as_of, proof \
+            "SELECT relay, presence, reason, toUnixTimestamp64Milli(absent_as_of) AS absent_as_of, proof, moves \
              FROM {rule} ORDER BY relay"
         ))
         .fetch_all()
@@ -240,19 +270,26 @@ pub(super) async fn answers(
     rows.into_iter().map(WordRow::answer).collect()
 }
 
-/// The presence summary of `answers`: the four words over the collected relays, `unknown` by reason; `gone` is
-/// `null` before the audit (v0.5).
+/// The presence summary of `answers`: the four words over the collected relays, `unknown` by reason and `gone` by
+/// cause.
 pub(super) fn summary(answers: &[Answer]) -> Result<Presence, LookupError> {
     let of = |word| crate::count(answers.iter().filter(|a| a.word == word).count());
     let by = |reason| crate::count(answers.iter().filter(|a| a.reason == Some(reason)).count());
+    let gone = |cause| crate::count(answers.iter().filter(|a| a.gone == Some(cause)).count());
     Presence::try_from(PresenceCounts {
         relays: crate::count(answers.len()),
         served: of(PresenceWord::Served),
         announced: of(PresenceWord::Announced),
         absent: of(PresenceWord::Absent),
-        gone: None,
+        gone: crate::count(answers.iter().filter(|a| a.gone.is_some()).count()),
         unknown: of(PresenceWord::Unknown),
-        gone_by_cause: None,
+        gone_by_cause: GoneByCause {
+            retention: gone(RemovalCause::Retention),
+            superseded: gone(RemovalCause::Superseded),
+            deleted: gone(RemovalCause::Deleted),
+            expired: gone(RemovalCause::Expired),
+            unexplained: gone(RemovalCause::Unexplained),
+        },
         unknown_by_reason: UnknownByReason {
             not_asked: by(UnknownReason::NotAsked),
             refused: by(UnknownReason::Refused),
@@ -589,8 +626,7 @@ async fn items(
             absent_as_of_ms: a.absent_as_of_ms,
             first_seen_ms: sightings.first().map(|r| r.first_seen_ms),
             sightings: sightings.iter().map(sighting).collect::<Result<_, _>>()?,
-            // no audit writes one before v0.5
-            transitions: Vec::new(),
+            transitions: a.transitions.clone(),
             proof: a.proof.clone(),
         })
     };

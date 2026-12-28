@@ -31,7 +31,7 @@ async fn registered(db: &TempDb, url: &str) -> RelayId {
 
 /// The events that `Hostile::HideFromSet` leaves out: those whose id starts with an even byte (the rule of the replay
 /// crate, read again here).
-fn hidden(e: &Event) -> bool {
+pub(super) fn hidden(e: &Event) -> bool {
     e.id.0[0].is_multiple_of(2)
 }
 
@@ -1671,7 +1671,8 @@ async fn pool_read_past_unclaimed_ids() {
         let want = &planted[&full][..want];
         let mut check = november(r, HashMap::new(), full);
         check.stretch.window = window;
-        let (known, elsewhere) = checker(&db).await.ids(&check).await.unwrap();
+        let asks = checker(&db).await.ids(&check).await.unwrap();
+        let (known, elsewhere) = (asks.known, asks.elsewhere);
         assert!(known.is_empty());
         assert_eq!(elsewhere.len(), want.len(), "{window:?}");
         let got: BTreeSet<EventId> = elsewhere.iter().map(|k| k.id).collect();
@@ -1695,15 +1696,15 @@ async fn the_present_state_reads_no_pool() {
     let mut c = checker(&db).await;
     let mut check = november(r, HashMap::new(), DEC_1);
     check.stretch.kinds.asked = Some(BELOW_SINCE.map(|k| k.0).to_vec());
-    let (known, found) = c.ids(&check).await.unwrap();
-    assert!(known.is_empty() && found.is_empty());
+    let asks = c.ids(&check).await.unwrap();
+    assert!(asks.known.is_empty() && asks.elsewhere.is_empty());
 
     let new = of_kinds(&[1], NOV_1 + 9 * 86_400);
     let w = registered(&db, "wss://w.example").await;
     let by: Vec<(&Event, RelayId)> = [x, y, w].map(|relay| (&new[0], relay)).to_vec();
     sightings_by_writer_as(&db, &by, Method::Live).await;
-    let (_, found) = c.ids(&november(r, HashMap::new(), DEC_1)).await.unwrap();
-    assert!(found.iter().any(|k| k.id == new[0].id));
+    let found = c.ids(&november(r, HashMap::new(), DEC_1)).await.unwrap();
+    assert!(found.elsewhere.iter().any(|k| k.id == new[0].id));
 }
 
 // spot::ids_of_each_month_from_its_pool. Property: a stretch of two months gets 20 ids held elsewhere of each month,
@@ -1869,11 +1870,11 @@ async fn ids_given_after_the_pools_were_read() {
         t_to: top,
     };
     let mut c = checker(&db).await;
-    assert!(c.ids(&check).await.unwrap().1.is_empty());
+    assert!(c.ids(&check).await.unwrap().elsewhere.is_empty());
     let given = of_kinds(&[1; 30], top - 86_400);
     let held: Vec<(&Event, RelayId)> = given.iter().map(|e| (e, x)).collect();
     sightings_by_writer_as(&db, &held, Method::Live).await;
-    let (_, asked) = c.ids(&check).await.unwrap();
+    let asked = c.ids(&check).await.unwrap().elsewhere;
     assert_eq!(asked.len(), 20);
     let given = ids(&given.iter().collect::<Vec<_>>());
     assert!(asked.iter().all(|k| given.contains(&k.id)));
@@ -1944,7 +1945,7 @@ async fn closed_window_kinds_of_the_record() {
         c.hub.run(SessionId(7));
         let mut check = november(relay, named, full);
         check.stretch.started = started;
-        let (known, _) = c.ids(&check).await.unwrap();
+        let known = c.ids(&check).await.unwrap().known;
         let count = c.hub.take_missing(SessionId(7));
         (known, count, end_of_november(&c, relay))
     };
@@ -2067,7 +2068,7 @@ pub(super) async fn set_of_the_newest() {
 }
 
 /// The request of `author`, one of the test keys, to delete the events `targets`, at `at`.
-fn deletion(author: usize, at: u64, targets: &[&Event]) -> Event {
+pub(super) fn deletion(author: usize, at: u64, targets: &[&Event]) -> Event {
     let tags = (targets.iter())
         .map(|e| vec!["e".to_owned(), hex::encode(e.id.0)])
         .collect();
@@ -2084,7 +2085,7 @@ async fn given_ago(db: &TempDb, copies: &[(&Event, RelayId, i64)]) {
 }
 
 /// The `deleted_target` rows of `relay`: the ids with their outcomes.
-async fn targets_of(db: &TempDb, relay: RelayId) -> Vec<(EventId, String)> {
+pub(super) async fn targets_of(db: &TempDb, relay: RelayId) -> Vec<(EventId, String)> {
     let rows = samples_of(db, relay).await;
     one_each(db, &rows).await;
     (rows.into_iter())
@@ -2103,7 +2104,7 @@ async fn months_closed(role: &mut Role, db: &TempDb, relay: RelayId, since: &[u6
 }
 
 /// Every session of `relay` ended `ok`, but one that the stop of the role cut.
-async fn ends_ok(db: &TempDb, relay: RelayId) {
+pub(super) async fn ends_ok(db: &TempDb, relay: RelayId) {
     let mut rows = super::asks::rows(db, relay).await;
     let last = rows.pop().unwrap();
     assert!(["ok", "interrupted"].contains(&last.1.as_str()), "{last:?}");
@@ -2165,7 +2166,8 @@ async fn deleted_target_after_request() {
 // spot::deleted_target_outcomes. Property: the row of a target says what the relay did with the request: `served`,
 // `not_served` or, when it refused the request, `not_checkable`; none of the three changes the end of the session. The
 // target lies in the first month that the session walks, so the check of the walk could sample it as a known id that two
-// of the relays left out: it is asked once all the same, and has one row. Hostile: the third relay refuses that one
+// of the relays left out: it is asked once all the same, and has one row. The one that the walk missed and that the relay
+// does not serve is gone, as such a known id is. Hostile: the third relay refuses that one
 // request with `CLOSED auth-required:`. Oracles: `samples` and `sessions FINAL`, read with SQL of these tests;
 // docs/spec/collect.md#spot-checks, the table of the outcomes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2217,6 +2219,15 @@ async fn deleted_target_outcomes() {
         );
         let rows = samples_of(&db, *relay).await;
         assert_eq!(rows.iter().filter(|s| s.id == target.id).count(), 1);
+        let gone: Vec<String> = db
+            .clickhouse()
+            .query("SELECT lower(hex(id)) FROM transitions WHERE relay = ? AND state = 'gone'")
+            .bind(relay.0)
+            .fetch_all()
+            .await
+            .unwrap();
+        let is_gone = (outcome == "not_served").then(|| hex::encode(target.id.0));
+        assert_eq!(gone, Vec::from_iter(is_gone), "{outcome}");
         ends_ok(&db, *relay).await;
     }
 }

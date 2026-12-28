@@ -1,6 +1,7 @@
 //! The coverage of the sessions and the denominators of a count by month (docs/spec/statistics.md#coverage).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_store::coverage::{Count, CoverageAt, Denominators, denominators};
@@ -209,22 +210,37 @@ async fn coverage_tables_equal_sessions() {
         let found = denominators(&reader, &[count], cut).await.unwrap();
         found.get(&count).copied()
     };
-    // Collected: 1, 2, 5, 6, 10 to 14 and the 40 small ones. Covered: 1 and the small ones, 100 but for its kinds. The
-    // plain ratio is 0.8 or more with 40 of 49. The weights: 100 of the relay 10, and 1 of each of 43 others.
+    // Collected: 1, 2, 5, 6, 10 to 14 and the 41 small ones. Covered: 1 and the small ones, 100 but for its kinds and
+    // 140 but for the kind 3. The plain ratio is 0.8 or more with 40 of 50. The weights: 100 of the relay 10, and 1 of
+    // each of 44 others.
     let want = |covered: u32, weight: f64| {
         Some(Denominators {
-            relays_collected: 49,
+            relays_collected: 50,
             relays_covered: covered.into(),
-            weighted_share: Some(weight / 143.0),
+            weighted_share: Some(weight / 144.0),
             low_coverage: true,
         })
     };
     assert_eq!(of(None).await, want(40, 40.0));
-    assert_eq!(of(Some(1)).await, want(40, 40.0));
-    assert_eq!(of(Some(2)).await, want(41, 41.0));
+    assert_eq!(of(Some(1)).await, want(41, 41.0));
+    assert_eq!(of(Some(2)).await, want(42, 42.0));
+    assert_eq!(of(Some(3)).await, want(41, 41.0));
     // Every session but the one of 100 skipped it.
     assert_eq!(of(Some(20_000)).await, want(1, 1.0));
-    // With 429 events more in August the covered relay 101 brings the weighted share to 469 of 572, 0.82: both are over
+    // The same of the relay 140 alone, for a count of now, from the windows of the whole time.
+    let now = UNIX_EPOCH + Duration::from_secs(T + 2 * DAY);
+    let windows = CoverageAt::read(&reader, (0, u64::MAX), None, now, usize::MAX).await;
+    let windows = windows.unwrap().unwrap();
+    for (kinds, covered) in [(&[][..], 0), (&[1], 1), (&[3], 0), (&[1, 3], 0)] {
+        let month = (SEPTEMBER, OCTOBER - 1);
+        let found = windows.covered(month, kinds, Some(140)).unwrap();
+        assert_eq!(
+            (found.relays_collected, found.relays_covered),
+            (1, covered),
+            "{kinds:?}"
+        );
+    }
+    // With 429 events more in August the covered relay 101 brings the weighted share to 469 of 573, 0.82: both are over
     // the limit.
     rig.ch(&format!(
         "INSERT INTO relay_day (relay, day, ins, n) VALUES (101, {}, {D}, 429)",
@@ -232,9 +248,9 @@ async fn coverage_tables_equal_sessions() {
     ))
     .await;
     let enough = Denominators {
-        relays_collected: 49,
+        relays_collected: 50,
         relays_covered: 40,
-        weighted_share: Some(469.0 / 572.0),
+        weighted_share: Some(469.0 / 573.0),
         low_coverage: false,
     };
     assert_eq!(of(None).await, Some(enough));
@@ -315,10 +331,10 @@ pub(crate) async fn sessions(rig: &Rig) -> Vec<Walk> {
 }
 
 /// The confounding case, for 2025-09, on the first day: the sessions, written by the caller. With an event of July each,
-/// the relay 10 with 100: 40 small relays (100 to 139) that covered the month; 1 by two addresses, one half each; 10,
-/// refused; 12, with two horizons over 3 days and a second of the month, by audits that did not ask kind 1, where 101 has
-/// one of 3 days; 14, one half by `req` and the other by `neg`. The first event of 11 is of October. The relay 13 has a
-/// check of collect alone.
+/// the relay 10 with 100: 41 small relays (100 to 140) that covered the month, the last with a horizon of its kind 3
+/// over it and one of its kind 4 over 3 days; 1 by two addresses, one half each; 10, refused; 12, with two horizons
+/// over 3 days and a second of the month, by audits that did not ask kind 1, where 101 has one of 3 days; 14, one half by
+/// `req` and the other by `neg`. The first event of 11 is of October. The relay 13 has a check of collect alone.
 async fn september(rig: &Rig) -> Vec<Walk> {
     let month = (SEPTEMBER, OCTOBER);
     let half = SEPTEMBER + 15 * DAY;
@@ -328,7 +344,7 @@ async fn september(rig: &Rig) -> Vec<Walk> {
         D,
         100,
         july,
-        &(100..140).chain([3, 12, 14]).collect::<Vec<u32>>(),
+        &(100..141).chain([3, 12, 14]).collect::<Vec<u32>>(),
     ));
     events.push(on(D, 101, OCTOBER, &[11]));
     rig.write(&events).await;
@@ -353,13 +369,21 @@ async fn september(rig: &Rig) -> Vec<Walk> {
     ))
     .await;
     rig.ch(&format!(
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n, skipped) VALUES \
+         (140, {at}, 3, 'anon', {SEPTEMBER}, {OCTOBER}, 5, [(0, 2), (4, 65535)]), \
+         (140, {at}, 3, 'anon', {SEPTEMBER}, {}, 5, [(0, 3), (5, 65535)])",
+        SEPTEMBER + 3 * DAY,
+        at = T + HOUR,
+    ))
+    .await;
+    rig.ch(&format!(
         "INSERT INTO checks (type, host, relay, at, method, status) VALUES \
          ('open', 13, 13, {T}, 128, 'fail'), ('open', 15, 15, {T}, 1, 'ok'), ('dns', 16, 0, {T}, 128, 'fail'), \
          ('open', 17, 17, {}, 128, 'ok')",
         SEPTEMBER - 1
     ))
     .await;
-    let mut all: Vec<Walk> = (101..140).map(|relay| Walk::ok(relay, month)).collect();
+    let mut all: Vec<Walk> = (101..141).map(|relay| Walk::ok(relay, month)).collect();
     all.extend([
         Walk {
             note: r#""skipped":[[0,1],[7,7]]"#,
