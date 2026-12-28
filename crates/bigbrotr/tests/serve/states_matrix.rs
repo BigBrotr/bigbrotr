@@ -7,6 +7,7 @@ use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::MissingWord;
+use bigbrotr_core::time::Date;
 use bigbrotr_core::{PubKey, nip19};
 use bigbrotr_jobs::stats::run::{Job, Session};
 use bigbrotr_jobs::stats::{day, monthly, rebuild};
@@ -79,6 +80,9 @@ fn matrix() -> Matrix {
     toml::from_str(include_str!("../../../serve/src/web/shapes.toml")).unwrap()
 }
 
+/// How many days ago the newest note of the month before has its date.
+const MONTH_BEFORE: i64 = 31;
+
 /// The record of `shape`, counted by the jobs of the installation; the id of its newest note, and the key of its author.
 async fn built(shape: &Shape) -> (TempDb, [String; 2]) {
     let db = record::database().await;
@@ -90,7 +94,7 @@ async fn built(shape: &Shape) -> (TempDb, [String; 2]) {
     };
     // four notes of two keys in the month before, so that a whole month has numbers
     for n in (11..15).filter(|_| shape.record) {
-        let at = record::now_ms() - (31 + i64::try_from(n).unwrap() - 11) * DAY;
+        let at = record::now_ms() - (MONTH_BEFORE + i64::try_from(n).unwrap() - 11) * DAY;
         let e = record::Ev {
             id: record::hex_of(1, n),
             pubkey: record::hex_of(2, n % 2 + 1),
@@ -185,7 +189,14 @@ async fn reads(name: &str) {
     let (_role, addr, _) = serving(&env).await;
     let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let bearer = format!("Authorization: Bearer {}", ops());
-    let pairs = pairs(&event, &author, record::now_ms() / 1000);
+    let mut pairs = pairs(&event, &author, record::now_ms() / 1000);
+    // they ask for the month of the record of `conformance`; this record has a month by the clock
+    let month = Date::from_days(record::now_ms() / DAY - MONTH_BEFORE).to_string();
+    for pair in &mut pairs {
+        for asked in pair.args.iter_mut().chain([&mut pair.path]) {
+            *asked = asked.replace("2026-11", &month[..7]);
+        }
+    }
     let key = PubKey(hex::decode(&author).unwrap().try_into().unwrap());
     let npub = nip19::encode(&nip19::Input::Author(key));
     let page = |ask: &str| again(|| page(addr, ask, &[&bearer]), |(.., body)| is_late(body));
