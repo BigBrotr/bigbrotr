@@ -578,6 +578,7 @@ fn statistics_keys_in_order() {
     let fields: BTreeMap<&str, &[&str]> = BTreeMap::from([
         ("replication", &["count_by", "not_recorded"][..]),
         ("authors", &["one_time_keys"]),
+        ("arrival_spread", &["first_day"]),
         ("cited", &["ranking"]),
         ("delay", &["not_recorded"]),
         ("deletions", &["targets", "marked"]),
@@ -1126,7 +1127,7 @@ fn counts() -> PresenceCounts {
         gone_by_cause: GoneByCause {
             retention: 0,
             superseded: 0,
-            deleted: 0,
+            deleted: Some(0),
             expired: 0,
             unexplained: 1,
         },
@@ -1173,13 +1174,18 @@ fn presence_counts_add_up() {
     let mut causes = counts();
     causes.gone = 2;
     assert!(matches!(
-        Presence::try_from(causes),
+        Presence::try_from(causes.clone()),
         Err(CountError::Sum {
             parts: "gone_by_cause",
             total: "gone",
             ..
         })
     ));
+    // with no number of `deleted`, the other causes may leave some relays to it, and never more than there are
+    causes.gone_by_cause.deleted = None;
+    assert!(Presence::try_from(causes.clone()).is_ok());
+    causes.gone = 0;
+    assert!(Presence::try_from(causes).is_err());
     // A sum past u64 never equals the total.
     let mut huge = counts();
     huge.served = u64::MAX;
@@ -3710,7 +3716,7 @@ fn gone(rest: u32, unexplained: u32) -> GoneByCause {
     GoneByCause {
         retention: n,
         superseded: n,
-        deleted: n,
+        deleted: Some(n),
         expired: n,
         unexplained: u64::from(unexplained),
     }
@@ -4445,9 +4451,46 @@ fn v08_unknown_is_never_zero() {
         Vec::<String>::new()
     );
     let (_, back) = golden_with("stats.selective_absence", |d| {
-        d["items"][0]["missing"] = json!({ "stated_limit": "not_measured" });
+        d["items"][0]["missing"]["stated_limit"] = json!("not_measured");
     });
     assert!(back.is_err(), "a stated limit is measured");
+
+    // With none of the expected events audited `removed` is null with its word, never 0, and the share stays while some
+    // were refused; with nothing refused either, the share is null too; with nothing expected both are known.
+    let item = |refused: u64, share: Value, removed: Value, missing: Value| {
+        golden_with("stats.selective_absence", |d| {
+            let item = &mut d["items"][0];
+            item["refused_or_never"] = json!(refused);
+            item["missing_share"] = share.clone();
+            item["removed"] = removed.clone();
+            item["missing"] = missing.clone();
+        })
+    };
+    let removed = json!({ "removed": "not_audited" });
+    let both = json!({ "removed": "not_audited", "missing_share": "not_audited" });
+    for (refused, share, word) in [(640, json!(0.8), &removed), (0, Value::Null, &both)] {
+        let (doc, back) = item(refused, share, Value::Null, word.clone());
+        assert_eq!(back.unwrap(), doc);
+        assert_eq!(
+            schema_errors("stats.selective_absence", &doc),
+            Vec::<String>::new()
+        );
+    }
+    for (refused, share, removed, missing) in [
+        (640, json!(0.8), json!(0), json!({})),
+        (640, json!(0.8), Value::Null, json!({})),
+        (640, Value::Null, Value::Null, both.clone()),
+        (0, json!(0), Value::Null, removed),
+        (
+            0,
+            Value::Null,
+            Value::Null,
+            json!({ "removed": "not_audited" }),
+        ),
+    ] {
+        let (doc, back) = item(refused, share, removed, missing);
+        assert!(back.is_err(), "{doc}");
+    }
     for (limit, stated) in [
         (json!([false, false, 0]), false),
         (json!([true, false, 0]), true),

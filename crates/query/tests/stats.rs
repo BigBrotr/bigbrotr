@@ -3001,9 +3001,9 @@ async fn targets_and_marked() {
 
 // Property: the answer has the events of the insert day `as_of`, by the different authors of the reference asked for, then
 // by id, each with its six numbers; one that is stored has its signed event, its level and its marks, and one that is not
-// has its id and null in their place. A count whose kinds the installation stores without tags or not at all is null with
-// its word, and so is the list of such a reference. Source of truth: the rows of `cited_day` and of `events` written by
-// hand; docs/spec/api.md#res-stats.
+// has its id and null in their place. A count whose kinds the installation stored without tags or not at all on that
+// day is null with its word, and so is the list of such a reference. Source of truth: the rows of `cited_day`,
+// `config_log` and `events` written by hand; docs/spec/api.md#res-stats, docs/spec/statistics.md#not-known.
 #[tokio::test]
 async fn cited_events_of_a_day() {
     let db = world().await;
@@ -3074,6 +3074,21 @@ async fn cited_events_of_a_day() {
         (Selector::Kind(Kind(7)), Level::Meta),
     ];
     let q = query_storing(&db, KindPolicy::new(&levels, Level::Full).unwrap()).await;
+    // the levels of today change no number of a day that had both kinds with their tags
+    let today = whole(&db, &q, "cited").await;
+    assert_eq!(items(&today, &counts), items(&any, &counts));
+    assert_eq!(today["missing"], any["missing"]);
+    let of_the_day = format!(
+        "{}, 'all', '{{\"default\":\"full\",\"7\":\"meta\",\"9735\":\"skip\"}}', 0",
+        u64::from(D) * DAY
+    );
+    insert(
+        &db,
+        "config_log",
+        "at, provenance, levels, since",
+        &[&of_the_day],
+    )
+    .await;
     let any = whole(&db, &q, "cited").await;
     let words = json!({"items.reactions": "not_measured", "items.zaps": "not_collected",
                        "items.ranked": "not_measured"});
@@ -3367,7 +3382,8 @@ async fn the_first_month() {
     let history = |at: u32, since: u64| {
         let db = &db;
         async move {
-            let row = format!("{at}, unhex(repeat('ab', 32)), 'all', '{{}}', {since}");
+            let levels = r#"{"default":"full"}"#;
+            let row = format!("{at}, unhex(repeat('ab', 32)), 'all', '{levels}', {since}");
             let columns = "at, config_hash, provenance, levels, since";
             insert(db, "config_log", columns, &[&row]).await;
         }

@@ -17,7 +17,7 @@ pub struct Collections {
     pub of: HashMap<u32, Collection>,
     /// Those of a relay that no row of the record names.
     pub other: Collection,
-    /// The fields that no relay has a value of, each with its word.
+    /// The fields that no relay has a value of, each with its word, by their path in `Collection`.
     pub missing: Vec<(&'static str, MissingWord)>,
     /// The reach of every relay that has a share, collected or not: the census measures it.
     pub reach: Part<Reach>,
@@ -63,7 +63,11 @@ impl Collections {
         let known = |(field, _): &(&str, MissingWord)| *field == removals.0;
         let is_known = of.removals.is_some() || self.missing.iter().any(known);
         let own = (!is_known).then_some(removals);
-        self.missing.iter().copied().chain(own)
+        let deleted = of.removals.as_ref().map(|removals| removals.deleted);
+        let is_there = move |(field, _): &(&str, MissingWord)| {
+            deleted == Some(None) || *field != "removals.deleted"
+        };
+        self.missing.iter().copied().filter(is_there).chain(own)
     }
 
     /// Fills the fields of the record of `item`, the item of the relay with the number `relay`.

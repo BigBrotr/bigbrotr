@@ -15,6 +15,18 @@
 @media (max-width: 860px) {
   .docs .dsite { grid-template-columns: minmax(0, 1fr); grid-template-areas: "nav" "body"; }
 }
+/* the heads of the page at its right, where the window holds them beside a text of the same width */
+.docs .otp { display: none; }
+@media (min-width: 1360px) {
+  .docs:has(.dsite) { --page: 1372px; }
+  .docs .dsite { grid-template-columns: 224px minmax(0, 800px) 188px; grid-template-areas: "nav body toc"; column-gap: 56px; }
+  .docs .dsite > .otp { display: block; max-height: calc(100vh - 2 * var(--s-5)); overflow-y: auto; overflow-wrap: anywhere; }
+}
+.docs .dbody > .edit { margin-top: var(--s-6); font-size: var(--text-md); }
+
+/* the foot */
+.docs .foot-web nav { display: flex; flex-wrap: wrap; gap: 0 var(--s-4); }
+.docs .foot-web nav a { padding: var(--s-1) 0; }
 @media (max-width: 560px) {
   .docs .dbody { font-size: var(--text-lg); line-height: var(--lh-read); }
   .docs .dbody pre { font-size: var(--text-sm); line-height: var(--lh-md); }

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
+use bigbrotr_jobs::stats::sql;
 use bigbrotr_store::coverage::{Count, CoverageAt, Denominators, denominators};
 
 use crate::rig::{D, DAY, Ev, Numbers, Rig, Seen, T, after, hex32};
@@ -1017,10 +1018,11 @@ async fn denominators_at_cut() {
     assert!(text.contains("ACCESS_DENIED"), "{text}");
 }
 
-// Property: a session that asked the present state of people alone changes no coverage: the tables, the windows of the
-// days that no table has closed yet, the windows of the relay and the denominators, at the last cut and at an earlier one,
-// are those of a twin record without such sessions, also in the month that holds `since`, for a count of any kind and of
-// kind 0. Source of truth: the twin.
+// Property: a session that asked the present state of people alone changes no coverage: the tables, the sessions by which
+// a month table says that a relay was asked, what makes a month run again, the windows of the days that no table has
+// closed yet, the windows of the relay and the denominators, at the last cut and at an earlier one, are those of a twin
+// record without such sessions, also in the month that holds `since`, for a count of any kind and of kind 0. Source of
+// truth: the twin.
 #[tokio::test]
 async fn present_state_covers_no_count() {
     const PRESENT: &str = r#""kept":[[0,0],[3,3],[62,62],[10002,10002]],"present":true"#;
@@ -1057,6 +1059,17 @@ async fn present_state_covers_no_count() {
             let rows = format!("SELECT * FROM {table} FINAL ORDER BY ALL");
             of.push(rig.read(&rows).await);
         }
+        let asked = format!(
+            "SELECT * FROM ok_windows(a = 0, b = {APRIL}, d = {}) ORDER BY ALL",
+            D + 1
+        );
+        of.push(rig.read(&asked).await);
+        let changed = sql::load("month_audited")
+            .unwrap()
+            .replace("{d:UInt16}", &D.to_string())
+            .replace("{runs:Array(UInt16)}", "[0]")
+            .replace("{months:Array(UInt32)}", "[202502]");
+        of.push(rig.read(&changed).await);
         let (from, to) = (MARCH, APRIL - 1);
         let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(T + 2 * DAY);
         let every = (0, u64::MAX);

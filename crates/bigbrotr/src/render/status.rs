@@ -390,7 +390,8 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         }
     }
     match &r.census {
-        None => no_state(s, Service::Census, starts(Service::Census)),
+        None if doc.runs_census => no_state(s, Service::Census, starts(Service::Census)),
+        None => {}
         Some(c) => {
             let facts = census_facts(style, doc, c);
             role(

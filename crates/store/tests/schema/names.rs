@@ -330,6 +330,8 @@ const OTHER_TYPES: &[(&str, &str, &str)] = &[
     ("retention", "kind", "Nullable(UInt16)"),
     ("retention_horizon", "kind", "Nullable(UInt16)"),
     ("seen_day", "received_bytes", "UInt64"),
+    ("selective_absence", "removed", "Nullable(UInt64)"),
+    ("selective_absence_author", "removed", "Nullable(UInt64)"),
     ("session", "id", "UInt64"),
     ("session", "access", "Enum8"),
     ("session", "method", "Enum8"),

@@ -777,6 +777,22 @@ async fn the_catalogue_says_why_there_is_no_number() {
         found.iter().all(|(_, now)| !now.starts_with('0')),
         "{found:?}"
     );
+    // the first rows of the arrival spread are later than the next count
+    for sql in [
+        "TRUNCATE TABLE arrival_spread".to_owned(),
+        "TRUNCATE TABLE config_log".to_owned(),
+        format!(
+            "INSERT INTO config_log (at, provenance, levels, since) \
+             VALUES (toDateTime(toDate({D} - 1)), 'all', '{{\"default\":\"full\"}}', 0)"
+        ),
+    ] {
+        ch(&lean, &sql).await;
+    }
+    let found = numbers(&lean, Level::Full).await;
+    let mut found = found.iter();
+    let spread = found.find(|(question, _)| question == "arrival-spread");
+    let wanted = "not yet: an event has 7 days to arrive on other relays";
+    assert!(spread.unwrap().1.starts_with(wanted), "{spread:?}");
 }
 
 // Property (`web::summary_rows_equal_log`): each month of each headline has the value that was shown last and the one that
@@ -823,6 +839,16 @@ async fn the_summary_is_the_log() {
         .iter()
         .find(|row| row[0] == "Keys seen for the first time");
     assert_eq!(new.unwrap()[1..], ["not in the log"]);
+    // and one that this installation cannot make says why
+    let store = db.store_as(&db.reader().await).await;
+    let core = query_storing(&db, store, KindPolicy::all(Level::Skip)).await;
+    let pages = web::with_api(web::pages());
+    let skips = start(private(&db, core).await, http::api(), pages).await;
+    let table = rows(&page(skips, "/stats/summary").await, "months");
+    let new = table
+        .iter()
+        .find(|row| row[0] == "Keys seen for the first time");
+    assert_eq!(new.unwrap()[1..], ["not collected"]);
 
     // the file has the same values
     let csv = links(&summary)
@@ -1276,6 +1302,49 @@ async fn the_first_month_has_its_answer() {
             "{target}: {text}"
         );
     }
+}
+
+// Property (`web::held_at_the_last_audit_is_said`): the count of the relays that still held each event is one of the links,
+// and its page says what it counts and never "seen at any time": a relay that removed the event is out, and the events that
+// every relay removed have a column, so the shares end at 100 %. Source of truth: the rows written here,
+// docs/spec/statistics.md#replication-month.
+#[tokio::test]
+async fn held_at_the_last_audit_is_said() {
+    let db = a_year().await;
+    let rows_of = "(202611, 1, 'held_at_last_audit', 0, 30, 20796), (202611, 1, 'held_at_last_audit', 1, 50, 20796), \
+                   (202611, 1, 'held_at_last_audit', 2, 20, 20796)";
+    let insert = "INSERT INTO replication_month (month, kind, count_by, k, n, as_of) VALUES";
+    ch(&db, &format!("{insert} {rows_of}")).await;
+    let addr = open(&db).await;
+    let target = "/stats/replication?count_by=held_at_last_audit";
+    let seen = page(addr, "/stats/replication").await;
+    assert!(links(&seen).contains(&target));
+
+    let held = page(addr, target).await;
+    let text = words(&held);
+    let answer =
+        "50.0 % of the notes of November 2026 were held by one relay only at its last audit";
+    assert!(text.contains(answer), "{text}");
+    assert!(
+        text.contains("less those where an audit found it gone"),
+        "{text}"
+    );
+    assert!(!text.contains("removed it later still counts"), "{text}");
+    let histogram = rows(&held, "nums-relays");
+    let of = |k: usize| {
+        histogram
+            .iter()
+            .map(|row| row[k].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        (of(0), of(1)),
+        (
+            vec!["0".into(), "1".into(), "2".into()],
+            vec!["30".into(), "50".into(), "20".into()]
+        )
+    );
+    assert_eq!(histogram.last().unwrap()[3], "100.0 %");
 }
 
 // Property (`web::a_period_says_its_state`): only a counted 0 reads as "none seen": a kind that the question leaves out, one

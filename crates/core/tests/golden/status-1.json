@@ -31,6 +31,7 @@
     "postgres": 6
   },
   "collects": true,
+  "runs_census": true,
   "roles": {
     "collect": {
       "state": "paused",

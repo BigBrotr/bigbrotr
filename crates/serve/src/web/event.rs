@@ -903,6 +903,14 @@ impl<'a> EventPage<'a> {
         state::value(None, "references", &self.doc.missing)
     }
 
+    /// Why no number of the removals after a request to delete stands beside the other causes.
+    fn requests_value(&self) -> Option<Html> {
+        let by = &self.doc.presence.as_ref()?.counts.gone_by_cause;
+        let path = "presence.gone_by_cause.deleted";
+        let is_known = by.deleted.is_some();
+        (!is_known).then(|| state::value(None, path, &self.doc.missing))
+    }
+
     /// The declared relays that did not serve it, each with its word.
     fn off(&self) -> impl Iterator<Item = &Write> {
         let is_seen = |w: &&Write| w.presence != PresenceWord::Served;
@@ -1049,11 +1057,12 @@ fn not_known(name: &str, field: &str, missing: &Missing) -> Html {
     Html::of(&NotKnown { name, value })
 }
 
+/// A removal that no known request explains has no cause in the record, also where `deleted` is not known.
 fn by_cause(by: &GoneByCause) -> Vec<(Option<&'static str>, u64)> {
     let causes = [
         (Some("retention"), by.retention),
         (Some("superseded"), by.superseded),
-        (Some("deleted"), by.deleted),
+        (Some("deleted"), by.deleted.unwrap_or(0)),
         (Some("expired"), by.expired),
         (None, by.unexplained),
     ];
@@ -1250,19 +1259,22 @@ mod tests {
     use super::*;
 
     // Property: a relay that had the event and did not return it to an audit is named with its first sighting, the time
-    // and the session of the audit and its cause, and since a request it counts as not returned. Source of truth: the
-    // golden documents of docs/spec/api.md#res-event and #res-event-relays, whose relay `relay.snort.social` is it.
+    // and the session of the audit and its cause, and since a request it counts as not returned. While the requests to
+    // delete are not known, the word of it stands beside the causes. Source of truth: the golden documents of
+    // docs/spec/api.md#res-event and #res-event-relays, whose relay `relay.snort.social` is it.
     #[test]
     fn a_relay_that_did_not_return_it() {
-        let doc = include_str!("../../../core/tests/golden/event-1.json");
-        let doc: EventDoc = serde_json::from_str(doc).unwrap();
+        let text = include_str!("../../../core/tests/golden/event-1.json");
+        let doc: EventDoc = serde_json::from_str(text).unwrap();
         let relays = include_str!("../../../core/tests/golden/event_relays-1.json");
         let relays: EventRelaysDoc = serde_json::from_str(relays).unwrap();
-        let known = Beside {
+        let person = Person::of(&doc.event.pubkey, None).unwrap();
+        let declared = Declared::default();
+        let known = || Beside {
             seen: &relays.items,
             is_all: true,
-            declared: &Declared::default(),
-            person: &Person::of(&doc.event.pubkey, None).unwrap(),
+            declared: &declared,
+            person: &person,
             unrecorded: None,
             as_of_ms: 1,
         };
@@ -1271,7 +1283,7 @@ mod tests {
             is_whole: false,
             tables: Tables::Closed,
         };
-        let page = Html::of(&EventPage::new(Page::default(), &doc, &view, known));
+        let page = Html::of(&EventPage::new(Page::default(), &doc, &view, known()));
         for words in [
             "did not return it when asked again (no cause in the record <span class=\"d\">1</span>)",
             r#"<span class="d">2026-11-28 14:03:11.902</span></td><td data-k="not returned (UTC)"><span class="d">2026-12-02 15:10</span>"#,
@@ -1280,6 +1292,14 @@ mod tests {
         ] {
             assert!(page.as_str().contains(words), "{words}: {page}");
         }
+        let mut lacks: serde_json::Value = serde_json::from_str(text).unwrap();
+        lacks["presence"]["gone_by_cause"]["deleted"] = serde_json::Value::Null;
+        lacks["missing"]["presence.gone_by_cause.deleted"] = "not_collected".into();
+        let lacks: EventDoc = serde_json::from_value(lacks).unwrap();
+        let page = Html::of(&EventPage::new(Page::default(), &lacks, &view, known()));
+        let word = state::unknown("not collected");
+        let words = format!("<span class=\"d\">1</span>&nbsp;· <code>deleted</code> {word})");
+        assert!(page.as_str().contains(&words), "{page}");
         let audit_ms = 1_796_224_200_000;
         assert_eq!(since(&relays.items, audit_ms), [1, 0, 0]);
         assert_eq!(since(&relays.items, audit_ms + 1), [0, 0, 1]);

@@ -11,6 +11,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
 use bigbrotr_store::pg::rows::job::TargetRoom;
+use bigbrotr_store::pg::rows::seen::Seen;
 use serde_json::{Value, json};
 
 use super::super::census::{self, tests::example as census_doc};
@@ -503,6 +504,18 @@ fn history_at_the_pace() -> HistoryDoc {
     })
 }
 
+/// History in the first minute, before the first probe of a relay.
+fn no_relay_asked() -> HistoryDoc {
+    let mut doc = first_history();
+    let c = doc.collect.as_mut().unwrap();
+    c.relays.history = 0;
+    let h = &mut c.history;
+    (h.reached, h.received_events, h.bytes_per_s_1h) = (None, Some(0), 0.0);
+    (h.waits, h.held_by) = (HistoryWaits::default(), None);
+    (doc.months, doc.months_done) = (Some(0), Some(0));
+    doc
+}
+
 /// History under way: the credit is half its cap and no input holds it.
 fn history_with_credit() -> HistoryDoc {
     let mut g = governor(NOW, None);
@@ -920,6 +933,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/history-bandwidth", "", history_at_bandwidth()),
         ("status/history-pace", "", history_at_the_pace()),
         ("status/history-profiles", "", history_of_profiles()),
+        ("status/history-no-relay", "", no_relay_asked()),
         ("status/history-with-credit", "", history_with_credit()),
         ("status/history-memory", "", full_memory(false)),
         ("status/history-late", "", full_memory(true)),
@@ -1943,6 +1957,7 @@ fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc
 /// The first screen of an installation that names no relay, an hour after its third import.
 fn only_imports() -> StatusDoc {
     let (mut doc, ..) = monitor(false);
+    (doc.runs_census, doc.roles.census) = (false, None);
     doc.imported = Some(Imported {
         import_id: 3,
         source: "export:Alice \u{202e}archive".to_owned(),
@@ -2062,6 +2077,44 @@ fn no_collect_is_to_run() {
     }
 }
 
+// Property: with `provenance = "off"` no sighting is written, so the line of the stored events names no number of
+// relays, and never "0 relays"; with the number recorded it does. Source of truth: docs/spec/config.md#provenance, the
+// row written here.
+#[test]
+fn stored_with_no_relay_written_down() {
+    let of = |provenance: bool, relays: i32| {
+        let mut limits = derived().limits();
+        limits.records_relays = provenance;
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        rows.seen = Some(Seen {
+            events: 38_151,
+            relays,
+            since: at(NOW - 3_600_000),
+            ins: i32::try_from(NOW / 86_400_000).unwrap(),
+            events_ins: 38_151,
+            events_before: 0,
+        });
+        rows.stored = Some(38_151);
+        let doc = build(&rows, &limits, NOW).unwrap().doc;
+        (status(&doc, &PIPE), doc.seen.unwrap().relays)
+    };
+    let (text, relays) = of(false, 0);
+    assert_eq!(relays, None);
+    let stored = lines_of(&text, "stored\t");
+    assert!(
+        !stored.is_empty() && !stored.concat().contains("relay"),
+        "{text}"
+    );
+    let (text, relays) = of(true, 5);
+    assert_eq!(relays, Some(5));
+    assert!(
+        lines_of(&text, "stored\t")
+            .concat()
+            .contains("events on 5 relays"),
+        "{text}"
+    );
+}
+
 // Property: a record of one relay and one event reads as one, and an empty registry as none, not as an unread value.
 // Source of truth: the counts of the documents, and the nouns written here.
 #[test]
@@ -2165,6 +2218,32 @@ fn each_hold_has_its_fix() {
             row[0].contains("\tnot read\t") && !row[0].ends_with("ok"),
             "{row:?}"
         );
+    }
+}
+
+// Property: `status history` before the first relay gives the reason it knows: each relay waits for its first probe, or
+// the file asks for no history, and then nothing is to come. Neither says that a relay has no history. Source of truth:
+// docs/spec/cli.md#status, the first minute.
+#[test]
+fn history_of_no_relay_says_why() {
+    let mut doc = no_relay_asked();
+    for (asks, sentence) in [
+        (
+            true,
+            "History has asked no relay yet: each one waits for its first probe, and joins by itself.",
+        ),
+        (
+            false,
+            "There is no history to fetch: the file asks for none.",
+        ),
+    ] {
+        doc.asks = asks;
+        for style in [&PIPE, &TTY] {
+            let text = history(&doc, style);
+            let says = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(says.contains(sentence), "{text}");
+            assert!(!says.contains("fix:"), "{text}");
+        }
     }
 }
 

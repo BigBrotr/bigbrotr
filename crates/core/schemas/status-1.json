@@ -193,6 +193,11 @@
       "description": "Keyed by role name; a role that does not run is absent.",
       "$ref": "#/$defs/Roles"
     },
+    "runs_census": {
+      "title": "Runs census",
+      "description": "The configuration names a relay to check, or one to send the ranking to, so a census is to run; `false`: none is to run, and `roles.census` is null.",
+      "type": "boolean"
+    },
     "schema": {
       "title": "Schema",
       "description": "The last migration applied. The ledger of ClickHouse is in ClickHouse, which `status` does not ask: `doctor` reads it.",
@@ -290,6 +295,7 @@
     "config_fix",
     "schema",
     "collects",
+    "runs_census",
     "roles",
     "stored",
     "seen",

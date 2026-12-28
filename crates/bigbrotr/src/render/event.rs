@@ -6,8 +6,8 @@ use std::fmt::Write;
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    EventDoc, EventRelay, EventRelaysDoc, MissingWord, Presence, PresenceWord, Proof, Provenance,
-    RelaySighting, RemovalCause, Verified,
+    EventDoc, EventPresence, EventRelay, EventRelaysDoc, Missing, MissingWord, Presence,
+    PresenceWord, Proof, Provenance, RelaySighting, RemovalCause, Verified,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::policy::KindClass;
@@ -22,6 +22,7 @@ use super::form::{
 use super::inert::{LINE_CHARS, inert, inert_cut, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words};
+use super::stats::why;
 use crate::cli::Style;
 use crate::site::here;
 
@@ -113,7 +114,7 @@ pub(crate) fn event(doc: &EventDoc, relays: &[EventRelay], style: &Style) -> Str
         None => s.line("no kind 10002 of the author stored here held at created_at"),
     }
     let mut s = s.end();
-    s.push_str(&presence_lines(style, presence.at_ms, &presence.counts));
+    s.push_str(&presence_lines(style, presence, &doc.missing));
     let row = |item: &EventRelay, seen: &RelaySighting| {
         vec![
             inert_field(style, &item.relay),
@@ -167,7 +168,8 @@ fn verified(v: &Verified, style: &Style) -> Vec<Vec<String>> {
 
 /// `of 100 collected relays, at … UTC`, then a line for each word of presence with its count; `unknown` has the reasons
 /// that hold a relay.
-fn presence_lines(style: &Style, at_ms: i64, p: &Presence) -> String {
+fn presence_lines(style: &Style, presence: &EventPresence, missing: &Missing) -> String {
+    let (at_ms, p) = (presence.at_ms, &presence.counts);
     let n = |v: u64| count(style, v);
     let mut s = Screen::new(style, 2);
     s.line(&format!(
@@ -177,16 +179,21 @@ fn presence_lines(style: &Style, at_ms: i64, p: &Presence) -> String {
     ));
     let reasons = reasons(p, style);
     let of = &p.gone_by_cause;
+    let deletions =
+        || why(missing, "presence.gone_by_cause.deleted").map_or(DASH, MissingWord::label);
     let causes: Vec<String> = [
-        (RemovalCause::Retention, of.retention),
-        (RemovalCause::Superseded, of.superseded),
+        (RemovalCause::Retention, Some(of.retention)),
+        (RemovalCause::Superseded, Some(of.superseded)),
         (RemovalCause::Deleted, of.deleted),
-        (RemovalCause::Expired, of.expired),
-        (RemovalCause::Unexplained, of.unexplained),
+        (RemovalCause::Expired, Some(of.expired)),
+        (RemovalCause::Unexplained, Some(of.unexplained)),
     ]
     .iter()
-    .filter(|(_, v)| *v > 0)
-    .map(|(cause, v)| format!("{} {}", word(cause), n(*v)))
+    .filter(|(_, v)| *v != Some(0))
+    .map(|(cause, v)| {
+        let v = v.map_or_else(|| deletions().to_owned(), n);
+        format!("{} {v}", word(cause))
+    })
     .collect();
     let gone = match &causes[..] {
         [] => "gone 0".to_owned(),

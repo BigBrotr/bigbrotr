@@ -678,7 +678,7 @@ async fn check(db: &TempDb, store: &Store, rec: &Rec, e: &Ev, t: i64, n: usize) 
         [
             by_cause.retention,
             by_cause.superseded,
-            by_cause.deleted,
+            by_cause.deleted.unwrap(),
             by_cause.expired,
             by_cause.unexplained
         ],
