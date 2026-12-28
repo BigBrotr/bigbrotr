@@ -359,7 +359,16 @@ fn history_days_left() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_last_connection_of_a_host() {
     let db = TempDb::new().await;
-    let net = replay(1, synthetic(5), ReplayClass::Paged).await;
+    let net = bigbrotr_replay::Server::spawn(Config {
+        corpus: synthetic(5),
+        relays: 1,
+        rate: Rate::off(),
+        hostile: Vec::new(),
+        classes: vec![ReplayClass::Paged],
+        served_log: None,
+    })
+    .await
+    .unwrap();
     let mut relays = Vec::new();
     for path in ["a", "b"] {
         let port = net.addr(0).port();
