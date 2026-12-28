@@ -9,7 +9,8 @@ mean when BigBrotr writes them. Each installation measures from one place, so as
 ## When there is an event
 
 An event says one thing before all others: **this relay answered this installation at `created_at`.** That is the time of
-the newest proof: a check, a request that got its answer, or an open connection on which events came.
+the newest proof: a check, a request that got its answer, or the last message on a connection that was open already, also
+only the answer to a ping.
 
 A relay that does not answer gets no event that says so. Its last event gets old, and it has expired when it is older than
 three times the `frequency` of the kind 10166 of its author: 3 hours, at the usual 3600 seconds. The event has no
@@ -25,7 +26,9 @@ three times the `frequency` of the kind 10166 of its author: 3 hours, at the usu
 ## The outcome of each check: `c`
 
 `["c", <check>, "ok" or "fail", <time>, <reason>, <detail>]`, one tag for each check that ran. The time is in Unix seconds,
-and an empty one is `created_at`. A `fail` has its reason: a short word as `timeout`, `expired` or `auth-required`.
+and an empty one is `created_at`. A `fail` has its reason: a short word as `timeout`, `expired` or `auth-required`. An `ok`
+has none, but `after-auth` for a `write` that the relay took only after a login. The detail is the HTTP status of the reason
+`http`, or the number of bits of the reason `pow`.
 
 | Check | What it tries |
 |---|---|
@@ -38,7 +41,8 @@ and an empty one is `created_at`. A `fail` has its reason: a short word as `time
 | `net`, `geo` | to find the network and the place of the address |
 | `http` | to read the headers of the answer that opened the connection |
 
-- **No `c` tag** for a check: it did not run, or it is not reported. It never means that the check failed.
+- **No `c` tag** for a check: it did not run, or it is not reported, as an `open` that failed while the relay answered on
+  another connection. It never means that the relay is down.
 - **`ok` and no value tag:** the check ran, and there is no such value.
 - A fault of the installation itself, as its own network, is never published.
 - A result older than 8 hours is left out; one of `write`, `stored` and `retained` after 25 hours.
