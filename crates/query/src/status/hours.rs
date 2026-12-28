@@ -68,8 +68,18 @@ fn document(rows: &[Hour], seen: Option<u64>, last: Last, now: SystemTime) -> St
     let span = Span::of(last);
     let of = |row: &Hour| span.period(hour_of(row.at));
     let newest = span.period(hour_of(now));
+    // fewer events than in a row before it: a clock ahead of the time wrote the row, earlier than its hour says
+    let mut most = None;
+    let rows: Vec<&Hour> = rows
+        .iter()
+        .filter(|row| {
+            let is_in_time = row.events >= most;
+            most = most.max(row.events);
+            is_in_time
+        })
+        .collect();
     // a time before the first row had no installation: it is no gap
-    let first = rows.first().map_or(newest, of).min(newest);
+    let first = rows.first().map_or(newest, |row| of(row)).min(newest);
     StatusHoursDoc {
         format: StatusHoursFormat::V1,
         as_of_ms: unix_ms(now),
@@ -78,10 +88,10 @@ fn document(rows: &[Hour], seen: Option<u64>, last: Last, now: SystemTime) -> St
         step_ms: i64::from(span.hours) * HOUR_MS,
         items: (first..=newest)
             .map(|period| {
-                let own = rows.iter().filter(|row| of(row) == period);
+                let own = rows.iter().copied().filter(|row| of(row) == period);
                 let end = if period < newest {
                     let to = span.start(period + 1);
-                    let end = rows.iter().find(|row| hour_of(row.at) == to);
+                    let end = rows.iter().copied().find(|row| hour_of(row.at) == to);
                     end.or(own.clone().next_back())
                         .map(|row| (row.at, row.events))
                 } else {
@@ -109,7 +119,8 @@ fn item<'a>(
     let ends = own.clone().next().zip(end);
     let ends = ends.filter(|(start, (end, _))| start.at < *end);
     let counted = ends.and_then(|(start, (end, events))| {
-        let events = events?.checked_sub(start.events?)?;
+        // the row of the first hour is from before the first event, so it has no count
+        let events = events?.checked_sub(start.events.unwrap_or(0))?;
         let hours = u32::try_from(hour_of(end) - hour_of(start.at)).ok()?;
         Some((events, hours))
     });
@@ -208,6 +219,59 @@ mod tests {
 
     fn hour(h: i32) -> u64 {
         u64::try_from(h).unwrap()
+    }
+
+    // Property: maintain writes the row of the first hour of an installation before the first epoch of collect, with no
+    // count; the events of that hour, and of its day, are those since then. Without a count of now they are not known.
+    // Source of truth: docs/spec/api.md#res-status-hours, and the first row of an installation of 28 December 2026.
+    #[test]
+    fn the_row_before_the_first_event_is_a_start() {
+        let first = MIDNIGHT + 9;
+        let start = Hour {
+            events: None,
+            ..row(first, 0)
+        };
+        let later = |hour: i32| at(hour) + Duration::from_secs(600);
+        let of = |rows: &[Hour], seen, last, now| -> Vec<Option<u64>> {
+            let doc = document(rows, seen, last, now);
+            doc.items.iter().map(|item| item.events).collect()
+        };
+        assert_eq!(of(&[start], Some(7), Last::Day, later(first)), [Some(7)]);
+        assert_eq!(of(&[start], None, Last::Day, later(first)), [None]);
+        let rows = [start, row(first + 1, 50)];
+        let now = later(first + 1);
+        assert_eq!(of(&rows, Some(74), Last::Day, now), [Some(50), Some(24)]);
+        assert_eq!(of(&rows, Some(74), Last::Month, now), [Some(74)]);
+    }
+
+    // Property: a row that a clock ahead of the time wrote is no end and no start of a period, so no event is counted in
+    // two of them; and after a clock that went back the events of the hours that come again are in one period, once.
+    // Source of truth: the counts here, whose sum over the periods is never more than what collect wrote.
+    #[test]
+    fn a_wrong_clock_counts_no_event_twice() {
+        let first = MIDNIGHT + 1;
+        let ahead = [
+            row(first, 10),
+            row(first + 1, 30),
+            row(first + 2, 60),
+            // the clock said this hour while it was the first one
+            row(first + 3, 12),
+        ];
+        let events = |rows: &[Hour], seen, now: i32| -> Vec<Option<u64>> {
+            let doc = document(
+                rows,
+                Some(seen),
+                Last::Day,
+                at(now) + Duration::from_secs(60),
+            );
+            doc.items.iter().map(|item| item.events).collect()
+        };
+        assert_eq!(
+            events(&ahead, 90, first + 3),
+            [Some(20), Some(30), None, None]
+        );
+        // the clock went back from the third hour to the first one
+        assert_eq!(events(&ahead[..3], 65, first), [Some(55)]);
     }
 
     // Property: the day on which an installation began has the events from its first row on, and a day whose next midnight
