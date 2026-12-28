@@ -177,7 +177,7 @@ The box takes what people paste. A relay, a kind or an author named in a sentenc
 | `nsec1…` or `ncryptsec1…` anywhere in the input and in any case, 64 hex characters typed after "nsec", or the `secret=` of a remote signer or a wallet | refused with `400 invalid-filter` and "this looks like a secret key: never paste it anywhere"; the input is not stored, not logged and not echoed. The form of the event list refuses the same in each of its fields |
 | anything else | the event list with these words, `/events?search=…`; while the search is off, or no month of its index is built, a page that says so and lists the accepted forms |
 
-The request log holds the route template, never the query string, so nothing typed into the box is logged.
+The request log holds the route template, never the query string, so nothing typed into the box is in it. ClickHouse writes each statement into `query_log`, with the words of a search in it, and keeps it for 14 days ([deploy.md](deploy.md)): the page of the box says so.
 
 Release: v0.6.
 
@@ -661,7 +661,8 @@ There is no search page: the event list with words is it, [#events](#events), an
 
 - with the index `building` the list has the months that are ready, and a sentence under it says from which time on it read; the field of the words says "text index building (41 %)" from `search_progress`, and before the first month is ready that and the text of `503 search-building` are the page; with `disabled` it says "search off on this installation" and lists the accepted forms of the box. The words are the ones of [#states](#states), and no page says that nothing matches where no search ran;
 - the text of a query that gives no token, `422 search-unavailable`, stands over the form;
-- a search has no refusal for its budget: a page that the budget ends says to which time it read ([#events](#events)).
+- a page that the budget ends says to which time it read ([#events](#events)); only where the budget ends before the first step of the read is there no list, and the page shows the `422` text of a filter over the budget;
+- a search reads the kinds of `[search] kinds` alone ([config.md#search-kinds](config.md#search-kinds)). A line under the list says so, with a link to these kinds on `/about`, and with nothing found the page says "No event that the search reads matches this filter".
 
 Test: `web::search_page`, `web::search_over_budget`, `web::box_routes_free_text`.
 

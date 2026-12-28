@@ -184,4 +184,18 @@ async fn refused_filter_keeps_the_form() {
     assert_eq!(value("f-#t"), Some("nostr"));
     let form = page.iter().find(|t| t.is("filters")).unwrap();
     assert_eq!(form.get("open"), Some(""));
+
+    // each field alone can be read, and the two together cannot
+    let sent = "search=two+words&sort=arrived_ms";
+    let to = send(addr, "POST", "/events", &[FORM], sent).await;
+    let answer = get(addr, to.header("location").unwrap()).await;
+    assert_eq!(answer.status, 400, "{}", answer.text());
+    let page = tags(answer.text());
+    let field = page.iter().find(|t| t.get("id") == Some("f-search"));
+    assert_eq!(field.unwrap().get("value"), Some("two words"));
+    assert!(
+        said(&page).contains("a search is in the order of"),
+        "{}",
+        said(&page)
+    );
 }

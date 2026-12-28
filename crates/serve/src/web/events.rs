@@ -139,6 +139,11 @@ pub(super) async fn events(
             | ReadError::SearchUnavailable(_)
             | ReadError::SearchBuilding { .. }),
         ) => return Ok(refusal(visit.page("Events"), &own, &asked.filter, form, &e)),
+        // two fields that do not go together, as words with the order of arrival
+        Err(ReadError::InvalidFilter { errors }) => {
+            let page = wrong(visit.page("Events"), &own, &errors);
+            return Ok(super::answer(StatusCode::BAD_REQUEST, page));
+        }
         Err(e) => return Err(e.into()),
     };
     // what the counts and the recipes of this page read
@@ -669,6 +674,7 @@ struct EventsPage<'a> {
     count_json: Option<String>,
     is_first: bool,
     is_filtered: bool,
+    is_search: bool,
     first: String,
     sizes: Vec<(&'static str, String)>,
     next: Option<String>,
@@ -729,6 +735,7 @@ impl<'a> EventsPage<'a> {
             count_json: base.context.json(count).filter(|_| is_bound),
             is_first: *is_first,
             is_filtered: is_filtered(own),
+            is_search: filter.search.is_some(),
             first: own.to(PATH, &["cursor"], &[]),
             sizes: SIZES
                 .map(|n| (n, own.to(PATH, &["cursor"], &[("limit", n)])))
