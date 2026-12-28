@@ -1,0 +1,340 @@
+//! The kinds (docs/spec/web.md#kinds): the list of those with an event in the month, and the page of one. Over a socket.
+
+use std::net::SocketAddr;
+
+use bigbrotr_core::policy::{KindPolicy, Selector};
+use bigbrotr_core::{Kind, Level};
+use bigbrotr_serve::{http, web};
+use bigbrotr_store::testkit::TempDb;
+use serde_json::Value;
+
+use crate::common::{OPS, asked, private, query_storing, start};
+use crate::markup::{Tag, within};
+use crate::questions::{a_year, count, documents, page, rows, words};
+use crate::recorded::D;
+use crate::world::ch;
+
+/// A number that no line of the registry names, and one that this installation does not collect.
+const UNNAMED: u16 = 39_999;
+const SKIPPED: u16 = 20_001;
+
+/// `a_year` with a kind that nobody named, on a serve that skips one kind.
+async fn open(db: &TempDb) -> SocketAddr {
+    let of = format!(
+        "INSERT INTO kind_day (day, kind, ins, n, bytes, readded) \
+         VALUES (toDate('2026-11-05'), {UNNAMED}, {D}, 77, 100, 0), (toDate('2026-11-05'), 1059, {D}, 900, 100, 0)"
+    );
+    ch(db, &of).await;
+    let store = db.store_as(&db.reader().await).await;
+    let skip = [(Selector::Kind(Kind(SKIPPED)), Level::Skip)];
+    let policy = KindPolicy::new(&skip, Level::Full).unwrap();
+    let core = query_storing(db, store, policy).await;
+    let pages = web::with_api(web::pages());
+    start(private(db, core).await, http::api(), pages).await
+}
+
+fn links(page: &[Tag]) -> Vec<&str> {
+    page.iter().filter_map(|tag| tag.get("href")).collect()
+}
+
+fn items(doc: &Value) -> &Vec<Value> {
+    doc["items"].as_array().unwrap()
+}
+
+/// The item of `month` in a document by month.
+fn of_month<'a>(doc: &'a Value, month: &str) -> &'a Value {
+    let is_of = |item: &&Value| {
+        let start = item["start"].as_str().or(item["month"].as_str());
+        start.unwrap().starts_with(month)
+    };
+    items(doc).iter().find(is_of).unwrap()
+}
+
+/// `+4.0 %`, from the field `change`.
+fn signed(change: &Value) -> String {
+    let percent = change.as_f64().unwrap() * 100.0;
+    format!("{percent:+.1} %")
+}
+
+// Property (`web::kinds_table`): each row is an item of the document of the month, in its order, the most events first,
+// with the name, the NIP, the family and the level of the registry and the keys of the document of the keys; a kind that
+// the keys leave out says so and has no 0; a family keeps the rows of its kinds; and the small lines have the months of
+// their document. Source of truth: the documents over the same socket.
+#[tokio::test]
+async fn kinds_table() {
+    let db = a_year().await;
+    let addr = open(&db).await;
+    for (target, all) in [("/kinds", 8), ("/kinds?family=note", 2)] {
+        let page = page(addr, target).await;
+        let names = documents(&page);
+        let doc = asked(addr, &names[0], OPS).await.ok();
+        let before = asked(addr, &names[1], OPS).await.ok();
+        let keys = asked(addr, &names[2], OPS).await.ok();
+        let registry = asked(addr, &names[3], OPS).await.ok();
+        assert_eq!(items(&doc).len(), all, "{target}: {doc}");
+        let most = items(&doc)
+            .iter()
+            .map(|item| item["events"].as_u64().unwrap());
+        assert!(most.is_sorted_by(|a, b| a >= b), "{doc}");
+        let wanted: Vec<Vec<String>> = items(&doc)
+            .iter()
+            .map(|item| {
+                let kind = &item["kind"];
+                let of = items(&registry).iter().find(|of| of["kind_min"] == *kind);
+                let of = of.unwrap();
+                let name = of["name"].as_str().unwrap_or_default();
+                let nip = of["nip"].as_str();
+                let signers = items(&keys).iter().find(|of| of["kind"] == *kind);
+                assert_eq!(of["level"], "full");
+                vec![
+                    format!("kind {kind} {name}").trim_end().to_owned(),
+                    nip.map_or("no NIP".to_owned(), |nip| format!("NIP-{nip}")),
+                    of["family"].as_str().unwrap().to_owned(),
+                    "full".to_owned(),
+                    count(&item["events"]),
+                    if item["change"].is_null() {
+                        String::new()
+                    } else {
+                        signed(&item["change"])
+                    },
+                    match signers {
+                        Some(of) => count(&of["authors"]),
+                        None if *kind == 1059 => "left out of this question".to_owned(),
+                        None => "no key seen".to_owned(),
+                    },
+                    String::new(),
+                ]
+            })
+            .collect();
+        assert_eq!(rows(&page, "list"), wanted, "{target}");
+        // the numbers of the small lines: a column for each row, and the month of the rows is the last one
+        let months = rows(&page, "nums-months");
+        assert_eq!(
+            (months.len(), &*months[0][0], &*months[12][0]),
+            (13, "2025-11", "2026-11")
+        );
+        for (at, item) in items(&doc).iter().enumerate() {
+            let own = items(&before)
+                .iter()
+                .filter(|of| of["kind"] == item["kind"]);
+            for of in own.chain([item]) {
+                let month = &of["start"].as_str().unwrap()[..7];
+                let row = months.iter().find(|row| row[0] == month).unwrap();
+                assert!(
+                    row[at + 1].starts_with(&count(&of["events"])),
+                    "{of}: {row:?}"
+                );
+            }
+        }
+        let text = words(&page);
+        assert!(text.contains("The kinds of November 2026"), "{text}");
+        for item in items(&doc) {
+            let href = format!("/kinds/{}", item["kind"]);
+            assert!(links(within(&page, "list")).contains(&&*href), "{href}");
+        }
+    }
+    let of = page(addr, "/kinds?family=machine").await;
+    assert!(words(&of).contains("No event of a kind of the family seen in November 2026"));
+    assert_eq!(asked(addr, "/kinds?family=notes", OPS).await.status, 400);
+}
+
+// Property (`web::kind_page`): the figures of the page of a kind are the fields of its documents, and its two charts have
+// their months; it leads to its events and to the same question for this kind alone. Source of truth: the documents that
+// the page names, over the same socket.
+#[tokio::test]
+async fn kind_page() {
+    let db = a_year().await;
+    let addr = open(&db).await;
+    let page = page(addr, "/kinds/1").await;
+    let names = documents(&page);
+    let mut docs = Vec::new();
+    for name in &names {
+        assert!(name.contains("kinds=1"), "{names:?}");
+        docs.push(asked(addr, name, OPS).await.ok());
+    }
+    let [events, keys, relays, delay, registry] = docs.as_slice() else {
+        panic!("{names:?}");
+    };
+    let text = words(within(&page, "main"));
+    let of = &registry["items"][0];
+    for wanted in [
+        "Kind 1".to_owned(),
+        of["name"].as_str().unwrap().to_owned(),
+        format!("NIP-{}", of["nip"].as_str().unwrap()),
+        format!("family {}", of["family"].as_str().unwrap()),
+        format!("class {}", of["class"].as_str().unwrap()),
+        "level full".to_owned(),
+    ] {
+        assert!(text.contains(&wanted), "{wanted}: {text}");
+    }
+    let (seen, signed_by) = (of_month(events, "2026-11"), of_month(keys, "2026-11"));
+    let held = of_month(relays, "2026-11");
+    let live = of_month(delay, "2026-11");
+    let share = |v: &Value| format!("{:.1} %", v.as_f64().unwrap() * 100.0);
+    let rounded = |v: &Value| {
+        let v = v.as_u64().unwrap();
+        match v {
+            0..10_000 => count(&v.into()),
+            _ => format!("{}.{} k", v / 1_000, v % 1_000 / 100),
+        }
+    };
+    for wanted in [
+        format!("Events seen, November 2026 {}", rounded(&seen["events"])),
+        format!("on October ({})", rounded(&seen["compared"]["events"])),
+        format!(
+            "Keys that signed one, November 2026 {}",
+            rounded(&signed_by["authors"])
+        ),
+        format!(
+            "{} of its events are from the 10 most active",
+            share(&signed_by["top10_share"])
+        ),
+        format!(
+            "Relays seen holding one, November 2026 {} the median",
+            held["relays_p50"]
+        ),
+        format!(
+            "{} of them on one relay only",
+            share(&held["one_relay_share"])
+        ),
+        format!(
+            "First live arrival, November 2026 under {} s",
+            live["p50_s"]["to_s"]
+        ),
+        format!(
+            "for half of the {} events that came live",
+            count(&live["events_live"])
+        ),
+        "bb.relay_kind_month".to_owned(),
+    ] {
+        let text = text.replace('\u{a0}', " ");
+        assert!(text.contains(&wanted), "{wanted}: {text}");
+    }
+    for (id, doc, field) in [
+        ("nums-events", events, "events"),
+        ("nums-keys", keys, "authors"),
+    ] {
+        let rows = rows(&page, id);
+        let with: Vec<&Vec<String>> = rows
+            .iter()
+            .filter(|row| !row[1].contains("not yet"))
+            .collect();
+        assert_eq!(with.len(), items(doc).len(), "{id}: {rows:?}");
+        for row in with {
+            assert_eq!(
+                row[1],
+                count(&of_month(doc, &row[0])[field]),
+                "{id}: {row:?}"
+            );
+        }
+    }
+    let links = links(&page);
+    for href in [
+        "/kinds",
+        "/events?kinds=1",
+        "/stats/events?kinds=1&period=month",
+        "/stats/author-volume?kinds=1",
+        "/stats/replication?kinds=1",
+        "/stats/delay?kinds=1",
+    ] {
+        assert!(links.contains(&href), "{href}: {links:?}");
+        assert_eq!(asked(addr, href, OPS).await.status, 200, "{href}");
+    }
+}
+
+// Property (`web::kind_states`): the page of a kind says what it cannot show and why, and never a 0: one that is not
+// collected, one that nobody named, one that the keys and the relays leave out, one with no event, and every kind before
+// the first closed day; a number that no kind can have is no page. Source of truth: docs/spec/web.md#kinds and #states,
+// and the rows written here.
+#[tokio::test]
+async fn kind_states() {
+    let db = a_year().await;
+    let addr = open(&db).await;
+    let said = async |kind: u16| {
+        let page = page(addr, &format!("/kinds/{kind}")).await;
+        let has_chart = page.iter().any(|tag| tag.name == "figure");
+        (words(within(&page, "main")), has_chart)
+    };
+    let (text, has_chart) = said(SKIPPED).await;
+    let why = "Kind 20001 is not collected by this installation (level skip)";
+    assert!(text.contains(why) && !has_chart, "{text}");
+
+    let (text, has_chart) = said(UNNAMED).await;
+    for wanted in [
+        "no name in the kind registry of this release",
+        "Events seen, November 2026 77",
+        "no key seen",
+        "no live arrival",
+    ] {
+        assert!(text.contains(wanted) && has_chart, "{wanted}: {text}");
+    }
+    assert!(!text.contains("family"), "{text}");
+
+    let (text, _) = said(1059).await;
+    assert!(
+        text.contains("Keys that signed one, November 2026 left out of this question"),
+        "{text}"
+    );
+    let (text, has_chart) = said(9735).await;
+    assert!(
+        text.contains("No event of kind 9735 seen None has a date from") && !has_chart,
+        "{text}"
+    );
+
+    for path in [
+        "/kinds/70000",
+        "/kinds/01",
+        "/kinds/+1",
+        "/kinds/one",
+        "/kinds/-1",
+    ] {
+        let none = asked(addr, path, OPS).await;
+        assert_eq!(none.status, 404, "{path}: {}", none.text());
+        assert!(none.text().contains("not-found"), "{path}");
+    }
+
+    let first = crate::first_day::first_hour().await;
+    let store = first.store_as(&first.reader().await).await;
+    let core = query_storing(&first, store, KindPolicy::all(Level::Full)).await;
+    let pages = web::with_api(web::pages());
+    let addr = start(private(&first, core).await, http::api(), pages).await;
+    for path in ["/kinds", "/kinds/1"] {
+        let text = words(&page(addr, path).await);
+        assert!(
+            text.contains("not yet: after the next count"),
+            "{path}: {text}"
+        );
+    }
+}
+
+// Property (`web::kind_links`, with the crawl of `web::every_link_leads_somewhere`): on the pages of the statistics each
+// name of a kind leads to the page of the kind, and the number beside it to the same question for this kind. Source of
+// truth: docs/spec/web.md#pages, "Links".
+#[tokio::test]
+async fn kind_links() {
+    let db = a_year().await;
+    let addr = open(&db).await;
+    for target in [
+        "/stats/events?period=month&by=kind",
+        "/stats/author-volume",
+        "/stats/replication",
+        "/stats/delay",
+    ] {
+        let page = page(addr, target).await;
+        let alone = crate::markup::kinds_without_a_link(&page);
+        assert!(alone.is_empty(), "{target}: {alone:?}");
+        let links = links(within(&page, "main"));
+        let path = target.split('?').next().unwrap();
+        for kind in ["1", "7"] {
+            let own = links.iter().any(|href| {
+                href.starts_with(path)
+                    && href.split(['?', '&']).any(|p| p == format!("kinds={kind}"))
+            });
+            assert!(own, "{target}: {kind}: {links:?}");
+            assert!(
+                links.contains(&&*format!("/kinds/{kind}")),
+                "{target}: {kind}"
+            );
+        }
+    }
+}

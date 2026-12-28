@@ -69,6 +69,21 @@ impl Context {
         is_there.then(|| format!("/kinds/{kind}"))
     }
 
+    /// The number of a kind, which leads to its page.
+    pub fn kind_link(&self, kind: u16) -> Html {
+        #[derive(Template)]
+        #[template(
+            source = r#"{% if let Some(href) = href %}<a href="{{ href }}"><span class="d">{{ kind }}</span></a>{% else %}<span class="d">{{ kind }}</span>{% endif %}"#,
+            ext = "html"
+        )]
+        struct OfKind {
+            href: Option<String>,
+            kind: u16,
+        }
+        let href = self.kind(kind);
+        Html::of(&OfKind { href, kind })
+    }
+
     /// `document`, a path of the API, where this serve answers it.
     pub fn json(&self, document: String) -> Option<String> {
         // a serve has the reference exactly when it has the API

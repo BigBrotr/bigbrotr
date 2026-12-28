@@ -10,6 +10,8 @@ mod delay;
 mod deletions;
 mod events;
 mod index;
+mod kind_list;
+mod kind_page;
 mod kinds;
 mod over_time;
 mod own;
@@ -57,7 +59,10 @@ const LATE_MS: i64 = 6 * 60 * 60 * 1000;
 
 /// The pages of the questions.
 pub(super) fn pages(pages: Pages) -> Pages {
-    let pages = pages.public(INDEX, get(index::index));
+    let pages = pages
+        .public(INDEX, get(index::index))
+        .public(kind_list::PATH, get(kind_list::kinds))
+        .public(kind_page::PATH, get(kind_page::kind));
     let pages = of::<summary::Summary>(pages);
     let pages = of::<events::Events>(pages);
     let pages = of::<authors::Authors>(pages);

@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 
 use crate::common::{OPS, asked, get, keeping, start};
 use crate::first_day::{collecting, first_hour};
-use crate::markup::{Tag, tags};
+use crate::markup::{Tag, kinds_without_a_link, not_of_a_summary, tags};
 use crate::story::story;
 
 /// So many addresses of one form are asked: another event, or another filter, has the links of the first ones.
@@ -199,7 +199,11 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
         if !["/docs", "/config"].iter().any(|of| target.starts_with(of)) {
             let names = names_in_sight(&found);
             assert!(names.is_empty(), "{target}: {names:?}");
+            let kinds = kinds_without_a_link(&found);
+            assert!(kinds.is_empty(), "{target}: {kinds:?}");
         }
+        let wrong = not_of_a_summary(&found);
+        assert!(wrong.is_none(), "{target}: {wrong:?} in a summary");
         links.extend(
             found
                 .iter()
@@ -214,8 +218,10 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
 // Property (`web::every_link_leads_somewhere`): no link of any page that a reader can reach from the home answers an
 // error, on a small record and in the first hour, for a visitor and for an operator; the crawl meets each page of this
 // build, and none names one document in two source lines, has an id twice, or shows an internal name outside its closed
-// parts. Each test is a whole crawl for its reader, side by side with the others. Source of truth: the answers themselves,
-// the routes of the build, and docs/spec/web.md#text, "An internal name".
+// parts; each kind that a page names is a link to the page of the kind (`web::kind_links`), and a `<summary>` holds what
+// HTML allows there. Each test is a whole crawl for its reader, side by side with the others. Source of truth: the answers
+// themselves, the routes of the build, docs/spec/web.md#text, "An internal name", and #pages, "Links", and the content
+// model of `summary` in the HTML standard (phrasing content, or one heading).
 #[tokio::test]
 async fn every_link_leads_somewhere_for_a_visitor() {
     every_link(&small().await, false).await;

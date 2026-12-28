@@ -23,6 +23,14 @@ impl From<Html> for Cell {
 }
 
 impl Cell {
+    /// A number, and the page of what it counts.
+    pub(super) fn counted(of: Html, href: String) -> Cell {
+        Cell {
+            of,
+            href: Some(href),
+        }
+    }
+
     /// A name of a stranger or of this program, and its page.
     pub(super) fn name(name: &str, href: Option<String>) -> Cell {
         Cell {

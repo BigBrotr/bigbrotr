@@ -210,7 +210,7 @@ impl<'a> AuthorPage<'a> {
                 .collect(),
             found: found.collect(),
             absent: absent(doc, activity.is_some()),
-            ranked: ranked(&kinds),
+            ranked: ranked(&context, &kinds),
             kinds,
             activity,
             has_latest: latest.items.as_ref().is_some_and(|items| !items.is_empty()),
@@ -254,9 +254,18 @@ impl<'a> AuthorPage<'a> {
 
     /// `kinds 1, 30023`.
     fn list(&self, kinds: &[u16]) -> Html {
-        let word = if kinds.len() == 1 { "kind" } else { "kinds" };
-        let kinds: Vec<String> = kinds.iter().map(u16::to_string).collect();
-        fmt::said(&format!("{word} {}", kinds.join(", ")))
+        #[derive(Template)]
+        #[template(
+            source = r#"{% if kinds.len() == 1 %}kind{% else %}kinds{% endif %} {% for kind in kinds %}{% if !loop.first %}, {% endif %}{{ kind }}{% endfor %}"#,
+            ext = "html"
+        )]
+        struct Kinds {
+            kinds: Vec<Html>,
+        }
+        let link = |kind: &u16| self.page.context.kind_link(*kind);
+        Html::of(&Kinds {
+            kinds: kinds.iter().map(link).collect(),
+        })
     }
 
     /// Whether an encrypted kind of the author is stored whole.
@@ -417,22 +426,22 @@ fn kept(kind: &KindEvents, href: String) -> Kept {
     }
 }
 
-/// The kinds with the most events, each as a link to them.
-fn ranked(kinds: &[Kept]) -> Html {
-    let names: Vec<String> = kinds
+/// The kinds with the most events: each name leads to the page of the kind, and each number to the events.
+fn ranked(context: &Context, kinds: &[Kept]) -> Html {
+    let names: Vec<(String, Option<String>)> = kinds
         .iter()
         .map(|kind| {
-            format!("kind {} {}", kind.kind, kind.name)
-                .trim_end()
-                .to_owned()
+            let name = format!("kind {} {}", kind.kind, kind.name);
+            (name.trim_end().to_owned(), context.kind(kind.kind))
         })
         .collect();
     let mut rows: Vec<Rank<'_>> = kinds
         .iter()
         .zip(&names)
-        .map(|(kind, name)| Rank {
+        .map(|(kind, (name, page))| Rank {
             name,
-            link: Some(&kind.href),
+            link: page.as_deref(),
+            counted: Some(&kind.href),
             value: kind.events,
             before: None,
         })
