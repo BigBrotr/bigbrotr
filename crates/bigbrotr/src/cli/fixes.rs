@@ -13,7 +13,7 @@ use crate::alerts;
 use crate::status::tests::firing;
 
 /// What a placeholder of a command can stand for.
-const VALUES: [&str; 14] = [
+const VALUES: [&str; 15] = [
     "collect",
     "postgres",
     "0.5.0",
@@ -25,6 +25,7 @@ const VALUES: [&str; 14] = [
     "--yes",
     "--before 2025-01",
     "4,30023",
+    "50",
     " --to lean",
     " --out /mnt/x",
     "",

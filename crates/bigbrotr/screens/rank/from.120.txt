@@ -7,6 +7,6 @@ from       3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d
 run        412 of insert day 2026-12-09 · 6,728,225 nodes · 50,676,898 edges
 walks      1,000,000 · 6,657,805 visits
 
-POSITION  RANK  PUBKEY                                                            SCORE
-       1   100  3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d  1.78e-1
-       2    78  82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2  9.40e-3
+POSITION  RANK  PUBKEY                                                            NAME  SCORE
+       1   100  3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d  mara  1.78e-1
+       2    78  82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2  —     9.40e-3

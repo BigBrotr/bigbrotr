@@ -3,19 +3,21 @@
 
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{RankDoc, RankEstimateDoc};
+use bigbrotr_core::doc::{Missing, RankDoc, RankEstimateDoc};
 use bigbrotr_query::Walked;
 
 use super::form::{Columns, DASH, Listing, count, counted, heads, or_dash, word};
 use super::inert::inert_line;
 use super::screen::{Screen, WIDTH, words};
-use super::stats::{sentence, why};
+use super::stats::{missing, sentence};
 use crate::cli::Style;
 
 /// The column of the facts, after the labels.
 const LABEL: usize = 11;
 /// The seeds that a terminal names.
 const SEEDS: usize = 3;
+/// The column of the names, which gives way to the whole key.
+const NAME: usize = 3;
 
 /// What stands before the keys: a label, and its facts in groups.
 type Fact = (&'static str, Vec<Vec<String>>);
@@ -39,19 +41,20 @@ pub(crate) fn rank(doc: &RankDoc, style: &Style, listing: &mut Listing) -> Strin
                 count(style, item.position.into()),
                 item.rank.to_string(),
                 inert_line(&item.pubkey),
+                named(item.name.as_ref()),
                 score(item.score, style),
                 or_dash(item.followers, |n| count(style, n.into())),
             ]
         })
         .collect();
-    let fields = ["position", "rank", "pubkey", "score", "followers"];
+    let fields = ["position", "rank", "pubkey", "name", "score", "followers"];
     let heads = heads("bigbrotr.rank/1", fields);
     let columns = Columns {
         header: &heads.each_ref().map(String::as_str),
-        right: &[0, 1, 3, 4],
+        right: &[0, 1, 4, 5],
         // Without them the whole key fits 80 columns.
-        from: &[(3, 91), (4, 102)],
-        cut: None,
+        from: &[(NAME, 91), (4, 110), (5, 120)],
+        cut: Some(NAME),
     };
     if !rows.is_empty() {
         listing.rows(&mut s, style, &columns, &rows);
@@ -81,19 +84,20 @@ pub(crate) fn estimate(doc: &RankEstimateDoc, style: &Style) -> String {
                 count(style, item.position.into()),
                 item.rank.to_string(),
                 inert_line(&item.pubkey),
+                named(item.name.as_ref()),
                 score(item.score, style),
             ]
         })
         .collect();
     let heads = heads(
         "bigbrotr.rank_estimate/1",
-        ["position", "rank", "pubkey", "score"],
+        ["position", "rank", "pubkey", "name", "score"],
     );
     let columns = Columns {
         header: &heads.each_ref().map(String::as_str),
-        right: &[0, 1, 3],
-        from: &[(3, 91)],
-        cut: None,
+        right: &[0, 1, 4],
+        from: &[(NAME, 91), (4, 110)],
+        cut: Some(NAME),
     };
     Listing::default().rows(&mut s, style, &columns, &rows);
     s
@@ -144,6 +148,7 @@ fn run(doc: &RankDoc, style: &Style) -> Vec<Fact> {
     if more > 0 {
         seeds.push(vec![format!("… {more} more seeds")]);
     }
+    let names = doc.seed_names.iter().take(shown);
     let end = if doc.converged {
         "converged after"
     } else {
@@ -161,6 +166,10 @@ fn run(doc: &RankDoc, style: &Style) -> Vec<Fact> {
         ),
         ("seeds", seeds),
         (
+            "named",
+            vec![names.map(|name| named(name.as_ref())).collect()],
+        ),
+        (
             "opinion",
             vec![vec![
                 "a rank is the point of view of these seeds".to_owned(),
@@ -171,12 +180,7 @@ fn run(doc: &RankDoc, style: &Style) -> Vec<Fact> {
     if let Some(key) = &doc.service_key {
         facts.push(("published", vec![vec![format!("by {}", inert_line(key))]]));
     }
-    if let Some(word) = why(&doc.missing, "items.followers") {
-        facts.push((
-            "missing",
-            vec![vec![format!("followers: {}", word.label())]],
-        ));
-    }
+    facts.extend(unknown(&doc.missing));
     facts
 }
 
@@ -188,7 +192,7 @@ fn of_run(run: u32, as_of: &str) -> String {
 fn estimated(doc: &RankEstimateDoc, style: &Style) -> Vec<Fact> {
     let n = |n: u64| count(style, n);
     let run = &doc.run;
-    vec![
+    let mut facts = vec![
         ("from", vec![vec![inert_line(&doc.from)]]),
         (
             "run",
@@ -205,7 +209,22 @@ fn estimated(doc: &RankEstimateDoc, style: &Style) -> Vec<Fact> {
                 format!("{} visits", n(doc.visits)),
             ]],
         ),
-    ]
+    ];
+    facts.extend(unknown(&doc.missing));
+    facts
+}
+
+/// The name that the holder of a key gives in its profile; `—` for none.
+fn named(name: Option<&String>) -> String {
+    name.map_or_else(|| DASH.to_owned(), |name| inert_line(name))
+}
+
+/// Why the names or the followers are not known.
+fn unknown(why: &Missing) -> impl Iterator<Item = Fact> {
+    let line = |part: String| part.replace("items.", "");
+    missing(why)
+        .into_iter()
+        .map(move |(_, parts)| ("missing", vec![parts.into_iter().map(line).collect()]))
 }
 
 /// What a run knew: its nodes, those with a stored list, those with no out-edge, and the edges.

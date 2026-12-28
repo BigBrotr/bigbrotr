@@ -22,6 +22,12 @@ pub(super) fn routes(routes: Routes) -> Routes {
     routes.public(__path_rank, rank)
 }
 
+/// The least scaled rank of a request.
+pub(crate) fn least(text: &str) -> Result<u8, String> {
+    let rank = params::number(text).ok().filter(|rank| *rank <= 100);
+    rank.ok_or_else(|| "not a number from 0 to 100".to_owned())
+}
+
 /// The document that the parameters choose.
 enum Ranking {
     Run(RankDoc),
@@ -60,10 +66,7 @@ async fn rank(
     let from = p.one("from", authors::key);
     let ask = RankAsk {
         pubkey: p.one("pubkey", authors::key),
-        min_rank: p.one("min_rank", |text| {
-            let rank = params::number(text).ok().filter(|rank| *rank <= 100);
-            rank.ok_or_else(|| "not a number from 0 to 100".to_owned())
-        }),
+        min_rank: p.one("min_rank", least),
         as_of: p.one("as_of", insert_day),
     };
     let page = p.page_of(1, most);

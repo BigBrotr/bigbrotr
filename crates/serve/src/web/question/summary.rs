@@ -7,7 +7,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::time::Date;
 use bigbrotr_query::ReadError;
-use bigbrotr_query::stats::{self, SummaryAsk, insert_day};
+use bigbrotr_query::stats::{self, Range, SummaryAsk, insert_day};
 
 use super::index::{number, with_unit};
 use super::over_time::{Earlier, NEWEST};
@@ -96,17 +96,24 @@ struct Shown {
     ext = "html"
 )]
 struct Numbers {
+    /// The newest first, which stays in sight in a narrow box.
     months: Vec<Html>,
     /// In place of a month that the log, or this page of it, does not have.
     silent: Html,
     rows: Vec<Row>,
 }
 
+pub(super) struct Read {
+    doc: StatsSummaryDoc,
+    /// The first month of the document and its range, where the request begins before them.
+    newest: Option<(String, Range)>,
+}
+
 impl Asks for Summary {
     const NAME: &'static str = "summary";
     const PATH: &'static str = "/stats/summary";
     const NUMBERS: &'static str = "The headline numbers";
-    type Read = StatsSummaryDoc;
+    type Read = Read;
 
     fn words() -> Words {
         Words {
@@ -142,16 +149,18 @@ impl Asks for Summary {
         &mut self.own
     }
 
-    async fn read(&self, visit: &Visit) -> Result<StatsSummaryDoc, ReadError> {
+    async fn read(&self, visit: &Visit) -> Result<Read, ReadError> {
         let range = self.ask.range;
-        let newest = self.own.newest_months(range, NEWEST);
+        let counted_to = visit.query().counted_to(visit.budget()).await?;
+        let newest = self.own.newest_months(range, NEWEST, counted_to);
         let ask = SummaryAsk {
             names: self.names(),
-            range: newest.map_or(range, |(_, range)| range),
+            range: newest.as_ref().map_or(range, |(_, range)| *range),
             ..self.ask.clone()
         };
         let paging = self.own.paging(all().limit);
-        stats::summary(visit.query(), &ask, paging, visit.budget()).await
+        let doc = stats::summary(visit.query(), &ask, paging, visit.budget()).await?;
+        Ok(Read { doc, newest })
     }
 
     fn question(&self) -> Question {
@@ -167,7 +176,8 @@ impl Asks for Summary {
         }
     }
 
-    fn shown<'a>(&'a self, context: &Context, doc: &'a StatsSummaryDoc) -> (Question, Counted<'a>) {
+    fn shown<'a>(&'a self, context: &Context, read: &'a Read) -> (Question, Counted<'a>) {
+        let Read { doc, newest } = read;
         let counted = Counted {
             complete: &doc.complete,
             citation: &doc.citation,
@@ -175,7 +185,6 @@ impl Asks for Summary {
         let limit = self.own.limit(all().limit).to_string();
         let names: Vec<&str> = self.names().iter().map(|name| name.as_str()).collect();
         let names = names.join(",");
-        let newest = self.own.newest_months(self.ask.range, NEWEST);
         let first = newest.as_ref().map(|(first, _)| ("since", &**first));
         let with = [("name", &*names), ("limit", &*limit)];
         let with: Vec<(&str, &str)> = with.into_iter().chain(first).collect();
@@ -183,7 +192,8 @@ impl Asks for Summary {
         let (table, numbers) = self.table(context, doc);
         // with a value in the first month that has room there can be others before it
         let earlier = newest
-            .and_then(|(first, _)| fmt::first_of(&first))
+            .as_ref()
+            .and_then(|(first, _)| fmt::first_of(first))
             .filter(|first| doc.items.iter().filter_map(month_of).any(|of| of == *first));
         let earlier = earlier.map(|first| Earlier {
             most: format!("{NEWEST} months"),
@@ -191,12 +201,12 @@ impl Asks for Summary {
             until: super::own::month_of(first - 1),
         });
         let mut words = doc.missing.0.iter().map(|(_, word)| *word);
-        let is_not_yet = doc.items.is_empty() && words.clone().any(|w| w == MissingWord::NotYet);
-        let word = words.next().filter(|_| doc.items.is_empty());
+        let is_not_yet = words.clone().any(|word| word == MissingWord::NotYet);
+        let silent = words.next().filter(|_| doc.items.is_empty() && !is_not_yet);
         let question = Question {
-            silent: word.filter(|_| !is_not_yet),
-            // the word is of a month that will come, and of one before the first count, which will not
-            nothing: is_not_yet.then(|| {
+            silent,
+            // of a month that will come, and of one before the first count, which will not
+            nothing: (doc.items.is_empty() && silent.is_none()).then(|| {
                 let why = "The log has a month from its end on, and none of a time before this installation began to count.";
                 ("No headline number of this time".to_owned(), why.to_owned())
             }),
@@ -209,7 +219,7 @@ impl Asks for Summary {
             numbers: numbers.into_iter().collect(),
             parts: vec![Block {
                 id: "months",
-                head: "Each month, as it was shown last and first".to_owned(),
+                head: "Each month, the newest first, as it was shown last and first".to_owned(),
                 body: Body::Html(table),
                 is_wide: true,
             }],
@@ -306,6 +316,7 @@ impl Summary {
                 line,
                 cells: items
                     .into_iter()
+                    .rev()
                     .map(|item| Some(shown(context, item?)))
                     .collect(),
                 silent,
@@ -313,6 +324,7 @@ impl Summary {
         let table = Numbers {
             months: months
                 .iter()
+                .rev()
                 .map(|month| {
                     let (year, month, _) = fmt::civil(*month);
                     fmt::said(&fmt::month_said(year, month))
