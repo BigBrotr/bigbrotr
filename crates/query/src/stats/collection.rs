@@ -415,8 +415,9 @@ pub(crate) async fn reaches(
 /// to now, by the rule that `coverage_span` and the coverage document have for those up to the last closed day
 /// (docs/spec/statistics.md#coverage). What a session covered counts whatever its status and its reason, as history
 /// never asks a covered window again. But a revisit of the recent window and a live recovery are no history: neither
-/// has a say in the status. A relay with nothing else, of which collect says nothing, has no history. Beside it, when
-/// an audit that ended ok last compared each relay with the record.
+/// has a say in the status. A relay with nothing else, of which collect says nothing, has no history. A session of the
+/// present state of people alone goes far below the rest, so it is left out (docs/spec/collect.md#present-state).
+/// Beside it, when an audit that ended ok last compared each relay with the record.
 async fn history(
     r: Reads<'_>,
     relays: Option<&[u32]>,
