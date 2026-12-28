@@ -100,6 +100,9 @@ The first answer is empty and has a `next`. Each later request with it as `curso
 When `behind_ms` is 0 you have everything: wait some seconds and ask again. The way back is 35 days long. For more, take a
 folder of `./bigbrotr export` first.
 
+**Only the new ones?** Add `since=48h`. In the first weeks history brings so many old events that a program which asks for all of
+them falls behind.
+
 ## When it says no
 
 An error is JSON too, with the status of HTTP and a `type` that never changes its name. A wrong filter says what is wrong with
