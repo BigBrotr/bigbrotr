@@ -17,7 +17,7 @@ use crate::common::{
     ANSWER, HOUR, OPS, access, app, asked, get, installation, log, query, send, start,
 };
 use crate::markup::{Tag, said, tags, within};
-use crate::recorded::{AUTHOR, located};
+use crate::recorded::{AUTHOR, D, located};
 
 const FORM: &str = "content-type: application/x-www-form-urlencoded";
 
@@ -35,7 +35,8 @@ pub(crate) async fn index_says(db: &TempDb, state: &str, progress: u8, from: Opt
     db.postgres().batch_execute(&row).await.unwrap();
 }
 
-/// Databases with a text index and the events that `select` gives as `(created_at, id, content)`.
+/// A database with a text index and the events that `select` gives as `(created_at, id, content)`, of the insert day of
+/// `located`.
 pub(crate) async fn indexed(select: &str) -> TempDb {
     let db = TempDb::new().await;
     let index = TextIndex::of(db.store()).await.unwrap();
@@ -43,7 +44,7 @@ pub(crate) async fn indexed(select: &str) -> TempDb {
     let events = format!(
         "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
          SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
-         SELECT 1, unhex('{AUTHOR}'), at, id, toFixedString('', 64), [], content, length(content), 'full', 20785 \
+         SELECT 1, unhex('{AUTHOR}'), at, id, toFixedString('', 64), [], content, length(content), 'full', {D} \
          FROM ({select})"
     );
     db.clickhouse().query(&events).execute().await.unwrap();
@@ -125,7 +126,7 @@ async fn search_page() {
     let field = page.iter().find(|tag| tag.get("id") == Some("f-search"));
     assert_eq!(field.unwrap().get("value"), Some("!!"));
     let all = get(addr, "/events").await;
-    assert_eq!(rows(all.text()).len(), 5);
+    assert_eq!(rows(all.text()).len(), 5, "{}", all.text());
     assert!(!all.text().contains("At most"), "{}", all.text());
 
     let search = "/events?search=zebra";
