@@ -219,6 +219,7 @@ pub async fn role_fields(
 pub fn document(
     s: &CensusStatus,
     beside: &Beside,
+    measures: bool,
     verdict: Option<Verdict>,
     as_of_ms: i64,
 ) -> CensusStatusDoc {
@@ -245,6 +246,7 @@ pub fn document(
     CensusStatusDoc {
         format: CensusStatusFormat::V1,
         ok: s.holder.is_some(),
+        measures,
         as_of_ms,
         verdict,
         running_since_ms: s.holder.and_then(|h| h.started).map(unix_ms),
@@ -388,6 +390,9 @@ pub struct CensusStatusDoc {
     pub format: CensusStatusFormat,
     /// A census holds the census lock of this database.
     pub ok: bool,
+    /// The configuration names a relay to check. With `false` no round is made, and a census runs only to send the signed
+    /// ranking to its relays.
+    pub measures: bool,
     /// The time of this read.
     pub as_of_ms: i64,
     /// `verdict` of `bigbrotr.status/1`: this part does not see the faults of the others. Null when no row gives one.
@@ -729,6 +734,7 @@ mod tests {
                 Some(round(42, T0, true)),
             ),
             &beside,
+            true,
             Some(Verdict::ok()),
             T0 + 5,
         );
@@ -801,13 +807,14 @@ mod tests {
 
         // No census, no round: not ok, every value of the loop null; a holder whose start is hidden: ok with a null
         // start.
-        let doc = document(&read(None, None), &beside, Some(Verdict::ok()), T0);
+        let doc = document(&read(None, None), &beside, true, Some(Verdict::ok()), T0);
         assert!(doc.checks.canary_now.is_empty());
         assert!(!doc.ok && doc.running_since_ms.is_none() && doc.round.is_none());
         assert!(doc.vantage.families.is_empty() && doc.vantage.asn.is_none());
         let doc = document(
             &read(Some(Holder { started: None }), None),
             &Beside::default(),
+            true,
             Some(Verdict::ok()),
             T0,
         );

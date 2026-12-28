@@ -11,7 +11,7 @@ use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
 use bigbrotr_store::pg::rows::role_status::{PRUNE_PAUSE, RESTARTS_MS, Role, Sessions, State};
 
 use super::stages::Collect;
-use super::{Rows, field};
+use super::{Rows, Runs, field};
 
 /// `RoleDown`: more starts of one role after a run with no clean stop than this in `RESTARTS_MS` (start values).
 pub const RESTARTS: usize = 3;
@@ -144,8 +144,7 @@ pub fn role_name(role: Role) -> &'static str {
 
 /// The `role_status` rows as the rules of the roles read them at `now_ms`, with the sessions of the roles that live. A
 /// role with no row counts from the start of collect, `started_ms`; with no start known it is left out.
-/// `measures`: the census has a relay to check.
-fn role_rows(rows: &Rows, measures: bool, started_ms: Option<i64>, now_ms: i64) -> Vec<RoleRow> {
+fn role_rows(rows: &Rows, runs: Runs, started_ms: Option<i64>, now_ms: i64) -> Vec<RoleRow> {
     let sessions = &rows.sessions;
     // A dead engine, one that takes no statement and a full disk hold the round of the census: its time counts from the
     // end of each.
@@ -164,7 +163,7 @@ fn role_rows(rows: &Rows, measures: bool, started_ms: Option<i64>, now_ms: i64) 
         let at_ms = row.map(|r| unix_ms(r.at)).or(started_ms)?;
         let age_ms = last_sign(sessions, name, at_ms, now_ms);
         let alive = sessions.live.contains_key(name);
-        let rounds = measures && alive && role == Role::Census;
+        let rounds = runs.measures && alive && role == Role::Census;
         let still = row.filter(|_| rounds).map(|r| {
             let ended = field(r, LAST_ROUND).unwrap_or(0).max(held_ms);
             last_sign(sessions, name, unix_ms(r.since).max(ended), now_ms)
@@ -184,6 +183,7 @@ fn role_rows(rows: &Rows, measures: bool, started_ms: Option<i64>, now_ms: i64) 
     };
     [Role::Census, Role::Maintain, Role::Serve]
         .into_iter()
+        .filter(|role| runs.census || *role != Role::Census)
         .filter_map(of)
         .collect()
 }
@@ -234,16 +234,10 @@ pub(super) fn first_row_comes(rows: &Rows, writer: Service, now_ms: i64) -> bool
     !waits && (starts || made_now(rows, now_ms).is_some())
 }
 
-/// Every role as the rules and `status` judge it at `now_ms`: collect, where the file runs it (`collects`), from its
+/// Every role that the file runs as the rules and `status` judge it at `now_ms`: collect from its
 /// part of the `governor` row, the others from `role_status`. A collect with no part and no session never started, but on
 /// tables that are new it is on its way.
-/// `measures`: the file gives the census a relay to check.
-pub fn roles(
-    rows: &Rows,
-    (collects, measures): (bool, bool),
-    collect: Option<&Collect>,
-    now_ms: i64,
-) -> Vec<RoleRow> {
+pub fn roles(rows: &Rows, runs: Runs, collect: Option<&Collect>, now_ms: i64) -> Vec<RoleRow> {
     // The number of an epoch is the ms of its seal.
     let old = |e: &Option<i64>| e.is_some_and(|e| now_ms.saturating_sub(e) > STALE_MS);
     let held = rows.open_epoch.both().into_iter().any(old);
@@ -258,7 +252,8 @@ pub fn roles(
     let prunes = alive && age_ms <= LATE_MS && rows.sessions.live.contains_key(PRUNE_PAUSE);
     let holds = [ENGINE_DOWN, CLICKHOUSE_BUSY];
     let fires = |a: &Alert| holds.contains(&a.alert.as_str()) && a.state == AlertState::Firing;
-    let mut roles: Vec<RoleRow> = collects
+    let mut roles: Vec<RoleRow> = runs
+        .collect
         .then(|| RoleRow {
             role: COLLECT,
             age_ms,
@@ -282,7 +277,7 @@ pub fn roles(
         Some(c) => Some(c.since_ms),
         None => maintain.map(|r| unix_ms(r.since)),
     };
-    roles.extend(role_rows(rows, measures, started_ms, now_ms));
+    roles.extend(role_rows(rows, runs, started_ms, now_ms));
     roles
 }
 

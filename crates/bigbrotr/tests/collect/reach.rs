@@ -215,12 +215,14 @@ async fn auth_session_apart() {
 
 // Property: with `auth = "off"` the same relay gets one live `REQ`, one session `refused_auth` and no `AUTH`, and
 // collect goes on: `relay show` says that the relay asks for a login, and what the setting would do. Restricted: the
-// relay refuses each of the filters of live. Source of truth: the frames at the relay; docs/spec/census.md#sentence.
+// relay refuses each of the filters of live, and NIP-77 too: one that lists its ids and refuses their bodies has a
+// history session, which covers its window with those ids `missing`. Source of truth: the frames at the relay;
+// docs/spec/census.md#sentence.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn auth_off_refused() {
     let db = record::database().await;
     let net = replay(1, own(1, 3), Rate::off()).await;
-    net.set_hostile(0, Some(Hostile::AuthRead)).unwrap();
+    net.set_hostile(0, Some(Hostile::AuthReadOwn)).unwrap();
     let (tap, urls) = members_only(&net).await;
     let env = env_with(&db, &urls, "since = \"3 days\"");
     let c = Collect::spawn(&env, &[], Stdio::null());

@@ -114,7 +114,10 @@ A relay that is new here enters as `dormant`: the folder cannot prove that it an
 `relays = "discovered"` the census checks it once a day and makes it `active` when it answers. Then collect reads it too.
 
 Do you want an installation that asks no relay, and only holds what you import? Write `relays = []` under `[collect]` in
-`bigbrotr.toml`, then run `bigbrotr config env` and start the services as always. `bigbrotr status` shows your last import.
+`bigbrotr.toml`, then run `bigbrotr config env` and start the services as always. Collect and census do not run then, and
+`bigbrotr status` has no line of them: it shows how many events are stored, and your last import. The statistics count
+what you imported. Where only a relay that was read here could answer, as for how late the events arrive, they say
+`not collected`, and never 0.
 
 ## Say who made it
 

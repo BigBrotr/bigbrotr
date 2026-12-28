@@ -303,7 +303,7 @@ pub(super) fn sent(sub: &str, event: &str) -> String {
     format!(r#"["EVENT",{},{event}]"#, text(&sub))
 }
 
-/// `approximate` (NIP-45) stands only beside a number that is not exact.
+/// `approximate` (NIP-45) stands only beside a number that is not exact, as one that can be too low.
 pub(super) fn count(sub: &str, n: ServedCount) -> String {
     #[derive(Serialize)]
     struct Count {
