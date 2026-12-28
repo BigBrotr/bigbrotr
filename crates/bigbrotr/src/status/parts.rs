@@ -13,8 +13,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::backup::BackupDoc;
+use super::instant;
 use crate::config::{DiskFreeMin, size};
-use crate::date::Date;
 use crate::render::form::whole;
 
 /// `bigbrotr.status.collect/1`: each stage of the flow with its limits, and what the engine feels of it.
@@ -101,6 +101,8 @@ pub(crate) struct HistoryDoc {
     pub(crate) credit_cap_bytes: u64,
     /// Null while the credit is above 0.
     pub(crate) credit_zero_since_ms: Option<i64>,
+    /// The most bytes that history receives in a second; null with no limit.
+    pub(crate) bandwidth_bytes_per_s: Option<u64>,
     /// The governor's reason of its last change.
     pub(crate) reason: String,
     /// The inputs past their threshold.
@@ -166,13 +168,15 @@ pub(crate) struct DayTransfer {
     pub(crate) today_bytes: u64,
     /// 0 when the cap was reached before this day, or when live alone takes the part of a day.
     pub(crate) quota_bytes: u64,
+    /// What has come of the quota so far, a part each half hour: history waits at it.
+    pub(crate) come_bytes: u64,
     /// The bytes received since the start of the month.
     pub(crate) month_bytes: u64,
     /// The most bytes of a month: `transfer_per_month`.
     pub(crate) cap_bytes: u64,
-    /// The next start of a UTC day with a quota, at the live bytes of the last two days; null when live alone takes what
-    /// the cap gives.
-    pub(crate) next_quota_ms: Option<i64>,
+    /// When history that waits for traffic goes on: the next half hour of this UTC day that gives it some, else the start
+    /// of the next day with a quota, at the live bytes of the last two days; null when live alone takes what the cap gives.
+    pub(crate) goes_on_ms: Option<i64>,
 }
 
 /// `bigbrotr.status.disk/1`: the free space, what stops at which free space, and what can go.
@@ -311,15 +315,16 @@ impl Parts for View {
         let transfer = self
             .transfer
             .zip(self.limits.transfer_per_month)
-            .map(|(count, cap)| DayTransfer {
+            .map(|(count, cap)| (count, cap, instant(self.doc.as_of_ms)))
+            .map(|(count, cap, at)| DayTransfer {
                 today_bytes: count.history_today,
                 quota_bytes: count.quota(cap),
+                come_bytes: count.come(cap, at),
                 month_bytes: count.used,
                 cap_bytes: cap,
-                next_quota_ms: count
-                    .next_quota(cap)
-                    .and_then(|day| i64::try_from(day).ok())
-                    .map(|day| Date::from_days(day).start_ms()),
+                goes_on_ms: count
+                    .goes_on(cap, at)
+                    .and_then(|s| i64::try_from(s * 1_000).ok()),
             });
         let past = [
             (Input::Parts, above(g.parts, PARTS_HOT)),
@@ -332,7 +337,7 @@ impl Parts for View {
             (Input::Memory, c.is_some_and(|c| c.history.memory_hold)),
             (
                 Input::Transfer,
-                transfer.is_some_and(|t| t.today_bytes >= t.quota_bytes),
+                transfer.is_some_and(|t| t.today_bytes >= t.come_bytes),
             ),
         ];
         Ok(HistoryDoc {
@@ -352,6 +357,7 @@ impl Parts for View {
             credit_bytes: g.credit,
             credit_cap_bytes: g.cap,
             credit_zero_since_ms: g.credit_zero_since_ms,
+            bandwidth_bytes_per_s: self.limits.bandwidth,
             reason: g.reason.clone(),
             held_by: past
                 .into_iter()

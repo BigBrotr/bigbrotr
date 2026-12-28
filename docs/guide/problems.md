@@ -30,8 +30,10 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 | `not applied` stays after that | a file in `deploy/` was edited by hand | `docker compose restart` with the name of the role |
 | `cannot reach ClickHouse`, or `cannot reach PostgreSQL` | the database was stopped, or it cannot start | the commands under the error, in their order: the first starts it when it does not run, the last has the reason when it does not start |
 | `bigbrotr.toml has an error, and the roles run on without the edit` | a mistake in your last edit; nothing has stopped | `./bigbrotr config check` names the line; then apply |
+| `collect, census, maintain and serve do not run` | `docker compose up -d` ended too early: Ctrl-C, a closed terminal, a power loss | `docker compose up -d` again, and once more if it still says so; nothing is lost |
 | a role restarts again and again | mostly too little memory for the relays | `./bigbrotr config check` names the need; raise `memory`, or take fewer relays |
 | live is more than 5 seconds behind | a slow disk, or one that other programs use | `./bigbrotr doctor --probe` measures it and says which. A disk that is too slow: move the data to an SSD, [The disk](disk.md#move) |
+| history is slower than you want | one limit holds it: your `bandwidth`, the relays, the memory or the disk | `./bigbrotr status history` names it, with the setting that makes history faster, or says that none does |
 | history stands still for hours | the database is busy with its own work, or the disk is almost full | `./bigbrotr status history` says which; the first ends by itself |
 | the disk is almost full, or live is paused | the data grew | [The disk](disk.md) |
 | `./bigbrotr open` says `serve does not run` | it has just started, or it ended | type it again after some seconds; else `docker compose up -d --no-recreate serve`, and `docker compose logs serve` has the reason |

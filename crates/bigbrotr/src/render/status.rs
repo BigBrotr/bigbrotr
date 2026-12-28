@@ -20,14 +20,14 @@ use bigbrotr_core::doc::{
     MemoryUse, MissingWord, RankSurface, RoleState, SearchSurface, SetupGap, SetupId, Sightings,
     StatusDoc, Verdict, VerdictState,
 };
-use bigbrotr_core::service::{Service, only_reads};
+use bigbrotr_core::service::{self, Service, only_reads};
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_query::status::ScreenLine;
 use bigbrotr_store::applied::left;
 
 use super::form::{
     age, age_between, bytes, count, counted, disk_size, few, float, gap, gb, gb1, hour_minute,
-    minute, or_dash, rounded, thousands, word,
+    minute, or_dash, rounded, rounded_up, thousands, word,
 };
 use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
@@ -36,7 +36,7 @@ use crate::alerts::{self, BACKUP_LATE_MS};
 use crate::cli::Style;
 use crate::config::size;
 use crate::site::docs;
-use crate::status::stages::LIVE_LAG_S;
+use crate::status::stages::{LIVE_LAG_S, shared_limit};
 use crate::status::{PRUNE, index_stopped};
 
 /// The column of the text of the first screen and of each part.
@@ -90,6 +90,7 @@ fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
     roles(&mut s, style, doc);
     stored(&mut s, style, doc, first);
     imported(&mut s, style, doc);
+    open_prune(&mut s, style, doc);
     if let Some(c) = &doc.roles.collect {
         s.row("history", &[history_left(style, doc, c)]);
     }
@@ -367,10 +368,11 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     // A role that waits for `migrate` waits again after a start, and one that starts needs none.
     let waits = doc.verdict.fix.iter().any(|f| *f == Service::Migrate.log());
     let mends = !waits && doc.verdict.state != VerdictState::Starting;
-    // The verdict starts all the roles that are down with one command.
+    // The verdict starts all the roles that are down with one command, which names none of them when it is every role.
+    let every = doc.verdict.fix.contains(&service::start(&Service::ALL));
     let given = doc.verdict.fix.iter().filter(|f| !only_reads(f));
     let given: Vec<&str> = given.flat_map(|f| f.split_whitespace()).collect();
-    let starts = |role: Service| mends && !given.contains(&role.name());
+    let starts = |role: Service| mends && !every && !given.contains(&role.name());
     match &r.collect {
         None if doc.collects => no_state(s, Service::Collect, starts(Service::Collect)),
         None => {}
@@ -525,8 +527,13 @@ pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
             (r.refusing, "refuses", "refuse"),
             (
                 r.beyond_live_budget,
-                "is read once a day",
-                "are read once a day",
+                "is read each hour or each day",
+                "are read each hour or each day",
+            ),
+            (
+                r.beyond_traffic,
+                "is not live for the traffic limit",
+                "are not live for the traffic limit",
             ),
         ]
         .into_iter()
@@ -541,6 +548,7 @@ pub(super) fn collected(r: &CollectRelays) -> u64 {
     [
         r.live,
         r.beyond_live_budget,
+        r.beyond_traffic,
         r.connecting,
         r.spent,
         r.backoff,
@@ -837,7 +845,10 @@ fn ranking(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 /// collect.
 fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     let short = |v: u64| rounded(style, v).unwrap_or_else(|| count(style, v));
-    let sightings = vec![sightings(&doc.sightings, short)];
+    let sightings = vec![sightings(&doc.sightings, |v| match doc.sightings.count {
+        Some(_) => short(v),
+        None => rounded_up(style, v).unwrap_or_else(|| count(style, v)),
+    })];
     let events = doc.stored.map(|n| {
         let shown = rounded(style, n).map_or_else(|| count(style, n), |v| format!("about {v}"));
         format!("{shown} {}", if n == 1 { "event" } else { "events" })
@@ -846,8 +857,8 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
         // Without collect, or before it has written, an import can have brought all there is.
         // An installation that never collected and imported has no such line.
         let why = doc.sightings.no_count();
-        let some =
-            doc.sightings.count.is_some_and(|n| n > 0) || why == Some(MissingWord::NotRecorded);
+        let number = doc.sightings.number();
+        let some = number.is_some_and(|(_, n)| n > 0) || why == Some(MissingWord::NotRecorded);
         let of = doc.imported.as_ref().map_or("", |_| " from relays");
         let nothing = doc.collects.then(|| format!("nothing{of} yet"));
         let facts: Vec<String> = events.into_iter().chain(nothing).collect();
@@ -881,10 +892,10 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     s.row("stored", &[facts, sightings]);
 }
 
-/// `8.30 billion sightings up to 2027-05-17`, on the first day `31,880 sightings so far, at 10:14 UTC`, or why there is
-/// no number: the one text of the count.
+/// `8.30 billion sightings up to 2027-05-17`, on the first day `31,880 sightings so far, at 10:14 UTC`, with many rows
+/// `at most 15.3 M`, or why there is no number: the one text of the count.
 pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String {
-    let Some(count) = n.count else {
+    let Some((most, count)) = n.number() else {
         let why = n.no_count().unwrap_or(MissingWord::NotRead).label();
         return format!("sightings {why}");
     };
@@ -893,7 +904,7 @@ pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String
         (Some(day), _) => format!("up to {}", inert(day)),
         (None, at) => format!("so far, at {} UTC", hour_minute(at.unwrap_or_default())),
     };
-    format!("{} {noun} {until}", number(count))
+    format!("{most}{} {noun} {until}", number(count))
 }
 
 /// The longest name of a source that stands whole beside the number of its run in one line of 80 columns, also in ASCII.
@@ -924,7 +935,31 @@ fn imported(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     s.row("import", &[run, vec![when]]);
 }
 
-/// `1,211 of 1,812 relays done · about 9 days left`, or that the disk stops it.
+/// `author · not ended, started 3 min ago !`: a removal that runs or stopped in the middle, and what goes on with it.
+/// `what` is a word of the program, never the key or the ids.
+fn open_prune(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let Some(p) = &doc.prune else { return };
+    let ago = age_between(p.started_ms, doc.as_of_ms);
+    let since = format!("not ended, started {ago} ago {}", style.attention());
+    let left = "an answer can still hold what it removes".to_owned();
+    let maintain = doc.roles.maintain.as_ref();
+    let ends = if maintain.is_some_and(|m| runs(m.state)) {
+        "if it stopped, maintain ends it in minutes when nothing holds it up"
+    } else {
+        "if it stopped, a start of maintain or the next prune ends it"
+    };
+    s.row(
+        "prune",
+        &[
+            vec![inert(&p.what), since],
+            vec![left],
+            vec![ends.to_owned()],
+        ],
+    );
+}
+
+/// `1,211 of 1,812 relays done · at least 9 days left`, or that the disk stops it. Once no more than the present state
+/// from before its first day is left, that stands in place of the days.
 pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) -> Vec<String> {
     if doc
         .disk
@@ -935,10 +970,31 @@ pub(super) fn history_left(style: &Style, doc: &StatusDoc, c: &CollectStatus) ->
             style.attention()
         )];
     }
-    history_done(style, c)
+    let mut facts = history_done(style, c);
+    facts.extend(days_left(c));
+    let alone = c.history.present.as_ref().filter(|p| p.alone);
+    facts.extend(alone.map(|p| {
+        format!(
+            "only the newest profiles and lists from before {} are left",
+            inert(&p.before)
+        )
+    }));
+    facts
 }
 
-/// The relays whose history is done, those that history does not ask, and the days left while they are known.
+/// `about 9 days left`, while it is known; `at least` under a limit that all relays share, where the slowest host can take
+/// far longer than all at the pace of all (docs/spec/flow.md#history-days).
+pub(super) fn days_left(c: &CollectStatus) -> Option<String> {
+    let shared = c.history.end.as_deref().and_then(shared_limit).is_some();
+    c.history.days_left.map(|days| match (days, shared) {
+        (0, false) => "less than a day left".to_owned(),
+        (0, true) => "at least some hours left".to_owned(),
+        (days, false) => format!("about {} left", days_words(days)),
+        (days, true) => format!("at least {} left", days_words(days)),
+    })
+}
+
+/// The relays whose history is done, and those that history does not ask.
 pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
     let r = &c.relays;
     if r.history == 0 {
@@ -953,28 +1009,25 @@ pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
     if other > 0 {
         facts.push(format!("{} not asked", count(style, other)));
     }
-    facts.extend(c.history.days_left.map(|days| match days {
-        0 => "less than a day left".to_owned(),
-        days => format!("about {} left", days_words(days)),
-    }));
     facts
 }
 
-/// `0.4 of 1.5TB this month`, and with `!` the day the cap is reached before the month ends.
+/// `0.4 of 1.5TB this month`, then which relays the cap leaves live; with `!` that it is reached.
 fn traffic(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let Some(t) = &doc.traffic else {
         return;
     };
     let used = or_dash(t.month_bytes, |used| used_of(used, t.cap_bytes));
     let mut facts = vec![format!("{used} of {} this month", size::text(t.cap_bytes))];
-    facts.extend(t.cap_reached_ms.map(|at| {
-        let what = if at <= doc.as_of_ms {
-            "the cap is reached".to_owned()
-        } else {
-            format!("the cap is reached on {}", super::form::day(at))
-        };
-        format!("{what} {}", style.attention())
-    }));
+    if t.cap_reached {
+        let what = "the cap is reached, and collect waits for the next month";
+        facts.push(format!("{what} {}", style.attention()));
+    } else if let Some(c) = (doc.roles.collect.as_ref()).filter(|c| c.relays.beyond_traffic > 0) {
+        let r = &c.relays;
+        let [live, out] = [r.live, r.beyond_traffic].map(|n| count(style, n.into()));
+        facts.push(format!("live on {live} of {}", relays(style, collected(r))));
+        facts.push(format!("{out} out of live are read each hour or each day"));
+    }
     s.row("traffic", &[facts]);
 }
 

@@ -139,6 +139,9 @@ async fn relay_page_blocks() {
     let alone = &doc["collection"]["seen_on_no_other"];
     let month = alone["month"].as_str().unwrap();
     let alone_share = percent(alone["share"].as_f64().unwrap());
+    let removals = &doc["collection"]["removals"];
+    let gone = percent(removals["unexplained_share"].as_f64().unwrap());
+    let audited = thousands(removals["audited"].as_u64().unwrap());
     for fact in [
         format!("Reachable, 30 d: {share} of {hours} h"),
         format!("Answered, 7 d: {} of {judged} round", o["ok"]),
@@ -147,7 +150,7 @@ async fn relay_page_blocks() {
         "Measured from AS 24940, area u0, IPv4 and IPv6 (About)".to_owned(),
         "Reads: open, as the last check saw".to_owned(),
         "Writes: not tested".to_owned(),
-        format!("Gone with no cause, {month}: not audited"),
+        format!("Gone with no cause, {month}: {gone} of {audited} ids"),
         format!("Events seen, 30 d: {events}"),
         format!("On no other relay, {month}: {alone_share}"),
         "History covered: ".to_owned(),
@@ -259,7 +262,42 @@ async fn relay_page_blocks() {
     );
 
     let record = shown(addr, &format!("{ONE}?view=collection")).await;
-    assert!(words(within(&record, "removals")).contains("not audited"));
+    let removed = table(&record, "removals");
+    let items = stats["removals"].as_array().unwrap();
+    assert_eq!((removed.len(), items.len()), (2, 2));
+    for (row, item) in removed.iter().zip(items.iter().rev()) {
+        let n = |field: &str| thousands(item[field].as_u64().unwrap());
+        let of = format!(
+            "{} | {} | {} | {} | {} | {} | {} | {} | {}",
+            item["month"].as_str().unwrap(),
+            n("retention"),
+            n("superseded"),
+            n("deleted"),
+            n("expired"),
+            n("unexplained"),
+            n("back"),
+            n("audited"),
+            percent(item["unexplained_share"].as_f64().unwrap())
+        );
+        assert_eq!(*row, of);
+    }
+    let delays = stats["arrival_delay"].as_array().unwrap();
+    let events: u64 = delays.iter().map(|b| b["events"].as_u64().unwrap()).sum();
+    let under = delays.iter().filter(|b| b["to_ms"] == 1);
+    let under: u64 = under.map(|b| b["events"].as_u64().unwrap()).sum();
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::as_conversions,
+        reason = "a few events"
+    )]
+    let first = percent(under as f64 / events as f64);
+    let delay = table(&record, "delay");
+    assert_eq!(delay.len(), 1);
+    assert!(
+        delay[0].starts_with(&format!("2026-11 | {first} | "))
+            && delay[0].ends_with(&events.to_string()),
+        "{delay:?}"
+    );
     let coverage = json(addr, "/v1/coverage?relay=wss://r1.example").await;
     let history = table(&record, "history");
     let methods = coverage["items"][0]["methods"].as_array().unwrap();
@@ -650,16 +688,51 @@ async fn relay_page_to_share() {
     }
 }
 
-// Property: before the first closed day each tab says what it has: the summary has no share and no empty chart, the checks
-// say that no round ran, the collection says the covered part of the document or that nothing was asked, and claims
-// nothing of a NIP-11 document that was not read; the comparison draws no empty strips. Source of truth: the document of
-// the relay over the same socket.
+// Property: before the first closed day each tab says what it has: the summary has the events that the relay gave so far,
+// those of an open session too once collect has a number of it, and no 0 before that, with no share and no empty chart;
+// the checks say that no round ran, the collection says the covered part of the document or that nothing was asked, and
+// claims nothing of a NIP-11 document that was not read; the comparison draws no empty strips. Source of truth: the
+// document of the relay over the same socket; the sessions written here.
 #[tokio::test]
 async fn relay_page_before_the_first_closed_day() {
     let db = first_hour().await;
     let addr = serve(&db).await;
     // no census round came to this one
     let (url, path) = ("wss://r4.example", "wss/r4.example");
+    let session = async |id: u32, ended: &str, status: &str, found: u32| {
+        let sql = format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, found) \
+             VALUES ({id}, 4, 'anon', 'req', '{{}}', 0, 0, now64(3) - 60, {ended}, '{status}', {found})"
+        );
+        crate::world::ch(&db, &sql).await;
+    };
+    let received = async || {
+        let summary = page(&asked(addr, &format!("/relays/{path}"), OPS).await);
+        words(within(&summary, "events"))
+    };
+    let so_far = received().await;
+    assert!(so_far.contains("0 events received so far"), "{so_far}");
+    session(8_801, "0", "open", 0).await;
+    let so_far = received().await;
+    assert!(!so_far.contains("received so far"), "{so_far}");
+    assert!(
+        so_far.contains("1 open session has no number yet."),
+        "{so_far}"
+    );
+    session(8_802, "now64(3)", "ok", 2_343).await;
+    let so_far = received().await;
+    assert!(so_far.contains("2,343 events received so far"), "{so_far}");
+    assert!(
+        so_far.contains("1 open session has no number yet."),
+        "{so_far}"
+    );
+    let counted = "INSERT INTO relay_status (relay, at, socket, attempts, open_found) \
+                   VALUES (4, now(), 'connected', 0, '{\"8801\": 57}') \
+                   ON CONFLICT (relay) DO UPDATE SET open_found = EXCLUDED.open_found";
+    crate::world::pg(&db, counted).await;
+    let so_far = received().await;
+    assert!(so_far.contains("2,400 events received so far"), "{so_far}");
+    assert!(!so_far.contains("open session"), "{so_far}");
     let doc = json(addr, &format!("/v1/relays/{path}")).await;
     assert!(doc["latest"]["nip11"].is_null() && doc["latest"]["open"].is_null());
     let shown = async |view: &str| page(&asked(addr, &format!("/relays/{path}{view}"), OPS).await);

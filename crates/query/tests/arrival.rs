@@ -490,6 +490,104 @@ async fn bodies_are_halved() {
     assert_eq!(got, expected[..got.len()]);
 }
 
+// Property: a page that its bytes end has the first events by arrival that 1 MiB holds, or one larger event alone, and the
+// next page goes on after them. It reads the bodies of its first 100 rows, and then those that it has room for, so no body
+// of a page is read twice. The later an event arrives, the older it is, so the first ones by `created_at` are others.
+// Source of truth: the sizes written here, each content with 516 bytes beside it, of which 1 MiB holds 99 events of 10 kB
+// and 298 of 3 kB; and `system.query_log`, as admin.
+#[tokio::test]
+async fn a_page_of_large_events_reads_them_once() {
+    let db = database().await;
+    let q = query(&db).await;
+    let mut epoch = E0;
+    let mut after = None;
+    for (byte, n, hundreds, want) in [
+        (
+            "ab",
+            250,
+            "if(number = 120, 12000, 100)",
+            vec![(99, 1), (21, 1), (1, 1), (99, 1), (30, 1)],
+        ),
+        ("cd", 300, "30", vec![(298, 2), (2, 1)]),
+    ] {
+        let id =
+            format!("unhex(concat(leftPad(hex(toUInt32(number)), 8, '0'), repeat('{byte}', 28)))");
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SELECT 1, SHA256(toString(number % 97)), {T0} - number * 40000, {id}, unhex(repeat('00', 64)), [], \
+                 repeat(repeat('x', 100), {hundreds}) AS text, length(text), 'full', {INS} FROM numbers({n})"
+            ),
+        )
+        .await;
+        let cond = format!("id IN (SELECT {id} FROM numbers({n}))");
+        let number = format!("{epoch} + intDiv({T0} - created_at, 4000000) * {STEP}");
+        arrive(&db, &number, &cond).await;
+        let stored = stored(&db, &format!("epoch >= {epoch}")).await;
+        epoch += 1_000 * STEP;
+        let (mut items, mut pages) = (Vec::new(), Vec::new());
+        while items.len() < stored.len() {
+            let reads = Reads::from_now(&db).await;
+            let (of_page, next) = page(&q, &by_arrival("", 500), after.as_ref()).await;
+            pages.push((of_page.len(), reads.of(&db, "events").await.len()));
+            items.extend(of_page);
+            after = next;
+        }
+        assert_eq!(items, stored, "{hundreds}");
+        assert_eq!(pages, want, "{hundreds}");
+    }
+}
+
+// Property: a walk goes on after a batch whose bodies fill the page while no row of it is an item: 1 MiB holds 499 events
+// of 2,100 bytes, none of the first 2,000 is on the relay, and the 100 after them are. No statement has the key ranges of
+// more bodies than `TERMS`, for its text is a form field of 131,072 bytes. Source of truth: a direct query over `events`,
+// `by_arrival` and `sightings`, and the statements of `system.query_log`, as admin.
+#[tokio::test]
+async fn a_batch_that_fills_a_page_with_no_item() {
+    let db = database().await;
+    run(
+        &db,
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')",
+    )
+    .await;
+    let id = "unhex(concat(leftPad(hex(toUInt32(number)), 8, '0'), repeat('ab', 28)))";
+    run(
+        &db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, unhex('{A1}'), {T0} + number, {id}, unhex(repeat('00', 64)), [], repeat('x', 1584), 1584, \
+             'full', {INS} FROM numbers(2100)"
+        ),
+    )
+    .await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, if(created_at < {T0} + 2000, 2, 1), 'live', 0, \
+             fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
+        ),
+    )
+    .await;
+    arrive(&db, &E0.to_string(), "1").await;
+    let q = query(&db).await;
+    let want = stored(&db, "e.id IN (SELECT id FROM sightings WHERE relay = 1)").await;
+    assert_eq!(want.len(), 100);
+    let f = by_arrival(
+        &format!(r#""relay": "wss://r1.example.com", "authors": ["{A1}"]"#),
+        500,
+    );
+    let reads = Reads::from_now(&db).await;
+    let (items, _) = page(&q, &f, None).await;
+    assert_eq!(items, want);
+    for read in reads.of(&db, "events").await {
+        let ranges = read.sql.matches("e.created_at = ").count();
+        assert!((1..=502).contains(&ranges), "{ranges}");
+    }
+}
+
 /// The rows of `relay_month` that relay 1 has seen, too many pages for one test: 2,000 events of the whole month, 21
 /// minutes apart, in turn in one of 4 epochs. `relay_condition_moves` walks up to the end of the second epoch,
 /// `relay_condition_moves_from_middle` from there. Gives the filter and the rows of each.
@@ -1278,6 +1376,70 @@ async fn the_tail_waits_for_no_other_writer() {
     for at in [empty, old] {
         assert_eq!(tail(at, 1).await, new);
     }
+}
+
+/// The second `created_at` of row `number` of a page over many months: the first second of each of 58 months from 2020-01
+/// on and the second before it, the first second of 2039-12 and its last one, the first one of 2040, then both ends of
+/// `created_at`.
+const OVER_MONTHS: &str = "arrayElement(arrayConcat( \
+    arrayMap(k -> toUInt64(toUnixTimestamp(toDateTime('2020-01-01 00:00:00', 'UTC') + toIntervalMonth(intDiv(k, 2))) - k % 2), \
+      range(116)), \
+    [toUInt64(2206310400), 2208988799, 2208988800, 0, 18446744073709551615]), number + 1)";
+const OF_MONTHS: u64 = 121;
+
+// Property: a page whose events lie in many months has each of them once and in its order, wherever a month ends, in pages
+// of any size: the walk by arrival, the tail of the relay and a page by `created_at`. It takes the statements of a page of
+// one month. Source of truth: a direct query over both tables, and `system.query_log`, as admin.
+#[tokio::test]
+async fn a_page_over_many_months() {
+    let db = database().await;
+    let q = query(&db).await;
+    let author = format!("unhex('{A1}')");
+    let start = q.arrivals_end(Lane::Live).await.unwrap();
+    for (salt, at, epoch) in [
+        ("far", OVER_MONTHS.to_owned(), E0),
+        ("near", format!("{T0} + number"), E0 + STEP),
+    ] {
+        bodies(&db, salt, OF_MONTHS, ["number % 3", &author, &at, "[]"]).await;
+        let of = format!(
+            "id IN (SELECT SHA256(concat('{salt}', toString(number))) FROM numbers({OF_MONTHS}))"
+        );
+        arrive(&db, &epoch.to_string(), &of).await;
+    }
+    let want = stored(&db, "1").await;
+    assert_eq!(want.len(), usize::try_from(2 * OF_MONTHS).unwrap());
+    for limit in [7, 121, 500] {
+        let (items, _) = to_its_end(&q, &by_arrival("", limit)).await;
+        assert_eq!(items, want, "{limit} a page");
+    }
+
+    // a page of the many months, and one of the one month
+    let mut after = None;
+    let mut sent = Vec::new();
+    for _ in 0..2 {
+        let reads = Reads::from_now(&db).await;
+        let (items, next) = page(&q, &by_arrival("", 121), after.as_ref()).await;
+        assert_eq!(items.len(), 121);
+        sent.push(reads.of(&db, "events").await.len());
+        after = next;
+    }
+    assert_eq!(sent, [2, 2]);
+
+    let of_tail = q.arrived(Lane::Live, || None, start, 1 << 20, ANSWER).await;
+    let ids: Vec<String> = of_tail
+        .unwrap()
+        .events
+        .iter()
+        .map(|e| hex::encode(e.id().0))
+        .collect();
+    let want: Vec<String> = want.into_iter().map(|(_, id)| id).collect();
+    assert_eq!(ids, want);
+
+    let ids: Vec<String> = want.iter().map(|id| format!("\"{id}\"")).collect();
+    let f = filter(&format!(r#"{{"ids": [{}], "limit": 500}}"#, ids.join(", ")));
+    rebuild(&db, &ALL).await;
+    let by_time = q.events(&f, Newest::OfAnyDate, None, ANSWER).await.unwrap();
+    assert_eq!(ids_of(&by_time), direct(&db, "1").await);
 }
 
 // Property: a page of the tail takes the same statements whatever its events are, so that it follows what arrives: the

@@ -408,7 +408,7 @@ fn rank_publish_check_block() {
 /// what the two need, and is in the memory that a fix names; with none each part is as before. All parts together are
 /// `memory`, and every service that takes a number from the split takes the same. Source of truth:
 /// docs/spec/config.md#shares by hand: 6 GB / 16 = 375 MB; of the 2,383,510,912 B that the needs and twice the bound
-/// leave, 69% to ClickHouse and 31% to collect.
+/// leave, collect takes what its most for one relay is above its need, and ClickHouse the rest.
 #[test]
 fn shares_with_rank_bound() {
     let seeded = format!("[rank]\nseeds = [\"{SEED}\"]\n");
@@ -424,8 +424,8 @@ fn shares_with_rank_bound() {
     assert_eq!(
         parts,
         [
-            ("clickhouse", 1_342_177_280 + 1_644_622_529),
-            ("collect", 786_114_304 + 738_888_382),
+            ("clickhouse", 1_342_177_280 + 2_383_510_912 - 281_944_832),
+            ("collect", 786_114_304 + 281_944_832),
             ("postgres", 268_435_456),
             ("serve", 268_435_456 + 375_000_000),
             ("census", 134_217_728),

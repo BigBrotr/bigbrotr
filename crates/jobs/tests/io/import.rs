@@ -3501,6 +3501,32 @@ async fn the_sightings_of_a_folder() {
     assert_eq!(row(2).await, ["(1,6,6)"]);
 }
 
+// Property: a folder of three files of sightings, each with a relay that the record does not know, writes `hosts` and
+// `relays` in one insert each, before its first sighting. Source of truth: the numbers of the blocks in the parts of
+// ClickHouse, one for each insert, which a merge keeps.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_relays_of_a_folder_are_copied_once() {
+    let here = Here::new().await;
+    let inserts = async || {
+        let sql = "SELECT toString((name, ifNull((SELECT max(max_block_number) FROM system.parts \
+                   WHERE database = currentDatabase() AND table = t.name), 0))) FROM system.tables AS t \
+                   WHERE database = currentDatabase() AND name IN ('hosts', 'relays') ORDER BY name";
+        here.ch(sql).await
+    };
+    let before = inserts().await;
+    let of = |at: u64, relay| (stored(1, at, 1, &[], "text", CUT), relay);
+    let (_dir, folder) = folder_of(&[of(NOV, 1), of(OCT, 2), of(OCT - 40 * 86_400, 3)]).await;
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(folder.join("MANIFEST.json")).unwrap()).unwrap();
+    let files = manifest["files"].as_array().unwrap().iter();
+    let sightings = files.filter(|f| f["path"].as_str().unwrap().starts_with("sightings/"));
+    assert_eq!(sightings.count(), 3);
+    let (report, _) = here.import(&folder, None).await.unwrap();
+    assert_eq!(report.sightings.written, 3);
+    assert_eq!(before, ["('hosts',0)", "('relays',0)"]);
+    assert_eq!(inserts().await, ["('hosts',1)", "('relays',1)"]);
+}
+
 // Property: `row` of a rejected row of a folder is its number in the file, from 1, also in a file of several blocks of
 // the engine, in one row group as `export` writes it and in many. Source of truth: each false row holds its own number
 // in the place of its id, and the order that the file was written in.

@@ -164,6 +164,89 @@ fn names_in_sight(found: &[Tag]) -> Vec<&str> {
     names
 }
 
+/// A `<summary>` with a tag in it that HTML does not allow there: text, and one heading.
+fn not_of_a_summary(tags: &[Tag]) -> Option<&Tag> {
+    const PHRASING: [&str; 9] = [
+        "span", "b", "svg", "use", "code", "var", "wbr", "small", "abbr",
+    ];
+    let mut is_in = false;
+    tags.iter().find(|tag| {
+        let name = tag.name.trim_start_matches('/');
+        match tag.name.as_str() {
+            "summary" => is_in = true,
+            "/summary" => is_in = false,
+            _ if is_in => return !(PHRASING.contains(&name) || ["h2", "h3"].contains(&name)),
+            _ => {}
+        }
+        false
+    })
+}
+
+/// The kinds that a page names in sight, "kind 7 reaction", with no link to the page of the kind. A chart, a choice, the
+/// title of the page and its answer name what they are of, and the closed parts and the forms are no place for a link.
+pub(crate) fn kinds_without_a_link(tags: &[Tag]) -> Vec<String> {
+    const ASIDE: [&str; 8] = ["head", "svg", "nav", "h1", "details", "form", "code", "pre"];
+    let mut depth = 0;
+    let (mut href, mut is_answer, mut is_meaning) = (None, false, false);
+    // each character with the link that it is a part of
+    let mut seen: Vec<(char, Option<&str>)> = Vec::new();
+    for tag in tags {
+        match tag.name.as_str() {
+            "a" => href = tag.get("href"),
+            "/a" => href = None,
+            "p" => is_answer = tag.is("ans") || tag.is("also") || tag.is("chart-y"),
+            "/p" => is_answer = false,
+            // the closed text behind the "i" of a title: a sentence of the document, word for word
+            "div" if tag.is("pop") => is_meaning = true,
+            "/div" => is_meaning = false,
+            name if ASIDE.contains(&name) => depth += 1,
+            name if name
+                .strip_prefix('/')
+                .is_some_and(|name| ASIDE.contains(&name)) =>
+            {
+                depth -= 1
+            }
+            _ => {}
+        }
+        // the end of a cell or of a line is the end of a number
+        if !["a", "/a", "span", "/span", "b", "/b", "code", "/code"].contains(&&*tag.name) {
+            seen.push((' ', None));
+        }
+        if depth == 0 && !is_answer && !is_meaning {
+            seen.extend(tag.text.replace('\u{a0}', " ").chars().map(|c| (c, href)));
+        }
+    }
+    let text: Vec<char> = seen.iter().map(|(c, _)| *c).collect();
+    let mut alone = Vec::new();
+    for at in 0..text.len() {
+        let word = ["kind ", "kinds "].into_iter().find(|word| {
+            let is_start = at == 0 || !text[at - 1].is_alphanumeric();
+            is_start && text[at..].iter().take(word.len()).copied().eq(word.chars())
+        });
+        let Some(word) = word else { continue };
+        let mut from = at + word.len();
+        // a list of kinds: `1, 7`
+        loop {
+            let number: String = text[from..]
+                .iter()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if number.is_empty() {
+                break;
+            }
+            if seen[from].1 != Some(&*format!("/kinds/{number}")) {
+                alone.push(format!("{word}{number}"));
+            }
+            from += number.len();
+            if !text[from..].starts_with(&[',', ' ']) {
+                break;
+            }
+            from += 2;
+        }
+    }
+    alone
+}
+
 /// The addresses that the answer of `target`, a link of the page `from`, leads to.
 async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) -> Vec<String> {
     let answer = if is_operator {
@@ -199,7 +282,18 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
         if !["/docs", "/config"].iter().any(|of| target.starts_with(of)) {
             let names = names_in_sight(&found);
             assert!(names.is_empty(), "{target}: {names:?}");
+            // the kind that the address names is what the page is of
+            let mut kinds = kinds_without_a_link(&found);
+            kinds.retain(|kind| {
+                let number = kind.rsplit(' ').next();
+                !target
+                    .split(['/', '?', '&', '=', ','])
+                    .any(|part| Some(part) == number)
+            });
+            assert!(kinds.is_empty(), "{target}: {kinds:?}");
         }
+        let wrong = not_of_a_summary(&found);
+        assert!(wrong.is_none(), "{target}: {wrong:?} in a summary");
         links.extend(
             found
                 .iter()
@@ -214,8 +308,10 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
 // Property (`web::every_link_leads_somewhere`): no link of any page that a reader can reach from the home answers an
 // error, on a small record and in the first hour, for a visitor and for an operator; the crawl meets each page of this
 // build, and none names one document in two source lines, has an id twice, or shows an internal name outside its closed
-// parts. Each test is a whole crawl for its reader, side by side with the others. Source of truth: the answers themselves,
-// the routes of the build, and docs/spec/web.md#text, "An internal name".
+// parts; each kind that a page names is a link to the page of the kind (`web::kind_links`), and a `<summary>` holds what
+// HTML allows there. Each test is a whole crawl for its reader, side by side with the others. Source of truth: the answers
+// themselves, the routes of the build, docs/spec/web.md#text, "An internal name", and #pages, "Links", and the content
+// model of `summary` in the HTML standard (phrasing content, or one heading).
 #[tokio::test]
 async fn every_link_leads_somewhere_for_a_visitor() {
     every_link(&small().await, false).await;

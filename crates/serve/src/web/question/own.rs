@@ -60,11 +60,12 @@ impl Own {
         }
     }
 
-    pub(super) fn limit(&self, limit: u16) -> u16 {
+    /// The rows that the reader asks for, of the `most` that the page has room for (docs/spec/web.md#speed).
+    pub(super) fn limit(&self, most: u16) -> u16 {
         if self.address.has("limit") {
-            self.page.limit
+            self.page.limit.min(most)
         } else {
-            limit
+            most
         }
     }
 
@@ -99,7 +100,7 @@ impl Own {
     }
 
     /// The day on which the numbers end at the latest: that of `as_of`, or yesterday.
-    fn newest(&self) -> i64 {
+    pub(super) fn newest(&self) -> i64 {
         let as_of = self.given("as_of").and_then(Date::parse_day);
         as_of.map_or(self.today - 1, Date::days)
     }
@@ -191,12 +192,19 @@ impl Own {
     }
 
     /// The newest `most` months of a request that begins before them: the first one, `2025-01`, and `range` from it on.
-    pub(super) fn newest_months(&self, range: Range, most: usize) -> Option<(String, Range)> {
+    /// `counted_to`: the last insert day of the statistics, which can be days ago.
+    pub(super) fn newest_months(
+        &self,
+        range: Range,
+        most: usize,
+        counted_to: Option<u16>,
+    ) -> Option<(String, Range)> {
+        let newest = counted_to.map_or(self.newest(), |day| self.newest().min(day.into()));
         let since = self.given("since")?;
         // `all` is no day
         let since = fmt::first_of(since).unwrap_or(i64::MIN);
         let until = self.given("until").and_then(fmt::last_day);
-        let end = until.map_or(self.newest(), |until| until.min(self.newest()));
+        let end = until.map_or(newest, |until| until.min(newest));
         let first = month_before(end, i64::try_from(most).ok()? - 1);
         let month = month_of(first);
         let range = Range {
@@ -267,7 +275,7 @@ impl Own {
 }
 
 /// `month` and the range of it alone.
-fn of_one(month: &str) -> Option<(String, Range)> {
+pub(super) fn of_one(month: &str) -> Option<(String, Range)> {
     let when = When::parse(month).ok()?;
     let range = Range {
         since: Since::At(when),
@@ -294,4 +302,32 @@ pub(super) fn week_of(day: i64) -> i64 {
 pub(super) fn month_of(day: i64) -> String {
     let day = fmt::day(day);
     day.get(..7).unwrap_or(&day).to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: the newest months end with the days of the statistics and not with the calendar, so an installation that is
+    // weeks behind drops no month that it has; `until` ends them before. Source of truth: the months counted by hand.
+    #[test]
+    fn the_newest_months_are_those_of_the_statistics() {
+        let day = |day: &str| Date::parse_day(day).unwrap().days();
+        let of = |query: &str, counted_to: Option<u16>| {
+            let own = Own {
+                path: "/stats/summary",
+                address: Address::of(&params::pairs(query).unwrap()),
+                today: day("2027-02-10"),
+                page: params::Page::default(),
+            };
+            let newest = own.newest_months(Range::default(), 24, counted_to);
+            newest.map(|(first, _)| first)
+        };
+        let counted_to = u16::try_from(day("2026-12-09")).ok();
+        assert_eq!(of("since=all", counted_to).as_deref(), Some("2025-01"));
+        assert_eq!(of("since=all", None).as_deref(), Some("2025-03"));
+        let until = of("since=all&until=2026-06", counted_to);
+        assert_eq!(until.as_deref(), Some("2024-07"));
+        assert_eq!(of("since=2026-01", counted_to), None);
+    }
 }

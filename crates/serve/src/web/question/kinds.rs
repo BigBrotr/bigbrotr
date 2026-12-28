@@ -3,9 +3,11 @@
 
 use bigbrotr_core::Kind;
 
+use super::count::kind_said;
 use super::own::Own;
 use crate::http::params::{self, Params};
 use crate::web::blocks::Choice;
+use crate::web::fmt;
 
 /// The kind of a page whose request names none.
 pub(super) const NOTE: u16 = 1;
@@ -22,11 +24,24 @@ pub(super) struct Kinds(Vec<u16>);
 
 impl Kinds {
     pub(super) fn of(p: &mut Params) -> Kinds {
+        Kinds::at_most(p, MOST, "more than 6 kinds beside each other")
+    }
+
+    /// Of a page that has many charts for one kind.
+    pub(super) fn one(p: &mut Params) -> Kinds {
+        Kinds::at_most(
+            p,
+            1,
+            "more than one kind: this page has a chart for each number of relays",
+        )
+    }
+
+    fn at_most(p: &mut Params, most: usize, why: &str) -> Kinds {
         let mut kinds: Vec<u16> = p.list("kinds", params::number);
         kinds.sort_unstable();
         kinds.dedup();
-        if kinds.len() > MOST {
-            p.refuse("kinds", "more than 6 kinds beside each other");
+        if kinds.len() > most {
+            p.refuse("kinds", why);
         }
         Kinds(kinds)
     }
@@ -48,6 +63,14 @@ impl Kinds {
     pub(super) fn text(&self) -> String {
         let kinds: Vec<String> = self.shown().iter().map(u16::to_string).collect();
         kinds.join(",")
+    }
+
+    /// "note", or "event of kind 7 reaction", the words after the number `n`.
+    pub(super) fn things(&self, n: u64) -> String {
+        match self.first() {
+            NOTE => fmt::things(n, "note"),
+            kind => format!("{} of {}", fmt::things(n, "event"), kind_said(kind)),
+        }
     }
 
     pub(super) fn choices(&self, own: &Own) -> Vec<Choice> {

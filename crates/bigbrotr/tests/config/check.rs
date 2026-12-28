@@ -209,9 +209,7 @@ fn shares_match_spec() {
         let memory = row[1].trim_matches(['`', '"']);
         let path = file(
             &format!("shares-{memory}"),
-            &format!(
-                "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"{memory}\"\n"
-            ),
+            &format!("[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"{memory}\"\n"),
         );
         let (code, doc) = check(&path, &[]);
         assert_eq!(code, 0, "{memory}: {doc}");
@@ -327,9 +325,9 @@ fn parts(doc: &Value) -> Vec<(String, u64, String)> {
 }
 
 /// Property (#2774): a part of `[resources.memory_parts]` is kept to the byte and says that the file sets it, the other
-/// services keep what they need, and what is left goes to ClickHouse and collect; in the text each part stands on a line
-/// with its reason. The key prints with its line, and `"auto"` is the default. Source of truth:
-/// docs/spec/config.md#shares, by hand: 8 GB less the needs without PostgreSQL and less its 1 GB.
+/// services keep what they need, collect gets its most for one relay, and what is left goes to ClickHouse; in the text each
+/// part stands on a line with its reason. The key prints with its line, and `"auto"` is the default. Source of truth:
+/// docs/spec/config.md#collect-most, by hand: 8 GB less the needs without PostgreSQL and less its 1 GB.
 #[test]
 fn part_by_hand_is_kept() {
     let file = |parts: &str| {
@@ -357,8 +355,13 @@ fn part_by_hand_is_kept() {
             "set in [resources.memory_parts]".into()
         )
     );
-    assert_eq!(of("clickhouse").1, 1_342_177_280 + left * 69 / 100);
-    assert_eq!(of("collect").1, 786_114_304 + left * 31 / 100);
+    // 64 MiB, 0.5 GB and 0.5 GB, and two sockets of 464 KiB.
+    let most = (64 << 20) + 1_000_000_000 + 2 * (464 << 10);
+    assert_eq!(of("collect").1, most);
+    assert_eq!(
+        of("clickhouse").1,
+        1_342_177_280 + left - (most - 786_114_304)
+    );
     assert_eq!(
         (of("serve").1, of("census").1, of("maintain").1),
         (256 << 20, 128 << 20, 64 << 20)
@@ -1189,8 +1192,8 @@ fn connections_above_the_room_are_refused() {
     // The need of these sockets is near `u64::MAX` bytes: the part named is exact, and passes.
     let n = 313_000_000_000;
     pass_fixed(&refused(6, "6GB", n), 6, "6GB", n);
-    // 2 × 10^13 sockets need more than `u64::MAX` bytes: nothing holds them, so the error names no memory and no part.
-    let m = refused(6, "16GB", 20_000_000_000_000);
+    // 4 × 10^13 sockets need more than `u64::MAX` bytes: nothing holds them, so the error names no memory and no part.
+    let m = refused(6, "16GB", 40_000_000_000_000);
     assert!(!m.contains("memory >=") && !m.contains("collect ="), "{m}");
     pass("room", 6, "16GB", Some(room(&m)));
 }
@@ -1378,6 +1381,18 @@ fn network_limits() {
         (2_150_000_000_000..2_250_000_000_000).contains(&live),
         "{live}"
     );
+    // docs/spec/flow.md#live-cap: no relay is on the list, so each one counts as the largest, and all together as the
+    // network, 2,209 GB: 4.42 GB each. Live and a tenth of the relays out of it take at most 900 GB:
+    // 4.42 n + 0.442 (500 − n) ≤ 900 gives n = 170.
+    assert_eq!(doc["traffic"]["live_relays"], 170);
+    let message = doc["warnings"][0]["message"].as_str().unwrap();
+    let said =
+        "about 170 of the 500 relays are live, and the others are read each hour or each day";
+    assert!(message.contains(said), "{message}");
+    let path = relays_file_with("no-cut", 500, "16GB", "transfer_per_month = \"3TB\"\n");
+    let (_, doc) = check(&path, &[]);
+    assert!(doc["traffic"]["live_relays"].is_null(), "{doc}");
+    assert_eq!(doc["warnings"], serde_json::json!([]));
 
     for (key, written, rule) in [
         ("bandwidth", "5", "unit"),

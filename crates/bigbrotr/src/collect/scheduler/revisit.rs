@@ -13,8 +13,15 @@ use super::plan;
 
 const HOUR_S: u64 = 3_600;
 const DAY_S: u64 = 24 * HOUR_S;
-/// No revisit asks further back.
+/// No revisit asks further back, but of a relay that nothing read since (`Last::unread`).
 pub(crate) const RECENT_S: u64 = 48 * HOUR_S;
+
+/// Under `transfer_per_month` a revisit is due so much before its hour (start value). History gets its traffic at each half
+/// hour (docs/spec/flow.md#transfer), and a revisit goes out before the backlog only when it is due then: one that started
+/// some minutes after a half hour would wait for the next one, and run each hour and a half. A daily walk keeps its 24 h:
+/// before their end the walk of the day before still counts in the quarter of its host (`Walks::left`), which would cut
+/// this one, and no walk asks again what the quarter cut.
+pub(crate) const EARLY_S: u64 = 900;
 
 /// The requests a day that the daily walks of a host may take, which gets `pace` a minute: a quarter (start value).
 pub(crate) fn quarter(pace: u64) -> u64 {
@@ -40,6 +47,11 @@ pub(crate) struct Last {
     /// The top of its last revisit that asked all of the recent window (`whole`), when live has read the relay with no
     /// break since that top: what came to the relay late since then came to collect too.
     pub(crate) whole: Option<u64>,
+    /// Of a relay with no live place, the second up to which live, a revisit or its history read it, less an hour: no
+    /// one else asks what came in a longer stop of its revisits, as when the month had used its traffic.
+    pub(crate) unread: Option<u64>,
+    /// So many seconds before its hour the next one is due, but for a daily walk: `EARLY_S` or 0.
+    pub(crate) early: u64,
 }
 
 /// The top that `r` covered when it asked all of the recent window and covered a part of it: what it left is its rest,
@@ -93,18 +105,23 @@ impl Last {
 }
 
 /// The window of the revisit that is due at `now` of a relay of `class`; `None`: none is. A relay of class `nip77` is
-/// asked every hour, by NIP-77, up to the last settled second (`plan::newest`): its last 48 h, and for a day after a
-/// revisit of all of them the time from 1 h below its last top (`Last::whole`). Any other one gets a `REQ` walk a day
-/// from 1 h below the top of its last one, and none while it is `live`: its live socket brings each event as it arrives,
-/// also the late ones. What the last revisit left of its window comes before a new one; when it was asked and covered
-/// nothing, the new one asks it too, so a part that fails each time does not keep the newest events away.
+/// asked every hour, by NIP-77, up to the last settled second (`plan::newest`): its last 48 h, more when nothing read
+/// it for longer (`Last::unread`), and for a day after a revisit of all of them the time from 1 h below its last top
+/// (`Last::whole`). Any other one gets a `REQ` walk a day from 1 h below the top of its last one, and none while it
+/// is `live`: its live socket brings each event as it arrives, also the late ones. What the last revisit left of its
+/// window comes before a new one; when it was asked and covered nothing, the new one asks it too, so a part that
+/// fails each time does not keep the newest events away.
 pub(crate) fn due(class: Class, live: bool, last: Last, now: u64) -> Option<Window> {
     let by_neg = class == Class::Nip77;
     let newest = plan::newest(class, now);
-    let oldest = newest.saturating_sub(RECENT_S);
+    let recent = newest.saturating_sub(RECENT_S);
+    // What a longer one left is asked whole too.
+    let left = last.rest.filter(|r| !r.is_empty());
+    let unread = |from: u64| left.map_or(from, |r| r.t_from.min(from));
+    let oldest = last.unread.map_or(recent, |from| unread(from).min(recent));
     if (live && !by_neg)
         || last.turn.is_some_and(|until| now <= until)
-        || (last.failed).is_some_and(|at| now < at.saturating_add(HOUR_S))
+        || (last.failed).is_some_and(|at| now + last.early < at.saturating_add(HOUR_S))
     {
         return None;
     }
@@ -112,7 +129,7 @@ pub(crate) fn due(class: Class, live: bool, last: Last, now: u64) -> Option<Wind
         t_from: t_from.max(oldest),
         t_to,
     };
-    let every = if by_neg { HOUR_S } else { DAY_S };
+    let every = if by_neg { HOUR_S - last.early } else { DAY_S };
     let waits = (last.top.max(last.refused)).is_some_and(|t| newest < t.saturating_add(every));
     let rest = (last.rest)
         .map(|r| from(r.t_from, r.t_to))
@@ -187,6 +204,15 @@ impl Walks {
         }
     }
 
+    /// Credit 0 ended the walk of `host` that started at `at` after `pages` requests: what its count gave beyond them is
+    /// free again, for the walk that goes on with its rest.
+    pub(crate) fn stopped(&mut self, host: &str, at: u64, pages: u64) {
+        let last = self.hosts.get_mut(host).and_then(VecDeque::back_mut);
+        if let Some((_, taken)) = last.filter(|(start, _)| *start == at) {
+            *taken = pages;
+        }
+    }
+
     /// The quarter of its host cut the walk of `relay` that started at `at`.
     pub(crate) fn cuts(&mut self, relay: RelayId, at: u64) {
         self.cut.insert(relay, at);
@@ -206,9 +232,12 @@ fn past(at: u64, now: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
     use bigbrotr_core::session::Status;
 
     use bigbrotr_store::coverage::Refused;
+    use bigbrotr_store::transfer::MonthCount;
 
     use super::super::range::Range;
     use super::*;
@@ -360,6 +389,30 @@ mod tests {
             t_to: NOW,
         };
         assert_eq!(due(Class::Paged, false, last, NOW), Some(whole));
+        // But of one with no live place, whose revisits stopped for as long: nothing else read it since.
+        let unread = Last {
+            unread: Some(NOW - 91 * HOUR_S),
+            ..last
+        };
+        for (class, newest) in [(Class::Paged, NOW), (Class::Nip77, NOW - 600)] {
+            let window = Window {
+                t_from: NOW - 91 * HOUR_S,
+                t_to: newest,
+            };
+            assert_eq!(due(class, false, unread, NOW), Some(window));
+            // It covered its newest part alone: the rest comes next, whole, as the first part moved the top up.
+            let rest = Window {
+                t_to: NOW - 20 * HOUR_S,
+                ..window
+            };
+            let part = Last {
+                top: Some(newest),
+                unread: Some(newest - HOUR_S),
+                rest: Some(rest),
+                ..last
+            };
+            assert_eq!(due(class, false, part, NOW), Some(rest));
+        }
         // The last top 24 h ago to the second, and one second less.
         let at = |top| Last {
             top: Some(top),
@@ -415,6 +468,121 @@ mod tests {
         let at = |h: u64| due(Class::Paged, false, last, NOW + h * HOUR_S);
         assert_eq!(at(57), None);
         assert_eq!(at(58), Some(hours(10, 58)), "48 h back from 58 h");
+    }
+
+    // Property: under `transfer_per_month`, with a backlog of history that takes all the traffic it can, each relay out of
+    // live is asked each hour, all of two days, and the backlog gets the rest of the quota. The revisits that are due take
+    // their places first, as in the runner. Source of truth: docs/spec/flow.md#transfer, the counts here: with the whole
+    // quota at 00:00 UTC the backlog uses it in minutes, and each relay is asked once a day. Hostile: 30 relays on 4 places,
+    // so the revisits of an hour take some steps, a start of collect within a half hour, and a backlog whose last step takes
+    // half a part too much: then a relay waits once for the part after, and keeps its hour from there. Restricted: the quota
+    // of a half hour is what the revisits of an hour take, and a third more.
+    #[test]
+    fn revisits_go_on_beside_a_backlog() {
+        const PLACES: u64 = 4;
+        const REVISIT: u64 = 1_000_000;
+        const PART: u64 = 40_000_000;
+        // A month of 31 days, of whose cap history plans with 99%.
+        let cap = 48 * PART * 31 * 100 / 99 + 1_000;
+        let day = 20_788 * DAY_S;
+        for (start, speed, late) in [
+            (day, 2, 0),
+            (day + 700, 2, 0),
+            (day, 5, 1),
+            (day + 700, 5, 1),
+        ] {
+            let at = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
+            let mut count = MonthCount::start(at(start));
+            let mut relays = vec![(start - 2 * HOUR_S, Vec::new()); 30];
+            let (mut revisits, mut backlog) = (0, 0);
+            for now in (start..day + 2 * DAY_S).step_by(10) {
+                count = count.at(at(now));
+                if count.waits(cap, at(now)) {
+                    continue;
+                }
+                let mut free = PLACES;
+                for (top, starts) in &mut relays {
+                    let last = Last {
+                        top: Some(*top),
+                        early: EARLY_S,
+                        ..Last::default()
+                    };
+                    let window = due(Class::Nip77, false, last, now);
+                    let Some(window) = window.filter(|_| free > 0) else {
+                        continue;
+                    };
+                    free -= 1;
+                    *top = window.t_to;
+                    starts.push(now);
+                    revisits += REVISIT;
+                    count = count.add(0, REVISIT);
+                }
+                backlog += speed * REVISIT * free;
+                count = count.add(0, speed * REVISIT * free);
+            }
+            for (_, starts) in &relays {
+                assert!(starts.len() >= 47, "{start}: {starts:?}");
+                let gaps = starts.windows(2).map(|w| w[1] - w[0]);
+                let half = HOUR_S / 2;
+                let of =
+                    |from: u64, to| gaps.clone().filter(|gap| (from..=to).contains(gap)).count();
+                let longer = of(HOUR_S + 121, HOUR_S + half + 120);
+                assert!(longer <= late, "{start}: {starts:?}");
+                let hourly = of(HOUR_S - EARLY_S, HOUR_S + 120);
+                assert_eq!(hourly + longer, starts.len() - 1, "{starts:?}");
+            }
+            let quota = 2 * 48 * PART;
+            assert!(
+                (quota - PART..=quota + PART).contains(&(backlog + revisits)),
+                "{backlog} {revisits}"
+            );
+        }
+    }
+
+    // Property: under `transfer_per_month` the quarter of a host cuts no daily walk that fits it, though the walk before it
+    // was a day ago and not longer, and though each half hour lets a walk ask a part of its pages and the next one goes on
+    // with the rest. Source of truth: docs/spec/collect.md#recent-walk, by hand: 2,400,000 events a day are 5,002 pages for
+    // the 25 h of a walk, of the 6,480 of the quarter; 1,000,000 are 2,086, in 7 parts of 300. Hostile: with the pages of
+    // its count for each of the 7, the fourth walk of a day is cut.
+    #[test]
+    fn the_quarter_holds_a_walk_in_parts() {
+        for (events, of_a_part) in [(2_400_000, 6_480), (1_000_000, 300)] {
+            let mut walks = Walks::default();
+            let mut last = Last {
+                top: Some(NOW - DAY_S),
+                early: EARLY_S,
+                ..Last::default()
+            };
+            let (mut free, mut below) = (0, NOW - DAY_S);
+            for now in (NOW..NOW + 5 * DAY_S).step_by(30) {
+                if now % (HOUR_S / 2) == 0 {
+                    free = of_a_part;
+                }
+                let left = walks.left("host", quarter(18), now);
+                let window = due(Class::Paged, false, last, now).filter(|_| free > 0);
+                let Some(window) = window else { continue };
+                let count = (window.t_to - window.t_from) * events / DAY_S;
+                let (asked, pages) = part(window, Some(count), 500, left).unwrap();
+                assert_eq!(asked, window, "{events}: {left} pages left at {now}");
+                walks.takes("host", now, pages);
+                let took = pages.min(free);
+                free -= took;
+                let length = (asked.t_to - asked.t_from) * took / pages;
+                if took < pages {
+                    walks.stopped("host", now, took);
+                }
+                let reached = asked.t_to - length;
+                last.top = last.top.max(Some(asked.t_to));
+                last.rest = Some(Window {
+                    t_from: asked.t_from,
+                    t_to: reached,
+                });
+                if reached == asked.t_from {
+                    below = last.top.unwrap();
+                }
+            }
+            assert!(below > NOW + 4 * DAY_S - HOUR_S, "{events}: {below}");
+        }
     }
 
     /// A revisit of `asked` that ended `status`, covered it down to the hour `reached` and started at its top, for 1 s.

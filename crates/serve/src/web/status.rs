@@ -11,7 +11,7 @@ use bigbrotr_core::doc::{
     Alert, AlertSeverity, CensusStatus, CollectStatus, Delivery, Disk, HeavyState, Last,
     MaintainStatus, RankSurface, RoleState, StatusDoc, StatusHoursDoc, VerdictState,
 };
-use bigbrotr_query::status::{PRUNE, ScreenLine};
+use bigbrotr_query::status::{PRUNE, ScreenLine, stages};
 use serde::Serialize;
 
 use super::blocks::Source;
@@ -401,6 +401,12 @@ impl StatusPage<'_> {
         self.refresh
     }
 
+    /// The limit that all relays share, when it sets the end: then the days are the least that history takes
+    /// (docs/spec/flow.md#history-days).
+    fn shared_limit(&self, c: &CollectStatus) -> Option<&'static str> {
+        (c.history.end.as_deref()).and_then(stages::shared_limit)
+    }
+
     fn share(&self, ratio: &f64) -> Html {
         fmt::share(*ratio)
     }
@@ -464,7 +470,8 @@ impl StatusPage<'_> {
         let r = &c.relays;
         let backoff = "the connection failed; the next try waits longer each time";
         let paused = "the host refused, and is asked again when its pause ends";
-        let revisit = "beyond the live budget or the cap of an address";
+        let revisit = "beyond the live budget, the cap of an address or the traffic limit";
+        let revisits = r.beyond_live_budget.saturating_add(r.beyond_traffic);
         let spent = "the shared budget of new connections is spent; the next one comes in minutes";
         [
             ("live", r.live, "an open live subscription"),
@@ -477,7 +484,7 @@ impl StatusPage<'_> {
                 r.refusing,
                 "refused rounds for days",
             ),
-            ("daily revisit only", r.beyond_live_budget, revisit),
+            ("read each hour or each day", revisits, revisit),
         ]
     }
 

@@ -5,12 +5,8 @@
 </div>
 {{ field }}
 <p class="hint">Never paste a secret key (<code>nsec</code>).</p>
-{%- if !tiles.is_empty() %}
-<div class="figs tiles n{{ tiles.len() }}" role="group" aria-label="The headline numbers">
-  {%- for tile in tiles -%}
-  <div><p class="fig-label">{% if let Some(href) = tile.href %}<a href="{{ href }}">{{ tile.label }}</a>{% else %}{{ tile.label }}{% endif %}</p><p class="fig-num">{{ tile.value }}</p>{% if let Some(change) = tile.change %}<p class="fig-sub">{{ change }}</p>{% endif %}{% for line in tile.lines %}<p class="fig-sub">{{ line }}</p>{% endfor %}{% if let Some(chart) = tile.chart %}{{ chart }}{% endif %}</div>
-  {%- endfor -%}
-</div>
+{%- if let Some(tiles) = tiles %}
+{{ tiles }}
 {%- endif %}
 {%- for notice in notices %}
 {{ notice }}
@@ -20,6 +16,9 @@
 {%- if !s.kinds.is_empty() %}<p class="say">The largest kinds{% if let Some(since) = s.since %} {{ since }}{% endif %}{% if s.is_about %}, about{% endif %}: {% for k in s.kinds %}{% if !loop.first %}&nbsp;· {% endif %}<span class="nowrap"><a href="{{ k.href }}">kind <span class="d">{{ k.kind }}</span></a>{% if !k.name.is_empty() %} ({{ k.name }}){% endif %} {{ k.events }}</span>{% endfor %}</p>{% endif -%}
 {%- if let Some(history) = s.history %}<p class="say">The past: {{ fmt::said(history) }}{% if page.context.leads("/coverage") %}&nbsp;· <a href="/coverage">Coverage</a>{% endif %}</p>{% endif -%}
 </div>
+{%- endif %}
+{%- if let Some((head, hours)) = hours %}
+<section class="block" id="hours" aria-labelledby="h-hours"><div class="head"><h2 id="h-hours">{{ head }}</h2></div>{{ hours }}</section>
 {%- endif %}
 {%- if days.is_some() || families.is_some() %}
 <div class="grid">
@@ -33,7 +32,7 @@
 {%- endif %}
 {%- if !changes.is_empty() %}
 <section class="block" id="changes" aria-labelledby="h-changes"><div class="head"><h2 id="h-changes">What changed</h2></div>
-<ul class="changes">{% for change in changes %}<li>{{ fmt::said(change) }}</li>{% endfor %}</ul></section>
+<ul class="changes">{% for change in changes %}<li>{{ change }}</li>{% endfor %}</ul></section>
 {%- endif %}
 <div class="home-more"><nav class="entries" aria-label="Where to go">
 {%- for (href, name, what) in [

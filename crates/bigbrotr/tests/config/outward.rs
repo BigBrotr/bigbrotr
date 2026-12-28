@@ -703,7 +703,8 @@ fn vantage_unknown() {
 
 /// Property: with `"tor"` in `networks` 256 MiB of `memory` go to the proxy before the rest is given away, in the
 /// document, on its line, in the computed need and in the share of a role; a Tor relay is then read. Without it no part
-/// is that of the proxy. Source of truth: docs/spec/config.md#shares, by hand: the needs and 69/31% of the rest of 11 GB.
+/// is that of the proxy. Source of truth: docs/spec/config.md#collect-most, by hand: the needs of 11 GB, the most of collect for
+/// one relay, and the rest to ClickHouse.
 #[test]
 fn tor_fixed_part() {
     let onion =
@@ -717,8 +718,8 @@ fn tor_fixed_part() {
         part["bytes"].as_u64()
     };
     assert_eq!(part(&doc, "tor"), Some(268_435_456));
-    assert_eq!(part(&doc, "clickhouse"), Some(6_769_079_344));
-    assert_eq!(part(&doc, "collect"), Some(3_224_287_695));
+    assert_eq!(part(&doc, "clickhouse"), Some(8_925_307_904));
+    assert_eq!(part(&doc, "collect"), Some(1_068_059_136));
     let (_, text) = on_terminal(&path, &[]);
     assert!(text.contains("0.27 GB  the Tor proxy\n"), "{text}");
     assert_eq!(

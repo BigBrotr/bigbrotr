@@ -8,7 +8,7 @@
 {{ answer }}
 {%- endif %}
 {%- if doc.one_time_key %}
-<p class="say">Every event of this key is of a kind that a fresh key signs each time: it is in no author statistic. Each gift wrap (kind <span class="d">1059</span>) and each group message (kind <span class="d">445</span>) is signed by a random key of its own, so such a key is not a person.</p>
+<p class="say">Every event of this key is of a kind that a fresh key signs each time: it is in no author statistic. Each gift wrap (kind {{ page.context.kind_link(1059) }}) and each group message (kind {{ page.context.kind_link(445) }}) is signed by a random key of its own, so such a key is not a person.</p>
 {%- else if doc.relay_list.is_none() %}
 <p class="say">{% if let Some(word) = self.no_list() %}The relay list of this key: {{ self.unknown(word) }}{% else %}No relay list of this key is stored here{% endif %}. So this page cannot say whether the relays that the author names have the events.</p>
 {%- endif %}
@@ -30,7 +30,7 @@
 </section>
 {%- if let Some(profile) = doc.profile %}
 <section class="block" id="profile" aria-labelledby="h-profile">
-  <div class="head"><h2 id="h-profile">Profile</h2><span class="aside">kind <span class="d">0</span>&nbsp;· event <a href="/events/{{ profile.id }}">{{ fmt::short_id(profile.id) }}</a></span></div>
+  <div class="head"><h2 id="h-profile">Profile</h2><span class="aside">kind {{ page.context.kind_link(0) }}&nbsp;· event <a href="/events/{{ profile.id }}">{{ fmt::short_id(profile.id) }}</a></span></div>
   {%- if let Some(about) = about %}
   <p class="p-about" lang="" dir="auto">{{ about }}</p>
   {%- else %}
@@ -90,8 +90,8 @@
 <section class="block" id="rank" aria-labelledby="h-rank">
   <div class="head"><h2 id="h-rank">Rank and counts</h2><span class="aside">measured counts first; the rank is an opinion of the seeds</span></div>
   {%- if let Some(c) = doc.counts %}
-  <div class="figs" role="group" aria-label="Measured counts"><div><p class="fig-label">Followers</p><p class="fig-num">{{ self.counted(c, "followers") }}</p><p class="fig-sub">lists of <a href="{{ self.naming("3") }}">kind <span class="d">3</span></a>, the last one of each key</p></div><div><p class="fig-label">Muted by</p><p class="fig-num">{{ self.counted(c, "muted_by") }}</p><p class="fig-sub">public lists of <a href="{{ self.naming("10000") }}">kind <span class="d">10000</span></a></p></div><div><p class="fig-label">Reports received</p><p class="fig-num">{{ self.counted(c, "reports_recd") }}</p><p class="fig-sub">{{ self.own(c, "reports_sent", "1984") }} sent&nbsp;· <a href="{{ self.naming("1984") }}">kind <span class="d">1984</span></a></p></div><div><p class="fig-label">Notes</p><p class="fig-num">{{ self.own(c, "notes", "1") }}</p><p class="fig-sub">every kind <span class="d">1</span></p></div></div>
-  <dl class="facts"><dt>replies</dt><dd>{{ self.counted(c, "replies") }}<span class="note">the notes that answer another event</span></dd><dt>reactions received</dt><dd>{{ self.counted(c, "reactions_recd") }}<span class="note"><a href="{{ self.naming("7") }}">kind <span class="d">7</span></a></span></dd>{% if let Some(first) = c.first_created_at %}<dt>first event</dt><dd>{{ self.at(first) }}</dd>{% endif %}<dt>counted to</dt><dd><span class="d nowrap">{{ c.as_of }}</span></dd></dl>
+  <div class="figs" role="group" aria-label="Measured counts"><div><p class="fig-label">Followers</p><p class="fig-num">{{ self.counted(c, "followers") }}</p><p class="fig-sub"><a href="{{ self.naming("3") }}">lists</a> of kind {{ page.context.kind_link(3) }}, the last one of each key</p></div><div><p class="fig-label">Muted by</p><p class="fig-num">{{ self.counted(c, "muted_by") }}</p><p class="fig-sub"><a href="{{ self.naming("10000") }}">public lists</a> of kind {{ page.context.kind_link(10000) }}</p></div><div><p class="fig-label">Reports received</p><p class="fig-num">{{ self.counted(c, "reports_recd") }}</p><p class="fig-sub">{{ self.own(c, "reports_sent", "1984") }} sent&nbsp;· <a href="{{ self.naming("1984") }}">received</a>, kind {{ page.context.kind_link(1984) }}</p></div><div><p class="fig-label">Notes</p><p class="fig-num">{{ self.own(c, "notes", "1") }}</p><p class="fig-sub">every kind {{ page.context.kind_link(1) }}</p></div></div>
+  <dl class="facts"><dt>replies</dt><dd>{{ self.counted(c, "replies") }}<span class="note">the notes that answer another event</span></dd><dt>reactions received</dt><dd>{{ self.counted(c, "reactions_recd") }}<span class="note"><a href="{{ self.naming("7") }}">events</a> of kind {{ page.context.kind_link(7) }}</span></dd>{% if let Some(first) = c.first_created_at %}<dt>first event</dt><dd>{{ self.at(first) }}</dd>{% endif %}<dt>counted to</dt><dd><span class="d nowrap">{{ c.as_of }}</span></dd></dl>
   {%- endif %}
   {%- if let Some(r) = doc.rank %}
   <h3 class="sub-h">Rank of run {{ fmt::number(r.run.run) }}</h3>

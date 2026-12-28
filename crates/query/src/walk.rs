@@ -20,6 +20,7 @@ mod own;
 mod seen;
 mod served;
 pub(crate) use count::Counted;
+pub(crate) use estimate::SIGHTING_ROWS;
 pub(crate) use served::json;
 
 use std::cmp::Reverse;
@@ -31,6 +32,7 @@ use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, SeenOn, Stor
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
+use bigbrotr_core::time::Partition;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{EventId, Kind};
 use bigbrotr_store::locator::Look;
@@ -58,13 +60,17 @@ const FOUND: usize = 8_192;
 /// The most rows of one statement of a list of ids, which wants up to a million: a row takes about 200 bytes with its
 /// place in the walk, and serve holds those of a statement together.
 const LISTED: usize = 20_000;
-/// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. They
-/// keep a statement near 60 KB, under the 256 KiB of `max_query_size`.
+/// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. A plain
+/// statement of them has about 70 KB, and the longest one stays under `FIELD_BYTES`.
 pub(crate) const TERMS: u16 = 502;
-/// The key ranges of one run in a read of `events`: neighbours in the key of the table. The engine holds each range
-/// against each mark that the read keeps, so a read of 500 ranges in one condition takes more than twice the time of
-/// five runs (docs/spec/api.md#arrival, "Cost").
+/// The most key ranges of one run in a read of `events` (`by_month`): neighbours in the key of the table. The engine holds
+/// each range against each mark that the read keeps, so a read of 500 ranges in one condition takes more than twice the
+/// time of five runs (docs/spec/api.md#arrival, "Cost").
 const RUN: usize = 100;
+/// The most rows of months that share a run (start value). The engine plans each run as a read of its own, which costs about
+/// as much as it is to hold so many rows against the parts of a few other months. They also bound the text of a
+/// statement: `TERMS` rows are in at most 53 runs, whatever their months.
+const FEW: usize = 20;
 /// The key of `events`: the rows with one key are the versions of one body, and the one with the highest `ver` stands.
 const KEY: &str = "kind, pubkey, created_at, id";
 /// Its columns beside the key that a page reads; the last one only for the words of a search.
@@ -289,6 +295,14 @@ struct Loc {
     idp: String,
 }
 
+impl Loc {
+    /// Where its body is in `events`: the partition, then the key.
+    fn place(&self) -> (Partition, u16, &str, u64) {
+        let month = Partition::of(self.created_at);
+        (month, self.kind, &self.pk, self.created_at)
+    }
+}
+
 /// A sighting of the relay of a filter: the key of its body.
 #[derive(Clone, Debug, clickhouse::Row, Deserialize)]
 struct Seen {
@@ -429,6 +443,10 @@ const HALVES: usize = 5;
 /// The most rows of a set of a page: the engine holds each in memory, about 270 bytes (measured on 26.8.73), and an
 /// anonymous query has 1 GB at most.
 const SET: u64 = 1_000_000;
+/// The most rows that a slice out of key order has beside the granules of its ends (start value). Its statement sorts them,
+/// and holds each in memory for its `DISTINCT`, about 200 bytes (measured on 26.8.73): a quarter of the budget of the
+/// operator, 50 million, would be 10 GB.
+const SORTED: u64 = 2_000_000;
 
 /// What one request read for its page.
 pub(crate) struct Read {
@@ -468,6 +486,18 @@ struct Way {
     /// The most events that it leads to: each costs the reads of the open conditions.
     events: u64,
     is_read: bool,
+    /// The fewest rows that one of its slices was estimated at: about those of the granules at the ends of each key value,
+    /// which any slice has.
+    ends: u64,
+}
+
+impl Way {
+    /// Whether a statement of `cost` would hold too many rows (`SORTED`).
+    fn is_large(&self, cost: Cost) -> bool {
+        let main = &self.source.main;
+        let has_many = |rows: u64| rows.saturating_sub(self.ends) > SORTED;
+        !main.in_order && main.is_distinct() && cost.rows.is_none_or(has_many)
+    }
 }
 
 /// Where a walk goes on: after the id `after` in the second `at`, or at the end of that second (`None`: no end).
@@ -614,6 +644,13 @@ impl Rows {
         rest.is_some_and(|rest| rest.iter().any(|b| *b != 0xff))
     }
 
+    /// Whether a statement leaves out the rows that a merge has not joined yet. For `DISTINCT` the engine holds each key of
+    /// the range in memory, 1 GB for about 5 million (measured on 26.8.73), and a word can be in more events of one month,
+    /// so those of a search come twice up to a merge: `Batch::once`.
+    fn is_distinct(&self) -> bool {
+        self.bytes < 32 || self.pk.is_none()
+    }
+
     /// The conditions of the range from `start` down to `from`.
     fn range(&self, from: u64, start: &Start) -> String {
         let mut sql = between(from, start.at);
@@ -743,10 +780,11 @@ impl Source {
         } else {
             ""
         };
-        // For `DISTINCT` the engine holds each key of the range in memory, 1 GB for about 5 million (measured on
-        // 26.8.73), and a word can be in more events of one month. A row is there twice only up to a merge: `Batch::once`.
-        let is_of_events = self.main.bytes == 32 && self.main.pk.is_some();
-        let distinct = if is_of_events { "" } else { "DISTINCT" };
+        let distinct = if self.main.is_distinct() {
+            "DISTINCT"
+        } else {
+            ""
+        };
         format!(
             "SELECT {distinct} {position} {} ORDER BY created_at DESC, {id} LIMIT {n} {ties} {settings}",
             self.rows(slice, start)
@@ -1183,6 +1221,7 @@ impl<'q> Reads<'q> {
                 source,
                 events: u64::MAX,
                 is_read: false,
+                ends: u64::MAX,
             });
         }
         let look = |locator: &Locator| looks.iter().find(|(of, _)| of == locator);
@@ -1417,8 +1456,14 @@ impl<'q> Reads<'q> {
                 let fits = |rows| slicer.fits(&slice, rows) && self.has_room(rows);
                 c.rows.is_some_and(fits)
             };
+            for cost in &costs {
+                let way = &mut w.ways[cost.way];
+                way.ends = way.ends.min(cost.rows.unwrap_or(u64::MAX));
+            }
             let least = costs[0];
-            let half = slicer.halved(&slice).filter(|_| !fits(&&least));
+            let is_large = w.ways[least.way].is_large(least);
+            let half = slicer.halved(&slice);
+            let half = half.filter(|_| is_large || !fits(&&least));
             // The second that the best way does not read: any other one that does.
             let fitting = costs.iter().find(fits).copied();
             match (half, fitting) {
@@ -1444,7 +1489,8 @@ impl<'q> Reads<'q> {
                     .await?;
             }
             let fits = |rows| slicer.takes_rest(rows) && self.has_room(rows);
-            if left.is_near(cost) && left.rows.is_some_and(fits) {
+            let is_large = w.ways[left.way].is_large(left);
+            if left.is_near(cost) && left.rows.is_some_and(fits) && !is_large {
                 (slice, cost) = (whole, left);
             }
         }
@@ -1544,11 +1590,11 @@ impl<'q> Reads<'q> {
     }
 
     /// How many of the first rows of `groups` have following reads (`reads`, for the first n rows, in runs of `run`
-    /// neighbours; `TERMS`: one run) that fit what is left of the budget together, and the length of their runs. They
-    /// read by keys, which take `rows` rows of one part for all of `groups`: so a few need no estimate (`is_small`), and
-    /// all count when they are made (`read`). A granule is read once for each run that has a row there: where the runs do
-    /// not fit, the rows are one run. While that does not fit, the first half of the rows, up to the end of a group; then
-    /// `422`.
+    /// neighbours; `TERMS`: one for a month) that fit what is left of the budget together, and the length of their
+    /// runs. They read by keys, which take `rows` rows of one part for all of `groups`: so a few need no estimate
+    /// (`is_small`), and all count when they are made (`read`). A granule is read once for each run that has a row
+    /// there: where the runs do not fit, the rows of a month are one run. While that does not fit, the first half of
+    /// the rows, up to the end of a group; then `422`.
     async fn fitting(
         &mut self,
         f: &Filter,
@@ -1567,8 +1613,9 @@ impl<'q> Reads<'q> {
             }
             // `None`: over the row limit of the user
             let mut sum = Some(0u64);
-            for sql in reads(n, run) {
-                let rows = self.estimated(&sql, f).await?;
+            let sent = reads(n, run);
+            for sql in &sent {
+                let rows = self.estimated(sql, f).await?;
                 sum = sum.zip(rows).map(|(a, b)| a.saturating_add(b));
                 if !sum.is_some_and(|s| self.has_room(s)) {
                     break;
@@ -1579,7 +1626,10 @@ impl<'q> Reads<'q> {
             }
             if run < n.min(TERMS.into()) {
                 run = TERMS.into();
-                continue;
+                // no month with more rows than a run: the same text has the same estimate
+                if reads(n, run) != sent {
+                    continue;
+                }
             }
             if asked <= 1 {
                 return Err(self.over(sum, fix(f)));
@@ -1825,8 +1875,7 @@ impl<'q> Reads<'q> {
         let mut end: Option<(Reverse<u64>, String)> = None;
         for sql in reads {
             let of: Vec<T> = self.read(sql, f).await?;
-            let is_whole = |last: &&T| last.found() <= u64::try_from(of.len()).unwrap_or(u64::MAX);
-            if let Some(last) = of.last().filter(|last| !is_whole(last)) {
+            if let Some(last) = last_with_room(&of) {
                 let last = (Reverse(last.created_at()), last.id().to_owned());
                 end = Some(end.map_or(last.clone(), |end| end.min(last)));
             }
@@ -2109,9 +2158,65 @@ fn standing_of(runs: impl Iterator<Item = String>) -> String {
     )
 }
 
+/// The runs of `rows`, which are in the order of their months: up to `run` neighbours each, of one partition of `events`.
+/// Partitions with few rows share one, up to `FEW` rows. The engine holds every row of a run against every part with the
+/// time of one of them, so a long run over many months costs each of its rows in the parts of all of them.
+fn by_month<T>(rows: &[T], run: usize, at: impl Fn(&T) -> u64) -> Vec<&[T]> {
+    let mut runs = Vec::new();
+    // `n` rows of `rest` are of partitions that are complete and in no run yet
+    let (mut rest, mut n) = (rows, 0);
+    for month in rows.chunk_by(|a, b| Partition::of(at(a)) == Partition::of(at(b))) {
+        if n + month.len() > FEW {
+            let (few, others) = rest.split_at(n);
+            runs.extend(few.chunks(run));
+            (rest, n) = (others, 0);
+        }
+        n += month.len();
+    }
+    runs.extend(rest.chunks(run));
+    runs
+}
+
+/// The order in which a statement gives its bodies, and so which of them have no room on the page.
+enum Order {
+    /// That of a page by `created_at`, after this key.
+    Created(Option<Key>),
+    /// That of the key ranges which are asked. Those that share the first 8 bytes of their ids stay together, for a
+    /// position by arrival is behind such a group.
+    Asked,
+}
+
+/// The statement of the bodies of `runs` (`standing_of`) with the conditions `cond`: the first ones that `room` holds, at
+/// least one. `ids`: a list of the first 8 bytes of their ids, whose order they have; `None`: that of `Order::Created`.
+fn bodies_of<T: Item>(
+    runs: impl Iterator<Item = String>,
+    cond: &str,
+    ids: Option<String>,
+    room: u64,
+) -> String {
+    let place = ids.map(|ids| format!("WITH indexOf([{ids}], substring(e.id, 1, 8)) AS place "));
+    let (by, order) = match place {
+        Some(_) => ("place", "place, id"),
+        None => ("e.created_at DESC, e.id", "created_at DESC, id"),
+    };
+    let cut = if T::IS_CUT {
+        format!(
+            " WINDOW w AS (ORDER BY {by}) \
+             QUALIFY sum(bytes + {ITEM_BYTES}) OVER w <= {room} OR rank() OVER w = 1"
+        )
+    } else {
+        String::new()
+    };
+    format!(
+        "{}SELECT {} FROM {} AS e WHERE {cond}{cut} ORDER BY {order}",
+        place.unwrap_or_default(),
+        T::COLUMNS,
+        standing_of(runs)
+    )
+}
+
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
-/// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of `run` neighbours. `words`: the
-/// condition of its search (`Reads::words`).
+/// for each `TERMS` rows, in page order inside it. The others as in `body_read`.
 fn body_reads<T: Item>(
     f: &Filter,
     page: Option<Key>,
@@ -2120,14 +2225,21 @@ fn body_reads<T: Item>(
     member: &Member<'_>,
     room: u64,
 ) -> Vec<String> {
-    let cut = if T::IS_CUT {
-        format!(
-            " WINDOW w AS (ORDER BY e.created_at DESC, e.id ROWS UNBOUNDED PRECEDING) \
-             QUALIFY sum(bytes + {ITEM_BYTES}) OVER w <= {room} OR row_number() OVER w = 1"
-        )
-    } else {
-        String::new()
-    };
+    locs.chunks(usize::from(TERMS))
+        .map(|locs| body_read::<T>(f, Order::Created(page), words, (locs, run), member, room))
+        .collect()
+}
+
+/// The read of the bodies of the key ranges of `locs` that `member` takes and `f` holds, in this order: one statement,
+/// which reads the ranges in runs of up to `run` (`by_month`). `words`: the condition of its search (`Reads::words`).
+fn body_read<T: Item>(
+    f: &Filter,
+    order: Order,
+    words: &str,
+    (locs, run): (&[Loc], usize),
+    member: &Member<'_>,
+    room: u64,
+) -> String {
     let rows = |run: &[&Loc]| {
         let terms: Vec<String> = run
             .iter()
@@ -2161,17 +2273,24 @@ fn body_reads<T: Item>(
         };
         format!("{member}WHERE {}", terms.join(" OR "))
     };
-    let read = |chunk: &[Loc]| {
-        let mut chunk: Vec<&Loc> = chunk.iter().collect();
-        chunk.sort_by(|a, b| (a.kind, &a.pk, a.created_at).cmp(&(b.kind, &b.pk, b.created_at)));
-        format!(
-            "SELECT {} FROM {} AS e WHERE {}{words}{cut} ORDER BY created_at DESC, id",
-            T::COLUMNS,
-            standing_of(chunk.chunks(run).map(rows)),
-            exact(f, page)
-        )
+    let (page, ids) = match order {
+        Order::Created(page) => (page, None),
+        Order::Asked => (
+            None,
+            Some(join(locs.iter().map(|l| format!("unhex('{}')", l.idp)))),
+        ),
     };
-    locs.chunks(usize::from(TERMS)).map(read).collect()
+    let mut locs: Vec<&Loc> = locs.iter().collect();
+    locs.sort_by(|a, b| a.place().cmp(&b.place()));
+    let runs = by_month(&locs, run, |l| l.created_at);
+    let runs = runs.into_iter().map(rows);
+    bodies_of::<T>(runs, &format!("{}{words}", exact(f, page)), ids, room)
+}
+
+/// The last one of `rows`, all that a statement of `bodies_of` gives, when it found others that have no room.
+fn last_with_room<T: Item>(rows: &[T]) -> Option<&T> {
+    let n = u64::try_from(rows.len()).unwrap_or(u64::MAX);
+    rows.last().filter(|last| last.found() > n)
 }
 
 /// The bodies of several statements in page order, each once: the rows of one group can be in two statements.
@@ -2472,6 +2591,93 @@ mod tests {
             fewer(Table::ByTime, &Filter::default()),
             ["add authors", "add kinds", narrow, sql]
         );
+    }
+
+    // Property: a run that holds more than `FEW` rows has those of one partition of `events` alone, and `run` at most; the
+    // runs together are the rows in their order, with the first and the last second of a month and both ends of `created_at`
+    // on their own side. Source of truth: docs/spec/data.md#conventions (`mon(created_at)`), and the times of `date -u`.
+    #[test]
+    fn a_long_run_is_in_one_month() {
+        let (y2020, feb, y2040) = (1_577_836_800, 1_580_515_200, 2_208_988_800);
+        let times = |at: u64, n: usize| vec![at; n];
+        let runs = |months: &[Vec<u64>], run: usize| -> Vec<Vec<u64>> {
+            let rows = months.concat();
+            let runs = by_month(&rows, run, |at| *at);
+            runs.into_iter().map(<[u64]>::to_vec).collect()
+        };
+        let edges = [
+            [times(0, 15), times(y2020 - 1, 15)].concat(),
+            [times(y2020, 15), times(feb - 1, 15)].concat(),
+            times(feb, 30),
+            times(y2040 - 1, 30),
+            [times(y2040, 15), times(u64::MAX, 15)].concat(),
+        ];
+        assert_eq!(runs(&edges, 30), edges);
+        let halves = runs(&edges, 20);
+        assert!(halves.iter().map(Vec::len).eq([20, 10].repeat(5)));
+        assert_eq!(halves.concat(), edges.concat());
+
+        // months with few rows: 20 rows together at most, and none of a month with more
+        let few = [
+            times(0, 1),
+            times(y2020, 19),
+            times(feb, 1),
+            times(y2040 - 1, 21),
+            times(y2040, 2),
+        ];
+        let want = [
+            [&few[0][..], &few[1]].concat(),
+            few[2].clone(),
+            few[3].clone(),
+            few[4].clone(),
+        ];
+        assert_eq!(runs(&few, 100), want);
+        assert_eq!(runs(&[], 100), Vec::<Vec<u64>>::new());
+    }
+
+    // Property: the text of a read of the most bodies has a form field, wherever in time they are: spread over every
+    // partition, with the longest prefixes that a path gives. Source of truth: `http_max_field_value_size` of ClickHouse
+    // (131,072), and the partitions of docs/spec/data.md#conventions, one for each month of 20 years and two more.
+    #[test]
+    fn a_read_over_all_months_has_a_form_field() {
+        let month = |i: u64| 1_577_836_800 + i * 2_629_800;
+        for months in [1, 86, 240] {
+            let locs: Vec<Loc> = (0..u64::from(TERMS))
+                .map(|i| Loc {
+                    kind: 30_023,
+                    created_at: month(i % months),
+                    pk: format!("{i:016x}"),
+                    idp: format!("{i:016x}{i:048x}"),
+                })
+                .collect();
+            let f = Filter {
+                kinds: (30_000..31_000).collect(),
+                ..tagged(vec!["x".to_owned()])
+            };
+            let mut reads = body_reads::<Body>(&f, None, "", (&locs, RUN), &Member::Prefix(32), 1);
+            // by arrival: the prefixes of `by_arrival`, and the ids of the coordinates of a filter
+            let ids: Vec<String> = locs.iter().map(|l| l.idp.clone()).collect();
+            let of_arrival = |l: Loc| Loc {
+                pk: l.pk[8..].to_owned(),
+                idp: prefix(&l.idp),
+                ..l
+            };
+            let locs: Vec<Loc> = locs.into_iter().map(of_arrival).collect();
+            let ids = Member::Ids(&ids);
+            reads.push(body_read::<Body>(
+                &f,
+                Order::Asked,
+                "",
+                (&locs, RUN),
+                &ids,
+                1,
+            ));
+            let bytes: Vec<usize> = reads.iter().map(String::len).collect();
+            assert!(
+                bytes.len() == 2 && bytes.iter().all(|n| *n < FIELD_BYTES - 4_096),
+                "{months}: {bytes:?}"
+            );
+        }
     }
 
     // Property: a body that two statements of one batch gave is on the page once, and the page is in its order. Source

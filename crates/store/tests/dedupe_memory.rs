@@ -7,9 +7,9 @@
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
 
-use bigbrotr_core::{Event, EventId, Kind, PubKey, RelayId};
+use bigbrotr_core::{Access, Event, EventId, Kind, PubKey, RelayId};
 use bigbrotr_replay::cases::Cases;
-use bigbrotr_store::dedupe::Recent;
+use bigbrotr_store::dedupe::{Recent, lost_ids, relay_ids};
 use bigbrotr_store::testkit::TempDb;
 
 /// The id count of a measure, set only in the process that measures.
@@ -147,6 +147,60 @@ async fn coverage_read_holds_no_old_session() {
     let mut t = Cases::default();
     for (sessions, peak) in measure("coverage_read_holds_no_old_session", &[1_000_000]) {
         t.case(format!("{sessions} sessions"));
+        t.ok(
+            peak <= 2 * FIXED,
+            format!("peak {peak} B, at most {} B", 2 * FIXED),
+        );
+    }
+}
+
+// Property: what a relay lost costs no RAM: with many `gone` rows in the month of one relay, the read of its local set
+// of 1,000 ids and the read of the lost ids of a second stay in the fixed bound, and give the ids that the relay holds
+// and the ones that it lost in that second. Source of truth: the kernel's peak resident set of a process that does this
+// alone, which the 231 B of a row in a map take to 116 MB; the rows written here.
+#[tokio::test]
+async fn removals_of_a_relay_cost_no_memory() {
+    const MONTH: u64 = 30 * 86_400;
+    if let Some(gone) = measuring() {
+        let db = TempDb::new().await;
+        let lost = "sipHash128(number) || sipHash128(number + 1e9)";
+        for sql in [
+            format!(
+                "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+                 SELECT {FROM} + number % {MONTH}, {lost}, 1, toDateTime64({FROM}, 3) + {MONTH}, 'gone', 9 \
+                 FROM numbers({gone})"
+            ),
+            // The ids of the first second that the relay lost, and 1,000 that it holds.
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT {FROM}, {lost}, 1, 'neg', 0, toDateTime64({FROM}, 3) + 60, 20796, 1 \
+                 FROM numbers({gone}) WHERE number % {MONTH} = 0"
+            ),
+            format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT {FROM} + number * 2000, sipHash128(number + 7e9) || sipHash128(number), 1, 'neg', 0, \
+                        toDateTime64({FROM}, 3) + 60, 20796, 1 FROM numbers(1000)"
+            ),
+        ] {
+            db.clickhouse().query(&sql).execute().await.unwrap();
+        }
+        let (relay, range) = ((RelayId(1), Access::Anon), (FROM, FROM + MONTH));
+        // The first read of a client opens its connection.
+        let before = relay_ids(db.store(), (FROM - 9, FROM), relay, None, 500_000);
+        assert!(before.await.unwrap().ids.is_empty());
+        let ((held, lost), peak) = peak(async {
+            let held = relay_ids(db.store(), range, relay, None, 500_000).await;
+            let lost = lost_ids(db.store(), relay, range, || [FROM].into()).await;
+            (held.unwrap().ids.len(), lost.unwrap().len())
+        })
+        .await;
+        assert_eq!((held, lost), (1_000, 1));
+        eprintln!("peak={peak}");
+        return;
+    }
+    let mut t = Cases::default();
+    for (gone, peak) in measure("removals_of_a_relay_cost_no_memory", &[500_000]) {
+        t.case(format!("{gone} ids gone"));
         t.ok(
             peak <= 2 * FIXED,
             format!("peak {peak} B, at most {} B", 2 * FIXED),

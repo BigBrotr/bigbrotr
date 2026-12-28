@@ -14,8 +14,10 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::testkit::ranking::{CUT, Ranked, Ranking};
 use serde_json::{Value, json};
 
+use common::fixture::quote;
 use common::{
-    ANSWER, anonymous, budget, database, maintain_says, query, query_storing, run, too_broad,
+    ANSWER, INS, T0, anonymous, budget, database, done, maintain_says, query, query_storing, run,
+    too_broad,
 };
 
 /// A key of the second fixture: in another byte order than `key`.
@@ -80,6 +82,7 @@ fn items(ranking: &Ranking) -> Vec<RankedKey> {
     let followers = |key: [u8; 32]| edges.iter().filter(|(_, to)| *to == key).count();
     let of = |(position, key): (u32, Ranked)| RankedKey {
         pubkey: hex::encode(key.pubkey),
+        name: None,
         position,
         rank: key.rank,
         score: key.score,
@@ -119,7 +122,16 @@ async fn followers_that_are_not_known() {
         }
         let q = query_storing(&db, of(level)).await.ranking(true);
         let doc = page(&q, &RankAsk::default(), 100, None).await;
-        assert_eq!(doc.missing.0, [("items.followers".to_owned(), word)]);
+        // no profile is stored, and the statistics of the day are not there
+        let words = [
+            ("items.followers", word),
+            ("seed_names", MissingWord::NotYet),
+            ("items.name", MissingWord::NotYet),
+        ];
+        assert_eq!(
+            doc.missing.0,
+            words.map(|(path, word)| (path.to_owned(), word))
+        );
         let mut want = items(&ranking);
         want.iter_mut().for_each(|item| item.followers = None);
         assert_eq!(doc.items, want, "{level:?}");
@@ -165,9 +177,10 @@ async fn list_document() {
     }
     let seed = nip19::encode(&nip19::Input::Author(PubKey(key(1))));
     let expected = json!({
-        "format": "bigbrotr.rank/1", "run": 7, "as_of": "2026-12-09", "seeds": [seed], "algorithm": 1, "nodes": 12,
+        "format": "bigbrotr.rank/1", "run": 7, "as_of": "2026-12-09", "seeds": [seed], "seed_names": [null],
+        "missing": { "seed_names": "not_yet", "items.name": "not_yet" }, "algorithm": 1, "nodes": 12,
         "listed": 12, "dangling": 0, "edges": 13, "aged_lists": 2, "passes": 41, "converged": true, "floor": 5,
-        "max_score": 0.3, "missing": {}, "next": null, "plan": "rank", "links": { "self": "/v1/rank" }
+        "max_score": 0.3, "next": null, "plan": "rank", "links": { "self": "/v1/rank" }
     });
     assert_eq!(head, expected);
 
@@ -255,6 +268,164 @@ async fn list_document() {
         doc.page.cost = Cost::default();
     }
     assert_eq!(both[0], both[1]);
+}
+
+/// Stores a profile of `author` with this content, whose id is `id` 32 times, and puts it into `current`.
+async fn profile(db: &TempDb, author: [u8; 32], (at, id): (u64, u8), level: &str, content: &str) {
+    let (author, id) = (hex::encode(author), hex::encode([id; 32]));
+    let content = quote(content);
+    for sql in [
+        format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES \
+             (0, unhex('{author}'), {at}, unhex('{id}'), unhex(repeat('00', 64)), [], {content}, 1, '{level}', {INS})"
+        ),
+        format!(
+            "INSERT INTO current SELECT 0, unhex('{author}'), '', ({at}, bitNot(toFixedString(unhex('{id}'), 32))), 1"
+        ),
+    ] {
+        run(db, &sql).await;
+    }
+}
+
+// Property: each key has the name of its current profile, the newest one and at one time that with the lowest id, on one
+// line of 64 characters and as its author wrote it, and so have the seeds and the keys of an estimate; a key with no
+// profile, and with one that is no JSON object or has no name, has none; the name in one stored without its content is not
+// known. An author whom a person removes has no name from the start of the removal on, but by a later profile. The word of
+// a name that is not known says why, and a read of the names that does not fit leaves the ranking whole. Source of truth:
+// the profiles written here, docs/spec/api.md#declared-name and docs/spec/data.md#stays-removed.
+#[tokio::test]
+async fn declared_names() {
+    let db = database().await;
+    small(7).write(&db).await;
+    let hostile = "<b>x</b> \\u202ey \\u001b[31m \\n z";
+    let long = "é".repeat(65);
+    for (n, version, level, content) in [
+        (1, (T0, 0x10), "full", r#"{"name":"old"}"#.to_owned()),
+        (1, (T0 + 1, 0x11), "full", r#"{"name":"mara"}"#.to_owned()),
+        (2, (T0, 0x20), "full", format!(r#"{{"name":"{hostile}"}}"#)),
+        (3, (T0, 0x30), "full", r#"{"about":"no name"}"#.to_owned()),
+        (5, (T0, 0x50), "full", format!(r#"{{"name":"{long}"}}"#)),
+        (6, (T0, 0x60), "full", r#"{"name":"gone"}"#.to_owned()),
+        (7, (T0, 0x70), "full", "mara".to_owned()),
+        (8, (T0, 0x81), "full", r#"{"name":"higher"}"#.to_owned()),
+        (8, (T0, 0x80), "full", r#"{"name":"lower"}"#.to_owned()),
+        (9, (T0, 0x90), "lean", String::new()),
+    ] {
+        profile(&db, key(n), version, level, &content).await;
+    }
+    let q = query(&db).await.ranking(true);
+    let all = RankAsk::default();
+    let names = async |q: &Query| {
+        let doc = page(q, &all, 100, None).await;
+        assert_eq!(doc.seed_names, [Some("mara".to_owned())]);
+        assert_eq!(doc.items.len(), 12);
+        // of the keys 1 to 12, whatever their positions are
+        let of = (1..=12).map(|n| {
+            let own = hex::encode(key(n));
+            let item = doc.items.iter().find(|item| item.pubkey == own);
+            item.unwrap().name.clone()
+        });
+        (
+            of.collect::<Vec<_>>(),
+            serde_json::to_value(&doc.missing).unwrap(),
+        )
+    };
+    let cut = "é".repeat(64) + "…";
+    let want = |sixth: Option<&str>| {
+        let first = [
+            Some("mara"),
+            Some("<b>x</b> \u{202e}y \u{1b}[31m z"),
+            None,
+            None,
+            Some(&*cut),
+            sixth,
+            None,
+            Some("lower"),
+        ];
+        let of = first.into_iter().chain([None; 4]);
+        of.map(|name| name.map(str::to_owned)).collect::<Vec<_>>()
+    };
+    let not_yet = json!({ "items.name": "not_yet" });
+    assert_eq!(names(&q).await, (want(Some("gone")), not_yet));
+    done(&db, "current", INS, "ok").await;
+    // the profile of 9 came while the kind was at `lean`: its name is not known, whatever the level is now
+    let bare = json!({ "items.name": "not_measured" });
+    assert_eq!(names(&q).await, (want(Some("gone")), bare));
+    profile(&db, key(9), (T0 + 1, 0x91), "full", r#"{"about":"none"}"#).await;
+    assert_eq!(names(&q).await, (want(Some("gone")), json!({})));
+
+    let walked = q.walked(ANSWER).await.unwrap()[0];
+    let graph = q.out_graph(walked).await.unwrap();
+    let source = q.walk_source(walked, PubKey(key(3)), ANSWER).await.unwrap();
+    let walks = walk(graph, walked, source, 100).await.unwrap();
+    let doc = q.estimated(&walks, ANSWER).await.unwrap();
+    // the walks from 3 reach 1, 2 and 3 (`small`)
+    let mut found: Vec<Option<String>> = doc.items.into_iter().map(|item| item.name).collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [None, want(None)[1].clone(), Some("mara".to_owned())]
+    );
+    assert!(doc.missing.0.is_empty());
+
+    let removed = format!(
+        "INSERT INTO prune_log (id, at, what, arg, state, updated) \
+         VALUES (1, fromUnixTimestamp({}), 'author', '\"{}\"', 'running', now64(3))",
+        T0 + 10,
+        hex::encode(key(6))
+    );
+    run(&db, &removed).await;
+    assert_eq!(names(&q).await, (want(None), json!({})));
+    profile(&db, key(6), (T0 + 11, 0x61), "full", r#"{"name":"back"}"#).await;
+    assert_eq!(names(&q).await, (want(Some("back")), json!({})));
+
+    let skipped = json!({ "items.followers": "not_collected", "items.name": "not_collected" });
+    for (level, words) in [
+        (Level::Skip, skipped),
+        (Level::Lean, json!({ "items.name": "not_measured" })),
+    ] {
+        let of = query_storing(&db, KindPolicy::all(level)).await;
+        let (_, missing) = names(&of.ranking(true)).await;
+        assert_eq!(missing, words);
+    }
+
+    // so many other profiles that a look for these keys reads more rows than the request may
+    run(
+        &db,
+        "INSERT INTO current SELECT 0, SHA256(toString(number)), '', (1, toFixedString(repeat('x', 32), 32)), 1 \
+         FROM numbers(20000)",
+    )
+    .await;
+    let doc = q.rank(&all, 100, None, budget(2_000)).await.unwrap();
+    assert_eq!((doc.items.len(), &doc.seed_names), (12, &vec![None]));
+    assert!(doc.items.iter().all(|item| item.name.is_none()));
+    let over = json!({ "seed_names": "over_budget", "items.name": "over_budget" });
+    assert_eq!(serde_json::to_value(&doc.missing).unwrap(), over);
+}
+
+// Property: a page passes over the position of an author who was removed and whom nobody follows, and the walk goes on
+// after it, also where a page would have no other key. Source of truth: the rows of the fixture without that key.
+#[tokio::test]
+async fn a_walk_passes_over_a_removed_key() {
+    let db = database().await;
+    let run_7 = small(7);
+    run_7.write(&db).await;
+    let mut left = items(&run_7);
+    left.retain(|key| ![8, 11].contains(&key.position));
+    run(&db, "DELETE FROM rank WHERE position IN (8, 11)").await;
+    let q = query(&db).await.ranking(true);
+    for limit in [1, 2, 3, 7, 10, 12] {
+        let (mut found, mut after) = (Vec::new(), None);
+        loop {
+            let doc = page(&q, &RankAsk::default(), limit, after.as_deref()).await;
+            found.extend(doc.items);
+            after = doc.page.next;
+            if after.is_none() {
+                break;
+            }
+        }
+        assert_eq!(found, left, "{limit}");
+    }
 }
 
 // Property: a walk of every page size gives each key once, over the end of the keys above 1 / nodes too. A walk that

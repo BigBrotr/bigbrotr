@@ -19,10 +19,12 @@ use crate::ReadError;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Sort {
-    /// The oldest period first, then the group.
+    /// The oldest period first, then the group or the relays.
     #[default]
     Start,
-    /// The most events first; one period only.
+    /// The most events first: of an overlap those that both relays hold, of the targets of deletion requests those that the
+    /// relay was told of, of an absence the expected ones, of the arrivals those of a kind and a number of relays. One
+    /// period only.
     Events,
 }
 
@@ -83,10 +85,7 @@ impl Groups {
             filter.word(format!("by {by}"));
             filter.arg("by", by);
         }
-        if sort == Sort::Events {
-            filter.word("sort events".to_owned());
-            filter.arg("sort", "events");
-        }
+        filter.sort(sort);
     }
 
     /// The number of the group of a row, over its column `kind`.

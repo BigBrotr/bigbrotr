@@ -28,6 +28,9 @@ const RECEIVER: &str = A2;
 const WORD: &str = "text";
 /// The words that only a restricted event has.
 const MARK: &str = "of-a-party";
+/// The kinds whose page is asked: an open one, two restricted ones, of which some statistics leave the second out, and one
+/// that no event here has.
+const KINDS: [u16; 4] = [1, 4, 1_059, 12_345];
 
 /// The id of the event number `n`: no part of another id or key, also not one that starts between two bytes.
 fn id(n: usize) -> String {
@@ -209,9 +212,13 @@ fn requests() -> Vec<Request> {
                 .replace("{sha256}", id)
                 .replace("{build}/{*file}", "0/style.css")
         };
-        let targets: Vec<String> = match path.contains("{id}") {
-            true => ids.iter().map(|id| fill(id)).collect(),
-            false => vec![fill(&ids[0])],
+        let targets: Vec<String> = if path.contains("{id}") {
+            ids.iter().map(|id| fill(id)).collect()
+        } else if path.contains("{kind}") {
+            let of = |kind: u16| fill(&ids[0]).replace("{kind}", &kind.to_string());
+            KINDS.map(of).into()
+        } else {
+            vec![fill(&ids[0])]
         };
         for target in &targets {
             assert!(!target.contains('{'), "a value for a part of {path}");
@@ -378,6 +385,17 @@ async fn no_restricted_event_without_a_token() {
     }
     // the event and its relays, by four ids and one coordinate, and with a parameter that aims at a time
     assert!(refused >= 10, "{refused}");
+    // the pages of the kinds have their numbers: an error would tell nothing by itself
+    let of_kinds = requests.iter().zip(&anonymous);
+    let of_kinds: Vec<(&str, u16)> = of_kinds
+        .filter(|(r, _)| r.target.starts_with("/kinds") && !r.target.contains('?'))
+        .map(|(r, answer)| (&*r.target, answer.status))
+        .collect();
+    assert_eq!(of_kinds.len(), 1 + KINDS.len(), "{of_kinds:?}");
+    assert!(
+        of_kinds.iter().all(|(_, status)| *status == 200),
+        "{of_kinds:?}"
+    );
 
     let of_lists: Vec<Request> = requests
         .into_iter()
@@ -769,11 +787,12 @@ async fn fill(db: &TempDb) {
     }
 }
 
-// Property: no statement of a visitor is refused for a row policy, and none selects more than some granules over the same
-// one of `reader`, whose user has no policy. The engine answers `min()` and `count()` of a table from its parts, and with
-// a policy it reads the table. One is known, the number of a search beside its page: the core asks for it only where it
-// costs less than the page. On each route that takes an id, that of a restricted event costs what the id beside it costs
-// that nothing has, also where it would start a granule of an index with every id in one order. Source of truth:
+// Property: no statement of a visitor is refused for a row policy or for a setting of its own, and none selects more than
+// some granules over the same one of `reader`, whose user has no policy. The engine answers `min()` and `count()` of a
+// table from its parts, and with a policy it reads the table. One is known, the number of a search beside its page: the
+// core asks for it only where it costs less than the page. On each route that takes an id, that of a restricted event
+// costs what the id beside it costs that nothing has, also where it would start a granule of an index with every id in
+// one order. Source of truth:
 // `SelectedMarks` of `system.query_log`, for each statement of the visitor's user over the routes of this build, run again
 // by the two users; the ids of the record in the order of `id_index`; and the `plan` of a page with a token.
 #[tokio::test(flavor = "multi_thread")]
@@ -810,7 +829,7 @@ async fn no_statement_costs_a_visitor_more() {
         "FROM system.query_log WHERE event_date >= today() - 1 AND current_database = ? \
          AND user = '{visitor}'"
     );
-    let sql = format!("SELECT exception {of_visitor} AND exception_code = 497");
+    let sql = format!("SELECT exception {of_visitor} AND exception_code IN (164, 497)");
     let refused: Vec<String> = db.query_log(&sql, 0).await;
     assert_eq!(refused, [""; 0]);
     let sql = format!(

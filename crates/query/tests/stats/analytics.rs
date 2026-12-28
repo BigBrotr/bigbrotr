@@ -315,6 +315,41 @@ async fn spot_checks_two_shares() {
     );
 }
 
+// Property: with `sort` `events` the items of one month go by their events, by the targets that a relay was told of, or by the
+// expected events, the most first and two equal ones in the order of `start`, page after page, each once. Source of truth:
+// the same items in the order of `start`, put in order here; docs/spec/api.md#res-stats.
+#[tokio::test]
+async fn most_events_first() {
+    let db = world().await;
+    let q = query(&db).await;
+    let same = [
+        "202611, 4, 7, 5, 0, 0, 0, 20796",
+        "202611, 4, 1, 5, 0, 0, 0, 20796",
+    ];
+    let columns = "month, relay, kind, told, still_served, still_announced, removed, as_of";
+    insert(&db, "deletion_compliance", columns, &same).await;
+    let bands = ["202611, 9, 5, 4, 20796, 8", "202611, 7, 2, 4, 20796, 8"];
+    insert(&db, "arrival_spread", "month, kind, kb, b, ins, n", &bands).await;
+    for (question, count) in [
+        ("arrival-spread", "events"),
+        ("deletion-compliance", "told"),
+        ("selective-absence", "expected"),
+    ] {
+        let command = format!("{question} --month 2026-11");
+        let mut every = whole(&db, &q, &command).await["items"].take();
+        let every = every.as_array_mut().unwrap();
+        every.sort_by_key(|item| std::cmp::Reverse(item[count].as_u64()));
+        assert!(every.len() >= 3);
+        for limit in [1, 2, 100] {
+            let pages = walk(&db, &q, &format!("{command} --sort events"), limit).await;
+            let walked = pages
+                .iter()
+                .flat_map(|page| page["items"].as_array().unwrap());
+            assert_eq!(walked.collect::<Vec<_>>(), every.iter().collect::<Vec<_>>());
+        }
+    }
+}
+
 // Property: `told` is the sum of what became of the targets and of `unknown`; `still_served` is null, with
 // `not_measured`, for a relay that no spot check had asked for a deleted target when its month was counted, and a number,
 // also 0, for one that a check had asked. Source of truth: the rows by hand; docs/spec/statistics.md#deletion-compliance.
@@ -674,6 +709,10 @@ async fn arrival_spread_names_its_first_day() {
             (&items, &first_day),
             "{day}"
         );
+        let index = doc_of(stats::index(&q, ANSWER).await);
+        let mut of_index = index["items"].as_array().unwrap().iter();
+        let own = of_index.find(|item| item["question"] == "arrival-spread");
+        assert_eq!(own.unwrap()["first_day"], first_day, "{day}");
     }
 }
 

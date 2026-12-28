@@ -249,7 +249,7 @@ fn engine_settings_follow_the_machine() {
             3,
             [3, 1, 4],
             Some(256 << 20),
-            49,
+            50,
         ),
         (24, auto, 4, ["2.25", "0.75"], 3, [3, 1, 4], None, 64),
         (24, auto, 28, ["20.25", "6.75"], 16, [20, 8, 25], None, 64),
@@ -262,7 +262,7 @@ fn engine_settings_follow_the_machine() {
             4,
             [5, 2, 6],
             Some(256 << 20),
-            58,
+            64,
         ),
         (
             11,
@@ -272,7 +272,7 @@ fn engine_settings_follow_the_machine() {
             2,
             [2, 1, 3],
             Some(256 << 20),
-            58,
+            64,
         ),
         (
             11,
@@ -282,7 +282,7 @@ fn engine_settings_follow_the_machine() {
             2,
             [2, 1, 3],
             Some(256 << 20),
-            58,
+            64,
         ),
     ] {
         let case = format!("{memory}GB, cores = {cores} of {machine}");

@@ -25,14 +25,14 @@
 {%- endif %}
 <p>
 {%- if let Some(came) = came %}{% match came %}{% when FirstLive::After(_) %}{% when FirstLive::Before(ahead) %}dated {{ ahead }}{% when FirstLive::Found %}never seen live: history found it{% when FirstLive::Imported %}never seen live: it came with an import{% endmatch %}&nbsp;· {% endif -%}
-{%- if let Some(presence) = doc.presence %}{% if let Some(n) = presence.counts.gone %}{% if *n > 0 %}<a href="#gone">{{ fmt::relays(n) }}</a> did not return it when asked again ({% for (cause, count) in self.causes() %}{% if !loop.first %}&nbsp;· {% endif %}{% if let Some(cause) = cause %}<code>{{ cause }}</code>{% else %}no cause in the record{% endif %} {{ fmt::number(count) }}{% endfor %}){% else %}{{ fmt::relays(n) }} did not return it when asked again{% endif %}&nbsp;· {% endif %}{% endif -%}
+{%- if let Some(presence) = doc.presence %}{% if presence.counts.gone > 0 %}<a href="#gone">{{ fmt::relays(presence.counts.gone) }}</a> did not return it when asked again ({% for (cause, count) in self.causes() %}{% if !loop.first %}&nbsp;· {% endif %}{% if let Some(cause) = cause %}<code>{{ cause }}</code>{% else %}no cause in the record{% endif %} {{ fmt::number(count) }}{% endfor %}{% if let Some(word) = self.requests_value() %}&nbsp;· <code>deleted</code> {{ word }}{% endif %})&nbsp;· {% endif %}{% endif -%}
 {%- if doc.references.is_some() %}{% for (name, count, list) in self.references() %}{% if !loop.first %}&nbsp;· {% endif %}{{ name }} {% if count > 0 %}<a href="{{ list }}">{{ fmt::number(count) }}</a>{% else %}{{ fmt::number(count) }}{% endif %}{% endfor %}{% else %}what cites it: {{ self.reference_value() }}{% endif %}</p>
 </section>
 {%- if !requests.is_empty() %}
 <section class="block" id="deletion" aria-labelledby="h-deletion">
   <div class="head"><h2 id="h-deletion">What the author asked</h2></div>
   {%- for request in requests %}
-  <p class="say">The author asked to {{ request.words }} on {{ request.at }} (kind <span class="d">{{ request.kind }}</span> event <a href="{{ request.path }}">{{ request.id }}</a>).
+  <p class="say">The author asked to {{ request.words }} on {{ request.at }} (kind {{ page.context.kind_link(*request.kind) }} event <a href="{{ request.path }}">{{ request.id }}</a>).
   {%- if let Some([gone, served, unknown]) = request.since %} Since then: {% if *gone > 0 %}<a href="#gone">not returned when asked</a>{% else %}not returned when asked{% endif %} by {{ fmt::relays(gone) }}&nbsp;· still served by {{ fmt::number(served) }}&nbsp;· unknown {{ fmt::number(unknown) }}.{% endif %}</p>
   {%- endfor %}
 </section>
@@ -104,7 +104,7 @@
   <div class="head"><h3 id="h-gone">Not returned when asked again: {{ fmt::relays(gone_count) }}</h3><span class="aside">an audit after a sighting</span></div>
   <table class="tbl rows wide"><thead><tr><th>Relay</th><th>Served first <span class="unit">(UTC)</span></th><th>Not returned <span class="unit">(UTC)</span></th><th class="num">Audit session</th><th>Change</th><th>Cause</th></tr></thead><tbody>
   {%- for row in self.gone_shown() -%}
-  <tr><td class="lead">{{ row.relay }}</td><td data-k="served first (UTC)"><span class="d">{{ row.served }}</span></td><td data-k="not returned (UTC)"><span class="d">{{ row.at }}</span></td><td class="num" data-k="audit session"><span class="d">{{ row.session }}</span></td><td data-k="change"><span class="d">gone</span></td><td class="w" data-k="cause"><span class="say">{{ row.cause }}</span></td></tr>
+  <tr><td class="lead">{{ row.relay }}</td><td data-k="served first (UTC)"><span class="d">{{ row.served }}</span></td><td data-k="not returned (UTC)"><span class="d">{{ row.at }}</span></td><td class="num" data-k="audit session"><span class="d">{{ row.session }}</span></td><td data-k="change"><span class="d">{{ row.change }}</span></td><td class="w" data-k="cause"><span class="say">{{ row.cause }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
   {%- if self.is_gone_cut() %}<p class="more">The first {{ fmt::number(self.gone_shown().len()) }}: <a href="{{ path }}?presence=absent">all the absent relays</a></p>{% endif %}

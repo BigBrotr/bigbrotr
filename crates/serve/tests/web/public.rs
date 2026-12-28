@@ -18,12 +18,12 @@ use crate::recorded::AUTHOR;
 use crate::story::{LIST, NOTE, id, story};
 
 /// A serve in `public` mode over `db`: a request without a token reads as `reader_public`.
-async fn open(db: &TempDb) -> SocketAddr {
+pub(crate) async fn open(db: &TempDb) -> SocketAddr {
     let operator = query(db, &db.reader().await).await;
     let anonymous = query(db, &visitor(db).await).await;
     let about = installation(&db.postgres_url()).await;
     let app = Arc::new(App::public(access(), operator, anonymous, about).limited(HOUR));
-    start(app, http::api(), web::pages()).await
+    start(app, http::api(), web::with_api(web::pages())).await
 }
 
 // Property: a reader without a token gets every page and every resource that a token of the scope `read` gets. Source of
@@ -40,6 +40,8 @@ async fn every_read_without_a_token() {
         "/",
         "/map",
         "/coverage",
+        "/kinds",
+        "/kinds/1",
         "/events",
         "/events?kinds=1&since=2026-11-01",
         "/events?relay=wss://r1.example",

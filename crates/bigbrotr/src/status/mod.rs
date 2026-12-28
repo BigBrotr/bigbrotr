@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{
-    MissingWord, Sightings, StatusDoc, Verdict, VerdictState, every_key_required,
+    MissingWord, OpenPrune, Sightings, StatusDoc, Verdict, VerdictState, every_key_required,
 };
 use bigbrotr_core::pace::{Conns, HOST_CONNS, RELAY_CONNS};
 use bigbrotr_core::service::Service;
@@ -233,9 +233,7 @@ impl Engines {
     fn of_env() -> Result<Engines, Failure> {
         Ok(Engines {
             postgres: crate::postgres_url()?,
-            clickhouse: crate::login::clickhouse(User::Reader, &crate::env)
-                .ok()
-                .flatten(),
+            clickhouse: crate::login::clickhouse_that_counts(&crate::env),
         })
     }
 }
@@ -252,10 +250,11 @@ pub(crate) async fn view(
     let mut c = Coordination::connect_now(&engines.postgres)
         .await
         .map_err(Failed::Store)?;
-    // Both ask ClickHouse, and a dead one holds the screen once.
-    let (refused, sightings) = tokio::join!(
+    // Each asks ClickHouse, and a dead one holds the screen once.
+    let (refused, sightings, prune) = tokio::join!(
         migrations::refused(&c, engines.clickhouse.as_deref()),
-        sightings(engines.clickhouse.as_deref())
+        sightings(engines.clickhouse.as_deref()),
+        open_prune(engines.clickhouse.as_deref())
     );
     let (mut view, rows) = match bigbrotr_query::status::view(&mut c, limits, now_ms).await {
         Ok(read) => read,
@@ -270,13 +269,22 @@ pub(crate) async fn view(
             fix: problem.fix,
         };
     }
-    view.doc.sightings = sightings;
+    (view.doc.sightings, view.doc.prune) = (sightings, prune);
     Ok(view.compare(crate::deploy::file(path), &rows))
+}
+
+/// The action of prune that has not ended, from the ClickHouse of the URL `clickhouse`.
+async fn open_prune(clickhouse: Option<&str>) -> Option<OpenPrune> {
+    let ch = clickhouse.and_then(bigbrotr_store::clickhouse_at)?;
+    bigbrotr_query::open_prune(&ch).await
 }
 
 /// The one count of sightings, from the ClickHouse of the URL `clickhouse`.
 pub(crate) async fn sightings(clickhouse: Option<&str>) -> Sightings {
-    match clickhouse.and_then(bigbrotr_store::clickhouse_at) {
+    let Some(url) = clickhouse else {
+        return Sightings::none(MissingWord::NoLogin);
+    };
+    match bigbrotr_store::clickhouse_at(url) {
         Some(ch) => bigbrotr_query::sightings(&ch).await,
         None => Sightings::none(MissingWord::NotRead),
     }
@@ -441,14 +449,17 @@ enum Reading {
 impl Source {
     /// The arguments, the file and the environment, before any engine. `Err` is the exit code after the problem.
     fn of(part: Option<StatusPart>, global: &Global, out: &Out) -> Result<Source, u8> {
-        let engines = Engines::of_env().map_err(|failure| failure.print(out))?;
+        let mut engines = Engines::of_env().map_err(|failure| failure.print(out))?;
         let applied = crate::deploy::applied_file(&global.config).and_then(|file| file.valid);
         let file = match applied {
             Some(file) => file,
             None => crate::estimated_file(global, out, "status has no limits to compare with")?,
         };
-        if part == Some(StatusPart::Census) && engines.clickhouse.is_none() {
-            crate::engines(User::Reader, out)?;
+        if part == Some(StatusPart::Census) {
+            engines.clickhouse = crate::login::clickhouse_of_census(&crate::env);
+            if engines.clickhouse.is_none() {
+                crate::engines(User::Reader, out)?;
+            }
         }
         Ok(Source {
             part,

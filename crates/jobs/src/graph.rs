@@ -12,6 +12,7 @@ use bigbrotr_core::rank::{Graph, NotConverged, Scores, Stop, power, scale};
 use bigbrotr_core::sign::{RANK_ALGORITHM, seeds_hash};
 use bigbrotr_core::{PubKey, unix_ms};
 use bigbrotr_store::ops::doctor::Day;
+use bigbrotr_store::ops::prune::author;
 use bigbrotr_store::pg::rows::derived::{self, State};
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::rank::Edges;
@@ -336,6 +337,7 @@ impl Run<'_> {
         }
 
         let run = rank_run::next(&self.session.pg).await?;
+        let mut left = found;
         self.fill(EDGES, &parts, &[("run", run.into())]).await?;
         let (edges, _) = self.written(run).await?;
         if [found.followed, edges] != [found.edges; 2] {
@@ -360,6 +362,9 @@ impl Run<'_> {
                 if self.written(run).await?.1 != found.nodes {
                     return Err(Error::GraphChanged);
                 }
+                // An author who was removed since the lists were read: no reader sees the run before its row.
+                author::take_out(self.job.store, RANK, RANK, self.cut.into()).await?;
+                left.edges = self.written(run).await?.0;
                 (scores.passes, scores.l1, 1_u8, floor)
             }
             Err(NotConverged { passes, l1 }) => (*passes, *l1, 0, 0),
@@ -368,7 +373,9 @@ impl Run<'_> {
         if held(self.session).await? != before {
             return Ok(None);
         }
-        self.row(run, started, found, ranking).await?;
+        self.row(run, started, left, ranking).await?;
+        // One whose removal ended just before the row: it found no row in which to write the number of the edges.
+        author::take_out(self.job.store, RANK, RANK, self.cut.into()).await?;
         self.over(None).await?;
         self.forget().await?;
         self.renew().await?;

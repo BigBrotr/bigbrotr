@@ -109,13 +109,18 @@ pub(crate) fn part(at_ms: i64) -> Value {
     json!({
         "at_ms": at_ms, "since_ms": at_ms - 3_600_000,
         "no_other": { "since_ms": at_ms - 3_600_000, "enough": true },
-        "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 3, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 155, "paused": 9,
+        "relays": { "live": 1642, "beyond_live_budget": 0, "beyond_traffic": 0, "connecting": 3, "first_dial": 0, "first_dial_s": null, "spent": 0, "backoff": 155, "paused": 9,
                     "refusing": 3, "history": 1812, "history_done": 1211 },
         "ingest": { "events_per_s": 34.7, "received_per_s": 336.0, "dedupe_hit_share": 0.996,
                     "repeated_bodies_share": 0.0002 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.9 },
         "memory": { "used_bytes": 2_100_000_000u64, "limit_bytes": 2_478_704_579u64 },
-        "history": { "since": "all", "months": 152208, "months_done": 98204 },
+        "history": { "since": "all", "months": 152208, "months_done": 98204,
+                     "received": { "events": 8_604_118_000u64, "bytes": 9_104_000_000_000u64 },
+                     "bytes_per_s_1h": 2.1e6, "reached": "2024-03-01",
+                     "waits": { "asked": 214, "host_pace": 96, "host_pace_at_key": 41, "hourly_connections": 12,
+                                "relay_wait": 138, "memory": 0, "sockets": 141, "credit": 0, "own_fault": 0 },
+                     "ends": { "slowest": { "host": "relay.example.com", "days": 19.2 }, "all_days": 6.4 } },
         "stages": {
             "sockets": { "live": 1744, "live_bytes_per_s": 10.2e6, "read_pause_s": 0.0, "out_of_live": 0,
                          "history_requests": 214, "history_bytes_per_s": 2.0e6, "history_bytes_60s": 120_000_000u64 },
@@ -396,8 +401,12 @@ fn wanted_against_the_memory_of_the_row() {
     const HOLDS: &str =
         " It fetches the ids that it knows before it asks for more. Nothing to do.\n";
     let d = derived();
+    let full = governor(NOW, None).credit;
     let at = |most: Option<u64>, wanted: i64, credit: i64| {
-        let mut g = governor(NOW, Some(part(NOW)));
+        let mut p = part(NOW);
+        // Below its cap history uses all of the credit.
+        p["stages"]["permits"]["history_bytes"] = json!(if credit < full { credit } else { 0 });
+        let mut g = governor(NOW, Some(p));
         (g.wanted, g.credit) = (wanted, credit);
         let store = g.stages["store"].as_object_mut().unwrap();
         match most {
@@ -409,8 +418,7 @@ fn wanted_against_the_memory_of_the_row() {
         let credit = text::history(&v.history_part().unwrap(), &PIPE);
         (v.doc.roles.collect.unwrap().bottleneck, stages, credit)
     };
-    let full = governor(NOW, None).credit;
-    let full_speed = "answer\tHistory goes on at full speed.";
+    let full_speed = "answer\tHistory is as fast as the relays answer. No setting makes it faster.";
     let (bottleneck, stages, credit) = at(Some(1_000_000), 900_000, full);
     assert_eq!(bottleneck, "wanted");
     assert!(stages.contains("of 1000000"), "{stages}");
@@ -497,7 +505,9 @@ fn history_part_names_what_holds() {
     let calm = build(&rows(governor(NOW, Some(part(NOW)))), &d.limits(), NOW).unwrap();
     let out = text::history(&calm.history_part().unwrap(), &TTY);
     assert!(
-        out.starts_with("History goes on at full speed. Nothing to do.\n"),
+        out.starts_with(
+            "History is as fast as the relays answer. No setting makes it faster. Nothing to\ndo.\n"
+        ),
         "{out}"
     );
 }
@@ -578,8 +588,8 @@ fn first_line(v: &View, label: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-// Property: 0.4 TB in 10 of 31 days, 40 GB a day, end the month at 1.24 TB, under a cap of 2 TB: the line gives the
-// bytes in the unit of the cap, with no mark and no day. A row with no count is `null`, never 0, and prints `—`; a
+// Property: under a cap of 2 TB and with every relay live the line gives the bytes of the month in the unit of the cap,
+// with no mark and no more. A row with no count is `null`, never 0, and prints `—`; a
 // count of 0 is one. Source of truth: the arithmetic here, docs/spec/api.md#res-status (`traffic`) and
 // docs/spec/cli.md#status.
 #[test]
@@ -590,7 +600,7 @@ fn traffic_against_cap() {
         Some(Traffic {
             month_bytes: Some(400_000_000_000),
             cap_bytes: 2_000_000_000_000,
-            cap_reached_ms: None
+            cap_reached: false
         })
     );
     assert_eq!(
@@ -604,7 +614,7 @@ fn traffic_against_cap() {
     ] {
         let v = month(used, Some(2_000_000_000_000));
         let traffic = v.doc.traffic.unwrap();
-        assert_eq!((traffic.month_bytes, traffic.cap_reached_ms), (used, None));
+        assert_eq!((traffic.month_bytes, traffic.cap_reached), (used, false));
         assert_eq!(first_line(&v, "traffic").as_deref(), Some(want));
     }
 }
@@ -639,37 +649,31 @@ fn traffic_in_the_unit_of_the_cap() {
     }
 }
 
-// Property: 1.6 TB in 10 days, 160 GB a day, reach a cap of 2 TB after 12.5 days: the line gives the day with `!`; a
-// cap that is reached says so, and one that the mean rate reaches a second after the end of the month is not reached in
-// it. Source of truth: the arithmetic here, docs/spec/flow.md#transfer (the calendar month in UTC) and
-// docs/spec/cli.md#status.
+// Property: with relays that the traffic limit keeps out of live the line says how many are live and how the others are
+// read; a month at its cap says that, with `!`, and until when collect waits, from the last thousandth of the cap on.
+// Source of truth: docs/spec/flow.md#live-cap and docs/spec/cli.md#status; the counts by hand.
 #[test]
-fn traffic_cap_reached_early() {
-    let v = month(Some(1_600_000_000_000), Some(2_000_000_000_000));
-    let at = v.doc.traffic.unwrap().cap_reached_ms.unwrap();
-    let noon_13 = DAY_10 + 2 * 86_400_000 + 43_200_000;
-    assert!((noon_13 - 2..=noon_13).contains(&at), "{at}");
+fn traffic_names_the_relays_out_of_live() {
+    const TB: u64 = 1_000_000_000_000;
+    let mut v = month(Some(TB), Some(2 * TB));
+    let relays = &mut v.doc.roles.collect.as_mut().unwrap().relays;
+    (relays.live, relays.beyond_traffic) = (relays.live - 1_300, 1_300);
+    let all = first_line(&month(None, Some(TB)), "collect").unwrap();
+    assert!(all.contains("of 1,812 relays answer"), "{all}");
     assert_eq!(
         first_line(&v, "traffic").as_deref(),
-        Some("traffic   1.6 of 2TB this month · the cap is reached on 2027-05-13 !")
+        Some("traffic   1.0 of 2TB this month · live on 342 of 1,812 relays")
     );
-
-    let v = month(Some(2_100_000_000_000), Some(2_000_000_000_000));
-    assert_eq!(
-        first_line(&v, "traffic").as_deref(),
-        Some("traffic   2.1 of 2TB this month · the cap is reached !")
-    );
-
-    for (cap, reached) in [(3_099_999_000_000, true), (3_100_001_000_000, false)] {
-        let v = month(Some(1_000_000_000_000), Some(cap));
-        assert_eq!(
-            v.doc.traffic.unwrap().cap_reached_ms.is_some(),
-            reached,
-            "{cap}"
-        );
+    for (used, reached) in [
+        (2 * TB - 2 * TB / 1_000 - 1, false),
+        (2 * TB - 2 * TB / 1_000, true),
+        (3 * TB, true),
+    ] {
+        let v = month(Some(used), Some(2 * TB));
+        assert_eq!(v.doc.traffic.unwrap().cap_reached, reached, "{used}");
+        let text = text::status(&v.doc, &TTY);
+        assert_eq!(text.contains("the cap is reached"), reached, "{text}");
     }
-    let largest = month(Some(u64::MAX), Some(u64::MAX));
-    assert!(largest.doc.traffic.unwrap().cap_reached_ms.is_some());
 }
 
 // Property: with no cap (the shipped example file), or a cap of 0, which is none, `traffic` is `null` in the document
@@ -751,12 +755,17 @@ fn saved<T: Serialize + serde::de::DeserializeOwned>(
 /// 1 GB.
 const GB: u64 = 1_000_000_000;
 
-/// The text of `status history` at the end of `day` (days since 1970) under a cap of 2 TB, in a pipe: the bytes of the
-/// month, then of this day by live and by history, and the live of the day before, in GB.
-fn capped(day: i64, [used, live_today, history_today, live_last_day]: [u64; 4]) -> String {
+/// `capped_at` at the end of `day` (days since 1970).
+fn capped(day: i64, bytes: [u64; 4]) -> String {
+    capped_at((day + 1) * 86_400_000 - 1, bytes)
+}
+
+/// The text of `status history` at `now` under a cap of 2 TB, in a pipe: the bytes of the month, then of this day by live
+/// and by history, and the live of the day before, in GB.
+fn capped_at(now: i64, [used, live_today, history_today, live_last_day]: [u64; 4]) -> String {
     let mut d = derived();
     d.keys.transfer_per_month = Some(2_000 * GB);
-    let now = (day + 1) * 86_400_000 - 1;
+    let day = now.div_euclid(86_400_000);
     let mut g = governor(now, Some(part(now)));
     g.stages["transfer"] = json!({ "day": day, "used": used * GB, "live_today": live_today * GB,
         "history_today": history_today * GB, "live_last_day": live_last_day * GB });
@@ -769,8 +778,8 @@ fn capped(day: i64, [used, live_today, history_today, live_last_day]: [u64; 4]) 
     )
 }
 
-// Property: the sentence on the traffic says when history really goes on: at 00:00 UTC only when the next day has a
-// quota; with the cap reached, or with live alone above its part of a day, on the 1st of the next month; with live above
+// Property: the sentence on the traffic says when history really goes on: at the next half hour that gives it something
+// while the quota of the day has more to come; at 00:00 UTC only when the next day has a quota; with the cap reached, or with live alone above its part of a day, on the 1st of the next month; with live above
 // what a new month gives, no day. Below the quota there is no such sentence. Source of truth: the formula of
 // docs/spec/flow.md#transfer, by hand for a cap of 2,000 GB and 22 days left: (2,000 - 936) / 22 - 4 = 44 GB today and
 // (2,000 - 1,000) / 21 - 4 = 43 tomorrow; (2,000 - 1,890) / 22 - 10 < 0; a day of June has 2,000 / 30 = 66 GB.
@@ -818,9 +827,21 @@ fn history_says_when_traffic_goes_on() {
         assert!(quota.ends_with("\twarning:"), "{quota}");
         assert!(!quota.contains("waits at 0 MB"), "{quota}");
     }
+    // (1,980 - 977) / 22 - 4 = 41.59 GB a day: 21 parts of 48 are 18.2 GB at 10:10, and 22 are 19.1.
+    let at_10_10 = may_10 * 86_400_000 + 610 * 60_000;
+    let out = capped_at(at_10_10, [1_000, 4, 19, 4]);
+    let want = "it has used the traffic that it has got so far, and goes on at 10:30 UTC";
+    assert!(
+        out.starts_with(&format!("answer\tHistory waits: {want}. A higher")),
+        "{out}"
+    );
+    assert!(
+        out.contains("history waits at 18 GB now, at 42 GB in the day"),
+        "{out}"
+    );
     let out = capped(may_10, [1_000, 4, 40, 4]);
     assert!(
-        out.starts_with("answer\tHistory goes on at full speed. Nothing to do.\n"),
+        out.starts_with("answer\tHistory is as fast as the relays answer. No setting makes it faster. Nothing to do.\n"),
         "{out}"
     );
 }
@@ -1063,7 +1084,11 @@ async fn one_builder() {
         );
         let mut command = Source {
             part: None,
-            engines: engines(&url),
+            // the core has read no ClickHouse
+            engines: Engines {
+                clickhouse: Some("http://reader:x@127.0.0.1:1/bigbrotr".to_owned()),
+                ..engines(&url)
+            },
             file: (Config::default(), derived),
             path: no_file().to_owned(),
             pools: Pools::new(&[], &[]),
@@ -2835,6 +2860,71 @@ fn a_stopped_collect() {
         let text = text::status(&doc, &PIPE);
         assert_eq!(text.matches(up).count(), starts, "{text}");
     }
+}
+
+// status::one_command_starts_every_stopped_role. Property: with maintain stopped the verdict names every role whose row
+// says `stopped`, and its one command starts them all; no line of a role repeats a part of it. With every role stopped,
+// as an `up` that is cut short leaves them, the command is that `up`, for `reader` is stopped too and has no row, and a
+// change can be half done; so it is with a role that was killed meanwhile, which is down. Source of truth: docs/spec/deploy.md#cut-short and docs/spec/cli.md#repairs; the words by hand.
+#[test]
+fn one_command_starts_every_stopped_role() {
+    let up = "docker compose up -d";
+    // The document with the roles `stopped`, and with the census killed 40 s ago when `killed`.
+    let of = |stopped: &[&str], killed: bool| {
+        let mut part = part(NOW);
+        part["stopped"] = json!(stopped.contains(&"collect"));
+        let mut rows = rows(governor(NOW, Some(part)));
+        rows.roles = well(NOW);
+        for role in &mut rows.roles {
+            if stopped.contains(&role.role.as_str()) {
+                role.state = State::Stopped;
+            } else if killed && role.role == Role::Census {
+                role.at = at(NOW - 40_000);
+            }
+        }
+        build(&rows, &derived().limits(), NOW).unwrap().doc
+    };
+    for (stopped, value, fix) in [
+        (
+            &["collect", "census", "maintain", "serve"][..],
+            "collect, census, maintain and serve do not run",
+            up.to_owned(),
+        ),
+        (
+            &["census", "maintain", "serve"],
+            "census, maintain and serve do not run",
+            up.to_owned(),
+        ),
+        (
+            &["collect", "maintain"],
+            "collect and maintain do not run",
+            format!("{up} --no-recreate collect maintain"),
+        ),
+        (
+            &["maintain"],
+            "maintain does not run",
+            format!("{up} --no-recreate maintain"),
+        ),
+    ] {
+        let doc = of(stopped, false);
+        let v = &doc.verdict;
+        assert_eq!(
+            (v.state, v.value.as_deref(), &v.fix),
+            (VerdictState::Unknown, Some(value), &vec![fix])
+        );
+        let text = text::status(&doc, &PIPE);
+        assert_eq!(text.matches(up).count(), 1, "{text}");
+    }
+
+    let doc = of(&["collect", "maintain", "serve"], true);
+    let (v, log) = (&doc.verdict, Service::Census.log());
+    assert_eq!(v.value.as_deref(), Some("census status row 40 s old"));
+    assert_eq!(v.fix, [up.to_owned(), log.clone()]);
+    let text = text::status(&doc, &PIPE);
+    assert_eq!(text.matches(up).count(), 1, "{text}");
+    // Collect runs, so no `up` was cut short.
+    let doc = of(&["maintain", "serve"], true);
+    assert_eq!(doc.verdict.fix, [Service::Census.start(), log]);
 }
 
 // status::a_migrate_that_hangs. Property: while a `migrate` lives and collect is down or never started, the first

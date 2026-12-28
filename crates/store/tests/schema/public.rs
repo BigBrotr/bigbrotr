@@ -350,12 +350,16 @@ fn public_reader_is_the_one_of_the_spec() {
     assert_eq!(file, public(block));
 }
 
-/// What the core reads for the operator alone, each with its use: no grant of the anonymous reader.
-const OF_THE_OPERATOR: [(&str, &str); 2] = [
+/// What the core reads for the operator or for collect alone, each with its use: no grant of the anonymous reader.
+const OF_THE_OPERATOR: [(&str, &str); 3] = [
     ("hosts", "the counts of `status census`"),
     (
         "rank_edges",
         "the graph of the estimates, which serve reads as `reader`",
+    ),
+    (
+        "samples",
+        "the deleted events that a relay serves by id, for the spot checks of collect",
     ),
 ];
 
@@ -380,6 +384,36 @@ fn code_under(at: &Path) -> String {
         code.extend(lines.flat_map(|l| [l, "\n"]));
     }
     code
+}
+
+// Property: a statement of the query core has no setting in its text but by `Query::settings`, which leaves it out for the
+// user whose profile takes none (`readonly = 1`): the engine would refuse the statement of a visitor, and an answer can
+// hide that. The limits of a request go beside the text (`Query::statement`). Source of truth: the text of the core, and
+// docs/spec/api.md#sql-limits.
+#[test]
+fn a_statement_of_the_core_has_no_setting() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let core = ["../query/src", "src/lookup", "src/lookup.rs"];
+    let core = core.map(|at| code_under(&root.join(at))).concat();
+    let set = Regex::new(r"\bSETTINGS\s+\\?\s*\w+\s*=").unwrap();
+    let constant = Regex::new(r#"const (\w+): &str = "SETTINGS [^"]*";"#).unwrap();
+    let names: Vec<_> = constant
+        .captures_iter(&core)
+        .map(|c| c[1].to_owned())
+        .collect();
+    assert!(!names.is_empty());
+    let inline = |line: &str| {
+        names
+            .iter()
+            .any(|name| line.contains(&format!("{{{name}}}")))
+    };
+    let bare = constant.replace_all(&core, "");
+    // the name can stand in the line after `SETTINGS`
+    let of_text = set.find_iter(&bare).map(|found| found.as_str());
+    let bare: Vec<&str> = of_text
+        .chain(bare.lines().filter(|line| inline(line)))
+        .collect();
+    assert!(bare.is_empty(), "a setting of its own: {bare:?}");
 }
 
 // Property: the anonymous reader has a grant on each table and view that a statement of the query core reads, and on each

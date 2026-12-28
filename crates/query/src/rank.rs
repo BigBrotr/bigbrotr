@@ -26,6 +26,7 @@ use crate::cost::costed;
 use crate::cursor::{self, Fields, not_one};
 use crate::doors::{Rest, SQL, USE_SQL, refused, rows, unread};
 use crate::error::date;
+use crate::names::Names;
 use crate::status::RANK;
 use crate::{Budget, Query, ReadError};
 
@@ -192,9 +193,10 @@ struct Node {
 
 impl Key {
     /// The item of this key; without its followers where the lists that make them are not known.
-    fn item(self, knows_lists: bool) -> RankedKey {
+    fn item(self, knows_lists: bool, names: &Names) -> RankedKey {
         RankedKey {
             pubkey: hex::encode(self.pubkey),
+            name: names.of(&self.pubkey),
             position: self.position,
             rank: self.rank,
             score: self.score,
@@ -270,10 +272,14 @@ impl Query {
                 FOLLOWS,
                 Of::TableAt("list_span", run.started_ms),
             );
-            let mut missing = Missing::default();
-            missing
-                .0
-                .extend(lists.err().map(|word| ("items.followers".to_owned(), word)));
+            let named = keys.iter().map(|key| key.pubkey);
+            let names = self.names(named.chain(run.seeds.iter().copied()), rest);
+            let names = names.await.map_err(|e| of_rank(e, budget))?;
+            let missing = [
+                lists.err().map(|word| ("items.followers".to_owned(), word)),
+                names.missing("seed_names", run.seeds.iter()),
+                names.missing("items.name", keys.iter().map(|key| &key.pubkey)),
+            ];
             Ok(RankDoc {
                 format: RankFormat::V1,
                 run: run.run,
@@ -281,6 +287,7 @@ impl Query {
                 started_ms: run.started_ms,
                 ended_ms: run.ended_ms,
                 seeds: run.seeds(),
+                seed_names: run.seeds.iter().map(|seed| names.of(seed)).collect(),
                 seeds_hash: hex::encode(run.seeds_hash),
                 algorithm: run.algorithm,
                 nodes: run.nodes,
@@ -296,9 +303,9 @@ impl Query {
                 service_key: (run.service_key != [0; 32]).then(|| npub(run.service_key)),
                 items: keys
                     .into_iter()
-                    .map(|key| key.item(lists.is_ok()))
+                    .map(|key| key.item(lists.is_ok(), &names))
                     .collect(),
-                missing,
+                missing: Missing(missing.into_iter().flatten().collect()),
                 page: Page {
                     next: next.map(|position| cursor::next(&(run.run, position), &filter)),
                     plan: "rank".to_owned(),
@@ -396,14 +403,17 @@ impl Query {
             run.run,
             nodes.join(", ")
         );
-        let found: Result<Vec<Node>, LookupError> = self
-            .read(&sql, "keys of an estimate", Rest::of(budget))
-            .await;
+        let rest = Rest::of(budget);
+        let found: Result<Vec<Node>, LookupError> =
+            self.read(&sql, "keys of an estimate", rest).await;
         let keys: HashMap<u32, [u8; 32]> = found
             .map_err(|e| of_rank(e, budget))?
             .into_iter()
             .map(|n| (n.node, n.pubkey))
             .collect();
+        let names = self.names(keys.values().copied(), rest).await;
+        let names = names.map_err(|e| of_rank(e, budget))?;
+        let missing = names.missing("items.name", keys.values());
         let most = walks.first.first().map_or(0.0, |(_, score)| *score);
         let items = (1..).zip(&walks.first).map(|(position, &(node, score))| {
             let key = keys.get(&node).ok_or_else(|| ReadError::Row {
@@ -412,6 +422,7 @@ impl Query {
             })?;
             Ok(EstimatedKey {
                 pubkey: hex::encode(key),
+                name: names.of(key),
                 position,
                 rank: scale(score, run.nodes, most),
                 score,
@@ -430,6 +441,7 @@ impl Query {
             walks: WALKS.get(),
             visits: walks.visits,
             items: items.collect::<Result<_, ReadError>>()?,
+            missing: Missing(missing.into_iter().collect()),
             links: Link::to("/v1/rank")
                 .with("from", &hex::encode(walks.from.0))
                 .page(walks.limit.into(), None)
@@ -561,8 +573,10 @@ impl Query {
         } else {
             ""
         };
+        // Not up to a position: that of an author who was removed can have no key any more (docs/spec/data.md#stays-removed).
+        let rows = limit.saturating_add(1 + u32::from(after.is_some()));
         let sql = format!(
-            "{KEY} WHERE run = {}{part} AND position BETWEEN {from} AND {to} AND rank >= {least} ORDER BY position",
+            "{KEY} WHERE run = {}{part} AND position >= {from} AND rank >= {least} ORDER BY position LIMIT {rows}",
             run.run
         );
         let found: Result<Vec<Key>, LookupError> =

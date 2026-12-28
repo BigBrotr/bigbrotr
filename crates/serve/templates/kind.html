@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block main %}
+<nav class="back" aria-label="Where this page is">{% if let Some(list) = list %}<a href="{{ list }}">Kinds</a>{% else %}Kinds{% endif %}</nav>
+{{ title }}
+{%- for notice in notices %}
+{{ notice }}
+{%- endfor %}
+{%- if let Some(tiles) = tiles %}
+{{ tiles }}
+{%- endif %}
+{%- if let Some(line) = denominator %}
+<p class="denom">{{ line }}</p>
+{%- endif %}
+<div class="grid">
+{%- for block in charts %}
+<section class="block{% if charts.len() == 2 %} c-6{% endif %}" id="{{ block.id }}" aria-labelledby="h-{{ block.id }}"><div class="head"><h2 id="h-{{ block.id }}">{{ block.head }}</h2></div>{{ block.chart }}</section>
+{%- endfor %}
+{%- if is_held %}
+<section class="block c-6" id="held" aria-labelledby="h-held"><div class="head"><h2 id="h-held">Where it is held</h2></div><p class="say">The relays with events of the kind, by month, are in the SQL view <code>bb.relay_kind_month</code>: <a href="#cite">the statement</a>.</p></section>
+{%- endif %}
+{%- if let Some(events) = events %}
+<section class="block c-6" id="latest" aria-labelledby="h-latest"><div class="head"><h2 id="h-latest">The events</h2></div><p class="say"><a href="{{ events }}">The latest events of kind <span class="d">{{ kind }}</span></a>{% if !is_held %}: those that are stored here{% endif %}.</p></section>
+{%- endif %}
+</div>
+{% endblock %}

@@ -62,6 +62,14 @@ impl Surfaces {
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {out}{err}"))
     }
 
+    /// `sightings` of `status` in the environment with `more`.
+    fn sightings_with(&self, more: &[(&'static str, &str)]) -> Value {
+        let (exit, out, err) = self.with(&["status", "--json"], &with(&self.env, more));
+        assert_ne!(exit, Some(2), "{out}{err}");
+        let mut doc: Value = serde_json::from_str(&out).unwrap();
+        doc["sightings"].take()
+    }
+
     fn served(&self, path: &str) -> String {
         let bearer = format!("Authorization: Bearer {}", ops());
         page(self.addr, path, &[&bearer]).2
@@ -78,7 +86,8 @@ impl Surfaces {
             let mut found = found["sightings"].clone();
             assert!(found.is_object(), "{surface}: {found}");
             let at = found["so_far_ms"].take();
-            let is_first_day = found["count"].is_number() && found["as_of"].is_null();
+            let is_first_day = (found["count"].is_number() && found["as_of"].is_null())
+                || found["count_at_most"].is_number();
             assert_eq!(at.is_i64(), is_first_day, "{surface}: {found}");
             assert_eq!(&found, want, "{surface}");
         }
@@ -91,9 +100,15 @@ impl Surfaces {
         }
         // The home has one line for it, of what is there.
         let home = words(&self.served("/"));
-        let line = want["count"].as_u64().map(|count| {
+        let count = want["count"].as_u64().map(|n| ("", n));
+        let most = want["count_at_most"].as_u64().map(|n| ("at most ", n));
+        let line = count.or(most).map(|(most, count)| {
             let until = want["as_of"].as_str().map(|day| format!(" up to {day}"));
-            format!("on relays: {count} sightings{}", until.unwrap_or_default())
+            let count = bigbrotr_core::doc::thousands(count);
+            format!(
+                "on relays: {most}{count} sightings{}",
+                until.unwrap_or_default()
+            )
         });
         match line {
             Some(line) => assert!(home.contains(&line), "/ does not say {line}: {home}"),
@@ -129,7 +144,7 @@ async fn day_of(db: &TempDb, ms: i64) -> String {
 
 /// The words of a count that is not there.
 fn none(word: &str) -> Value {
-    json!({ "count": null, "relays": null, "first_seen_ms": null, "last_seen_ms": null, "span_s": null, "as_of": null,
+    json!({ "count": null, "count_at_most": null, "relays": null, "first_seen_ms": null, "last_seen_ms": null, "span_s": null, "as_of": null,
             "so_far_ms": null, "missing": { "count": word, "relays": word, "first_seen_ms": word, "last_seen_ms": word,
                                             "span_s": word } })
 }
@@ -180,7 +195,7 @@ async fn sightings_are_one_count() {
     }
     done("relay_span", 20_502).await;
     let whole = |count: u64, as_of: &str| {
-        json!({ "count": count, "relays": 3, "first_seen_ms": 1_771_286_401_250_i64, "last_seen_ms": 1_771_459_199_900_i64,
+        json!({ "count": count, "count_at_most": null, "relays": 3, "first_seen_ms": 1_771_286_401_250_i64, "last_seen_ms": 1_771_459_199_900_i64,
                 "span_s": 172_798, "as_of": as_of, "so_far_ms": null, "missing": {} })
     };
     surfaces.all_have(&whole(131, "2026-02-18"), "131 sightings up to 2026-02-18");
@@ -217,9 +232,10 @@ async fn sightings_are_one_count() {
 
 /// Property: before the first closed day each surface gives the number so far, with the time of its
 /// read: each event once for each relay, by whatever methods it came, an alias counted as its relay and the pseudo
-/// relay of an import not at all; an empty record has 0. Restricted: with more rows than that read takes, each says
-/// `not_yet`. After the first closed day the number is that of the statistics. Source of truth: the pairs written here
-/// by hand.
+/// relay of an import not at all; an empty record has 0. With more rows than that read takes, as an installation has
+/// after some minutes, no count is there, and each says that it is at most the number of the rows. Restricted: with an import from a dump that
+/// names no relay, whose rows are none of a relay, each says `not_yet` there. After the first closed day the number is
+/// that of the statistics. Source of truth: the pairs written here by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn first_day_so_far() {
     let db = record::database().await;
@@ -235,7 +251,7 @@ async fn first_day_so_far() {
     let ch = async |sql: &str| record::ch(&db, sql).await;
     let surfaces = Surfaces::new(&db).await;
     let so_far = |count: u64, relays: u64, times: Value| {
-        json!({ "count": count, "relays": relays, "first_seen_ms": times[0], "last_seen_ms": times[1], "span_s": times[2],
+        json!({ "count": count, "count_at_most": null, "relays": relays, "first_seen_ms": times[0], "last_seen_ms": times[1], "span_s": times[2],
                 "as_of": null, "so_far_ms": null, "missing": {} })
     };
     surfaces.all_have(
@@ -279,12 +295,33 @@ async fn first_day_so_far() {
     ch("INSERT INTO sightings SELECT created_at, id, 9, 'import', 1, first_seen - 86400, ins, kind FROM sightings WHERE relay = 1")
         .await;
     let times = json!([first, first + 9_250, 9]);
-    surfaces.all_have(&so_far(4, 2, times), "4 sightings so far, at ");
+    let want = so_far(4, 2, times);
+    surfaces.all_have(&want, "4 sightings so far, at ");
+    // the user of each role has the same count, and with no login nobody asked
+    for user in ["collect", "census"] {
+        let url = common::role::clickhouse_url(&db, user);
+        let mut found = surfaces.sightings_with(&[("BIGBROTR_CLICKHOUSE_URL", &url)]);
+        assert!(found["so_far_ms"].take().is_i64(), "{user}: {found}");
+        assert_eq!(found, want, "{user}");
+    }
+    let no_user = format!("http://{}/{}", db.clickhouse_addr(), db.name());
+    let no_login = [("BIGBROTR_CLICKHOUSE_URL", &*no_user)];
+    assert_eq!(surfaces.sightings_with(&no_login), none("no_login"));
 
     let many = "INSERT INTO sightings SELECT 1700000000 + number % 50, toFixedString(toString(number), 32), 1, 'live', 0, \
                 now64(3), 1, 1 FROM numbers(2000000)";
     ch(many).await;
     surfaces.all_have(&none("not_yet"), "sightings not yet: after the next count");
+    ch("ALTER TABLE relays DELETE WHERE id = 9 SETTINGS mutations_sync = 2").await;
+    let mut at_most = none("not_yet");
+    // the rows of `many`, and eight from above: four pairs, one by a second method, one of the alias, two of the import
+    at_most["count_at_most"] = json!(2_000_008);
+    surfaces.all_have(&at_most, "sightings so far, at ");
+    let text = surfaces.run(&["status"]).1;
+    assert!(
+        text.contains("\tat most 2000008 sightings so far, at "),
+        "{text}"
+    );
 
     let day = u64::try_from(now / DAY).unwrap();
     ch(&format!(

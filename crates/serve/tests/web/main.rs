@@ -3,8 +3,10 @@
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+mod analytics;
 mod author;
 mod chart;
+mod cited;
 #[allow(dead_code)] // each test binary uses its part
 #[path = "../common/mod.rs"]
 mod common;
@@ -17,12 +19,14 @@ mod frame;
 mod go;
 mod home;
 mod installation;
+mod kinds;
 mod links;
 mod map;
 mod markup;
 mod public;
 mod question;
 mod questions;
+mod rank;
 mod reads;
 #[allow(dead_code)]
 #[path = "../http/recorded.rs"]
@@ -36,3 +40,4 @@ mod web;
 #[allow(dead_code)]
 #[path = "../../../store/tests/lookup/world.rs"]
 mod world;
+mod zaps;

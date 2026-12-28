@@ -14,6 +14,7 @@ pub(crate) mod filters;
 mod identity;
 mod keys;
 pub(crate) mod kinds;
+pub(crate) mod live_cap;
 mod loaded;
 mod phase_two;
 pub(crate) mod rank;
@@ -75,6 +76,7 @@ use filters::Filters;
 pub(crate) use identity::{IDENTITY_NPUB, Identity, alone, needs, source};
 pub(crate) use keys::INSTALLED;
 use kinds::{Kinds, Left, Rule, Search, SearchKinds};
+use live_cap::LiveTraffic;
 pub(crate) use loaded::{loaded, shown, why};
 pub(crate) use rank::Rank;
 pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
@@ -414,6 +416,8 @@ pub(crate) struct Derived {
     pub(crate) keys: FromKeys,
     /// What the relays bring, from the seed list.
     pub(crate) load: Load,
+    /// About how many relays `transfer_per_month` leaves live; `None`: every one.
+    pub(crate) live_relays: Option<u64>,
     pub(crate) collect: Collect,
     // docs/spec/config.md#shares.
     /// The computed need: every relay live and the full history pool, or the fixed part where collect does not run.
@@ -508,6 +512,14 @@ impl Derived {
             Relays::Listed(list) => Load::listed(&on_networks, list.iter().map(RelayUrl::as_str)),
         };
         let load = if collects { load } else { load.unread() };
+        let traffic = LiveTraffic::of(config.transfer_per_month, Some(&on_networks));
+        let live_relays = match &config.relays {
+            _ if !collects => load.relays,
+            Relays::Discovered => traffic.live((1..=on_networks.lines.len()).map(Some)),
+            Relays::Listed(list) => {
+                traffic.live(list.iter().map(|url| on_networks.line_of(url.as_str())))
+            }
+        };
         // The relays that collect reads: none where it does not run.
         let reads = if collects { load.relays } else { 0 };
         let text = (config.search.enabled && collects)
@@ -516,6 +528,7 @@ impl Derived {
         let layout = keys.layout;
         Derived {
             keys,
+            live_relays: (live_relays < load.relays).then_some(live_relays),
             load,
             collect: Collect::of(split.collect, reads, config.bandwidth, config.connections),
             need: derived::need(derived::sockets_of_need(reads, config.bandwidth), &layout)
@@ -676,6 +689,8 @@ impl Checked {
 
 /// The rule of the error of a seed list that is missing or cannot be read.
 const NO_SEEDS: &str = "seeds";
+/// The rule of the error of a file with no `memory`, the one required key.
+pub(crate) const NO_MEMORY: &str = "required";
 /// The rule of the error of a path with no file.
 pub(crate) const NO_FILE: &str = "no-file";
 
@@ -826,7 +841,7 @@ const TOP_LEVEL: &str = "the top level";
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: usize = 1000;
 /// The most of `requests_per_minute`: two a second to one host.
-const REQUESTS_MAX: u32 = 120;
+pub(crate) const REQUESTS_MAX: u32 = 120;
 /// The most of `page_max`: an answer of 25 MB at the start size of an event.
 const PAGE_MOST: usize = 10_000;
 /// The most of `cores`: above every machine.
@@ -952,12 +967,15 @@ impl File {
 
     /// Phase two: what the keys give with the seed list, checked across keys. `None` when the list cannot be read, and
     /// for a service that takes nothing of it. The whole file, collect and the census do not go on without the list;
-    /// serve only shows what it gives.
+    /// serve only shows what it gives. A file with no `memory` has its error already, and no second phase.
     fn derived(
         &mut self,
         config: &Config,
         seeds: Option<Result<Seeds, String>>,
     ) -> Option<Derived> {
+        if !self.errors.is_empty() {
+            return None;
+        }
         self.outward(config);
         self.ranking(config);
         self.memory_parts(config);
@@ -1139,6 +1157,8 @@ impl File {
                 name => self.other_key("", name, key.span().start, &tables),
             }
         }
+        // before the error of no `memory`, with which the other keys can still be read
+        let kinds = self.kinds(config.kinds.clone());
         if config.memory.is_none()
             && self.reads(&[keys::REQUIRED])
             && self.at(keys::REQUIRED).is_none()
@@ -1146,7 +1166,7 @@ impl File {
             let f = self.finding(
                 keys::REQUIRED,
                 None,
-                "required",
+                NO_MEMORY,
                 format!(
                     "memory in [resources] is the one required key; write memory = \"{}\" or more (bigbrotr init \
                      writes the computed need)",
@@ -1155,7 +1175,7 @@ impl File {
             );
             self.errors.push(f);
         }
-        config.kinds = self.kinds(config.kinds)?;
+        config.kinds = kinds?;
         Some(config)
     }
 

@@ -12,9 +12,10 @@ mod common;
 mod socks {
     use std::net::IpAddr;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
+    use bigbrotr_core::permit::Pool;
     use bigbrotr_core::refusal::Pause;
     use bigbrotr_core::relay_state::CheckReason;
     use bigbrotr_core::session::Status;
@@ -679,6 +680,63 @@ mod socks {
             "{:?}",
             start.elapsed()
         );
+    }
+
+    /// The spot check that credit 0 leaves to a walk dials no proxy that is known to be down (docs/spec/collect.md#own-fault):
+    /// credit 0 cuts the second page of an onion relay, so its history socket is gone, and while the walk waits for the ids
+    /// of the check of the first page, live finds the proxy down. The walk ends `no_credit` at its last passed check with no
+    /// `CONNECT` of its own. Source of truth: the connections that the proxy counted.
+    #[tokio::test(start_paused = true)]
+    async fn a_check_dials_no_proxy_that_is_down() {
+        let corpus = synthetic(10);
+        let held = corpus[3].id;
+        let net = replay(config(corpus, 1, Vec::new())).await;
+        let pool: Arc<OnceLock<Pool>> = Arc::default();
+        let (credit, pages) = (pool.clone(), AtomicUsize::new(0));
+        let tap = TapPlay {
+            up: Box::new(move |text| {
+                let sub = text.split('"').nth(3).unwrap_or_default();
+                let page = text.starts_with(r#"["REQ""#) && sub.starts_with('h');
+                if page && pages.fetch_add(1, Ordering::SeqCst) == 1 {
+                    credit.get().unwrap().credit().set(0);
+                    // More than the reservation of a page, 1.25 MB.
+                    let notice = format!(r#"["NOTICE","{}"]"#, "x".repeat(64 << 10));
+                    return Up::Later(vec![(Duration::ZERO, notice); 25]);
+                }
+                Up::Pass(text.to_owned())
+            }),
+            ..TapPlay::pass()
+        };
+        let tap = Tap::play(net.addr(0), tap).await;
+        let proxy = fake::Proxy::to(tap.addr).await;
+        let onion = format!("{}d.onion", "a".repeat(55));
+        let mut run = spawn_onion(&onion, tor(&proxy.url()), tap.addr);
+        assert!(pool.set(run.pool.clone()).is_ok());
+        let w = Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + 10,
+        };
+        run.actor.history(w, Class::Paged, SessionId(101), None);
+        let mut dials = None;
+        let end = loop {
+            match run.next().await {
+                Report::Checkpoint { session, .. } => {
+                    let down = Some(&[5, 3, 0, 1, 0, 0, 0, 0, 0, 0][..]);
+                    proxy.switch(play(NO_AUTH, down, Then::Close));
+                    tap.reset.notify_waiters();
+                    while run.actor.own_fault().is_none() {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                    }
+                    assert!(dials.replace(proxy.accepted()).is_none());
+                    run.actor.check(session, vec![held]);
+                }
+                Report::SessionEnd(e) if e.session == SessionId(101) => break e,
+                _ => {}
+            }
+        };
+        assert_eq!(dials, Some(proxy.accepted()), "a dial of the check");
+        assert_eq!(end.status, Status::NoCredit);
+        assert!(end.window.is_empty(), "{:?}", end.window);
     }
 
     /// Hostile: a Tor that works says "not allowed" for one relay, whose onion service ends each stream with that

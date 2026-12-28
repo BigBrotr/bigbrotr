@@ -98,14 +98,14 @@ struct Newest<'a> {
     csv: Option<&'a str>,
 }
 
-/// `table` with the newest of the `all` periods, and under it where the others are: in the file `csv`.
+/// `table` with the `shown` newest of the `all` periods, and under it where the others are: in the file `csv`.
 pub(super) fn newest(
     table: Html,
-    (all, periods, of): (usize, &str, &str),
+    (shown, all, periods, of): (usize, usize, &str, &str),
     csv: Option<&str>,
 ) -> Html {
     let under = Html::of(&Newest {
-        newest: NEWEST,
+        newest: shown,
         all,
         periods,
         of,
@@ -183,7 +183,18 @@ impl OverTime<'_> {
     /// none, which is known; after it a period is there only with a value. `goes_on`: the document has a next page, so
     /// nothing is known of the periods after its last one. `csv`: the file of the document.
     pub(super) fn draw(
+        self,
+        cut: i64,
+        goes_on: bool,
+        csv: Option<&str>,
+    ) -> (Chart, Option<Earlier>) {
+        self.draw_as("over-time", cut, goes_on, csv)
+    }
+
+    /// The same with an `id` of its own, for a page with more than one.
+    pub(super) fn draw_as(
         mut self,
+        id: &str,
         cut: i64,
         goes_on: bool,
         csv: Option<&str>,
@@ -241,7 +252,7 @@ impl OverTime<'_> {
         };
         let plot = self.plot(first);
         let frame = Frame {
-            id: "over-time",
+            id,
             what: &format!("{} by {}", self.what, own::word(self.periods.period)),
             is_narrow: n > TWO_FORMS || self.most_days < MOST_DAYS,
         };
@@ -265,7 +276,7 @@ impl OverTime<'_> {
                 chart::numbers_beside(&frame, &self.plot(from), &series, (&self.heads, &cells));
             if is_cut {
                 let periods = format!("{}s", own::word(self.periods.period));
-                chart.numbers = newest(chart.numbers, (n, &periods, " of the chart"), csv);
+                chart.numbers = newest(chart.numbers, (NEWEST, n, &periods, " of the chart"), csv);
             }
         }
         (chart, self.earlier(&early, most))

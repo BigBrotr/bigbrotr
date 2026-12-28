@@ -21,9 +21,9 @@ $ bigbrotr event \
     "served": 6,
     "announced": 1,
     "absent": 12,
-    "gone": null,
+    "gone": 0,
     "unknown": 2085,
-    "gone_by_cause": null,
+    "gone_by_cause": { "retention": 0, "superseded": 0, "deleted": 0, "expired": 0, "unexplained": 0 },
     "unknown_by_reason": { "not_asked": 2071, "refused": 9, "not_provable": 5, "restricted_kind": 0, "removed": 0 }
   }
 }

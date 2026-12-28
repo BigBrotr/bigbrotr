@@ -79,7 +79,7 @@ impl Before {
 /// one author, so no cut by the author makes them fewer. Each other event has an author of its own and two tags, as a
 /// note, a reaction, a follow list, a request to delete or to vanish, a direct message or an article has them. Two
 /// relays gave each event.
-pub(crate) async fn crowd(rig: &Rig, n: u64, from: u64) {
+async fn crowd(rig: &Rig, n: u64, from: u64) {
     let url = |i: &str| format!("concat('WSS://relay', toString({i} % 5000), '.example/')");
     let lists = |events: u64, relays: u64, author: &str, seed: &str| {
         let url = url("(number * 7 + i)");

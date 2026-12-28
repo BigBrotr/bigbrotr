@@ -127,12 +127,14 @@ impl File {
             };
             let message = format!(
                 "expected live traffic is about {} GB a month (estimate: {} copies a day, 2,500 B a copy, 30.4 days; \
-                 {outside}{}), above transfer_per_month = {} GB; live is never limited, so history gets no quota. \
-                 Raise transfer_per_month or list fewer relays",
+                 {outside}{}), above transfer_per_month = {} GB: about {} of the {} relays are live, and the others \
+                 are read each hour or each day. Raise transfer_per_month or list fewer relays",
                 gb(live_month),
                 thousands(derived.load.copies_per_day),
                 Seeds::name(derived.seeds_date.as_deref()),
                 gb(cap),
+                thousands(derived.live_relays.unwrap_or(derived.load.relays)),
+                thousands(derived.load.relays),
             );
             self.warn("resources.transfer_per_month", "transfer", message);
         }
