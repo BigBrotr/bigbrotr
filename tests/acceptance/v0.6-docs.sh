@@ -301,21 +301,29 @@ java -jar "$work/vnu/package/build/dist/vnu.jar" --errors-only "$work/pages" > "
   || { head -n 20 "$work/vnu.log" >&2; cat -n "$work/addresses" >&2; acc_fail "the Nu HTML Checker reports errors (N.html is line N of the list)"; }
 echo "$ACC_NAME: Nu HTML Checker $VNU_VERSION: 0 errors"
 # axe loads each page again and does not look at the status: an error page has no violation. So its browser asks through a
-# small relay on this computer, which writes down each answer that is not 200.
+# small relay on this computer, which writes down each answer that is not 200, also a redirect, and each missing one.
 cat > "$work/look.py" << 'PY'
-import http.server, sys, urllib.error, urllib.request
+import http.client, http.server, sys, urllib.error, urllib.request
 site, port_file, bad = sys.argv[1:]
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+ask = urllib.request.build_opener(NoRedirect).open
 class Look(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         asked = urllib.request.Request(site + self.path, headers={k: v for k, v in self.headers.items() if k.lower() in ("accept", "accept-language")})
         try:
-            got = urllib.request.urlopen(asked, timeout=60)
-        except urllib.error.HTTPError as e:
-            got = e
-        body = got.read()
+            try:
+                got = ask(asked, timeout=60)
+            except urllib.error.HTTPError as e:
+                got = e
+            body = got.read()
+        except (OSError, http.client.HTTPException) as e:
+            self.note(f"no whole answer ({type(e).__name__})")
+            self.send_error(502)
+            return
         if got.status != 200:
-            with open(bad, "a") as f:
-                f.write(f"{got.status} {self.path}\n")
+            self.note(got.status)
         self.send_response(got.status)
         for k, v in got.headers.items():
             if k.lower() not in ("connection", "content-length", "date", "server", "transfer-encoding"):
@@ -323,6 +331,9 @@ class Look(http.server.BaseHTTPRequestHandler):
         self.send_header("content-length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+    def note(self, what):
+        with open(bad, "a") as f:
+            f.write(f"{what} {self.path}\n")
     def log_message(self, *_):
         pass
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Look)
