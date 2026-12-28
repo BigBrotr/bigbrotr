@@ -383,15 +383,12 @@ async fn the_catalogue_says_a_shared_reason_once() {
     assert!(!text.contains("counted once a day"), "{text}");
     let rows = crate::questions::rows(&page, "questions");
     let with = |now: &str| {
-        rows.iter()
-            .filter(|row| row.get(1).is_some_and(|own| own == now))
+        let own = rows.iter().filter_map(|row| row.get(1));
+        own.filter(|own| *own == now).count()
     };
-    assert!(with("not yet").count() > 9, "{rows:?}");
+    assert!(with("not yet") > 9, "{rows:?}");
     // an answer of a day, or of one relay
-    assert!(
-        with("not yet: after the next count").count() > 1,
-        "{rows:?}"
-    );
+    assert!(with("not yet: after the next count") > 1, "{rows:?}");
 }
 
 // Property (`web::home_by_shape`): each installation opens with the number of what it does: one that only checks relays with
