@@ -1297,7 +1297,9 @@ fn notice(doc: &EventDoc, view: &View) -> Option<Html> {
 #[cfg(test)]
 mod tests {
     use bigbrotr_core::Access;
-    use bigbrotr_core::doc::{EventRelaysDoc, RetentionCause, RetentionProof, Transition};
+    use bigbrotr_core::doc::{
+        EventRelaysDoc, RetentionCause, RetentionProof, Transition, TransitionState,
+    };
 
     use super::*;
 
@@ -1605,6 +1607,80 @@ mod tests {
             let line = format!("{left}</span> more tags in the JSON.");
             assert!(page.contains(&line), "{line}: {page}");
             assert!(page.len() < 100_000, "{}", page.len());
+        }
+    }
+
+    // Property: the page of an event is under 100 KB with the most relays that it reads, half of them with a proof that they
+    // do not have it any more, with names of ordinary length and with long ones, and with a content of the characters
+    // that take the most bytes in the HTML; what does not stand is counted, with a link to all of it. Source of truth:
+    // docs/spec/web.md#speed.
+    #[test]
+    fn the_largest_event_has_its_budget() {
+        let doc = include_str!("../../../core/tests/golden/event-1.json");
+        let mut doc: Value = serde_json::from_str(doc).unwrap();
+        doc["presence"]["gone"] = (RELAYS / 2).into();
+        doc["presence"]["gone_by_cause"]["unexplained"] = (RELAYS / 2).into();
+        let mut doc: EventDoc = serde_json::from_value(doc).unwrap();
+        let seen = include_str!("../../../core/tests/golden/event_relays-1.json");
+        let seen: EventRelaysDoc = serde_json::from_str(seen).unwrap();
+        let had = |item: &&EventRelay| !item.sightings.is_empty();
+        let one = seen.items.iter().find(had).unwrap();
+        let long = "x".repeat(300);
+        for (name, content) in [
+            ("", "a text"),
+            (long.as_str(), "a text"),
+            ("", &"\u{1}".repeat(20_000)),
+            ("", &"\u{1}".repeat(1_600)),
+            ("", &"http://a ".repeat(500)),
+        ] {
+            let relays = (0..u32::from(RELAYS)).map(|n| {
+                let mut item = one.clone();
+                item.relay = format!("wss://relay-{n:03}.example.com/{name}");
+                item.sightings.truncate(1);
+                let first = item.sightings[0].first_seen_ms;
+                item.sightings[0].method = Method::Live;
+                item.sightings[0].delay_ms = Some(i64::from(n) * i64::from(n) * 997);
+                item.first_seen_ms = Some(first);
+                if n % 2 == 1 {
+                    item.presence = PresenceWord::Absent;
+                    item.proof = Some(Proof::Transition(Transition {
+                        at_ms: first + 1_000_000,
+                        session: 41_207,
+                        change: TransitionState::Gone,
+                        cause: None,
+                        method: None,
+                    }));
+                }
+                item
+            });
+            let relays: Vec<EventRelay> = relays.collect();
+            doc.event.content = Some(content.to_owned());
+            doc.event.tags = Some(vec![vec!["\u{1}".repeat(90); 20]; 1_000]);
+            let known = Beside {
+                seen: &relays,
+                is_all: false,
+                declared: &Declared::default(),
+                person: &Person::of(&doc.event.pubkey, None).unwrap(),
+                unrecorded: None,
+                as_of_ms: 1,
+            };
+            let view = View {
+                address: Input::Hex(event_id(&doc.event.id).unwrap()),
+                is_whole: false,
+                tables: Tables::Open,
+            };
+            let page = Html::of(&EventPage::new(Page::default(), &doc, &view, known));
+            let page = page.as_str();
+            let of = (name.len(), content.len());
+            assert!(page.len() < 100_000, "{of:?}: {}", page.len());
+            assert!(
+                page.contains("?presence=served,announced\">All the relays that had it"),
+                "{of:?}"
+            );
+            assert!(
+                page.contains("?presence=absent\">all the absent relays"),
+                "{of:?}"
+            );
         }
     }
 }
